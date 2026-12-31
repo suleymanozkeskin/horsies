@@ -48,7 +48,7 @@ async def rollup_step(attempt: AsyncAttempt, input: RollupInput) -> TaskResult[i
     "nightly_rollup",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     check_inputs=(RollupInput(day_offset=0),),
 )
 def nightly_rollup(g: GraphBuilder, input: RollupInput) -> GraphEnd[int]:

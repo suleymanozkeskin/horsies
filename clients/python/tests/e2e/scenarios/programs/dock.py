@@ -170,7 +170,7 @@ def program(mode: Mode) -> Program:
         return perennial.Ok(Cooled(ref=value.ref))
 
     @perennial.durable_function(
-        'lim02_dock_session', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, run_limit=DOCK
+        'lim02_dock_session', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), run_limit=DOCK
     )
     async def dock_session(ctx: perennial.AsyncWorkflowContext, value: SessionIn) -> perennial.WorkflowResult[SessionOut]:
         if value.raises:
@@ -182,7 +182,7 @@ def program(mode: Mode) -> Program:
                 return failed
 
     @perennial.durable_function(
-        'lim02_door_session', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'lim02_door_session', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         run_limit=DOOR.per_key(field='door'),
     )
     async def door_session(ctx: perennial.AsyncWorkflowContext, value: DoorIn) -> perennial.WorkflowResult[DoorOut]:
@@ -193,7 +193,7 @@ def program(mode: Mode) -> Program:
                 return failed
 
     @perennial.durable_function(
-        'lim02_dock_parent', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(dock_session,)
+        'lim02_dock_parent', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), other_targets=(dock_session,)
     )
     async def dock_parent(ctx: perennial.AsyncWorkflowContext, value: ParentIn) -> perennial.WorkflowResult[SessionOut]:
         match await ctx.run_child(dock_session, SessionIn(ref=value.ref, raises=False)):
@@ -203,7 +203,7 @@ def program(mode: Mode) -> Program:
                 return failed
 
     @perennial.graph(
-        'lim02_dock_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(dock_session,),
+        'lim02_dock_graph', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), other_targets=(dock_session,),
         check_inputs=(ParentIn(ref='check'),),
     )
     def dock_graph(g: perennial.GraphBuilder, value: ParentIn) -> perennial.GraphEnd[SessionOut]:

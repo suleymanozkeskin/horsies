@@ -13,6 +13,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunDeadline,
   RunLimit,
   defineDurableFunction,
   defineGraph,
@@ -36,7 +37,7 @@ function durable(name: string, runLimit?: typeof LIMIT_A) {
     output: NUMBER,
     execution: "SHARED_ASYNC",
     queue: QUEUE,
-    deadline: Duration.hours(1),
+    deadline: RunDeadline.after(Duration.hours(1)),
     retention: Retention.days(7),
     ...(runLimit === undefined ? {} : { runLimit }),
   });
@@ -79,7 +80,7 @@ const graphParent = defineGraph({
   output: NUMBER,
   execution: "SHARED_ASYNC",
   queue: QUEUE,
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: Retention.days(7),
 });
 

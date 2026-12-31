@@ -8,7 +8,7 @@ import { describe, it } from "node:test";
 import { parseWithAcorn } from "../../perennial/src/check/acorn_parser.ts";
 import type { ParseProgram } from "../../perennial/src/check/body_scan.ts";
 import { check } from "../../perennial/src/engine/app.ts";
-import { Definitions, defineDurableFunction, implement, Patch } from "../../perennial/src/engine/definitions.ts";
+import { Definitions, defineDurableFunction, implement, Patch, RunDeadline } from "../../perennial/src/engine/definitions.ts";
 import { h } from "../../perennial/src/engine/schema.ts";
 import { serializeDefinitions } from "../../perennial/src/engine/serialize.ts";
 import { ok } from "../../perennial/src/engine/results.ts";
@@ -23,7 +23,7 @@ const reader = defineDurableFunction({
   input: h.none(),
   output: h.none(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
 });
 
 const readerBody = implement(reader, async (_ctx, _input) => {
@@ -42,7 +42,7 @@ function hostProblems(options?: { readonly parseProgram?: ParseProgram }): reado
 }
 
 describe("a patch that the body names and the definition does not declare", () => {
-  const FLOW = { version: 1, input: h.none(), output: h.none(), execution: "SHARED_ASYNC", deadline: null } as const;
+  const FLOW = { version: 1, input: h.none(), output: h.none(), execution: "SHARED_ASYNC", deadline: RunDeadline.NO_DEADLINE } as const;
   const NEW_TAX = Patch("new_tax");
   const withoutPatches = defineDurableFunction({ name: "without_patches", ...FLOW });
   const withPatch = defineDurableFunction({ name: "with_patch", ...FLOW, patches: [NEW_TAX] });

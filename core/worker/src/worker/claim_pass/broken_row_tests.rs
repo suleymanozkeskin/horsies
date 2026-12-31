@@ -39,6 +39,7 @@ use perennial_core_store::broker::claims::{
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::NoticeDrain;
 use perennial_core_store::test_support::broken_rows::{change_one_row, lift_checks};
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::test_support::LogCapture;
 use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -51,7 +52,7 @@ const HOOKED: &str = "dur.hooked";
 /// reads and decodes each input and begins its attempt.
 async fn attempt_pass(h: &GraphTestHarness, task: &str) -> ClaimPassOutcome {
     let request = ClaimAttemptsRequest {
-        worker_id: h.ids.worker_id,
+        registration: registration_of(&h.pool, h.ids.worker_id).await,
         routes: h.all_attempt_routes(),
         limit: ClaimLimit::from_constant(16),
         lease: Duration::from_secs(60),
@@ -81,7 +82,7 @@ async fn attempt_pass(h: &GraphTestHarness, task: &str) -> ClaimPassOutcome {
 /// wake-ups and begins each run.
 async fn wake_up_pass(h: &GraphTestHarness) -> WakeUpClaimPassOutcome {
     let request = ClaimWakeUpsRequest {
-        worker_id: h.ids.worker_id,
+        registration: registration_of(&h.pool, h.ids.worker_id).await,
         routes: h.all_wake_up_routes(),
         limit: ClaimLimit::from_constant(16),
         runs_held_by_worker: Vec::new(),

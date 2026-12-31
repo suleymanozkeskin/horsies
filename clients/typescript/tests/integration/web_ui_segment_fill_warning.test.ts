@@ -8,6 +8,7 @@ import {
   Definitions,
   Duration,
   Retention,
+  RunDeadline,
   TestRuntime,
   defineDurableFunction,
   h,
@@ -30,7 +31,7 @@ const SEGMENT_FLOW = defineDurableFunction({
   input: h.object({ label: h.string() }),
   output: h.object({ label: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(15),
+  deadline: RunDeadline.after(Duration.minutes(15)),
   retention: Retention.days(7),
   maxStepsPerSegment: SEGMENT_STEPS,
 });
@@ -54,7 +55,7 @@ describe("the web UI segment fill warning", () => {
         const steps = assertOk(await rt.runUntilIdle({ maxItems: 100 }));
 
         assert.ok(steps >= 1, `the test runtime ran no step: ${String(steps)}`);
-        const web = rt.app.ops.webUi({ access: WebAccess.checkedBy(async () => "VIEW_AND_COMMAND"), allowCommands: false });
+        const web = rt.app.ops.webUi({ access: WebAccess.checkedBy(async () => ok("VIEW_AND_COMMAND")), allowCommands: false });
         const path = `/api/workflows/${workflowRunIdToUuid(started.run.id)}`;
 
         const response = await web.handle({

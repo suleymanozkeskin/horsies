@@ -25,6 +25,7 @@ use crate::history::enqueue::{
     prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendItem,
 };
 use crate::history::identity::uuid7::{mint_engine_v8_id, mint_task_id};
+use crate::test_support::registries::registration_of;
 use crate::test_support::sql::TestPool;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_model::core::declarations::{
@@ -128,7 +129,7 @@ async fn claim_respects_queue_pause_and_resume() {
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: routes.clone(),
             limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
@@ -160,7 +161,7 @@ async fn claim_respects_queue_pause_and_resume() {
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes,
             limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
@@ -343,7 +344,7 @@ async fn claim_enforces_queue_cap_cluster_cap_unlimited_and_release_frees_permit
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: routes.clone(),
             limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(5),
             lease: Duration::from_secs(60),
@@ -378,7 +379,7 @@ async fn claim_enforces_queue_cap_cluster_cap_unlimited_and_release_frees_permit
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: routes.clone(),
             limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(5),
             lease: Duration::from_secs(60),
@@ -410,7 +411,7 @@ async fn claim_enforces_queue_cap_cluster_cap_unlimited_and_release_frees_permit
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes,
             limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(5),
             lease: Duration::from_secs(60),
@@ -452,7 +453,7 @@ async fn claim_unlimited_cluster_claims_without_stripe_rows() {
         &unlim_fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: unlim_fx.ids.worker_id,
+            registration: registration_of(&unlim_fx.core, unlim_fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id: u_route,
                 queue_id: u_qid,
@@ -643,7 +644,7 @@ async fn claim_skips_task_names_under_force_generic_plan_and_uses_claim_index() 
         &core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: ids.worker_id,
+            registration: registration_of(&core, ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id,
                 queue_id: qid,
@@ -728,7 +729,7 @@ async fn claim_route_priority_order_and_concurrent_skip_locked_isolation() {
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![
                 ClaimRouteInput {
                     route_id: default_route,
@@ -762,7 +763,7 @@ async fn claim_route_priority_order_and_concurrent_skip_locked_isolation() {
     }
 
     let req1 = ClaimAttemptsRequest {
-        worker_id: fx.ids.worker_id,
+        registration: registration_of(&fx.core, fx.ids.worker_id).await,
         routes: vec![ClaimRouteInput {
             route_id: default_route,
             queue_id: default_qid,
@@ -775,7 +776,7 @@ async fn claim_route_priority_order_and_concurrent_skip_locked_isolation() {
         runs_held_by_worker: Vec::new(),
     };
     let req2 = ClaimAttemptsRequest {
-        worker_id: w2_id,
+        registration: registration_of(&fx.core, w2_id).await,
         ..req1.clone()
     };
 
@@ -802,7 +803,7 @@ async fn sends_and_claims_over_two_routes(
 ) -> (Vec<Uuid>, Vec<Uuid>) {
     let request = ClaimAttemptsRequest {
         routes: routes.to_vec(),
-        ..claim_request(fx, routes[0], 1)
+        ..claim_request(fx, routes[0], 1).await
     };
     let mut sent = Vec::new();
     let mut claimed = Vec::new();
@@ -1005,7 +1006,7 @@ async fn begin_attempt_batch_group_a_all_classifications() {
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id: default_route,
                 queue_id: default_qid,
@@ -1585,7 +1586,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
         &core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: ids.worker_id,
+            registration: registration_of(&core, ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id,
                 queue_id: qid,
@@ -1749,7 +1750,7 @@ async fn renew_attempt_leases_and_poll_attempt_stop_states() {
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id: default_route,
                 queue_id: default_qid,
@@ -2071,7 +2072,7 @@ async fn a_queue_name_of_255_bytes_registers_sends_and_claims_and_256_bytes_is_r
         &core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: ids.worker_id,
+            registration: registration_of(&core, ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id,
                 queue_id,
@@ -2104,13 +2105,13 @@ async fn default_isolated_route(
     }
 }
 
-fn claim_request(
+async fn claim_request(
     fx: &TaskSendFixture,
     route: ClaimRouteInput,
     limit: usize,
 ) -> ClaimAttemptsRequest {
     ClaimAttemptsRequest {
-        worker_id: fx.ids.worker_id,
+        registration: registration_of(&fx.core, fx.ids.worker_id).await,
         routes: vec![route],
         limit: perennial_core_model::core::config::bounded::ClaimLimit::try_from(limit)
             .expect("positive claim limit"),
@@ -2140,9 +2141,13 @@ async fn a_claimed_row_of_a_class_outside_the_check_is_refused_and_stays_waiting
         .await
         .expect("store a class outside the check");
 
-    let refused = claim_attempts(&fx.core, StatementLog::Off, &claim_request(&fx, route, 1))
-        .await
-        .expect_err("a class outside the enum breaks the row contract");
+    let refused = claim_attempts(
+        &fx.core,
+        StatementLog::Off,
+        &claim_request(&fx, route, 1).await,
+    )
+    .await
+    .expect_err("a class outside the enum breaks the row contract");
 
     match refused {
         BrokerError::RowDecode(RowDecodeError::Shape { reason, .. }) => {
@@ -2187,9 +2192,13 @@ async fn the_claim_returns_the_attempt_and_claim_counts_of_its_rows() {
     let route = default_isolated_route(&fx, &client).await;
     let task = send_plain(&fx, "plain_task", br#"{"n":1}"#).await;
 
-    let first = claim_attempts(&fx.core, StatementLog::Off, &claim_request(&fx, route, 1))
-        .await
-        .expect("first claim");
+    let first = claim_attempts(
+        &fx.core,
+        StatementLog::Off,
+        &claim_request(&fx, route, 1).await,
+    )
+    .await
+    .expect("first claim");
     assert_eq!(first.claimed.len(), 1);
     assert_eq!((first.claimed[0].attempt, first.claimed[0].claims), (1, 1));
 
@@ -2206,9 +2215,13 @@ async fn the_claim_returns_the_attempt_and_claim_counts_of_its_rows() {
     .expect("release");
     assert_eq!(released, ReleaseAttemptOutcome::Released);
 
-    let second = claim_attempts(&fx.core, StatementLog::Off, &claim_request(&fx, route, 1))
-        .await
-        .expect("claim after the release");
+    let second = claim_attempts(
+        &fx.core,
+        StatementLog::Off,
+        &claim_request(&fx, route, 1).await,
+    )
+    .await
+    .expect("claim after the release");
     assert_eq!(second.claimed.len(), 1);
     assert_eq!(
         (second.claimed[0].attempt, second.claimed[0].claims),
@@ -2243,9 +2256,13 @@ async fn a_claim_released_to_the_isolated_route_is_claimed_there_and_an_older_cl
     )
     .await
     .expect("send succeeds");
-    let on_shared = claim_attempts(&fx.core, StatementLog::Off, &claim_request(&fx, shared, 1))
-        .await
-        .expect("claim on the shared route");
+    let on_shared = claim_attempts(
+        &fx.core,
+        StatementLog::Off,
+        &claim_request(&fx, shared, 1).await,
+    )
+    .await
+    .expect("claim on the shared route");
     let task = on_shared.claimed[0].task_run_id;
     let older = on_shared.claimed[0].claim_generation;
     let release_of = |run: Uuid| {
@@ -2265,7 +2282,7 @@ async fn a_claim_released_to_the_isolated_route_is_claimed_there_and_an_older_cl
     let on_isolated = claim_attempts(
         &fx.core,
         StatementLog::Off,
-        &claim_request(&fx, isolated, 1),
+        &claim_request(&fx, isolated, 1).await,
     )
     .await
     .expect("claim on the isolated route");
@@ -2362,9 +2379,13 @@ async fn a_claim_pass_runs_the_same_statements_whatever_the_rows_it_claims() {
                 send_plain(fx, "plain_task", b"{}").await;
             }
             let before = statements_of(capture).len();
-            let pass = claim_attempts(&fx.core, StatementLog::Info, &claim_request(fx, route, 4))
-                .await
-                .expect("claim pass");
+            let pass = claim_attempts(
+                &fx.core,
+                StatementLog::Info,
+                &claim_request(fx, route, 4).await,
+            )
+            .await
+            .expect("claim pass");
             assert_eq!(pass.claimed.len(), rows_due);
             statements_of(capture)[before..].to_vec()
         }
@@ -2415,9 +2436,13 @@ async fn a_dead_worker_claims_nothing_and_the_pass_says_the_worker_is_not_live()
     mark_worker_dead(&client, fx.ids.worker_id).await;
 
     for route in [plain_route, capped_route] {
-        let pass = claim_attempts(&fx.core, StatementLog::Off, &claim_request(&fx, route, 4))
-            .await
-            .expect("claim pass of a dead worker");
+        let pass = claim_attempts(
+            &fx.core,
+            StatementLog::Off,
+            &claim_request(&fx, route, 4).await,
+        )
+        .await
+        .expect("claim pass of a dead worker");
         assert!(!pass.worker_live, "queue {}", route.queue_id);
         assert!(pass.claimed.is_empty());
         assert!(!pass.cluster_permits_exhausted);
@@ -2462,9 +2487,13 @@ async fn a_stopped_worker_claims_nothing_and_the_pass_says_the_worker_is_not_liv
         .expect("stop the worker");
 
     for route in [plain_route, capped_route] {
-        let pass = claim_attempts(&fx.core, StatementLog::Off, &claim_request(&fx, route, 4))
-            .await
-            .expect("claim pass of a stopped worker");
+        let pass = claim_attempts(
+            &fx.core,
+            StatementLog::Off,
+            &claim_request(&fx, route, 4).await,
+        )
+        .await
+        .expect("claim pass of a stopped worker");
         assert!(!pass.worker_live, "queue {}", route.queue_id);
         assert!(pass.claimed.is_empty());
     }
@@ -2494,7 +2523,7 @@ async fn a_dead_worker_is_reported_before_an_exhausted_cluster() {
         execution_mode: ExecutionMode::Isolated,
     };
     let request = ClaimAttemptsRequest {
-        worker_id: fx.ids.worker_id,
+        registration: registration_of(&fx.core, fx.ids.worker_id).await,
         routes: vec![route],
         limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
@@ -2811,7 +2840,7 @@ async fn a_due_attempt_of_a_run_the_worker_holds_is_not_counted_as_unclaimed() {
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: routes.clone(),
             limit: ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
@@ -2834,7 +2863,7 @@ async fn a_due_attempt_of_a_run_the_worker_holds_is_not_counted_as_unclaimed() {
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes,
             limit: ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),

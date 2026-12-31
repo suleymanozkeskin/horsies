@@ -46,6 +46,7 @@ use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::expiry_and_orphans::run_lease_expiry_pass;
 use perennial_core_store::broker::pools::core_pool_for_test_url;
 use perennial_core_store::test_support::connect;
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 const SESSIONS: &[&str] = &["begin", "lease_pass", "claim"];
@@ -265,7 +266,7 @@ async fn set_up(fx: &TaskSendFixture, observer: &Client) -> ClaimLease {
         .expect("read the claim route")
         .get(0);
     let claim = ClaimAttemptsRequest {
-        worker_id: fx.ids.worker_id,
+        registration: registration_of(&fx.core, fx.ids.worker_id).await,
         routes: vec![ClaimRouteInput {
             route_id,
             queue_id,

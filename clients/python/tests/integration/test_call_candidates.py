@@ -51,7 +51,7 @@ async def _book_air(tx: perennial.AsyncCallerTransaction, value: int) -> perenni
 
 
 @perennial.durable_function(
-    'cc_road_flow', version=1, execution=perennial.Execution.SHARED, queue=_QUEUE, deadline=timedelta(hours=1), retention=WEEK
+    'cc_road_flow', version=1, execution=perennial.Execution.SHARED, queue=_QUEUE, deadline=perennial.RunDeadline.after(timedelta(hours=1)), retention=WEEK
 )
 async def _road_flow(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:
     _ = ctx
@@ -59,7 +59,7 @@ async def _road_flow(ctx: perennial.AsyncWorkflowContext, value: int) -> perenni
 
 
 @perennial.durable_function(
-    'cc_sea_flow', version=1, execution=perennial.Execution.SHARED, queue=_QUEUE, deadline=timedelta(hours=1), retention=WEEK
+    'cc_sea_flow', version=1, execution=perennial.Execution.SHARED, queue=_QUEUE, deadline=perennial.RunDeadline.after(timedelta(hours=1)), retention=WEEK
 )
 async def _sea_flow(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:
     _ = ctx
@@ -67,7 +67,7 @@ async def _sea_flow(ctx: perennial.AsyncWorkflowContext, value: int) -> perennia
 
 
 @perennial.durable_function(
-    'cc_air_flow', version=1, execution=perennial.Execution.SHARED, queue=_QUEUE, deadline=timedelta(hours=1), retention=WEEK
+    'cc_air_flow', version=1, execution=perennial.Execution.SHARED, queue=_QUEUE, deadline=perennial.RunDeadline.after(timedelta(hours=1)), retention=WEEK
 )
 async def _air_flow(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:
     _ = ctx
@@ -114,7 +114,7 @@ async def _call(ctx: perennial.AsyncWorkflowContext, form: Form, in_the_list: bo
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_QUEUE,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=WEEK,
     other_targets=(_by_air, _book_air, _air_flow),
 )
@@ -129,7 +129,7 @@ async def _flow(ctx: perennial.AsyncWorkflowContext, call: tuple[Form, bool]) ->
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_QUEUE,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=WEEK,
     check_inputs=(True,),
     other_targets=(_by_air, _air_flow),

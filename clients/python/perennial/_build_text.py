@@ -1,4 +1,4 @@
 # Written by scripts/gen_build_text.py. Do not edit.
 """The build that the native module `perennial._core` must come from."""
 
-BUILD_TEXT = '0.9.0 b7efdc1c95a2dda2'
+BUILD_TEXT = '0.9.0 0433347e975ce589'

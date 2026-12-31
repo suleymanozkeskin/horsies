@@ -7,6 +7,7 @@ use perennial_core_store::broker::claims::{
     claim_wake_ups, ClaimWakeUpsRequest, LeftInRoutes, NextDue,
 };
 use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::test_support::registries::registration_of;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -44,9 +45,10 @@ async fn a_claim_of_wake_ups_answers_the_first_later_due_time_of_its_routes() {
             .await
             .expect("the run is due later");
     assert_eq!(moved, 1);
+    let registration = registration_of(&h.pool, h.ids.worker_id).await;
     let claim = |limit: usize| {
         let request = ClaimWakeUpsRequest {
-            worker_id: h.ids.worker_id,
+            registration,
             routes: h.all_wake_up_routes(),
             limit: ClaimLimit::try_from(limit).expect("a positive limit"),
             runs_held_by_worker: Vec::new(),

@@ -21,6 +21,7 @@ import {
   implement,
   ok,
   Retention,
+  RunDeadline,
 } from "../../perennial/src/index.ts";
 import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -53,7 +54,7 @@ function workerScript(seatLoadMs: number): string {
   return [
     `import { appendFileSync } from "node:fs";`,
     `import { isMainThread, threadId } from "node:worker_threads";`,
-    `import { Definitions, Duration, Perennial, Queue, Retention, Retry, TaskRunId, defineDurableFunction, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
+    `import { Definitions, Duration, Perennial, Queue, Retention, Retry, RunDeadline, TaskRunId, defineDurableFunction, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     ``,
     `const sleep = (seconds) => new Promise((resolve) => setTimeout(resolve, Math.floor(seconds * 1000)));`,
     `const append = (file, text) => appendFileSync(file, text + "\\n");`,
@@ -68,7 +69,7 @@ function workerScript(seatLoadMs: number): string {
     `const threadStopAware = defineTask({ name: "ts_thread_stop_aware", input: stopInput, output: h.none(), ...options, timeout: Duration.seconds(2) });`,
     `const threadValue = defineTask({ name: "ts_thread_value", input: h.int(), output: h.int(), ...options });`,
     `const threadSends = defineTask({ name: "ts_thread_sends", input: h.int(), output: h.string(), ...options });`,
-    `const inlineHold = defineDurableFunction({ name: "ts_inline_hold", version: 1, input: holdInput, output: h.bool(), execution: "ISOLATED", deadline: Duration.minutes(5) });`,
+    `const inlineHold = defineDurableFunction({ name: "ts_inline_hold", version: 1, input: holdInput, output: h.bool(), execution: "ISOLATED", deadline: RunDeadline.after(Duration.minutes(5)) });`,
     `const isolatedPid = defineTask({ name: "ts_isolated_pid", input: h.none(), output: h.int(), execution: "ISOLATED", timeout: Duration.seconds(30), retry: Retry.none(), retention: Retention.days(1) });`,
     ``,
     `const definitions = Definitions({`,
@@ -137,7 +138,7 @@ const INLINE_HOLD = defineDurableFunction({
   input: HOLD_INPUT_TYPE,
   output: h.bool(),
   execution: "ISOLATED",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
 });
 
 const ISOLATED_PID = defineTask({

@@ -321,7 +321,9 @@ async fn obs_04_published_values_read_with_no_worker_through_app_sql_and_the_tas
     assert!(task_rows[0].get::<_, i64>(2) > 0, "{task_rows:?}");
 
     let web = app.ops().web_ui(
-        perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }),
+        perennial::WebAccess::checked_by(|_| async {
+            Ok(perennial::WebAccessLevel::ViewAndCommand)
+        }),
         false,
     );
     // guarantee: E07p
@@ -366,7 +368,9 @@ async fn obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records()
     let app = producer(obs::definitions(), &url).expect("the app");
     let _worker = live_worker_id(&app, worker_pid).await;
     let web = app.ops().web_ui(
-        perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }),
+        perennial::WebAccess::checked_by(|_| async {
+            Ok(perennial::WebAccessLevel::ViewAndCommand)
+        }),
         false,
     );
     assert_worker_load(&app, &web, worker_pid).await;

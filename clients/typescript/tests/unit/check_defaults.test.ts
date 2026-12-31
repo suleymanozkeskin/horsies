@@ -23,6 +23,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunDeadline,
 } from "../../perennial/src/index.ts";
 import { loadCheckExits, renderLiveCheckReport } from "../../perennial/src/tools/check-exit.ts";
 
@@ -67,7 +68,7 @@ function definitionsOf(options: { readonly defaultRetention?: ReturnType<typeof 
     input: h.int(),
     output: h.int(),
     execution: "SHARED_ASYNC",
-    deadline: Duration.minutes(5),
+    deadline: RunDeadline.after(Duration.minutes(5)),
   });
 
   return Definitions({
@@ -299,7 +300,7 @@ describe("`perennial check` prints the defaults", () => {
       writeFileSync(
         module,
         [
-          `import { defineTask, Definitions, Duration, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
+          `import { defineTask, Definitions, Duration, h, implement, ok, RunDeadline } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
           `const t = defineTask({ name: "plain_task", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(30) });`,
           `export const definitions = Definitions({ tasks: [implement(t, async (_attempt, input) => ok(input))] });`,
           "",
@@ -335,7 +336,7 @@ describe("`perennial check` of an app says when a lost worker is declared dead a
       writeFileSync(
         module,
         [
-          `import { defineTask, Definitions, Duration, h, Perennial, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
+          `import { defineTask, Definitions, Duration, h, Perennial, implement, ok, RunDeadline } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
           `const t = defineTask({ name: "plain_task", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(30) });`,
           `const definitions = Definitions({ tasks: [implement(t, async (_attempt, input) => ok(input))] });`,
           `const created = Perennial.create(definitions, { database: { url: "postgresql://user@127.0.0.1:1/none" }${worker} });`,
@@ -377,7 +378,7 @@ describe("`perennial check` of an app names a worker that lists schedules and ha
       writeFileSync(
         module,
         [
-          `import { defineTask, Definitions, Duration, h, Perennial, implement, ok, Schedule, SchedulePattern, ScheduleSet } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
+          `import { defineTask, Definitions, Duration, h, Perennial, implement, ok, RunDeadline, Schedule, SchedulePattern, ScheduleSet } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
           `const t = defineTask({ name: "ticked", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(30) });`,
           `const each = Schedule({ name: "each_second", target: t, input: 1, pattern: SchedulePattern.interval(Duration.seconds(1)), timezone: "UTC", catchUp: 1 });`,
           `const definitions = Definitions({ tasks: [implement(t, async (_attempt, input) => ok(input))], schedules: ScheduleSet({ name: "billing", schedules: [each] }) });`,
@@ -421,7 +422,7 @@ describe("`perennial check` prints the place of a problem", () => {
       writeFileSync(
         path.join(folder, "defs.ts"),
         [
-          `import { defineError, defineTask, Definitions, Duration, h, implement, ok, Retry } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
+          `import { defineError, defineTask, Definitions, Duration, h, implement, ok, Retry, RunDeadline } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
           `const CardDeclined = defineError("CARD_DECLINED");`,
           "const charge = defineTask({",
           `  name: "charge", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(30),`,

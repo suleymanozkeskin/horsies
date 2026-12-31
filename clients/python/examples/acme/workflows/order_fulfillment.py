@@ -69,7 +69,7 @@ _CHECK_ORDER: Final[Order] = Order(
     'order_fulfillment',
     version=1,
     execution=Execution.SHARED,
-    deadline=WORKFLOW_DEADLINE,
+    deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
     check_inputs=(_CHECK_ORDER,),
 )
 def order_fulfillment(g: GraphBuilder, order: Order) -> GraphEnd[EmailReceipt]:

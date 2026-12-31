@@ -16,6 +16,7 @@ import {
   Retention,
   Retry,
   NOT_COMPLETED_ENDS,
+  RunDeadline,
   RunFilter,
   RunLimit,
   SchedulePattern,
@@ -75,7 +76,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         input: h.object({ name: h.string() }),
           output: h.object({ name: h.string(), note: h.string() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
         signals: [ResumeSig],
       });
@@ -86,7 +87,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         input: h.object({ tag: h.string() }),
           output: h.object({ out: h.string() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
       });
 
@@ -298,7 +299,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         input: h.object({ tag: h.string() }),
           output: h.object({ ok: h.bool() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
       });
 
@@ -415,7 +416,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
             reason: h.string(),
           }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
         otherTargets: [ledgerDbStep],
       });
@@ -602,7 +603,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         input: h.object({ label: h.string() }),
           output: h.object({ label: h.string() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
         otherTargets: [creatorLimitedTask],
       });
@@ -854,7 +855,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         input: h.object({ x: h.int() }),
           output: h.object({ y: h.int() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
       });
 
@@ -863,7 +864,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         version: 1,
         input: hookTargetSig.input, output: hookTargetSig.output,
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
         signals: [ResumeSig],
         endHooks: [EndHook.task(runHookTask)],
@@ -877,7 +878,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         input: h.object({ tag: h.string() }),
           output: h.object({ ver: h.int(), note: h.string() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
         signals: [ResumeSig],
       });
@@ -888,7 +889,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         input: h.object({ tag: h.string() }),
           output: h.object({ ver: h.int(), note: h.string() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
         signals: [ResumeSig],
       });
@@ -899,7 +900,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         input: h.object({ tag: h.string() }),
           output: h.object({ recovered: h.bool() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
       });
 
@@ -1241,7 +1242,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         const standalone = assertOk(Perennial.create(defs, { database: { url: dbUrl } }));
 
         try {
-          const webUi = standalone.ops.webUi({ access: WebAccess.checkedBy(async () => "VIEW_AND_COMMAND"), allowCommands: false });
+          const webUi = standalone.ops.webUi({ access: WebAccess.checkedBy(async () => ok("VIEW_AND_COMMAND")), allowCommands: false });
 
           const metaResp = await webUi.handle({
             method: "GET",
@@ -1267,7 +1268,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           assert.ok(healthJson !== null && healthJson instanceof Object);
 
           const traceLink = "https://traces.example.com/t/{trace_id}";
-          const mounted = standalone.ops.webUi({ access: WebAccess.checkedBy(async () => "VIEW_AND_COMMAND"), allowCommands: false, traceLink: assertOk(TraceLink.parse(traceLink)), styleSheetUrl: "/brand.css" });
+          const mounted = standalone.ops.webUi({ access: WebAccess.checkedBy(async () => ok("VIEW_AND_COMMAND")), allowCommands: false, traceLink: assertOk(TraceLink.parse(traceLink)), styleSheetUrl: "/brand.css" });
 
           const get = async (path: string): Promise<string> => {
             const answer = await mounted.handle({
@@ -1321,7 +1322,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         input: h.object({ n: h.int() }),
           output: h.object({ n: h.int() }),
         execution: "SHARED_ASYNC", queue: q,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
       });
 
