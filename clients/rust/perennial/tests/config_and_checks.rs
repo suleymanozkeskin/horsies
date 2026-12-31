@@ -1991,9 +1991,30 @@ fn a_zero_give_up_after_is_one_try_and_is_accepted_by_the_config_and_by_with_giv
         Config::new(Database::new(UNUSED_DB)).give_up_after(Duration::ZERO),
     )
     .expect("a zero give_up_after is a valid config");
-    let one_try = client.with_give_up_after(Duration::ZERO);
+    let one_try = client.with_give_up_after(Duration::ZERO).expect("one try");
     let longer = one_try.with_give_up_after(Duration::from_secs(1));
-    drop((one_try, longer));
+    assert!(longer.is_ok(), "{longer:?}");
+}
+
+/// The setting has two forms, and each value has one answer.
+#[test]
+fn a_bound_that_the_config_refuses_is_refused_by_with_give_up_after_with_the_same_problem() {
+    let of_the_config = |bound: Duration| {
+        let config = Config::new(Database::new(UNUSED_DB)).give_up_after(bound);
+        Client::create(Definitions::new(), config)
+    };
+    let client = Client::create(Definitions::new(), Config::new(Database::new(UNUSED_DB)))
+        .expect("the default bound");
+    for (bound, code) in [
+        (Duration::new(1, 1_500), CheckProblemCode::DurationNotWholeMicroseconds),
+        (Duration::from_secs(u64::MAX), CheckProblemCode::ValueOutOfBound),
+    ] {
+        let of_the_method = client.with_give_up_after(bound).expect_err("the method refuses");
+        let of_the_config = of_the_config(bound).expect_err("the config refuses");
+        assert_eq!(of_the_method.problems, of_the_config.problems);
+        assert_eq!(of_the_method.problems.len(), 1);
+        assert_eq!(of_the_method.problems[0].code, code);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
