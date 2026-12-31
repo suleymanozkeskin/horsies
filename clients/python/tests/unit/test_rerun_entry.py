@@ -10,7 +10,7 @@ import sys
 import pytest
 
 from perennial.core.worker import import_path
-from perennial.core.worker.child_entry import LaunchArguments, launch_arguments
+from perennial.core.worker.child_entry import LaunchArguments, launch_arguments, text_of_unrerunnable_entry
 from perennial.core.worker.import_path import (
     PathOfTheInterpreter,
     PathOfTheWorker,
@@ -114,3 +114,11 @@ def test_a_folder_of_a_path_file_is_a_folder_of_the_interpreter(tmp_path: pathli
     (tmp_path / 'editable.pth').write_text('# a comment\nimport sys\n/srv/project\n', encoding='utf-8')
     # SAFETY: the test pins a private name of the library; no public name exposes it
     assert import_path._folders_of_path_files(str(tmp_path)) == ['/srv/project']  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.parametrize('reason', list(EntryNotRerunnable))
+def test_the_text_of_a_refused_entry_gives_the_repair_of_its_own_cause(reason: EntryNotRerunnable) -> None:
+    text = text_of_unrerunnable_entry(reason, 'serve.py')
+    assert text.startswith(f'{reason.value}: ')
+    assert ('Keep the file' in text) == (reason is EntryNotRerunnable.SCRIPT_PATH_NOT_FOUND)
+    assert ('Start the worker from a script file' in text) == (reason is not EntryNotRerunnable.SCRIPT_PATH_NOT_FOUND)

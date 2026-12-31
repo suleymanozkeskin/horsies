@@ -275,7 +275,7 @@ See [Workflow API](/perennial/typescript/concepts/workflows/workflow-api/).
 | The body returns | The value against the output schema. A declared error against its data schema. | The attempt ends with `RETURN_TYPE_MISMATCH`. |
 | A stored value is read | The stored value against the schema. | The attempt ends with `STORED_INPUT_UNREADABLE`, or the read gives `NOT_READ`. |
 
-Each schema of `h` has a JSON form, so each type that a definition declares crosses the wire. An input or a payload over the size limit of a stored value is refused at the call with `VALUE_OVER_REGISTERED_LIMIT`. A result over the limit ends the run with `RESULT_TOO_LARGE`.
+Each schema of `h` has a JSON form, so each type that a definition declares crosses the wire. An input or a payload over the size limit of a stored value is refused at the call with `VALUE_OVER_REGISTERED_LIMIT`. In a durable body, `ctx.signal` and `ctx.signalOrStart` refuse such a payload with the `INVALID_CALL` code `VALUE_TOO_LARGE`. A result over the limit ends the run with `RESULT_TOO_LARGE`.
 
 ## Next Steps
 

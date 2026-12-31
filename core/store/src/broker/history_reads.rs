@@ -106,7 +106,7 @@ static LOAD_FAMILY_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
      FROM perennial.perennial_retention_classes \
      WHERE family = $1 \
        AND ($2::smallint IS NULL OR retention_class_id = $2) \
-     ORDER BY retention_class_id ASC",
+     ORDER BY kind, retention_class_id",
     &[ParameterType::Int2, ParameterType::Int2],
 );
 
@@ -525,8 +525,8 @@ pub fn retention_family_of_task_run_id(task_run_id: Uuid) -> Option<RetentionFam
     }
 }
 
-/// The retention classes of `family`, in ascending id: all of them, or only
-/// `known_class_id`.
+/// The retention classes of `family`: all of them, first the periods in ascending id and
+/// then the forever class, or only `known_class_id`.
 ///
 /// Errors: the failed read, or a class row outside its contract.
 #[compiled_once]
