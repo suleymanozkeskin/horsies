@@ -2614,8 +2614,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-deadlock-of-a-held-statement-starts-the-self-stop-time-again"
 file = "core/db/src/db/failure.rs"
-find = "|| *cause.server_error().code() == SqlState::T_R_DEADLOCK_DETECTED"
-replace = "|| *cause.server_error().code() == SqlState::LOCK_NOT_AVAILABLE"
+find = "*code == SqlState::T_R_DEADLOCK_DETECTED ||"
+replace = "*code == SqlState::LOCK_NOT_AVAILABLE ||"
 command = 'cargo test -p perennial-core-db --lib -- db::failure::tests::the_same_send_can_work_after_a_wait_in_the_server_or_a_conflict --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3414,5 +3414,46 @@ file = "core/durable/src/durable/frontier.rs"
 find = "        hook_targets: Arc::new(HookTargetCache::new()),"
 replace = "        hook_targets: { static KEPT: std::sync::LazyLock<Arc<HookTargetCache>> = std::sync::LazyLock::new(|| Arc::new(HookTargetCache::new())); Arc::clone(&KEPT) },"
 command = 'cargo test -p perennial-core-durable --lib -- durable::hook_tests::main_paths::a_step_hook_is_found_again_when_its_target_was_lost_and_its_id_is_of_another_task --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-registration-locks-the-running-entries-before-the-task-names"
+file = "core/store/src/broker/registries.rs"
+find = '''    // Before the first lock of a task name: a new pool locks the entries that run, and every
+    // other transaction locks its entries before its task names.
+    let pools = make_pools_of_new_caps(tx, req, &ids).await?;
+    lock_task_names_of_suspicions(tx, req.cluster_settings.suspected_tasks).await?;
+    let tasks: Vec<&TaskDeclaration> = req.tasks.iter().collect();
+    write_tasks_in_tx(tx, &tasks, &mut ids).await?;
+    write_workflows_and_schedules_in_tx(tx, req, schedules, &mut ids).await?;
+'''
+replace = '''    // Before the first lock of a task name: a new pool locks the entries that run, and every
+    // other transaction locks its entries before its task names.
+    lock_task_names_of_suspicions(tx, req.cluster_settings.suspected_tasks).await?;
+    let tasks: Vec<&TaskDeclaration> = req.tasks.iter().collect();
+    write_tasks_in_tx(tx, &tasks, &mut ids).await?;
+    write_workflows_and_schedules_in_tx(tx, req, schedules, &mut ids).await?;
+    let pools = make_pools_of_new_caps(tx, req, &ids).await?;
+'''
+command = 'cargo test -p perennial-core-store --lib -- broker::task_placements::tests::a_registration_that_makes_a_pool_waits_for_no_task_name_that_an_end_needs --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-registration-locks-the-running-entries-in-the-order-of-ids"
+file = "core/store/src/broker/registries/permit_pools.rs"
+find = "         ORDER BY q.{id} \\"
+replace = "         ORDER BY q.{id} DESC \\"
+command = 'cargo test -p perennial-core-store --lib -- broker::registries::permit_pools::tests::a_registration_that_makes_two_pools_waits_for_an_end_batch_of_both_queues --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-registration-that-the-server-rolled-back-is-repeated"
+file = "core/worker/src/worker/from_manifest/boot.rs"
+find = "        if !refused.server_rolled_it_back() {"
+replace = "        if refused.server_rolled_it_back() {"
+command = 'cargo test -p perennial-core-worker --lib --features test-support -- worker::from_manifest::registry_refresh_tests::a_registration_that_the_server_rolled_back_registers_again --exact'
 expect = "fail"
 timeout_minutes = 45
