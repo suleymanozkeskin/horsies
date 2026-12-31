@@ -4,8 +4,11 @@ import { ApiError } from '@/lib/http';
 import { getMeta } from '@/services/api';
 import type { Meta } from '@/types/api';
 
-/** Deployment capabilities, fetched once on boot. A 403 is the authorization
- * verdict, not a transient failure, so it is never retried. */
+/** The statuses of a verdict that the same request gets again. */
+const VERDICTS: ReadonlySet<number> = new Set([403, 421]);
+
+/** Deployment capabilities, fetched once on boot. A 403 (the access) and a 421
+ * (the host) are verdicts, not transient failures, so they are never retried. */
 export function useMeta(): {
   meta: Meta | undefined;
   isLoading: boolean;
@@ -17,7 +20,7 @@ export function useMeta(): {
     queryFn: getMeta,
     staleTime: Infinity,
     retry: (failureCount, queryError) =>
-      !(queryError instanceof ApiError && queryError.status === 403) &&
+      !(queryError instanceof ApiError && VERDICTS.has(queryError.status)) &&
       failureCount < 2,
   });
   return {
