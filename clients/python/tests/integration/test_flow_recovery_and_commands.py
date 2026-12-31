@@ -57,7 +57,7 @@ def _graph(name: str, deadline: timedelta = timedelta(hours=3)) -> perennial.Gra
         name,
         version=1,
         execution=perennial.Execution.SHARED,
-        deadline=deadline,
+        deadline=perennial.RunDeadline.after(deadline),
         retention=perennial.Retention.days(7),
         check_inputs=(Num(n=1),),
     )

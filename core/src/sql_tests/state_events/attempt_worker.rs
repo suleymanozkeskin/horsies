@@ -33,6 +33,7 @@ use perennial_core_store::broker::enqueue_task::NoticeDrain;
 use perennial_core_store::broker::terminalization::{
     end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_worker::worker::recovery::{
     reap_unreaped_workers, ReapWorkersOptions, TaskEndDeadWorkerReleaser,
 };
@@ -140,7 +141,7 @@ impl AttemptWorker {
     /// `None`: no run is due.
     pub(super) async fn claim_next(&self) -> Option<BeginAttemptItem> {
         let request = ClaimAttemptsRequest {
-            worker_id: self.id,
+            registration: registration_of(&self.pool, self.id).await,
             routes: self.routes.clone(),
             limit: ClaimLimit::from_constant(1),
             lease: self.lease,

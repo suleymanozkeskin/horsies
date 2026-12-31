@@ -18,6 +18,7 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
   type TaskResult,
   StoredValueLimit,
@@ -381,7 +382,7 @@ export function program(mode: Mode): Program {
     input: h.object({ names: h.array(h.string()) }),
     output: h.object({ ends: h.array(h.string()) }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

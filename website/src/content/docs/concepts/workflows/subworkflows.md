@@ -144,7 +144,7 @@ async def summarize_pipeline(attempt: AsyncAttempt, input: SummaryInput) -> Task
     "square_all",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     check_inputs=(SquareInput(numbers=(1, 2, 3)),),
 )
 def square_all(g: GraphBuilder, input: SquareInput) -> GraphEnd[int]:
@@ -156,7 +156,7 @@ def square_all(g: GraphBuilder, input: SquareInput) -> GraphEnd[int]:
 # --- A durable function that runs a graph as a child
 
 
-@perennial.durable_function("audit", version=1, execution=Execution.SHARED, deadline=timedelta(minutes=5))
+@perennial.durable_function("audit", version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(minutes=5)))
 async def audit(ctx: AsyncWorkflowContext, input: AuditInput) -> WorkflowResult[str, AuditRejected]:
     match await ctx.run_step(audit_check, input.name):
         case Completed():
@@ -175,7 +175,7 @@ async def audit(ctx: AsyncWorkflowContext, input: AuditInput) -> WorkflowResult[
 # --- A durable parent: durable children in parallel, then a graph child
 
 
-@perennial.durable_function("onboard", version=1, execution=Execution.SHARED, deadline=timedelta(minutes=10))
+@perennial.durable_function("onboard", version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(minutes=10)))
 async def onboard(ctx: AsyncWorkflowContext, input: OnboardInput) -> WorkflowResult[OnboardReport]:
     pending = [
         await ctx.start_child(
@@ -208,7 +208,7 @@ async def onboard(ctx: AsyncWorkflowContext, input: OnboardInput) -> WorkflowRes
     "pipeline",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(minutes=10),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=10)),
     check_inputs=(AuditInput(name="ok", numbers=(1, 2)),),
 )
 def pipeline(g: GraphBuilder, input: AuditInput) -> GraphEnd[str]:

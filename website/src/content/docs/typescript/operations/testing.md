@@ -37,6 +37,7 @@ import {
   passedUp,
   Retention,
   Retry,
+  RunDeadline,
   type TaskResult,
   type WorkflowResult,
 } from "perennial-engine";
@@ -62,7 +63,7 @@ export const settleOrder = defineDurableFunction({
   output: h.object({ receipt: h.string(), settledAfterHours: h.int() }),
   errors: [GatewayDown],
   execution: "SHARED_ASYNC",
-  deadline: Duration.days(2),
+  deadline: RunDeadline.after(Duration.days(2)),
   retention: Retention.days(1),
 });
 

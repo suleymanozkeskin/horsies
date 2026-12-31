@@ -24,6 +24,7 @@ import {
   type NotCompleted,
   type OutcomeKind,
   type Reason,
+  RunDeadline,
   type SignalSent,
   type TaskRunRef,
   type WorkflowResult,
@@ -71,7 +72,7 @@ export const processOrder = defineDurableFunction({
   output: Stock,
   errors: [OrderOutOfStock],
   execution: "SHARED_ASYNC",
-  deadline: Duration.days(1),
+  deadline: RunDeadline.after(Duration.days(1)),
 });
 
 type ProcessOrderResult = WorkflowResult<Stock, h.infer<typeof OrderOutOfStock>>;
@@ -92,7 +93,7 @@ export const restockAll = defineGraph({
   input: Orders,
   output: Stock,
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
 });
 
 export const restockAllBody = implement(restockAll, {

@@ -171,7 +171,7 @@ async def _sr_double(attempt: perennial.AsyncAttempt, x: int) -> perennial.TaskR
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _sr_child(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[int]:
@@ -189,7 +189,7 @@ class _SrIn:
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
     other_targets=(_sr_double, _sr_child),
 )
@@ -213,7 +213,7 @@ async def _sr_parent(ctx: perennial.AsyncWorkflowContext, data: _SrIn) -> perenn
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
     check_inputs=(_SrIn(mode='GRAPH'),),
 )
@@ -248,7 +248,7 @@ async def _sr_limited(attempt: perennial.AsyncAttempt, x: int) -> perennial.Task
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
     run_limit=_CAP_CHILD,
 )
@@ -262,7 +262,7 @@ async def _sr_limited_child(ctx: perennial.AsyncWorkflowContext, x: int) -> pere
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
     other_targets=(_sr_limited, _sr_limited_child),
 )
@@ -299,7 +299,7 @@ class _SrLateIn:
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
     check_inputs=(_SrLateIn(late_at=datetime(2100, 1, 1, tzinfo=timezone.utc)),),
 )

@@ -25,7 +25,7 @@ Each start and each item take these options:
 
 | Option | Meaning |
 |--------|---------|
-| `deadline` | A length of time above 0, counted from the due time of the run. It replaces the deadline of the definition. |
+| `deadline` | A length of time above 0, counted from the due time of the run. It replaces the deadline of the definition. Omitted, the run has the deadline of the definition. A start cannot ask for no deadline: only a definition says that. |
 | `delay` | A length of time from now, or a point in time. The run is not due before. |
 | `priority` | 1 to 100. 1 is the highest. It orders the wake-ups of the run. The default is the priority of the queue. |
 | `retention` | How long the records of the run, its steps and its child runs stay after the end. The default is the retention of the definition. |
@@ -117,7 +117,7 @@ class Go(Signal):
     "waiter",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     signals=(Go,),
 )
 async def waiter(ctx: AsyncWorkflowContext, input: str) -> WorkflowResult[str]:
@@ -128,7 +128,7 @@ async def waiter(ctx: AsyncWorkflowContext, input: str) -> WorkflowResult[str]:
             return Ok(f"{input} timed out")
 
 
-@perennial.durable_function("buggy", version=1, execution=Execution.SHARED, deadline=timedelta(hours=1))
+@perennial.durable_function("buggy", version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(hours=1)))
 async def buggy(ctx: AsyncWorkflowContext, input: str) -> WorkflowResult[str]:
     raise ValueError(f"cannot handle {input}")
 
@@ -333,7 +333,7 @@ The detail of a changed input names the fields that changed, that are new and th
 
 ## Deadlines
 
-A workflow definition has a `deadline`: a `timedelta` from the due time of a run, or `None` as a written choice for no deadline. A run that is open at its deadline ends `DEADLINE_PASSED`. Its open steps are cancelled. A child that `start_child` started with `when_parent_ends=ChildAtParentEnd.KEEP_RUNNING` keeps running, and each other open child is cancelled. A start can replace the deadline for one run: `app.start(workflow, input, deadline=timedelta(...))`.
+A workflow definition has a `deadline`: `RunDeadline.after(timedelta)`, counted from the due time of a run, or `RunDeadline.NO_DEADLINE`. A run that is open at its deadline ends `DEADLINE_PASSED`. Its open steps are cancelled. A child that `start_child` started with `when_parent_ends=ChildAtParentEnd.KEEP_RUNNING` keeps running, and each other open child is cancelled. A start can replace the deadline for one run: `app.start(workflow, input, deadline=timedelta(...))`.
 
 A task step has its own `timeout` for each attempt and an optional `start_by` for the start of an attempt. A `WhenFull.WAIT` run limit needs a finite workflow deadline.
 
@@ -427,7 +427,7 @@ async def report_import(
     "import_file",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     end_hooks=(EndHook.task(report_import, start_within=timedelta(minutes=10)),),
 )
 async def import_file(ctx: AsyncWorkflowContext, input: ImportInput) -> WorkflowResult[int, EmptyFile]:

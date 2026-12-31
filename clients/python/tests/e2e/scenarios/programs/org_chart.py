@@ -98,7 +98,7 @@ def program(mode: Mode) -> Program:
     visit = _stamp_task('cmp07_visit', 'visit', execution)
     stamp = _stamp_task('cmp07_stamp', 'stamp', execution)
 
-    @perennial.durable_function('cmp07_walk', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('cmp07_walk', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def walk(ctx: perennial.AsyncWorkflowContext, value: Walk) -> perennial.WorkflowResult[Depth]:
         match await ctx.run_step(visit, Stamp(key=f'{value.label}:{value.level}')):
             case perennial.NotCompleted() as failure:
@@ -146,7 +146,7 @@ def _chain_definition(
     body.__annotations__ = {'ctx': perennial.AsyncWorkflowContext, 'value': input_type, 'return': perennial.WorkflowResult[Done]}
     hooks = () if hook_target is None else (perennial.EndHook.workflow(hook_target),)
     return perennial.durable_function(
-        f'cmp07_chain_{level}', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, end_hooks=hooks
+        f'cmp07_chain_{level}', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), end_hooks=hooks
     )(body)
 
 

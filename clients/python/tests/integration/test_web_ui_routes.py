@@ -48,7 +48,7 @@ async def _fails(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskR
     'web_graph',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=30),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=30)),
     retention=perennial.Retention.days(7),
     check_inputs=(Num(n=1),),
 )

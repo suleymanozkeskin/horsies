@@ -141,7 +141,7 @@ type WorkflowBody = Callable[[AsyncWorkflowContext, int], Awaitable[WorkflowResu
 
 def make_workflow(name: str, body: WorkflowBody, version: int = 1, **options) -> perennial.AnyWorkflow:
     """A durable function on the shared seats with the usual deadline; `options` replace the defaults."""
-    options.setdefault('deadline', WORKFLOW_DEADLINE)
+    options.setdefault('deadline', perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     return perennial.durable_function(name, version=version, execution=Execution.SHARED, **options)(body)
 
 
@@ -221,19 +221,19 @@ def workflow_steps_per_segment_zero() -> Extra:
 
 
 def workflow_deadline_zero() -> Extra:
-    return one_workflow(make_workflow('inv_flow', plain_body, deadline=timedelta(0)))
+    return one_workflow(make_workflow('inv_flow', plain_body, deadline=perennial.RunDeadline.after(timedelta(0))))
 
 
 def workflow_with_a_wait_limit_and_no_deadline() -> Extra:
     limit = RunLimit('inv_limit', initial_max_open=1, when_full=WhenFull.WAIT)
-    return one_workflow(make_workflow('inv_flow', plain_body, deadline=None, run_limit=limit.per_creating_run()))
+    return one_workflow(make_workflow('inv_flow', plain_body, deadline=perennial.RunDeadline.NO_DEADLINE, run_limit=limit.per_creating_run()))
 
 
 def workflow_listed_under_two_forms() -> Extra:
     task = make_task('inv_task', Retry.none())
 
     @perennial.graph(
-        'inv_flow', version=2, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,), other_targets=(task,)
+        'inv_flow', version=2, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=(1,), other_targets=(task,)
     )
     def as_graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
         node = g.task('n', task, value)
@@ -627,7 +627,7 @@ def graph_waits_for_a_signal_it_does_not_declare() -> Extra:
 
     task = make_task('inv_task', Retry.none())
 
-    @perennial.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
+    @perennial.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=(1,))
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
         wait = g.signal_wait('w', Note, until=timedelta(minutes=1))
         node = g.task('n', task, value, waits_for=AllOf(wait))
@@ -646,7 +646,7 @@ def graph_waits_with_a_match_key(rule: perennial.MatchKey, match_key: str | None
         text: str
 
     @perennial.graph(
-        'inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,), signals=(Note,)
+        'inv_graph', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=(1,), signals=(Note,)
     )
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
         wait = g.signal_wait('w', Note, until=timedelta(minutes=1), match_key=match_key)
@@ -667,7 +667,7 @@ def graph_waits_with_a_match_key_that_the_signal_does_not_take() -> Extra:
 def graph_names_an_unlisted_task() -> Extra:
     unlisted = make_task('inv_unlisted', Retry.none())
 
-    @perennial.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
+    @perennial.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=(1,))
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
         node = g.task('n', unlisted, value)
         return g.end(output=node, completes_when=AllOf(node))
@@ -680,7 +680,7 @@ def graph_picks_a_task_outside_its_candidates() -> Extra:
     other = make_task('inv_other', Retry.none())
 
     @perennial.graph(
-        'inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,), other_targets=(task,)
+        'inv_graph', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=(1,), other_targets=(task,)
     )
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
         picked = task
@@ -694,7 +694,7 @@ def graph_picks_a_task_beside_its_other_targets() -> Extra:
     task = make_task('inv_task', Retry.none())
 
     @perennial.graph(
-        'inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,), other_targets=(task,)
+        'inv_graph', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=(1,), other_targets=(task,)
     )
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
         picked = task
@@ -708,7 +708,7 @@ def graph_publishes_a_value_it_does_not_declare() -> Extra:
     task = make_task('inv_task', Retry.none())
     published = PublishedValue('inv_value', int)
 
-    @perennial.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
+    @perennial.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=(1,))
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
         node = g.task('n', task, value, publish_as=published)
         return g.end(output=node, completes_when=AllOf(node))
@@ -720,7 +720,7 @@ def graph_sleeps_longer_than_its_deadline() -> Extra:
     task = make_task('inv_task', Retry.none())
 
     @perennial.graph(
-        'inv_graph', version=1, execution=Execution.SHARED, deadline=timedelta(minutes=1), check_inputs=(1,), other_targets=(task,)
+        'inv_graph', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(minutes=1)), check_inputs=(1,), other_targets=(task,)
     )
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
         nap = g.sleep('s', timedelta(minutes=2))
@@ -731,7 +731,7 @@ def graph_sleeps_longer_than_its_deadline() -> Extra:
 
 
 def graph_that_starts_itself_without_waiting() -> Extra:
-    @perennial.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
+    @perennial.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=(1,))
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
         again = g.child('again', graph, value)
         return g.end(output=again, completes_when=AllOf(again))
@@ -742,7 +742,7 @@ def graph_that_starts_itself_without_waiting() -> Extra:
 def graph_reads_a_value_in_a_condition() -> Extra:
     task = make_task('inv_task', Retry.none())
 
-    @perennial.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
+    @perennial.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=(1,))
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
         node = g.task('n', task, value)
         if node.value():
@@ -755,7 +755,7 @@ def graph_reads_a_value_in_a_condition() -> Extra:
 def graph_reads_the_clock() -> Extra:
     task = make_task('inv_task', Retry.none())
 
-    @perennial.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
+    @perennial.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=(1,))
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
         _ = time.time()
         node = g.task('n', task, value)
@@ -768,13 +768,13 @@ def graph_waits_for_a_node_of_another_builder() -> Extra:
     task = make_task('inv_task', Retry.none())
     donated: list[object] = []
 
-    @perennial.graph('inv_donor', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
+    @perennial.graph('inv_donor', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=(1,))
     def donor(g: GraphBuilder, value: int) -> GraphEnd[int]:
         node = g.task('n', task, value)
         donated.append(node)
         return g.end(output=node, completes_when=AllOf(node))
 
-    @perennial.graph('inv_thief', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
+    @perennial.graph('inv_thief', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=(1,))
     def thief(g: GraphBuilder, value: int) -> GraphEnd[int]:
         node = g.task('m', task, value, waits_for=AllOf(donated[0]))  # pyright: ignore[reportArgumentType]  # SAFETY: the definition is invalid on purpose: the test gives it to the check, which must refuse it
         return g.end(output=node, completes_when=AllOf(node))
@@ -852,7 +852,7 @@ def graph_check_input_that_does_not_encode() -> Extra:
     task = make_task('inv_task', Retry.none())
 
     @perennial.graph(  # pyright: ignore[reportArgumentType]  # SAFETY: the definition is invalid on purpose: the test gives it to the check, which must refuse it
-        'inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1, NotJson()), other_targets=(task,)
+        'inv_graph', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=(1, NotJson()), other_targets=(task,)
     )
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:  # pyright: ignore[reportArgumentType]  # SAFETY: the definition is invalid on purpose: the test gives it to the check, which must refuse it
         node = g.task('n', task, value)
@@ -880,7 +880,7 @@ def body_picks_a_task_beside_its_other_targets() -> Extra:
         return Ok(value)
 
     flow = perennial.durable_function(
-        'inv_flow', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, other_targets=(task,)
+        'inv_flow', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), other_targets=(task,)
     )(body)
     return Extra((task,), (flow,))
 
@@ -914,7 +914,7 @@ def body_leaves_a_stop_request_unread() -> Extra:
 def graph_cleans_up_behind_a_node_that_must_complete() -> Extra:
     task = make_task('inv_task', Retry.none())
 
-    @perennial.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
+    @perennial.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=(1,))
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
         work = g.task('work', task, value)
         cleanup = g.task('cleanup', task, value, waits_for=AllOf(work.ended()))

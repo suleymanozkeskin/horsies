@@ -69,7 +69,7 @@ def _definitions(default_retention: Retention = Retention.days(7)) -> Definition
         _ = attempt
         return Ok(value)
 
-    @perennial.durable_function('plain_flow', version=1, execution=Execution.SHARED, deadline=timedelta(minutes=5))
+    @perennial.durable_function('plain_flow', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(minutes=5)))
     async def plain_flow(ctx: AsyncWorkflowContext, value: int) -> WorkflowResult[int]:
         _ = ctx
         return Ok(value)

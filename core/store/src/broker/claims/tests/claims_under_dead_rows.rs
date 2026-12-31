@@ -135,7 +135,7 @@ async fn prepare_the_claim(client: &tokio_postgres::Client) {
     client
         .batch_execute(&format!(
             "PREPARE claim (int4[], int2[], int2[], int4[], int4, int4, int8, int2[], int4[], \
-                            int2[], int4[], int2[], int2[], int2[], int2, bool, uuid[]) AS {}",
+                            int2[], int4[], int2[], int2[], int2[], int2, bool, uuid[], timestamptz) AS {}",
             CLAIM_ATTEMPTS_SIMPLE.sql()
         ))
         .await
@@ -189,7 +189,7 @@ async fn a_claim_gets_no_index_entry_of_a_task_that_ended() {
     let entries = entries_after_each_round(
         &client,
         &format!("{KEPT_SESSION_SETUP_SQL}; {COSTS_FOR_A_BITMAP_SCAN}"),
-        &claim_values(fx.ids.worker_id),
+        &claim_values(registration_of(&fx.core, fx.ids.worker_id).await),
     )
     .await;
     assert!(
@@ -217,7 +217,7 @@ async fn entries_through_a_pooler(url_of: fn(TransactionEntries) -> String) -> V
     entries_after_each_round(
         &client,
         &format!("{COSTS_FOR_A_BITMAP_SCAN}; SET enable_seqscan = off"),
-        &claim_values(fx.ids.worker_id),
+        &claim_values(registration_of(&fx.core, fx.ids.worker_id).await),
     )
     .await
 }
@@ -278,8 +278,8 @@ async fn a_claim_at_a_full_cluster_limit_reads_no_queue() {
         .batch_execute(NO_AUTOVACUUM)
         .await
         .expect("no vacuum of the queue");
-    let asks_for_the_look =
-        claim_values(fx.ids.worker_id).replace(", NULL, false,", ", NULL, true,");
+    let asks_for_the_look = claim_values(registration_of(&fx.core, fx.ids.worker_id).await)
+        .replace(", NULL, false,", ", NULL, true,");
     client
         .batch_execute(&format!(
             "{KEPT_SESSION_SETUP_SQL}; \
@@ -288,7 +288,7 @@ async fn a_claim_at_a_full_cluster_limit_reads_no_queue() {
              INSERT INTO perennial.perennial_queue_permit_stripes \
                  (pool_id, stripe, capacity, free) VALUES (900, 0, 1, 0); \
              PREPARE claim (int4[], int2[], int2[], int4[], int4, int4, int8, int2[], int4[], \
-                            int2[], int4[], int2[], int2[], int2[], int2, bool, uuid[]) AS {}",
+                            int2[], int4[], int2[], int2[], int2[], int2, bool, uuid[], timestamptz) AS {}",
             CLAIM_ATTEMPTS_SIMPLE.sql()
         ))
         .await
@@ -409,7 +409,7 @@ async fn a_queue_with_dead_entries(url: &str) -> (tokio_postgres::Client, tokio_
              INSERT INTO perennial.perennial_queue_permit_stripes \
                  (pool_id, stripe, capacity, free) VALUES (900, 0, 1, 1); \
              PREPARE claim (int4[], int2[], int2[], int4[], int4, int4, int8, int2[], int4[], \
-                            int2[], int4[], int2[], int2[], int2[], int2, bool, uuid[]) AS {}",
+                            int2[], int4[], int2[], int2[], int2[], int2, bool, uuid[], timestamptz) AS {}",
             CLAIM_ATTEMPTS_SIMPLE.sql()
         ))
         .await
@@ -425,7 +425,8 @@ async fn a_queue_with_dead_entries(url: &str) -> (tokio_postgres::Client, tokio_
 async fn the_look_of_a_claim_reads_few_pages_of_each_route_beside_dead_entries() {
     let fx = TaskSendFixture::new().await;
     let (client, old_snapshot) = a_queue_with_dead_entries(fx.pool.url()).await;
-    let values = claim_values(fx.ids.worker_id).replace(", NULL, false,", ", NULL, true,");
+    let values = claim_values(registration_of(&fx.core, fx.ids.worker_id).await)
+        .replace(", NULL, false,", ", NULL, true,");
 
     let plan = measured_plan(&client, &format!("EXECUTE claim ({values})")).await;
     let mut looks = Vec::new();

@@ -177,7 +177,7 @@ def program(mode: Mode) -> Program:
     if mode.blocking:
 
         @perennial.durable_function(
-            'sig01_ticket', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+            'sig01_ticket', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
             signals=(CustomerReply, CustomerNote),
         )
         def ticket(ctx: perennial.WorkflowContext, value: TicketIn) -> perennial.WorkflowResult[Transcript, NoReply]:
@@ -201,7 +201,7 @@ def program(mode: Mode) -> Program:
             return perennial.Ok(Transcript(ticket_id=value.ticket_id, texts=tuple(texts)))
 
         @perennial.durable_function(
-            'sig01_take_notes', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+            'sig01_take_notes', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
             signals=(CustomerNote, CustomerReply),
         )
         def take_notes(ctx: perennial.WorkflowContext, value: NotesIn) -> perennial.WorkflowResult[Notes, NoReply]:
@@ -222,7 +222,7 @@ def program(mode: Mode) -> Program:
     else:
 
         @perennial.durable_function(
-            'sig01_ticket', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+            'sig01_ticket', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
             signals=(CustomerReply, CustomerNote),
         )
         async def ticket(
@@ -248,7 +248,7 @@ def program(mode: Mode) -> Program:
             return perennial.Ok(Transcript(ticket_id=value.ticket_id, texts=tuple(texts)))
 
         @perennial.durable_function(
-            'sig01_take_notes', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+            'sig01_take_notes', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
             signals=(CustomerNote, CustomerReply),
         )
         async def take_notes(

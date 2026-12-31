@@ -239,7 +239,7 @@ pub(super) async fn cancel_a_task_run(
         CancelTaskRunOutcome::AlreadyEnded { .. } => TaskAnswer::AlreadyEnded,
         CancelTaskRunOutcome::TaskRunIsStepOfWorkflowRun { .. } => TaskAnswer::StepOfAWorkflowRun,
         other @ (CancelTaskRunOutcome::AlreadyApplied { .. }
-        | CancelTaskRunOutcome::TaskAbsent
+        | CancelTaskRunOutcome::TaskAbsent { .. }
         | CancelTaskRunOutcome::CommandOnOwnRun
         | CancelTaskRunOutcome::CommandIdReused { .. }
         | CancelTaskRunOutcome::RequestRecordLostToRetention { .. }

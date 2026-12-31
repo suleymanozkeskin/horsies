@@ -80,7 +80,7 @@ class ReturnDecision(Signal):
     'returns_review',
     version=1,
     execution=Execution.SHARED,
-    deadline=WORKFLOW_DEADLINE,
+    deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
     signals=(ReturnDecision,),
     published=(REVIEW_STAGE,),
 )

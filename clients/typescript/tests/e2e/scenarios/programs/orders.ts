@@ -20,6 +20,7 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
   type WorkflowResult,
 } from "../../../../perennial/src/index.ts";
@@ -165,7 +166,7 @@ export function program(mode: Mode): Program {
     output: h.object({ orderId: h.string() }),
     errors: [PaymentExpired, ShippingFailed],
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [PaymentConfirmed],
   });
@@ -341,7 +342,7 @@ export function program(mode: Mode): Program {
     output: h.object({ orderId: h.string() }),
     errors: [ShippingFailed],
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     signals: [PaymentConfirmed],
     otherTargets: [openStep],
     retention: RETENTION,

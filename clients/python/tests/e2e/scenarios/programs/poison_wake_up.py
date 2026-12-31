@@ -88,7 +88,7 @@ def program(mode: Mode) -> Program:
             ledger.apply_effect('finish', value.label, facts_of(attempt))
             return perennial.Ok(Done(label=value.label))
 
-        @perennial.durable_function('flt06_poison', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('flt06_poison', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         def poison(ctx: perennial.WorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
             failure: Any = None
             for _ in range(POISON_TRIES):
@@ -99,7 +99,7 @@ def program(mode: Mode) -> Program:
                         failure = failed
             return failure
 
-        @perennial.durable_function('flt06_neighbour', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('flt06_neighbour', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         def neighbour(ctx: perennial.WorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
             held: Any = None
             for _ in range(NEIGHBOUR_TRIES):
@@ -140,7 +140,7 @@ def program(mode: Mode) -> Program:
             await ledger.apply_effect_async('finish', value.label, facts_of(attempt))
             return perennial.Ok(Done(label=value.label))
 
-        @perennial.durable_function('flt06_poison', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('flt06_poison', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         async def poison(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
             failure: Any = None
             for _ in range(POISON_TRIES):
@@ -151,7 +151,7 @@ def program(mode: Mode) -> Program:
                         failure = failed
             return failure
 
-        @perennial.durable_function('flt06_neighbour', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('flt06_neighbour', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         async def neighbour(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
             held: Any = None
             for _ in range(NEIGHBOUR_TRIES):

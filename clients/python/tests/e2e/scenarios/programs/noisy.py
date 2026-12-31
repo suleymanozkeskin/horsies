@@ -221,7 +221,7 @@ def program(mode: Mode, drain: DrainTimes = CATALOG_DRAIN) -> Program:
 
     if mode.blocking:
 
-        @perennial.durable_function('mod02_watch', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('mod02_watch', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         def watch(ctx: perennial.WorkflowContext, value: Hold) -> perennial.WorkflowResult[Watched]:
             pending = ctx.start_step(held_step, value)
             inline = inline_result(ctx.run_inline_step(held_inline, value))
@@ -234,7 +234,7 @@ def program(mode: Mode, drain: DrainTimes = CATALOG_DRAIN) -> Program:
 
     else:
 
-        @perennial.durable_function('mod02_watch', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('mod02_watch', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         async def watch(ctx: perennial.AsyncWorkflowContext, value: Hold) -> perennial.WorkflowResult[Watched]:
             pending = await ctx.start_step(held_step, value)
             inline = inline_result(await ctx.run_inline_step(held_inline, value))

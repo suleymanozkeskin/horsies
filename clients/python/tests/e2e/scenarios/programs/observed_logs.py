@@ -65,7 +65,7 @@ def program() -> Program:
         await asyncio.sleep(SLOW_SLEEP.total_seconds())
         return perennial.Ok(LogOut(label=value.label, timed_out=False))
 
-    @perennial.durable_function('e13p_duty', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('e13p_duty', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def duty(ctx: perennial.AsyncWorkflowContext, value: LogIn) -> perennial.WorkflowResult[LogOut]:
         match await ctx.run_step(slow, value):
             case perennial.Completed(done):
@@ -86,7 +86,7 @@ class HeldProgram:
 @functools.cache
 def held_program() -> HeldProgram:
     @perennial.durable_function(
-        'e13p_held', version=1, execution=Mode.ISOLATED.execution, deadline=WORKFLOW_DEADLINE
+        'e13p_held', version=1, execution=Mode.ISOLATED.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE)
     )
     async def held(ctx: perennial.AsyncWorkflowContext, value: LogIn) -> perennial.WorkflowResult[LogOut]:
         _ = ctx

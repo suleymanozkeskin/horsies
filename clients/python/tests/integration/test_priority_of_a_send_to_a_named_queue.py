@@ -32,7 +32,7 @@ async def bulk_work(attempt: perennial.AsyncAttempt, number: int) -> perennial.T
 
 
 @perennial.durable_function(
-    'named_queue_sender', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(hours=1), retention=WEEK
+    'named_queue_sender', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(hours=1)), retention=WEEK
 )
 async def sender(ctx: perennial.AsyncWorkflowContext, number: int) -> perennial.WorkflowResult[list[str]]:
     """Sends `work` to `BULK`, with no key and with the `KEY` that the app has used: the ids of the new run and of the

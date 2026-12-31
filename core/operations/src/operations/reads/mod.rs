@@ -51,6 +51,8 @@ pub mod target;
 pub mod task_wait;
 pub mod workflow_wait;
 
+pub(crate) use convert::task_absent_failure;
+
 #[cfg(any(test, feature = "test-support"))]
 pub mod tests;
 

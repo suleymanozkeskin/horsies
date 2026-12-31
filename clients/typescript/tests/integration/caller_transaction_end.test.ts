@@ -203,9 +203,11 @@ describe("a connection that already has an open transaction", () => {
         let ran = false;
 
         const call = async (): Promise<void> => {
-          await rt.app.inTransaction(connectionOf(pg), async () => {
-            ran = true;
-          });
+          ignore(
+            await rt.app.inTransaction(connectionOf(pg), async () => {
+              ran = true;
+            }),
+          );
         };
 
         await pg.query("BEGIN");
