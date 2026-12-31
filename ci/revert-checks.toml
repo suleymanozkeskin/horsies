@@ -3638,3 +3638,12 @@ replace = "        {\n            self.note_wake_up_claim_reconcile_needed();"
 command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::a_lock_of_another_session_costs_the_stop_one_wait_and_the_claim_passes_one --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-past-day-that-nobody-named-is-left-and-not-refused"
+file = "core/store/src/broker/schedules/over_days.rs"
+find = 'Self::Open { runs, .. } => !runs.contains(run),'
+replace = 'Self::Open { .. } => false,'
+command = 'cargo test -p perennial-core-store --lib -- broker::schedules::day_storage_tests::a_day_that_another_scheduler_moved_on_to_is_left_and_not_refused --exact'
+expect = "fail"
+timeout_minutes = 45
