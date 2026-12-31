@@ -1594,6 +1594,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunDeadline,
   defineDurableFunction,
   definePublishedValue,
   defineSignal,
