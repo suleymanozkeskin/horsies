@@ -1372,6 +1372,8 @@ fn a_pooled_session_without_a_planner_setting_of_the_core_has_a_finding() {
 /// The URLs alone decide this finding: a local server and a verified one have none.
 #[test]
 fn a_remote_server_that_no_connection_verifies_has_a_finding_for_its_url() {
+    use crate::check::CheckProblemCode;
+
     let codes = |url: &str| -> Vec<(CheckProblemCode, String)> {
         super::servers::server_identity_findings(&config_of(url))
             .map(|finding| super::live_problems_of(&finding, &super::LiveSites::empty()))
