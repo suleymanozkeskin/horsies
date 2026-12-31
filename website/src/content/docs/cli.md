@@ -31,6 +31,22 @@ Each command takes the locator of an app: `module:attribute`. The attribute is a
 - The variable is an `AsyncPerennial` or a `Perennial`. `check` also takes a `Definitions`, with no database check.
 - A module that raises on import, or a missing module or variable, gives the line `APP_IMPORT_RAISED: <cause>` on stderr. When the module raises, its traceback stands before that line. The exit code is 6.
 
+The locator can also name a function of the module. The command calls it with no argument, and the function returns the result of `AsyncPerennial.create` or `Perennial.create`:
+
+```python
+def build_app() -> Ok[AsyncPerennial] | Err[InvalidConfig]:
+    return AsyncPerennial.create(DEFINITIONS, database=DATABASE, worker=WORKER)
+```
+
+```bash
+perennial check app:build_app
+perennial worker app:build_app
+```
+
+- Use this form when the configuration can be refused. The module does not raise, so `check` and `worker` print each problem with its place and its fix. `check` and `installation reset` then exit with 8, and `worker` exits with 1.
+- Each child process of the worker calls the function too. One process calls it once.
+- A function that returns another value, or a coroutine, is refused: 64 for `check` and `installation reset`, 1 for `worker`. An exception of the function is an exception of the import.
+
 ## Exit Codes
 
 A number has one meaning, whichever command gives it. A supervisor or a CI job can read the number alone.
@@ -45,7 +61,7 @@ A number has one meaning, whichever command gives it. A supervisor or a CI job c
 | 5 | The liveness watchdog stopped the worker. | `worker` |
 | 6 | The import of the app failed. | `worker`, `check`, `installation reset` |
 | 7 | The check listed findings only. | `check` |
-| 8 | The check listed at least one problem. | `check` |
+| 8 | The check listed at least one problem, or the function of the locator refused the app. | `check`, `installation reset` |
 | 64 | The arguments are wrong (all commands), or `check` or `installation reset` does not take the object of the locator. | all |
 | 70 | A defect ended the command. The traceback is on stderr. | `worker`, `check` |
 
@@ -77,7 +93,7 @@ The [exit code](#exit-codes) comes from `WorkerExitCode` (`WORKER_EXIT_CODE_NUMB
 | `WorkerExitCode` | Exit code | Output |
 |------------------|-----------|--------|
 | `STOPPED` | 0 | The line above on stdout. |
-| `CONFIG_INVALID` | 1 | `worker refused (<CODE>): <detail>` on stderr, or `worker requires AsyncPerennial or Perennial app, got <type>`. |
+| `CONFIG_INVALID` | 1 | The problems of a refused app or `worker refused (<CODE>): <detail>` on stderr, or `worker requires AsyncPerennial or Perennial app, got <type>`. |
 | `WORKER_CONFIG_MISSING` | 2 | `worker refused (<CODE>): <detail>` on stderr. |
 | `DEPLOYMENT_PROBLEM` | 3 | `worker refused (<CODE>): <detail>` on stderr. A stored schema that serves only newer builds, and child processes that cannot start, give it at start or while the worker runs. |
 | `DATABASE_UNREACHABLE` | 4 | `worker transient error (<CODE>): <detail>` on stderr. |

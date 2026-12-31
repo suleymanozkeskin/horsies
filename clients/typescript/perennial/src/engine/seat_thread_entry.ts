@@ -5,6 +5,7 @@
 
 import { pathToFileURL } from "node:url";
 
+import { appCreatedBy, isFunction } from "./created_app.ts";
 import { PerennialDefect } from "./results.ts";
 import { readSeatArgv, readSeatMarker, readSeatTarget, type SeatTarget } from "./seat_marker.ts";
 
@@ -12,12 +13,30 @@ interface ServingApp {
   serve(): Promise<unknown>;
 }
 
+/** The app that the exported function `build` of the module creates for this thread. Defect: the child got an app from the
+ * same function, and this thread did not. */
+function appOfFunction(build: () => unknown, modulePath: string): ServingApp {
+  const created = appCreatedBy(build);
+
+  switch (created.kind) {
+    case "CREATED":
+      return created.app;
+    case "REFUSED":
+      throw new PerennialDefect("seatWorkerEntry", `the function of ${modulePath} refused the app: ${created.refusal.detail}`);
+    case "NO_CREATE_RESULT":
+      throw new PerennialDefect("seatWorkerEntry", `the function of ${modulePath} returned ${created.returned}, not the result of Perennial.create`);
+    default:
+      return created satisfies never;
+  }
+}
+
 async function loadSeatTarget(target: SeatTarget): Promise<never> {
   switch (target.kind) {
     case "MODULE_APP": {
       // SAFETY: the module namespace is an object of exports; the named export is checked below.
       const mod = (await import(pathToFileURL(target.modulePath).href)) as Record<string, unknown>;
-      const app = mod[target.appName];
+      const exported = mod[target.appName];
+      const app = isFunction(exported) ? appOfFunction(exported, target.modulePath) : exported;
 
       // SAFETY: this boundary reads the export of a user module; the null check runs before the method check.
       if (app === null || app === undefined || typeof (app as Partial<ServingApp>).serve !== "function") {

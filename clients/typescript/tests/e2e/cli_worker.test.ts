@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
 
-import { Definitions, Perennial } from "../../perennial/src/index.ts";
+import { Definitions, defineTask, Duration, h, implement, ok, Perennial, Retention } from "../../perennial/src/index.ts";
 import { BIN_PATH, DEFAULT_TASKS_SOURCE, endedWithin, PERENNIAL_INDEX_URL, spawnWorker, TS_ROOT, untilLive, workerModuleSource } from "../support/cli_worker.ts";
 import { adminDatabaseUrl, withTempDatabase } from "../support/pg.ts";
 
@@ -214,6 +214,84 @@ describe("the worker command: a module that raises when it is imported", () => {
 
         assert.deepEqual(end, { code: 6, signal: null }, worker.stderr());
         assert.match(worker.stderr(), /^Error: the module raised\n {4}at .*worker_module\.ts:1:\d+\)?\nAPP_IMPORT_RAISED: the module raised\n$/u);
+      });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+/** A module whose function `buildApp` creates an app with one SHARED_THREAD task on the queue `queue`. */
+function functionModuleSource(queue: string): string {
+  return [
+    `import { Definitions, defineTask, Duration, h, implement, ok, Perennial, Retention } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
+    `const task = defineTask({ name: "cli_function_task", input: h.int(), output: h.int(), execution: "SHARED_THREAD", timeout: Duration.seconds(10), retention: Retention.days(1), queue: { name: ${JSON.stringify(queue)} } });`,
+    `const definitions = Definitions({ tasks: [implement(task, async (_attempt, value) => ok(value + 1))] });`,
+    `export function buildApp() {`,
+    `  return Perennial.create(definitions, {`,
+    `    database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "postgresql://nobody@127.0.0.1:1/none" },`,
+    `    worker: { name: "cli-function-worker", sharedThread: { count: 1, seatsPerProcess: 1, maxDrainTime: Duration.seconds(5) }, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(10) },`,
+    `  });`,
+    `}`,
+    "",
+  ].join("\n");
+}
+
+describe("the check and the worker command: a locator to a function that returns the result of create", () => {
+  test("a refused app prints its problems: check exits with 8, and worker with 1", { timeout: TEST_TIMEOUT_MS }, () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "perennial-cli-function-"));
+
+    try {
+      const modulePath = path.join(directory, "refused_module.ts");
+
+      writeFileSync(modulePath, functionModuleSource(""), "utf8");
+
+      for (const [command, exitStatus] of [["check", 8], ["worker", 1]] as const) {
+        const result = spawnSync(process.execPath, [BIN_PATH, command, `${modulePath}:buildApp`], { cwd: TS_ROOT, encoding: "utf8", timeout: 30_000 });
+
+        assert.equal(result.status, exitStatus, result.stderr);
+        assert.match(result.stderr, /^\[PROBLEM\] NAME_INVALID \(/mu);
+        assert.match(result.stderr, /^ {2}= fix: /mu);
+        assert.doesNotMatch(result.stderr, /APP_IMPORT_RAISED/u);
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("the worker, its child process and the thread seat of the child each create the app, and a task runs", { timeout: TEST_TIMEOUT_MS }, async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "perennial-cli-function-"));
+
+    try {
+      await withTempDatabase("cli_function", async (databaseUrl) => {
+        const modulePath = path.join(directory, "created_module.ts");
+
+        writeFileSync(modulePath, functionModuleSource("default"), "utf8");
+
+        const task = defineTask({ name: "cli_function_task", input: h.int(), output: h.int(), execution: "SHARED_THREAD", timeout: Duration.seconds(10), retention: Retention.days(1) });
+        const client = Perennial.create(Definitions({ tasks: [implement(task, async (_attempt, value) => ok(value))] }), { database: { url: databaseUrl } });
+
+        assert.ok(client.kind === "OK");
+
+        const worker = spawnWorker([BIN_PATH, "worker", `${modulePath}:buildApp`], databaseUrl);
+
+        try {
+          await untilLive(client.value, worker.stderr);
+
+          const sent = await client.value.send(task, 41);
+
+          assert.ok(sent.kind === "SENT", JSON.stringify(sent));
+
+          const waited = await client.value.wait(sent.run, { maxWait: Duration.seconds(20) });
+
+          assert.ok(waited.kind === "COMPLETED", `${JSON.stringify(waited)}\n${worker.stderr()}`);
+          assert.equal(waited.value, 42);
+          worker.child.kill("SIGTERM");
+          assert.deepEqual(await endedWithin(worker.ended), { code: 0, signal: null }, worker.stderr());
+        } finally {
+          worker.child.kill("SIGKILL");
+          await client.value.close();
+        }
       });
     } finally {
       rmSync(directory, { recursive: true, force: true });

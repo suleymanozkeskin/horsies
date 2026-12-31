@@ -25,6 +25,7 @@ pytestmark = [pytest.mark.e2e, pytest.mark.skipif(sys.platform != 'linux', reaso
 
 APP: Final = 'tests.e2e.preload_apps:app'
 SHARED_APP: Final = 'tests.e2e.preload_apps:shared_app'
+SHARED_APP_OF_A_FUNCTION: Final = 'tests.e2e.preload_apps:build_shared_app'
 APP_WITH_A_THREAD: Final = 'tests.e2e.preload_apps:app_with_a_thread'
 APP_OF_NEW_PROCESSES: Final = 'tests.e2e.preload_apps:app_of_new_processes'
 DEPLOYMENT_PROBLEM_EXIT_CODE: Final = 3
@@ -92,6 +93,15 @@ async def test_with_the_app_in_the_preload_process_the_children_share_its_import
         preload_pid = _preload_pid(worker.pid)
     assert seen.frozen_objects > 0, 'the child was started with exec'
     assert (seen.app_imported_by, seen.parent_pid) == (preload_pid, worker.pid)
+
+
+@pytest.mark.asyncio
+async def test_the_children_share_the_app_that_the_function_of_the_locator_created_in_the_preload_process(db_url: str) -> None:
+    async with running_worker(SHARED_APP_OF_A_FUNCTION, db_url) as worker, producer(preload_apps.DEFINITIONS, db_url) as app:
+        await wait_for_live_worker(app)
+        seen = await _report(app)
+        preload_pid = _preload_pid(worker.pid)
+    assert (seen.app_built_by, seen.parent_pid) == ([preload_pid], worker.pid)
 
 
 @pytest.mark.asyncio
