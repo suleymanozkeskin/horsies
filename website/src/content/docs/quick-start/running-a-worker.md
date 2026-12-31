@@ -10,6 +10,8 @@ tags: [quickstart, worker, execution mode, cli]
 
 A worker is a process that claims runs from the database and executes them in child processes. A `Worker` value describes the child processes. `perennial worker` runs it.
 
+Use a new folder with the setup of [Getting Started](/perennial/quick-start/getting-started/), and stop the worker of the last page with Ctrl+C: this page writes its own `tasks.py` and `app.py`.
+
 ## Execution Modes and Child Processes
 
 A task declares where it runs with `execution=` and the kind of its body.
@@ -79,6 +81,7 @@ from perennial import (
     AsyncPerennial,
     Database,
     Err,
+    InvalidConfig,
     IsolatedProcesses,
     Ok,
     SharedAsyncProcesses,
@@ -96,19 +99,12 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncPerennial:
-    match AsyncPerennial.create(
+def build_app() -> Ok[AsyncPerennial] | Err[InvalidConfig]:
+    return AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
-    ):
-        case Ok(app):
-            return app
-        case Err(error):
-            raise SystemExit(f"invalid Perennial config: {error.problems}")
-
-
-app = build_app()
+    )
 ```
 
 This worker starts one shared child with 16 async seats, one shared child with 4 thread seats, and 2 isolated children. `fetch_title` runs on an async seat. `resize_image` runs on a thread seat. `render_report` runs alone in an isolated child.
@@ -125,7 +121,7 @@ These parameters of `Worker` have defaults. Change them only for a reason that y
 
 | Parameter | Default | Bounds | Meaning |
 |-----------|---------|--------|---------|
-| `claim_lease` | 60 s | 1 s to 1 h | The claim expiry. |
+| `claim_lease` | 60 s | 1 s to 1 h | How long a claim of a run holds when its worker does not renew it. A reaper, a loop that each worker runs, then gives the run back to the queue. |
 | `beat_interval` | 30 s | 1 s to 2 min | The heartbeat cadence. |
 | `self_stop_after` | 120 s | 2 s to 1 h | The time after the send of the last confirmed beat at which the worker stops itself and kills its children, before other workers can declare it dead. |
 | `liveness_margin` | 30 s | 1 s to 10 min | The last part of the death span (`self_stop_after + beat_interval + 5 s + liveness_margin`), after the self-stop and the kill of the children. |
@@ -137,11 +133,11 @@ See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/) for what th
 
 ```bash
 export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
-perennial check app:app
-perennial worker app:app
+uv run perennial check app:build_app
+uv run perennial worker app:build_app
 ```
 
-`app:app` names the module and the variable of the app. A name without a colon (`app`) means the variable `app` of that module.
+`app:build_app` names the module and the function that returns the result of `AsyncPerennial.create`. The command calls it with no argument, and each child process calls it too. The locator can also name a created app, such as `app:app`. A name without a colon (`app`) means the variable `app` of that module. See [CLI Reference](/perennial/cli/).
 
 | Command | Does |
 |---------|------|
@@ -172,6 +168,8 @@ A program can also cancel `await app.serve()`, for example with `asyncio.timeout
 
 ## Next Steps
 
+- [Deploy Checklist](/perennial/operations/deploy-checklist/): the settings to check before production.
+- [Web UI Mount](/perennial/monitoring/web-ui-mount/): see your runs in a browser.
 - [Choosing an Execution Mode](/perennial/workers/execution-modes/)
 - [Worker Architecture](/perennial/workers/worker-architecture/)
 - [CLI Reference](/perennial/cli/)

@@ -178,6 +178,7 @@ export default defineConfig({
 						{
 							label: 'Operations',
 							items: [
+								{ label: 'Deploy Checklist', slug: 'operations/deploy-checklist' },
 								{ label: 'Deployment Topology', slug: 'operations/deployment-topology' },
 								{ label: 'Versions and Breaking Changes', slug: 'operations/versions-and-breaking-changes' },
 								{ label: 'Upgrading the Release Line', slug: 'operations/upgrading-the-release-line' },
