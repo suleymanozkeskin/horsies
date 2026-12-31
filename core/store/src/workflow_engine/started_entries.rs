@@ -27,7 +27,7 @@ static OWE_START_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
     "SELECT perennial.perennial_owe_notice('perennial_route_' || r.route_id::text, $2) \
      FROM ( \
          SELECT DISTINCT route_id \
-         FROM unnest($1::int4[]) AS u(route_id) \
+         FROM pg_catalog.unnest($1::int4[]) AS u(route_id) \
          ORDER BY route_id \
      ) r",
     &[ParameterType::Int4Array, ParameterType::Text],

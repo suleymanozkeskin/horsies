@@ -166,7 +166,7 @@ static FIND_UNANALYZED_GROWN_LEAVES: TypedStatement = TypedStatement::new(
        AND c.relkind = 'r' \
        AND NOT i.inhdetachpending \
        AND c.relname = ANY($1::text[]) \
-       AND pg_relation_size(c.oid) >= $2::bigint \
+       AND pg_catalog.pg_relation_size(c.oid) >= $2::bigint \
        AND s.last_analyze IS NULL \
        AND s.last_autoanalyze IS NULL \
      ORDER BY c.relname",

@@ -25,9 +25,14 @@ and there is no migration contract between pre-1.0 versions.
   neighbours again. A run that was lost still ends as its retry policy says.
   - `app.tasks.state`, `app.tasks.share_again` and `app.tasks.run_alone`, in the
     Python, TypeScript and Rust clients.
-  - `Cluster(suspected_tasks=SuspectedTasks.KEEP_SHARED)` turns the tests off.
+  - **Breaking: this is on by default.** The runs of such a task can wait longer,
+    because a worker without an isolated group runs one of them at a time. Add
+    `IsolatedProcesses` to the worker, or keep the rule of 0.9.0 with
+    `Cluster(suspected_tasks=SuspectedTasks.KEEP_SHARED)` (TypeScript:
+    `suspectedTasks: "KEEP_SHARED"`, Rust: `.suspected_tasks(SuspectedTasks::KeepShared)`).
   - The finding `TASK_RUNS_ALONE` of `perennial check --live`, the metric
-    `perennial.tasks.not_shared` and the alert `PerennialTaskRunsAlone`.
+    `perennial.tasks.not_shared` and the alert `PerennialTaskRunsAlone`. The metric
+    `perennial.recovery.pass.failures` has the new `step` `task_placements`.
   - **Breaking: the feed event `TaskPlacementChangedEvent`** (Rust:
     `FeedEvent::TaskPlacementChanged`), a new member of `FeedEvent` in the Python,
     TypeScript and Rust clients. A match over every feed event needs the new case.
@@ -42,18 +47,29 @@ and there is no migration contract between pre-1.0 versions.
   member of `DeployCode` in the Python, TypeScript and Rust clients: an older
   release installed the database, and this release cannot upgrade it. The web
   API answers it with HTTP 409. A match over every member of `DeployCode` needs
-  the new case.
+  the new case. The exact sets of the calls that can give the code, in
+  `perennial.sets` (TypeScript: `perennial-engine/sets`, Rust: `perennial::sets`),
+  have it too.
 - **Breaking: the error code `ATTEMPT_LOST_NOT_HELD_BY_WORKER`**, a new member of
   `BuiltInCode` in the Python, TypeScript and Rust clients. The database shows
   the attempt begun, and its worker lives and does not hold it. The body has
   normally run to its end and only the record of the end is lost, so
   `PROCESS_LOSS_CODES` does not hold the code: a retry policy retries it only
   when it names the code itself. A match over every member of `BuiltInCode`
-  needs the new case.
+  needs the new case. The exact sets of the calls that can give the code, in
+  `perennial.sets` (TypeScript: `perennial-engine/sets`, Rust: `perennial::sets`),
+  have it too.
 - **Breaking: the wake-up end code `NOT_HELD_BY_WORKER`**, a new member of
   `WakeUpEndCode` in the three clients: the same state for a turn of a workflow
   run. 0.9.0 gave such a turn `WORKER_LOST`. A match over every member of
   `WakeUpEndCode` needs the new case.
+- **Breaking: `CheckProblemCode` has four new members**, in the Python,
+  TypeScript and Rust clients: `STATEMENT_TIMEOUT_OFF`,
+  `POOLED_SESSION_LACKS_PLANNER_SETTINGS`, `TASK_RUNS_ALONE` and
+  `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`. A match over every member needs the new
+  cases. All four are findings of `perennial check --live`.
+  So a check that ended with the exit code 0 on 0.9.0 can end with 7 now, and a CI
+  job that accepts only 0 fails. The exit numbers do not change.
 - **`perennial check --live` reports `STATEMENT_TIMEOUT_OFF`**, a finding, when
   the client goes through a transaction pooler and `statement_timeout` is 0.
   Then nothing ends a statement whose caller waits no more.
@@ -62,6 +78,13 @@ and there is no migration contract between pre-1.0 versions.
   Perennial sets on a direct connection. A claim can then be slower. The finding
   gives the `connect_query` for the entry in `pgbouncer.ini`, and a worker logs it
   at its start.
+- **Breaking: `perennial check --live` reports
+  `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`**, a finding, when a URL of the app names
+  a server that is not local, with an `sslmode` below `verify-full` and without
+  `channel_binding=require`. The check can now exit with 7 where 0.9.0 gave 0, for
+  example with the database in another container. A worker logs the same line
+  before it connects. The default stays that of libpq: a URL with no `sslmode`
+  has `prefer`. The page Database Config has a new section, TLS.
 - **The metric `perennial.recovery.runs.waiting_for_partition`.** A gauge of the
   runs whose timer passed and that a recovery pass could not settle, because a
   partition of the run is missing. Its label `step` is `task_deadlines` or
@@ -168,6 +191,10 @@ and there is no migration contract between pre-1.0 versions.
   row less. When the end of that task run is gone, a read of a published value
   of the step says that its record is gone, and the web UI shows the value as
   removed.
+- **Breaking: a published value in the web API can have the kind `removed`.** The
+  value was the result of a task run whose record is gone. Before, `kind` was
+  `shown`, `too_large_to_show`, `erased` or `unreadable`. A client that handles
+  every kind needs the new case.
 - **Breaking: `perennial check` finds more cycles of end hooks.** `END_HOOK_CYCLE` now also
   reports a cycle that goes through an end hook of a graph node or through a
   child node of a graph, and its detail names the workflows of the cycle in
@@ -232,12 +259,32 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
-- **Rust and TypeScript: a stop signal to every process of a worker no longer ends
-  its running tasks.** systemd sends `SIGTERM` to every process of a unit by
+- **Two log lines of a worker and its children no longer stand in one line.** Each line
+  went to stderr in two writes, the text and then the line break, and a line of another
+  process could come between. A JSON line was then no JSON. Each line and its line break
+  is one write now. In a pipe the system guarantees this for lines of up to 4,096 bytes
+  (Linux).
+- **A function and a statement of Perennial name `pg_catalog` for each built-in
+  that another schema can take over.** 126 functions run with the search path of
+  the writer. The statements that Perennial sends behind a transaction pooler,
+  where it sets no search path, and those in the caller's own transaction, run
+  with the search path of their connection. PostgreSQL takes a function or an
+  operator of another schema of that path when its argument types fit better, for
+  example `cardinality(integer[])` before `pg_catalog.cardinality(anyarray)`. So a
+  role that may create objects in a schema of the search path could run its own
+  code as the writer. PostgreSQL 15 and later give no such right on the schema
+  `public` by default. Each such call now names `pg_catalog`, or a cast or
+  `OPERATOR(pg_catalog.<@)` gives it the form of `pg_catalog`. 0.9.0 has this
+  fault. No result changes.
+- **Breaking (Rust and TypeScript): a stop signal to every process of a worker no
+  longer ends its running tasks.** systemd sends `SIGTERM` to every process of a unit by
   default (`KillMode=control-group`), and Heroku does it too. The child processes
   ended at once, and a task in a fresh child failed with
   `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, which `PROCESS_LOSS_CODES` does not hold.
-  The children now go on, and the worker drains them, as with Python.
+  The children now go on, and the worker drains them, as with Python. So a stop
+  of the whole unit drains now, and it can take up to the drain time: check the
+  stop time of the supervisor by rule A or rule B of
+  [Restart Settings](https://suleymanozkeskin.github.io/perennial/workers/worker-architecture/#restart-settings).
 - An error answer of the web API could show the host, the user and the name of the
   database, and the error text of the server. The `detail` of such an answer is a
   fixed text for its code now. The log of the web host has the cause, with the

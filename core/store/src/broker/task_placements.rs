@@ -43,7 +43,7 @@ static READ_TASK_PLACEMENT: TypedStatement = TypedStatement::new(
 static PLACE_TASK: TypedStatement = TypedStatement::new(
     "task_placement_place",
     "SELECT outcome, at, stored_kind, stored_subject, deleted_below \
-     FROM perennial.perennial_place_task($1, $2, $3, $4, $5::bigint * interval '1 second')",
+     FROM perennial.perennial_place_task($1, $2, $3, $4, $5::bigint::float8 * interval '1 second')",
     &[
         ParameterType::Uuid,
         ParameterType::Text,

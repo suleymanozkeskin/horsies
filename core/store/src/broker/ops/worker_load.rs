@@ -91,7 +91,7 @@ pub(super) static READ_WORKER_LOAD: TypedStatement = TypedStatement::new(
     "WITH clock AS MATERIALIZED (SELECT perennial.perennial_now() AS until_at), \
      span AS MATERIALIZED ( \
          SELECT until_at, until_at - make_interval(secs => $2::double precision) AS from_at, \
-                $2::double precision / $3::integer AS bucket_seconds \
+                $2::double precision / $3::integer::double precision AS bucket_seconds \
          FROM clock \
      ) \
      SELECT span.from_at, span.until_at, load.* \

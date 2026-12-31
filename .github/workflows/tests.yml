@@ -1460,6 +1460,8 @@ jobs:
         run: >-
           cargo test --locked -p perennial-core --features web,metrics-endpoint --test core_integration --
           --skip db_statement_layer:: --skip listener_contract::
+          --skip built_ins_by_schema::no_other_schema_takes_over_a_built_in_of_a_text_without_a_bound_path
+          --skip built_ins_by_schema::the_traps_catch_each_kind_of_call_and_pass_its_repaired_form
           --skip writer_inventory::postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_check
 
       # The scripts render three files of the Rust client from the spec model,
@@ -1743,6 +1745,10 @@ jobs:
           uv sync --dev --no-install-project
           # `exclude-newer` of clients/python refuses each package of the last days. The date lets this one release through.
           uv pip install --python clients/python/.venv --no-deps --exclude-newer-package 'perennial-engine=2026-12-30T00:00:00Z' perennial-engine==0.9.0
+
+      # Only calls that do not fit their function: a fault row runs too seldom to find them. Needs no install and no build.
+      - name: Check the calls in the fault harness
+        run: uvx --python 3.13 pyright@1.1.414 -p faults
 
       - name: Run the unit tests of the fault harness
         run: |

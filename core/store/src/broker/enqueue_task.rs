@@ -220,7 +220,7 @@ static INSERT_IDEMPOTENCY_KEYS: TypedStatement = TypedStatement::new(
          u.subject_id, \
          u.request_digest, \
          NULL, \
-         u.keep_micros * interval '1 microsecond', \
+         u.keep_micros::float8 * interval '1 microsecond', \
          1::smallint, \
          1::smallint, \
          NULL \
@@ -296,7 +296,7 @@ static MOVE_EXPIRED_KEYS: TypedStatement = TypedStatement::new(
      SET subject_id = u.subject_id, \
          request_digest = u.request_digest, \
          expires_at = NULL, \
-         keep = u.keep_micros * interval '1 microsecond', \
+         keep = u.keep_micros::float8 * interval '1 microsecond', \
          state = 1::smallint, \
          end_kind = NULL \
      FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::bigint[]) \
@@ -340,7 +340,7 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              CASE WHEN u.answer_limit_kind = 4 THEN u.answer_limit_arrives_at END, \
              1::smallint, u.input, \
              u.trace_carrier, u.key_text, \
-             CASE WHEN u.origin = 3 THEN nextval('perennial.perennial_rerun_epoch')::integer END \
+             CASE WHEN u.origin = 3 THEN pg_catalog.nextval('perennial.perennial_rerun_epoch'::regclass)::integer END \
          FROM unnest( \
              $1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::uuid[], \
              $6::timestamptz[], $7::timestamptz[], $8::timestamptz[], $9::integer[], $10::integer[], \
@@ -367,7 +367,7 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
      INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('perennial.perennial_feed_pending_seq'), \
+         pg_catalog.nextval('perennial.perennial_feed_pending_seq'::regclass), \
          count(*)::smallint, \
          string_agg( \
              perennial.perennial_feed_event( \

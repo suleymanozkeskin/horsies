@@ -646,7 +646,7 @@ static READ_ENDING_FACTS: TypedStatement = TypedStatement::new(
              FILTER (WHERE state IN (4, 5)))::float8 AS longest_ending_secs, \
          count(*) FILTER ( \
              WHERE state IN (1, 2, 3, 6) \
-               AND end_window_ends_at < perennial.perennial_now() - ($2::bigint * interval '1 second') \
+               AND end_window_ends_at < perennial.perennial_now() - ($2::bigint::float8 * interval '1 second') \
          ) AS overdue_end_windows \
      FROM open_runs",
     &[ParameterType::Int8, ParameterType::Int8],

@@ -620,8 +620,7 @@ struct CancelShared {
     /// the Unix epoch at which the stop reached the run (0 while no stop
     /// fired). One word, so the state and its time change in one step.
     state: AtomicU64,
-    /// Woken when the signal fires, when `host_seat` changes, and when a wait of
-    /// `host_waits` ends.
+    /// Woken when the signal fires, and when `host_seat` changes.
     woken: Notify,
     /// The times in which the body waited for its host.
     host_waits: HostWaits,
