@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use crate::attempt::PyWireReply;
 use crate::bridge::blocking::{call_blocking_within, BlockingBound};
-use crate::bridge::completion_queue::call_async;
+use crate::bridge::completion_queue::{call_async, call_async_at_once};
 use crate::bridge::CallKind;
 use crate::defect::{catch_defect, custom_defect_py_err};
 use crate::errors::refusal_error;
@@ -270,7 +270,7 @@ impl CoreStepTx {
             params: parse_step_params(params)?,
         };
         let sender = self.sender.clone();
-        call_async(
+        call_async_at_once(
             py,
             core,
             "CoreStepTx.execute_statement_async",
@@ -313,7 +313,7 @@ impl CoreStepTx {
             values: values.to_vec(),
         };
         let sender = self.sender.clone();
-        call_async(
+        call_async_at_once(
             py,
             core,
             "CoreStepTx.run_caller_wire_async",

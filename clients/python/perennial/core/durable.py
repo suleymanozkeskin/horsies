@@ -129,7 +129,7 @@ from perennial.core.codec_failures import AboveStoredMaximum, DecodeFailure, Enc
 from perennial.core.codec_plan import decode_plan_bytes_in_pieces, plan_of
 from perennial.core.start_by import bounds_first_attempt_only
 from perennial.core.declared_members import encode_as_declared, encode_as_declared_in_pieces
-from perennial.core.pieces import Pieces, at_once, in_turns
+from perennial.core.pieces import Pieces, at_once, in_later_turns, in_turns
 from perennial.core.read_back import error_difference_after_read_in_pieces
 from perennial.core.retry_wire import stored_step_options
 from perennial.core.text_refusal import key_refusal, text_refusal
@@ -3110,7 +3110,7 @@ def wrap_async_durable_body(
             res = await wf._body(ctx, decoded_in)
             if ok_plan is None:
                 ok_plan = plan_of(wf._ok_type)
-            end: BridgeDict = await in_turns(durable_end_in_pieces(res, ledger, wf._ok_type, ok_plan=ok_plan), None)
+            end: BridgeDict = await in_later_turns(durable_end_in_pieces(res, ledger, wf._ok_type, ok_plan=ok_plan), None)
         except _UnreadableRecord as exc:
             end = _unreadable_record_end(exc)
         except _PerennialSuspend:

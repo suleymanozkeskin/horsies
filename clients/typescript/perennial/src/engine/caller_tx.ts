@@ -29,7 +29,7 @@ import type {
   StartWorkflowInCallerReqCallItem,
   StartWorkflowInCallerReqCallItemDeadline,
 } from "../_catalog/wire_ops.ts";
-import { unwrapAsync, wrapNativeCallback } from "./bridge.ts";
+import { unwrapAsyncAtOnce, wrapNativeCallback } from "./bridge.ts";
 import { sendTrace } from "./trace_context.ts";
 import type {
   NativeCallerAnswer,
@@ -941,7 +941,7 @@ function createStepConnection(stepTx: NativeCoreStepTx): StepConnection {
     async query(text: string, params?: readonly unknown[]): Promise<StatementAnswer> {
       const encodedParams: NativeStepParam[] = (params ?? []).map(encodeStepParam);
 
-      const outcome = await unwrapAsync("CoreStepTx.executeStatement", () =>
+      const outcome = await unwrapAsyncAtOnce("CoreStepTx.executeStatement", () =>
         stepTx.executeStatement(text, encodedParams),
       );
 
@@ -1991,7 +1991,7 @@ function heldCalls(inner: TransactionCalls, running: Running) {
 
 function wireDispatcher(client: NativeCoreClient, connection: CallerConnection): CallerWireDispatcher {
   return (call: WireCall): Promise<NativeWireReply> =>
-    unwrapAsync("CoreClient.runCallerWire", () =>
+    unwrapAsyncAtOnce("CoreClient.runCallerWire", () =>
       client.runCallerWire(call.meta, call.values, makeCallerStatementCallback(connection)),
     );
 }
@@ -2058,7 +2058,7 @@ export async function inDatabaseStep<T>(
   });
 
   const dispatch: CallerWireDispatcher = (call: WireCall): Promise<NativeWireReply> =>
-    unwrapAsync("CoreStepTx.runCallerWire", () => stepTx.runCallerWire(call.meta, call.values));
+    unwrapAsyncAtOnce("CoreStepTx.runCallerWire", () => stepTx.runCallerWire(call.meta, call.values));
 
   const tx = makeCallerTransaction<StepConnection>(
     connection,

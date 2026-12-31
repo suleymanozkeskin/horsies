@@ -9,7 +9,7 @@ import { readChildProcessState } from "./child_process_state.ts";
 import { installDetachedFailureHandlers } from "./detached_failures.ts";
 import { createHostCallbacks, taskImplementationsOf } from "./app.ts";
 import { withChildStartHook } from "./child_start_hook.ts";
-import { getAddon, unwrapAsync, unwrapSync, wrapBodyCallback } from "./bridge.ts";
+import { getAddon, takeTurnsForAnswers, unwrapAsyncAtOnce, unwrapSync, wrapBodyCallback } from "./bridge.ts";
 import { applyLogFormat } from "./log_format.ts";
 import { checkSeatSetup, createSeatRunner } from "./seat_pool.ts";
 import { loopMarksOn, runtimeCulpritMethod } from "./loop_marks.ts";
@@ -205,6 +205,7 @@ export async function serveChildProcess(options: {
       : null;
 
   installDetachedFailureHandlers();
+  takeTurnsForAnswers();
 
   const timer = setInterval(() => {
     try {
@@ -215,7 +216,7 @@ export async function serveChildProcess(options: {
   }, LOOP_TURNED_INTERVAL_MS);
 
   try {
-    return await unwrapAsync("serveChild", () =>
+    return await unwrapAsyncAtOnce("serveChild", () =>
       addon.serveChild(
         options.socketFd,
         options.workerPid,
