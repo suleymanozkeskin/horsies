@@ -43,7 +43,7 @@ async def asgi_get(
         'method': 'GET',
         'path': path,
         'query_string': query,
-        'headers': [],
+        'headers': [(b'host', b'localhost')],
         'root_path': root_path,
     }
     if raw_path is not None:
@@ -70,7 +70,7 @@ async def test_the_page_has_the_style_sheet_and_the_meta_route_the_trace_link_of
     async with await _open(db_url):
         app, _ = await _web(db_url, allow_commands=False)
         async with app:
-            asgi = app.ops.web_ui(allow_commands=False, trace_link=parsed.value, style_sheet_url='/brand.css')
+            asgi = app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False, trace_link=parsed.value, style_sheet_url='/brand.css')
             meta = await _meta(asgi)
             status, _headers, page = await asgi_get(asgi, '/ops/', root_path='/ops')
     assert meta['trace_link_template'] == template
@@ -136,6 +136,7 @@ def _request(path: str, grant: _core.AccessGrant, *, base_path: str = '') -> _co
         raw_query=None,
         intent_header=None,
         content_type=None,
+        host='localhost',
         body=b'',
         base_path=base_path,
         grant=grant,
@@ -148,7 +149,7 @@ async def test_the_meta_route_answers_403_not_authorized_when_the_view_is_refuse
         perennial.Definitions(), database=perennial.Database(url='postgresql://u@127.0.0.1:1/never_reached')
     )
     assert isinstance(created, perennial.Ok), created
-    web = created.value.ops.web_ui(allow_commands=True)
+    web = created.value.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=True)
     assert isinstance(web, AsgiWebUi), web
     refused = await web._handler.handle_async(
         _request('/api/meta', _core.AccessGrant(view='REFUSED', act='NOT_ASKED'))

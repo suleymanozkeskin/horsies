@@ -47,7 +47,7 @@ set or is blank. The URL has the scheme `postgresql://`, `postgres://`, or
 The scenarios print links to a web UI at `http://127.0.0.1:8600`. Set
 `ACME_WEB_URL` for another address. `acme` has no command that serves the web
 UI. [Mount the Web UI](../../../../website/src/content/docs/rust/monitoring/web-ui-mount.md)
-shows how a Rust program serves it with `app.ops().web_ui(false)`.
+shows how a Rust program serves it with `app.ops().web_ui(access, false)`.
 
 ## What the app declares
 

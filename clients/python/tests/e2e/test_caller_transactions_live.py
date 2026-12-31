@@ -306,7 +306,7 @@ def _refused_calls_file(env: LiveEnv) -> pathlib.Path:
 
 async def _refused_calls_on_the_health_page(app: perennial.AsyncPerennial) -> Counter[tuple[object, object]]:
     """The refused held calls that the health route of the web UI counts, by kind and code."""
-    status, _, body = await asgi_get(app.ops.web_ui(allow_commands=False), '/api/health')
+    status, _, body = await asgi_get(app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False), '/api/health')
     assert status == 200, body[:500]
     refused = json_object(json_object(json.loads(body))['refused_held_calls'])
     counts = [json_object(item) for item in json_list(refused['by_code'])]

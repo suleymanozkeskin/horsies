@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { Definitions, Duration, h, implement, ok, TestRuntime, defineTask } from "../../perennial/src/index.ts";
+import { Definitions, Duration, h, implement, ok, TestRuntime, WebAccess, defineTask } from "../../perennial/src/index.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TASK = defineTask({ name: "web_rt_task", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(30) });
@@ -15,7 +15,7 @@ describe("the web UI of a test runtime app", () => {
       assert.ok(created.kind === "OK", JSON.stringify(created));
 
       try {
-        const webUi = created.value.app.ops.webUi({ allowCommands: false });
+        const webUi = created.value.app.ops.webUi({ access: WebAccess.checkedBy(async () => "VIEW_AND_COMMAND"), allowCommands: false });
 
         const response = await webUi.handle({
           method: "GET",

@@ -94,7 +94,7 @@ There is no install command. The folder is `clients/rust/perennial/.agents/skill
 ### Monitoring
 - Health Reads -- Read the health report, database time and registered workflows, drain a worker, run the live check and replay open durable runs with the Rust client. -> /perennial/rust/monitoring/health-reads/
 - Monitoring Queries -- Read and list runs, drain the event feed, control queues and run limits, cancel, rerun, pause, resume, unblock and change workflows and quarantine runs. -> /perennial/rust/monitoring/monitoring-queries/
-- Web UI Mount -- Serve the monitoring web UI from a Rust process - make one WebUi with ops().web_ui, give each HTTP request to handle as a WebUiRequest, send its WebUiResponse, and put the authentication in your own server. -> /perennial/rust/monitoring/web-ui-mount/
+- Web UI Mount -- Serve the monitoring web UI from a Rust process - make one WebUi with ops().web_ui, give each HTTP request to handle as a WebUiRequest, send its WebUiResponse, and name who reaches it. -> /perennial/rust/monitoring/web-ui-mount/
 - Event Handlers -- Register local best-effort notice handlers before serve with ops().on_notice, and use the durable event feed for events that must not be missed. -> /perennial/rust/monitoring/event-handlers/
 ### Observability
 - Tracing Setup -- Configure logs, the Prometheus metrics endpoint and OTLP traces with Telemetry on Config, and run the worker from your binary with serve. -> /perennial/rust/observability/tracing-setup/

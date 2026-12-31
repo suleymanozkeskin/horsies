@@ -226,7 +226,7 @@ test("obs_04_published_values_read_with_no_worker_through_app_sql_and_the_task_r
       // guarantee: E07p
       assert.ok(Number((sql.taskRows[0] as { readonly bytes: unknown }).bytes) > 0, JSON.stringify(sql.taskRows));
 
-      const web = app.ops.webUi({ allowCommands: false });
+      const web = app.ops.webUi({ access: H.WebAccess.checkedBy(async () => "VIEW_AND_COMMAND"), allowCommands: false });
 
       // guarantee: E07p
       assert.deepEqual(await shownValues(web, `/api/tasks/${taskUuidOf(feed.id)}`), [
@@ -252,7 +252,7 @@ test("obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records", as
 
     await harness.openApp(prog.definitions, url, async (app) => {
       await helpersH.liveWorkerId(app, worker.pid);
-      const web = app.ops.webUi({ allowCommands: false });
+      const web = app.ops.webUi({ access: H.WebAccess.checkedBy(async () => "VIEW_AND_COMMAND"), allowCommands: false });
 
       await assertWorkerLoad(app, web, worker.pid);
       const started = await harness.whenRangeOpen(() => app.start(prog.graph, { label }));

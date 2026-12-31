@@ -206,6 +206,7 @@ if TYPE_CHECKING:
         StartItem,
         Telemetry,
         ValueCodec,
+        WebAccess,
         Worker,
         WorkerStopped,
     )
@@ -1207,6 +1208,7 @@ from perennial.core.web import AsgiWebUi
 
 return AsgiWebUi(
     self._core,
+    access=access,
     allow_commands=allow_commands,
     trace_link=trace_link,
     style_sheet_url=style_sheet_url,
@@ -1588,6 +1590,7 @@ from perennial.core.web import AsgiWebUi
 
 return AsgiWebUi(
     self._core.client,
+    access=access,
     allow_commands=allow_commands,
     trace_link=trace_link,
     style_sheet_url=style_sheet_url,
