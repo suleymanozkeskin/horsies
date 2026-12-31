@@ -18,9 +18,17 @@
 //! A changed cap that leaves a permit free, and a removed cap, owe the notice of a free
 //! permit, as a return does.
 //!
-//! Locks, after every other write of the registration: the claimed entries
-//! that a new pool counts, in the order of their ids, then every stripe of
-//! each pool that changes, in ascending (pool, stripe) order.
+//! Locks, in the order of every other transaction (entries, task names, permits):
+//!
+//! 1. Before the registration locks a task name, [`make_new_pools`] locks the claimed
+//!    entries of all owners of new pools: every attempt by its id, then every wake-up by
+//!    its id. An end batch, a lease renewal and the reaper lock the entries of several
+//!    queues in the same order. It counts only these entries: a count that found an entry
+//!    claimed since would lock it out of this order. Such an entry holds no permit, as one
+//!    of a claim that started before the commit. The stripes of a new pool are new rows,
+//!    so no other transaction holds one.
+//! 2. After every other write, [`change_stored_pools`] locks every stripe of each pool
+//!    that changes, in ascending (pool, stripe) order.
 
 #![deny(
     clippy::too_many_lines,
@@ -34,6 +42,7 @@
 use std::collections::BTreeMap;
 
 use tokio_postgres::{Row, Transaction};
+use uuid::Uuid;
 
 use super::{
     distribute_permits, next_smallint_id, resolve_stripe_count, PermitPoolKind, RegistrationError,
@@ -191,37 +200,118 @@ enum QueueTable {
     WakeUps,
 }
 
-/// Makes the permit pools of the owners in `declared` agree with their caps.
-/// Returns the pool of each capped owner. Writes nothing for an owner whose
-/// pool agrees already. Does not commit.
+/// The names of a queue table in its statements.
+struct QueueTableNames {
+    table: &'static str,
+    id: &'static str,
+    /// The condition of a claimed entry: the predicate of the index that holds the claimed
+    /// entries of the table. For a wake-up, a worker is there exactly when a claim time is
+    /// there (CHECKs of the table).
+    is_claimed: &'static str,
+}
+
+impl QueueTable {
+    const fn names(self) -> QueueTableNames {
+        match self {
+            Self::Attempts => QueueTableNames {
+                table: "perennial_attempt_queue",
+                id: "task_run_id",
+                is_claimed: "q.claimed_at IS NOT NULL",
+            },
+            Self::WakeUps => QueueTableNames {
+                table: "perennial_wake_up_queue",
+                id: "workflow_run_id",
+                is_claimed: "q.worker_id IS NOT NULL",
+            },
+        }
+    }
+}
+
+/// The claimed entries that this registration locked for its new pools.
+struct LockedEntries {
+    attempts: Vec<Uuid>,
+    wake_ups: Vec<Uuid>,
+}
+
+impl LockedEntries {
+    fn of(&self, table: QueueTable) -> &[Uuid] {
+        match table {
+            QueueTable::Attempts => &self.attempts,
+            QueueTable::WakeUps => &self.wake_ups,
+        }
+    }
+}
+
+/// The permit pools after [`make_new_pools`]: what [`change_stored_pools`] has to do.
+pub(super) struct PoolsToChange {
+    /// The pool of each owner that had none.
+    made: BTreeMap<PoolOwner, i16>,
+    /// The pools that were stored before, by id, with the cap that the owner declares now.
+    stored: BTreeMap<i16, (StoredPool, DeclaredCap)>,
+}
+
+/// Makes the pool of each owner in `declared` that has a cap and no pool, and counts the
+/// entries that run. Changes no stored pool. Does not commit. The caller holds the lock of
+/// the registry order, so no other transaction makes a pool before
+/// [`change_stored_pools`].
 ///
 /// Errors: [`RegistrationError::Statement`];
 /// [`RegistrationError::RegistryIdRangeExhausted`] for a new pool with no
 /// free id; a stored pool row outside its CHECKs.
-pub(super) async fn settle_permit_pools(
+pub(super) async fn make_new_pools(
     tx: &Transaction<'_>,
     declared: &BTreeMap<PoolOwner, DeclaredCap>,
-) -> Result<BTreeMap<PoolOwner, i16>, RegistrationError> {
+) -> Result<PoolsToChange, RegistrationError> {
     let mut stored: BTreeMap<PoolOwner, StoredPool> = BTreeMap::new();
     for row in tx.query(READ_POOLS_SQL, &[]).await? {
         let pool = stored_pool(&row)?;
         let _none = stored.insert(pool.owner, pool);
     }
 
-    let mut pool_ids = BTreeMap::new();
-    let mut existing: BTreeMap<i16, (StoredPool, DeclaredCap)> = BTreeMap::new();
+    let mut new: BTreeMap<PoolOwner, PermitCap> = BTreeMap::new();
+    let mut changes = PoolsToChange {
+        made: BTreeMap::new(),
+        stored: BTreeMap::new(),
+    };
     for (&owner, &cap) in declared {
         match (stored.get(&owner), cap) {
             (Some(&pool), cap) => {
-                let _none = existing.insert(pool.pool_id, (pool, cap));
+                let _none = changes.stored.insert(pool.pool_id, (pool, cap));
             }
             (None, DeclaredCap::AtMost(cap)) => {
-                let _none = pool_ids.insert(owner, create_pool(tx, owner, cap).await?);
+                let _none = new.insert(owner, cap);
             }
             (None, DeclaredCap::Unlimited) => {}
         }
     }
-    for (pool, cap) in existing.into_values() {
+    if new.is_empty() {
+        return Ok(changes);
+    }
+    let locked = LockedEntries {
+        attempts: lock_running(tx, QueueTable::Attempts, &new).await?,
+        wake_ups: lock_running(tx, QueueTable::WakeUps, &new).await?,
+    };
+    for (owner, cap) in new {
+        let pool_id = create_pool(tx, owner, cap, &locked).await?;
+        let _none = changes.made.insert(owner, pool_id);
+    }
+    Ok(changes)
+}
+
+/// Makes the stored pools of `pools` agree with their caps. Returns the pool of each
+/// capped owner, the new ones too. Writes nothing for an owner whose pool agrees already.
+/// Does not commit.
+///
+/// Errors: [`RegistrationError::Statement`].
+pub(super) async fn change_stored_pools(
+    tx: &Transaction<'_>,
+    pools: PoolsToChange,
+) -> Result<BTreeMap<PoolOwner, i16>, RegistrationError> {
+    let PoolsToChange {
+        made: mut pool_ids,
+        stored,
+    } = pools;
+    for (pool, cap) in stored.into_values() {
         match cap {
             DeclaredCap::AtMost(cap) => {
                 change_pool(tx, pool, cap).await?;
@@ -247,11 +337,49 @@ fn stored_pool(row: &Row) -> Result<StoredPool, RegistrationError> {
     })
 }
 
-/// Inserts the pool of `owner` and counts the entries that run.
+/// Locks the claimed entries of `table` of every owner in `new`, in the order of their ids,
+/// and gives the ids.
+async fn lock_running(
+    tx: &Transaction<'_>,
+    table: QueueTable,
+    new: &BTreeMap<PoolOwner, PermitCap>,
+) -> Result<Vec<Uuid>, RegistrationError> {
+    let queues: Vec<i16> = new.keys().filter_map(|owner| owner.queue_id()).collect();
+    let of_the_cluster = new.contains_key(&PoolOwner::Cluster);
+    let rows = tx
+        .query(&lock_running_sql(table), &[&of_the_cluster, &queues])
+        .await?;
+    let ids: Result<Vec<Uuid>, _> = rows.iter().map(|row| row.try_get("id")).collect();
+    Ok(ids?)
+}
+
+/// The statement that locks the claimed entries of `table`: every one when `$1`, else those
+/// of the queues `$2`. Pure.
+fn lock_running_sql(table: QueueTable) -> String {
+    let QueueTableNames {
+        table,
+        id,
+        is_claimed,
+    } = table.names();
+    format!(
+        "SELECT q.{id} AS id \
+         FROM perennial.{table} q \
+         WHERE {is_claimed} \
+           AND ($1::boolean OR q.route_id IN ( \
+               SELECT r.route_id FROM perennial.perennial_claim_routes r \
+               WHERE r.queue_id = ANY($2::int2[]) \
+           )) \
+         ORDER BY q.{id} \
+         FOR UPDATE OF q"
+    )
+}
+
+/// Inserts the pool of `owner` and counts its entries in `locked`.
 async fn create_pool(
     tx: &Transaction<'_>,
     owner: PoolOwner,
     cap: PermitCap,
+    locked: &LockedEntries,
 ) -> Result<i16, RegistrationError> {
     let pool_id = next_smallint_id(tx, "perennial_queue_permit_pools", "pool_id").await?;
     let _inserted = tx
@@ -269,7 +397,10 @@ async fn create_pool(
     let mut in_use = InUse::new();
     for table in [QueueTable::Attempts, QueueTable::WakeUps] {
         let counted = tx
-            .query(&count_running_sql(table, owner), &[&cap.stripe_count])
+            .query(
+                &count_running_sql(table, owner),
+                &[&cap.stripe_count, &locked.of(table)],
+            )
             .await?;
         for row in &counted {
             let stripe: i16 = row.try_get("stripe")?;
@@ -281,25 +412,10 @@ async fn create_pool(
     Ok(pool_id)
 }
 
-/// The statement that gives each claimed entry of `table` under `owner` a
-/// stripe from 1 to `$1`, in turn, and counts them by stripe. Pure.
-///
-/// The condition of a claimed entry is the predicate of the index that holds the
-/// claimed entries of the table. For a wake-up, a worker is there exactly when a
-/// claim time is there (CHECKs of the table).
+/// The statement that gives each entry `$2` of `table` under `owner` a stripe from 1 to
+/// `$1`, in turn, and counts them by stripe. The caller holds the locks of `$2`. Pure.
 fn count_running_sql(table: QueueTable, owner: PoolOwner) -> String {
-    let (table, id, is_claimed) = match table {
-        QueueTable::Attempts => (
-            "perennial_attempt_queue",
-            "task_run_id",
-            "q.claimed_at IS NOT NULL",
-        ),
-        QueueTable::WakeUps => (
-            "perennial_wake_up_queue",
-            "workflow_run_id",
-            "q.worker_id IS NOT NULL",
-        ),
-    };
+    let QueueTableNames { table, id, .. } = table.names();
     let (stripe_column, of_owner) = match owner {
         PoolOwner::Queue { queue_id } => (
             "queue_stripe",
@@ -313,12 +429,10 @@ fn count_running_sql(table: QueueTable, owner: PoolOwner) -> String {
         PoolOwner::Cluster => ("cluster_stripe", String::new()),
     };
     format!(
-        "WITH running AS MATERIALIZED ( \
+        "WITH running AS ( \
              SELECT q.{id} \
              FROM perennial.{table} q \
-             WHERE {is_claimed} {of_owner}\
-             ORDER BY q.{id} \
-             FOR UPDATE OF q \
+             WHERE q.{id} = ANY($2::uuid[]) {of_owner}\
          ), \
          placed AS ( \
              SELECT {id}, ((row_number() OVER (ORDER BY {id}) - 1) % $1::int2::bigint + 1)::int2 AS stripe \

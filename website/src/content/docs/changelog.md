@@ -127,6 +127,16 @@ marked **Breaking** below.
   periods the app has.** It looks first in the retention class that held the last ended
   run of the same task. Before, it looked through the classes one after the other, with
   one read for each.
+- **Breaking: TypeScript: a durable body cannot hide a call that the client refuses.** A `ctx`
+  call with an unknown option, with a length that has a part below one microsecond, or with
+  another argument that it does not take quarantines the run with `WORKFLOW_CODE_RAISED`,
+  also when the body catches the error. Before, the step or the sleep did not run, and the
+  run could end `COMPLETED`.
+- **Breaking: TypeScript: `app.inTransaction` refuses a connection that already has an open
+  transaction**, with a `PerennialDefect` before `BEGIN`. Before, the call gave `COMMITTED`,
+  and its `COMMIT` also committed what the program wrote on the connection before the call.
+  Put those statements in the body. A driver that does not report its transaction status
+  gets two more round trips for each call.
 - **Breaking: the web UI refuses a frame on another origin and scripts that are not
   its own.** Each answer has a content security policy, `X-Frame-Options:
   SAMEORIGIN`, `X-Content-Type-Options: nosniff` and `Referrer-Policy:
@@ -313,6 +323,26 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **A worker start that adds a cap to a queue or to the cluster can no longer
+  deadlock with running work.** The registration locked the task names before the
+  running attempts of the queue, and the attempts queue by queue. The end of an attempt
+  takes both in the other order, and an end batch takes its attempts by their ids, so
+  PostgreSQL could end one of the two transactions (`40P01`). The registration now
+  makes its new caps first, and locks the running attempts and wake-ups of all of them
+  in the order of their ids. A cap that is stored already changes last, as before.
+- **A worker registers again when PostgreSQL rolled its registration back for a
+  deadlock (`40P01`) or a serialization failure (`40001`).** Before, the start ended
+  with the exit code 4. The repeats follow the waits of the database connect at a
+  start: at most 16, with waits from 0.5 s to 30 s. Nothing of a rolled-back
+  registration is stored, so a repeat is safe. A registration whose reply was lost is
+  not repeated.
+- **The Python encoder reads no freed value when a time zone changes the object that it
+  encodes.** The `tzinfo` of a `datetime` or `time` field can run code of its own that
+  replaces or removes a later attribute of the same dataclass. The process could crash or
+  store wrong bytes. The encode now writes the values that it read before the first field.
+- **The native module of the Python client declares that it needs the GIL.** A build from
+  source for a free-threaded interpreter said the opposite. Such an interpreter now turns
+  the GIL on when it imports the module, and it gives a `RuntimeWarning`.
 - **A worker whose registration a failover lost stops itself at its next beat.** The
   new primary can give the number of that worker to another process. Both then wrote
   their beats into one row and went on under one number, and each could release or stop
