@@ -355,6 +355,15 @@ def _l1_case(
         single_attempt_tasks_count=batch_size if status == 'COMPLETED' else 0,
         status=status,
         error_code=error_code,
+        metrics_scraped=True,
+        held_ends_max_during_outage=1,
+        worker_running_after=True,
+        pre_outage_backends_connected=True,
+        refuse_backends_dropped_to_zero=True,
+        refuse_backends_zero_before_restore=True,
+        blackhole_backends_present_before_restore=True,
+        pause_probe_initial=PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT,
+        pause_probe_before_unpause=PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT,
     )
 
 
@@ -664,13 +673,37 @@ def test_decide_l01_verdict_all_outcomes() -> None:
 
 def test_decide_l02_verdict_all_outcomes() -> None:
     amber = decide_l02_verdict(
-        L2Observation(True, True, 137, 137, 'FAILED', 'ATTEMPT_LOST_WITH_WORKER', 'COMPLETED', (1, 2), 1),
+        L2Observation(
+            True,
+            True,
+            137,
+            137,
+            'FAILED',
+            'ATTEMPT_LOST_WITH_WORKER',
+            'COMPLETED',
+            (1, 2),
+            1,
+            once_returning_seen=True,
+            retry_returning_seen=True,
+        ),
     )
     assert amber.verdict is Verdict.AMBER and amber.doc_limit_ref == L2_DOC_LIMIT_REF
     # Fault proof checked BEFORE RED: missed pre-commit window, missing returning marker,
     # or non-SIGKILL exit code -> INCONCLUSIVE (never RED).
     assert decide_l02_verdict(
-        L2Observation(False, True, 137, 137, 'FAILED', 'ATTEMPT_LOST_WITH_WORKER', 'COMPLETED', (1, 2), 1),
+        L2Observation(
+            False,
+            True,
+            137,
+            137,
+            'FAILED',
+            'ATTEMPT_LOST_WITH_WORKER',
+            'COMPLETED',
+            (1, 2),
+            1,
+            once_returning_seen=True,
+            retry_returning_seen=True,
+        ),
     ).verdict is Verdict.INCONCLUSIVE
     assert decide_l02_verdict(
         L2Observation(
@@ -684,18 +717,138 @@ def test_decide_l02_verdict_all_outcomes() -> None:
             (1,),
             0,
             once_returning_seen=False,
+            retry_returning_seen=True,
         ),
     ).verdict is Verdict.INCONCLUSIVE
     assert decide_l02_verdict(
-        L2Observation(True, True, 0, 137, 'FAILED', 'ATTEMPT_LOST_WITH_WORKER', 'COMPLETED', (1, 2), 1),
+        L2Observation(
+            True,
+            True,
+            0,
+            137,
+            'FAILED',
+            'ATTEMPT_LOST_WITH_WORKER',
+            'COMPLETED',
+            (1, 2),
+            1,
+            once_returning_seen=True,
+            retry_returning_seen=True,
+        ),
     ).verdict is Verdict.INCONCLUSIVE
     # Proven SIGKILL in finalize + wrong product outcome -> RED.
     assert decide_l02_verdict(
-        L2Observation(True, True, 137, 137, 'COMPLETED', None, 'COMPLETED', (1, 2), 1),
+        L2Observation(
+            True,
+            True,
+            137,
+            137,
+            'COMPLETED',
+            None,
+            'COMPLETED',
+            (1, 2),
+            1,
+            once_returning_seen=True,
+            retry_returning_seen=True,
+        ),
     ).verdict is Verdict.RED
     assert decide_l02_verdict(
-        L2Observation(True, True, 137, 137, 'FAILED', 'ATTEMPT_LOST_WITH_WORKER', 'COMPLETED', (1, 2), 2),
+        L2Observation(
+            True,
+            True,
+            137,
+            137,
+            'FAILED',
+            'ATTEMPT_LOST_WITH_WORKER',
+            'COMPLETED',
+            (1, 2),
+            2,
+            once_returning_seen=True,
+            retry_returning_seen=True,
+        ),
     ).verdict is Verdict.RED
+
+
+def test_tier1_observation_proof_fields_are_required() -> None:
+    l1_kwargs: dict[str, Any] = {
+        'case_id': 'refuse_2s',
+        'fault_mode': L1FaultMode.REFUSE,
+        'execution_mode': TaskExecutionKind.ISOLATED,
+        'batch_size': 1,
+        'outage_s': 2.0,
+        'outage_proven_initial': True,
+        'outage_proven_after_returning': True,
+        'outage_proven_before_restore': True,
+        'mode_proven': True,
+        'marker_ids_match_sent': True,
+        'effective_outage_after_last_return_s': 2.0,
+        'outage_tolerance_s': 0.25,
+        'returning_spread_ms': 0.0,
+        'max_returning_spread_ms': 1_000.0,
+        'terminal_epoch_proven': True,
+        'started_before_fault_proven': True,
+        'completed_during_outage': False,
+        'terminal_during_outage': False,
+        'completed_count': 1,
+        'status': 'COMPLETED',
+        'error_code': None,
+        'metrics_scraped': True,
+        'held_ends_max_during_outage': 1,
+        'worker_running_after': True,
+        'pre_outage_backends_connected': True,
+        'refuse_backends_dropped_to_zero': True,
+        'refuse_backends_zero_before_restore': True,
+        'blackhole_backends_present_before_restore': True,
+        'pause_probe_initial': PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT,
+        'pause_probe_before_unpause': PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT,
+    }
+    for proof_field in (
+        'metrics_scraped',
+        'held_ends_max_during_outage',
+        'worker_running_after',
+        'pre_outage_backends_connected',
+        'refuse_backends_dropped_to_zero',
+        'refuse_backends_zero_before_restore',
+        'blackhole_backends_present_before_restore',
+        'pause_probe_initial',
+        'pause_probe_before_unpause',
+    ):
+        missing = {k: v for k, v in l1_kwargs.items() if k != proof_field}
+        with pytest.raises(TypeError, match=proof_field):
+            L1SubcaseObservation(**missing)
+
+    l2_kwargs: dict[str, Any] = {
+        'once_hit_before_commit': True,
+        'retry_hit_before_commit': True,
+        'once_kill_exit_code': 137,
+        'retry_kill_exit_code': 137,
+        'once_status': 'FAILED',
+        'once_error_code': 'ATTEMPT_LOST_WITH_WORKER',
+        'retry_status': 'COMPLETED',
+        'retry_attempts': (1, 2),
+        'retry_fenced_commits': 1,
+        'once_returning_seen': True,
+        'retry_returning_seen': True,
+    }
+    for proof_field in ('once_returning_seen', 'retry_returning_seen'):
+        missing = {k: v for k, v in l2_kwargs.items() if k != proof_field}
+        with pytest.raises(TypeError, match=proof_field):
+            L2Observation(**missing)
+
+    l3_kwargs: dict[str, Any] = {
+        'total_tasks': 20,
+        'completed_tasks': 20,
+        'worker_running': True,
+        'reset_toxic_proven': True,
+        'orphaned_claimed_count': 1,
+        'multi_claim_reclaim_count': 1,
+        'min_reclaim_delay_s': 4.0,
+        'reclaim_floor_s': 3.5,
+        'unstarted_crashed_count': 0,
+        'dropped_backend_count': 2,
+    }
+    missing_dropped = {k: v for k, v in l3_kwargs.items() if k != 'dropped_backend_count'}
+    with pytest.raises(TypeError, match='dropped_backend_count'):
+        L3Observation(**missing_dropped)
 
 
 def test_decide_l03_verdict_all_outcomes() -> None:
