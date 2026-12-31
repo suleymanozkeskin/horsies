@@ -623,6 +623,11 @@ pub enum CheckProblemCode {
         remedy = "Give the entry of Perennial in `pgbouncer.ini` the `connect_query` that the detail names, or set the four planner settings for a role that only Perennial uses."
     )]
     PooledSessionLacksPlannerSettings,
+    /// The check problem `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`.
+    #[code_catalog(
+        remedy = "Set `sslmode=verify-full` in the URL: with `sslrootcert=system` for a certificate of a public authority, or with `sslrootcert` and the file of your own authority. Or set `channel_binding=require` when the server offers it."
+    )]
+    DatabaseServerIdentityNotVerified,
     /// The check problem `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED`.
     #[code_catalog(
         remedy = "Set `default_transaction_isolation` to `read committed` for the server, the database or the role, or begin each transaction that you give to `app.transaction` at READ COMMITTED."
