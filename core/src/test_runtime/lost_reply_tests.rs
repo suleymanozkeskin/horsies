@@ -578,6 +578,19 @@ async fn args_of_waits(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
     }
 }
 
+/// The arguments of the calls on the placement of a task. A task shares its
+/// process again only after it ran alone.
+async fn args_of_task_placement(fx: &Fx, op: &str) -> Value {
+    match op {
+        "read_task_placement" => json!({"name": ECHO}),
+        "share_task_again" => {
+            let _alone = answered(fx.call("run_task_alone", named(ECHO), &[]).await);
+            named(ECHO)
+        }
+        _ => named(ECHO),
+    }
+}
+
 /// The arguments of the commands, the schedules, the queues, the limits, the
 /// feed and the ops calls.
 async fn args_of_commands(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
@@ -638,11 +651,8 @@ async fn args_of_commands(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
             let _paused = answered(fx.call("pause_queue", named("default"), &[]).await);
             with(named("default"))
         }
-        "read_task_placement" => with(json!({"name": ECHO})),
-        "run_task_alone" => with(named(ECHO)),
-        "share_task_again" => {
-            let _alone = answered(fx.call("run_task_alone", named(ECHO), &[]).await);
-            with(named(ECHO))
+        "read_task_placement" | "run_task_alone" | "share_task_again" => {
+            with(args_of_task_placement(fx, op).await)
         }
         "set_max_open" => with(json!({"name": LIMIT, "max_open": 3, "reason": REASON})),
         "read_limit_state" => with(json!({"name": LIMIT})),
