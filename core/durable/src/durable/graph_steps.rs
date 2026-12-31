@@ -71,11 +71,12 @@ use perennial_core_store::broker::owed_notices::NoticePump;
 use perennial_core_store::broker::pools::OpenPools;
 use perennial_core_store::broker::step_value_home::{
     step_value_joins, HeldStepError, HeldStepValue, SharedBytes, StepValueRead, STEP_VALUE_COLUMNS,
+    STEP_VALUE_COLUMNS_IF_HERE, STEP_VALUE_SIZE_COLUMNS,
 };
 use perennial_core_store::broker::workflow_reads::{WorkflowRunLocation, WorkflowStepState};
 use perennial_core_store::workflow_engine::args_merge::{
     decode_step_error_envelope, encode_plain_null_bytes, encode_step_error_envelope,
-    plain_null_stored, NodeInputBinding, StepInputEncoding, UpstreamOutcomeRef,
+    plain_null_stored, StepInputEncoding, UpstreamOutcomeRef,
 };
 use perennial_core_store::workflow_engine::engine_clock::{
     read_clock_and_stored_value_limit_in, read_engine_time,
@@ -128,6 +129,8 @@ use perennial_core_store::workflow_engine::value_refusal::ValueRefusal;
 use root_dispatch::{upstream_value_role, RootStartContext};
 
 use slice::{build_in, execute_slice_in, BuiltGraph, GraphRunLeaves, SliceAnswer, SliceInput};
+use crate::durable::value_batches::{bytes_parameter, ValueSize};
+use signal_sources::SignalSources;
 use step_outcomes::StepOutcomes;
 
 /// Default maximum new steps started in a single graph wake-up slice (`WAKE_UP_STARTS`).
@@ -703,25 +706,44 @@ enum StepRowValue {
     },
 }
 
+impl StepRow {
+    /// Whether the step ended before the rank `rank_bound`: the engine numbers the ends of
+    /// a run in their order. Pure.
+    fn ended_before(&self, rank_bound: i32) -> bool {
+        self.state >= 4 && self.ended_rank.is_some_and(|rank| rank < rank_bound)
+    }
+}
+
 /// The static input of a node: what the graph gives it beside its bindings. It
 /// can hold as many bytes as one stored value may have, so a slice reads it only
 /// for the nodes that it starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum StaticInput {
-    /// The slice has not read the column.
+    /// The column is not in memory.
     NotRead,
-    /// The column; `None` for a node with no static input.
+    /// The build made the input, and its row is not written yet. `None` for a node with no
+    /// static input.
     Held(Option<Vec<u8>>),
+    /// A copy of the column. The slice lets it go once the node has its input.
+    Read(Option<Vec<u8>>),
 }
 
 impl StaticInput {
+    /// Frees a copy of the column.
+    fn let_copy_go(&mut self) {
+        match self {
+            Self::Read(_) => *self = Self::NotRead,
+            Self::NotRead | Self::Held(_) => {}
+        }
+    }
+
     /// The static input of step `step_seq`; `None` for a node with none.
     ///
     /// Panics: the column was not read. An input that is not known is never one
     /// that the node does not have.
     fn held(&self, step_seq: i32) -> Option<&[u8]> {
         match self {
-            Self::Held(input) => input.as_deref(),
+            Self::Held(input) | Self::Read(input) => input.as_deref(),
             Self::NotRead => {
                 panic!("graph engine: the static input of step {step_seq} is used and was not read")
             }
@@ -2145,114 +2167,117 @@ fn end_join_not_completed(
         .collect()
 }
 
-/// The outcomes of the steps that `bindings` name, for the input of one node,
-/// borrowing stored bytes and node ids directly without cloning.
-/// `outcomes` holds the stored outcome of each of them that has ended.
-fn build_upstream_outcome_map<'a>(
+/// What the outcomes of the sources of one node are made of. The stored bytes stay where
+/// they are: an outcome borrows them.
+struct UpstreamSources<'a> {
     shape: &'a DecodedGraphShape,
-    steps: &BTreeMap<i32, StepRow>,
+    steps: &'a BTreeMap<i32, StepRow>,
     outcomes: &'a StepOutcomes,
-    signal_payloads: &'a HashMap<i32, Vec<u8>>,
-    cancelled_causes: &HashMap<i32, CancelCause>,
+    signals: &'a SignalSources,
+    cancelled_causes: &'a HashMap<i32, CancelCause>,
+    /// A step that ended at this rank or later has not ended for the node.
     rank_bound: i32,
-    bindings: &[NodeInputBinding],
-) -> Result<HashMap<i32, UpstreamOutcomeRef<'a>>, QuarantineDetail> {
-    let bound: BTreeSet<i32> = bindings
-        .iter()
-        .flat_map(NodeInputBinding::source_step_seqs)
-        .collect();
-    let mut map = HashMap::with_capacity(bound.len());
-    for node in bound.iter().filter_map(|step_seq| shape.node(*step_seq)) {
-        let Some(step) = steps.get(&node.step_seq) else {
-            continue;
-        };
-        let visible_ended = step.state >= 4 && step.ended_rank.is_some_and(|r| r < rank_bound);
-        let val = if !visible_ended {
-            UpstreamOutcomeRef::NotEnded {
-                node_id: node.node_id.as_str(),
-                step_seq: node.step_seq,
+}
+
+/// The outcome of the step `step_seq` for the input of a node; `None` for a step that the
+/// shape or the run does not have.
+///
+/// Errors: the record of the step holds no outcome of its state.
+///
+/// Panics: the step succeeded or failed before the bound, and `sources` does not hold its
+/// value ([`StepOutcomes::of_step`]).
+fn upstream_outcome_of<'a>(
+    sources: &UpstreamSources<'a>,
+    step_seq: i32,
+) -> Result<Option<UpstreamOutcomeRef<'a>>, QuarantineDetail> {
+    let shape = sources.shape;
+    let (Some(node), Some(step)) = (shape.node(step_seq), sources.steps.get(&step_seq)) else {
+        return Ok(None);
+    };
+    let outcome = if !step.ended_before(sources.rank_bound) {
+        UpstreamOutcomeRef::NotEnded {
+            node_id: node.node_id.as_str(),
+            step_seq: node.step_seq,
+        }
+    } else {
+        match step.state {
+            4 => {
+                let stored: Option<&'a [u8]> = match sources.outcomes.of_step(node.step_seq) {
+                    Some(HeldStepValue::Succeeded(result)) => Some(result.as_slice()),
+                    Some(HeldStepValue::TookSignal { .. }) => {
+                        sources.signals.payload_of(node.step_seq)
+                    }
+                    Some(HeldStepValue::Failed(_)) | None => None,
+                };
+                UpstreamOutcomeRef::Succeeded {
+                    stored_value: succeeded_node_value(node, stored)?,
+                    role: upstream_value_role(shape, node.step_seq),
+                }
             }
-        } else {
-            match step.state {
-                4 => {
-                    let stored: Option<&'a [u8]> = match outcomes.of_step(node.step_seq) {
-                        Some(HeldStepValue::Succeeded(result)) => Some(result.as_slice()),
-                        Some(HeldStepValue::TookSignal { .. }) => {
-                            signal_payloads.get(&node.step_seq).map(Vec::as_slice)
-                        }
-                        Some(HeldStepValue::Failed(_)) | None => None,
-                    };
-                    UpstreamOutcomeRef::Succeeded {
-                        stored_value: succeeded_node_value(node, stored)?,
-                        role: upstream_value_role(shape, node.step_seq),
-                    }
-                }
-                5 => {
-                    // Every writer of a failed step stores its error.
-                    let Some(HeldStepValue::Failed(error)) = outcomes.of_step(node.step_seq) else {
-                        return Err(QuarantineDetail::record_unreadable(
-                            UnreadableRecord::StepOutcome,
-                            &format!(
-                                "failed step {} ({}) has no stored error",
-                                node.step_seq, node.node_id
-                            ),
-                        ));
-                    };
-                    UpstreamOutcomeRef::Failed {
-                        error,
-                        ended_at: step.ended_at,
-                        cancel_cause: CancelCause::from_str_code(&error.code),
-                        deadline_cause: perennial_core_model::catalog::DeadlineCause::from_str_code(
-                            &error.code,
-                        ),
-                    }
-                }
-                6 => UpstreamOutcomeRef::Skipped {
-                    node_id: node.node_id.as_str(),
-                    step_seq: node.step_seq,
-                },
-                7 => UpstreamOutcomeRef::Cancelled {
-                    node_id: node.node_id.as_str(),
-                    step_seq: node.step_seq,
-                    ended_at: step.ended_at,
-                    cancel_cause: cancelled_causes.get(&node.step_seq).copied(),
-                    deadline_cause: None,
-                },
-                8 => {
-                    let (Some(child_run), Some(parent_ended_at)) =
-                        (step.child_workflow_run_id, step.ended_at)
-                    else {
-                        return Err(QuarantineDetail::record_unreadable(
-                            UnreadableRecord::StepOutcome,
-                            &format!(
-                                "kept step {} names no child run or no end time of its parent",
-                                node.step_seq
-                            ),
-                        ));
-                    };
-                    UpstreamOutcomeRef::KeptRunning {
-                        node_id: node.node_id.as_str(),
-                        step_seq: node.step_seq,
-                        child_run,
-                        parent_ended_at,
-                    }
-                }
-                // `visible_ended` holds a state of at least 4; the CHECK
-                // perennial_workflow_run_steps_state_known holds 1 to 8.
-                other => {
+            5 => {
+                // Every writer of a failed step stores its error.
+                let Some(HeldStepValue::Failed(error)) = sources.outcomes.of_step(node.step_seq) else {
                     return Err(QuarantineDetail::record_unreadable(
                         UnreadableRecord::StepOutcome,
                         &format!(
-                            "step {} ({}) has the state {other}, outside 1 to 8",
+                            "failed step {} ({}) has no stored error",
                             node.step_seq, node.node_id
                         ),
-                    ))
+                    ));
+                };
+                UpstreamOutcomeRef::Failed {
+                    error,
+                    ended_at: step.ended_at,
+                    cancel_cause: CancelCause::from_str_code(&error.code),
+                    deadline_cause: perennial_core_model::catalog::DeadlineCause::from_str_code(
+                        &error.code,
+                    ),
                 }
             }
-        };
-        map.insert(node.step_seq, val);
-    }
-    Ok(map)
+            6 => UpstreamOutcomeRef::Skipped {
+                node_id: node.node_id.as_str(),
+                step_seq: node.step_seq,
+            },
+            7 => UpstreamOutcomeRef::Cancelled {
+                node_id: node.node_id.as_str(),
+                step_seq: node.step_seq,
+                ended_at: step.ended_at,
+                cancel_cause: sources.cancelled_causes.get(&node.step_seq).copied(),
+                deadline_cause: None,
+            },
+            8 => {
+                let (Some(child_run), Some(parent_ended_at)) =
+                    (step.child_workflow_run_id, step.ended_at)
+                else {
+                    return Err(QuarantineDetail::record_unreadable(
+                        UnreadableRecord::StepOutcome,
+                        &format!(
+                            "kept step {} names no child run or no end time of its parent",
+                            node.step_seq
+                        ),
+                    ));
+                };
+                UpstreamOutcomeRef::KeptRunning {
+                    node_id: node.node_id.as_str(),
+                    step_seq: node.step_seq,
+                    child_run,
+                    parent_ended_at,
+                }
+            }
+            // `ended_before` holds a state of at least 4; the CHECK
+            // perennial_workflow_run_steps_state_known holds 1 to 8.
+            other => {
+                return Err(QuarantineDetail::record_unreadable(
+                    UnreadableRecord::StepOutcome,
+                    &format!(
+                        "step {} ({}) has the state {other}, outside 1 to 8",
+                        node.step_seq, node.node_id
+                    ),
+                ))
+            }
+        }
+    };
+    Ok(Some(outcome))
 }
 
 /// The stored value of the succeeded step of `node`: `stored`, or the stored `null` of a
@@ -3417,8 +3442,16 @@ async fn load_all_steps_in(
 /// The statement that reads the values of some steps of a graph run.
 const LOAD_STEP_VALUES: &str = "graph_steps_load_step_values";
 
-/// The stored values of the steps `step_seqs`. A step with no value is not in the
-/// answer. A leaf that is gone is [`LeafAnswer::LeafGone`], never steps with no value.
+/// The value of a step, as one read of some steps gives it.
+enum LoadedStepValue {
+    Here(HeldStepValue, ValueSize),
+    /// The value is outside the bytes of the read.
+    NotRead(ValueSize),
+}
+
+/// The stored values of the steps `step_seqs`, in their order as long as they have at most
+/// `most_bytes` together, and the size of each other one. A value with no stored bytes, as
+/// that of a signal wait, is always here. A step with no value is not in the answer. A leaf that is gone is [`LeafAnswer::LeafGone`], never steps with no value.
 /// Reads only.
 ///
 /// Errors: the statement failed, or a row holds what the engine never writes.
@@ -3426,13 +3459,18 @@ async fn load_step_values_in(
     tx: &mut Transaction<'_>,
     ctx: &RootStartContext<'_>,
     step_seqs: &[i32],
-) -> Result<LeafAnswer<HashMap<i32, HeldStepValue>>, BrokerError> {
+    most_bytes: usize,
+) -> Result<LeafAnswer<HashMap<i32, LoadedStepValue>>, BrokerError> {
     let sql = format!(
-        "SELECT s.step_seq, {STEP_VALUE_COLUMNS} \
-         FROM perennial.{steps_leaf} s \
-         {step_value} \
-         WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 \
-           AND s.step_seq = ANY($3::int4[])",
+        "SELECT v.step_seq, v.value_bytes, v.value_plain_bytes, v.value_is_here, \
+                {STEP_VALUE_COLUMNS_IF_HERE} \
+         FROM (SELECT o.*, o.value_bytes = 0 \
+                      OR sum(o.value_bytes) OVER (ORDER BY o.step_seq) <= $4 AS value_is_here \
+               FROM (SELECT s.step_seq, {STEP_VALUE_COLUMNS}, {STEP_VALUE_SIZE_COLUMNS} \
+                     FROM perennial.{steps_leaf} s \
+                     {step_value} \
+                     WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 \
+                       AND s.step_seq = ANY($3::int4[])) o) v",
         steps_leaf = ctx.steps_leaf,
         step_value = step_value_joins(ctx.task_ends_leaf),
     );
@@ -3445,11 +3483,13 @@ async fn load_step_values_in(
             ParameterType::Uuid,
             ParameterType::Int2,
             ParameterType::Int4Array,
+            ParameterType::Int8,
         ],
         &[
             &ctx.begun.workflow_run_id,
             &ctx.begun.retention_class_id,
             &step_seqs,
+            &bytes_parameter(most_bytes),
         ],
         ctx.deadline,
     )
@@ -3462,20 +3502,28 @@ async fn load_step_values_in(
     };
     let mut values = HashMap::with_capacity(rows.len());
     for row in &rows {
-        let step_seq: i32 = row.try_get("step_seq").map_err(|cause| {
-            BrokerError::RowDecode(RowDecodeError::Column {
+        let column_error = |column: &'static str| {
+            move |cause| RowDecodeError::Column {
                 statement: LOAD_STEP_VALUES,
-                column: "step_seq",
+                column,
                 cause,
-            })
-        })?;
-        match StepValueRead::of_row(row, LOAD_STEP_VALUES)? {
-            StepValueRead::Stored(value) => {
-                let _one_row_each = values.insert(step_seq, value.into_held());
             }
-            // The user of the value says whether the step must have one.
-            StepValueRead::NoneStored | StepValueRead::EndRowMissing { .. } => {}
-        }
+        };
+        let step_seq: i32 = row.try_get("step_seq").map_err(column_error("step_seq"))?;
+        let is_here: bool = row
+            .try_get("value_is_here")
+            .map_err(column_error("value_is_here"))?;
+        let columns = ("value_bytes", "value_plain_bytes");
+        let size = ValueSize::of_row(row, LOAD_STEP_VALUES, columns)?;
+        let value = match is_here {
+            true => match StepValueRead::of_row(row, LOAD_STEP_VALUES)? {
+                StepValueRead::Stored(value) => LoadedStepValue::Here(value.into_held(), size),
+                // The user of the value says whether the step must have one.
+                StepValueRead::NoneStored | StepValueRead::EndRowMissing { .. } => continue,
+            },
+            false => LoadedStepValue::NotRead(size),
+        };
+        let _one_row_each = values.insert(step_seq, value);
     }
     Ok(LeafAnswer::Answered(values))
 }
@@ -4503,65 +4551,6 @@ async fn try_consume_buffered_signal_in(
     Ok(LeafAnswer::Answered(Some(signal_seq)))
 }
 
-/// Loads the stored payloads of the signals `signal_seqs` of `run`, by their seqs,
-/// in one statement. A signal with no row is not in the answer. A leaf of the signals
-/// that is gone is [`LeafAnswer::LeafGone`], never an empty map. Reads only.
-///
-/// Errors: the statement failed, or a row does not decode.
-async fn load_signal_payloads_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    signals_leaf: &str,
-    run: WorkflowRunLocation,
-    signal_seqs: &[i64],
-    deadline: WorkDeadline,
-) -> Result<LeafAnswer<BTreeMap<i64, Vec<u8>>>, BrokerError> {
-    const STATEMENT: &str = "graph_steps_load_signal_payloads";
-    if signal_seqs.is_empty() {
-        return Ok(LeafAnswer::Answered(BTreeMap::new()));
-    }
-    let sql = format!(
-        "SELECT signal_seq, payload FROM perennial.{signals_leaf} \
-         WHERE workflow_run_id = $1 AND signal_seq = ANY($2) AND retention_class_id = $3"
-    );
-    let rows = match query_unnamed_in(
-        tx,
-        log,
-        STATEMENT,
-        &sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Int8Array,
-            ParameterType::Int2,
-        ],
-        &[&run.workflow_run_id, &signal_seqs, &run.retention_class_id],
-        deadline,
-    )
-    .await
-    {
-        Ok(rows) => rows,
-        // The leaf of the signals is gone: the input has no payload to take.
-        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
-        Err(err) => return Err(BrokerError::Statement(err)),
-    };
-    let not_read = |column: &'static str, cause| RowDecodeError::Column {
-        statement: STATEMENT,
-        column,
-        cause,
-    };
-    let mut payloads = BTreeMap::new();
-    for row in &rows {
-        let signal_seq: i64 = row
-            .try_get("signal_seq")
-            .map_err(|cause| not_read("signal_seq", cause))?;
-        let payload: Vec<u8> = row
-            .try_get("payload")
-            .map_err(|cause| not_read("payload", cause))?;
-        let _one_row_each = payloads.insert(signal_seq, payload);
-    }
-    Ok(LeafAnswer::Answered(payloads))
-}
-
 /// Loads the stored payload of the signal `signal_seq` of the run; `None` when the leaf
 /// has no row of it. A leaf of the signals that is gone is [`LeafAnswer::LeafGone`].
 /// Reads only.
@@ -4621,6 +4610,7 @@ mod limit_keys;
 mod limit_prelock;
 mod root_dispatch;
 pub mod run_steps;
+mod signal_sources;
 mod slice;
 mod slice_end;
 mod starts;
@@ -4696,26 +4686,23 @@ mod upstream_outcome_tests {
         BTreeMap::from([(1, step)])
     }
 
-    fn outcomes_of<'a>(
+    /// The outcome of step 1 for a node that no rank bounds.
+    fn outcome_of_step_1<'a>(
         shape: &'a DecodedGraphShape,
-        steps: &BTreeMap<i32, StepRow>,
+        steps: &'a BTreeMap<i32, StepRow>,
         outcomes: &'a StepOutcomes,
-        signal_payloads: &'a HashMap<i32, Vec<u8>>,
-        cancelled: &HashMap<i32, CancelCause>,
-    ) -> Result<HashMap<i32, UpstreamOutcomeRef<'a>>, QuarantineDetail> {
-        let binding = NodeInputBinding::NodeOutcome {
-            field: "child".to_owned(),
-            source_step_seq: 1,
-        };
-        build_upstream_outcome_map(
+        signals: &'a SignalSources,
+        cancelled_causes: &'a HashMap<i32, CancelCause>,
+    ) -> Result<UpstreamOutcomeRef<'a>, QuarantineDetail> {
+        let sources = UpstreamSources {
             shape,
             steps,
             outcomes,
-            signal_payloads,
-            cancelled,
-            1,
-            &[binding],
-        )
+            signals,
+            cancelled_causes,
+            rank_bound: 1,
+        };
+        upstream_outcome_of(&sources, 1).map(|outcome| outcome.expect("step 1 is in the shape"))
     }
 
     #[test]
@@ -4725,9 +4712,9 @@ mod upstream_outcome_tests {
         let shape = shape();
         let steps = released_step(Some(child_run), Some(parent_ended_at));
         let empty_outcomes = StepOutcomes::that_found_no_value_of(1);
-        let empty_signals = HashMap::new();
+        let empty_signals = SignalSources::default();
         let empty_cancelled = HashMap::new();
-        let map = outcomes_of(
+        let outcome = outcome_of_step_1(
             &shape,
             &steps,
             &empty_outcomes,
@@ -4736,7 +4723,7 @@ mod upstream_outcome_tests {
         )
         .expect("readable");
         assert_eq!(
-            map[&1],
+            outcome,
             UpstreamOutcomeRef::KeptRunning {
                 node_id: "child",
                 step_seq: 1,
@@ -4757,9 +4744,9 @@ mod upstream_outcome_tests {
         step.state = 5;
         step.state_in_leaf = 5;
         let empty_outcomes = StepOutcomes::that_found_no_value_of(1);
-        let empty_signals = HashMap::new();
+        let empty_signals = SignalSources::default();
         let empty_cancelled = HashMap::new();
-        let refused = outcomes_of(
+        let refused = outcome_of_step_1(
             &shape,
             &steps,
             &empty_outcomes,
@@ -4792,11 +4779,11 @@ mod upstream_outcome_tests {
         step.state = 4;
         step.state_in_leaf = 4;
         let empty_outcomes = StepOutcomes::that_found_no_value_of(1);
-        let refused = outcomes_of(
+        let refused = outcome_of_step_1(
             &shape,
             &steps,
             &empty_outcomes,
-            &HashMap::new(),
+            &SignalSources::default(),
             &HashMap::new(),
         )
         .expect_err("a refusal");
@@ -4812,10 +4799,10 @@ mod upstream_outcome_tests {
         );
     }
 
-    /// `build_upstream_outcome_map` borrows stored envelopes, signal payloads,
+    /// `upstream_outcome_of` borrows stored envelopes, signal payloads,
     /// and node ids directly (0 bytes copied, 0 `String` clones).
     #[test]
-    fn build_upstream_outcome_map_borrows_envelopes_and_node_ids_without_copying() {
+    fn upstream_outcome_of_borrows_envelopes_and_node_ids_without_copying() {
         let shape = shape();
         let ended_at = DateTime::from_timestamp_micros(1_700_000_000_000_001).expect("time");
         let mut steps = released_step(None, Some(ended_at));
@@ -4830,10 +4817,10 @@ mod upstream_outcome_tests {
         let expected_ptr = payload.as_ptr();
         let mut outcomes = StepOutcomes::default();
         outcomes.insert(1, HeldStepValue::Succeeded(payload.into()));
-        let signals = HashMap::new();
+        let signals = SignalSources::default();
         let cancelled = HashMap::new();
-        let map = outcomes_of(&shape, &steps, &outcomes, &signals, &cancelled).expect("ok");
-        match map[&1] {
+        let outcome = outcome_of_step_1(&shape, &steps, &outcomes, &signals, &cancelled).expect("ok");
+        match outcome {
             UpstreamOutcomeRef::Succeeded { stored_value, .. } => {
                 assert_eq!(
                     stored_value.as_ptr(),
@@ -4847,8 +4834,8 @@ mod upstream_outcome_tests {
         // Skipped step borrows node_id directly from shape without cloning String.
         steps.get_mut(&1).expect("step 1").state = 6;
         let expected_node_id_ptr = shape.node(1).expect("node 1").node_id.as_ptr();
-        let skipped = outcomes_of(&shape, &steps, &outcomes, &signals, &cancelled).expect("ok");
-        match skipped[&1] {
+        let skipped = outcome_of_step_1(&shape, &steps, &outcomes, &signals, &cancelled).expect("ok");
+        match skipped {
             UpstreamOutcomeRef::Skipped { node_id, .. } => {
                 assert_eq!(
                     node_id.as_ptr(),
@@ -4896,13 +4883,13 @@ mod upstream_outcome_tests {
         let parent_ended_at = DateTime::from_timestamp_micros(1_700_000_000_000_001).expect("time");
         let shape = shape();
         let empty_outcomes = StepOutcomes::that_found_no_value_of(1);
-        let empty_signals = HashMap::new();
+        let empty_signals = SignalSources::default();
         let empty_cancelled = HashMap::new();
         for steps in [
             released_step(None, Some(parent_ended_at)),
             released_step(Some(Uuid::from_u128(9)), None),
         ] {
-            let refused = outcomes_of(
+            let refused = outcome_of_step_1(
                 &shape,
                 &steps,
                 &empty_outcomes,

@@ -14,7 +14,13 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::HashSet;
+use std::hash::Hash;
+
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::Row;
 use perennial_core_model::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES;
+use perennial_core_model::core::value_codec::CODEC_HEADER_PLAIN;
 
 /// The most bytes of stored values that one statement of a wake-up sends, but for a
 /// single larger value: one value of the default limit. Engine tuning below the 1 GiB of a
@@ -52,6 +58,87 @@ pub(super) fn parts_of_bytes<T>(
     })
 }
 
+/// The sizes of a stored value, which a statement reads without the value itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ValueSize {
+    pub stored_bytes: usize,
+    pub plain: PlainBytes,
+}
+
+/// The size of the plain JSON text of a stored value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PlainBytes {
+    /// No codec encoded the value.
+    Known(usize),
+    /// A codec encoded the value, or it is the error of a step, or no row holds it.
+    NotKnown,
+}
+
+impl PlainBytes {
+    /// The size of the plain text of the stored result `stored`. Pure.
+    pub fn of_result(stored: &[u8]) -> Self {
+        match stored.split_first() {
+            Some((&CODEC_HEADER_PLAIN, plain)) if !plain.is_empty() => Self::Known(plain.len()),
+            Some(_) | None => Self::NotKnown,
+        }
+    }
+}
+
+impl ValueSize {
+    /// The sizes from the columns `bytes` and `plain_bytes` of `row` of `statement`.
+    ///
+    /// Errors: a column does not decode.
+    pub fn of_row(
+        row: &Row,
+        statement: &'static str,
+        (bytes, plain_bytes): (&'static str, &'static str),
+    ) -> Result<Self, RowDecodeError> {
+        let read_error = |column: &'static str| {
+            move |cause| RowDecodeError::Column {
+                statement,
+                column,
+                cause,
+            }
+        };
+        let stored: i32 = row.try_get(bytes).map_err(read_error(bytes))?;
+        let plain: Option<i32> = row.try_get(plain_bytes).map_err(read_error(plain_bytes))?;
+        // An octet_length is never negative.
+        let size = |bytes: i32| bytes.unsigned_abs() as usize;
+        Ok(Self {
+            stored_bytes: size(stored),
+            plain: plain.map_or(PlainBytes::NotKnown, |bytes| PlainBytes::Known(size(bytes))),
+        })
+    }
+}
+
+/// The first of `values`, each with its bytes, that one statement reads: values of at most
+/// [`STATEMENT_VALUES_BYTES_MAXIMUM`] together, and at least one. A value that comes twice
+/// is read once. Stops at the first value that does not fit. Pure.
+pub(super) fn first_part_of_values<K: Copy + Eq + Hash>(
+    values: impl Iterator<Item = (K, usize)>,
+) -> Vec<K> {
+    let mut part = Vec::new();
+    let mut seen = HashSet::new();
+    let mut read = 0_usize;
+    for (key, bytes) in values {
+        if seen.contains(&key) {
+            continue;
+        }
+        read = read.saturating_add(bytes);
+        if !part.is_empty() && read > STATEMENT_VALUES_BYTES_MAXIMUM {
+            break;
+        }
+        let _new = seen.insert(key);
+        part.push(key);
+    }
+    part
+}
+
+/// `most_bytes` as the parameter of a statement that compares it with a sum of sizes.
+pub(super) fn bytes_parameter(most_bytes: usize) -> i64 {
+    i64::try_from(most_bytes).unwrap_or(i64::MAX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,6 +160,15 @@ mod tests {
         let values = [17 * MIB; 64];
         assert!(values.iter().sum::<usize>() > MESSAGE_BYTES_MAXIMUM);
         assert_eq!(statements_of(&values), [17 * MIB; 64]);
+    }
+
+    #[test]
+    fn the_first_part_of_values_reads_each_once_and_a_larger_value_alone() {
+        let part = |values: &[(i32, usize)]| first_part_of_values(values.iter().copied());
+        assert_eq!(part(&[(1, 5 * MIB), (1, 5 * MIB), (2, 3 * MIB), (3, 1)]), [1, 2]);
+        assert_eq!(part(&[(1, 9 * MIB), (2, 1)]), [1]);
+        assert_eq!(part(&[(1, 1), (2, 9 * MIB), (3, 1)]), [1]);
+        assert_eq!(part(&[]), Vec::<i32>::new());
     }
 
     #[test]

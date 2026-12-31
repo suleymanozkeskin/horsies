@@ -115,6 +115,26 @@ pub const STEP_VALUE_COLUMNS: &str = "s.kind AS value_step_kind, s.state AS valu
      coalesce(s.outcome_error_code_id, e.error_code_id) AS value_error_code_id, \
      vc.code AS value_error_code";
 
+/// The sizes of the value of [`STEP_VALUE_COLUMNS`], from the same rows. The server reads
+/// them without the value itself: `value_bytes`, the stored bytes of the value, and
+/// `value_plain_bytes`, the bytes of the plain JSON text of a result that no codec
+/// encoded. It is NULL for every other value.
+pub const STEP_VALUE_SIZE_COLUMNS: &str = "coalesce(octet_length(s.envelope), 0) \
+     + coalesce(octet_length(e.result), 0) + coalesce(octet_length(e.error_data), 0) \
+       AS value_bytes, \
+     CASE WHEN s.state = 4 AND octet_length(coalesce(e.result, s.envelope)) > 1 \
+           AND substring(coalesce(e.result, s.envelope) FROM 1 FOR 1) = '\\x00'::bytea \
+          THEN octet_length(coalesce(e.result, s.envelope)) - 1 END AS value_plain_bytes";
+
+/// The columns of [`STEP_VALUE_COLUMNS`] from a subquery `v` that selects them and
+/// `value_is_here`. The value itself is NULL in a row where that column is false.
+pub const STEP_VALUE_COLUMNS_IF_HERE: &str = "v.value_step_kind, v.value_step_state, \
+     v.value_task_run_id, CASE WHEN v.value_is_here THEN v.value_envelope END AS value_envelope, \
+     v.value_signal_seq, v.value_end_outcome, \
+     CASE WHEN v.value_is_here THEN v.value_result END AS value_result, v.value_error_message, \
+     CASE WHEN v.value_is_here THEN v.value_error_data END AS value_error_data, \
+     v.value_error_code_id, v.value_error_code";
+
 /// The columns that [`StepValueRead::of_step_row`] reads, from a step row `s` and the error
 /// code `vc` of its `outcome_error_code_id`.
 pub const STEP_ROW_VALUE_COLUMNS: &str = "s.envelope AS value_envelope, \

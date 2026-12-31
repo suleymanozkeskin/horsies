@@ -36,10 +36,12 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::limit_keys::{step_limit_key, StepLimitKey};
+use super::run_steps::{STEP_FAILED, STEP_SUCCEEDED};
+use super::signal_sources::SignalSources;
 use super::step_outcomes::StepOutcomes;
 use super::{
-    build_upstream_outcome_map, child_entry_deadline, load_signal_payload_in,
-    load_signal_payloads_in, record_immediate_step_failure_in, ChildVersionDispatchMeta,
+    upstream_outcome_of, UpstreamSources, child_entry_deadline, load_signal_payload_in,
+    record_immediate_step_failure_in, ChildVersionDispatchMeta,
     DispatchStepResult, InboxRow, RegistryLookup, StepRow, TaskDispatchMeta, WorkflowRunLeafRow,
 };
 use crate::durable::frontier::{cancel_causes_of_steps_in, CancelledStep};
@@ -47,7 +49,7 @@ use crate::durable::step_deadline::{
     child_timing, resolve_child_deadline, resolve_step_deadline, step_timing, NoTimeToBegin,
     ResolvedStepDeadline,
 };
-use crate::durable::value_batches::batches_of_statements;
+use crate::durable::value_batches::{batches_of_statements, PlainBytes};
 use crate::durable::InvalidDurableCall;
 use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use perennial_core_model::catalog::{BuiltInCode, CancelCause, DeployCode, InvalidCallCode};
@@ -71,7 +73,8 @@ use perennial_core_store::history::enqueue::TaskSendDeadline;
 use perennial_core_store::history::identity::fingerprint::workflow_request_digest;
 use perennial_core_store::history::identity::keys::input_field_limit_key_digest;
 use perennial_core_store::workflow_engine::args_merge::{
-    assemble_step_input_with_plain, whole_value_source, ArgsMergeError, NodeInputBinding,
+    step_input_without_bindings, whole_value_source, ArgsMergeError, NodeInputBinding,
+    StepInputWriter, StoredStepInput,
     StepInputEncoding,
 };
 use perennial_core_store::workflow_engine::graph_runtime::{
@@ -781,58 +784,23 @@ impl<'a> RootInputSpec<'a> {
     }
 }
 
-/// Loads raw stored payloads for succeeded upstream signal-wait steps that
-/// `bindings` references and that ended before `rank_bound`.
-/// [`LeafAnswer::LeafGone`]: the leaf of the signals is gone.
-async fn load_bound_signal_payloads_in(
-    tx: &mut Transaction<'_>,
-    ctx: &RootStartContext<'_>,
+/// The signal of each source of `spec` that waited for one and ended before `rank_bound`.
+///
+/// Panics: a source that succeeded is not in memory and was never read.
+fn signals_of_sources(
     steps: &BTreeMap<i32, StepRow>,
     outcomes: &StepOutcomes,
     rank_bound: i32,
     bindings: &[NodeInputBinding],
-) -> Result<LeafAnswer<HashMap<i32, Vec<u8>>>, BrokerError> {
-    // A signal ends one wait, so its seq names one step.
-    let mut step_of_signal: BTreeMap<i64, i32> = BTreeMap::new();
-    let mut seen: BTreeSet<i32> = BTreeSet::new();
-    for binding in bindings {
-        for step_seq in binding.source_step_seqs() {
-            if !seen.insert(step_seq) {
-                continue;
-            }
-            let Some(step) = steps.get(&step_seq) else {
-                continue;
-            };
-            if step.state != 4 || step.ended_rank.is_none_or(|r| r >= rank_bound) {
-                continue;
-            }
-            if let Some(HeldStepValue::TookSignal { signal_seq }) = outcomes.of_step(step_seq) {
-                let _one_step_each = step_of_signal.insert(*signal_seq, step_seq);
-            }
-        }
-    }
-    let signal_seqs: Vec<i64> = step_of_signal.keys().copied().collect();
-    let run = ctx.begun_run();
-    let load = load_signal_payloads_in(
-        tx,
-        ctx.log,
-        ctx.signals_leaf,
-        run,
-        &signal_seqs,
-        ctx.deadline,
-    );
-    let LeafAnswer::Answered(payloads) = load.await? else {
-        return Ok(LeafAnswer::LeafGone);
-    };
-    let of_their_steps = payloads
-        .into_iter()
-        .filter_map(|(signal_seq, payload)| {
-            step_of_signal
-                .get(&signal_seq)
-                .map(|step_seq| (*step_seq, payload))
+) -> BTreeMap<i32, i64> {
+    let sources = bindings.iter().flat_map(NodeInputBinding::sources);
+    sources
+        .filter(|source| {
+            let step = steps.get(source);
+            step.is_some_and(|step| step.state == STEP_SUCCEEDED && step.ended_before(rank_bound))
         })
-        .collect();
-    Ok(LeafAnswer::Answered(of_their_steps))
+        .filter_map(|source| Some((*source, outcomes.signal_of(*source)?)))
+        .collect()
 }
 
 /// The [`CancelCause`] of each cancelled upstream step that `bindings` references
@@ -889,6 +857,9 @@ async fn load_bound_cancelled_causes_in(
 enum RootInputRefusal {
     /// The input is above the stored value limit: the step fails.
     TooLarge { actual: usize, limit: usize },
+    /// The plain text of the input is above what a codec encodes for one node: the step
+    /// fails.
+    PlainTooLarge { at_least: usize, limit: usize },
     /// A stored part of the input, or the input itself, cannot be used.
     Refused(ValueRefusal),
 }
@@ -909,6 +880,10 @@ impl RootInputRefusal {
                 actual: *actual,
                 limit: *limit,
             },
+            ArgsMergeError::PlainInputTooLarge { at_least, limit } => Self::PlainTooLarge {
+                at_least: *at_least,
+                limit: *limit,
+            },
             ArgsMergeError::Codec(codec) => {
                 let what = format!("the {input}");
                 Self::Refused(ValueRefusal::of_codec(codec.clone(), what, |_| {
@@ -927,10 +902,16 @@ impl RootInputRefusal {
     }
 }
 
-/// The input of a root: its static input and its bindings to upstream values
-/// that ended before `rank_bound`, loading signal payloads for bound signal
-/// waits and cancel causes for bound cancelled steps. [`LeafAnswer::LeafGone`]:
-/// the leaf of such a payload or of such a cause is gone.
+/// The input of a root: its static input and its bindings to upstream values that ended
+/// before `rank_bound`. The sizes of those values are known
+/// ([`StepOutcomes::read_what_fits_in`]). [`LeafAnswer::LeafGone`]: the leaf of a value, of
+/// a signal payload or of a cancel cause is gone.
+///
+/// Memory: the values and the payloads come in parts, each kind of at most
+/// [`STATEMENT_VALUES_BYTES_MAXIMUM`](crate::durable::value_batches) or one larger value.
+/// The text of the input has at most the stored value limit without a codec, and at most
+/// 1 GiB with one ([`StepInputWriter`]). Without a codec, an input whose plain values are
+/// above the limit is refused and none of them is read.
 ///
 /// Errors: a statement failure returns `Err(BrokerError)`; an input that the
 /// root cannot start with answers `Err(RootInputRefusal)`.
@@ -938,33 +919,12 @@ async fn assemble_root_input_in(
     tx: &mut Transaction<'_>,
     ctx: &RootStartContext<'_>,
     steps: &BTreeMap<i32, StepRow>,
-    outcomes: &StepOutcomes,
+    outcomes: &mut StepOutcomes,
     rank_bound: i32,
     spec: RootInputSpec<'_>,
-) -> Result<LeafAnswer<Result<(Vec<u8>, Option<Vec<u8>>), RootInputRefusal>>, BrokerError> {
-    let load = load_bound_signal_payloads_in(tx, ctx, steps, outcomes, rank_bound, spec.bindings);
-    let LeafAnswer::Answered(signal_payloads) = load.await? else {
-        return Ok(LeafAnswer::LeafGone);
-    };
-    let load = load_bound_cancelled_causes_in(tx, ctx, steps, rank_bound, spec.bindings);
-    let LeafAnswer::Answered(cancelled_causes) = load.await? else {
-        return Ok(LeafAnswer::LeafGone);
-    };
-    let upstream = build_upstream_outcome_map(
-        ctx.shape,
-        steps,
-        outcomes,
-        &signal_payloads,
-        &cancelled_causes,
-        rank_bound,
-        spec.bindings,
-    );
-    let upstream = match upstream {
-        Ok(upstream) => upstream,
-        Err(detail) => {
-            let refusal = RootInputRefusal::Refused(ValueRefusal::Quarantine(detail));
-            return Ok(LeafAnswer::Answered(Err(refusal)));
-        }
+) -> Result<LeafAnswer<Result<StoredStepInput, RootInputRefusal>>, BrokerError> {
+    let refused = |cause: &ArgsMergeError| {
+        LeafAnswer::Answered(Err(RootInputRefusal::of(cause, spec.what, spec.step_seq)))
     };
     let static_input = steps
         .get(&spec.step_seq)
@@ -973,15 +933,138 @@ async fn assemble_root_input_in(
         codec: ctx.codec,
         tree_root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
     };
-    let assembled = assemble_step_input_with_plain(
-        static_input,
-        spec.bindings,
-        &upstream,
-        ctx.stored_value_limit,
-        encoding,
-    )
-    .map_err(|cause| RootInputRefusal::of(&cause, spec.what, spec.step_seq));
-    Ok(LeafAnswer::Answered(assembled))
+    let limit = ctx.stored_value_limit;
+    if spec.bindings.is_empty() {
+        let input = step_input_without_bindings(static_input, limit, encoding);
+        return Ok(input.map_or_else(|cause| refused(&cause), |input| LeafAnswer::Answered(Ok(input))));
+    }
+    let signals = signals_of_sources(steps, outcomes, rank_bound, spec.bindings);
+    let LeafAnswer::Answered(signals) = SignalSources::read_in(tx, ctx, &signals).await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };
+    let load = load_bound_cancelled_causes_in(tx, ctx, steps, rank_bound, spec.bindings);
+    let LeafAnswer::Answered(cancelled_causes) = load.await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };
+    let mut sources = NodeSources {
+        steps,
+        outcomes,
+        signals,
+        cancelled_causes,
+        rank_bound,
+    };
+    let known = sources.known_plain_bytes(spec.bindings);
+    let mut writer =
+        match StepInputWriter::new(static_input, spec.bindings, limit, encoding, known) {
+            Ok(writer) => writer,
+            Err(cause) => return Ok(refused(&cause)),
+        };
+    while let Some(source) = writer.next_source() {
+        let written = match sources.plain_bytes_of(source) {
+            PlainBytes::Known(bytes) if writer.counts_only() => writer.pass_over(bytes),
+            PlainBytes::Known(_) | PlainBytes::NotKnown => {
+                let read = sources.read_next_in(tx, ctx, &writer);
+                let LeafAnswer::Answered(()) = Box::pin(read).await? else {
+                    return Ok(LeafAnswer::LeafGone);
+                };
+                match upstream_outcome_of(&sources.upstream(ctx.shape), source) {
+                    Ok(outcome) => writer.write(outcome),
+                    Err(detail) => {
+                        let refusal = RootInputRefusal::Refused(ValueRefusal::Quarantine(detail));
+                        return Ok(LeafAnswer::Answered(Err(refusal)));
+                    }
+                }
+            }
+        };
+        if let Err(cause) = written {
+            return Ok(refused(&cause));
+        }
+    }
+    let input = writer.finish();
+    Ok(input.map_or_else(|cause| refused(&cause), |input| LeafAnswer::Answered(Ok(input))))
+}
+
+/// The sources of the input of one node, with the values that are in memory now.
+struct NodeSources<'a> {
+    steps: &'a BTreeMap<i32, StepRow>,
+    outcomes: &'a mut StepOutcomes,
+    signals: SignalSources,
+    cancelled_causes: HashMap<i32, CancelCause>,
+    rank_bound: i32,
+}
+
+impl NodeSources<'_> {
+    /// Whether the step `source` gives a value or an error to the node.
+    fn gives_a_value(&self, source: i32) -> bool {
+        self.steps.get(&source).is_some_and(|step| {
+            matches!(step.state, STEP_SUCCEEDED | STEP_FAILED) && step.ended_before(self.rank_bound)
+        })
+    }
+
+    fn plain_bytes_of(&self, source: i32) -> PlainBytes {
+        if !self.gives_a_value(source) {
+            return PlainBytes::NotKnown;
+        }
+        match self.signals.plain_bytes_of(source) {
+            known @ PlainBytes::Known(_) => known,
+            PlainBytes::NotKnown => self.outcomes.plain_bytes_of(source),
+        }
+    }
+
+    /// The bytes of the plain values that `bindings` take, as far as they are known. A
+    /// step that two bindings name counts twice, as in the input.
+    fn known_plain_bytes(&self, bindings: &[NodeInputBinding]) -> usize {
+        let sources = bindings.iter().flat_map(NodeInputBinding::sources);
+        sources.fold(0, |total, source| match self.plain_bytes_of(*source) {
+            PlainBytes::Known(bytes) => total.saturating_add(bytes),
+            PlainBytes::NotKnown => total,
+        })
+    }
+
+    /// Whether the value of `source` is in memory, or the node takes none of it.
+    fn holds(&self, source: i32) -> bool {
+        !self.gives_a_value(source)
+            || (self.outcomes.holds(source) && self.signals.holds(source))
+    }
+
+    /// Brings the value of the next source of `writer` into memory, with those after it that
+    /// fit in one statement and that the writer does not pass over. Sends nothing when the
+    /// value is there. [`LeafAnswer::LeafGone`]: its leaf is gone.
+    ///
+    /// Errors: the statement failed, or a row does not decode.
+    async fn read_next_in(
+        &mut self,
+        tx: &mut Transaction<'_>,
+        ctx: &RootStartContext<'_>,
+        writer: &StepInputWriter<'_>,
+    ) -> Result<LeafAnswer<()>, BrokerError> {
+        let Some(next) = writer.next_source().filter(|next| !self.holds(*next)) else {
+            return Ok(LeafAnswer::Answered(()));
+        };
+        let left: Vec<i32> = writer
+            .sources_left()
+            .filter(|source| self.gives_a_value(*source))
+            .filter(|source| match self.plain_bytes_of(*source) {
+                PlainBytes::Known(_) => !writer.counts_only(),
+                PlainBytes::NotKnown => true,
+            })
+            .collect();
+        match self.outcomes.holds(next) {
+            true => self.signals.read_next_part_in(tx, ctx, left.into_iter()).await,
+            false => self.outcomes.read_next_part_in(tx, ctx, left.into_iter()).await,
+        }
+    }
+
+    fn upstream<'s>(&'s self, shape: &'s DecodedGraphShape) -> UpstreamSources<'s> {
+        UpstreamSources {
+            shape,
+            steps: self.steps,
+            outcomes: self.outcomes,
+            signals: &self.signals,
+            cancelled_causes: &self.cancelled_causes,
+            rank_bound: self.rank_bound,
+        }
+    }
 }
 
 /// Holds `input` for the end hooks of the step `step_seq`, whose start the caller
@@ -1017,26 +1100,31 @@ async fn root_input_in(
     steps: &mut BTreeMap<i32, StepRow>,
     outcomes: &mut StepOutcomes,
     spec: RootInputSpec<'_>,
-) -> Result<Result<(Vec<u8>, Option<Vec<u8>>), DispatchStepResult>, BrokerError> {
+) -> Result<Result<StoredStepInput, DispatchStepResult>, BrokerError> {
     let step_seq = spec.step_seq;
     let rank_bound = run.next_ended_rank;
     let assemble = assemble_root_input_in(tx, ctx, steps, outcomes, rank_bound, spec);
     let LeafAnswer::Answered(assembled) = assemble.await? else {
         return Ok(Err(DispatchStepResult::LeafGone));
     };
-    match assembled {
-        Ok(assembled) => Ok(Ok(assembled)),
-        Err(RootInputRefusal::Refused(refusal)) => Ok(Err(DispatchStepResult::Refused(refusal))),
-        Err(RootInputRefusal::TooLarge { actual, limit }) => {
-            hold_for_its_hooks(ctx, outcomes, step_seq, RefusedStepInput::NotStored);
-            let code = BuiltInCode::StepInputRefused;
-            let message =
-                format!("the step input of {actual} bytes is above the limit of {limit} bytes");
-            refuse_root_in(tx, ctx, run, steps, outcomes, step_seq, code, &message)
-                .await
-                .map(Err)
+    let message = match assembled {
+        Ok(assembled) => return Ok(Ok(assembled)),
+        Err(RootInputRefusal::Refused(refusal)) => {
+            return Ok(Err(DispatchStepResult::Refused(refusal)))
         }
-    }
+        Err(RootInputRefusal::TooLarge { actual, limit }) => {
+            format!("the step input of {actual} bytes is above the limit of {limit} bytes")
+        }
+        Err(RootInputRefusal::PlainTooLarge { at_least, limit }) => format!(
+            "the plain step input of at least {at_least} bytes is above the limit of {limit} \
+             bytes"
+        ),
+    };
+    hold_for_its_hooks(ctx, outcomes, step_seq, RefusedStepInput::NotStored);
+    let code = BuiltInCode::StepInputRefused;
+    refuse_root_in(tx, ctx, run, steps, outcomes, step_seq, code, &message)
+        .await
+        .map(Err)
 }
 
 /// The output of a run whose output node, the step `output_step_seq`, waited
@@ -1336,10 +1424,16 @@ pub(super) async fn derive_whole_value_limit_keys_in(
         }
     }
     let sources: BTreeSet<i32> = keyed.iter().map(|(_, source)| source.0).collect();
-    let LeafAnswer::Answered(()) = outcomes.read_in(tx, ctx, &sources).await? else {
+    let LeafAnswer::Answered(()) = outcomes.read_what_fits_in(tx, ctx, &sources).await? else {
         return Ok(LeafAnswer::LeafGone);
     };
     for (step_seq, (source_seq, limit_name, key_field)) in keyed {
+        if !outcomes.holds(source_seq) {
+            let read = outcomes.read_next_part_in(tx, ctx, std::iter::once(source_seq));
+            let LeafAnswer::Answered(()) = read.await? else {
+                return Ok(LeafAnswer::LeafGone);
+            };
+        }
         let plain = match upstream_plain_value_in(tx, ctx, outcomes, source_seq).await? {
             LeafAnswer::Answered(Some(plain)) => plain,
             LeafAnswer::Answered(None) => continue,
@@ -1857,8 +1951,10 @@ pub(super) async fn prepare_task_root_in(
     let task_run_id = mint_step_task_run_id(run.root_workflow_run_id, run.id, step_seq)?;
     let rank_bound = run.next_ended_rank;
     let input_spec = RootInputSpec::new(step_seq, &spec.input_bindings, "step");
-    let (input, plain_input) =
-        match root_input_in(tx, ctx, run, steps, outcomes, input_spec).await? {
+    let StoredStepInput {
+        stored: input,
+        whole_value: plain_input,
+    } = match root_input_in(tx, ctx, run, steps, outcomes, input_spec).await? {
             Ok(assembled) => assembled,
             Err(answer) => return Ok(answer),
         };
@@ -1935,7 +2031,7 @@ async fn refuse_deep_child_in(
         let assembled = assemble_root_input_in(tx, ctx, steps, outcomes, rank_bound, spec).await?;
         let input = match assembled {
             LeafAnswer::LeafGone => return Ok(Some(DispatchStepResult::LeafGone)),
-            LeafAnswer::Answered(Ok((input, _plain))) => RefusedStepInput::Stored(input),
+            LeafAnswer::Answered(Ok(input)) => RefusedStepInput::Stored(input.stored),
             LeafAnswer::Answered(Err(refusal)) => {
                 tracing::warn!(
                     workflow_run_id = %run.id,
@@ -2004,8 +2100,10 @@ pub(super) async fn prepare_child_root_in(
         return Ok(deployment_problem(step_seq, not_registered));
     };
     let child_run_id = mint_child_workflow_run_id(run.root_workflow_run_id, run.id, step_seq)?;
-    let (input, plain_input) =
-        match root_input_in(tx, ctx, run, steps, outcomes, input_spec).await? {
+    let StoredStepInput {
+        stored: input,
+        whole_value: plain_input,
+    } = match root_input_in(tx, ctx, run, steps, outcomes, input_spec).await? {
             Ok(assembled) => assembled,
             Err(answer) => return Ok(answer),
         };
