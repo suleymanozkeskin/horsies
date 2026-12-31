@@ -528,7 +528,7 @@ The transaction has no call of its own.
 Perennial never commits or rolls back for the caller.
 
 The adapters are Cargo features: `tokio-postgres` (for `tokio_postgres::Transaction`) and `sqlx` (for `sqlx::Transaction`).
-Any type that implements `CallerConnection` works.
+Any type that implements `CallerConnection` works. Its `CallerStatementError { cause, message }` names a `DriverFailureCause`: `RefusedByDatabase { sqlstate: SqlState::parse("23505")? }`, `ConnectionLost`, or `DriverFailed` (no answer of the database). Give `ConnectionLost` for a lost connection: with `DriverFailed` for each statement, the call cannot prove that the transaction rolls back, and it panics with `PerennialDefect`.
 
 ```rust
 use perennial::{Client, Reason};

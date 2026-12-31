@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use perennial::{
     AppDatabase, Attempt, AttemptStop, CallerStatementError, Client, Config, Database, Definitions,
-    DurableFunctionCall, Execution, NoError, OutboxInstallOutcome, RelayWake, Retention, Retry,
-    Task, TaskSpec, TestRuntime, TestSettings, blocking, sets::TestRuntimeReason,
+    DriverFailureCause, DurableFunctionCall, Execution, NoError, OutboxInstallOutcome, RelayWake,
+    Retention, Retry, SqlState, Task, TaskSpec, TestRuntime, TestSettings, blocking,
+    sets::TestRuntimeReason,
 };
 use perennial_test_support::database::TestDatabase;
 use sqlx::Connection;
@@ -190,7 +191,9 @@ impl RefusingTransaction<'_> {
     fn refused(&mut self, statement: &str) -> CallerStatementError {
         self.statements.push(statement.to_owned());
         CallerStatementError {
-            sqlstate: "22012".to_owned(),
+            cause: DriverFailureCause::RefusedByDatabase {
+                sqlstate: SqlState::parse("22012").expect("a SQLSTATE"),
+            },
             message: "division by zero".to_owned(),
         }
     }
