@@ -548,8 +548,10 @@ interface Crash {
   readonly exitStatus: number;
 }
 
-/** The crash of the command of this process. The status of a check and of a worker is no other status of the command: 1 is
- * a check that lists findings only, and a worker that was refused for its settings. */
+/** The crash of the command of this process. `CHECK_CRASHED_EXIT_STATUS` and `WORKER_DEFECT_EXIT_STATUS` are no other
+ * status of `check` or `worker`. For `worker`, `CONFIG_INVALID_EXIT_STATUS` is a worker refused for its settings. For
+ * `check`, findings alone give `CheckExitCode::Findings` and problems give `CheckExitCode::Problems` (the rule of
+ * `CheckExits.ofListed` in `check-exit.ts`). Other commands end with `TOOL_FAILED`. */
 function crashOfCommand(command: string | undefined): Crash {
   switch (command) {
     case "check":
