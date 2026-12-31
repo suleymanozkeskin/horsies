@@ -108,9 +108,20 @@ describe("the code blocks of the skill files", () => {
     });
   });
 
-  for (const marker of ["skip", "skip partial", "skip other -- reason", "run Bad Name", "nothing"]) {
+  const badMarkers: readonly (readonly [string, RegExp])[] = [
+    ["skip", /^p\.md:1: unknown check marker "skip"$/u],
+    ["skip partial", /^p\.md:1: skip marker needs `skip KIND -- reason`, got "skip partial"$/u],
+    ["skip other -- reason", /^p\.md:1: skip marker needs `skip KIND -- reason`, got "skip other -- reason"$/u],
+    ["run Bad Name", /^p\.md:1: run marker needs a function name, got "Bad Name"$/u],
+    ["nothing", /^p\.md:1: unknown check marker "nothing"$/u],
+  ];
+
+  for (const [marker, expected] of badMarkers) {
     test(`a bad marker is refused: ${marker}`, () => {
-      assert.throws(() => parseMarker(marker, "p.md", 1));
+      assert.throws(
+        () => parseMarker(marker, "p.md", 1),
+        (error: unknown) => error instanceof Error && error.name === "Error" && expected.test(error.message),
+      );
     });
   }
 

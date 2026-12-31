@@ -26,7 +26,7 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import { QuarantineReason } from "../../perennial/src/_catalog/catalog.ts";
-import { defineError } from "../../perennial/src/index.ts";
+import { defineError, PerennialDefect } from "../../perennial/src/index.ts";
 import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../perennial/src/engine/ids.ts";
 import { keysInTextOrder, parseJsonText } from "../../perennial/src/engine/json_text.ts";
 import {
@@ -63,11 +63,31 @@ function text(row: Row, key: string): string {
   return value as string;
 }
 
-/** Known drift: `<file>::<vector name>` to the reason that the client does not decode the vector to its value. */
-const KNOWN_DRIFT: ReadonlyMap<string, string> = new Map<string, string>();
+interface KnownDrift {
+  readonly reason: string;
+  readonly matches: (error: unknown) => boolean;
+}
 
-const INTEGER_KIND = "h.int64() holds the signed 64-bit range; the value is outside it (Python's int, the u64 and i128 types have no bound)";
-const BYTES_KIND = "the client reads bytes as base64 text (the form of Python); the core vector stores them as UTF-8 text";
+/** Known drift: `<file>::<vector name>` to the reason that the client does not decode the vector to its value. */
+const KNOWN_DRIFT: ReadonlyMap<string, KnownDrift> = new Map<string, KnownDrift>();
+
+const INTEGER_KIND: KnownDrift = {
+  reason: "h.int64() holds the signed 64-bit range; the value is outside it (Python's int, the u64 and i128 types have no bound)",
+  matches: (error: unknown): boolean =>
+    error instanceof assert.AssertionError && /the client refused the value: .*expected 64-bit integer/.test(error.message),
+};
+
+const BYTES_KIND: KnownDrift = {
+  reason: "the client reads bytes as base64 text (the form of Python); the core vector stores them as UTF-8 text",
+  matches: (error: unknown): boolean =>
+    error instanceof assert.AssertionError && /the client refused the value: .*expected base64 text/.test(error.message),
+};
+
+const STEP_KIND_NAME: KnownDrift = {
+  reason: "the client names this step kind differently",
+  matches: (error: unknown): boolean =>
+    error instanceof PerennialDefect && error.subject === "events.decode" && /StepKindNotice has no value/.test(error.message),
+};
 
 /** Reads the JSON text of a vector with the client's reader: the numbers keep their kind, the objects their order. */
 function parsed(textValue: string): unknown {
@@ -77,26 +97,35 @@ function parsed(textValue: string): unknown {
   return result.value;
 }
 
+/** Runs a vector check expected to fail with `drift`: swallows only the expected failure and rethrows any other error. */
+function runDriftedCheck(name: string, drift: KnownDrift, check: () => void): void {
+  let decoded = true;
+
+  try {
+    check();
+  } catch (error: unknown) {
+    if (!drift.matches(error)) {
+      throw error;
+    }
+
+    decoded = false;
+  }
+
+  assert.equal(decoded, false, `${name} decodes now (${drift.reason}): remove its entry of the known drift`);
+}
+
 /** One vector as a test: it passes when it decodes to the value, or, for a listed drift, when it does not. */
-function vectorTest(fileKey: string, name: string, drift: Map<string, string>, check: () => void): void {
-  const reason = drift.get(`${fileKey}::${name}`) ?? KNOWN_DRIFT.get(`${fileKey}::${name}`);
+function vectorTest(fileKey: string, name: string, drift: Map<string, KnownDrift>, check: () => void): void {
+  const entry = drift.get(`${fileKey}::${name}`) ?? KNOWN_DRIFT.get(`${fileKey}::${name}`);
 
   it(`${fileKey}: ${name}`, () => {
-    if (reason === undefined) {
+    if (entry === undefined) {
       check();
 
       return;
     }
 
-    let decoded = true;
-
-    try {
-      check();
-    } catch {
-      decoded = false;
-    }
-
-    assert.equal(decoded, false, `${name} decodes now (${reason}): remove its entry of the known drift`);
+    runDriftedCheck(name, entry, check);
   });
 }
 
@@ -330,7 +359,7 @@ function decodeTyped(typed: Row, raw: unknown, what: string, vectorText: string)
 const TASK_INPUT = load("stored_forms/task_input.json");
 
 /** The reason that the client does not decode a typed value to its vector, or `null` when it does. */
-function driftOfTyped(typed: Row): string | null {
+function driftOfTyped(typed: Row): KnownDrift | null {
   const typeName = text(typed, "type");
 
   if (typeName === "bytes") {
@@ -344,8 +373,8 @@ function driftOfTyped(typed: Row): string | null {
   return null;
 }
 
-function driftOfTypedVector(fileKey: string, vectors: Row[], pick: (vector: Row) => Row[]): Map<string, string> {
-  const drift = new Map<string, string>();
+function driftOfTypedVector(fileKey: string, vectors: Row[], pick: (vector: Row) => Row[]): Map<string, KnownDrift> {
+  const drift = new Map<string, KnownDrift>();
 
   for (const vector of vectors) {
     for (const typed of pick(vector)) {
@@ -480,7 +509,7 @@ const REFUSAL_TEXTS: ReadonlyMap<string, RegExp> = new Map([
 ]);
 
 describe("golden stored forms: refused texts", () => {
-  const drift = new Map<string, string>();
+  const drift = new Map<string, KnownDrift>();
 
   for (const refused of rows(TASK_INPUT, "refused_texts")) {
     const name = text(refused, "name");
@@ -543,7 +572,7 @@ const RESULT_ENVELOPE = load("stored_forms/result_envelope.json");
 
 describe("golden stored forms: result envelope", () => {
   const vectors = rows(RESULT_ENVELOPE, "vectors");
-  const drift = new Map<string, string>();
+  const drift = new Map<string, KnownDrift>();
 
   for (const vector of vectors) {
     if (vector["ok"] !== undefined) {
@@ -648,7 +677,10 @@ describe("golden stored forms: step and workflow end envelope", () => {
   }
 
   it("a stored value with a codec frame and no codec is a defect", () => {
-    assert.throws(() => unwrapStoredValueBytes(bytesOfHex("017f7e7d"), undefined, "ERROR_DATA", { kind: "WORKFLOW_RUN" } as never));
+    assert.throws(
+      () => unwrapStoredValueBytes(bytesOfHex("017f7e7d"), undefined, "ERROR_DATA", { kind: "WORKFLOW_RUN" } as never),
+      (error: unknown) => error instanceof PerennialDefect && /no ValueCodec is registered/.test(error.message),
+    );
   });
 });
 
@@ -675,10 +707,10 @@ function stepRecordedWire(kind: string): unknown {
 describe("golden stored forms: the stored code names", () => {
   for (const row of rows(WORKFLOW_CODES, "step_kinds")) {
     const label = text(row, "label");
-    const drift = new Map<string, string>();
+    const drift = new Map<string, KnownDrift>();
 
     if (["wait_first", "wait_all", "join_node"].includes(label)) {
-      drift.set(`step_kind::${label}`, "the client names this step kind differently");
+      drift.set(`step_kind::${label}`, STEP_KIND_NAME);
     }
 
     vectorTest("step_kind", label, drift, () => {
@@ -722,4 +754,47 @@ describe("golden stored forms: feed events", () => {
       }
     });
   }
+});
+
+describe("golden stored forms: drift check", () => {
+  it("rethrows an unexpected error instead of counting it as known drift", () => {
+    assert.throws(
+      () =>
+        runDriftedCheck("u64_max", INTEGER_KIND, () => {
+          throw new TypeError("unexpected bug");
+        }),
+      (error: unknown) => error instanceof TypeError && error.message === "unexpected bug",
+    );
+
+    assert.throws(
+      () =>
+        runDriftedCheck("u64_max", INTEGER_KIND, () => {
+          assert.fail("unrelated assertion");
+        }),
+      (error: unknown) => error instanceof assert.AssertionError && error.message === "unrelated assertion",
+    );
+
+    assert.throws(
+      () =>
+        runDriftedCheck("wait_first", STEP_KIND_NAME, () => {
+          throw new PerennialDefect("events.decode", "unrelated defect");
+        }),
+      (error: unknown) => error instanceof PerennialDefect && error.cause === "unrelated defect",
+    );
+  });
+
+  it("accepts the matching drift failure and fails when the check succeeds", () => {
+    runDriftedCheck("u64_max", INTEGER_KIND, () => {
+      assert.fail("u64_max.value: the client refused the value: $: expected 64-bit integer");
+    });
+
+    runDriftedCheck("wait_first", STEP_KIND_NAME, () => {
+      throw new PerennialDefect("events.decode", 'malformed wire event: {"reason":"StepKindNotice has no value \\"WAIT_FIRST\\""}');
+    });
+
+    assert.throws(
+      () => runDriftedCheck("u64_max", INTEGER_KIND, () => undefined),
+      (error: unknown) => error instanceof assert.AssertionError && /u64_max decodes now/.test(error.message),
+    );
+  });
 });
