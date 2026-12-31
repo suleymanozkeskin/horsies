@@ -82,7 +82,9 @@ use crate::worker::runner_beats::{
     WorkerBeatRuntimeConfig,
 };
 use crate::worker::scheduler::service::SchedulerConfig;
-use crate::worker::server_settings_at_start::log_server_settings_at_start;
+use crate::worker::server_settings_at_start::{
+    log_server_settings_at_start, log_unverified_servers_at_start,
+};
 use crate::worker::worker::lost_ends::LostEndRule;
 use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
 use perennial_core_db::db::{CheckoutClass, ConnectionEnvironment, CorePool, LoopWork};
@@ -805,6 +807,8 @@ pub(super) async fn boot_worker(
     let _isolated_retries =
         log_isolated_retries_at_boot(&plan.selected, &plan.served, &start.definitions.tasks);
     log_stop_grace(&plan.timing, plan.selected.profile.drain_timeout.get());
+    // Before the first login: the operator reads it also when the connection fails.
+    let _servers = log_unverified_servers_at_start(&plan.process_config, &plan.app_databases);
     log_boot_step(BootStep::DatabaseStart);
     let loops = LoopWork::WorkerParent {
         beat_interval: plan.timing.beat_interval,

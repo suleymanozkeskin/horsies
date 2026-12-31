@@ -300,6 +300,10 @@ pub enum LiveFinding {
     PooledSessionLacksPlannerSettings {
         lacking: Vec<perennial_core_db::db::OtherSetting>,
     },
+    /// The server of a URL of the app is not local, and its connections do not verify it.
+    DatabaseServerIdentityNotVerified {
+        server: perennial_core_operations::client_calls::server_identity::UnverifiedServer,
+    },
     /// A live worker registered a task with another execution mode than this
     /// build declares.
     WorkersDisagreeOnTaskMode {
@@ -503,6 +507,7 @@ pub async fn check_live(
         perennial_core_store::broker::ops::worker_facts::read_worker_facts(pool, log).await?;
     findings.extend(servers::database_findings(pool, log, inputs, &worker_facts).await?);
     findings.extend(settings::setting_findings(pool, log, inputs.wake_up_time_limit).await?);
+    findings.extend(servers::server_identity_findings(inputs.config));
     findings.extend(
         workers::registration_findings(
             pool,

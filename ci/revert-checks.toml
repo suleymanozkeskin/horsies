@@ -3346,6 +3346,24 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "a-remote-server-below-verify-full-is-not-verified"
+file = "core/db/src/db/server_identity.rs"
+find = "                AttemptOrder::TlsThenPlain => UnverifiedSslMode::Prefer,"
+replace = "                AttemptOrder::TlsThenPlain => return Self::Verified,"
+command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- live_check::findings::tests::a_remote_server_that_no_connection_verifies_has_a_finding_for_its_url --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-worker-logs-an-unverified-server-at-its-start"
+file = "core/worker/src/worker/server_settings_at_start.rs"
+find = "    let warnings: Vec<String> = unverified_servers(database, app_databases)\n        .iter()\n"
+replace = "    let warnings: Vec<String> = unverified_servers(database, app_databases)\n        .iter()\n        .take(0)\n"
+command = 'cargo test -p perennial-core-worker --lib -- worker::server_settings_at_start::tests::a_start_warns_of_a_remote_server_that_no_connection_verifies --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "a-succeeded-step-has-its-value-in-the-store"
 file = "core/store/baseline/0002_row_rules.sql"
 find = "(state <> 4 OR envelope IS NOT NULL OR outcome_signal_seq IS NOT NULL OR (kind IN (1, 2, 3) AND task_run_id IS NOT NULL) OR kind IN (15, 17) OR (kind = 5 AND segment IS NOT NULL)) IS NOT FALSE"
