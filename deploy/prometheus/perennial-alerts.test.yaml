@@ -305,7 +305,7 @@ tests:
               summary: "A workflow run was quarantined in the last 10 minutes (reason JOURNAL_MISMATCH)."
               description: "A quarantined run waits for an operator. The history of the run names the reason."
 
-  - name: PerennialFeedSequencerStalled fires once for the workers that all see the stall, and stays quiet while the sequencer moves
+  - name: PerennialFeedSequencerStalled fires once for the workers that all see the stall, and stays quiet while no group waits
     interval: 1m
     input_series:
       - series: 'perennial_feed_sequencer_stalled_for_seconds{job="perennial-worker", instance="worker-1:9464"}'
@@ -323,7 +323,7 @@ tests:
               severity: critical
             exp_annotations:
               summary: "The oldest pending feed group has waited 2m 31s to be sequenced."
-              description: "No worker moves the pending feed groups into the feed, so every reader of the feed waits. Check that a worker runs and that the database answers; the feed sequencer lines of the worker log have the cause."
+              description: "No worker moves the pending feed groups into the feed, or the sequencer moves them more slowly than they are written, so the readers of the feed fall behind. Check that a worker runs and that the database answers; the feed sequencer lines of the worker log have the cause."
 
   - name: PerennialWorkerBeatsFailing fires for a worker with a failed beat and stays quiet for the others
     interval: 1m
