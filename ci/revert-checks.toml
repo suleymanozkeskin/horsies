@@ -3704,7 +3704,7 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "an-inline-stop-answer-with-no-stop-request-ends-as-a-task-body-does"
+id = "an-inline-stop-answer-with-no-request-ends-as-a-task-body-does"
 file = "core/durable/src/durable/inline_step.rs"
 find = '''
             InlineFailureCause::BodyEnded,

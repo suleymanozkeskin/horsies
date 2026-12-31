@@ -391,6 +391,9 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **A begin of several attempts, and a stop that cancels steps and asks running ones, take
+  their locks in one order with the other writers.** So they no longer end in a deadlock
+  that the server breaks (an error in the log and a retry).
 - **Breaking: a recorded `ctx.send`, `ctx.start` and `ctx.signal_or_start` keeps the code
   and the field of a refused argument.** Before, the three clients gave `InvalidCall` with
   the code `INPUT_REFUSED` and the field `input` for each refused argument of these calls,
