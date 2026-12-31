@@ -1196,6 +1196,39 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "a-refused-repeat-of-a-task-rerun-waits-for-its-first-copy"
+file = "core/store/src/history/rerun/operations.rs"
+find = '''            Some(command_id)
+        }
+        (SendMode::Repeat, None)'''
+replace = '''            None
+        }
+        (SendMode::Repeat, None)'''
+command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::repeats::a_repeated_task_rerun_whose_source_is_dropped_while_its_first_copy_commits_answers_its_command --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-refused-repeat-of-a-workflow-rerun-waits-for-its-first-copy"
+file = "core/store/src/history/rerun/workflow.rs"
+find = 'Err(error) if mode == StartMode::Repeat && is_final_pre_commit_error(&error) => {'
+replace = 'Err(error) if mode == StartMode::Fresh && is_final_pre_commit_error(&error) => {'
+command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::repeats::a_repeated_workflow_rerun_refused_before_its_lock_while_its_first_copy_commits_answers_its_command --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-refused-repeat-of-a-signal-or-start-waits-for-its-first-copy"
+file = "core/store/src/workflow_engine/signals/signal_or_start.rs"
+find = '''if earlier == EarlierCopy::MayHaveCommitted
+                    && end_of_start(&error)'''
+replace = '''if earlier == EarlierCopy::NoneRan
+                    && end_of_start(&error)'''
+command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::signal_or_start::a_repeat_whose_workflow_is_unregistered_while_its_first_copy_commits_answers_that_copy --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "a-repeat-waits-for-the-lock-of-its-call-in-its-first-statement"
 file = "core/store/src/broker/enqueue_task.rs"
 find = "              ELSE pg_advisory_xact_lock($1::integer, hashtext($2::uuid::text)) IS NOT NULL \\"
