@@ -12,6 +12,11 @@
 -- broken rule raises check_violation (23514) with the name of its constraint. A session loads <table>_refuse_row
 -- only when a row breaks a rule, so it does not hold the texts of the refusals. Apply after 0001_schema.sql and
 -- before any leaf partition is made.
+--
+-- The function of a table that takes one row for each send first has a short test for that row. It fixes columns to
+-- one value, to NULL or to a value, and it has every rule that reads another column. The rules that it leaves out
+-- read only the fixed columns and hold for them: the test v57_row_rules_equivalence_proof proves it for every value
+-- that a short test lets pass. A row that fails a short test goes on to the test of all rules.
 
 -- perennial_task_names: 6 rules
 CREATE FUNCTION perennial_task_names_refuse_row(
@@ -1498,6 +1503,19 @@ CREATE FUNCTION perennial_attempt_queue_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
+    -- Short test: the waiting entry of a send of an app with no run limit.
+    IF state = 1
+       AND origin = 1
+       AND attempt = 1
+       AND claims = 0
+       AND suspect_count = 0
+       AND failed_begins = 0
+       AND pg_catalog.num_nonnulls(workflow_run_id, limit_key_digest, arrives_at, lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, stop_requested_at, worker_id, run_limit_id, step_seq, stop_cause, queue_stripe, cluster_stripe, sent_alone) = 0
+       AND ((state = 7) = (arrives_at IS NOT NULL) AND (arrives_at IS NULL OR arrives_at = due_at)) IS NOT FALSE
+       AND (priority BETWEEN 1 AND 100) IS NOT FALSE
+    THEN
+        RETURN true;
+    END IF;
     IF ((state = 7) = (arrives_at IS NOT NULL) AND (arrives_at IS NULL OR arrives_at = due_at)) IS NOT FALSE
        AND (attempt BETWEEN 1 AND 32767 AND origin BETWEEN 1 AND 8 AND suspect_count BETWEEN 0 AND 2 AND claims >= 0 AND (state IN (1, 4, 6, 7) OR claims >= 1) AND (origin IN (4, 5, 6)) = (workflow_run_id IS NOT NULL)) IS NOT FALSE
        AND ((state IN (3, 5)) = (begun_at IS NOT NULL)) IS NOT FALSE
@@ -2375,6 +2393,25 @@ CREATE FUNCTION perennial_task_runs_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
+    -- Short test: the task run of a send of an app with no run limit.
+    IF origin = 1
+       AND invocation = 1
+       AND answer_limit_kind = 1
+       AND request_digest IS NOT NULL
+       AND route_id IS NOT NULL
+       AND pg_catalog.num_nonnulls(workflow_run_id, sent_by_workflow_run_id, limit_key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, step_seq, sent_by_step_seq, run_limit_id, schedule_name_id, skipped_before, rerun_epoch, hook_index, fired_by, answer_limit_wait_seq, answer_limit_arrives_at) = 0
+       AND (deadline IS NULL OR deadline > due_at) IS NOT FALSE
+       AND ((deadline IS NULL) = (deadline_scope IS NULL) AND (deadline_scope IS NULL OR deadline_scope IN (1, 2))) IS NOT FALSE
+       AND (pg_catalog.octet_length(input) <= 267386880) IS NOT FALSE
+       AND (key_digest IS NULL OR origin IN (1, 3, 7, 8)) IS NOT FALSE
+       AND ((key_text IS NULL) = (key_digest IS NULL) AND (key_text IS NULL OR pg_catalog.octet_length(key_text) BETWEEN 1 AND 1024)) IS NOT FALSE
+       AND (max_attempts BETWEEN 1 AND 32767) IS NOT FALSE
+       AND (priority BETWEEN 1 AND 100) IS NOT FALSE
+       AND (pg_catalog.octet_length(trace_carrier) <= 4096) IS NOT FALSE
+       AND ((trace_carrier IS NULL) = (trace_id IS NULL)) IS NOT FALSE
+    THEN
+        RETURN true;
+    END IF;
     IF (answer_limit_kind IS NULL OR (answer_limit_kind IN (1, 2, 3, 4) AND (answer_limit_kind = 1) = (run_limit_id IS NULL) AND (answer_limit_kind = 3) = (answer_limit_wait_seq IS NOT NULL) AND (answer_limit_kind = 4) = (answer_limit_arrives_at IS NOT NULL))) IS NOT FALSE
        AND (deadline IS NULL OR deadline > due_at) IS NOT FALSE
        AND ((deadline IS NULL) = (deadline_scope IS NULL) AND (deadline_scope IS NULL OR deadline_scope IN (1, 2))) IS NOT FALSE

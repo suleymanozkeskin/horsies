@@ -83,9 +83,9 @@ fn row_rule_text<'a>(definition: &'a str, rule: &str) -> &'a str {
 /// What a line of the row rule functions is for one rule text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RuleLine {
-    /// The rule in the test of `<table>_row_rules`, which passes a row that
-    /// breaks no rule.
-    FirstTest,
+    /// The rule in a test of `<table>_row_rules`, which passes a row: the test
+    /// of all rules, or a short test before it that keeps the rule.
+    PassingTest,
     /// The test of the refusal of the rule in `<table>_refuse_row`.
     Refusal,
     /// A line of another rule, or no rule.
@@ -95,12 +95,12 @@ enum RuleLine {
 /// What `line` is for the rule text `text`. Pure.
 fn rule_line(line: &str, text: &str) -> RuleLine {
     let trimmed = line.trim();
-    let in_first_test = trimmed == format!("IF ({text}) IS NOT FALSE")
+    let in_a_passing_test = trimmed == format!("IF ({text}) IS NOT FALSE")
         || trimmed == format!("AND ({text}) IS NOT FALSE");
     match trimmed == format!("IF NOT ({text}) THEN") {
         true => RuleLine::Refusal,
-        false => match in_first_test {
-            true => RuleLine::FirstTest,
+        false => match in_a_passing_test {
+            true => RuleLine::PassingTest,
             false => RuleLine::Other,
         },
     }
@@ -110,10 +110,10 @@ fn rule_line(line: &str, text: &str) -> RuleLine {
 const LIFTED: &str = "true";
 
 /// The definitions of the row rule functions with the rule `rule` lifted:
-/// [`LIFTED`] stands in the place of its text in the first test and in its
-/// refusal, so every other rule holds as before. A rule that is lifted
-/// already leaves the definition as it is. Panics when the rule is not once
-/// in each of the two places. Pure.
+/// [`LIFTED`] stands in the place of its text in each test that passes a row
+/// and in its refusal, so every other rule holds as before. A rule that is
+/// lifted already leaves the definition as it is. Panics when no test has the
+/// rule, or when it has not one refusal. Pure.
 fn without_row_rule(definition: &str, rule: &str) -> String {
     let text = row_rule_text(definition, rule);
     match text == LIFTED {
@@ -123,31 +123,52 @@ fn without_row_rule(definition: &str, rule: &str) -> String {
 }
 
 /// `definition` with [`LIFTED`] in the place of the text `text` of the rule
-/// `rule`, in the first test and in the refusal of the rule. Pure.
+/// `rule`, in each test that passes a row and in the refusal of the rule. Pure.
 fn with_rule_text_lifted(definition: &str, rule: &str, text: &str) -> String {
     let rule_in_brackets = format!("({text})");
     let kinds: Vec<RuleLine> = definition
         .lines()
         .map(|line| rule_line(line, text))
         .collect();
-    for place in [RuleLine::FirstTest, RuleLine::Refusal] {
-        let lines_of_place = kinds.iter().filter(|kind| **kind == place).count();
-        assert_eq!(
-            lines_of_place, 1,
-            "the rule {rule} is not once in the place {place:?} of:\n{definition}"
-        );
-    }
+    let lines_of = |place| kinds.iter().filter(|kind| **kind == place).count();
+    assert!(
+        lines_of(RuleLine::PassingTest) >= 1,
+        "no test has the rule {rule} in:\n{definition}"
+    );
+    assert_eq!(
+        lines_of(RuleLine::Refusal),
+        1,
+        "the refusals of the rule {rule} in:\n{definition}"
+    );
     definition
         .lines()
         .zip(&kinds)
         .map(|(line, kind)| match kind {
-            RuleLine::FirstTest | RuleLine::Refusal => {
+            RuleLine::PassingTest | RuleLine::Refusal => {
                 line.replacen(&rule_in_brackets, &format!("({LIFTED})"), 1)
             }
             RuleLine::Other => line.to_owned(),
         })
         .collect::<Vec<String>>()
         .join("\n")
+}
+
+/// The expression of the first short test of `<table>_row_rules`, over the
+/// columns of the table. A row for which it is true passes the function
+/// without the test of all rules. Panics when the function has no short test.
+pub async fn short_test_of(client: &Client, table: &str) -> String {
+    let found: Option<String> = client
+        .query_one(
+            "SELECT (regexp_match(p.prosrc, \
+                 '    -- Short test: [^\\n]*?\\n    IF (.*?)\\n    THEN\\n'))[1] \
+             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname = 'perennial' AND p.proname = $1::text || '_row_rules'",
+            &[&table],
+        )
+        .await
+        .unwrap_or_else(|cause| panic!("read the row rules of perennial.{table}: {cause:?}"))
+        .get(0);
+    found.unwrap_or_else(|| panic!("the row rules of perennial.{table} have no short test"))
 }
 
 /// The expression of the rule `rule` of `perennial.<table>` over the columns
@@ -253,7 +274,7 @@ $function$";
     }
 
     #[test]
-    fn a_lifted_rule_is_true_in_both_places_and_the_other_rule_stays() {
+    fn a_lifted_rule_is_true_in_its_test_and_its_refusal_and_the_other_rule_stays() {
         let lifted = without_row_rule(DEFINITION, "a_state_known");
         assert!(lifted
             .contains("    IF (kind IN (1, 2)) IS NOT FALSE\n       AND (true) IS NOT FALSE\n"));
@@ -261,6 +282,22 @@ $function$";
         assert!(lifted.contains("    IF NOT (kind IN (1, 2)) THEN\n"));
         assert!(!lifted.contains("state IN (1, 2)"));
         assert_eq!(lifted.lines().count(), DEFINITION.lines().count());
+    }
+
+    #[test]
+    fn a_rule_that_a_short_test_keeps_is_lifted_there_too() {
+        let all_rules = "BEGIN\n    IF (kind IN (1, 2)) IS NOT FALSE\n";
+        let short_test_first = "BEGIN\n    -- Short test: a row of the state 1.\n    \
+             IF state = 1\n       AND (kind IN (1, 2)) IS NOT FALSE\n    THEN\n        \
+             RETURN true;\n    END IF;\n    IF (kind IN (1, 2)) IS NOT FALSE\n";
+        assert_eq!(DEFINITION.matches(all_rules).count(), 1);
+        let definition = DEFINITION.replace(all_rules, short_test_first);
+
+        let lifted = without_row_rule(&definition, "a_kind_known");
+
+        assert!(!lifted.contains("kind IN (1, 2)"), "{lifted}");
+        assert_eq!(lifted.matches("(true) IS NOT FALSE").count(), 2, "{lifted}");
+        assert_eq!(lifted.matches("IF NOT (true) THEN").count(), 1, "{lifted}");
     }
 
     #[test]
@@ -274,7 +311,7 @@ $function$";
     }
 
     #[test]
-    fn the_first_rule_of_the_first_test_is_lifted_in_its_own_line() {
+    fn the_first_rule_of_a_test_is_lifted_in_its_own_line() {
         let lifted = without_row_rule(DEFINITION, "a_kind_known");
         assert!(lifted
             .contains("    IF (true) IS NOT FALSE\n       AND (state IN (1, 2)) IS NOT FALSE\n"));

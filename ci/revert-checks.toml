@@ -3393,6 +3393,25 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "a-short-test-leaves-out-only-rules-that-are-proven"
+file = "core/store/baseline/0002_row_rules.sql"
+find = """       AND claims = 0
+"""
+replace = ""
+command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::v57::v57_row_rules_equivalence_proof --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-of-one-item-needs-the-priority-of-its-route"
+file = "core/store/src/broker/send_in_one_statement/one_item.rs"
+find = "                 WHEN NOT EXISTS (SELECT 1 FROM perennial.perennial_route_priorities pair \\"
+replace = "                 WHEN false AND NOT EXISTS (SELECT 1 FROM perennial.perennial_route_priorities pair \\"
+command = 'cargo test -p perennial-core-durable --lib -- durable::store_call_tests::send_equivalence::the_form_for_one_item_writes_only_when_the_route_has_its_priority --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "only-a-cancelled-child-step-has-an-error"
 file = "core/store/baseline/0002_row_rules.sql"
 find = "(state <> 7 OR envelope IS NULL OR kind = 4) IS NOT FALSE"
