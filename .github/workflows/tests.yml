@@ -1016,6 +1016,13 @@ jobs:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
         run: cargo test -p perennial-engine --features tokio-postgres,sqlx --lib --tests --no-fail-fast -- --test-threads 4
 
+      # `--tests` leaves it out (`test = false`): its cases wait for time limits, so it runs beside no other program.
+      - name: Test how a body of the Rust client ends
+        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
+        run: cargo test -p perennial-engine --features tokio-postgres,sqlx --test body_ends_live
+
       # The test crates of the client outside the workspace. Each has its own
       # Cargo.toml and Cargo.lock: --locked keeps the lock file as committed.
       - name: Test the standard programs
