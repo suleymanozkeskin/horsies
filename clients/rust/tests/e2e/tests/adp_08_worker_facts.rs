@@ -245,7 +245,10 @@ async fn adp_08_the_snapshot_shows_each_child_process_with_its_occupants() {
             "{child:?}"
         );
     }
-    let web = app.ops().web_ui(false);
+    let web = app.ops().web_ui(
+        perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }),
+        false,
+    );
     let answer = web.handle(perennial::WebUiRequest::get("/metrics")).await;
     let body = String::from_utf8_lossy(&answer.body);
     assert_eq!(answer.status, 200, "{body}");

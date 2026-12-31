@@ -248,7 +248,7 @@ async function webPageProblems(entry: PublicEntry): Promise<readonly string[]> {
     return [created.text];
   }
 
-  const webUi = created.app.ops.webUi({ allowCommands: false });
+  const webUi = created.app.ops.webUi({ access: entry.WebAccess.checkedBy(async () => "VIEW_AND_COMMAND"), allowCommands: false });
 
   try {
     const page = await webUi.handle(getRequest("/"));

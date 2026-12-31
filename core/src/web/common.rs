@@ -36,6 +36,8 @@ pub(crate) enum ApiCode {
     NotAuthorized,
     /// An action request without the intent header.
     IntentHeaderMissing,
+    /// The web UI does not serve the host that the request names.
+    HostNotServed,
     /// The request text is not valid (path, query, body).
     InvalidInput,
     /// A query parameter takes one value of a closed set, and the text is none
@@ -195,6 +197,7 @@ impl ApiCode {
             | Self::DatabaseOfOtherClientFamily => DetailText::Fixed(SCHEMA_DOES_NOT_FIT),
             Self::NotAuthorized
             | Self::IntentHeaderMissing
+            | Self::HostNotServed
             | Self::InvalidInput
             | Self::QueryValueNotAccepted
             | Self::RouteNotFound
@@ -605,6 +608,7 @@ mod tests {
         match code {
             ApiCode::NotAuthorized => "NOT_AUTHORIZED",
             ApiCode::IntentHeaderMissing => "INTENT_HEADER_MISSING",
+            ApiCode::HostNotServed => "HOST_NOT_SERVED",
             ApiCode::InvalidInput => "INVALID_INPUT",
             ApiCode::QueryValueNotAccepted => "QUERY_VALUE_NOT_ACCEPTED",
             ApiCode::RouteNotFound => "ROUTE_NOT_FOUND",
@@ -662,9 +666,10 @@ mod tests {
         }
     }
 
-    const EVERY_CODE: [ApiCode; 51] = [
+    const EVERY_CODE: [ApiCode; 52] = [
         ApiCode::NotAuthorized,
         ApiCode::IntentHeaderMissing,
+        ApiCode::HostNotServed,
         ApiCode::InvalidInput,
         ApiCode::QueryValueNotAccepted,
         ApiCode::RouteNotFound,
@@ -728,7 +733,7 @@ mod tests {
             serde_json::to_value(ApiCode::UnexpectedRefusal).expect("JSON"),
             wire_text(ApiCode::UnexpectedRefusal)
         );
-        assert_eq!(seen.len(), 51);
+        assert_eq!(seen.len(), EVERY_CODE.len());
     }
 
     #[test]

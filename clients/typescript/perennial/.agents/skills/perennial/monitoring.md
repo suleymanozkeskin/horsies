@@ -248,13 +248,15 @@ async function repairIfQuarantined(app: Perennial, run: DurableRunRef<unknown, u
 
 ## Web UI
 
-`app.ops.webUi({ allowCommands: false })` gives a handler: `await webUi.handle({ method, path, headers, body, basePath: "/ops" })` gives `{ status, headers, body }`; leave out `basePath` at the root of an origin. Options of `webUi`: `traceLink` (from `TraceLink.parse("https://traces.example.com/{trace_id}")`: `OK`, or `ERR` with `TEXT_FORM_MALFORMED`) and `styleSheetUrl`. The page reads an event stream, and one request of it waits up to 20 s: set the idle limit of your server above that (`Bun.serve({ idleTimeout: 30, ... })`; the default of Bun is 10 s).
+`app.ops.webUi({ access, allowCommands: false })` gives a handler: `await webUi.handle({ method, path, headers, body, basePath: "/ops" })` gives `{ status, headers, body }`; leave out `basePath` at the root of an origin. Options of `webUi`: `traceLink` (from `TraceLink.parse("https://traces.example.com/{trace_id}")`: `OK`, or `ERR` with `TEXT_FORM_MALFORMED`) and `styleSheetUrl`. The page reads an event stream, and one request of it waits up to 20 s: set the idle limit of your server above that (`Bun.serve({ idleTimeout: 30, ... })`; the default of Bun is 10 s).
 Call it from the request handler of your HTTP server. `allowCommands: false` is read only.
 It needs an app from `Perennial.create`: the app of a test runtime has no web UI (a call is a defect).
 
 - Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages take `size` and `after` in the query. The JSON writes a run id as `toText()` does (`tr_...`, `wr_...`), and a path takes that text or the UUID.
 - A command (pause, resume, cancel, unblock, queue pause) is a `POST` that carries the header `x-perennial-intent: action`. Without it the request is refused before any command runs.
-- Put authentication in front of the handler: the handler has none. Give `allowCommands: true` only behind it.
+- `access` is required. `WebAccess.checkedBy(rule)`: `rule` is `async (request) => WebAccessLevel` and gives `"NO_ACCESS"`, `"VIEW"` or `"VIEW_AND_COMMAND"` for each read and command, from `request.headers` (lower-case names). `WebAccess.openToEveryCaller({ hosts })`: each caller that reaches the server, under these host names with no port; another host gets 421. Use it only for a server that checks its callers itself or that only trusted callers reach.
+- A rule must read a credential (a cookie, a token). A rule that gives `"VIEW"` without one is an open door and must check `request.headers.get("host")`. A rule has no time limit of its own: set a request timeout in the server.
+- A command needs `allowCommands: true` and the level `"VIEW_AND_COMMAND"`.
 
 ## Telemetry
 
@@ -268,7 +270,7 @@ Logs are text by default. A worker and its child processes write the records of 
 ```ts
 import assert from "node:assert/strict";
 
-import { Definitions, TestRuntime, defineDurableFunction, ignore } from "perennial-engine";
+import { Definitions, TestRuntime, WebAccess, defineDurableFunction, ignore } from "perennial-engine";
 import type { WorkflowResult } from "perennial-engine";
 
 const CODE = { broken: true };
@@ -373,8 +375,8 @@ export async function runMonitoringExample(url: string): Promise<void> {
     assert.ok(standalone.kind === "OK", "app refused");
 
     try {
-      const webUi = standalone.value.ops.webUi({ allowCommands: false });
-      const meta = await webUi.handle({ method: "GET", path: "/api/meta", headers: new Map(), body: new Uint8Array(0) });
+      const webUi = standalone.value.ops.webUi({ access: WebAccess.openToEveryCaller({ hosts: ["localhost"] }), allowCommands: false });
+      const meta = await webUi.handle({ method: "GET", path: "/api/meta", headers: new Map([["host", "localhost"]]), body: new Uint8Array(0) });
 
       assert.equal(meta.status, 200);
     } finally {

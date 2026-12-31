@@ -29,6 +29,7 @@ use super::app::{build_router, MountPath, WebState};
 use super::auth::{WebAuthorizationPolicy, WebRequest, INTENT_HEADER, NOT_AUTHORIZED};
 use super::common::{ApiCode, ApiError};
 use super::feed_stream::StreamLimits;
+use super::served_hosts::ServedHosts;
 use super::spa::{EmbeddedAssets, WebUiConfig};
 
 /// The largest response body that [`WebHandler::handle`] collects:
@@ -145,6 +146,8 @@ pub struct RequestParts {
     pub intent_header: Option<String>,
     /// The value of `Content-Type`; `None` when the request has none.
     pub content_type: Option<String>,
+    /// The value of `Host` (or `:authority`); `None` when the request has none.
+    pub host: Option<String>,
     pub body: Bytes,
     /// The mount path of the app (the host's root path); `""` or `"/"` at
     /// the root. It begins with exactly one `/`, and it names no other origin:
@@ -174,6 +177,7 @@ pub enum Actions {
 /// The settings of a web handler.
 #[derive(Debug, Clone)]
 pub struct WebHandlerConfig {
+    pub hosts: ServedHosts,
     pub actions: Actions,
     pub ui: WebUiConfig,
     /// The version that `/api/meta` reports: the package version of the
@@ -198,13 +202,14 @@ pub fn path_below_mount<'a>(path: &'a str, base_path: &str) -> &'a str {
 pub struct WebHandler {
     router: Router,
     actions: Actions,
+    hosts: ServedHosts,
 }
 
 /// The version that `/api/meta` reports for a handler of a client.
 const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 impl WebHandler {
-    /// The web UI of `client`: the read routes of its database and, when
+    /// The web UI of `client` under the names `hosts`: the read routes of its database and, when
     /// `allow_commands`, the command routes. Every read and command runs
     /// through `client`: the first request connects it (and the connect is
     /// the schema gate, as for every other call of the client), and the
@@ -213,9 +218,10 @@ impl WebHandler {
     ///
     /// A client that was closed is a defect when a request reaches it, as for
     /// any call of a closed client.
-    pub fn from_client(client: Arc<ClientCore>, allow_commands: bool) -> Self {
+    pub fn from_client(client: Arc<ClientCore>, hosts: ServedHosts, allow_commands: bool) -> Self {
         Self::from_client_with_options(
             client,
+            hosts,
             allow_commands,
             WebUiConfig::default(),
             BTreeMap::new(),
@@ -227,6 +233,7 @@ impl WebHandler {
     /// uses the API default.
     pub fn from_client_with_options(
         client: Arc<ClientCore>,
+        hosts: ServedHosts,
         allow_commands: bool,
         ui: WebUiConfig,
         segment_limits: BTreeMap<(String, i16), u32>,
@@ -238,6 +245,7 @@ impl WebHandler {
         Self::with_stream_limits_and_segment_limits(
             client,
             WebHandlerConfig {
+                hosts,
                 actions,
                 ui,
                 client_version: CORE_VERSION.to_owned(),
@@ -267,12 +275,9 @@ impl WebHandler {
         stream_limits: StreamLimits,
         segment_limits: BTreeMap<(String, i16), u32>,
     ) -> Self {
-        Self::from_state(Self::state_of(
-            client,
-            config,
-            stream_limits,
-            segment_limits,
-        ))
+        let hosts = config.hosts.clone();
+        let state = Self::state_of(client, config, stream_limits, segment_limits);
+        Self::from_state(state, hosts)
     }
 
     fn state_of(
@@ -301,15 +306,17 @@ impl WebHandler {
     /// This handler with no count of the due work between the requests.
     #[cfg(test)]
     pub(crate) fn without_due_counts(client: Arc<ClientCore>, config: WebHandlerConfig) -> Self {
+        let hosts = config.hosts.clone();
         let mut state = Self::state_of(client, config, StreamLimits::DESIGN, BTreeMap::new());
         state.due_history = Arc::new(super::due_history::DueHistory::not_sampled());
-        Self::from_state(state)
+        Self::from_state(state, hosts)
     }
 
     /// The handler of a built state, whose authorization policy must be
     /// [`GrantedAccess`]-like: it reads the grant of each request.
-    pub(crate) fn from_state(state: WebState) -> Self {
+    pub(crate) fn from_state(state: WebState, hosts: ServedHosts) -> Self {
         Self {
+            hosts,
             actions: state.actions,
             router: build_router(state),
         }
@@ -323,7 +330,8 @@ impl WebHandler {
 
     /// Serve one request with the verdicts of `grant`.
     ///
-    /// Every expected outcome is a status and a body: the refusals of the
+    /// Every expected outcome is a status and a body: a host that the web UI
+    /// does not serve (421, before all others), the refusals of the
     /// guards (403), a path that is not a valid request path (400), the
     /// schema gate (409, one code per cause, for example
     /// `DATABASE_SCHEMA_OBJECT_MISSING`), a request body over
@@ -357,6 +365,14 @@ impl WebHandler {
             request.method,
             request.path,
         );
+        if !self.hosts.serves(request.host.as_deref()) {
+            let refused = ApiError::new(
+                StatusCode::MISDIRECTED_REQUEST,
+                ApiCode::HostNotServed,
+                "this web UI does not serve the host that the request names",
+            );
+            return response_parts(refused.into_response()).await;
+        }
         // A refused verdict is answered by the guards, which read no body.
         let refused_by_policy = grant.view == Verdict::Refused || grant.act == Verdict::Refused;
         if request.body.len() > MAX_REQUEST_BODY_BYTES && !refused_by_policy {

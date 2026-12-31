@@ -18,6 +18,7 @@ async fn scrape(handler: &WebHandler, grant: AccessGrant) -> (StatusCode, String
         raw_query: None,
         intent_header: None,
         content_type: None,
+        host: None,
         body: Bytes::new(),
         base_path: String::new(),
     };

@@ -16,6 +16,11 @@ A filter must have a test in the source of its crate that runs. For the core tha
 core/tests/fixtures/crates.toml, and the job compiles only the crates that have a named test. A name that the source does not
 decide, as of a test that a macro makes, is allowed, and the plan says so: the job itself fails when no test has it.
 
+    python3 -I .github/scripts/landing_plan.py --base <ref> --guards
+
+prints one JSON object for each guard of the changed paths (GUARDS_OF_FILES), with its name, the first path that asks for it and
+its command, and nothing else. A command runs from the root of the repository; it needs a PostgreSQL server where `server` is true.
+
 It prints the plan, and writes it to $GITHUB_OUTPUT. A changed path that no check knows starts every check.
 Exit codes: 0 the plan is written, 2 a name is not one of these or names nothing, the list of the crates is not valid, or git
 finds no merge base.
@@ -24,6 +29,7 @@ finds no merge base.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -105,6 +111,53 @@ GUARDS_OF_GENERATED_FILES: Final[tuple[str, ...]] = (
 
 
 @dataclass(frozen=True, slots=True)
+class GuardOfFiles:
+    """A test that reads source files or counts names. A change of one of its files can make it red in a landing whose own tests
+    are green."""
+
+    name: str
+    # The files that it reads, and its own. One that ends with `/` stands for everything below that folder.
+    reads: tuple[str, ...]
+    command: tuple[str, ...]
+    server: bool
+
+
+PYTEST: Final[tuple[str, ...]] = ('uv', 'run', '--project', 'clients/python', '--no-sync', '--offline', 'python', '-m', 'pytest', '-q', '-p', 'no:cacheprovider')
+GUARDS_OF_FILES: Final[tuple[GuardOfFiles, ...]] = (
+    # The labels and the event fields that a metric can have: the crate, and the model with the kinds and the events.
+    GuardOfFiles(
+        'the metric labels and the text fields of the events', ('core/telemetry/', 'core/model/'),
+        ('cargo', 'test', '--offline', '-p', 'perennial-core-telemetry', '--lib'), False,
+    ),
+    GuardOfFiles(
+        'the alerts and the dashboard against the metric catalog',
+        (
+            'deploy/', 'core/telemetry/src/telemetry/catalog_snapshot.txt', 'clients/python/tests/deploy_checks.py',
+            'clients/python/tests/unit/test_deploy_files_against_catalog.py',
+        ),
+        (*PYTEST, 'clients/python/tests/unit/test_deploy_files_against_catalog.py'), False,
+    ),
+    GuardOfFiles(
+        'the functions of the Python library that may raise',
+        ('clients/python/perennial/', 'clients/python/tests/unit/test_raise_discipline.py'),
+        (*PYTEST, 'clients/python/tests/unit/test_raise_discipline.py'), False,
+    ),
+    GuardOfFiles(
+        'the public enums of the Rust client are exhaustive',
+        ('clients/rust/perennial/src/', 'spec/rust/perennial/src/', 'clients/rust/tests/surface/'),
+        ('cargo', 'test', '--offline', '--manifest-path', 'clients/rust/tests/surface/Cargo.toml', '--test', 'exhaustive_enums'), False,
+    ),
+    GuardOfFiles(
+        'the schema cases and the row rules', ('core/store/baseline/', 'core/src/sql_tests/'),
+        (
+            'cargo', 'test', '--offline', '-p', 'perennial-core', '--features', 'web,metrics-endpoint', '--lib', '--',
+            'sql_tests::v57::v57_ddl_checks', 'sql_tests::v57::v57_row_rules_equivalence_proof',
+        ), True,
+    ),
+)
+
+
+@dataclass(frozen=True, slots=True)
 class NamedTests:
     core: tuple[str, ...]
     rust_client_filters: tuple[str, ...]
@@ -151,6 +204,16 @@ def checks_of(paths: Sequence[str]) -> dict[str, str]:
         for check in readers:
             needed.setdefault(check, path)
     return needed
+
+
+def guards_of(paths: Sequence[str]) -> tuple[tuple[GuardOfFiles, str], ...]:
+    """Each guard that `paths` ask for, with the first path that asks for it."""
+    found: list[tuple[GuardOfFiles, str]] = []
+    for guard in GUARDS_OF_FILES:
+        path = next((path for path in paths if any(covers(pattern, path) for pattern in guard.reads)), None)
+        if path is not None:
+            found.append((guard, path))
+    return tuple(found)
 
 
 def named_tests(names: Sequence[str], repository: Path) -> NamedTests | NameRefused:
@@ -275,11 +338,25 @@ def changed_paths(base: str) -> tuple[str, ...] | None:
     return tuple(path for path in listed.stdout.split('\0') if path)
 
 
+def print_guards(base: str) -> int:
+    paths = changed_paths(base)
+    if paths is None:
+        print(f'::error::git finds no merge base of HEAD and {base}', file=sys.stderr)
+        return EXIT_REFUSED
+    for guard, path in guards_of(paths):
+        print(json.dumps({'name': guard.name, 'because': path, 'command': guard.command, 'server': guard.server}))
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description='Plan the checks and the tests of a landing run.')
     parser.add_argument('--base', required=True, help='the ref that the branch lands on')
-    parser.add_argument('--tests', required=True, help='the names of the tests, or none')
+    asked = parser.add_mutually_exclusive_group(required=True)
+    asked.add_argument('--tests', help='the names of the tests, or none')
+    asked.add_argument('--guards', action='store_true', help='print the guards of the changed paths, each as one JSON object')
     arguments = parser.parse_args()
+    if arguments.guards:
+        return print_guards(arguments.base)
     tests = named_tests(arguments.tests.split(), REPOSITORY)
     if isinstance(tests, NameRefused):
         print(f'::error::{tests.name or "no test"}: {tests.cause}', file=sys.stderr)

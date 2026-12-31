@@ -333,7 +333,7 @@ async def test_obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_h
     )
     async with open_app(prog.definitions, url) as app:
         await live_worker_id(app, worker.pid)
-        web = app.ops.web_ui(allow_commands=False)
+        web = app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False)
 
         async def open_waits() -> dict[str, float]:
             """The open waits by kind that the metrics route of the web UI gives. The route reads the database at the
