@@ -158,6 +158,12 @@ The health check `FEED_SEQUENCER_LAG` and the gauge `perennial.feed.sequencer.st
 - A health read of `FEED_SEQUENCER_LAG` that passed with 0.9.0 can fail now.
 - The shipped alert `PerennialFeedSequencerStalled` (the gauge above 60 s for 1 minute), and an alert or a dashboard of your own on the gauge, fire in this case too. Check what such an alert pages before the upgrade. See [Dashboards and Alerts](/perennial/observability/dashboards-and-alerts/).
 
+## Database Steps Behind a Transaction Pooler
+
+A `SET LOCAL synchronous_commit = off` in the body of a database step no longer makes the commit of that step asynchronous. The commit takes the value of the server, as it does on a direct connection. For an asynchronous commit, write in a transaction of your own, outside the step.
+
+A session-level `SET` of the body no longer holds after the step for the settings that Perennial relies on. [No Session Settings on a Shared Connection](/perennial/troubleshooting/pgbouncer/#no-session-settings-on-a-shared-connection) names them.
+
 ## Connections
 
 - **Idle connections close.** A connection pool closes a connection that waited for a call longer than `close_idle_after` (TypeScript: `closeIdleAfter`). The default is 10 minutes. To keep every connection open, as 0.9.0 does, set `IdleClose.NEVER` (Rust: `IdleClose::Never`) in the database settings.
