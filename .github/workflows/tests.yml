@@ -1753,6 +1753,10 @@ jobs:
           # `exclude-newer` of clients/python refuses each package of the last days. The date lets this one release through.
           uv pip install --python clients/python/.venv --no-deps --exclude-newer-package 'perennial-engine=2026-12-30T00:00:00Z' perennial-engine==0.9.0
 
+      # Only calls that do not fit their function: a fault row runs too seldom to find them. Needs no install and no build.
+      - name: Check the calls in the fault harness
+        run: uvx --python 3.13 pyright@1.1.414 -p faults
+
       - name: Run the unit tests of the fault harness
         run: |
           uv run --no-sync python -m pytest -q --tb=short -c faults/tier1/pytest.ini --rootdir . faults/tier1/tests_unit

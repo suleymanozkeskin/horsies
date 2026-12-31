@@ -93,6 +93,8 @@ const BEAT_AND_RECOVERY: IdleLoop = IdleLoop {
         ("sweep_operator_commands", 1),
         ("sweep_schedule_fire_refusals", 1),
         ("sweep_worker_states", 1),
+        // The tasks of the metric `perennial.tasks.not_shared`.
+        ("task_placement_read_not_shared", 1),
         ("write_worker_beat", 1),
     ],
 };

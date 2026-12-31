@@ -162,6 +162,8 @@ fn form_of(op: &str) -> Lost {
         | "fire_schedule"
         | "pause_queue"
         | "resume_queue"
+        | "run_task_alone"
+        | "share_task_again"
         | "set_max_open"
         | "drain_worker" => Lost::ReadsTheState,
         _ => Lost::Read,
@@ -576,6 +578,19 @@ async fn args_of_waits(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
     }
 }
 
+/// The arguments of the calls on the placement of a task. A task shares its
+/// process again only after it ran alone.
+async fn args_of_task_placement(fx: &Fx, op: &str) -> Value {
+    match op {
+        "read_task_placement" => json!({"name": ECHO}),
+        "share_task_again" => {
+            let _alone = answered(fx.call("run_task_alone", named(ECHO), &[]).await);
+            named(ECHO)
+        }
+        _ => named(ECHO),
+    }
+}
+
 /// The arguments of the commands, the schedules, the queues, the limits, the
 /// feed and the ops calls.
 async fn args_of_commands(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
@@ -635,6 +650,9 @@ async fn args_of_commands(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
         "resume_queue" => {
             let _paused = answered(fx.call("pause_queue", named("default"), &[]).await);
             with(named("default"))
+        }
+        "read_task_placement" | "run_task_alone" | "share_task_again" => {
+            with(args_of_task_placement(fx, op).await)
         }
         "set_max_open" => with(json!({"name": LIMIT, "max_open": 3, "reason": REASON})),
         "read_limit_state" => with(json!({"name": LIMIT})),
@@ -786,6 +804,9 @@ fn every_operation_of_the_client_wire_answers_its_lost_reply_form() {
             let _new = covered.insert(op);
             if op == "pause_queue" {
                 let _resumed = answered(fx.call("resume_queue", named("default"), &[]).await);
+            }
+            if op == "run_task_alone" {
+                let _shared = answered(fx.call("share_task_again", named(ECHO), &[]).await);
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));

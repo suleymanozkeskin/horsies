@@ -1,0 +1,9 @@
+{
+  "include": ["."],
+  "extraPaths": ["..", "../clients/python"],
+  "pythonVersion": "3.13",
+  "typeCheckingMode": "off",
+  "reportMissingImports": "none",
+  "reportMissingModuleSource": "none",
+  "reportCallIssue": "error"
+}

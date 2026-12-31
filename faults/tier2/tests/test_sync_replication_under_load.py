@@ -241,6 +241,17 @@ def _waiter_phase_observation(
     )
 
 
+NO_WAITER_SEEN: Final = SyncReplicationWaiterPhaseObservation(
+    worker_samples=0,
+    worker_ended=0,
+    worker_waits_past_bound=0,
+    producer_samples=0,
+    producer_ended=0,
+    producer_waits_past_bound=0,
+    max_waiter_wait_s=None,
+)
+
+
 async def _sender_loop(
     load_app: perennial.AsyncPerennial,
     outcomes: _LoadOutcomes,
@@ -574,8 +585,8 @@ async def test_sync_standby_loss_and_proxy_cut_under_live_load(
     proxy_cut_proven = False
     proxy_absent_during_cut_hold = False
     proxy_returned_after_cut = False
-    stopped_phase = SyncReplicationWaiterPhaseObservation(0, 0, 0, 0, 0, 0, 0, 0, None)
-    cut_phase = SyncReplicationWaiterPhaseObservation(0, 0, 0, 0, 0, 0, 0, 0, None)
+    stopped_phase = NO_WAITER_SEEN
+    cut_phase = NO_WAITER_SEEN
     stopped_tasks_done = 0
     stopped_wf_done = False
     cut_tasks_done = 0

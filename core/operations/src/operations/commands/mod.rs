@@ -66,7 +66,7 @@ pub use schedules::{
     ScheduleDefinition, ScheduleFired, ScheduleStateRead,
 };
 pub use tasks::{
-    ReadTaskState, RunTaskAlone, RunsAloneCause, ShareTaskAgain, TaskSharing, TaskState,
+    ReadTaskPlacement, RunTaskAlone, RunsAloneCause, ShareTaskAgain, TaskSharing, TaskState,
 };
 pub use types::{
     AppliedByRepeat, CommandApplied, CommandEffect, CommandId, CommandIdRefused, EndWindow,

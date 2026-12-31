@@ -39,7 +39,7 @@ use crate::operations::commands::{
     CancelTaskRun, CancelWorkflowRun, ChangeSchedule, CreateSchedule, FailWorkflowRun,
     FireSchedule, ListLimitRuns, ListScheduleFires, MoveWorkflowToVersion, PauseQueue,
     PauseSchedule, PauseWorkflowRun, ReadLimitState, ReadQueueState, ReadScheduleState,
-    ReadTaskState, RemoveSchedule, RequestWorkflowEnd, ResumeQueue, ResumeSchedule,
+    ReadTaskPlacement, RemoveSchedule, RequestWorkflowEnd, ResumeQueue, ResumeSchedule,
     ResumeWorkflowRun, RunTaskAlone, SetMaxOpen, ShareTaskAgain, UnblockWorkflowRun,
 };
 
@@ -63,7 +63,7 @@ crate::wire_family!(
     ReadQueueState,
     PauseQueue,
     ResumeQueue,
-    ReadTaskState,
+    ReadTaskPlacement,
     RunTaskAlone,
     ShareTaskAgain,
     SetMaxOpen,
