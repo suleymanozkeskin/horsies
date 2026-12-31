@@ -136,7 +136,7 @@ def test_each_refusal_of_the_core_gives_a_code_that_every_parse_call_declares() 
     [
         ('parse_task_run_id', perennial.TaskRunId.parse),
         ('parse_deferred_call', perennial.HeldCall.parse),
-        ('lost_call_subtag', perennial.parse_lost_call),
+        ('lost_call_parse', perennial.parse_lost_call),
     ],
 )
 def test_a_refusal_of_the_core_that_no_parse_call_declares_is_a_defect_that_names_it(
@@ -159,21 +159,11 @@ def _core_reads(
 ) -> None:
     """Each text reads as the lost `call` of one run, with the facts that the core gives for that call."""
 
-    def subtag_of(text: str) -> str:
+    def parse(text: str) -> tuple[str, str, dict[str, list[uuid.UUID] | str | int]]:
         _ = text
-        return call
+        return call, key, {'runs': [_RUN], **runs}
 
-    def key_of(text: str) -> str:
-        _ = text
-        return key
-
-    def runs_of(text: str) -> dict[str, list[uuid.UUID] | str | int]:
-        _ = text
-        return {'runs': [_RUN], **runs}
-
-    monkeypatch.setattr('perennial._core.lost_call_subtag', subtag_of)
-    monkeypatch.setattr('perennial._core.lost_call_key', key_of)
-    monkeypatch.setattr('perennial._core.lost_call_runs', runs_of)
+    monkeypatch.setattr('perennial._core.lost_call_parse', parse)
 
 
 _ECHO_RUN: Final[dict[str, str | int]] = {'kind': 'TASK', 'task_name': 'stored_text_echo'}

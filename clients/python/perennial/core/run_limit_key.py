@@ -10,14 +10,14 @@ limit stores, so every path of one key value takes one key, and `limits.list_run
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final, cast
+from typing import TYPE_CHECKING, Final, assert_never, cast
 
 from perennial._outcomes import Err, Ok
 from perennial._reasons import PerennialDefect
 from perennial._runs import EncodedValue
 from perennial.core.codec import encode_value, parse_json_bytes
 from perennial.core.codec_failures import CoreRefusedValue, KeyKindNotCanonical, LimitKeyFieldMissing
-from perennial.core.input_fields import top_level_fields
+from perennial.core.input_fields import FieldMissing, FieldsNotNamed, FieldValue, top_level_field
 
 if TYPE_CHECKING:
     from perennial._definitions import KeyedRunLimit
@@ -27,7 +27,7 @@ _KEY_INTEGER_MINIMUM: Final[int] = -(2**63)
 _KEY_INTEGER_MAXIMUM: Final[int] = 2**63 - 1
 
 
-# SAFETY: `input_val` is the caller's input of any type; `top_level_fields` and `encode_value` read it as the encoder of an input does.
+# SAFETY: `input_val` is the caller's input of any type; `top_level_field` and `encode_value` read it as the encoder of an input does.
 def limit_key_json(run_limit: KeyedRunLimit, input_val: object, subject: str) -> Ok[bytes] | Err[EncodeFailure]:
     """The plain canonical JSON of the key value of the `INPUT_FIELD` limit `run_limit`: the value of its key field in the
     JSON form of `input_val`, or why the input gives no key. Each path maps that failure as it maps a refused input. Pure.
@@ -51,17 +51,28 @@ def _native_field(input_val: object, field: str) -> Ok[object] | Err[EncodeFailu
     """The top-level field `field` of the JSON form of `input_val`. Only the field is converted when the input names its
     fields; an input in another form (for example an encoded value) is converted as a whole. Pure."""
     # An `EncodedValue` holds its JSON as a text: its own fields are not the fields of the input.
-    fields = None if isinstance(input_val, EncodedValue) else top_level_fields(input_val)
-    if fields is not None:
-        if field not in fields:
+    read = FieldsNotNamed() if isinstance(input_val, EncodedValue) else top_level_field(input_val, field)
+    match read:
+        case FieldValue(value=value):
+            encoded = encode_value(value)
+            if isinstance(encoded, Err):
+                return Err(encoded.error.under(field))
+            parsed = parse_json_bytes(encoded.value)
+            if isinstance(parsed, Err):
+                return Err(CoreRefusedValue(parsed.error.detail, path=field))
+            return parsed
+        case FieldMissing():
             return Err(LimitKeyFieldMissing(field))
-        encoded = encode_value(fields[field])
-        if isinstance(encoded, Err):
-            return Err(encoded.error.under(field))
-        parsed = parse_json_bytes(encoded.value)
-        if isinstance(parsed, Err):
-            return Err(CoreRefusedValue(parsed.error.detail, path=field))
-        return parsed
+        case FieldsNotNamed():
+            return _field_of_whole(input_val, field)
+        case _:
+            assert_never(read)
+
+
+# SAFETY: `input_val` is the caller's input of any type, which names no fields; `encode_value` reads it as the encoder of an input does.
+def _field_of_whole(input_val: object, field: str) -> Ok[object] | Err[EncodeFailure]:
+    """The top-level field `field` of the JSON form of `input_val`, which names no fields itself: the whole value is
+    converted. Pure."""
     whole_encoded = encode_value(input_val)
     if isinstance(whole_encoded, Err):
         return whole_encoded

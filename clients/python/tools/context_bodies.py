@@ -24,6 +24,7 @@ import asyncio
 import threading
 import typing
 import uuid
+import weakref
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Final, Literal, LiteralString, Never, assert_never, cast, final, overload
@@ -172,12 +173,27 @@ def _encode_sleep_target(until: timedelta | datetime) -> wc.CtxSleepReqTarget:
     return wc.CtxSleepReqTargetUntil(instant=_instant_ctx(until))
 
 
+_RECORD_RETURN_TYPE_CACHE: weakref.WeakKeyDictionary[Callable[[], Any], object] = weakref.WeakKeyDictionary()
+
+
 def _record_return_type(compute: Callable[[], Any]) -> object:
+    try:
+        cached = _RECORD_RETURN_TYPE_CACHE.get(compute)
+    except TypeError:
+        cached = None
+    if cached is not None:
+        return cached
     try:
         hints = typing.get_type_hints(compute)
     except (NameError, TypeError):
-        return object
-    return hints.get('return', object)
+        ret: object = object
+    else:
+        ret = hints.get('return', object)
+    try:
+        _RECORD_RETURN_TYPE_CACHE[compute] = ret
+    except TypeError:
+        pass
+    return ret
 
 
 def _encode_read_other_target(run: AnyRunRef, what: Any) -> tuple[bytes, bytes]:
@@ -312,24 +328,22 @@ async def _write_in_turn(self, chunk: bytes) -> None:
     _ATT: '''\
 __slots__ = ('_core', '_output', '_app', '_run', '_worker', '_origin', '_root_origin')
 _core: _core.CoreAttempt
-_output: AsyncOutputWriter
-_app: AsyncNoWaitApp
+_output: AsyncOutputWriter | None
+_app: AsyncNoWaitApp | None
 _run: TaskRunId
 _worker: WorkerId | RanOnTestRuntime
 _origin: Origin | None
 _root_origin: Origin | None
 
 def __init__(self, core_attempt: _core.CoreAttempt) -> None:
-    from perennial._app import AsyncNoWaitApp
-
     self._core = core_attempt
-    self._output = AsyncOutputWriter(core_attempt)
-    self._app = AsyncNoWaitApp(core_attempt)
+    self._output = None
+    self._app = None
     self._run = TaskRunId._from_uuid(_attempt_task_uuid(core_attempt))
     worker_id = core_attempt.worker_id
     self._worker = RanOnTestRuntime() if worker_id is None else WorkerId._from_int(worker_id)
-    self._origin = None if core_attempt.origin is None else decode_origin_dict(core_attempt.origin)
-    self._root_origin = None if core_attempt.root_origin is None else decode_origin_dict(core_attempt.root_origin)
+    self._origin = None
+    self._root_origin = None
 ''',
     _CTX: '''\
 __slots__ = ('_eng',)
@@ -347,7 +361,11 @@ await asyncio.shield(self._write_in_turn(chunk))
 '''
 
 # ---- attempt
-BODIES[(_ATT, 'output')] = 'return self._output'
+BODIES[(_ATT, 'output')] = '''\
+if self._output is None:
+    self._output = AsyncOutputWriter(self._core)
+return self._output
+'''
 BODIES[(_ATT, 'operation_key')] = '''\
 key = self._core.operation_key
 if key is None:
@@ -360,7 +378,13 @@ if token is None:
     raise PerennialDefect('attempt.fencing_token', 'core fact missing: an attempt that has no fencing token')
 return token
 '''
-BODIES[(_ATT, 'app')] = 'return self._app'
+BODIES[(_ATT, 'app')] = '''\
+if self._app is None:
+    from perennial._app import AsyncNoWaitApp
+
+    self._app = AsyncNoWaitApp(self._core)
+return self._app
+'''
 BODIES[(_ATT, 'run_id')] = 'return self._run'
 BODIES[(_ATT, 'number')] = '''\
 number = self._core.attempt
@@ -371,12 +395,18 @@ return number
 BODIES[(_ATT, 'worker')] = 'return self._worker'
 BODIES[(_ATT, 'origin')] = '''\
 if self._origin is None:
-    raise PerennialDefect('attempt.origin', 'core fact missing: this attempt names no origin')
+    raw = self._core.origin
+    if raw is None:
+        raise PerennialDefect('attempt.origin', 'core fact missing: this attempt names no origin')
+    self._origin = decode_origin_dict(raw)
 return self._origin
 '''
 BODIES[(_ATT, 'root_origin')] = '''\
 if self._root_origin is None:
-    raise PerennialDefect('attempt.root_origin', 'core fact missing: this attempt names no root origin')
+    raw = self._core.root_origin
+    if raw is None:
+        raise PerennialDefect('attempt.root_origin', 'core fact missing: this attempt names no root origin')
+    self._root_origin = decode_origin_dict(raw)
 return self._root_origin
 '''
 BODIES[(_ATT, 'stop_request')] = 'return _parse_stop_request(self._core)'
@@ -850,8 +880,8 @@ return await self._eng._call_async(meta, values, wc.decode_ctx_patch_applies_ans
 '''
 BODIES[(_CTX, 'segment_steps_left')] = 'return self._eng.segment_steps_left()'
 BODIES[(_CTX, 'new_segment')] = 'return self._eng.new_segment(workflow, input)'
-BODIES[(_CTX, 'origin')] = 'return self._eng._origin'
-BODIES[(_CTX, 'root_origin')] = 'return self._eng._root_origin'
+BODIES[(_CTX, 'origin')] = 'return self._eng.origin'
+BODIES[(_CTX, 'root_origin')] = 'return self._eng.root_origin'
 BODIES[(_CTX, 'cancel')] = '''\
 async def cancel(
     self,

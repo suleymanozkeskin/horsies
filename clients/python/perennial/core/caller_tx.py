@@ -20,12 +20,49 @@ from perennial._reasons import CallName, PerennialDefect, InvalidCall, InvalidCa
 from perennial.core.wire_fields import required_field
 
 _DOLLAR_PARAM_RE: Final[re.Pattern[str]] = re.compile(r'\$(\d+)')
+_SQL_CACHE_LIMIT: Final[int] = 256
+_PSYCOPG_SQL_CACHE: Final[dict[str, str]] = {}
+_SA_TEXT_CACHE: Final[dict[str, object]] = {}
+_sa_text_fn: Callable[[str], object] | None = None
 
 
 def _translate_dollar_to_psycopg(sql: str) -> str:
     """Convert PostgreSQL `$1`, `$2`, ... placeholders to psycopg `%(p1)s`, `%(p2)s` placeholders."""
     escaped = sql.replace('%', '%%')
     return _DOLLAR_PARAM_RE.sub(r'%(p\1)s', escaped)
+
+
+def _psycopg_sql(sql: str) -> str:
+    cached = _PSYCOPG_SQL_CACHE.get(sql)
+    if cached is not None:
+        return cached
+    translated = _translate_dollar_to_psycopg(sql)
+    if len(_PSYCOPG_SQL_CACHE) < _SQL_CACHE_LIMIT:
+        _PSYCOPG_SQL_CACHE[sql] = translated
+    return translated
+
+
+def _sqlalchemy_text(named_sql: str) -> object:
+    global _sa_text_fn
+    cached = _SA_TEXT_CACHE.get(named_sql)
+    if cached is not None:
+        return cached
+    if _sa_text_fn is None:
+        sa_mod: Any = importlib.import_module('sqlalchemy')
+        _sa_text_fn = cast('Callable[[str], object]', sa_mod.text)
+    clause = _sa_text_fn(named_sql)
+    if len(_SA_TEXT_CACHE) < _SQL_CACHE_LIMIT:
+        _SA_TEXT_CACHE[named_sql] = clause
+    return clause
+
+
+def _cell_needs_normalize(val: object) -> bool:
+    if isinstance(val, datetime) and val.tzinfo is not None:
+        return True
+    if isinstance(val, list):
+        # SAFETY: `isinstance(val, list)` above; each element is inspected recursively.
+        return any(_cell_needs_normalize(item) for item in cast('list[object]', val))
+    return False
 
 
 # SAFETY: a database cell has the type that the driver gives; only the types that `isinstance` checks below are converted, every other value is returned unchanged.
@@ -38,8 +75,12 @@ def _normalize_cell(val: object) -> object:
     return val
 
 
-def _normalize_rows(rows: Sequence[Sequence[object]]) -> list[list[object]]:
-    return [[_normalize_cell(cell) for cell in row] for row in rows]
+def _normalize_rows(rows: Sequence[Sequence[object]]) -> Sequence[Sequence[object]]:
+    for row in rows:
+        for cell in row:
+            if _cell_needs_normalize(cell):
+                return [[_normalize_cell(c) for c in r] for r in rows]
+    return rows
 
 
 type _ConnectionState = Literal['CONNECTION_OPEN', 'CONNECTION_CLOSED', 'CONNECTION_STATE_UNKNOWN']
@@ -305,7 +346,7 @@ class _AffectedRows:
 class _ReturnedRows:
     """A statement that returns rows ran and gave `rows`, with every timezone-aware datetime in UTC."""
 
-    rows: list[list[object]]
+    rows: Sequence[Sequence[object]]
 
 
 type _StatementOutcome = _AffectedRows | _ReturnedRows
@@ -557,7 +598,7 @@ async def _exec_asyncpg(conn: _AsyncpgDriver, statement: _Statement) -> _Stateme
 
 
 async def _exec_psycopg_async(conn: _PsycopgAsyncDriver, statement: _Statement) -> _StatementOutcome:
-    pg_sql = _translate_dollar_to_psycopg(statement.sql)
+    pg_sql = _psycopg_sql(statement.sql)
     bind_map = {f'p{idx + 1}': val for idx, val in enumerate(statement.params)}
     cur = await conn.execute(pg_sql, bind_map)
     if statement.shape == 'NO_ROWS':
@@ -566,7 +607,7 @@ async def _exec_psycopg_async(conn: _PsycopgAsyncDriver, statement: _Statement) 
 
 
 def _exec_psycopg_sync(conn: _PsycopgSyncDriver, statement: _Statement) -> _StatementOutcome:
-    pg_sql = _translate_dollar_to_psycopg(statement.sql)
+    pg_sql = _psycopg_sql(statement.sql)
     bind_map = {f'p{idx + 1}': val for idx, val in enumerate(statement.params)}
     cur = conn.execute(pg_sql, bind_map)
     if statement.shape == 'NO_ROWS':
@@ -575,20 +616,18 @@ def _exec_psycopg_sync(conn: _PsycopgSyncDriver, statement: _Statement) -> _Stat
 
 
 async def _exec_sqlalchemy_async(conn: _SqlAlchemyAsyncDriver, statement: _Statement) -> _StatementOutcome:
-    sa_mod: Any = importlib.import_module('sqlalchemy')
-    sa_text: Any = sa_mod.text
+    clause = _sqlalchemy_text(statement.named_sql)
     bind_map = {f'p{idx + 1}': val for idx, val in enumerate(statement.params)}
-    res = await conn.execute(sa_text(statement.named_sql), bind_map)
+    res = await conn.execute(clause, bind_map)
     if statement.shape == 'NO_ROWS':
         return _AffectedRows(_generic_rowcount(res))
     return _ReturnedRows(_normalize_rows(res.fetchall()))
 
 
 def _exec_sqlalchemy_sync(conn: _SqlAlchemySyncDriver, statement: _Statement) -> _StatementOutcome:
-    sa_mod: Any = importlib.import_module('sqlalchemy')
-    sa_text: Any = sa_mod.text
+    clause = _sqlalchemy_text(statement.named_sql)
     bind_map = {f'p{idx + 1}': val for idx, val in enumerate(statement.params)}
-    res = conn.execute(sa_text(statement.named_sql), bind_map)
+    res = conn.execute(clause, bind_map)
     if statement.shape == 'NO_ROWS':
         return _AffectedRows(_generic_rowcount(res))
     return _ReturnedRows(_normalize_rows(res.fetchall()))
@@ -767,17 +806,36 @@ def _decode_step_cell(cell: object) -> object:
     return cell
 
 
+def _is_json_step_cell(cell: object) -> bool:
+    if isinstance(cell, tuple):
+        # SAFETY: `isinstance(cell, tuple)` above; elements are only compared and type-checked.
+        tup = cast('tuple[object, ...]', cell)
+        return len(tup) == 2 and tup[0] == 'JSON' and isinstance(tup[1], str)
+    return False
+
+
 # SAFETY: the generated stub of `perennial._core` types the step outcome as `dict[str, object]`; the function reads the keys `kind`, `rows`, `sqlstate`, `message` and `refusal` and checks each value's kind before use.
 def _unwrap_step_outcome(outcome: dict[str, object]) -> StatementAnswer:
     kind = required_field(outcome, 'kind', 'database_step.outcome')
     match kind:
         case 'ROWS':
-            # SAFETY: `step_rows_to_py` in bridge/src/durable_context.rs sets `rows` to a list of cell lists when `kind` is `ROWS`.
-            raw_rows = cast('list[list[object]]', required_field(outcome, 'rows', 'database_step.outcome'))
+            # SAFETY: `step_rows_to_py_with_flag` in bridge/src/durable_context.rs sets `rows` to a tuple of cell tuples when `kind` is `ROWS` (unit mocks may pass lists).
+            raw_rows = required_field(outcome, 'rows', 'database_step.outcome')
             row_count = outcome.get('row_count')
             if row_count is not None and not isinstance(row_count, int):
                 raise PerennialDefect('database_step.outcome', f'core fact broken: the row count is {row_count!r}, not a number')
-            return StatementAnswer(tuple(tuple(_decode_step_cell(c) for c in row) for row in raw_rows), row_count)
+            if isinstance(raw_rows, tuple):
+                # SAFETY: `step_rows_to_py_with_flag` builds `tuple[tuple[object, ...], ...]`; when `has_json` is False no cell needs JSON decoding.
+                tuple_rows = cast('tuple[tuple[object, ...], ...]', raw_rows)
+                if outcome.get('has_json') is False:
+                    return StatementAnswer(tuple_rows, row_count)
+                has_json_cell = any(_is_json_step_cell(c) for row in tuple_rows for c in row)
+                if not has_json_cell:
+                    return StatementAnswer(tuple_rows, row_count)
+                return StatementAnswer(tuple(tuple(_decode_step_cell(c) for c in row) for row in tuple_rows), row_count)
+            # SAFETY: fallback for callers/mocks passing a sequence of row sequences.
+            seq_rows = cast('Sequence[Sequence[object]]', raw_rows)
+            return StatementAnswer(tuple(tuple(_decode_step_cell(c) for c in row) for row in seq_rows), row_count)
         case 'FAILED':
             msg_value = required_field(outcome, 'message', 'database_step.outcome')
             if not isinstance(msg_value, str):
