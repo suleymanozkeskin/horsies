@@ -1390,19 +1390,95 @@ pub(crate) fn compile_error(span: Span, message: &str) -> TokenStream {
     quote::quote_spanned!(span=> ::core::compile_error!(#message);)
 }
 
+/// True when the token at `at` opens an angle-bracket group (and is not `<=` or `<-`).
+fn is_angle_open(tokens: &[TokenTree], at: usize) -> bool {
+    let Some(TokenTree::Punct(punct)) = tokens.get(at) else {
+        return false;
+    };
+    if punct.as_char() != '<' {
+        return false;
+    }
+    let is_operator = punct.spacing() == proc_macro2::Spacing::Joint
+        && (is_punct(tokens.get(at + 1), '=') || is_punct(tokens.get(at + 1), '-'));
+    !is_operator
+}
+
+/// True when the token at `at` closes an angle-bracket group (and is not `->` or `=>`).
+fn is_angle_close(tokens: &[TokenTree], at: usize) -> bool {
+    if !is_punct(tokens.get(at), '>') {
+        return false;
+    }
+    let is_arrow = at
+        .checked_sub(1)
+        .and_then(|before| tokens.get(before))
+        .is_some_and(|token| {
+            matches!(
+                token,
+                TokenTree::Punct(prev)
+                    if prev.spacing() == proc_macro2::Spacing::Joint
+                        && (prev.as_char() == '-' || prev.as_char() == '=')
+            )
+        });
+    !is_arrow
+}
+
+/// The index of the first token of the trait path after `impl` and any `impl<..>` generics, or
+/// `None` if the `impl<..>` generic list is unclosed.
+pub(crate) fn impl_trait_start(head: &[TokenTree], impl_at: usize) -> Option<usize> {
+    let mut at = impl_at.saturating_add(1);
+    if !is_angle_open(head, at) {
+        return Some(at);
+    }
+    let mut depth = 0usize;
+    while at < head.len() {
+        if is_angle_open(head, at) {
+            depth += 1;
+        } else if is_angle_close(head, at) {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(at + 1);
+            }
+        }
+        at += 1;
+    }
+    None
+}
+
+/// The index of the `for` of `impl .. Trait for Type` after `impl_at`, skipping any `for` inside
+/// angle-bracket groups (such as higher-ranked bounds `for<'a> Fn(&'a u8) -> u8`).
+pub(crate) fn find_impl_for(head: &[TokenTree], impl_at: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut at = impl_at.saturating_add(1);
+    while at < head.len() {
+        if is_angle_open(head, at) {
+            depth += 1;
+        } else if is_angle_close(head, at) {
+            depth = depth.saturating_sub(1);
+        } else if depth == 0 && ident_text(head.get(at)).is_some_and(|text| text == "for") {
+            return Some(at);
+        }
+        at += 1;
+    }
+    None
+}
+
 /// The kind of the impl and its self type, from the tokens before the body.
 fn read_head(head: &[TokenTree]) -> Option<(ImplKind, Option<TokenStream>)> {
     let impl_at = head
         .iter()
         .position(|token| ident_text(Some(token)).is_some_and(|text| text == "impl"))?;
-    let for_at = head
+    let trait_start = impl_trait_start(head, impl_at)?;
+    let for_at = find_impl_for(head, impl_at)?;
+    let has_generics = trait_start > impl_at + 1;
+    let trait_name = head
+        .get(trait_start..for_at)?
         .iter()
-        .position(|token| ident_text(Some(token)).is_some_and(|text| text == "for"))?;
-    let has_generics = is_punct(head.get(impl_at + 1), '<');
-    let kind = head[impl_at + 1..for_at].iter().rev().find_map(|token| {
-        ident_text(Some(token)).and_then(|text| ImplKind::from_trait_name(&text))
-    })?;
-    let self_tokens: TokenStream = head[for_at + 1..]
+        .take_while(|token| !is_punct(Some(token), '<'))
+        .filter_map(|token| ident_text(Some(token)))
+        .last()?;
+    let kind = ImplKind::from_trait_name(&trait_name)?;
+    let self_tokens: TokenStream = head
+        .get(for_at + 1..)?
         .iter()
         .take_while(|token| ident_text(Some(token)).is_none_or(|text| text != "where"))
         .cloned()
@@ -2311,6 +2387,66 @@ mod tests {
             .find("deny (unused_must_use)")
             .expect("the attribute is written");
         assert!(at_spec < at_deny, "{text}");
+    }
+
+    fn head_tokens(source: &str) -> Vec<TokenTree> {
+        TokenStream::from_str(source)
+            .expect("the head parses")
+            .into_iter()
+            .collect()
+    }
+
+    #[test]
+    fn a_higher_ranked_bound_in_impl_generics_does_not_shadow_the_impl_for() {
+        let text = expanded(
+            "impl<F: for<'a> Fn(&'a u8) -> u8> DurableFunction for W<F> { const NAME: &'static str = \"w\"; async fn run(ctx: WorkflowContext, value: In) -> Out { } }",
+        );
+        assert!(
+            text.contains("# [deny (unused_must_use)] async fn run"),
+            "{text}"
+        );
+        assert!(
+            text.contains("# [doc (hidden)] const BODY_FACTS : :: perennial :: BodyFacts = "),
+            "{text}"
+        );
+        assert!(!text.contains("compile_error"), "{text}");
+
+        let (kind, self_type) = read_head(&head_tokens(
+            "impl<F: for<'a> Fn(&'a u8) -> u8> DurableFunction for W<F> where F: Send",
+        ))
+        .expect("the head reads");
+        assert_eq!(kind, ImplKind::DurableFunction);
+        assert!(self_type.is_none());
+    }
+
+    #[test]
+    fn nested_generics_and_qualified_trait_path_are_read_in_impl_head() {
+        let text = expanded(
+            "impl<T: Trait<Item = Vec<u8>>> DurableFunction for W<T> { const NAME: &'static str = \"w\"; async fn run(ctx: WorkflowContext, value: In) -> Out { } }",
+        );
+        assert!(
+            text.contains("# [deny (unused_must_use)] async fn run"),
+            "{text}"
+        );
+        assert!(!text.contains("compile_error"), "{text}");
+
+        let (kind, self_type) = read_head(&head_tokens(
+            "impl<T: Trait<Item = Vec<u8>>> crate::DurableFunction for W<T>",
+        ))
+        .expect("the head reads");
+        assert_eq!(kind, ImplKind::DurableFunction);
+        assert!(self_type.is_none());
+
+        assert!(read_head(&head_tokens("impl<T: DurableFunction> OtherTrait for W<T>")).is_none());
+    }
+
+    #[test]
+    fn a_for_before_impl_is_refused_without_panicking() {
+        assert!(read_head(&head_tokens("for impl DurableFunction")).is_none());
+        let text = expanded(
+            "for impl DurableFunction { async fn run(ctx: WorkflowContext, value: In) -> Out { } }",
+        );
+        assert!(text.contains("goes on `impl DurableFunction`"), "{text}");
     }
 
     #[test]

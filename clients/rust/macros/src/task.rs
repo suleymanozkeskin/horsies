@@ -9,7 +9,8 @@
 use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 
 use crate::workflow::{
-    compile_error, ident_text, is_punct, items_with_denied_must_use, read_body_function,
+    compile_error, find_impl_for, ident_text, impl_trait_start, is_punct,
+    items_with_denied_must_use, read_body_function,
 };
 
 /// The body function of a task impl.
@@ -26,15 +27,20 @@ fn names_task_trait(head: &[TokenTree]) -> bool {
     else {
         return false;
     };
-    let Some(for_at) = (impl_at + 1..head.len())
-        .find(|&at| ident_text(head.get(at)).is_some_and(|text| text == "for"))
-    else {
+    let Some(trait_start) = impl_trait_start(head, impl_at) else {
         return false;
     };
-    let trait_name = head[impl_at + 1..for_at]
+    let Some(for_at) = find_impl_for(head, impl_at) else {
+        return false;
+    };
+    let Some(trait_tokens) = head.get(trait_start..for_at) else {
+        return false;
+    };
+    let trait_name = trait_tokens
         .iter()
-        .rev()
-        .find_map(|token| ident_text(Some(token)));
+        .take_while(|token| !is_punct(Some(token), '<'))
+        .filter_map(|token| ident_text(Some(token)))
+        .last();
     matches!(trait_name.as_deref(), Some("Task") | Some("BlockingTask"))
 }
 
@@ -244,5 +250,51 @@ mod tests {
     fn a_non_impl_item_is_refused() {
         let text = expanded("struct Pay;");
         assert!(text.contains("goes on an impl block"), "{text}");
+    }
+
+    #[test]
+    fn a_higher_ranked_bound_in_impl_generics_does_not_shadow_the_impl_for() {
+        let text = expanded(
+            "impl<F: for<'a> Fn(&'a u8) -> u8> Task for T<F> { const NAME: &'static str = \"t\"; async fn run(attempt: Attempt, value: In) -> Out { } }",
+        );
+        assert!(
+            text.contains("# [deny (unused_must_use)] async fn run"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "# [doc (hidden)] const TASK_ATTRIBUTE : :: perennial :: TaskBodyFacts = "
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("compile_error"), "{text}");
+
+        let blocking = expanded(
+            "impl<T: Trait<Item = Vec<u8>>> BlockingTask for W<T> { const NAME: &'static str = \"t\"; fn run(attempt: Attempt, value: In) -> Out { } }",
+        );
+        assert!(
+            blocking.contains("# [deny (unused_must_use)] fn run"),
+            "{blocking}"
+        );
+        assert!(!blocking.contains("compile_error"), "{blocking}");
+
+        let bound_only = expanded(
+            "impl<T: Task> OtherTrait for W<T> { async fn run(attempt: Attempt, value: In) -> Out { } }",
+        );
+        assert!(
+            bound_only.contains("goes on `impl Task` or `impl BlockingTask`"),
+            "{bound_only}"
+        );
+    }
+
+    #[test]
+    fn a_for_before_impl_is_refused_without_panicking() {
+        let text = expanded(
+            "for impl Task { async fn run(attempt: Attempt, value: In) -> Out { } }",
+        );
+        assert!(
+            text.contains("goes on `impl Task` or `impl BlockingTask`"),
+            "{text}"
+        );
     }
 }
