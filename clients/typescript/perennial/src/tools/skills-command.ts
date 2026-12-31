@@ -45,9 +45,10 @@ export interface SkillsInstallDeps {
 }
 
 /**
- * Run `perennial skills install` with the arguments after `install`. Exit codes: 0 when the folder is written or already
- * current, with one line on stdout; 1 on an install error, with `error: <message>` on stderr; 2 for arguments that do
- * not parse. `--help` prints the help and gives 0. Effects: reads the package's skill files; writes the target folder.
+ * Run `perennial skills install` with the arguments after `install`. Exit codes: `TOOL_PASSED` when the folder is written
+ * or already current, with one line on stdout; `TOOL_FAILED` on an install error, with `error: <message>` on stderr;
+ * `TOOL_USAGE` for arguments that do not parse. `--help` prints the help and gives `TOOL_PASSED`. Effects: reads the
+ * package's skill files; writes the target folder.
  */
 export function runSkillsInstall(args: readonly string[], deps: SkillsInstallDeps): CommandExitCode {
   const flags = parseToolFlags(args, SKILLS_INSTALL_FLAGS);
