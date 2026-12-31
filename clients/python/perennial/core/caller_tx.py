@@ -184,6 +184,7 @@ _PSYCOPG_IDLE_STATUS: Final[int] = 0
 
 # SAFETY: `conn` is a connection of psycopg, by the driver kind that the caller of this function read: it has `autocommit` and `info.transaction_status`.
 def _state_of_psycopg(conn: object) -> TransactionState:
+    # SAFETY: the caller read the driver kind: the module of the connection class is psycopg.
     psycopg_conn = cast('_PsycopgConnection', conn)
     if psycopg_conn.autocommit and int(psycopg_conn.info.transaction_status) == _PSYCOPG_IDLE_STATUS:
         return TransactionNotOpen('the psycopg connection is in autocommit and has no open transaction')
@@ -192,6 +193,7 @@ def _state_of_psycopg(conn: object) -> TransactionState:
 
 # SAFETY: `conn` is a connection of asyncpg, by the driver kind that the caller of this function read: it has `is_in_transaction()`.
 def _state_of_asyncpg(conn: object) -> TransactionState:
+    # SAFETY: the caller read the driver kind: the module of the connection class is asyncpg.
     if cast('_AsyncpgConnection', conn).is_in_transaction():
         return TransactionOpen()
     return TransactionNotOpen('the asyncpg connection has no open transaction block')

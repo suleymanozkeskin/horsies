@@ -8,6 +8,7 @@ import signal
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import timedelta
+from types import FrameType
 from typing import Any, cast
 
 import pytest
@@ -16,6 +17,8 @@ import uvloop
 import perennial
 from perennial.core.stop_choices import cancel_scope_text, running_steps_text
 from perennial.core.worker.stop_signals import stop_signals_go_to
+
+type _Handler = Callable[[int, FrameType | None], object] | int
 
 _STOPS = (signal.SIGINT, signal.SIGTERM)
 
@@ -40,7 +43,7 @@ def _handlers_of_the_test_process() -> Iterator[None]:
 def test_a_handler_of_the_program_is_back_after_the_block_also_when_the_block_raises(stop: signal.Signals) -> None:
     seen: list[int] = []
 
-    def own(number: int, _frame: object) -> None:
+    def own(number: int, _frame: FrameType | None) -> None:
         seen.append(number)
 
     signal.signal(stop, own)
@@ -87,9 +90,9 @@ def test_a_thread_that_is_not_the_main_thread_leaves_the_handlers() -> None:
 
 
 def test_a_handler_that_python_did_not_install_is_not_put_back(monkeypatch: pytest.MonkeyPatch) -> None:
-    given: list[object] = []
+    given: list[_Handler] = []
 
-    def signal_of_a_foreign_handler(_stop: signal.Signals, handler: object) -> None:
+    def signal_of_a_foreign_handler(_stop: signal.Signals, handler: _Handler | None) -> None:
         """`signal.signal` gives `None` for a handler that no Python code installed, and it takes no `None`."""
         assert handler is not None
         given.append(handler)
@@ -145,6 +148,7 @@ _DEFINITIONS = perennial.Definitions(tasks=(_task,), workflows=(_flow,))
 _NEVER_ANSWERS = perennial.Database(url='postgresql://postgres@127.0.0.1:1/never_answers')
 # SAFETY: a caller without a type checker gives these texts; the test does the same.
 _SCOPE_AS_TEXT = cast('Any', 'ONLY_IF_NOT_RUNNING')
+# SAFETY: as above.
 _STEPS_AS_TEXT = cast('Any', 'LET_RUNNING_STEPS_FINISH')
 _WRONG = 'gave a value of the type `str`'
 

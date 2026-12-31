@@ -15,7 +15,7 @@ import asyncpg  # pyright: ignore[reportMissingTypeStubs] -- asyncpg has no type
 import psycopg
 import pytest
 from sqlalchemy import URL, create_engine, make_url, text
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.orm import Session
 
 import perennial
@@ -157,6 +157,11 @@ def _sqlalchemy_url(db_url: str, driver: str) -> URL:
     return make_url(db_url).set(drivername=f'postgresql+{driver}', query={})
 
 
+async def _send_on_sqlalchemy(rt: perennial.TestRuntime, conn: AsyncConnection) -> sets.TxSendOutcome[perennial.AnyTaskRunRef]:
+    # SAFETY: the page names SQLAlchemy 2 connections as a driver, and the call adapts them at run time; the declared protocol has the positional form of psycopg and asyncpg only.
+    return await rt.app.transaction(cast('Any', conn)).now.send(_task, 1)
+
+
 @pytest.mark.integration
 @pytest.mark.asyncio
 @pytest.mark.parametrize('driver', ['psycopg', 'asyncpg'])
@@ -171,10 +176,10 @@ async def test_a_send_on_an_async_sqlalchemy_connection_in_autocommit_is_refused
             async with engine.connect() as conn:
                 if set_on == 'connection':
                     await conn.execution_options(isolation_level='AUTOCOMMIT')
-                _refused(await rt.app.transaction(cast('Any', conn)).now.send(_task, 1))
+                _refused(await _send_on_sqlalchemy(rt, conn))
                 # SQLAlchemy opens no transaction in the database here: `begin()` changes nothing in autocommit.
                 async with conn.begin():
-                    _refused(await rt.app.transaction(cast('Any', conn)).now.send(_task, 1))
+                    _refused(await _send_on_sqlalchemy(rt, conn))
             assert await _task_run_count(db_url) == 0
     finally:
         await engine.dispose()
@@ -191,11 +196,11 @@ async def test_an_async_sqlalchemy_connection_without_autocommit_sends_on_commit
         async with await _open(db_url) as rt:
             async with engine.connect() as conn:
                 # No statement ran yet: the first one of the send begins the transaction.
-                sent = await rt.app.transaction(cast('Any', conn)).now.send(_task, 1)
+                sent = await _send_on_sqlalchemy(rt, conn)
                 assert isinstance(sent, perennial.SentOnCommit), sent
                 await conn.rollback()
                 assert await _task_run_count(db_url) == 0
-                sent = await rt.app.transaction(cast('Any', conn)).now.send(_task, 1)
+                sent = await _send_on_sqlalchemy(rt, conn)
                 assert isinstance(sent, perennial.SentOnCommit), sent
                 await conn.commit()
             assert await _task_run_count(db_url) == 1
