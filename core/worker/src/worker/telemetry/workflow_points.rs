@@ -20,7 +20,7 @@
 
 use tokio::time::Instant;
 
-use super::{TelemetryOn, WorkerTelemetry};
+use super::{ScheduleLabel, TelemetryOn, WorkerTelemetry};
 use crate::worker::claim_pass::PreparedBegunWakeUp;
 use crate::worker::executor::slots::{WakeUpEnd, WakeUpSettlement};
 use crate::worker::relay::RelayPassReport;
