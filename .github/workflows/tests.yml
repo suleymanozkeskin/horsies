@@ -1055,7 +1055,7 @@ jobs:
         env:
           P2_CARGO: ${{ github.workspace }}/.github/scripts/surface-cargo.sh
           P2_TARGET_DIR: ${{ github.workspace }}/target
-        run: cargo test --locked --manifest-path clients/rust/tests/surface/Cargo.toml -- --test-threads 1
+        run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/surface/Cargo.toml -- --test-threads 1
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}
