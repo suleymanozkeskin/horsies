@@ -32,12 +32,12 @@ bun add perennial-engine
 
 Then pin the minor line in `package.json`: `"perennial-engine": "~0.10.0"`. A minor release can break your code. See [Versions and Breaking Changes](https://suleymanozkeskin.github.io/perennial/operations/versions-and-breaking-changes/).
 
-The package is ES modules only. Its one entry point is `perennial`.
+The package is ES modules only. Its entry points are `perennial-engine` and `perennial-engine/sets`.
 
 ## Platform packages
 
 The native addon of each platform is in its own npm package. Each platform package is an optional dependency of
-`perennial` and declares `os`, `cpu` and, on Linux, `libc`. The package manager installs only the package of the host.
+`perennial-engine` and declares `os`, `cpu` and, on Linux, `libc`. The package manager installs only the package of the host.
 An install runs no install script and needs no Rust toolchain.
 
 | Host | Platform package | C library |
@@ -63,7 +63,7 @@ A caller transaction takes any driver client that has `query(text, params)`. The
 ## Lint rule
 
 The package `eslint-plugin-perennial` has the ESLint rule `perennial/no-dropped-result`: an expression statement that
-drops the outcome of a Perennial call is an error. Its version is the version of `perennial`.
+drops the outcome of a Perennial call is an error. Its version is the version of `perennial-engine`.
 
 ## Documentation
 

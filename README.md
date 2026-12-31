@@ -129,10 +129,11 @@ periodic child recycling explicitly.
 records whether your code began before a crash. An attempt that died
 before starting returns to the queue; one that began retries only if your
 retry policy allows it, because side effects may already have happened.
-- **Solo probation after unexplained shared-child deaths:** when a shared
-child process dies unexpectedly, each affected run retries alone in an
-isolated process so one bad task cannot repeatedly kill healthy
-neighbors.
+- **Crashing-task isolation after unexplained shared-child deaths:** when a
+shared child process dies unexpectedly, the next attempt of each task in
+that process runs alone in an isolated child; a task that crashes there
+keeps running alone until 100 consecutive attempts finish without a crash,
+while lost attempts follow their retry policy.
 - **Heartbeats, leases, and monotonic fencing tokens:** if a worker dies,
 its children stop with it. If a worker freezes, its heartbeats stop,
 another worker marks its attempts lost, and late writes from the old

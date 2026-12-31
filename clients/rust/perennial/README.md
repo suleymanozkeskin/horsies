@@ -10,11 +10,11 @@
 
 ---
 
-The crate runs on `perennial-core`, the engine of three clients: the Python package `perennial`, this crate and the npm package `perennial` run on one core, with one schema, one set of SQL functions, one worker parent and one scheduler. A database belongs to one client: there is no shared database between clients. The crate holds the typed API: tasks, sends and result reads, workflows, schedules, worker settings, monitoring reads and the command line runner.
+The crate runs on `perennial-core`, the engine of three clients: the Python package `perennial-engine`, this crate and the npm package `perennial-engine` run on one core, with one schema, one set of SQL functions, one worker parent and one scheduler. A database belongs to one client: there is no shared database between clients. The crate holds the typed API: tasks, sends and result reads, workflows, schedules, worker settings, monitoring reads and the command line runner.
 
 - Task bodies never run in the worker process. The worker starts the app's own binary again as a child process. A worker has up to three groups of child processes: async seats (`Execution::Shared` with `Task`), thread seats (`Execution::Shared` with `BlockingTask`) and isolated child processes (`Execution::Isolated`).
 - One binary is the producer, the worker, each child and the scheduler: `main` builds the app and hands the command line to `perennial::cli::run`, or calls `serve` itself.
-- The core refuses a database that another client installed. It keeps its tables in the PostgreSQL schema `perennial`. It does not read the tables of a release before 0.9.0, and it does not change them.
+- The core refuses a database that another client installed. It keeps its tables in the PostgreSQL schema `perennial`. It does not read the tables of a release before 0.10.0, and it does not change them.
 - Supported PostgreSQL versions: 16 to 18. The install refuses an older server with `DATABASE_SERVER_VERSION_UNSUPPORTED` and writes nothing.
 
 `perennial-engine`, `perennial-derive`, `perennial-core`, `perennial-core-derive`, the Python package and the npm package carry one version number.
