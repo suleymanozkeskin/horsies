@@ -11,20 +11,23 @@ use super::{
     PlaceTaskRequest, TaskPlacement, TaskPlacementError,
 };
 use crate::broker::claims::{
-    claim_attempts, send_attempts_alone, ClaimAttemptsRequest, ClaimRouteInput, ClaimToSendAlone,
-    ClaimedAttempt, ClaimedPlacement, ReleaseAttemptOutcome, SendAloneOutcome, SentAlone,
-    SkippedTaskNameIds,
+    begin_attempt_batch, claim_attempts, send_attempts_alone, BeginAttemptItem,
+    ClaimAttemptsRequest, ClaimRouteInput, ClaimToSendAlone, ClaimedAttempt, ClaimedPlacement,
+    ReleaseAttemptOutcome, SendAloneOutcome, SentAlone, SkippedTaskNameIds,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::registries::register_worker;
+use crate::broker::terminalization::{end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem};
 use crate::history::enqueue::TaskSendItem;
 use crate::test_support::isolation::until_a_session_waits_for_a_lock;
 use crate::test_support::registries::{empty_request, queued_task, uncapped_queue};
 use crate::test_support::round_trip_ceilings::send_item;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::{TaskSendFixture, RETRYING_TASK};
-use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_db::db::{CheckoutClass, IsolationLevel};
+
+use perennial_core_model::catalog::{AttemptEndedBy, SeatEndCode};
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::declarations::SuspectedTasks;
 use perennial_core_model::core::task::execution::ExecutionMode;
@@ -469,23 +472,88 @@ async fn a_name_that_no_queued_task_has_is_refused() {
 }
 
 /// An incident says nothing about a task that did not stand in it: another task can have
-/// caused it on another worker. The suspected task still owes its test.
+/// caused it on another worker. The suspected task keeps the tests that it owes and its count
+/// of incidents, and the incident does not wait for its row.
 #[tokio::test]
-async fn an_incident_without_the_task_leaves_the_test_that_it_owes() {
+async fn an_incident_without_the_task_changes_nothing_of_it_and_does_not_lock_it() {
     let shared = Shared::new().await;
     shared.incident().await;
-    shared.incident_of(&[]).await;
-    assert_eq!(shared.runs_left().await, Some(1), "wake-ups alone");
+    shared.incident().await;
+    let mut holder = crate::test_support::connect(shared.fx.pool.url()).await;
+    let holder = holder.transaction().await.expect("a transaction");
+    let _held = holder
+        .execute(
+            "SELECT 1 FROM perennial.perennial_task_names WHERE name = $1 FOR NO KEY UPDATE",
+            &[&TASK],
+        )
+        .await
+        .expect("the row of the task");
     let other = shared.fx.ids.task_names[RETRYING_TASK];
-    shared.incident_of(&[other]).await;
-    assert_eq!(shared.runs_left().await, Some(1), "another task");
+    let unrelated = async {
+        shared.incident_of(&[]).await;
+        shared.incident_of(&[other]).await;
+    };
+    tokio::time::timeout(Duration::from_secs(20), unrelated)
+        .await
+        .expect("an incident waits for no row of another task");
+    holder.commit().await.expect("the release of the row");
+    assert_eq!(shared.runs_left().await, Some(2));
 
-    let alone = shared.one_attempt_alone().await;
-    shared.end(&alone, End::CrashAlone).await;
+    shared.incident().await;
+    assert_eq!(shared.runs_left().await, Some(4), "the third incident");
+}
+
+/// The count of incidents falls when the task passes the 32 tests of the highest level. The
+/// next incident asks for one test again. Below that level the count stays.
+#[tokio::test]
+async fn a_task_that_passes_its_32_tests_starts_again_at_one() {
+    let shared = Shared::new().await;
+    for (streak, next_incident_asks) in [(3, 8), (6, 1)] {
+        shared
+            .execute(&format!(
+                "UPDATE perennial.perennial_task_names \
+                 SET placement = 2, tests_owed = 1, incident_streak = {streak}, \
+                     placed_at = perennial.perennial_now() \
+                 WHERE name = '{TASK}'"
+            ))
+            .await;
+        let last = shared.one_attempt_alone().await;
+        shared.end(&last, End::Body).await;
+        assert_eq!(shared.placement().await, TaskPlacement::SharesProcess);
+        shared.incident().await;
+        assert_eq!(shared.runs_left().await, Some(next_incident_asks));
+    }
+}
+
+/// The hundredth run in sequence without a crash ends the placement, and the one before does
+/// not.
+#[tokio::test]
+async fn the_hundredth_run_alone_without_a_crash_lets_the_task_share_again() {
+    let shared = Shared::new().await;
+    shared
+        .execute(&format!(
+            "UPDATE perennial.perennial_task_names \
+             SET placement = 3, incident_streak = 6, runs_without_crash = 98, found_by = 1, \
+                 found_in_task_run_id = '00000000-0000-0000-0000-000000000007', \
+                 placed_at = perennial.perennial_now() \
+             WHERE name = '{TASK}'"
+        ))
+        .await;
+    let run_99 = shared.one_attempt_alone().await;
+    shared.end(&run_99, End::Body).await;
     assert!(matches!(
         shared.placement().await,
-        TaskPlacement::RunsAlone { .. }
+        TaskPlacement::RunsAlone {
+            cause: AloneCause::Found {
+                runs_without_crash: 99,
+                ..
+            },
+            ..
+        }
     ));
+    let run_100 = shared.one_attempt_alone().await;
+    shared.end(&run_100, End::Body).await;
+    assert_eq!(shared.placement().await, TaskPlacement::SharesProcess);
 }
 
 /// A run that reached its time limit alone did not end its process: the test is passed. So a
@@ -728,4 +796,171 @@ async fn an_incident_and_a_registration_lock_the_task_names_in_the_order_of_thei
         assert!(shared.is_free(high).await, "an incident holds a later row");
         holder.commit().await.expect("the release of the first row");
     });
+}
+
+/// Two shared tasks of one queue, and the order of the ids of their names.
+struct TwoTasks {
+    low: &'static str,
+    high: &'static str,
+}
+
+/// Registers two tasks and sends `count` runs of the one with the higher id, then one run of
+/// the other. Every entry has the mark of a test. So the order of the runs is not the order
+/// of the task names.
+async fn marked_runs_against_the_order_of_the_names(shared: &Shared, count: usize) -> TwoTasks {
+    register_two(shared, ["first", "second"], SuspectedTasks::TestAlone).await;
+    let first_is_low: bool = sql::query_scalar(
+        "SELECT (SELECT task_name_id FROM perennial.perennial_task_names WHERE name = 'first') \
+              < (SELECT task_name_id FROM perennial.perennial_task_names WHERE name = 'second')",
+    )
+    .fetch_one(&shared.fx.pool)
+    .await
+    .expect("the ids");
+    let two = match first_is_low {
+        true => TwoTasks {
+            low: "first",
+            high: "second",
+        },
+        false => TwoTasks {
+            low: "second",
+            high: "first",
+        },
+    };
+    for name in std::iter::repeat_n(two.high, count).chain([two.low]) {
+        let item = TaskSendItem::new(name, shared.fx.period_14d_class, b"{}".to_vec());
+        let _sent = send_item(&shared.fx, &item).await;
+    }
+    shared
+        .execute("UPDATE perennial.perennial_attempt_queue SET sent_alone = 1")
+        .await;
+    shared
+        .execute(&format!(
+            "UPDATE perennial.perennial_task_names \
+             SET placement = 2, incident_streak = 1, placed_at = perennial.perennial_now(), \
+                 tests_open = CASE name WHEN '{}' THEN {count} ELSE 1 END \
+             WHERE name IN ('first', 'second')",
+            two.high
+        ))
+        .await;
+    two
+}
+
+/// Holds the row of the lower task name while `writer` runs, and checks that the writer waits
+/// for it before it holds the row of the higher one.
+async fn waits_for_the_lower_name_first<T>(
+    shared: &Shared,
+    two: &TwoTasks,
+    writer: impl std::future::Future<Output = T>,
+) -> T {
+    let mut holder = crate::test_support::connect(shared.fx.pool.url()).await;
+    let holder = holder.transaction().await.expect("a transaction");
+    let _held = holder
+        .execute(
+            "SELECT 1 FROM perennial.perennial_task_names WHERE name = $1 FOR NO KEY UPDATE",
+            &[&two.low],
+        )
+        .await
+        .expect("the lower row");
+    let (answer, ()) = tokio::join!(writer, async {
+        shared.until_one_waits().await;
+        let is_free = shared.is_free(two.high).await;
+        holder.commit().await.expect("the release of the lower row");
+        assert!(is_free, "the writer holds a later row");
+    });
+    answer
+}
+
+/// A run stop with more than one end batch takes the rows of all its task names before the
+/// first batch, in one order.
+#[tokio::test]
+async fn several_end_batches_lock_the_task_names_in_the_order_of_their_ids() {
+    let shared = Shared::new().await;
+    let two = marked_runs_against_the_order_of_the_names(&shared, 64).await;
+    let ids: Vec<Uuid> = sql::query_scalar(
+        "SELECT array_agg(task_run_id ORDER BY task_run_id) \
+         FROM perennial.perennial_attempt_queue",
+    )
+    .fetch_one(&shared.fx.pool)
+    .await
+    .expect("the runs");
+    let class = shared.fx.period_14d_class;
+    let items: Vec<EndTaskRunItem> = ids
+        .iter()
+        .map(|&id| {
+            EndTaskRunItem::cancelled(id, class, AttemptEndedBy::TaskRunCancel, "TASK_CANCELLED")
+        })
+        .collect();
+    let deadline = shared.fx.core.worker_parent_work_deadline();
+    let mut connection = shared
+        .fx
+        .core
+        .checkout_before(CheckoutClass::Batch, deadline)
+        .await
+        .expect("a connection");
+    let ended = waits_for_the_lower_name_first(&shared, &two, async {
+        let mut tx = connection
+            .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .expect("a transaction");
+        let options = EndBatchOptions::default();
+        let ended = end_task_runs_in_tx(&mut tx, LOG, None, &items, options, deadline)
+            .await
+            .expect("the ends");
+        tx.commit(deadline).await.expect("the commit");
+        ended
+    })
+    .await;
+    assert_eq!(ended.results.len(), 65);
+    let open: i64 =
+        sql::query_scalar("SELECT sum(tests_open)::bigint FROM perennial.perennial_task_names")
+            .fetch_one(&shared.fx.pool)
+            .await
+            .expect("the open tests");
+    assert_eq!(open, 0);
+}
+
+/// A begin batch settles each attempt whose deadline passed with a statement of its own. It
+/// takes the rows of their task names before the first one, in one order.
+#[tokio::test]
+async fn the_ends_of_a_begin_batch_lock_the_task_names_in_the_order_of_their_ids() {
+    let shared = Shared::new().await;
+    let two = marked_runs_against_the_order_of_the_names(&shared, 1).await;
+    let claimed = shared.claim(shared.route, 2).await;
+    assert_eq!(claimed.len(), 2);
+    shared
+        .execute(
+            "UPDATE perennial.perennial_attempt_queue \
+             SET deadline = perennial.perennial_now() - interval '1 minute'",
+        )
+        .await;
+    let items: Vec<BeginAttemptItem> = claimed
+        .iter()
+        .map(|attempt| BeginAttemptItem {
+            task_run_id: attempt.task_run_id,
+            claim_generation: attempt.claim_generation,
+            retention_class_id: attempt.retention_class_id,
+            origin: 1,
+            attempt: 1,
+            deadline: None,
+            deadline_scope: None,
+            workflow_run_id: None,
+            run_limit_id: None,
+            limit_key_digest: None,
+        })
+        .collect();
+    let worker_id = shared.fx.ids.worker_id;
+    let drain = NoticeDrain::LeaveInOutbox;
+    let begun = waits_for_the_lower_name_first(
+        &shared,
+        &two,
+        begin_attempt_batch(&shared.fx.core, LOG, worker_id, &items, drain),
+    )
+    .await
+    .expect("the begin");
+    assert_eq!(begun.outcomes.len(), 2);
+    let left: i64 = sql::query_scalar("SELECT count(*) FROM perennial.perennial_attempt_queue")
+        .fetch_one(&shared.fx.pool)
+        .await
+        .expect("the entries");
+    assert_eq!(left, 0, "both ended");
 }

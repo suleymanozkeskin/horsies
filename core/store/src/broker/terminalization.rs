@@ -147,15 +147,26 @@ static READ_REGISTERED_LIMIT: TypedStatement = TypedStatement::new(
     &[],
 );
 
-/// Locks the entries of ends that need more than one batch, in the ascending
-/// id order in which every writer of several entries locks them.
-static LOCK_ENTRIES_OF_SEVERAL_BATCHES: TypedStatement = TypedStatement::new(
-    "terminalization_lock_entries_of_several_batches",
-    "SELECT task_run_id \
-     FROM perennial.perennial_attempt_queue \
-     WHERE task_run_id = ANY($1::uuid[]) \
-     ORDER BY task_run_id \
-     FOR UPDATE",
+/// Locks the entries of several ends in the ascending id order in which every writer of
+/// several entries locks them, then the task names of those that were sent alone. The
+/// aggregate reads every entry, so every entry is locked.
+static LOCK_ENTRIES_OF_SEVERAL_ENDS: TypedStatement = TypedStatement::new(
+    "terminalization_lock_entries_of_several_ends",
+    "WITH entries AS MATERIALIZED ( \
+         SELECT task_name_id, sent_alone \
+         FROM perennial.perennial_attempt_queue \
+         WHERE task_run_id = ANY($1::uuid[]) \
+         ORDER BY task_run_id \
+         FOR UPDATE \
+     ) \
+     SELECT tn.task_name_id \
+     FROM perennial.perennial_task_names tn \
+     WHERE tn.task_name_id = ANY (( \
+         SELECT array_agg(entries.task_name_id) FILTER (WHERE entries.sent_alone IS NOT NULL) \
+         FROM entries \
+     )::integer[]) \
+     ORDER BY tn.task_name_id \
+     FOR NO KEY UPDATE OF tn",
     &[ParameterType::UuidArray],
 );
 
@@ -1370,6 +1381,24 @@ async fn end_prepared_on<'item>(
     }
 }
 
+/// Locks the queue entries of `task_run_ids` in the order of their run ids, then the rows of
+/// the task names whose attempts among them were sent alone, in the order of their ids. A
+/// transaction that ends or parks them with several statements calls it before the first one.
+/// An id with no entry is skipped.
+pub(crate) async fn lock_entries_of_several_ends(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    task_run_ids: &[Uuid],
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let lock = LOCK_ENTRIES_OF_SEVERAL_ENDS
+        .bind()
+        .value(&task_run_ids)
+        .finish();
+    let _locked_names = query_in(tx, log, &lock, deadline).await?;
+    Ok(())
+}
+
 /// Ends any number of task runs in the caller's transaction: at most
 /// [`END_BATCH_MAXIMUM`] of them as one batch ([`end_task_run_batch_in_tx`]),
 /// more of them as several batches in ascending task run id order. The
@@ -1379,7 +1408,9 @@ async fn end_prepared_on<'item>(
 /// batch takes a key lock below one of an earlier batch. Several batches
 /// lock every entry before the first one: the entry locks of a later batch
 /// would else come after the key rows and the waiter entries of an earlier
-/// one, against the order of every other writer. The permits of all batches
+/// one, against the order of every other writer. For the same reason it locks the rows of
+/// the task names whose attempts were sent alone: each batch settles its own of them. An
+/// end that proves a culprit is an end of a worker, which sends one batch. The permits of all batches
 /// are owed: the commit command of the transaction returns them
 /// ([`PooledConnection::begin_owing_permit_returns`]).
 ///
@@ -1400,8 +1431,7 @@ pub async fn end_task_runs_in_tx(
     let mut ascending: Vec<&EndTaskRunItem> = items.iter().collect();
     ascending.sort_by_key(|item| item.task_run_id);
     let ids: Vec<Uuid> = ascending.iter().map(|item| item.task_run_id).collect();
-    let lock = LOCK_ENTRIES_OF_SEVERAL_BATCHES.bind().value(&ids).finish();
-    let _locked_rows = query_in(tx, log, &lock, deadline).await?;
+    lock_entries_of_several_ends(tx, log, &ids, deadline).await?;
 
     let mut ended = EndTaskRunBatchOutcome::default();
     for batch in ascending.chunks(END_BATCH_MAXIMUM) {

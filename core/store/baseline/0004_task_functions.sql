@@ -3076,28 +3076,23 @@ AS $perennial$
 $perennial$;
 
 -- Puts the shared tasks that stood in a child process incident on test, in the transaction that writes the incident. A
--- task that stood in the last k incidents owes at least 2^(k-1) attempts alone, at most 32: the culprit stands in each
--- incident of its processes, and an innocent task does not.
--- An incident says nothing against or for a task that did not stand in it: another task can have caused it, in another
--- process. So such a task keeps the tests that it owes, and only its count of incidents in sequence starts again. An
--- incident of wake-ups alone names no task (an empty list) and changes nothing.
+-- task with k incidents since it last proved itself owes at least 2^(k-1) attempts alone, at most 32.
+-- An incident says nothing about a task that did not stand in it, which can run in another process on another worker. So
+-- it changes nothing of such a task: neither the tests that it owes nor its count of incidents. The count goes back to 0
+-- when the task passes its 32 tests (perennial_settle_sent_alone) and when an operator shares it again. An incident of
+-- wake-ups alone names no task (an empty list).
 -- A task that runs alone (placements 3 and 4) keeps its placement.
 -- With suspected_tasks 2 it changes nothing. It reads the setting after it has the rows: a registration that turns the
 -- tests off holds every row of the task names up to its commit.
--- Locks the rows of the task names in the order of their ids.
+-- Locks the rows of the named tasks in the order of their ids, and no other row.
 CREATE FUNCTION perennial_suspect_tasks(p_task_name_ids integer[]) RETURNS void
 LANGUAGE plpgsql
 SET search_path = perennial, pg_temp
 AS $perennial$
 BEGIN
-    IF cardinality(p_task_name_ids) = 0 THEN
-        RETURN;
-    END IF;
-
     PERFORM 1
     FROM perennial_task_names tn
     WHERE tn.task_name_id = ANY(p_task_name_ids)
-       OR (tn.placement IN (1, 2) AND tn.incident_streak > 0)
     ORDER BY tn.task_name_id
     FOR NO KEY UPDATE;
 
@@ -3113,19 +3108,13 @@ BEGIN
     WHERE tn.task_name_id = ANY(p_task_name_ids)
       AND tn.placement IN (1, 2)
       AND tn.execution_mode IN (2, 3);
-
-    UPDATE perennial_task_names tn
-    SET incident_streak = 0
-    WHERE tn.placement IN (1, 2)
-      AND tn.incident_streak > 0
-      AND tn.task_name_id <> ALL(p_task_name_ids);
 END;
 $perennial$;
 
 -- Sends the claimed attempts p_task_run_ids[i] with the generation p_generations[i], which have not begun (state 2), to
 -- the ISOLATED route of their queue under fence, when their task is on test and owes a test, or runs alone. No body
 -- began, so nothing runs twice. Each run is named once.
--- A task has as many open tests as it had incidents in sequence, at least one. Its other attempts share a process
+-- A task has as many open tests as its count of incidents, at least one. Its other attempts share a process
 -- meanwhile. So the tests of an innocent task do not fill the isolated seat of a worker, and a task that stands in each
 -- incident shares a process less and less.
 -- One row for each attempt. outcome is SHARES: the task owes no test now, or enough are open, and nothing changed: the
@@ -3305,9 +3294,10 @@ $perennial$;
 --   - proof: seat end 8 (crashed alone in a fresh child process), 13 (blocked the event loop of its child process) and 14
 --     (its body was stuck; not TASK_STUCK_AFTER_RETURN, where the body had returned). The task runs alone from now on;
 --   - pass: seat ends 9, 17 and 19: the body ran to its end or to its time limit, and it did not end its process. A task on test that has no test left shares a
---     process again and keeps its incident_streak. A task that runs alone shares again after 100 such ends in sequence: its
---     crash share is then below 3 percent with 95 percent confidence. Its incident_streak is 6, so the next incident
---     asks for 32 tests at once;
+--     process again. It keeps its incident_streak, but the streak 6 becomes 0: it passed 32 tests, so its crash share is
+--     below 9 percent with 95 percent confidence. A task that runs alone shares again after c_runs_to_share_again such
+--     ends in sequence: its crash share is then below 3 percent with 95 percent confidence. Its incident_streak is 6, so
+--     the next incident asks for 32 tests at once;
 --   - undecided: every other end, for example of a worker that died, and no end (NULL): the attempt was parked. A task
 --     on test owes the test again.
 -- An operator's placement (4) stays. Locks the rows of the task names in the order of their ids.
@@ -3322,6 +3312,9 @@ LANGUAGE plpgsql
 SET search_path = perennial, pg_temp
 AS $perennial$
 DECLARE
+    -- Engine tuning. A larger value finds a rarer crash of a task that was a culprit, and it runs alone for longer. No
+    -- guarantee depends on it: a task that crashes again is found again.
+    c_runs_to_share_again CONSTANT integer := 100;
     v_end record;
     v_found_by smallint;
     v_now timestamptz := perennial_now();
@@ -3362,6 +3355,7 @@ BEGIN
             WHEN v_end.sent_alone IS NOT NULL AND v_end.ended_how IN (9, 17, 19) THEN
                 UPDATE perennial_task_names tn
                 SET placement = 1,
+                    incident_streak = CASE WHEN tn.incident_streak = 6 THEN 0 ELSE tn.incident_streak END,
                     placed_at = NULL
                 WHERE tn.task_name_id = v_end.task_name_id
                   AND tn.placement = 2
@@ -3369,11 +3363,11 @@ BEGIN
                   AND tn.tests_open = 0;
 
                 UPDATE perennial_task_names tn
-                SET placement = CASE WHEN tn.runs_without_crash = 99 THEN 1 ELSE 3 END,
-                    runs_without_crash = CASE WHEN tn.runs_without_crash = 99 THEN 0 ELSE tn.runs_without_crash + 1 END,
-                    found_by = CASE WHEN tn.runs_without_crash = 99 THEN NULL ELSE tn.found_by END,
-                    found_in_task_run_id = CASE WHEN tn.runs_without_crash = 99 THEN NULL ELSE tn.found_in_task_run_id END,
-                    placed_at = CASE WHEN tn.runs_without_crash = 99 THEN NULL ELSE tn.placed_at END
+                SET placement = CASE WHEN tn.runs_without_crash + 1 = c_runs_to_share_again THEN 1 ELSE 3 END,
+                    runs_without_crash = CASE WHEN tn.runs_without_crash + 1 = c_runs_to_share_again THEN 0 ELSE tn.runs_without_crash + 1 END,
+                    found_by = CASE WHEN tn.runs_without_crash + 1 = c_runs_to_share_again THEN NULL ELSE tn.found_by END,
+                    found_in_task_run_id = CASE WHEN tn.runs_without_crash + 1 = c_runs_to_share_again THEN NULL ELSE tn.found_in_task_run_id END,
+                    placed_at = CASE WHEN tn.runs_without_crash + 1 = c_runs_to_share_again THEN NULL ELSE tn.placed_at END
                 WHERE tn.task_name_id = v_end.task_name_id
                   AND tn.placement = 3;
             ELSE

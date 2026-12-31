@@ -31,10 +31,6 @@ use perennial_core_db::db::{
 };
 use perennial_core_model::core::defaults::MAX_CLIENT_CLOCK_SKEW_SECS;
 
-/// The runs alone without a crash after which a found task shares a process again
-/// (`perennial_settle_sent_alone`).
-pub const RUNS_ALONE_TO_SHARE_AGAIN: u16 = 100;
-
 static READ_TASK_PLACEMENT: TypedStatement = TypedStatement::new(
     "task_placement_read",
     "SELECT placement, tests_owed, tests_open, runs_without_crash, found_by, \
@@ -108,7 +104,7 @@ impl FoundBy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AloneCause {
     /// The engine found it. The task shares a process again after
-    /// [`RUNS_ALONE_TO_SHARE_AGAIN`] runs in sequence without a crash.
+    /// as many runs in sequence without a crash as `perennial_settle_sent_alone` asks for.
     Found {
         by: FoundBy,
         /// The run that proved it.

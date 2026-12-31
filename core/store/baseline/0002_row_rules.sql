@@ -44,7 +44,7 @@ BEGIN
             CONSTRAINT = 'perennial_task_names_name_length',
             MESSAGE = 'new row for relation "perennial_task_names" violates check constraint "perennial_task_names_name_length"';
     END IF;
-    IF NOT (tests_owed BETWEEN 0 AND 32 AND (placement = 2 OR tests_owed = 0) AND tests_open >= 0 AND incident_streak BETWEEN 0 AND 6 AND runs_without_crash BETWEEN 0 AND 99 AND (placement = 3 OR runs_without_crash = 0)) THEN
+    IF NOT (tests_owed BETWEEN 0 AND 32 AND (placement = 2 OR tests_owed = 0) AND tests_open >= 0 AND incident_streak BETWEEN 0 AND 6 AND runs_without_crash >= 0 AND (placement = 3 OR runs_without_crash = 0)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_names',
             CONSTRAINT = 'perennial_task_names_placement_counts',
             MESSAGE = 'new row for relation "perennial_task_names" violates check constraint "perennial_task_names_placement_counts"';
@@ -91,7 +91,7 @@ CREATE FUNCTION perennial_task_names_row_rules(
 BEGIN
     IF (execution_mode IN (1, 2, 3)) IS NOT FALSE
        AND (octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
-       AND (tests_owed BETWEEN 0 AND 32 AND (placement = 2 OR tests_owed = 0) AND tests_open >= 0 AND incident_streak BETWEEN 0 AND 6 AND runs_without_crash BETWEEN 0 AND 99 AND (placement = 3 OR runs_without_crash = 0)) IS NOT FALSE
+       AND (tests_owed BETWEEN 0 AND 32 AND (placement = 2 OR tests_owed = 0) AND tests_open >= 0 AND incident_streak BETWEEN 0 AND 6 AND runs_without_crash >= 0 AND (placement = 3 OR runs_without_crash = 0)) IS NOT FALSE
        AND (placement IN (1, 2, 3, 4) AND (placement = 1 OR kind = 1) AND (placement = 1) = (placed_at IS NULL) AND (placement = 3) = (found_by IS NOT NULL) AND (placement = 3) = (found_in_task_run_id IS NOT NULL) AND (found_by IS NULL OR found_by IN (1, 2, 3)) AND (placement = 4) = (placed_reason IS NOT NULL) AND (placed_reason IS NULL OR octet_length(placed_reason) BETWEEN 1 AND 1024)) IS NOT FALSE
        AND ((run_limit_id IS NULL) = (run_limit_scope IS NULL) AND (run_limit_scope IS NULL OR (run_limit_scope IN (1, 2, 3) AND kind = 1))) IS NOT FALSE
        AND (kind IN (1, 2) AND (kind = 1) = (queue_id IS NOT NULL) AND (kind = 1) = (execution_mode IS NOT NULL) AND (kind = 1) = (retention_class_id IS NOT NULL)) IS NOT FALSE

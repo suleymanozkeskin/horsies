@@ -24,6 +24,9 @@ const QUEUE: &str = "perennial_attempt_queue";
 /// The one function that deletes entries.
 const END_BATCH: &str = "perennial_end_task_run_batch";
 
+/// The function that settles the mark of an entry that goes on without it.
+const GIVES_BACK: &str = "perennial_give_back_sent_alone";
+
 /// The words before the name of a table that take rows out of it.
 const DELETING_WORDS: [&str; 7] = [
     "delete from",
@@ -40,18 +43,43 @@ const REASON: &str = "a queue entry can carry the mark of a test (sent_alone), a
                       perennial_end_task_run_batch settles the mark. End the run through that \
                       function, or settle the mark in the same transaction and change this test";
 
-/// The words of `text` in lower case, and each comma as a word, with no comment of SQL and no
-/// quotation mark. Pure.
-fn words(text: &str) -> Vec<String> {
-    text.lines()
+/// `text` with no comment of SQL. A comment that does not end takes the rest. Pure.
+fn without_comments(text: &str) -> String {
+    let lines: Vec<&str> = text
+        .lines()
         .map(|line| line.split("--").next().unwrap_or(line))
-        .map(|line| line.replace(',', " , ").to_lowercase())
-        .flat_map(|line| {
-            line.split(|ch: char| !(ch.is_alphanumeric() || "_.,".contains(ch)))
-                .filter(|word| !word.is_empty())
-                .map(str::to_owned)
-                .collect::<Vec<String>>()
+        .collect();
+    lines
+        .join("\n")
+        .split("/*")
+        .enumerate()
+        .map(|(place, part)| match (place, part.split_once("*/")) {
+            (0, _) => part,
+            (_, Some((_comment, rest))) => rest,
+            (_, None) => "",
         })
+        .collect::<Vec<&str>>()
+        .join(" ")
+}
+
+/// The words of `text` in lower case, and each comma as a word, with no comment, no quotation
+/// mark and no schema name `perennial`, however the text writes them. Pure.
+fn words(text: &str) -> Vec<String> {
+    let spaced = without_comments(text)
+        .to_lowercase()
+        .replace(',', " , ")
+        .replace('.', " . ");
+    let all: Vec<&str> = spaced
+        .split(|ch: char| !(ch.is_alphanumeric() || "_.,".contains(ch)))
+        .filter(|word| !word.is_empty())
+        .collect();
+    (0..all.len())
+        .filter(|&at| {
+            let is_schema = all[at] == "perennial" && all.get(at + 1) == Some(&".");
+            let is_its_dot = all[at] == "." && at > 0 && all[at - 1] == "perennial";
+            !is_schema && !is_its_dot
+        })
+        .map(|at| all[at].to_owned())
         .collect()
 }
 
@@ -70,7 +98,7 @@ fn deletes(text: &str) -> usize {
     words
         .iter()
         .enumerate()
-        .filter(|(_, word)| word.trim_start_matches("perennial.") == QUEUE)
+        .filter(|(_, word)| *word == QUEUE)
         .map(|(at, _)| start_of_the_list(&words, at))
         .filter(|at| {
             DELETING_WORDS.iter().any(|deleting| {
@@ -82,11 +110,20 @@ fn deletes(text: &str) -> usize {
         .count()
 }
 
-/// Whether a string literal of `stream` takes rows out of the queue.
-fn a_literal_deletes(stream: TokenStream) -> bool {
+/// Whether `text` takes the mark from an entry and does not give the test back. Pure.
+fn loses_the_mark(text: &str) -> bool {
+    let words = words(text);
+    let clears = words
+        .windows(2)
+        .any(|pair| pair[0] == "sent_alone" && pair[1] == "null");
+    clears && !words.iter().any(|word| word == GIVES_BACK)
+}
+
+/// Whether a string literal of `stream` is a text that `is_wrong` finds.
+fn a_literal(stream: TokenStream, is_wrong: fn(&str) -> bool) -> bool {
     stream.into_iter().any(|token| match token {
-        TokenTree::Group(group) => a_literal_deletes(group.stream()),
-        TokenTree::Literal(literal) => deletes(&literal.to_string().replace("\\n", "\n")) > 0,
+        TokenTree::Group(group) => a_literal(group.stream(), is_wrong),
+        TokenTree::Literal(literal) => is_wrong(&literal.to_string().replace("\\n", "\n")),
         TokenTree::Ident(_) | TokenTree::Punct(_) => false,
     })
 }
@@ -122,7 +159,7 @@ fn one_statement_of_the_schema_deletes_queue_entries() {
 fn no_statement_of_the_core_deletes_queue_entries() {
     let deleting: BTreeSet<String> = production_sources_of_the_core()
         .into_iter()
-        .filter(|source| a_literal_deletes(source.tokens.clone()))
+        .filter(|source| a_literal(source.tokens.clone(), |text| deletes(text) > 0))
         .map(|source| source.relative)
         .collect();
     assert_eq!(deleting, BTreeSet::new(), "{REASON}");
@@ -138,6 +175,10 @@ fn the_scan_finds_each_form_of_a_delete_and_no_other_statement() {
         "TRUNCATE perennial_wake_up_queue, perennial.perennial_attempt_queue",
         "TRUNCATE TABLE a, b, perennial_attempt_queue, c",
         "DROP TABLE IF EXISTS perennial_attempt_queue",
+        "DELETE FROM perennial.\"perennial_attempt_queue\"",
+        "DELETE FROM \"perennial\".perennial_attempt_queue",
+        "DELETE FROM perennial . perennial_attempt_queue",
+        "DELETE /* old entries */ FROM perennial_attempt_queue",
         "MERGE INTO perennial.perennial_attempt_queue q USING s ON true WHEN MATCHED THEN DELETE",
     ] {
         assert_eq!(deletes(deleting), 1, "{deleting}");
@@ -147,10 +188,37 @@ fn the_scan_finds_each_form_of_a_delete_and_no_other_statement() {
         "UPDATE perennial_attempt_queue SET state = 1",
         "DELETE FROM perennial_attempt_queue_history",
         "-- DELETE FROM perennial_attempt_queue",
+        "/* DELETE FROM perennial_attempt_queue */ SELECT 1",
         "DELETE FROM perennial_wake_up_queue",
         "DELETE FROM perennial_wake_up_queue w USING a, perennial_attempt_queue q",
         "SELECT 1 FROM a, perennial_attempt_queue",
     ] {
         assert_eq!(deletes(other), 0, "{other}");
     }
+}
+
+/// A statement that sets the mark to NULL gives the test back in the same text: the task would
+/// wait for the test for ever otherwise.
+#[test]
+fn each_text_that_clears_the_mark_gives_the_test_back() {
+    let functions: Vec<String> = BASELINE_SQL_FILE_TEXTS
+        .iter()
+        .flat_map(|(_, text)| text.split("\nCREATE FUNCTION ").skip(1))
+        .filter(|function| loses_the_mark(function))
+        .map(|function| function.split('(').next().unwrap_or(function).to_owned())
+        .collect();
+    assert_eq!(functions, Vec::<String>::new());
+    let sources: BTreeSet<String> = production_sources_of_the_core()
+        .into_iter()
+        .filter(|source| a_literal(source.tokens.clone(), loses_the_mark))
+        .map(|source| source.relative)
+        .collect();
+    assert_eq!(sources, BTreeSet::new());
+
+    assert!(loses_the_mark(
+        "UPDATE perennial_attempt_queue q SET state = 4, sent_alone = NULL"
+    ));
+    assert!(!loses_the_mark(
+        "SELECT 1 FROM perennial_attempt_queue WHERE sent_alone IS NOT NULL"
+    ));
 }

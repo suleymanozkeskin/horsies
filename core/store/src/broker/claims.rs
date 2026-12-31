@@ -47,7 +47,7 @@ use crate::broker::core_rows::{
 };
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
-use crate::broker::terminalization::RunKey;
+use crate::broker::terminalization::{lock_entries_of_several_ends, RunKey};
 use crate::history::ddl::classes::class_partition_name;
 use crate::history::ddl::runtime_names::period_leaf_name;
 use crate::history::identity::uuid7::uuid_time_birth_at;
@@ -213,6 +213,7 @@ static READ_ATTEMPT_QUEUE_FOR_CLASSIFY: TypedStatement = TypedStatement::new(
          q.deadline, \
          q.stop_cause, \
          q.stop_requested_at, \
+         q.sent_alone IS NOT NULL AS was_sent_alone, \
          perennial.perennial_now() AS db_now, \
          perennial.perennial_clock_timestamp() AS db_clock \
      FROM perennial.perennial_attempt_queue q \
@@ -1878,6 +1879,7 @@ struct LiveQueueRow {
     deadline: Option<DateTime<Utc>>,
     stop_cause: Option<i16>,
     stop_requested_at: Option<DateTime<Utc>>,
+    was_sent_alone: bool,
     db_now: DateTime<Utc>,
     db_clock: DateTime<Utc>,
 }
@@ -2117,12 +2119,18 @@ async fn classify_unbegun(
                     &READ_ATTEMPT_QUEUE_FOR_CLASSIFY,
                     "stop_requested_at",
                 )?,
+                was_sent_alone: column(row, &READ_ATTEMPT_QUEUE_FOR_CLASSIFY, "was_sent_alone")?,
                 db_now: column(row, &READ_ATTEMPT_QUEUE_FOR_CLASSIFY, "db_now")?,
                 db_clock: column(row, &READ_ATTEMPT_QUEUE_FOR_CLASSIFY, "db_clock")?,
             },
         );
     }
 
+    // Each item is settled by a statement of its own, and an attempt that was sent alone also
+    // locks the row of its task name. Several of them take these rows first, in one order.
+    if live_by_id.values().filter(|row| row.was_sent_alone).count() > 1 {
+        lock_entries_of_several_ends(tx, log, &rem_ids, deadline).await?;
+    }
     for item in remaining {
         // Case 1: Entry absent -> probe ends leaf (MissingLeaf / AlreadyEnded / LostClaim),
         // or entry present with another owner/generation -> LostClaim.

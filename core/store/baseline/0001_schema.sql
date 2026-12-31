@@ -233,7 +233,8 @@ CREATE TABLE perennial_task_names (
                                                     -- operator
     tests_owed smallint NOT NULL DEFAULT 0,         -- placement 2: the attempts that still have to be sent alone
     tests_open integer NOT NULL DEFAULT 0,          -- the live queue entries of the task with sent_alone
-    incident_streak smallint NOT NULL DEFAULT 0,    -- the incidents in sequence that the task stood in, counted up to 6
+    incident_streak smallint NOT NULL DEFAULT 0,    -- the incidents that the task stood in since it last proved itself,
+                                                    -- counted up to 6
     runs_without_crash smallint NOT NULL DEFAULT 0, -- placement 3: the attempts alone in sequence that ended no process
     found_by smallint NULL,                         -- placement 3: 1 it crashed alone, 2 it blocked the event loop, 3
                                                     -- its body was stuck
@@ -258,7 +259,7 @@ CREATE TABLE perennial_task_names (
     ),
     CONSTRAINT perennial_task_names_placement_counts CHECK (
         tests_owed BETWEEN 0 AND 32 AND (placement = 2 OR tests_owed = 0) AND tests_open >= 0
-        AND incident_streak BETWEEN 0 AND 6 AND runs_without_crash BETWEEN 0 AND 99
+        AND incident_streak BETWEEN 0 AND 6 AND runs_without_crash >= 0
         AND (placement = 3 OR runs_without_crash = 0)
     ),
     -- a queued task names at most one run limit, with its scope; a database step task names none. the limit facts of
