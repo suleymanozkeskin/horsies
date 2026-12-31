@@ -406,7 +406,11 @@ mod tests {
     fn a_number_that_is_no_open_descriptor_gives_no_held_socket() {
         for number in [-1, RawFd::MAX] {
             let refused = hold_socket(number).expect_err("no descriptor has this number");
-            assert_eq!(refused.raw_os_error(), Some(libc::EBADF), "{number}: {refused}");
+            assert_eq!(
+                refused.raw_os_error(),
+                Some(libc::EBADF),
+                "{number}: {refused}"
+            );
         }
     }
 
