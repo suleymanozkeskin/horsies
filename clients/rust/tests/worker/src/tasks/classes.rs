@@ -1,5 +1,5 @@
 //! Execution-class tasks (`shared_async` and `shared_thread`) for the child model
-//! E2E suite (v0.9.0).
+//! E2E suite.
 
 use std::time::Duration;
 

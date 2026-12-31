@@ -604,6 +604,7 @@ _EVENT_CLASS_OF_FEED_TAG: Final[dict[str, str]] = {
     'ChildProcessIncident': 'ChildProcessIncidentEvent',
     'ScheduleFireRefused': 'ScheduleFireRefusedEvent',
     'HeldCallRefused': 'HeldCallRefusedEvent',
+    'TaskPlacementChanged': 'TaskPlacementChangedEvent',
 }
 
 

@@ -154,7 +154,7 @@ pub enum ReadEnd {
     ClaimLost,
 }
 
-/// Read an [`AttemptEnd`] once into a [`ReadEnd`] ready for 0.9.0 settlement,
+/// Read an [`AttemptEnd`] once into a [`ReadEnd`] ready for settlement,
 /// enforcing [`PayloadPolicy`] and evaluating retry admission from `task.options`.
 ///
 /// # Panics

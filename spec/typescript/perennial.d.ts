@@ -50,7 +50,7 @@ import type {
   OutboxInstallOutcome, OutboxInstallReason, OutboxKeyedBatchSendOutcome, OutboxKeyedBatchStartOutcome,
   OutboxKeyedRerunOutcome, OutboxKeyedSendOutcome, OutboxKeyedStartOutcome, OutboxRerunOutcome, OutboxSendOutcome,
   OutboxSignalOrStartOutcome, OutboxSignalOutcome, OutboxStartOutcome, OutputWaitReason, ParseHeldCallInvalid,
-  ParseInvalid, ParseLostInvalid, PublishedReadFaults, PublishedReadOutcome, PublishedWaitReason, QueueCommandReason,
+  ParseInvalid, ParseLostInvalid, PublishedReadFaults, PublishedReadOutcome, PublishedWaitReason, TaskCommandReason, TaskStateReadFaults, QueueCommandReason,
   QueueReadFaults, RecordedCommandFaults, RecordedKeyedSendOutcome, RecordedKeyedStartOutcome,
   RecordedPublishedReadFaults, RecordedPublishedReadOutcome, RecordedReadFaults, RecordedRequestEndFaults,
   RecordedSendOutcome, RecordedSignalOrStartOutcome, RecordedSignalOutcome, RecordedStartOutcome,
@@ -499,6 +499,9 @@ export type CallName =
   | "QUEUE_STATE"
   | "PAUSE_QUEUE"
   | "RESUME_QUEUE"
+  | "TASK_STATE"
+  | "RUN_TASK_ALONE"
+  | "SHARE_TASK_AGAIN"
   | "SET_MAX_OPEN"
   | "LIMIT_STATE"
   | "LIMIT_RUNS"
@@ -1685,6 +1688,22 @@ export interface QueueState {
   readonly waiting: number;
   readonly claimed: number;
 }
+/** Why each attempt of a task runs alone. `CRASHED_ALONE`: the run was alone in a new child process, and the process died.
+ * `BLOCKED_EVENT_LOOP`: the run held the event loop of its child process. `STUCK`: the body of the run did not stop.
+ * `SET_BY_OPERATOR`: an operator decided it, with this reason; only `shareAgain` ends it. */
+export type RunsAloneCause =
+  | { readonly kind: "CRASHED_ALONE"; readonly runId: TaskRunId }
+  | { readonly kind: "BLOCKED_EVENT_LOOP"; readonly runId: TaskRunId }
+  | { readonly kind: "STUCK"; readonly runId: TaskRunId }
+  | { readonly kind: "SET_BY_OPERATOR"; readonly reason: string };
+/** Where the attempts of a task run (`app.tasks.state`). `SHARES_PROCESS`: on the seats of its declared execution.
+ * `ON_TEST`: the task stood in an incident of a shared child process; `runsLeft` of its attempts still have to end alone
+ * without a crash, and its other attempts share a process. `RUNS_ALONE`: each attempt runs alone. A task that the engine
+ * found shares a process again when `runsWithoutCrash` reaches 100; for `SET_BY_OPERATOR` it is 0 and is not counted. */
+export type TaskState =
+  | { readonly kind: "SHARES_PROCESS" }
+  | { readonly kind: "ON_TEST"; readonly runsLeft: number; readonly since: Instant }
+  | { readonly kind: "RUNS_ALONE"; readonly cause: RunsAloneCause; readonly since: Instant; readonly runsWithoutCrash: number };
 /** The live bound of a run limit; it differs from `initialMaxOpen` after `limits.setMaxOpen`. `initialMaxOpen` is the
  * seed that the database stored when the limit was first registered; every reader sees the same value. */
 export interface RunLimitState {
@@ -2100,6 +2119,15 @@ export interface ScheduleFireRefusedEvent {
   readonly schedule: string;
   readonly fire: FireRefused;
 }
+/** The attempts of a task began to run alone (`RUNS_ALONE`), or share a process again (`SHARES_PROCESS`).
+ * `RAN_WITHOUT_CRASH`: 100 attempts of the task in sequence ran alone and ended without a crash. A test alone gives no event:
+ * the `CHILD_PROCESS_INCIDENT_EVENT` before it names the suspects. */
+export interface TaskPlacementChangedEvent {
+  readonly kind: "TASK_PLACEMENT_CHANGED_EVENT";
+  readonly task: string;
+  readonly placement: "RUNS_ALONE" | "SHARES_PROCESS";
+  readonly cause: RunsAloneCause | { readonly kind: "RAN_WITHOUT_CRASH" };
+}
 /** The run of a refused held call: the run that the call would have made, or the run that a signal was sent to.
  * `RUNS_OF_BATCH`: the call is a batch, and its runs are in the outcome that held it. `CALL_NOT_READABLE`: the stored
  * signal does not read. */
@@ -2188,7 +2216,8 @@ export type FeedEvent =
   | WorkflowRunEvent
   | ChildProcessIncidentEvent
   | ScheduleFireRefusedEvent
-  | HeldCallRefusedEvent;
+  | HeldCallRefusedEvent
+  | TaskPlacementChangedEvent;
 /** An event with its own `position`: pass it as `acknowledgeTo` to resume at the next event. */
 export interface EventAtPosition<E> {
   readonly event: E;
@@ -4823,6 +4852,11 @@ export type RelayWake =
   | { readonly kind: "LISTEN_ON_DATABASE_URL" }
   | { readonly kind: "LISTEN_ON_SESSION_URL"; readonly url: string }
   | { readonly kind: "POLL"; readonly every: Duration };
+/** What becomes of a task that stood in an incident of a shared child process (the process died, and no task of it was the
+ * known cause). `TEST_ALONE`: the next attempts of each suspected task run alone; a task that crashes there runs alone until
+ * 100 of its attempts in sequence end without a crash, or until `app.tasks.shareAgain`. `KEEP_SHARED`: only the retry of a
+ * suspected run runs alone; a new run of the same task shares a process. */
+export type SuspectedTasks = "TEST_ALONE" | "KEEP_SHARED";
 /** Settings of the whole database, given once in `Definitions`. Defaults:
  * - `storedValueLimit`: `StoredValueLimit.atMostBytes(8_388_608)` (8 MiB), max encoded size of one stored input, output, payload, or published value.
  * - `repeatRecords`: 1 day, retention window for lost-reply repeat records (whole days, 1 to 1,825).
@@ -4831,6 +4865,7 @@ export type RelayWake =
  *   `perennial check` refuses a part of a day in a retention window.
  * - `batchesAtOnce`: 4 (0 to 10,000), expected concurrent large batches used to size PostgreSQL lock-table live checks.
  * - `lockEntriesForOtherApps`: 1,000, lock-table headroom reserved for non-perennial queries in live checks.
+ * - `suspectedTasks`: `"TEST_ALONE"`.
  * - `clusterCap`: `Cap.UNLIMITED` (default; no cluster-wide cap on concurrently claimed/running task attempts). */
 export interface Cluster {
   readonly storedValueLimit?: StoredValueLimit | undefined;
@@ -4839,6 +4874,7 @@ export interface Cluster {
   readonly incidentRecords?: Duration | undefined;
   readonly batchesAtOnce?: number | undefined;
   readonly lockEntriesForOtherApps?: number | undefined;
+  readonly suspectedTasks?: SuspectedTasks | undefined;
   readonly clusterCap?: Cap | undefined;
 }
 /** Workflow execution policy of a worker running workflows:
@@ -5196,6 +5232,7 @@ export type CheckProblemCode =
   | "SHARED_LOCK_TABLE_SMALL_FOR_BATCHES"
   | "VALUE_CODEC_CANNOT_DECODE"
   | "TASK_RUNS_WITHOUT_LIVE_WORKER"
+  | "TASK_RUNS_ALONE"
   | "SCHEDULE_STORED_INPUT_DOES_NOT_FIT"
   | "GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS"
   | "APP_DATABASE_IS_ENGINE_DATABASE"
@@ -5694,6 +5731,16 @@ export interface Queues {
   resume(name: string, options: CommandOptions): Promise<Applied | AlreadyInTargetState | NotApplied<QueueCommandReason> | MaybeApplied>;
 }
 
+/** Where the attempts of a task run. A task that crashes shared child processes is found by the engine and runs alone. */
+export interface Tasks {
+  state(name: string): Promise<Found<TaskState> | NotRead<TaskStateReadFaults>>;
+  /** Every new attempt of the task runs alone in an isolated child process, until `shareAgain`. Attempts that run now go on
+   * where they are. */
+  runAlone(name: string, options: CommandOptions): Promise<Applied | AlreadyInTargetState | NotApplied<TaskCommandReason> | MaybeApplied>;
+  /** The attempts of the task share a process again, and nothing is known against it. For use after a repair. */
+  shareAgain(name: string, options: CommandOptions): Promise<Applied | AlreadyInTargetState | NotApplied<TaskCommandReason> | MaybeApplied>;
+}
+
 export interface Limits {
   /** Changes the live bound of a run limit; `initialMaxOpen` of the code is the first value only. */
   setMaxOpen(
@@ -5796,6 +5843,7 @@ export interface WorkerStopped {
 export interface Perennial extends WriteCalls<"APP">, RunCommands<"APP"> {
   readonly schedules: Schedules;
   readonly queues: Queues;
+  readonly tasks: Tasks;
   readonly limits: Limits;
   readonly feed: Feed;
   readonly ops: Ops;

@@ -44,7 +44,7 @@ fn every_kind_round_trips_through_their_packed_bytes_in_order() {
         .iter()
         .map(|kind| sample(*kind))
         .collect();
-    let decoded = decode_group(&group_of(&events), 10).expect("a group of ten events");
+    let decoded = decode_group(&group_of(&events), 11).expect("a group of eleven events");
     assert_eq!(decoded, events);
     for kind in FeedEventKind::ALL {
         assert_eq!(FeedEventKind::from_db_code(kind.to_db_code()), Some(kind));
@@ -55,7 +55,7 @@ fn every_kind_round_trips_through_their_packed_bytes_in_order() {
         None,
         "the code 6 is retired"
     );
-    assert_eq!(FeedEventKind::from_db_code(12), None);
+    assert_eq!(FeedEventKind::from_db_code(13), None);
 }
 
 #[test]
@@ -115,12 +115,12 @@ fn a_group_that_does_not_decode_is_refused_whole_with_the_event_and_the_cause() 
         })
     );
     let mut unknown_kind = good.clone();
-    unknown_kind[1] = 12;
+    unknown_kind[1] = 13;
     assert_eq!(
         decode_group(&unknown_kind, 1),
         Err(PackedDecodeError::UnknownKind {
             event_index: 0,
-            code: 12
+            code: 13
         })
     );
 }

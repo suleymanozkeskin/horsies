@@ -242,6 +242,7 @@ impl CheckProblemCode {
             | C::ChildProcessExitNotSeen
             | C::AppDatabaseRelayWithoutListen
             | C::TaskRunsWithoutLiveWorker
+            | C::TaskRunsAlone
             | C::HeldCallsRefused => K::RuntimeState,
             C::VersionWithOpenRunsRemoved
             | C::AwaitedSignalRemoved
@@ -393,6 +394,7 @@ impl CheckProblemCode {
             CheckProblemCode::SharedLockTableSmallForBatches => CheckOrigin::Live,
             CheckProblemCode::ValueCodecCannotDecode => CheckOrigin::Live,
             CheckProblemCode::TaskRunsWithoutLiveWorker => CheckOrigin::Live,
+            CheckProblemCode::TaskRunsAlone => CheckOrigin::Live,
             CheckProblemCode::HeldCallsRefused => CheckOrigin::Live,
             CheckProblemCode::ScheduleStoredInputDoesNotFit => CheckOrigin::Live,
             CheckProblemCode::GraphBuilderRemovedWithUnbuiltRuns => CheckOrigin::Live,

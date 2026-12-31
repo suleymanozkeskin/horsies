@@ -1,4 +1,4 @@
-//! 0.9.0 stored-form golden vectors for `ValueCodec` framing (`0x00` plain vs
+//! Stored-form golden vectors for `ValueCodec` framing (`0x00` plain vs
 //! `0x01` custom), `ValueErased`, pre-codec request digest invariance, and
 //! task vs rerun digest domain separation.
 

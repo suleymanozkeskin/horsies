@@ -661,6 +661,8 @@ fn read_of_a_claimed_attempt(task_run_id: Uuid) -> ReadAttempt {
             claims: 1,
             origin: 1,
             suspect_count: 0,
+            sent_alone: perennial_core_store::broker::claims::SentAlone::NotSent,
+            placement: perennial_core_store::broker::claims::ClaimedPlacement::SharesProcess,
             retention_class_id: 1,
             queue_stripe: None,
             cluster_stripe: None,

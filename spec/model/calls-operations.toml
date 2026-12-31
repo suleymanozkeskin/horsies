@@ -167,6 +167,43 @@ called_again = "After an applied first resume: AlreadyInTargetState. After a fir
 codes = ["queue_command"]
 
 [[call]]
+id = "tasks.state"
+capability = ["TSK-1"]
+surfaces = ["tasks"]
+name = "state"
+family = "read"
+blocking = true
+inputs = [{ name = "name", type = "text" }]
+outcomes = ["Found", { name = "NotRead", reasons = ["InvalidCall", "DeployError", "TransientError"] }]
+codes = ["task_state_read"]
+
+[[call]]
+id = "tasks.run_alone"
+capability = ["TSK-2"]
+surfaces = ["tasks"]
+name = "run_alone"
+family = "command"
+blocking = true
+inputs = [{ name = "name", type = "text" }, { name = "reason", type = "text" }]
+outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
+lost_reply = "SAME_CALL_READS_THE_STATE"
+called_again = "After an applied first call: AlreadyInTargetState. After a first call that wrote nothing: Applied."
+codes = ["task_command"]
+
+[[call]]
+id = "tasks.share_again"
+capability = ["TSK-3"]
+surfaces = ["tasks"]
+name = "share_again"
+family = "command"
+blocking = true
+inputs = [{ name = "name", type = "text" }, { name = "reason", type = "text" }]
+outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
+lost_reply = "SAME_CALL_READS_THE_STATE"
+called_again = "After an applied first call: AlreadyInTargetState. After a first call that wrote nothing: Applied."
+codes = ["task_command"]
+
+[[call]]
 id = "limits.set_max_open"
 capability = ["LIM-1"]
 surfaces = ["limits"]

@@ -1,5 +1,5 @@
 {
-  "contract_version": 29,
+  "contract_version": 30,
   "vectors": [
     {
       "name": "task_run_sent_by_caller",
@@ -830,6 +830,36 @@
           [
             "Reason",
             "KEY_CONFLICT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "task_placement_changed",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskPlacementChanged",
+          "images.resize",
+          [
+            "CrashedAlone",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "task_placement_changed_by_operator",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskPlacementChanged",
+          "images.resize",
+          [
+            "SharedAgainByOperator",
+            "fixed in build 214"
           ],
           1700000000123456789
         ]
@@ -2434,6 +2464,65 @@
             "QUEUED_TASK",
             "STARTED"
           ]
+        ]
+      ]
+    },
+    {
+      "name": "form_TaskPlacementChangeNotice_BlockedEventLoop",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskPlacementChanged",
+          "a text",
+          [
+            "BlockedEventLoop",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_TaskPlacementChangeNotice_RanWithoutCrash",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskPlacementChanged",
+          "a text",
+          [
+            "RanWithoutCrash"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_TaskPlacementChangeNotice_SetAloneByOperator",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskPlacementChanged",
+          "a text",
+          [
+            "SetAloneByOperator",
+            "a text"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_TaskPlacementChangeNotice_Stuck",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskPlacementChanged",
+          "a text",
+          [
+            "Stuck",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+          ],
+          1700000000123456789
         ]
       ]
     },

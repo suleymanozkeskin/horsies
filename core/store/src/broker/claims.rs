@@ -1,5 +1,5 @@
 //! Attempt claiming, pre-begin input reads, parent batch `begin`, lease
-//! renewal, unstarted release, and cancel-stop polling against the 0.9.0
+//! renewal, unstarted release, and cancel-stop polling against the
 //! queue and partitioned task tables.
 //!
 //! Design invariants:
@@ -47,7 +47,7 @@ use crate::broker::core_rows::{
 };
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
-use crate::broker::terminalization::RunKey;
+use crate::broker::terminalization::{lock_entries_of_several_ends, RunKey};
 use crate::history::ddl::classes::class_partition_name;
 use crate::history::ddl::runtime_names::period_leaf_name;
 use crate::history::identity::uuid7::uuid_time_birth_at;
@@ -213,6 +213,7 @@ static READ_ATTEMPT_QUEUE_FOR_CLASSIFY: TypedStatement = TypedStatement::new(
          q.deadline, \
          q.stop_cause, \
          q.stop_requested_at, \
+         q.sent_alone IS NOT NULL AS was_sent_alone, \
          perennial.perennial_now() AS db_now, \
          perennial.perennial_clock_timestamp() AS db_clock \
      FROM perennial.perennial_attempt_queue q \
@@ -227,12 +228,14 @@ static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     &[],
 );
 
-/// Parks a claimed step attempt whose workflow run is stopped. The begin holds
+/// Parks a claimed step attempt whose workflow run is stopped, and gives back the test
+/// that it was sent alone for: the row of the task name first, the permit last. The begin holds
 /// `S(R)` of the run, so the time is read under the lock.
 static PARK_CLAIMED_ATTEMPT: TypedStatement = TypedStatement::new(
     "claims_park_claimed_attempt",
     "WITH prev AS ( \
-         SELECT q.task_run_id, q.route_id, q.queue_stripe, q.cluster_stripe \
+         SELECT q.task_run_id, q.task_name_id, q.sent_alone, q.route_id, q.queue_stripe, \
+                q.cluster_stripe \
          FROM perennial.perennial_attempt_queue q \
          WHERE q.task_run_id = $1 \
            AND q.worker_id = $2 \
@@ -244,6 +247,7 @@ static PARK_CLAIMED_ATTEMPT: TypedStatement = TypedStatement::new(
          UPDATE perennial.perennial_attempt_queue q \
          SET state = 4, \
              parked_at = perennial.perennial_clock_timestamp(), \
+             sent_alone = NULL, \
              worker_id = NULL, \
              claim_generation = NULL, \
              claimed_at = NULL, \
@@ -252,10 +256,13 @@ static PARK_CLAIMED_ATTEMPT: TypedStatement = TypedStatement::new(
              cluster_stripe = NULL \
          FROM prev \
          WHERE q.task_run_id = prev.task_run_id \
-         RETURNING prev.route_id, prev.queue_stripe, prev.cluster_stripe \
+         RETURNING prev.task_run_id, prev.task_name_id, prev.sent_alone, prev.route_id, \
+                   prev.queue_stripe, prev.cluster_stripe \
      ) \
      SELECT \
          p.route_id, \
+         CASE WHEN p.sent_alone IS NOT NULL THEN perennial.perennial_give_back_sent_alone( \
+             ARRAY[p.task_name_id], ARRAY[p.task_run_id], ARRAY[p.sent_alone]) END, \
          perennial.perennial_return_attempt_permits(p.route_id, p.queue_stripe, p.cluster_stripe) \
      FROM parked p",
     &[
@@ -311,6 +318,16 @@ static CALL_RELEASE_ATTEMPT: TypedStatement = TypedStatement::new(
         ParameterType::Int4,
         ParameterType::Int8,
         ParameterType::Int8,
+    ],
+);
+
+static CALL_SEND_ATTEMPTS_ALONE: TypedStatement = TypedStatement::new(
+    "claims_send_attempts_alone",
+    "SELECT task_run_id, outcome FROM perennial.perennial_send_attempts_alone($1, $2, $3)",
+    &[
+        ParameterType::UuidArray,
+        ParameterType::Int4,
+        ParameterType::Int8Array,
     ],
 );
 
@@ -463,6 +480,91 @@ pub struct ClaimAttemptsRequest {
     pub runs_held_by_worker: Vec<Uuid>,
 }
 
+/// Why a claim moved an attempt to the `ISOLATED` route
+/// (`perennial_attempt_queue.sent_alone`, written by `perennial_send_attempts_alone`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SentAlone {
+    /// It did not: the attempt is on the route that its send, its retry or its
+    /// declaration gave it.
+    NotSent,
+    /// Its task was on test, and this attempt is one of the tests.
+    Test,
+    /// Its task runs alone, and this attempt counts toward the end of that.
+    Counted,
+}
+
+impl SentAlone {
+    /// The value of the stored code; `None` for a code that the schema does not
+    /// hold. Pure.
+    pub const fn from_db_code(code: Option<i16>) -> Option<Self> {
+        match code {
+            None => Some(Self::NotSent),
+            Some(1) => Some(Self::Test),
+            Some(2) => Some(Self::Counted),
+            Some(_) => None,
+        }
+    }
+
+    /// Whether the attempt must run in a child process that ran nothing before:
+    /// only there a crash names its author with certainty. Pure.
+    pub const fn needs_fresh_process(self) -> bool {
+        match self {
+            Self::NotSent => false,
+            Self::Test | Self::Counted => true,
+        }
+    }
+}
+
+/// Where the attempts of the task of a claimed attempt run, as the claim read it from
+/// the row of the task name (`perennial_task_names.placement`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimedPlacement {
+    /// On the seats of its declared mode: nothing is known against the task.
+    SharesProcess,
+    /// The task is on test, and no more of its attempts make a test now: it owes none, or
+    /// enough are open.
+    BesideItsTests,
+    /// The task is on test, and this attempt can make a test.
+    OwesTest,
+    /// The engine found that the task ends or blocks its process.
+    FoundCulprit,
+    /// An operator set the task alone.
+    SetByOperator,
+}
+
+impl ClaimedPlacement {
+    /// The value of the code `task_placement` of the claim statement; `None` for a code that
+    /// the statement does not answer. Pure.
+    pub const fn from_answer(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::SharesProcess),
+            2 => Some(Self::BesideItsTests),
+            3 => Some(Self::OwesTest),
+            4 => Some(Self::FoundCulprit),
+            5 => Some(Self::SetByOperator),
+            _ => None,
+        }
+    }
+
+    /// Whether an attempt on a shared route goes to [`send_attempts_alone`]. Pure.
+    pub const fn leaves_shared_route(self) -> bool {
+        match self {
+            Self::SharesProcess | Self::BesideItsTests => false,
+            Self::OwesTest | Self::FoundCulprit | Self::SetByOperator => true,
+        }
+    }
+
+    /// Whether an attempt on the `ISOLATED` route, for example the retry of a lost attempt,
+    /// needs a child process that ran nothing before. Its crash proves the task only there. An
+    /// operator's placement needs no proof. Pure.
+    pub const fn needs_proof_of_a_crash(self) -> bool {
+        match self {
+            Self::SharesProcess | Self::SetByOperator => false,
+            Self::BesideItsTests | Self::OwesTest | Self::FoundCulprit => true,
+        }
+    }
+}
+
 /// One claimed attempt row returned by [`claim_attempts`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimedAttempt {
@@ -485,6 +587,8 @@ pub struct ClaimedAttempt {
     pub claims: i16,
     pub origin: i16,
     pub suspect_count: i16,
+    pub sent_alone: SentAlone,
+    pub placement: ClaimedPlacement,
     pub retention_class_id: i16,
     pub queue_stripe: Option<i16>,
     pub cluster_stripe: Option<i16>,
@@ -1051,6 +1155,16 @@ pub enum ReleaseAttemptOutcome {
     SourceStateConflict,
     LostClaim,
     TaskAbsent,
+}
+
+/// Outcome of one claim of [`send_attempts_alone`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendAloneOutcome {
+    /// The task owes no test any more and shares a process: nothing changed, and
+    /// the worker still holds the claim.
+    Shares,
+    /// The claim ended, as this release says.
+    Ended(ReleaseAttemptOutcome),
 }
 
 /// Outcome of [`release_begun_attempt`].
@@ -1765,6 +1879,7 @@ struct LiveQueueRow {
     deadline: Option<DateTime<Utc>>,
     stop_cause: Option<i16>,
     stop_requested_at: Option<DateTime<Utc>>,
+    was_sent_alone: bool,
     db_now: DateTime<Utc>,
     db_clock: DateTime<Utc>,
 }
@@ -2004,12 +2119,18 @@ async fn classify_unbegun(
                     &READ_ATTEMPT_QUEUE_FOR_CLASSIFY,
                     "stop_requested_at",
                 )?,
+                was_sent_alone: column(row, &READ_ATTEMPT_QUEUE_FOR_CLASSIFY, "was_sent_alone")?,
                 db_now: column(row, &READ_ATTEMPT_QUEUE_FOR_CLASSIFY, "db_now")?,
                 db_clock: column(row, &READ_ATTEMPT_QUEUE_FOR_CLASSIFY, "db_clock")?,
             },
         );
     }
 
+    // Each item is settled by a statement of its own, and an attempt that was sent alone also
+    // locks the row of its task name. Several of them take these rows first, in one order.
+    if live_by_id.values().filter(|row| row.was_sent_alone).count() > 1 {
+        lock_entries_of_several_ends(tx, log, &rem_ids, deadline).await?;
+    }
     for item in remaining {
         // Case 1: Entry absent -> probe ends leaf (MissingLeaf / AlreadyEnded / LostClaim),
         // or entry present with another owner/generation -> LostClaim.
@@ -2810,7 +2931,15 @@ fn release_attempt_outcome_of(
 ) -> Result<ReleaseAttemptOutcome, BrokerError> {
     let row = one_row(rows, statement)?;
     let status: String = column(&row, statement, "outcome")?;
-    match status.as_str() {
+    release_attempt_outcome_named(statement, &status)
+}
+
+/// The release outcome that the stored word `status` names.
+fn release_attempt_outcome_named(
+    statement: &'static TypedStatement,
+    status: &str,
+) -> Result<ReleaseAttemptOutcome, BrokerError> {
+    match status {
         "RELEASED" => Ok(ReleaseAttemptOutcome::Released),
         "SOURCE_STATE_CONFLICT" => Ok(ReleaseAttemptOutcome::SourceStateConflict),
         "LOST_CLAIM" => Ok(ReleaseAttemptOutcome::LostClaim),
@@ -2857,6 +2986,73 @@ pub async fn release_attempt_to_isolated_route(
         drain.after_commit();
     }
     Ok(outcome)
+}
+
+/// A claim whose attempt has not begun: the task run, and the generation of the claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClaimToSendAlone {
+    pub task_run_id: Uuid,
+    pub claim_generation: i64,
+}
+
+/// Sends the claimed-not-begun (`state = 2`) attempts `claims` of tasks that want
+/// their attempts alone ([`ClaimedPlacement::leaves_shared_route`]) to the `ISOLATED` route of
+/// their queue, in one call of `perennial_send_attempts_alone`. The database decides
+/// again under a lock: another claim can have taken the test.
+/// The attempt number, the due time and the priority stay; no body has begun. Gives the
+/// outcome of each claim. `claims` names each run once.
+///
+/// Errors: [`BrokerError`] when the statement fails or answers something else than one
+/// listed outcome for each claim. The statement is one transaction: nothing moved, or a
+/// lost reply hides that all of it did. The same call sent again answers
+/// `Ended(LostClaim)` for a claim that moved.
+pub async fn send_attempts_alone(
+    pool: &CorePool,
+    log: StatementLog,
+    worker_id: i32,
+    claims: &[ClaimToSendAlone],
+    drain: NoticeDrain<'_>,
+) -> Result<HashMap<Uuid, SendAloneOutcome>, BrokerError> {
+    let statement = &CALL_SEND_ATTEMPTS_ALONE;
+    let run_ids: Vec<Uuid> = claims.iter().map(|claim| claim.task_run_id).collect();
+    let generations: Vec<i64> = claims.iter().map(|claim| claim.claim_generation).collect();
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, statement, deadline).await?;
+    let bound = statement
+        .bind()
+        .value(&run_ids)
+        .value(&worker_id)
+        .value(&generations)
+        .finish();
+    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let mut outcomes = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let status: String = column(row, statement, "outcome")?;
+        let outcome = match status.as_str() {
+            "SHARES" => SendAloneOutcome::Shares,
+            released => {
+                SendAloneOutcome::Ended(release_attempt_outcome_named(statement, released)?)
+            }
+        };
+        let _first = outcomes.insert(column(row, statement, "task_run_id")?, outcome);
+    }
+    if outcomes
+        .values()
+        .any(|outcome| *outcome == SendAloneOutcome::Ended(ReleaseAttemptOutcome::Released))
+    {
+        drain.after_commit();
+    }
+    match claims
+        .iter()
+        .find(|claim| !outcomes.contains_key(&claim.task_run_id))
+    {
+        None => Ok(outcomes),
+        Some(unanswered) => Err(RowDecodeError::Shape {
+            statement: statement.name(),
+            reason: format!("no outcome for task run {}", unanswered.task_run_id),
+        }
+        .into()),
+    }
 }
 
 /// Releases a begun (`state = 3`) attempt back to waiting (`state = 1`) via

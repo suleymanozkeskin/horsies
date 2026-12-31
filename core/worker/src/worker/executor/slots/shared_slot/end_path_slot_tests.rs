@@ -460,8 +460,9 @@ async fn a_frame_of_another_seat_in_reception_holds_a_due_backstop_until_it_stal
 
 /// The run `2` holds the event loop, and the report of the child waits unread
 /// while the backstop of the run `1` kills the child. The slot reads the
-/// report after its kill: the run `2` is the culprit, and the run `1` ends by
-/// its own deadline, not as the stuck run of the kill.
+/// report after its kill: the run `2` is the culprit, and the run `1` is its
+/// neighbour, not the stuck run of the kill. The child did not report that the
+/// timeout of the run `1` passed, and its body can have waited for the loop.
 #[tokio::test]
 async fn a_blocked_loop_report_that_is_read_after_a_backstop_kill_names_the_culprit() {
     let mut slot = Slot::start(2).await;
@@ -492,7 +493,7 @@ async fn a_blocked_loop_report_that_is_read_after_a_backstop_kill_names_the_culp
     );
     assert_eq!(
         own_seat_end(&late.try_recv().unwrap()),
-        SeatEndCode::TimeLimitAloneInOwnCode
+        SeatEndCode::KilledAsNeighbourOfBlockedLoop
     );
 }
 

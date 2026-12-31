@@ -21,8 +21,9 @@ pub use perennial_core_model::core::declarations::{
     HookTargetSpec, PlaceReuse, PlaceReuseStart, RetentionClassDeclaration, RetentionFamily,
     RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
     ScheduleSetDeclaration, ScheduleTargetSpec, SegmentStepLimit, SignalDeclaration,
-    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration,
-    WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+    SuspectedTasks, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget,
+    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
+    WorkflowVersionDeclaration,
 };
 pub use perennial_core_model::core::task::execution::ExecutionMode;
 // The task options that a client declares, the stored options that

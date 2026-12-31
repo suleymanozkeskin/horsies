@@ -267,6 +267,7 @@ fn minimal_request(
             batches_at_once: 4,
             lock_entries_for_other_apps:
                 perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            suspected_tasks: perennial_core_model::core::declarations::SuspectedTasks::TestAlone,
         },
     }
 }

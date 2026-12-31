@@ -1647,7 +1647,7 @@ async fn on_frame(
         ChildFrame::DeadlineMoved(moved) => {
             let rearm = generation
                 .runs
-                .note_deadline_moved(&moved, Instant::now())
+                .note_deadline_moved(&moved)
                 .map_err(BadFrame::OutOfTurn)?;
             rearm_first_backstop(generation, moved.run, rearm);
             Ok(())

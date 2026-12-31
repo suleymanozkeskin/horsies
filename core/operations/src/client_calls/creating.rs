@@ -71,6 +71,9 @@ pub const fn run_creation_of(call: CallName) -> RunCreation {
         | CallName::QueueState
         | CallName::PauseQueue
         | CallName::ResumeQueue
+        | CallName::TaskState
+        | CallName::RunTaskAlone
+        | CallName::ShareTaskAgain
         | CallName::SetMaxOpen
         | CallName::LimitState
         | CallName::LimitRuns

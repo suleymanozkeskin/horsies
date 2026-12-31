@@ -1,4 +1,4 @@
-//! Integration and unit contract tests for the 0.9.0 task path:
+//! Integration and unit contract tests for the task path:
 //! idempotency key invariants, retention class immutability and validation,
 //! claim route mode isolation, retry scheduling order, unstarted release
 //! fencing, begun deadline survival, terminal cancellation finality,

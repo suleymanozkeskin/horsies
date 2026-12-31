@@ -65,6 +65,7 @@ mod session_url_tests;
 pub mod step_value_home;
 #[cfg(any(test, feature = "test-support"))]
 pub mod task_contract_tests;
+pub mod task_placements;
 pub mod task_run_cancel;
 pub mod task_waits;
 pub mod terminalization;

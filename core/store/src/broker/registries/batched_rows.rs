@@ -161,7 +161,9 @@ pub(super) async fn read_stored_tasks(
         .query(
             "SELECT name, task_name_id, run_limit_id, run_limit_scope \
              FROM perennial.perennial_task_names \
-             WHERE name = ANY($1::text[])",
+             WHERE name = ANY($1::text[]) \
+             ORDER BY task_name_id \
+             FOR NO KEY UPDATE",
             &[&names],
         )
         .await?;

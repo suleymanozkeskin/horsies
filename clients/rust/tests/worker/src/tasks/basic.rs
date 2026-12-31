@@ -1,4 +1,4 @@
-//! Basic task definitions for the Rust E2E worker suite (v0.9.0).
+//! Basic task definitions for the Rust E2E worker suite.
 
 use std::collections::BTreeMap;
 use std::time::Duration;

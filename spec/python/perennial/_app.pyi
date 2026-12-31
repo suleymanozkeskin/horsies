@@ -39,6 +39,7 @@ from ._outcomes import (
     RepeatWorkflowRerunOutcome, ReplayTestOutcome, ReplyWaitOutcome, RequestEndOutcome, RunForKeyOutcome,
     ScheduleChangeOutcome, ScheduleCreateOutcome, ScheduleFireOutcome, ScheduleFiresReadOutcome, SchedulePauseOutcome,
     ScheduleRemoveOutcome, ScheduleReadOutcome, SendOutcome, LimitSetMaxOpenOutcome, SignalOrStartOutcome,
+    TaskCommandOutcome, TaskStateReadOutcome,
     SignalOutcome, StartOutcome, StateReadOutcome, DurableStepEndHooksReadOutcome, DurableStepReadOutcome,
     DurableStepsReadOutcome, TaskCancelOutcome, TaskRerunOutcome, TaskWaitOutcome, TokenChangeWaitOutcome,
     TokenPublishedWaitOutcome, UnblockOutcome, WorkflowCommandOutcome, WorkflowRerunOutcome, WorkflowRunReadOutcome,
@@ -425,6 +426,7 @@ class CheckProblemCode(StrEnum):
     SHARED_LOCK_TABLE_SMALL_FOR_BATCHES = "SHARED_LOCK_TABLE_SMALL_FOR_BATCHES"
     VALUE_CODEC_CANNOT_DECODE = "VALUE_CODEC_CANNOT_DECODE"
     TASK_RUNS_WITHOUT_LIVE_WORKER = "TASK_RUNS_WITHOUT_LIVE_WORKER"
+    TASK_RUNS_ALONE = "TASK_RUNS_ALONE"
     SCHEDULE_STORED_INPUT_DOES_NOT_FIT = "SCHEDULE_STORED_INPUT_DOES_NOT_FIT"
     GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS = "GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS"
     APP_DATABASE_IS_ENGINE_DATABASE = "APP_DATABASE_IS_ENGINE_DATABASE"
@@ -1169,6 +1171,17 @@ class AsyncQueues:
     async def resume(self, name: str, *, reason: str) -> QueueCommandOutcome: ...
 
 @final
+class AsyncTasks:
+    """Where the attempts of a task run. A task that crashes shared child processes is found by the engine and runs alone."""
+    async def state(self, name: str) -> TaskStateReadOutcome:
+        """`SharesProcess`, `OnTest` or `RunsAlone`."""
+    async def run_alone(self, name: str, *, reason: str) -> TaskCommandOutcome:
+        """Every new attempt of the task runs alone in an isolated child process, until `share_again`. Attempts that run now go
+        on where they are."""
+    async def share_again(self, name: str, *, reason: str) -> TaskCommandOutcome:
+        """The attempts of the task share a process again, and nothing is known against it. For use after a repair."""
+
+@final
 class AsyncLimits:
     async def set_max_open(self, name: str, *, max_open: int, reason: str) -> LimitSetMaxOpenOutcome:
         """Sets the live bound of a run limit (1 to 10,000; `initial_max_open` only seeds it)."""
@@ -1465,6 +1478,8 @@ class AsyncPerennial(AsyncNoWaitApp):
     def schedules(self) -> AsyncSchedules: ...
     @property
     def queues(self) -> AsyncQueues: ...
+    @property
+    def tasks(self) -> AsyncTasks: ...
     @property
     def limits(self) -> AsyncLimits: ...
     @property

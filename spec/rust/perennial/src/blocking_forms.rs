@@ -98,6 +98,12 @@ pub struct Queues {
     client: (),
 }
 
+/// Where the attempts of a task run (blocking).
+#[derive(Debug)]
+pub struct Tasks {
+    client: (),
+}
+
 /// Run limits at run time (blocking).
 #[derive(Debug)]
 pub struct Limits {
@@ -121,6 +127,7 @@ pub struct Ops {
 pub struct Client {
     schedules: Schedules,
     queues: Queues,
+    tasks: Tasks,
     limits: Limits,
     feed: Feed,
     ops: Ops,
@@ -430,6 +437,22 @@ impl Queues {
     }
 }
 
+impl Tasks {
+    /// Where the attempts of the task run.
+    pub fn state(&self, name: &str) -> Result<TaskState, TaskStateReadReason> {
+        unimplemented!("API design crate")
+    }
+    /// Every new attempt of the task runs alone in an isolated child process, until `share_again`. Attempts that run now
+    /// go on where they are.
+    pub fn run_alone(&self, name: &str, reason: &str) -> CommandOutcome<TaskCommandReason> {
+        unimplemented!("API design crate")
+    }
+    /// The attempts of the task share a process again, and nothing is known against it. For use after a repair.
+    pub fn share_again(&self, name: &str, reason: &str) -> CommandOutcome<TaskCommandReason> {
+        unimplemented!("API design crate")
+    }
+}
+
 impl Limits {
     pub fn set_max_open(&self, name: &str, max_open: u32, reason: &str) -> LimitSetMaxOpenOutcome {
         unimplemented!("API design crate")
@@ -571,6 +594,9 @@ impl Client {
     }
     pub fn queues(&self) -> &Queues {
         &self.queues
+    }
+    pub fn tasks(&self) -> &Tasks {
+        &self.tasks
     }
     pub fn limits(&self) -> &Limits {
         &self.limits

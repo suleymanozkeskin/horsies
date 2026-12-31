@@ -14,7 +14,7 @@
 )]
 
 use super::{
-    LiveFinding, RegistryConflict, ScheduleSetDifferences, StoredValueReader,
+    AloneBecause, LiveFinding, RegistryConflict, ScheduleSetDifferences, StoredValueReader,
     SynchronousReplicationGap, TaskReference,
 };
 use crate::check::{
@@ -22,10 +22,12 @@ use crate::check::{
     ProblemLocation,
 };
 use crate::client::ConfigSites;
+use chrono::{DateTime, Utc};
 use perennial_core_durable::host::StoredValueOwner;
 use perennial_core_model::check_words::declared::{
     DeclaredCodeSchedules, DeclaredDefinitions, DeclaredNumber,
 };
+use perennial_core_model::core::id_texts::TaskRunIdText;
 use perennial_core_model::events::held_call_codes::code_text;
 use perennial_core_operations::client_calls::idle_timeout::idle_timeout_problem;
 use perennial_core_operations::client_calls::planner_settings::planner_settings_problem;
@@ -36,6 +38,7 @@ use perennial_core_store::broker::ops::health::whole_seconds;
 use perennial_core_store::broker::ops::refused_calls::RefusedHeldCalls;
 use perennial_core_store::broker::ops::server_settings::IdleTimeoutFinding;
 use perennial_core_store::broker::ops::value_compression::PglzCause;
+use perennial_core_store::broker::task_placements::FoundBy;
 
 /// The current build's declared definitions and configuration sites, used to
 /// place a live finding at the site of its subject. An absent part is not
@@ -623,6 +626,16 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
             &refused_calls_text(refused),
             runtime_state(),
         ),
+        LiveFinding::TaskRunsAlone {
+            task,
+            because,
+            since,
+        } => advice(
+            CheckProblemCode::TaskRunsAlone,
+            task,
+            &alone_detail(because, *since),
+            sites.task(task),
+        ),
         LiveFinding::TaskRunsWithoutLiveWorker { task, task_runs } => advice(
             CheckProblemCode::TaskRunsWithoutLiveWorker,
             task,
@@ -677,5 +690,28 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
             &format!("run {workflow_run_id} has a pending child and another graph shape"),
             sites.version(workflow, *version),
         ),
+    }
+}
+
+/// The detail of a task whose attempts run alone. Pure.
+fn alone_detail(because: &AloneBecause, since: DateTime<Utc>) -> String {
+    let since = since.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    match because {
+        AloneBecause::Found { by, run } => {
+            let run = TaskRunIdText(*run)
+                .to_text()
+                .unwrap_or_else(|_| run.to_string());
+            let what = match by {
+                FoundBy::CrashedAlone => "it crashed its child process in run",
+                FoundBy::BlockedEventLoop => {
+                    "it blocked the event loop of its child process in run"
+                }
+                FoundBy::Stuck => "its body did not stop in run",
+            };
+            format!("{what} {run}, so each of its runs runs alone since {since}")
+        }
+        AloneBecause::SetByOperator { reason } => {
+            format!("an operator set it, so each of its runs runs alone since {since}: {reason}")
+        }
     }
 }

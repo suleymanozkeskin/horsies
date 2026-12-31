@@ -301,7 +301,7 @@ const fn begin_owing_sql(isolation: IsolationLevel) -> &'static str {
 /// does. `core/tests/permit_return_order.rs` compares the list with the text of
 /// the baseline.
 #[cfg(any(test, feature = "test-support"))]
-const PERMIT_RETURNING_FUNCTIONS: [&str; 24] = [
+const PERMIT_RETURNING_FUNCTIONS: [&str; 25] = [
     "perennial_begin_wake_up",
     "perennial_count_failed_begin",
     "perennial_end_task_run",
@@ -325,6 +325,7 @@ const PERMIT_RETURNING_FUNCTIONS: [&str; 24] = [
     "perennial_return_wake_up_permits",
     "perennial_run_limit_arrive_attempt_locked",
     "perennial_run_limit_arrive_wake_up_locked",
+    "perennial_send_attempts_alone",
     "perennial_wake_up_claim_expiry_pass",
 ];
 

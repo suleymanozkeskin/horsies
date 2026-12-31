@@ -46,6 +46,7 @@ use perennial_core_store::broker::run_limits::{
     run_arrival_pass, run_grow_pass, run_workflow_arrival_pass, sweep_idle_limit_keys,
     ArrivalPassReport, GrowPassReport, DEFAULT_GROW_BATCH,
 };
+use perennial_core_store::broker::task_placements::{read_tasks_not_shared, TaskNotShared};
 use perennial_core_store::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
     LostWorkCause,
@@ -847,6 +848,8 @@ pub struct ReaperPassReport {
     pub grow_pass: StepOutcome<GrowPassReport, BrokerError>,
     /// The idle run limit keys that the sweep deleted.
     pub idle_keys_swept: StepOutcome<usize, BrokerError>,
+    /// The tasks whose attempts do not all share a process.
+    pub tasks_not_shared: StepOutcome<Vec<TaskNotShared>, BrokerError>,
     /// The four partition steps, each with its own [`SubStepOutcome`].
     pub partition_maintenance: StepOutcome<MaintenancePassReport, HistoryError>,
     pub operational_sweep: StepOutcome<OperationalSweepReport, BrokerError>,
@@ -989,6 +992,12 @@ impl ReaperPassReport {
         collect_step(
             RecoveryStep::IdleLimitKeys,
             &self.idle_keys_swept,
+            &mut failures,
+            &mut succeeded,
+        );
+        collect_step(
+            RecoveryStep::TaskPlacements,
+            &self.tasks_not_shared,
             &mut failures,
             &mut succeeded,
         );
@@ -1283,6 +1292,10 @@ async fn run_limit_steps(
     } else if run.may_run() {
         let result = sweep_idle_limit_keys(main_pool, log, options.idle_key_sweep_batch).await;
         run.report.idle_keys_swept = run.settle(result);
+    }
+    if run.may_run() {
+        let result = read_tasks_not_shared(main_pool, log).await;
+        run.report.tasks_not_shared = run.settle(result);
     }
 }
 
@@ -1948,6 +1961,8 @@ mod dead_worker_releaser_tests {
                 batches_at_once: 4,
                 lock_entries_for_other_apps:
                     perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+                suspected_tasks:
+                    perennial_core_model::core::declarations::SuspectedTasks::TestAlone,
             },
         }
         };

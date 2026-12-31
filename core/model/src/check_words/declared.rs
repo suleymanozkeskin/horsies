@@ -25,8 +25,8 @@ use crate::check_words::problem::DefinitionSite;
 use crate::core::config::schedule::SchedulePattern;
 use crate::core::declarations::{
     wait_edges_of, EndHookDeadline, HookTargetSpec, PlaceReuseStart, RetentionFamily,
-    RunLimitBinding, RunLimitScope, RunLimitWhenFull, TaskKind, WaitEdgeSpec, WaitTarget,
-    WorkflowForm,
+    RunLimitBinding, RunLimitScope, RunLimitWhenFull, SuspectedTasks, TaskKind, WaitEdgeSpec,
+    WaitTarget, WorkflowForm,
 };
 use crate::core::keys::MatchKeyRule;
 use crate::core::task::declared_options::{
@@ -844,6 +844,7 @@ pub struct DeclaredClusterSettings {
     pub request_record_days: DeclaredNumber,
     /// 0 to `BATCHES_AT_ONCE_MAXIMUM`.
     pub batches_at_once: DeclaredNumber,
+    pub suspected_tasks: SuspectedTasks,
     /// The shared lock table entries that the live check keeps free for the
     /// applications of the server that are not Perennial apps.
     pub lock_entries_for_other_apps: DeclaredNumber,
@@ -1233,6 +1234,7 @@ mod widened_for_tests {
             incident_record_days: cluster.incident_record_days.into(),
             request_record_days: cluster.request_record_days.into(),
             batches_at_once: cluster.batches_at_once.into(),
+            suspected_tasks: cluster.suspected_tasks,
             lock_entries_for_other_apps: cluster.lock_entries_for_other_apps.into(),
             site: DefinitionSite::NotCaptured,
         }

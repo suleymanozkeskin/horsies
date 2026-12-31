@@ -1,4 +1,4 @@
-//! Frozen 0.9.0 closed code catalogs and explicit database-code bijections.
+//! Frozen closed code catalogs and explicit database-code bijections.
 //!
 //! Every enum in this module is closed and defines:
 //! - `ALL`: every variant in declaration order.

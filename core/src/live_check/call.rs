@@ -498,6 +498,8 @@ mod tests {
                     request_record_days: 1,
                     batches_at_once: 6,
                     lock_entries_for_other_apps,
+                    suspected_tasks:
+                        perennial_core_model::core::declarations::SuspectedTasks::TestAlone,
                 },
         }
     }

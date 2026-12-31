@@ -849,6 +849,59 @@ class QueueState:
 
 @final
 @dataclass(frozen=True)
+class CrashedAlone:
+    """This run was alone in a new child process, and the process died."""
+    run_id: TaskRunId
+
+@final
+@dataclass(frozen=True)
+class BlockedEventLoop:
+    """This run held the event loop of its child process."""
+    run_id: TaskRunId
+
+@final
+@dataclass(frozen=True)
+class Stuck:
+    """The body of this run did not stop."""
+    run_id: TaskRunId
+
+@final
+@dataclass(frozen=True)
+class SetByOperator:
+    """An operator decided it, with this reason."""
+    reason: str
+
+@final
+@dataclass(frozen=True)
+class RanWithoutCrash:
+    """100 attempts of the task in sequence ran alone and ended without a crash."""
+
+type RunsAloneCause = CrashedAlone | BlockedEventLoop | Stuck | SetByOperator
+
+@final
+@dataclass(frozen=True)
+class SharesProcess:
+    """The attempts of the task run on the seats of its declared execution."""
+
+@final
+@dataclass(frozen=True)
+class OnTest:
+    """The task stood in an incident of a shared child process. `runs_left` of its attempts still have to end alone without a
+    crash; its other attempts share a process."""
+    runs_left: int
+    since: datetime
+
+@final
+@dataclass(frozen=True)
+class RunsAlone:
+    """Each attempt of the task runs alone. A task that the engine found shares a process again when `runs_without_crash`
+    reaches 100; for `SetByOperator` it is 0 and is not counted, and only `share_again` ends it."""
+    cause: RunsAloneCause
+    since: datetime
+    runs_without_crash: int
+
+@final
+@dataclass(frozen=True)
 class RunLimitState:
     """Live bound of a run limit (`max_open` may differ from `initial_max_open` after `set_max_open`). `initial_max_open` is the seed that the database stored when the limit was first registered; every reader sees the same value."""
     max_open: int
@@ -1316,6 +1369,19 @@ class ScheduleFireRefusedEvent:
     schedule: str
     fire: FireRefused
 
+class TaskPlacementCode(Enum):
+    RUNS_ALONE = "RUNS_ALONE"
+    SHARES_PROCESS = "SHARES_PROCESS"
+
+@final
+@dataclass(frozen=True)
+class TaskPlacementChangedEvent:
+    """The attempts of a task began to run alone, or share a process again. A test alone gives no event: the
+    `ChildProcessIncidentEvent` before it names the suspects."""
+    task: str
+    placement: TaskPlacementCode
+    cause: RunsAloneCause | RanWithoutCrash
+
 @final
 @dataclass(frozen=True)
 class HeldCallRunsOfBatch:
@@ -1427,6 +1493,7 @@ type WorkflowRunEvent = (
 )
 type FeedEvent = (
     TaskRunEvent | WorkflowRunEvent | ChildProcessIncidentEvent | ScheduleFireRefusedEvent | HeldCallRefusedEvent
+    | TaskPlacementChangedEvent
 )
 
 @final
