@@ -47,9 +47,12 @@ pub fn unverified_servers(
         SessionDatabase::SameAsDatabaseUrl => None,
         SessionDatabase::Separate { url } => Some((UrlOfTheApp::Session, url.as_str())),
     };
-    let separate = app_databases
-        .separate_entries()
-        .map(|(name, declared)| (UrlOfTheApp::AppDatabase(name.clone()), declared.database_url()));
+    let separate = app_databases.separate_entries().map(|(name, declared)| {
+        (
+            UrlOfTheApp::AppDatabase(name.clone()),
+            declared.database_url(),
+        )
+    });
     std::iter::once((UrlOfTheApp::Database, database.database_url.as_str()))
         .chain(session)
         .chain(separate)
@@ -147,6 +150,9 @@ mod tests {
             "{line}"
         );
         assert!(line.contains("sslmode=verify-full"), "{line}");
-        assert!(!line.contains("ss@db") && !line.contains("example"), "{line}");
+        assert!(
+            !line.contains("ss@db") && !line.contains("example"),
+            "{line}"
+        );
     }
 }

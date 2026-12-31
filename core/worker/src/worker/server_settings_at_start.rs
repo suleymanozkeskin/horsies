@@ -131,9 +131,7 @@ mod tests {
             panic!("one warning, not {warnings:?}");
         };
         assert!(
-            warning.starts_with(
-                "[FINDING] DATABASE_SERVER_IDENTITY_NOT_VERIFIED (database URL): "
-            ),
+            warning.starts_with("[FINDING] DATABASE_SERVER_IDENTITY_NOT_VERIFIED (database URL): "),
             "{warning}"
         );
         assert!(warning.contains("sslmode=prefer"), "{warning}");
