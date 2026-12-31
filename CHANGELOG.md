@@ -149,6 +149,16 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is private to the crate.
 
 ### Fixed
+- **Behind a transaction pooler, a session setting of a database step no longer
+  reaches a later statement of Perennial.** A body that ran
+  `SET synchronous_commit = off` left the value on the shared server session. The
+  begin of another attempt on that session then did not wait for its flush, and a
+  crash of the server in the next moment could start a second body beside the
+  first one. The step now resets the settings that a later statement relies on:
+  the user and the role, `synchronous_commit`, `client_min_messages`,
+  `default_transaction_isolation`, `default_transaction_read_only`,
+  `statement_timeout`, `lock_timeout` and `session_replication_role`. It sends no
+  message more.
 - **Many short bodies that start together are no longer one block of the event
   loop.** A shared async child started all waiting bodies in one turn of its loop.
   When their times together passed 5 seconds, the worker counted the loop as
