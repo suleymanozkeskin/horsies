@@ -7,7 +7,7 @@ import { describe, test } from "node:test";
 
 import { OutcomeLedger } from "../../perennial/src/api/outcomes.ts";
 import { encodeDurableResultToNativeAnswer, encodeTaskResultToNativeAnswer } from "../../perennial/src/engine/app.ts";
-import { defineDurableFunction, defineError, definePublishedValue, defineSignal, defineTask, Retention } from "../../perennial/src/engine/definitions.ts";
+import { defineDurableFunction, defineError, definePublishedValue, defineSignal, defineTask, Retention, RunDeadline } from "../../perennial/src/engine/definitions.ts";
 import { makeWorkflowRunIdFromUuid } from "../../perennial/src/engine/ids.ts";
 import { err, ok } from "../../perennial/src/engine/results.ts";
 import { decodeSchemaBytes, encodeSchemaBytes, h } from "../../perennial/src/engine/schema.ts";
@@ -102,7 +102,7 @@ const listener = defineDurableFunction({
   input: h.none(),
   output: h.none(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(1),
+  deadline: RunDeadline.after(Duration.minutes(1)),
   retention: Retention.days(7),
   signals: [SAY],
   published: [NOTE],

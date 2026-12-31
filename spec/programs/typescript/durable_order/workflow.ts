@@ -8,6 +8,7 @@ import {
   ok,
   Retention,
   type Err,
+  RunDeadline,
   type WorkflowContext,
   type WorkflowResult,
 } from "perennial-engine";
@@ -38,7 +39,7 @@ export const processOrder = defineDurableFunction({
   output: shipmentRecordSchema,
   errors: ORDER_ERRORS,
   execution: "SHARED_ASYNC",
-  deadline: Duration.days(7),
+  deadline: RunDeadline.after(Duration.days(7)),
   queue: WORKFLOWS,
   retention: Retention.days(30),
   signals: [paymentConfirmed],

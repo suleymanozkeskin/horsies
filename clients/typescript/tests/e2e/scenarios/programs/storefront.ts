@@ -21,6 +21,7 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type RelayWake,
+  RunDeadline,
   type TaskDefinition,
 } from "../../../../perennial/src/index.ts";
 
@@ -98,7 +99,7 @@ export function program(): Program {
     input: h.object({ cartId: h.string() }),
     output: h.object({ effect: h.string(), cartId: h.string() }),
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -108,7 +109,7 @@ export function program(): Program {
     input: h.object({ cartId: h.string() }),
     output: h.string(),
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [GoSignal],
   });

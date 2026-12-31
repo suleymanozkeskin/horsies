@@ -38,6 +38,7 @@ import {
   Retry,
   defineDurableFunction,
   defineTask,
+  RunDeadline,
 } from "../../perennial/src/index.ts";
 import { encodeEndHooks } from "../../perennial/src/engine/graph.ts";
 import {
@@ -212,7 +213,7 @@ function taskTools(): void {
     errors: [] as const,
     execution: "SHARED_ASYNC",
     queue,
-    deadline: Duration.minutes(10),
+    deadline: RunDeadline.after(Duration.minutes(10)),
     retention: Retention.days(7),
   });
 

@@ -42,7 +42,7 @@ class Declined(perennial.Error, code='CHANGES_DECLINED'):
     amount: int
 
 
-@perennial.durable_function('changes_ends', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK)
+@perennial.durable_function('changes_ends', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK)
 async def ends(ctx: perennial.AsyncWorkflowContext, how: str) -> perennial.WorkflowResult[int, Declined]:
     match how:
         case 'declared_error':
@@ -63,7 +63,7 @@ async def ends(ctx: perennial.AsyncWorkflowContext, how: str) -> perennial.Workf
     'changes_graph',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=HOUR,
+    deadline=perennial.RunDeadline.after(HOUR),
     retention=WEEK,
     check_inputs=(Num(n=1),),
 )
@@ -93,7 +93,7 @@ def no_answers() -> Iterator[None]:
     'changes_end_watcher',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=HOUR,
+    deadline=perennial.RunDeadline.after(HOUR),
     retention=WEEK,
     other_targets=(ends, failing_graph),
 )
@@ -176,7 +176,7 @@ async def _wait_for_go(ctx: perennial.AsyncWorkflowContext) -> None:
     'changes_publisher',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=HOUR,
+    deadline=perennial.RunDeadline.after(HOUR),
     retention=WEEK,
     published=(STAGE, NOTE),
     signals=(Go,),
@@ -213,7 +213,7 @@ class Report:
     'changes_watcher',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=HOUR,
+    deadline=perennial.RunDeadline.after(HOUR),
     retention=WEEK,
     other_targets=(publisher,),
 )
@@ -367,7 +367,7 @@ class Patience:
     'changes_patient',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=HOUR,
+    deadline=perennial.RunDeadline.after(HOUR),
     retention=WEEK,
     other_targets=(ok_task,),
     signals=(Go,),
@@ -418,7 +418,7 @@ async def test_a_wait_and_a_sleep_of_a_durable_body_take_the_longest_bound(
     'changes_reader_by_id',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=HOUR,
+    deadline=perennial.RunDeadline.after(HOUR),
     retention=WEEK,
     other_targets=(publisher,),
 )
@@ -459,7 +459,7 @@ async def test_a_durable_body_reads_a_run_by_its_id_alone_as_it_reads_a_run_of_a
 
 
 @perennial.durable_function(
-    'changes_twin', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK
+    'changes_twin', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK
 )
 async def twin(ctx: perennial.AsyncWorkflowContext, how: str) -> perennial.WorkflowResult[int]:
     """Has the input and the output of `ends`, so an end of `ends` decodes as an end of this function."""
@@ -471,7 +471,7 @@ async def twin(ctx: perennial.AsyncWorkflowContext, how: str) -> perennial.Workf
     'changes_mixes_up',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=HOUR,
+    deadline=perennial.RunDeadline.after(HOUR),
     retention=WEEK,
     other_targets=(ends, twin),
 )
@@ -519,7 +519,7 @@ async def test_a_durable_body_that_observes_a_run_through_a_ref_of_another_defin
     'changes_commands_the_wrong_run',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=HOUR,
+    deadline=perennial.RunDeadline.after(HOUR),
     retention=WEEK,
 )
 async def commands_the_wrong_run(ctx: perennial.AsyncWorkflowContext, watch: WatchChange) -> perennial.WorkflowResult[str]:
@@ -565,7 +565,7 @@ async def test_a_command_of_a_durable_body_through_a_ref_of_another_definition_c
     'changes_stage_reader',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=HOUR,
+    deadline=perennial.RunDeadline.after(HOUR),
     retention=WEEK,
     other_targets=(publisher,),
 )
@@ -588,7 +588,7 @@ async def stage_reader(ctx: perennial.AsyncWorkflowContext, watch: WatchChange) 
     'changes_failure_reader',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=HOUR,
+    deadline=perennial.RunDeadline.after(HOUR),
     retention=WEEK,
     other_targets=(fail_task, ends),
 )

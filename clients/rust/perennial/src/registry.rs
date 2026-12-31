@@ -750,7 +750,7 @@ impl Registry {
 /// The options that a workflow call sets.
 #[derive(Debug, Clone, Default)]
 pub struct WorkflowCallOptions {
-    pub(crate) deadline: Option<crate::definitions::RunDeadline>,
+    pub(crate) deadline: Option<Duration>,
     pub(crate) delay: Option<Bound>,
     pub(crate) priority: Option<u8>,
     pub(crate) retention: Option<Retention>,

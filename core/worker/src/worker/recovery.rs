@@ -1890,6 +1890,7 @@ mod dead_worker_releaser_tests {
             register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
             TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
         };
+        use perennial_core_store::test_support::registries::registration_of;
         use perennial_core_store::test_support::TestDatabase;
         use perennial_core_store::workflow_engine::start::{
             prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
@@ -2030,7 +2031,7 @@ mod dead_worker_releaser_tests {
             &pool,
             StatementLog::Off,
             &ClaimWakeUpsRequest {
-                worker_id: dead.worker_id,
+                registration: registration_of(&pool, dead.worker_id).await,
                 routes: vec![route],
                 limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(2),
                 runs_held_by_worker: Vec::new(),
@@ -2175,7 +2176,7 @@ mod dead_worker_releaser_tests {
             &pool,
             StatementLog::Off,
             &ClaimWakeUpsRequest {
-                worker_id: peer.worker_id,
+                registration: registration_of(&pool, peer.worker_id).await,
                 routes: vec![route],
                 limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(2),
                 runs_held_by_worker: Vec::new(),

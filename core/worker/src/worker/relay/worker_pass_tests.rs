@@ -187,7 +187,7 @@ pub(super) async fn relay_world_on(
         None,
         perennial_core_store::broker::pools::open_pools_for_test_url(h.db.url()),
         relays,
-        worker_config(&h),
+        worker_config(&h).await,
     );
     RelayWorld {
         h,
@@ -236,9 +236,13 @@ impl RelayWorld {
 }
 
 /// A worker that serves no route: only its relays and recovery turn run.
-fn worker_config(h: &GraphTestHarness) -> WorkerCoordinatorConfig {
+async fn worker_config(h: &GraphTestHarness) -> WorkerCoordinatorConfig {
     WorkerCoordinatorConfig {
-        worker_id: h.ids.worker_id,
+        registration: perennial_core_store::test_support::registries::registration_of(
+            &h.pool,
+            h.ids.worker_id,
+        )
+        .await,
         routes: Vec::new(),
         isolated_routes: HashMap::new(),
         registered_bodies: RegisteredTaskBodies::default(),

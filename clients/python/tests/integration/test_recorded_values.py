@@ -60,7 +60,7 @@ def no_answers() -> Iterator[None]:
     ANSWERS.clear()
 
 
-@perennial.durable_function('records_twice', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK)
+@perennial.durable_function('records_twice', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK)
 async def records_twice(ctx: perennial.AsyncWorkflowContext, which: str) -> perennial.WorkflowResult[str]:
     """Records in its first wake-up, sleeps, and reads the record again in the second one."""
     ANSWERS.append(await ctx.record(COMPUTES[which]))
@@ -69,7 +69,7 @@ async def records_twice(ctx: perennial.AsyncWorkflowContext, which: str) -> pere
 
 
 @perennial.durable_function(
-    'records_twice_blocking', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK
+    'records_twice_blocking', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK
 )
 def records_twice_blocking(ctx: perennial.WorkflowContext, which: str) -> perennial.WorkflowResult[str]:
     ANSWERS.append(ctx.record(COMPUTES[which]))
@@ -82,7 +82,7 @@ def end_the_program() -> str:
     raise SystemExit(2)
 
 
-@perennial.durable_function('takes_an_exit', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK)
+@perennial.durable_function('takes_an_exit', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK)
 async def takes_an_exit(ctx: perennial.AsyncWorkflowContext, which: str) -> perennial.WorkflowResult[str]:
     """Takes the `SystemExit` of its recorded function and goes on."""
     with contextlib.suppress(SystemExit):
@@ -92,7 +92,7 @@ async def takes_an_exit(ctx: perennial.AsyncWorkflowContext, which: str) -> pere
 
 
 @perennial.durable_function(
-    'takes_an_exit_blocking', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK
+    'takes_an_exit_blocking', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK
 )
 def takes_an_exit_blocking(ctx: perennial.WorkflowContext, which: str) -> perennial.WorkflowResult[str]:
     with contextlib.suppress(SystemExit):

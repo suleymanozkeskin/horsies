@@ -15,6 +15,7 @@ import {
   Once,
   Queue,
   Retention,
+  RunDeadline,
   RunFilter,
   TestRuntime,
   defineDurableFunction,
@@ -421,7 +422,7 @@ describe("frozen v10 programs on the test runtime", () => {
         input,
         output,
         execution: "SHARED_ASYNC",
-        deadline: Duration.hours(1),
+        deadline: RunDeadline.after(Duration.hours(1)),
         queue: repairQueue,
         retention: Retention.days(7),
       });

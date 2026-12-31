@@ -29,6 +29,7 @@ import {
   type DurableFunctionDefinition,
   type ExecutionKind,
   type Queue as QueueType,
+  RunDeadline,
   type TaskDefinition,
   type TaskImplementation,
   type Worker,
@@ -160,7 +161,7 @@ export function program(): Program {
     output: key,
     errors: [TryLater],
     execution: "ISOLATED",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

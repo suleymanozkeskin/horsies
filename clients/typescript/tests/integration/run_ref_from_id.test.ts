@@ -16,6 +16,7 @@ import {
   ok,
   Once,
   Retention,
+  RunDeadline,
   TaskRunRef,
   TestRuntime,
   WorkflowRunId,
@@ -32,7 +33,7 @@ const WAITING = defineDurableFunction({
   input: h.object({ label: h.string() }),
   output: h.object({ note: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
   signals: [SIGNAL],
 });

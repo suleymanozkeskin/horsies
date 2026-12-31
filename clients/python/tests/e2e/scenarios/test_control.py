@@ -54,7 +54,15 @@ async def start_pipeline(
     app: perennial.AsyncPerennial, prog: pipeline.Program, url: str, label: str, *, deadline: timedelta | None = None
 ) -> Tree:
     """Start one run and wait until every gated body of its tree stands at its gate; give the tree."""
-    started = await when_range_open(lambda: app.start(prog.pipeline, Label(label=label), deadline=deadline))
+
+    async def start_once() -> perennial.sets.StartOutcome[perennial.GraphRunRef[Label, pipeline.Published]]:
+        match deadline:
+            case None:
+                return await app.start(prog.pipeline, Label(label=label))
+            case length:
+                return await app.start(prog.pipeline, Label(label=label), deadline=length)
+
+    started = await when_range_open(start_once)
     assert isinstance(started, perennial.Started), started
     root = started.run
 
@@ -526,9 +534,16 @@ async def start_claim(
     """Start one claim, open the gate of its settle step (settle is held back by the pause, not by its gate), and wait
     until its two bodies (assess and verify) stand."""
     ledger.open_gate(url, gate_name('settle', label))
-    started = await when_range_open(
-        lambda: app.start(prog.claim, claims.ClaimIn(label=label, sleep_seconds=sleep_seconds), deadline=deadline)
-    )
+    value = claims.ClaimIn(label=label, sleep_seconds=sleep_seconds)
+
+    async def start_once() -> perennial.sets.StartOutcome[perennial.DurableRunRef[claims.ClaimIn, Any, Any]]:
+        match deadline:
+            case None:
+                return await app.start(prog.claim, value)
+            case length:
+                return await app.start(prog.claim, value, deadline=length)
+
+    started = await when_range_open(start_once)
     assert isinstance(started, perennial.Started), started
     run = started.run
 

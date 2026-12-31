@@ -6,6 +6,7 @@ use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::durable_test_support::hooks::{begin_durable, BodyFuture};
 use perennial_core_store::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::test_support::registries::registration_of;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -40,7 +41,7 @@ pub async fn one_id(h: &GraphTestHarness, sql: &str, id: Uuid) -> Uuid {
 /// `crash_limit`.
 pub(crate) async fn begin_at_crash_limit(h: &GraphTestHarness, run: Uuid, crash_limit: i16) {
     let request = ClaimWakeUpsRequest {
-        worker_id: h.ids.worker_id,
+        registration: registration_of(&h.pool, h.ids.worker_id).await,
         routes: h.all_wake_up_routes(),
         limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),

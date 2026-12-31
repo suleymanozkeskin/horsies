@@ -38,6 +38,7 @@ use perennial_core_store::broker::queue_pauses::{
     QueueResumeRequest,
 };
 use perennial_core_store::history::enqueue::TaskSendDeadline;
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// The queue of the plain task of the fixture.
@@ -85,7 +86,7 @@ async fn claim(
     lease: Duration,
 ) -> Vec<Uuid> {
     let request = ClaimAttemptsRequest {
-        worker_id: fx.ids.worker_id,
+        registration: registration_of(&fx.core, fx.ids.worker_id).await,
         routes: vec![*route],
         limit: perennial_core_model::core::config::bounded::ClaimLimit::try_from(limit)
             .expect("positive claim limit"),

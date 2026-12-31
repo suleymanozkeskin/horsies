@@ -11,6 +11,7 @@ import {
   Perennial,
   Once,
   Queue,
+  RunDeadline,
   RunLimit,
   TestRuntime,
   defineDurableFunction,
@@ -76,7 +77,7 @@ const flow = defineDurableFunction({
   input: h.object({ id: h.string() }),
   output: h.object({ id: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: null,
+  deadline: RunDeadline.NO_DEADLINE,
   queue: QUEUE,
   signals: [nudge],
 });

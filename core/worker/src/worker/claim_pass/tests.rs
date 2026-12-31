@@ -10,6 +10,7 @@ use perennial_core_store::broker::claims::{ClaimRouteInput, SkippedTaskNameIds};
 use perennial_core_store::broker::enqueue_task::NoticeDrain;
 use perennial_core_store::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
 use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 struct ErasingCodec;
@@ -108,7 +109,7 @@ async fn claim_pass_begins_hosted_tasks_and_releases_unhosted_bodies() {
     let bodies = RegisteredTaskBodies::from_ids([(plain_task_name_id, ExecutionMode::Isolated)]);
 
     let req = ClaimAttemptsRequest {
-        worker_id: fx.ids.worker_id,
+        registration: registration_of(&fx.core, fx.ids.worker_id).await,
         routes: vec![
             ClaimRouteInput {
                 route_id: capped_route,
@@ -222,7 +223,7 @@ async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin
         ExecutionMode::Isolated,
     )]);
     let req = ClaimAttemptsRequest {
-        worker_id: fx.ids.worker_id,
+        registration: registration_of(&fx.core, fx.ids.worker_id).await,
         routes: vec![ClaimRouteInput {
             route_id: default_route,
             queue_id: default_qid,
@@ -407,7 +408,7 @@ async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules
         .unwrap()
         .get(0);
     let req = ClaimAttemptsRequest {
-        worker_id: fx.ids.worker_id,
+        registration: registration_of(&fx.core, fx.ids.worker_id).await,
         routes: vec![ClaimRouteInput {
             route_id: default_route,
             queue_id: default_qid,
@@ -596,7 +597,7 @@ async fn an_empty_claim_pass_reports_nothing() {
         ExecutionMode::Isolated,
     )]);
     let req = ClaimAttemptsRequest {
-        worker_id: fx.ids.worker_id,
+        registration: registration_of(&fx.core, fx.ids.worker_id).await,
         routes: vec![ClaimRouteInput {
             route_id: default_route,
             queue_id: default_qid,

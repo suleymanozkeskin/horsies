@@ -167,7 +167,7 @@ async def step_beside_a_busy_body(
     'flow_beside_a_busy_body',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=2),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=2)),
     retention=perennial.Retention.days(1),
     other_targets=(step_beside_a_busy_body,),
 )

@@ -1,6 +1,6 @@
 // Graph process_batch: run-time fan-out over fileNames, fan-in into summarize after all file nodes end.
 
-import { AllOf, defineGraph, Duration, h, implement, outcomesOf, Retention, type Schema } from "perennial-engine";
+import { AllOf, defineGraph, Duration, h, implement, outcomesOf, Retention, RunDeadline, type Schema } from "perennial-engine";
 
 import type { BatchInput } from "./domain";
 import { batchSummarySchema, processFile, summarize, WORKFLOWS } from "./tasks";
@@ -15,7 +15,7 @@ export const processBatch = defineGraph({
   input: batchInputSchema,
   output: batchSummarySchema,
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   queue: WORKFLOWS,
   retention: Retention.days(14),
 });

@@ -27,7 +27,7 @@ use perennial_core::operations::wire::shape::JSON_INTEGER_MAXIMUM;
 use perennial_core::refusal::{RegisteredName, TextHasNul};
 use perennial_core::values::JsonText;
 
-use crate::definitions::{Once, RunDeadline, SignalCall, StartBy, StartCall, TaskCall, Value};
+use crate::definitions::{Once, SignalCall, StartBy, StartCall, TaskCall, Value};
 use crate::json_values::EncodedInput;
 use crate::reasons::{CallName, InvalidCall, InvalidCallCode, ReasonSubject};
 use crate::refusal_map::RefusedBatch;
@@ -501,17 +501,16 @@ pub(crate) fn due_wire(call: CallName, delay: Option<Bound>) -> Result<DueWire, 
 }
 
 /// The deadline of a workflow start as the core holds it. `call_deadline` is the deadline that the call chose (none:
-/// the deadline of the version; `RunDeadline::NoDeadline`: the run has none, also when its version declares one).
+/// the deadline of the version).
 ///
 /// Errors: the refusals of [`wire_span`] for the field `deadline`. Pure.
 pub(crate) fn workflow_start_deadline_of(
     call: CallName,
-    call_deadline: Option<RunDeadline>,
+    call_deadline: Option<std::time::Duration>,
 ) -> Result<WorkflowStartDeadline, InvalidCall> {
     match call_deadline {
         None => Ok(WorkflowStartDeadline::OfVersion),
-        Some(RunDeadline::NoDeadline) => Ok(WorkflowStartDeadline::NoDeadline),
-        Some(RunDeadline::After(after)) => wire_span(call, "deadline", after)
+        Some(after) => wire_span(call, "deadline", after)
             .map(|span| WorkflowStartDeadline::AfterDue(span.get())),
     }
 }
@@ -521,12 +520,11 @@ pub(crate) fn workflow_start_deadline_of(
 /// Errors: the refusals of [`wire_span`] for the field `deadline`. Pure.
 pub(crate) fn child_run_deadline_of(
     call: CallName,
-    call_deadline: Option<RunDeadline>,
+    call_deadline: Option<std::time::Duration>,
 ) -> Result<ChildRunDeadline, InvalidCall> {
     match call_deadline {
         None => Ok(ChildRunDeadline::OfVersion),
-        Some(RunDeadline::NoDeadline) => Ok(ChildRunDeadline::NoDeadline),
-        Some(RunDeadline::After(after)) => {
+        Some(after) => {
             wire_span(call, "deadline", after).map(|span| ChildRunDeadline::AfterDue(span.get()))
         }
     }
@@ -1151,8 +1149,7 @@ mod tests {
 
     #[test]
     fn a_workflow_deadline_above_the_wire_range_is_refused() {
-        let refused =
-            workflow_start_deadline_of(CALL, Some(RunDeadline::After(above_wire_range())));
+        let refused = workflow_start_deadline_of(CALL, Some(above_wire_range()));
         assert_eq!(code_of(refused), InvalidCallCode::DurationOutOfRange);
     }
 
@@ -1167,18 +1164,10 @@ mod tests {
     #[test]
     fn a_workflow_start_with_a_chosen_length_counts_it_from_the_due_time() {
         let after =
-            workflow_start_deadline_of(CALL, Some(RunDeadline::After(Duration::from_secs(30))))
-                .expect("accepted");
+            workflow_start_deadline_of(CALL, Some(Duration::from_secs(30))).expect("accepted");
         assert!(
             matches!(after, WorkflowStartDeadline::AfterDue(length) if length == Duration::from_secs(30))
         );
-    }
-
-    #[test]
-    fn no_deadline_is_the_core_form_of_no_deadline_whatever_the_version_declares() {
-        let none =
-            workflow_start_deadline_of(CALL, Some(RunDeadline::NoDeadline)).expect("accepted");
-        assert!(matches!(none, WorkflowStartDeadline::NoDeadline));
     }
 
     #[test]
@@ -1186,15 +1175,11 @@ mod tests {
         let length = Duration::from_secs(30);
         for (chosen, expected) in [
             (None, ChildRunDeadline::OfVersion),
-            (Some(RunDeadline::NoDeadline), ChildRunDeadline::NoDeadline),
-            (
-                Some(RunDeadline::After(length)),
-                ChildRunDeadline::AfterDue(length),
-            ),
+            (Some(length), ChildRunDeadline::AfterDue(length)),
         ] {
             assert_eq!(child_run_deadline_of(CALL, chosen), Ok(expected));
         }
-        let refused = child_run_deadline_of(CALL, Some(RunDeadline::After(above_wire_range())));
+        let refused = child_run_deadline_of(CALL, Some(above_wire_range()));
         assert_eq!(code_of(refused), InvalidCallCode::DurationOutOfRange);
     }
 
@@ -1356,9 +1341,7 @@ mod tests {
             WorkflowStartDeadline::OfVersion
         ));
         assert!(request.item.retention.is_none());
-        let chosen = order_call()
-            .deadline(RunDeadline::After(Duration::from_secs(10)))
-            .priority(3);
+        let chosen = order_call().deadline(Duration::from_secs(10)).priority(3);
         let request =
             start_workflow_request(&specs(), &chosen, None, CallName::Start).expect("built");
         assert!(matches!(
@@ -1369,17 +1352,6 @@ mod tests {
             request.item.priority.map(|priority| priority.get()),
             Some(3)
         );
-    }
-
-    #[test]
-    fn a_workflow_start_with_no_deadline_over_a_version_with_a_deadline_asks_for_no_deadline() {
-        let call = order_call().deadline(RunDeadline::NoDeadline);
-        let request =
-            start_workflow_request(&specs(), &call, None, CallName::Start).expect("built");
-        assert!(matches!(
-            request.item.deadline.0,
-            WorkflowStartDeadline::NoDeadline
-        ));
     }
 
     #[test]

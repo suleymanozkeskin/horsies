@@ -164,7 +164,7 @@ def program(mode: Mode) -> Program:
     if mode.blocking:
 
         @perennial.durable_function(
-            'dur01_desk', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE, signals=(Call,),
+            'dur01_desk', version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Call,),
             other_targets=(courier,),
         )
         def desk(ctx: perennial.WorkflowContext, value: DeskIn) -> perennial.WorkflowResult[DeskOut]:
@@ -193,7 +193,7 @@ def program(mode: Mode) -> Program:
     else:
 
         @perennial.durable_function(
-            'dur01_desk', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE, signals=(Call,),
+            'dur01_desk', version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Call,),
             other_targets=(courier,),
         )
         async def desk(ctx: perennial.AsyncWorkflowContext, value: DeskIn) -> perennial.WorkflowResult[DeskOut]:

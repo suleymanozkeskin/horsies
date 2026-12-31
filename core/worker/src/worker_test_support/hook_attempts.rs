@@ -8,6 +8,7 @@ use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::value_codec::ValueCodec;
 use perennial_core_store::broker::claims::{ClaimAttemptsRequest, SkippedTaskNameIds};
 use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::test_support::registries::registration_of;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
@@ -18,7 +19,7 @@ pub(crate) async fn begin_hook_attempts(
     codec: Option<&dyn ValueCodec>,
 ) -> Vec<BegunForChild> {
     let request = ClaimAttemptsRequest {
-        worker_id: h.ids.worker_id,
+        registration: registration_of(&h.pool, h.ids.worker_id).await,
         routes: h.all_attempt_routes(),
         limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(16),
         lease: Duration::from_secs(60),

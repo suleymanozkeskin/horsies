@@ -177,7 +177,8 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
     concat!(
         "WITH w AS MATERIALIZED ( \
          SELECT worker_id FROM perennial.perennial_workers \
-         WHERE worker_id = $6 AND dead_at IS NULL AND stopped_at IS NULL \
+         WHERE worker_id = $6 AND booted_at = $18 \
+           AND dead_at IS NULL AND stopped_at IS NULL \
          FOR SHARE \
      ), \
      permit_pools AS MATERIALIZED ( \
@@ -501,6 +502,7 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
         ParameterType::Int2,      // cluster_pool_id
         ParameterType::Bool,      // only_without_permit_pools
         ParameterType::UuidArray, // $17 runs_held_by_worker
+        ParameterType::Timestamptz, // $18 booted_at
     ],
 );
 
@@ -513,7 +515,8 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
     concat!(
         "WITH w AS MATERIALIZED ( \
          SELECT worker_id FROM perennial.perennial_workers \
-         WHERE worker_id = $7 AND dead_at IS NULL AND stopped_at IS NULL \
+         WHERE worker_id = $7 AND booted_at = $19 \
+           AND dead_at IS NULL AND stopped_at IS NULL \
          FOR SHARE \
      ), \
      permit_pools AS MATERIALIZED ( \
@@ -800,6 +803,7 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
         ParameterType::Int2,      // cluster_pool_id
         ParameterType::Bool,      // only_without_permit_pools
         ParameterType::UuidArray, // $18 runs_held_by_worker
+        ParameterType::Timestamptz, // $19 booted_at
     ],
 );
 
@@ -811,7 +815,8 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
     concat!(
         "WITH w AS MATERIALIZED ( \
          SELECT worker_id FROM perennial.perennial_workers \
-         WHERE worker_id = $5 AND dead_at IS NULL AND stopped_at IS NULL \
+         WHERE worker_id = $5 AND booted_at = $16 \
+           AND dead_at IS NULL AND stopped_at IS NULL \
          FOR SHARE \
      ), \
      permit_pools AS MATERIALIZED ( \
@@ -1097,6 +1102,7 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
         ParameterType::Int2,      // cluster_pool_id
         ParameterType::Bool,      // only_without_permit_pools
         ParameterType::UuidArray, // runs_held_by_worker
+        ParameterType::Timestamptz, // $16 booted_at
     ],
 );
 
@@ -1109,7 +1115,8 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
     concat!(
         "WITH w AS MATERIALIZED ( \
          SELECT worker_id FROM perennial.perennial_workers \
-         WHERE worker_id = $6 AND dead_at IS NULL AND stopped_at IS NULL \
+         WHERE worker_id = $6 AND booted_at = $17 \
+           AND dead_at IS NULL AND stopped_at IS NULL \
          FOR SHARE \
      ), \
      permit_pools AS MATERIALIZED ( \
@@ -1362,6 +1369,7 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
         ParameterType::Int2,      // cluster_pool_id
         ParameterType::Bool,      // only_without_permit_pools
         ParameterType::UuidArray, // runs_held_by_worker
+        ParameterType::Timestamptz, // $17 booted_at
     ],
 );
 
