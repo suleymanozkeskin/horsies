@@ -1,4 +1,4 @@
-//! A run limit keyed by an input field, made by a send and by a durable step (v0.9.0): one key value takes one limit
+//! A run limit keyed by an input field, made by a send and by a durable step: one key value takes one limit
 //! key on both paths.
 
 use std::time::Duration;

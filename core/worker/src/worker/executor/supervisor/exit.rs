@@ -98,7 +98,7 @@ pub enum ChildExit {
 }
 
 impl ChildExit {
-    /// Maps this observed child exit into persisted 0.9.0 [`ExitFacts`]: a
+    /// Maps this observed child exit into persisted [`ExitFacts`]: a
     /// signal is kind 1, [`CORE_STOPPED_EXIT_CODE`] kind 2, every other exit
     /// code (the engine panic code
     /// [`crate::worker::executor::protocol::ENGINE_PANICKED_EXIT_CODE`]

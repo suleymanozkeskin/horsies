@@ -437,3 +437,35 @@ async def test_a_signal_or_start_called_again_after_a_lost_reply_delivers_the_si
     assert again.sent.delivery is perennial.SignalDelivery.DUPLICATE, again
 
     assert isinstance(first, perennial.StartedWithSignal), first
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_the_commands_on_a_task_called_again_after_a_lost_reply_answer_the_state_they_set(db_url: str) -> None:
+    name = ok_task.name
+    async with await _open(db_url) as rt:
+        tasks = rt.app.tasks
+        before = await tasks.state(name)
+        rt.lose_reply_until_give_up(perennial.CallName.RUN_TASK_ALONE)
+        lost_alone = await tasks.run_alone(name, reason='lost alone')
+        alone_again = await tasks.run_alone(name, reason='lost alone')
+        alone = await tasks.state(name)
+        rt.lose_reply_until_give_up(perennial.CallName.SHARE_TASK_AGAIN)
+        lost_share = await tasks.share_again(name, reason='lost share')
+        share_again = await tasks.share_again(name, reason='lost share')
+        after = await tasks.state(name)
+        first_alone = await tasks.run_alone(name, reason='first alone')
+        nobody = await tasks.state('sca_no_such_task')
+
+    for lost in (lost_alone, lost_share):
+        assert isinstance(lost, perennial.MaybeApplied), lost
+        _assert_same_call_reads_the_state(lost)
+    assert isinstance(alone_again, perennial.AlreadyInTargetState), alone_again
+    assert isinstance(share_again, perennial.AlreadyInTargetState), share_again
+    assert isinstance(first_alone, perennial.Applied), first_alone
+    assert before == perennial.Found(perennial.SharesProcess()), before
+    assert after == perennial.Found(perennial.SharesProcess()), after
+    assert isinstance(alone, perennial.Found) and isinstance(alone.value, perennial.RunsAlone), alone
+    assert alone.value.cause == perennial.SetByOperator(reason='lost alone'), alone
+    assert alone.value.runs_without_crash == 0, alone
+    assert isinstance(nobody, perennial.NotRead), nobody

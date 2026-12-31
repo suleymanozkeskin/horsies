@@ -27,6 +27,7 @@ column perennial_attempt_queue.queue_stripe smallint NULL NO DEFAULT
 column perennial_attempt_queue.retention_class_id smallint NOT NULL NO DEFAULT
 column perennial_attempt_queue.route_id integer NOT NULL NO DEFAULT
 column perennial_attempt_queue.run_limit_id integer NULL NO DEFAULT
+column perennial_attempt_queue.sent_alone smallint NULL NO DEFAULT
 column perennial_attempt_queue.state smallint NOT NULL NO DEFAULT
 column perennial_attempt_queue.step_seq integer NULL NO DEFAULT
 column perennial_attempt_queue.stop_cause smallint NULL NO DEFAULT
@@ -68,6 +69,7 @@ column perennial_cluster_settings.registered_by integer NOT NULL NO DEFAULT
 column perennial_cluster_settings.request_record_days smallint NOT NULL NO DEFAULT
 column perennial_cluster_settings.stored_value_limit bigint NULL NO DEFAULT
 column perennial_cluster_settings.stored_value_limit_kind smallint NOT NULL NO DEFAULT
+column perennial_cluster_settings.suspected_tasks smallint NOT NULL DEFAULT
 column perennial_cluster_settings.worker_snapshot_days smallint NOT NULL NO DEFAULT
 column perennial_error_codes.code text NOT NULL NO DEFAULT
 column perennial_error_codes.error_code_id integer NOT NULL NO DEFAULT
@@ -262,15 +264,24 @@ column perennial_signal_names.workflow_id integer NOT NULL NO DEFAULT
 column perennial_sweep_marks.deleted_below timestamp with time zone NOT NULL NO DEFAULT
 column perennial_sweep_marks.record_kind smallint NOT NULL NO DEFAULT
 column perennial_task_names.execution_mode smallint NULL NO DEFAULT
+column perennial_task_names.found_by smallint NULL NO DEFAULT
+column perennial_task_names.found_in_task_run_id uuid NULL NO DEFAULT
+column perennial_task_names.incident_streak smallint NOT NULL DEFAULT
 column perennial_task_names.kind smallint NOT NULL NO DEFAULT
 column perennial_task_names.name text NOT NULL NO DEFAULT
 column perennial_task_names.options_id integer NOT NULL NO DEFAULT
+column perennial_task_names.placed_at timestamp with time zone NULL NO DEFAULT
+column perennial_task_names.placed_reason text NULL NO DEFAULT
+column perennial_task_names.placement smallint NOT NULL DEFAULT
 column perennial_task_names.queue_id smallint NULL NO DEFAULT
 column perennial_task_names.registered_by integer NOT NULL NO DEFAULT
 column perennial_task_names.retention_class_id smallint NULL NO DEFAULT
 column perennial_task_names.run_limit_id integer NULL NO DEFAULT
 column perennial_task_names.run_limit_scope smallint NULL NO DEFAULT
+column perennial_task_names.runs_without_crash smallint NOT NULL DEFAULT
 column perennial_task_names.task_name_id integer NOT NULL NO DEFAULT
+column perennial_task_names.tests_open integer NOT NULL DEFAULT
+column perennial_task_names.tests_owed smallint NOT NULL DEFAULT
 column perennial_task_options.options bytea NOT NULL NO DEFAULT
 column perennial_task_options.options_digest uuid NOT NULL NO DEFAULT
 column perennial_task_options.options_id integer NOT NULL NO DEFAULT
@@ -685,14 +696,15 @@ constraint perennial_attempt_queue.perennial_attempt_queue_parked_by_state CHECK
 constraint perennial_attempt_queue.perennial_attempt_queue_permits_only_when_claimed_or_begun CHECK (state IN (2, 3, 5) OR (queue_stripe IS NULL AND cluster_stripe IS NULL))
 constraint perennial_attempt_queue.perennial_attempt_queue_pkey PRIMARY KEY (task_run_id)
 constraint perennial_attempt_queue.perennial_attempt_queue_priority_range CHECK (priority BETWEEN 1 AND 100)
-constraint perennial_attempt_queue.perennial_attempt_queue_row_rules CHECK (perennial_attempt_queue_row_rules(workflow_run_id, limit_key_digest, due_at, arrives_at, lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, stop_requested_at, worker_id, run_limit_id, step_seq, priority, state, attempt, claims, origin, suspect_count, failed_begins, stop_cause, queue_stripe, cluster_stripe))
+constraint perennial_attempt_queue.perennial_attempt_queue_row_rules CHECK (perennial_attempt_queue_row_rules(workflow_run_id, limit_key_digest, due_at, arrives_at, lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, stop_requested_at, worker_id, run_limit_id, step_seq, priority, state, attempt, claims, origin, suspect_count, failed_begins, stop_cause, queue_stripe, cluster_stripe, sent_alone))
+constraint perennial_attempt_queue.perennial_attempt_queue_sent_alone_known CHECK (sent_alone IN (1, 2))
 constraint perennial_attempt_queue.perennial_attempt_queue_state_known CHECK (state IN (1, 2, 3, 4, 5, 6, 7))
 constraint perennial_attempt_queue.perennial_attempt_queue_step_by_origin CHECK ((origin = 4) = (step_seq IS NOT NULL))
 constraint perennial_attempt_queue.perennial_attempt_queue_stop_by_state CHECK ((state = 5) = (stop_cause IS NOT NULL) AND (state = 5) = (stop_requested_at IS NOT NULL) AND (stop_cause IS NULL OR (stop_cause IN (3, 7) AND origin IN (1, 2, 3, 5, 6, 7, 8)) OR (stop_cause IN (4, 6) AND origin = 4)) AND (stop_requested_at IS NULL OR stop_requested_at >= begun_at))
 constraint perennial_attempt_queue.perennial_attempt_queue_worker_by_state CHECK ((state IN (2, 3, 5)) = (worker_id IS NOT NULL))
-constraint perennial_caller_commands.perennial_caller_commands_detail_length CHECK (octet_length(answer_detail) <= 32768)
+constraint perennial_caller_commands.perennial_caller_commands_detail_length CHECK (pg_catalog.octet_length(answer_detail) <= 32768)
 constraint perennial_caller_commands.perennial_caller_commands_kind_known CHECK (kind BETWEEN 1 AND 8)
-constraint perennial_caller_commands.perennial_caller_commands_payload_length CHECK (octet_length(payload) <= 268435456)
+constraint perennial_caller_commands.perennial_caller_commands_payload_length CHECK (pg_catalog.octet_length(payload) <= 268435456)
 constraint perennial_caller_commands.perennial_caller_commands_pkey PRIMARY KEY (command_id)
 constraint perennial_caller_commands.perennial_caller_commands_row_rules CHECK (perennial_caller_commands_row_rules(applied_at, kind, state, answer, payload, answer_detail))
 constraint perennial_caller_commands.perennial_caller_commands_shape_by_state CHECK ((state = 1 AND payload IS NOT NULL AND applied_at IS NULL AND answer IS NULL AND answer_detail IS NULL) OR (state = 2 AND payload IS NULL AND applied_at IS NOT NULL AND answer IS NOT NULL))
@@ -701,7 +713,7 @@ constraint perennial_child_process_incidents.perennial_child_process_incidents_m
 constraint perennial_child_process_incidents.perennial_child_process_incidents_pkey PRIMARY KEY (incident_id)
 constraint perennial_child_process_incidents.perennial_child_process_incidents_row_rules CHECK (perennial_child_process_incidents_row_rules(exit_value, execution_mode, exit_kind, suspect_count, suspects))
 constraint perennial_child_process_incidents.perennial_child_process_incidents_suspect_bounds CHECK (suspect_count BETWEEN 2 AND 1000)
-constraint perennial_child_process_incidents.perennial_child_process_incidents_suspects_length CHECK (octet_length(suspects) BETWEEN 1 AND 65536)
+constraint perennial_child_process_incidents.perennial_child_process_incidents_suspects_length CHECK (pg_catalog.octet_length(suspects) BETWEEN 1 AND 65536)
 constraint perennial_claim_routes.perennial_claim_routes_kind_known CHECK (kind IN (1, 2))
 constraint perennial_claim_routes.perennial_claim_routes_mode_known CHECK (execution_mode IN (1, 2, 3))
 constraint perennial_claim_routes.perennial_claim_routes_pkey PRIMARY KEY (route_id)
@@ -715,10 +727,11 @@ constraint perennial_client_family.perennial_client_family_pkey PRIMARY KEY (onl
 constraint perennial_cluster_settings.perennial_cluster_settings_batches_range CHECK (batches_at_once BETWEEN 0 AND 10000)
 constraint perennial_cluster_settings.perennial_cluster_settings_cluster_cap_range CHECK (cluster_cap IS NULL OR cluster_cap >= 1)
 constraint perennial_cluster_settings.perennial_cluster_settings_registered_by_fkey FOREIGN KEY (registered_by) REFERENCES perennial_workers(worker_id)
-constraint perennial_cluster_settings.perennial_cluster_settings_row_rules CHECK (perennial_cluster_settings_row_rules(stored_value_limit_kind, stored_value_limit, cluster_cap, worker_snapshot_days, incident_record_days, request_record_days, batches_at_once))
+constraint perennial_cluster_settings.perennial_cluster_settings_row_rules CHECK (perennial_cluster_settings_row_rules(stored_value_limit_kind, stored_value_limit, cluster_cap, worker_snapshot_days, incident_record_days, request_record_days, batches_at_once, suspected_tasks))
 constraint perennial_cluster_settings.perennial_cluster_settings_stored_value_limit_kind_known CHECK (stored_value_limit_kind IN (1, 2))
 constraint perennial_cluster_settings.perennial_cluster_settings_stored_value_limit_range CHECK (stored_value_limit BETWEEN 1024 AND 267386880)
 constraint perennial_cluster_settings.perennial_cluster_settings_stored_value_limit_with_its_kind CHECK ((stored_value_limit_kind = 1) = (stored_value_limit IS NOT NULL))
+constraint perennial_cluster_settings.perennial_cluster_settings_suspected_tasks_known CHECK (suspected_tasks IN (1, 2))
 constraint perennial_cluster_settings.perennial_cluster_settings_windows_range CHECK (request_record_days BETWEEN 1 AND 1825 AND worker_snapshot_days BETWEEN 1 AND 1825 AND incident_record_days BETWEEN 1 AND 1825)
 constraint perennial_error_codes.perennial_error_codes_code_key UNIQUE (code)
 constraint perennial_error_codes.perennial_error_codes_code_shape CHECK (code ~ '^[A-Z0-9_]{1,64}$')
@@ -731,10 +744,10 @@ constraint perennial_feed_leaves.perennial_feed_leaves_pkey PRIMARY KEY (lower_p
 constraint perennial_feed_leaves.perennial_feed_leaves_row_rules CHECK (perennial_feed_leaves_row_rules(lower_position, upper_position, dropped_at, state))
 constraint perennial_feed_leaves.perennial_feed_leaves_shape CHECK (lower_position >= 1 AND upper_position > lower_position AND state IN (1, 2, 3) AND (state = 3) = (dropped_at IS NOT NULL))
 constraint perennial_feed_pending.perennial_feed_pending_row_rules CHECK (perennial_feed_pending_row_rules(event_count, events))
-constraint perennial_feed_pending.perennial_feed_pending_shape CHECK (event_count BETWEEN 1 AND 1000 AND octet_length(events) BETWEEN 58 * event_count AND 2106 * event_count)
+constraint perennial_feed_pending.perennial_feed_pending_shape CHECK (event_count BETWEEN 1 AND 1000 AND pg_catalog.octet_length(events) BETWEEN 58 * event_count AND 2106 * event_count)
 constraint perennial_feed_readers.perennial_feed_readers_max_lag_range CHECK (max_lag >= interval '1 minute')
 constraint perennial_feed_readers.perennial_feed_readers_name_key UNIQUE (name)
-constraint perennial_feed_readers.perennial_feed_readers_name_length CHECK (octet_length(name) BETWEEN 1 AND 255)
+constraint perennial_feed_readers.perennial_feed_readers_name_length CHECK (pg_catalog.octet_length(name) BETWEEN 1 AND 255)
 constraint perennial_feed_readers.perennial_feed_readers_pkey PRIMARY KEY (reader_id)
 constraint perennial_feed_readers.perennial_feed_readers_row_rules CHECK (perennial_feed_readers_row_rules(max_lag, name))
 constraint perennial_graph_shapes.perennial_graph_shapes_digest_key UNIQUE (shape_digest)
@@ -759,13 +772,13 @@ constraint perennial_installation.perennial_installation_pkey PRIMARY KEY (only_
 constraint perennial_migrations.perennial_migrations_min_compatible_range CHECK (((min_compatible_version >= 1) AND (min_compatible_version <= version)))
 constraint perennial_migrations.perennial_migrations_pkey PRIMARY KEY (version)
 constraint perennial_notice_outbox.perennial_notice_outbox_pkey PRIMARY KEY (id)
-constraint perennial_operator_commands.perennial_operator_commands_answer_by_kind CHECK ((kind BETWEEN 1 AND 5 AND answer = 1) OR (kind = 9 AND answer IN (1, 2)) OR (kind IN (10, 12, 16) AND answer = 3 AND answer_detail IS NOT NULL) OR (kind IN (6, 7, 8, 11, 13, 14, 15, 17, 18, 19, 20) AND answer = 1))
-constraint perennial_operator_commands.perennial_operator_commands_detail_length CHECK (octet_length(answer_detail) <= 1024)
+constraint perennial_operator_commands.perennial_operator_commands_answer_by_kind CHECK ((kind BETWEEN 1 AND 5 AND answer = 1) OR (kind = 9 AND answer IN (1, 2)) OR (kind IN (10, 12, 16) AND answer = 3 AND answer_detail IS NOT NULL) OR (kind IN (6, 7, 8, 11, 13, 14, 15, 17, 18, 19, 20, 21, 22) AND answer = 1))
+constraint perennial_operator_commands.perennial_operator_commands_detail_length CHECK (pg_catalog.octet_length(answer_detail) <= 1024)
 constraint perennial_operator_commands.perennial_operator_commands_issuer CHECK ((issued_by_step_seq IS NULL OR issued_by_run_id IS NOT NULL) AND (issued_by_run_id IS NULL OR kind IN (1, 2, 3, 4, 5, 6, 9, 11)))
 constraint perennial_operator_commands.perennial_operator_commands_pkey PRIMARY KEY (command_id)
-constraint perennial_operator_commands.perennial_operator_commands_reason_length CHECK (octet_length(operator_reason) BETWEEN 1 AND 1024)
+constraint perennial_operator_commands.perennial_operator_commands_reason_length CHECK (pg_catalog.octet_length(operator_reason) BETWEEN 1 AND 1024)
 constraint perennial_operator_commands.perennial_operator_commands_row_rules CHECK (perennial_operator_commands_row_rules(subject_id, issued_by_run_id, subject_number, issued_by_step_seq, kind, answer, answer_detail, operator_reason))
-constraint perennial_operator_commands.perennial_operator_commands_subject_by_kind CHECK ((kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_number IS NOT NULL) AND (kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_id IS NULL))
+constraint perennial_operator_commands.perennial_operator_commands_subject_by_kind CHECK ((kind IN (7, 8) OR kind BETWEEN 13 AND 22) = (subject_number IS NOT NULL) AND (kind IN (7, 8) OR kind BETWEEN 13 AND 22) = (subject_id IS NULL))
 constraint perennial_partition_ranges.perennial_partition_ranges_bounds CHECK (lower_id < upper_id)
 constraint perennial_partition_ranges.perennial_partition_ranges_class_fkey FOREIGN KEY (retention_class_id) REFERENCES perennial_retention_classes(retention_class_id)
 constraint perennial_partition_ranges.perennial_partition_ranges_closed_by_state CHECK ((state IN (1, 5)) = (closed_at IS NULL) AND (state <> 1 OR purged_at IS NULL) AND (state <> 5 OR purged_at IS NOT NULL) AND (state = 4) = (dropped_at IS NOT NULL))
@@ -787,7 +800,7 @@ constraint perennial_queue_permit_stripes.perennial_queue_permit_stripes_pkey PR
 constraint perennial_queue_permit_stripes.perennial_queue_permit_stripes_pool_fkey FOREIGN KEY (pool_id) REFERENCES perennial_queue_permit_pools(pool_id)
 constraint perennial_queue_permit_stripes.perennial_queue_permit_stripes_row_rules CHECK (perennial_queue_permit_stripes_row_rules(capacity, free))
 constraint perennial_queues.perennial_queues_name_key UNIQUE (name)
-constraint perennial_queues.perennial_queues_name_length CHECK (octet_length(name) BETWEEN 1 AND 255)
+constraint perennial_queues.perennial_queues_name_length CHECK (pg_catalog.octet_length(name) BETWEEN 1 AND 255)
 constraint perennial_queues.perennial_queues_permit_cap_kind_known CHECK (permit_cap_kind IN (1, 2))
 constraint perennial_queues.perennial_queues_pkey PRIMARY KEY (queue_id)
 constraint perennial_queues.perennial_queues_priority_range CHECK (priority BETWEEN 1 AND 100)
@@ -796,7 +809,7 @@ constraint perennial_retention_classes.perennial_retention_classes_family_known 
 constraint perennial_retention_classes.perennial_retention_classes_identity UNIQUE NULLS NOT DISTINCT (family, period_days)
 constraint perennial_retention_classes.perennial_retention_classes_pkey PRIMARY KEY (retention_class_id)
 constraint perennial_retention_classes.perennial_retention_classes_row_rules CHECK (perennial_retention_classes_row_rules(family, kind, period_days, leaf_days))
-constraint perennial_retention_classes.perennial_retention_classes_shape_by_kind CHECK ((kind = 1 AND period_days IS NOT NULL AND period_days BETWEEN 1 AND 18250 AND leaf_days IS NOT NULL AND leaf_days = greatest(1, ceil(period_days / 16.0))::smallint) OR (kind = 2 AND period_days IS NULL AND leaf_days IS NULL))
+constraint perennial_retention_classes.perennial_retention_classes_shape_by_kind CHECK ((kind = 1 AND period_days IS NOT NULL AND period_days BETWEEN 1 AND 18250 AND leaf_days IS NOT NULL AND leaf_days = greatest(1, pg_catalog.ceil(period_days::numeric / 16.0))::smallint) OR (kind = 2 AND period_days IS NULL AND leaf_days IS NULL))
 constraint perennial_route_priorities.perennial_route_priorities_pkey PRIMARY KEY (route_id, priority)
 constraint perennial_route_priorities.perennial_route_priorities_priority_range CHECK (priority BETWEEN 1 AND 100)
 constraint perennial_route_priorities.perennial_route_priorities_route_fkey FOREIGN KEY (route_id) REFERENCES perennial_claim_routes(route_id)
@@ -825,10 +838,10 @@ constraint perennial_run_limit_waiters.perennial_run_limit_waiters_row_rules CHE
 constraint perennial_run_limit_waiters.perennial_run_limit_waiters_subject_key UNIQUE (subject_id)
 constraint perennial_run_limits.perennial_run_limits_id_scope_key UNIQUE (run_limit_id, scope)
 constraint perennial_run_limits.perennial_run_limits_initial_max_open_range CHECK (initial_max_open BETWEEN 1 AND 10000)
-constraint perennial_run_limits.perennial_run_limits_key_field_length CHECK (key_field IS NULL OR octet_length(key_field) BETWEEN 1 AND 255)
+constraint perennial_run_limits.perennial_run_limits_key_field_length CHECK (key_field IS NULL OR pg_catalog.octet_length(key_field) BETWEEN 1 AND 255)
 constraint perennial_run_limits.perennial_run_limits_max_open_range CHECK (max_open BETWEEN 1 AND 10000)
 constraint perennial_run_limits.perennial_run_limits_name_key UNIQUE (name)
-constraint perennial_run_limits.perennial_run_limits_name_length CHECK (octet_length(name) BETWEEN 1 AND 255)
+constraint perennial_run_limits.perennial_run_limits_name_length CHECK (pg_catalog.octet_length(name) BETWEEN 1 AND 255)
 constraint perennial_run_limits.perennial_run_limits_pkey PRIMARY KEY (run_limit_id)
 constraint perennial_run_limits.perennial_run_limits_reuse_from_matches_reuse CHECK ((place_reuse_after IS NULL) = (place_reuse_from IS NULL) AND (place_reuse_from IS NULL OR place_reuse_from IN (1, 2)))
 constraint perennial_run_limits.perennial_run_limits_reuse_range CHECK (place_reuse_after IS NULL OR place_reuse_after > interval '0')
@@ -839,21 +852,21 @@ constraint perennial_schedule_definitions.perennial_schedule_definitions_class_f
 constraint perennial_schedule_definitions.perennial_schedule_definitions_name_fkey FOREIGN KEY (schedule_name_id) REFERENCES perennial_schedule_names(schedule_name_id)
 constraint perennial_schedule_definitions.perennial_schedule_definitions_pkey PRIMARY KEY (schedule_name_id)
 constraint perennial_schedule_definitions.perennial_schedule_definitions_row_rules CHECK (perennial_schedule_definitions_row_rules(command_id, deadline_after, task_name_id, workflow_id, workflow_version, catch_up, priority, owner, target_kind, input, pattern, time_zone, schedule_set))
-constraint perennial_schedule_definitions.perennial_schedule_definitions_shape CHECK (owner IN (1, 2) AND target_kind IN (1, 2) AND (owner = 2) = (command_id IS NOT NULL) AND (owner = 1) = (schedule_set IS NOT NULL) AND (schedule_set IS NULL OR octet_length(schedule_set) BETWEEN 1 AND 255) AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL) AND (target_kind = 2) = (workflow_version IS NOT NULL) AND (workflow_version IS NULL OR workflow_version >= 1) AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100)) AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval '0')) AND catch_up >= 1 AND octet_length(pattern) BETWEEN 1 AND 8192 AND octet_length(time_zone) BETWEEN 1 AND 64 AND octet_length(input) <= 267386880)
+constraint perennial_schedule_definitions.perennial_schedule_definitions_shape CHECK (owner IN (1, 2) AND target_kind IN (1, 2) AND (owner = 2) = (command_id IS NOT NULL) AND (owner = 1) = (schedule_set IS NOT NULL) AND (schedule_set IS NULL OR pg_catalog.octet_length(schedule_set) BETWEEN 1 AND 255) AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL) AND (target_kind = 2) = (workflow_version IS NOT NULL) AND (workflow_version IS NULL OR workflow_version >= 1) AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100)) AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval '0')) AND catch_up >= 1 AND pg_catalog.octet_length(pattern) BETWEEN 1 AND 8192 AND pg_catalog.octet_length(time_zone) BETWEEN 1 AND 64 AND pg_catalog.octet_length(input) <= 267386880)
 constraint perennial_schedule_definitions.perennial_schedule_definitions_task_fkey FOREIGN KEY (task_name_id) REFERENCES perennial_task_names(task_name_id)
 constraint perennial_schedule_definitions.perennial_schedule_definitions_workflow_fkey FOREIGN KEY (workflow_id) REFERENCES perennial_workflows(workflow_id)
 constraint perennial_schedule_fire_refusals.perennial_schedule_fire_refusals_name_fkey FOREIGN KEY (schedule_name_id) REFERENCES perennial_schedule_names(schedule_name_id)
 constraint perennial_schedule_fire_refusals.perennial_schedule_fire_refusals_pkey PRIMARY KEY (schedule_name_id, fire_time)
 constraint perennial_schedule_fire_refusals.perennial_schedule_fire_refusals_row_rules CHECK (perennial_schedule_fire_refusals_row_rules(skipped_before, refusal_cause))
 constraint perennial_schedule_fire_refusals.perennial_schedule_fire_refusals_shape CHECK (refusal_cause BETWEEN 1 AND 8 AND skipped_before >= 0)
-constraint perennial_schedule_names.perennial_schedule_names_name_length CHECK (octet_length(name) BETWEEN 1 AND 255)
+constraint perennial_schedule_names.perennial_schedule_names_name_length CHECK (pg_catalog.octet_length(name) BETWEEN 1 AND 255)
 constraint perennial_schedule_names.perennial_schedule_names_pkey PRIMARY KEY (schedule_name_id)
 constraint perennial_schedule_names.perennial_schedule_names_row_rules CHECK (perennial_schedule_names_row_rules(name))
-constraint perennial_schedule_sets.perennial_schedule_sets_name_length CHECK (octet_length(name) BETWEEN 1 AND 255)
+constraint perennial_schedule_sets.perennial_schedule_sets_name_length CHECK (pg_catalog.octet_length(name) BETWEEN 1 AND 255)
 constraint perennial_schedule_sets.perennial_schedule_sets_pkey PRIMARY KEY (name)
 constraint perennial_schedule_sets.perennial_schedule_sets_registered_by_fkey FOREIGN KEY (registered_by) REFERENCES perennial_workers(worker_id)
 constraint perennial_schedule_sets.perennial_schedule_sets_row_rules CHECK (perennial_schedule_sets_row_rules(name))
-constraint perennial_schedule_state.perennial_schedule_state_config_hash_length CHECK (octet_length(config_hash) = 32)
+constraint perennial_schedule_state.perennial_schedule_state_config_hash_length CHECK (pg_catalog.octet_length(config_hash) = 32)
 constraint perennial_schedule_state.perennial_schedule_state_fire_count_nonnegative CHECK (fire_count >= 0)
 constraint perennial_schedule_state.perennial_schedule_state_last_fire_fields CHECK ((last_fire_at IS NULL) = (last_fire_subject_id IS NULL) AND (last_fire_at IS NULL) = (fire_count = 0))
 constraint perennial_schedule_state.perennial_schedule_state_name_fkey FOREIGN KEY (schedule_name_id) REFERENCES perennial_schedule_names(schedule_name_id)
@@ -864,7 +877,7 @@ constraint perennial_schedule_state.perennial_schedule_state_skipped_nonnegative
 constraint perennial_signal_names.perennial_signal_names_buffer_range CHECK (buffer_limit BETWEEN 1 AND 10000)
 constraint perennial_signal_names.perennial_signal_names_identity UNIQUE (workflow_id, name)
 constraint perennial_signal_names.perennial_signal_names_match_key_rule_known CHECK (match_key_rule IN (1, 2))
-constraint perennial_signal_names.perennial_signal_names_name_length CHECK (octet_length(name) BETWEEN 1 AND 255)
+constraint perennial_signal_names.perennial_signal_names_name_length CHECK (pg_catalog.octet_length(name) BETWEEN 1 AND 255)
 constraint perennial_signal_names.perennial_signal_names_pkey PRIMARY KEY (signal_name_id)
 constraint perennial_signal_names.perennial_signal_names_row_rules CHECK (perennial_signal_names_row_rules(buffer_limit, match_key_rule, name))
 constraint perennial_signal_names.perennial_signal_names_workflow_fkey FOREIGN KEY (workflow_id) REFERENCES perennial_workflows(workflow_id)
@@ -874,13 +887,15 @@ constraint perennial_sweep_marks.perennial_sweep_marks_pkey PRIMARY KEY (record_
 constraint perennial_sweep_marks.perennial_sweep_marks_row_rules CHECK (perennial_sweep_marks_row_rules(deleted_below, record_kind))
 constraint perennial_task_names.perennial_task_names_mode_known CHECK (execution_mode IN (1, 2, 3))
 constraint perennial_task_names.perennial_task_names_name_key UNIQUE (name)
-constraint perennial_task_names.perennial_task_names_name_length CHECK (octet_length(name) BETWEEN 1 AND 255)
+constraint perennial_task_names.perennial_task_names_name_length CHECK (pg_catalog.octet_length(name) BETWEEN 1 AND 255)
 constraint perennial_task_names.perennial_task_names_options_fkey FOREIGN KEY (options_id) REFERENCES perennial_task_options(options_id)
 constraint perennial_task_names.perennial_task_names_pkey PRIMARY KEY (task_name_id)
+constraint perennial_task_names.perennial_task_names_placement_counts CHECK (tests_owed BETWEEN 0 AND 32 AND (placement = 2 OR tests_owed = 0) AND tests_open >= 0 AND incident_streak BETWEEN 0 AND 6 AND runs_without_crash >= 0 AND (placement = 3 OR runs_without_crash = 0))
+constraint perennial_task_names.perennial_task_names_placement_facts CHECK (placement IN (1, 2, 3, 4) AND (placement = 1 OR kind = 1) AND (placement = 1) = (placed_at IS NULL) AND (placement = 3) = (found_by IS NOT NULL) AND (placement = 3) = (found_in_task_run_id IS NOT NULL) AND (found_by IS NULL OR found_by IN (1, 2, 3)) AND (placement = 4) = (placed_reason IS NOT NULL) AND (placed_reason IS NULL OR pg_catalog.octet_length(placed_reason) BETWEEN 1 AND 1024))
 constraint perennial_task_names.perennial_task_names_queue_fkey FOREIGN KEY (queue_id) REFERENCES perennial_queues(queue_id)
 constraint perennial_task_names.perennial_task_names_registered_by_fkey FOREIGN KEY (registered_by) REFERENCES perennial_workers(worker_id)
 constraint perennial_task_names.perennial_task_names_retention_class_fkey FOREIGN KEY (retention_class_id) REFERENCES perennial_retention_classes(retention_class_id)
-constraint perennial_task_names.perennial_task_names_row_rules CHECK (perennial_task_names_row_rules(run_limit_id, queue_id, kind, execution_mode, run_limit_scope, name, retention_class_id))
+constraint perennial_task_names.perennial_task_names_row_rules CHECK (perennial_task_names_row_rules(run_limit_id, queue_id, kind, execution_mode, run_limit_scope, name, retention_class_id, placement, tests_owed, tests_open, incident_streak, runs_without_crash, found_by, found_in_task_run_id, placed_at, placed_reason))
 constraint perennial_task_names.perennial_task_names_run_limit_fkey FOREIGN KEY (run_limit_id, run_limit_scope) REFERENCES perennial_run_limits(run_limit_id, scope)
 constraint perennial_task_names.perennial_task_names_run_limit_shape CHECK ((run_limit_id IS NULL) = (run_limit_scope IS NULL) AND (run_limit_scope IS NULL OR (run_limit_scope IN (1, 2, 3) AND kind = 1)))
 constraint perennial_task_names.perennial_task_names_shape_by_kind CHECK (kind IN (1, 2) AND (kind = 1) = (queue_id IS NOT NULL) AND (kind = 1) = (execution_mode IS NOT NULL) AND (kind = 1) = (retention_class_id IS NOT NULL))
@@ -893,33 +908,33 @@ constraint perennial_task_run_ends.perennial_task_run_ends_code_by_outcome CHECK
 constraint perennial_task_run_ends.perennial_task_run_ends_ended_by_known CHECK (ended_by BETWEEN 1 AND 10)
 constraint perennial_task_run_ends.perennial_task_run_ends_ended_how_known CHECK (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27, 31))
 constraint perennial_task_run_ends.perennial_task_run_ends_error_data_by_outcome CHECK (error_data IS NULL OR outcome = 2)
-constraint perennial_task_run_ends.perennial_task_run_ends_error_data_length CHECK (octet_length(error_data) <= 268435456)
+constraint perennial_task_run_ends.perennial_task_run_ends_error_data_length CHECK (pg_catalog.octet_length(error_data) <= 268435456)
 constraint perennial_task_run_ends.perennial_task_run_ends_exit_by_seat_end CHECK ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how IS NULL OR ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25))))
 constraint perennial_task_run_ends.perennial_task_run_ends_expiry_never_began CHECK ((ended_by = 5) = (outcome = 4) AND (outcome <> 4 OR final_attempt IS NULL))
 constraint perennial_task_run_ends.perennial_task_run_ends_message_by_outcome CHECK (error_message IS NULL OR outcome <> 1)
-constraint perennial_task_run_ends.perennial_task_run_ends_message_length CHECK (octet_length(error_message) <= 65536)
+constraint perennial_task_run_ends.perennial_task_run_ends_message_length CHECK (pg_catalog.octet_length(error_message) <= 65536)
 constraint perennial_task_run_ends.perennial_task_run_ends_origin_known CHECK (origin BETWEEN 1 AND 8)
 constraint perennial_task_run_ends.perennial_task_run_ends_outcome_known CHECK (outcome IN (1, 2, 3, 4))
 constraint perennial_task_run_ends.perennial_task_run_ends_pkey PRIMARY KEY (task_run_id, retention_class_id)
 constraint perennial_task_run_ends.perennial_task_run_ends_refused_never_began CHECK (ended_by <> 8 OR final_attempt IS NULL)
 constraint perennial_task_run_ends.perennial_task_run_ends_result_by_outcome CHECK (result IS NULL OR outcome = 1)
-constraint perennial_task_run_ends.perennial_task_run_ends_result_length CHECK (octet_length(result) <= 267386880)
+constraint perennial_task_run_ends.perennial_task_run_ends_result_length CHECK (pg_catalog.octet_length(result) <= 267386880)
 constraint perennial_task_run_ends.perennial_task_run_ends_row_rules CHECK (perennial_task_run_ends_row_rules(ended_at, claimed_at, began_at, claim_generation, worker_id, error_code_id, exit_value, final_attempt, claims, ended_how, exit_kind, outcome, ended_by, origin, error_message, result, error_data))
 constraint perennial_task_run_ends.perennial_task_run_ends_stop_ends_cancelled CHECK ((ended_by NOT IN (3, 4, 6, 7, 8) OR outcome = 3) AND (ended_how IS NULL OR ended_how <> 20 OR ended_by IN (3, 4, 6, 7)))
 constraint perennial_task_run_ends.perennial_task_run_ends_unbegun_never_began CHECK (ended_by NOT IN (9, 10) OR (outcome = 2 AND final_attempt IS NULL))
 constraint perennial_task_run_ends.perennial_task_run_ends_worker_end_names_attempt CHECK (ended_by NOT IN (1, 2) OR final_attempt IS NOT NULL)
 constraint perennial_task_run_output.perennial_task_run_output_pkey PRIMARY KEY (task_run_id, attempt, seq, retention_class_id)
 constraint perennial_task_run_output.perennial_task_run_output_row_rules CHECK (perennial_task_run_output_row_rules(bytes_through, seq, attempt, kind, data))
-constraint perennial_task_run_output.perennial_task_run_output_shape CHECK (kind IN (1, 2) AND attempt BETWEEN 1 AND 32767 AND seq >= 1 AND (kind = 1) = (data IS NOT NULL) AND (data IS NULL OR octet_length(data) BETWEEN 1 AND 65537) AND bytes_through >= 0)
+constraint perennial_task_run_output.perennial_task_run_output_shape CHECK (kind IN (1, 2) AND attempt BETWEEN 1 AND 32767 AND seq >= 1 AND (kind = 1) = (data IS NOT NULL) AND (data IS NULL OR pg_catalog.octet_length(data) BETWEEN 1 AND 65537) AND bytes_through >= 0)
 constraint perennial_task_run_published_values.perennial_task_run_published_values_pkey PRIMARY KEY (task_run_id, value_name_id, retention_class_id)
 constraint perennial_task_run_published_values.perennial_task_run_published_values_row_rules CHECK (perennial_task_run_published_values_row_rules(value_name_id, publish_count, attempt, value))
-constraint perennial_task_run_published_values.perennial_task_run_published_values_shape CHECK (publish_count >= 1 AND attempt BETWEEN 1 AND 32767 AND value_name_id > 0 AND octet_length(value) <= 267386880)
+constraint perennial_task_run_published_values.perennial_task_run_published_values_shape CHECK (publish_count >= 1 AND attempt BETWEEN 1 AND 32767 AND value_name_id > 0 AND pg_catalog.octet_length(value) <= 267386880)
 constraint perennial_task_run_superseded_attempts.perennial_task_run_superseded_attempts_attempt_range CHECK (attempt BETWEEN 1 AND 32766 AND claims >= 1)
 constraint perennial_task_run_superseded_attempts.perennial_task_run_superseded_attempts_ended_by_known CHECK (ended_by IN (1, 2))
 constraint perennial_task_run_superseded_attempts.perennial_task_run_superseded_attempts_ended_how_known CHECK (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25, 27, 31))
-constraint perennial_task_run_superseded_attempts.perennial_task_run_superseded_attempts_error_data_length CHECK (octet_length(error_data) <= 268435456)
+constraint perennial_task_run_superseded_attempts.perennial_task_run_superseded_attempts_error_data_length CHECK (pg_catalog.octet_length(error_data) <= 268435456)
 constraint perennial_task_run_superseded_attempts.perennial_task_run_superseded_attempts_exit_by_seat_end CHECK ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25))))
-constraint perennial_task_run_superseded_attempts.perennial_task_run_superseded_attempts_message_length CHECK (octet_length(error_message) <= 65536)
+constraint perennial_task_run_superseded_attempts.perennial_task_run_superseded_attempts_message_length CHECK (pg_catalog.octet_length(error_message) <= 65536)
 constraint perennial_task_run_superseded_attempts.perennial_task_run_superseded_attempts_pkey PRIMARY KEY (task_run_id, attempt, retention_class_id)
 constraint perennial_task_run_superseded_attempts.perennial_task_run_superseded_attempts_row_rules CHECK (perennial_task_run_superseded_attempts_row_rules(claimed_at, began_at, ended_at, retry_due_at, exit_value, attempt, claims, ended_how, exit_kind, ended_by, error_message, error_data))
 constraint perennial_task_run_superseded_attempts.perennial_task_run_superseded_attempts_times CHECK (claimed_at <= began_at AND began_at <= ended_at AND ended_at <= retry_due_at)
@@ -928,11 +943,11 @@ constraint perennial_task_runs.perennial_task_runs_deadline_after_due CHECK (dea
 constraint perennial_task_runs.perennial_task_runs_deadline_scope CHECK ((deadline IS NULL) = (deadline_scope IS NULL) AND (deadline_scope IS NULL OR deadline_scope IN (1, 2)))
 constraint perennial_task_runs.perennial_task_runs_fire_by_origin CHECK ((origin = 2) = (fired_by IS NOT NULL) AND (origin = 2) = (skipped_before IS NOT NULL) AND (fired_by IS NULL OR fired_by IN (1, 2)) AND (fired_by IS NOT NULL AND fired_by = 2) = (fire_command_id IS NOT NULL) AND (skipped_before IS NULL OR skipped_before >= 0))
 constraint perennial_task_runs.perennial_task_runs_hook_index_by_origin CHECK ((hook_index IS NOT NULL) = (origin IN (5, 6)) AND (hook_index IS NULL OR hook_index BETWEEN 1 AND 8))
-constraint perennial_task_runs.perennial_task_runs_input_length CHECK (octet_length(input) <= 267386880)
+constraint perennial_task_runs.perennial_task_runs_input_length CHECK (pg_catalog.octet_length(input) <= 267386880)
 constraint perennial_task_runs.perennial_task_runs_invocation_by_origin CHECK (invocation = 1 OR origin = 4)
 constraint perennial_task_runs.perennial_task_runs_invocation_known CHECK (invocation IN (1, 2, 3))
 constraint perennial_task_runs.perennial_task_runs_key_by_origin CHECK (key_digest IS NULL OR origin IN (1, 3, 7, 8))
-constraint perennial_task_runs.perennial_task_runs_key_text_pair CHECK ((key_text IS NULL) = (key_digest IS NULL) AND (key_text IS NULL OR octet_length(key_text) BETWEEN 1 AND 1024))
+constraint perennial_task_runs.perennial_task_runs_key_text_pair CHECK ((key_text IS NULL) = (key_digest IS NULL) AND (key_text IS NULL OR pg_catalog.octet_length(key_text) BETWEEN 1 AND 1024))
 constraint perennial_task_runs.perennial_task_runs_limit_pair CHECK ((run_limit_id IS NULL) = (limit_key_digest IS NULL))
 constraint perennial_task_runs.perennial_task_runs_max_attempts_range CHECK (max_attempts BETWEEN 1 AND 32767)
 constraint perennial_task_runs.perennial_task_runs_origin_known CHECK (origin BETWEEN 1 AND 8)
@@ -946,10 +961,10 @@ constraint perennial_task_runs.perennial_task_runs_row_rules CHECK (perennial_ta
 constraint perennial_task_runs.perennial_task_runs_schedule_by_origin CHECK ((schedule_name_id IS NOT NULL) = (origin = 2))
 constraint perennial_task_runs.perennial_task_runs_sent_by_shape CHECK ((origin = 7 AND sent_by_workflow_run_id IS NOT NULL AND sent_by_step_seq IS NOT NULL) OR (origin = 8 AND sent_by_workflow_run_id IS NOT NULL AND sent_by_step_seq IS NULL) OR (origin = 3 AND (sent_by_workflow_run_id IS NULL) = (sent_by_step_seq IS NULL)) OR (origin IN (1, 2, 4, 5, 6) AND sent_by_workflow_run_id IS NULL AND sent_by_step_seq IS NULL))
 constraint perennial_task_runs.perennial_task_runs_step_by_origin CHECK ((step_seq IS NOT NULL) = (origin IN (4, 5)))
-constraint perennial_task_runs.perennial_task_runs_trace_carrier_length CHECK (octet_length(trace_carrier) <= 4096)
+constraint perennial_task_runs.perennial_task_runs_trace_carrier_length CHECK (pg_catalog.octet_length(trace_carrier) <= 4096)
 constraint perennial_task_runs.perennial_task_runs_trace_pair CHECK ((trace_carrier IS NULL) = (trace_id IS NULL))
 constraint perennial_value_names.perennial_value_names_identity UNIQUE NULLS NOT DISTINCT (owner_kind, workflow_id, task_name_id, name)
-constraint perennial_value_names.perennial_value_names_name_length CHECK (octet_length(name) BETWEEN 1 AND 255)
+constraint perennial_value_names.perennial_value_names_name_length CHECK (pg_catalog.octet_length(name) BETWEEN 1 AND 255)
 constraint perennial_value_names.perennial_value_names_owner CHECK (owner_kind IN (1, 2) AND (owner_kind = 1) = (task_name_id IS NOT NULL) AND (owner_kind = 2) = (workflow_id IS NOT NULL))
 constraint perennial_value_names.perennial_value_names_pkey PRIMARY KEY (value_name_id)
 constraint perennial_value_names.perennial_value_names_row_rules CHECK (perennial_value_names_row_rules(workflow_id, task_name_id, owner_kind, name))
@@ -968,15 +983,15 @@ constraint perennial_wake_up_queue.perennial_wake_up_queue_priority_range CHECK 
 constraint perennial_wake_up_queue.perennial_wake_up_queue_row_rules CHECK (perennial_wake_up_queue_row_rules(limit_key_digest, due_at, arrives_at, claimed_at, parked_at, claim_generation, limit_wait_seq, deadline, worker_id, run_limit_id, priority, state, queue_stripe, cluster_stripe))
 constraint perennial_wake_up_queue.perennial_wake_up_queue_state_known CHECK (state IN (1, 2, 6, 7))
 constraint perennial_wake_up_queue.perennial_wake_up_queue_worker_by_state CHECK ((state = 2) = (worker_id IS NOT NULL))
-constraint perennial_worker_states.perennial_worker_states_app_databases_list CHECK (array_ndims(app_databases_without_listen) IS NOT DISTINCT FROM (CASE WHEN cardinality(app_databases_without_listen) = 0 THEN NULL ELSE 1 END) AND cardinality(app_databases_without_listen) <= 64 AND array_position(app_databases_without_listen, NULL) IS NULL AND array_ndims(app_databases_without_listen_since) IS NOT DISTINCT FROM (CASE WHEN cardinality(app_databases_without_listen_since) = 0 THEN NULL ELSE 1 END) AND cardinality(app_databases_without_listen_since) = cardinality(app_databases_without_listen) AND array_position(app_databases_without_listen_since, NULL) IS NULL)
-constraint perennial_worker_states.perennial_worker_states_child_drain_clocks CHECK (array_ndims(child_drain_started_at) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_drain_started_at) = 0 THEN NULL ELSE 1 END) AND array_ndims(child_drain_deadline) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_drain_deadline) = 0 THEN NULL ELSE 1 END) AND cardinality(child_drain_started_at) = cardinality(array_positions(child_states, 2::smallint)) AND cardinality(child_drain_deadline) = cardinality(child_drain_started_at) AND array_position(child_drain_started_at, NULL) IS NULL AND array_position(child_drain_deadline, NULL) IS NULL)
-constraint perennial_worker_states.perennial_worker_states_child_list CHECK (array_ndims(child_pids) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_pids) = 0 THEN NULL ELSE 1 END) AND cardinality(child_pids) <= 64 AND cardinality(child_pids) <= child_process_count AND cardinality(child_modes) = cardinality(child_pids) AND cardinality(child_states) = cardinality(child_pids) AND cardinality(child_occupants) = cardinality(child_pids) AND cardinality(child_stuck) = cardinality(child_pids) AND array_position(child_pids, NULL) IS NULL AND array_position(child_modes, NULL) IS NULL AND array_position(child_states, NULL) IS NULL AND array_position(child_occupants, NULL) IS NULL AND array_position(child_stuck, NULL) IS NULL AND child_modes <@ ARRAY[1, 2, 3]::smallint[] AND child_states <@ ARRAY[1, 2, 3, 4]::smallint[] AND 0 <= ALL (child_occupants) AND 1000 >= ALL (child_occupants) AND 0 <= ALL (child_stuck))
+constraint perennial_worker_states.perennial_worker_states_app_databases_list CHECK (pg_catalog.array_ndims(app_databases_without_listen) IS NOT DISTINCT FROM (CASE WHEN pg_catalog.cardinality(app_databases_without_listen) = 0 THEN NULL ELSE 1 END) AND pg_catalog.cardinality(app_databases_without_listen) <= 64 AND pg_catalog.array_position(app_databases_without_listen, NULL) IS NULL AND pg_catalog.array_ndims(app_databases_without_listen_since) IS NOT DISTINCT FROM (CASE WHEN pg_catalog.cardinality(app_databases_without_listen_since) = 0 THEN NULL ELSE 1 END) AND pg_catalog.cardinality(app_databases_without_listen_since) = pg_catalog.cardinality(app_databases_without_listen) AND pg_catalog.array_position(app_databases_without_listen_since, NULL) IS NULL)
+constraint perennial_worker_states.perennial_worker_states_child_drain_clocks CHECK (pg_catalog.array_ndims(child_drain_started_at) IS NOT DISTINCT FROM (CASE WHEN pg_catalog.cardinality(child_drain_started_at) = 0 THEN NULL ELSE 1 END) AND pg_catalog.array_ndims(child_drain_deadline) IS NOT DISTINCT FROM (CASE WHEN pg_catalog.cardinality(child_drain_deadline) = 0 THEN NULL ELSE 1 END) AND pg_catalog.cardinality(child_drain_started_at) = pg_catalog.cardinality(pg_catalog.array_positions(child_states, 2::smallint)) AND pg_catalog.cardinality(child_drain_deadline) = pg_catalog.cardinality(child_drain_started_at) AND pg_catalog.array_position(child_drain_started_at, NULL) IS NULL AND pg_catalog.array_position(child_drain_deadline, NULL) IS NULL)
+constraint perennial_worker_states.perennial_worker_states_child_list CHECK (pg_catalog.array_ndims(child_pids) IS NOT DISTINCT FROM (CASE WHEN pg_catalog.cardinality(child_pids) = 0 THEN NULL ELSE 1 END) AND pg_catalog.cardinality(child_pids) <= 64 AND pg_catalog.cardinality(child_pids) <= child_process_count AND pg_catalog.cardinality(child_modes) = pg_catalog.cardinality(child_pids) AND pg_catalog.cardinality(child_states) = pg_catalog.cardinality(child_pids) AND pg_catalog.cardinality(child_occupants) = pg_catalog.cardinality(child_pids) AND pg_catalog.cardinality(child_stuck) = pg_catalog.cardinality(child_pids) AND pg_catalog.array_position(child_pids, NULL) IS NULL AND pg_catalog.array_position(child_modes, NULL) IS NULL AND pg_catalog.array_position(child_states, NULL) IS NULL AND pg_catalog.array_position(child_occupants, NULL) IS NULL AND pg_catalog.array_position(child_stuck, NULL) IS NULL AND child_modes OPERATOR(pg_catalog.<@) ARRAY[1, 2, 3]::smallint[] AND child_states OPERATOR(pg_catalog.<@) ARRAY[1, 2, 3, 4]::smallint[] AND 0 <= ALL (child_occupants) AND 1000 >= ALL (child_occupants) AND 0 <= ALL (child_stuck))
 constraint perennial_worker_states.perennial_worker_states_counts CHECK (attempts_running >= 0 AND attempts_claimed >= 0 AND wake_ups_running >= 0 AND seats_isolated >= 0 AND seats_shared_async >= 0 AND seats_shared_thread >= 0 AND seats_down >= 0 AND child_process_count >= 0 AND tasks_without_body_count >= 0 AND (memory_bytes IS NULL OR memory_bytes >= 0) AND (children_memory_bytes IS NULL OR children_memory_bytes >= 0) AND (cpu_millicores IS NULL OR cpu_millicores >= 0) AND (children_cpu_millicores IS NULL OR children_cpu_millicores >= 0))
 constraint perennial_worker_states.perennial_worker_states_handler_child_known CHECK (handler_child_state BETWEEN 1 AND 4)
-constraint perennial_worker_states.perennial_worker_states_names CHECK (octet_length(hostname) BETWEEN 1 AND 255 AND (profile_name IS NULL OR octet_length(profile_name) BETWEEN 1 AND 255))
-constraint perennial_worker_states.perennial_worker_states_queues_list CHECK (array_ndims(queue_ids) IS NOT DISTINCT FROM (CASE WHEN cardinality(queue_ids) = 0 THEN NULL ELSE 1 END) AND cardinality(queue_ids) <= 100 AND array_position(queue_ids, NULL) IS NULL)
+constraint perennial_worker_states.perennial_worker_states_names CHECK (pg_catalog.octet_length(hostname) BETWEEN 1 AND 255 AND (profile_name IS NULL OR pg_catalog.octet_length(profile_name) BETWEEN 1 AND 255))
+constraint perennial_worker_states.perennial_worker_states_queues_list CHECK (pg_catalog.array_ndims(queue_ids) IS NOT DISTINCT FROM (CASE WHEN pg_catalog.cardinality(queue_ids) = 0 THEN NULL ELSE 1 END) AND pg_catalog.cardinality(queue_ids) <= 100 AND pg_catalog.array_position(queue_ids, NULL) IS NULL)
 constraint perennial_worker_states.perennial_worker_states_row_rules CHECK (perennial_worker_states_row_rules(memory_bytes, children_memory_bytes, cpu_millicores, children_cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, seats_isolated, seats_shared_async, seats_shared_thread, seats_down, child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, child_pids, child_modes, child_states, child_occupants, child_stuck, child_drain_started_at, child_drain_deadline, tasks_without_body, hostname, profile_name, app_databases_without_listen, app_databases_without_listen_since))
-constraint perennial_worker_states.perennial_worker_states_tasks_without_body_list CHECK (array_ndims(tasks_without_body) IS NOT DISTINCT FROM (CASE WHEN cardinality(tasks_without_body) = 0 THEN NULL ELSE 1 END) AND cardinality(tasks_without_body) <= 64 AND cardinality(tasks_without_body) <= tasks_without_body_count AND array_position(tasks_without_body, NULL) IS NULL)
+constraint perennial_worker_states.perennial_worker_states_tasks_without_body_list CHECK (pg_catalog.array_ndims(tasks_without_body) IS NOT DISTINCT FROM (CASE WHEN pg_catalog.cardinality(tasks_without_body) = 0 THEN NULL ELSE 1 END) AND pg_catalog.cardinality(tasks_without_body) <= 64 AND pg_catalog.cardinality(tasks_without_body) <= tasks_without_body_count AND pg_catalog.array_position(tasks_without_body, NULL) IS NULL)
 constraint perennial_worker_states.perennial_worker_states_telemetry_known CHECK (telemetry_state BETWEEN 1 AND 4)
 constraint perennial_worker_workflow_versions.perennial_worker_workflow_versions_pkey PRIMARY KEY (workflow_version_id, worker_id)
 constraint perennial_worker_workflow_versions.perennial_worker_workflow_versions_version_fkey FOREIGN KEY (workflow_version_id) REFERENCES perennial_workflow_versions(workflow_version_id)
@@ -984,29 +999,29 @@ constraint perennial_worker_workflow_versions.perennial_worker_workflow_versions
 constraint perennial_workers.perennial_workers_beat_count_nonnegative CHECK (beat_count >= 0)
 constraint perennial_workers.perennial_workers_claim_lease_positive CHECK (claim_lease > interval '0')
 constraint perennial_workers.perennial_workers_configuration_positive CHECK (least(beat_interval, self_stop_after, drain_timeout) > interval '0' AND claims_past_seats >= 0 AND connections >= 1)
-constraint perennial_workers.perennial_workers_configuration_whole CHECK (num_nulls(beat_interval, self_stop_after, drain_timeout, claims_past_seats, connections) IN (0, 5))
+constraint perennial_workers.perennial_workers_configuration_whole CHECK (pg_catalog.num_nulls(beat_interval, self_stop_after, drain_timeout, claims_past_seats, connections) IN (0, 5))
 constraint perennial_workers.perennial_workers_dead_after_alive CHECK (dead_at IS NULL OR dead_at >= alive_at)
 constraint perennial_workers.perennial_workers_death_span_positive CHECK (death_span > interval '0')
 constraint perennial_workers.perennial_workers_drain_pair CHECK ((drain_requested_at IS NULL) = (drain_command_id IS NULL))
 constraint perennial_workers.perennial_workers_isolated_positive CHECK (least(isolated_children, isolated_connections, isolated_replaced_after_tasks) >= 1 AND isolated_replaced_above_bytes >= 1)
-constraint perennial_workers.perennial_workers_isolated_whole CHECK (num_nulls(isolated_children, isolated_connections) IN (0, 2) AND (isolated_children IS NOT NULL OR num_nonnulls(isolated_replaced_after_tasks, isolated_replaced_above_bytes) = 0) AND (isolated_children IS NULL OR beat_interval IS NOT NULL))
+constraint perennial_workers.perennial_workers_isolated_whole CHECK (pg_catalog.num_nulls(isolated_children, isolated_connections) IN (0, 2) AND (isolated_children IS NOT NULL OR pg_catalog.num_nonnulls(isolated_replaced_after_tasks, isolated_replaced_above_bytes) = 0) AND (isolated_children IS NULL OR beat_interval IS NOT NULL))
 constraint perennial_workers.perennial_workers_not_stopped_and_dead CHECK (stopped_at IS NULL OR dead_at IS NULL)
 constraint perennial_workers.perennial_workers_pkey PRIMARY KEY (worker_id)
 constraint perennial_workers.perennial_workers_reaped_after_dead CHECK (reaped_at IS NULL OR (dead_at IS NOT NULL AND reaped_at >= dead_at))
 constraint perennial_workers.perennial_workers_row_rules CHECK (perennial_workers_row_rules(beat_count, death_span, settle_span, claim_lease, alive_at, dead_at, reaped_at, drain_requested_at, drain_command_id, stopped_at, beat_interval, self_stop_after, drain_timeout, turn_linger, turn_time_slice, turn_time_limit, turn_crash_limit, claims_past_seats, connections, isolated_children, isolated_connections, isolated_replaced_after_tasks, isolated_replaced_above_bytes, shared_async_children, shared_async_seats, shared_async_connections, shared_async_replaced_after_tasks, shared_async_replaced_above_bytes, shared_thread_children, shared_thread_seats, shared_thread_connections, shared_thread_replaced_after_tasks, shared_thread_replaced_above_bytes))
 constraint perennial_workers.perennial_workers_settle_span_positive CHECK (settle_span > interval '0')
 constraint perennial_workers.perennial_workers_shared_async_positive CHECK (least(shared_async_children, shared_async_connections, shared_async_seats, shared_async_replaced_after_tasks) >= 1 AND shared_async_replaced_above_bytes >= 1)
-constraint perennial_workers.perennial_workers_shared_async_whole CHECK (num_nulls(shared_async_children, shared_async_connections, shared_async_seats) IN (0, 3) AND (shared_async_children IS NOT NULL OR num_nonnulls(shared_async_replaced_after_tasks, shared_async_replaced_above_bytes) = 0) AND (shared_async_children IS NULL OR beat_interval IS NOT NULL))
+constraint perennial_workers.perennial_workers_shared_async_whole CHECK (pg_catalog.num_nulls(shared_async_children, shared_async_connections, shared_async_seats) IN (0, 3) AND (shared_async_children IS NOT NULL OR pg_catalog.num_nonnulls(shared_async_replaced_after_tasks, shared_async_replaced_above_bytes) = 0) AND (shared_async_children IS NULL OR beat_interval IS NOT NULL))
 constraint perennial_workers.perennial_workers_shared_thread_positive CHECK (least(shared_thread_children, shared_thread_connections, shared_thread_seats, shared_thread_replaced_after_tasks) >= 1 AND shared_thread_replaced_above_bytes >= 1)
-constraint perennial_workers.perennial_workers_shared_thread_whole CHECK (num_nulls(shared_thread_children, shared_thread_connections, shared_thread_seats) IN (0, 3) AND (shared_thread_children IS NOT NULL OR num_nonnulls(shared_thread_replaced_after_tasks, shared_thread_replaced_above_bytes) = 0) AND (shared_thread_children IS NULL OR beat_interval IS NOT NULL))
+constraint perennial_workers.perennial_workers_shared_thread_whole CHECK (pg_catalog.num_nulls(shared_thread_children, shared_thread_connections, shared_thread_seats) IN (0, 3) AND (shared_thread_children IS NOT NULL OR pg_catalog.num_nonnulls(shared_thread_replaced_after_tasks, shared_thread_replaced_above_bytes) = 0) AND (shared_thread_children IS NULL OR beat_interval IS NOT NULL))
 constraint perennial_workers.perennial_workers_stopped_after_alive CHECK (stopped_at IS NULL OR stopped_at >= alive_at)
 constraint perennial_workers.perennial_workers_turns_positive CHECK (turn_linger >= interval '0' AND least(turn_time_slice, turn_time_limit) > interval '0' AND turn_crash_limit >= 1)
-constraint perennial_workers.perennial_workers_turns_whole CHECK (num_nulls(turn_linger, turn_time_slice, turn_time_limit, turn_crash_limit) IN (0, 4) AND (turn_crash_limit IS NULL OR beat_interval IS NOT NULL))
+constraint perennial_workers.perennial_workers_turns_whole CHECK (pg_catalog.num_nulls(turn_linger, turn_time_slice, turn_time_limit, turn_crash_limit) IN (0, 4) AND (turn_crash_limit IS NULL OR beat_interval IS NOT NULL))
 constraint perennial_workflow_run_events.perennial_workflow_run_events_code_by_kind CHECK ((kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 25)) AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 25)) AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3))) AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL)))
-constraint perennial_workflow_run_events.perennial_workflow_run_events_data_length CHECK (octet_length(data) <= 1018)
+constraint perennial_workflow_run_events.perennial_workflow_run_events_data_length CHECK (pg_catalog.octet_length(data) <= 1018)
 constraint perennial_workflow_run_events.perennial_workflow_run_events_kind_known CHECK (kind BETWEEN 1 AND 11)
 constraint perennial_workflow_run_events.perennial_workflow_run_events_pkey PRIMARY KEY (workflow_run_id, seq, retention_class_id)
-constraint perennial_workflow_run_events.perennial_workflow_run_events_reason_length CHECK (octet_length(operator_reason) <= 1024)
+constraint perennial_workflow_run_events.perennial_workflow_run_events_reason_length CHECK (pg_catalog.octet_length(operator_reason) <= 1024)
 constraint perennial_workflow_run_events.perennial_workflow_run_events_row_rules CHECK (perennial_workflow_run_events_row_rules(step_seq, kind, code, data, operator_reason))
 constraint perennial_workflow_run_inbox.perennial_workflow_run_inbox_pkey PRIMARY KEY (workflow_run_id, seq)
 constraint perennial_workflow_run_inbox.perennial_workflow_run_inbox_policy_by_command CHECK ((command IS NOT NULL AND command IN (3, 5)) = (ending_task_policy IS NOT NULL) AND (ending_task_policy IS NULL OR ending_task_policy IN (1, 2)))
@@ -1026,26 +1041,26 @@ constraint perennial_workflow_run_ready_steps.perennial_workflow_run_ready_steps
 constraint perennial_workflow_run_signal_replies.perennial_workflow_run_signal_replies_pkey PRIMARY KEY (workflow_run_id, dedup_digest, retention_class_id)
 constraint perennial_workflow_run_signals.perennial_workflow_run_signals_accept_answer_known CHECK (accept_answer IN (1, 2))
 constraint perennial_workflow_run_signals.perennial_workflow_run_signals_buffered_count_by_answer CHECK ((accept_answer = 2) = (buffered_count IS NOT NULL) AND (buffered_count IS NULL OR buffered_count BETWEEN 1 AND 10000))
-constraint perennial_workflow_run_signals.perennial_workflow_run_signals_match_key_pair CHECK ((match_key_digest IS NULL) = (match_key_text IS NULL) AND (match_key_text IS NULL OR octet_length(match_key_text) BETWEEN 1 AND 1024))
-constraint perennial_workflow_run_signals.perennial_workflow_run_signals_payload_length CHECK (octet_length(payload) <= 267386880)
+constraint perennial_workflow_run_signals.perennial_workflow_run_signals_match_key_pair CHECK ((match_key_digest IS NULL) = (match_key_text IS NULL) AND (match_key_text IS NULL OR pg_catalog.octet_length(match_key_text) BETWEEN 1 AND 1024))
+constraint perennial_workflow_run_signals.perennial_workflow_run_signals_payload_length CHECK (pg_catalog.octet_length(payload) <= 267386880)
 constraint perennial_workflow_run_signals.perennial_workflow_run_signals_pkey PRIMARY KEY (workflow_run_id, signal_seq, retention_class_id)
 constraint perennial_workflow_run_signals.perennial_workflow_run_signals_row_rules CHECK (perennial_workflow_run_signals_row_rules(sent_by_workflow_run_id, match_key_digest, sent_by_step_seq, accept_answer, buffered_count, payload, match_key_text))
 constraint perennial_workflow_run_signals.perennial_workflow_run_signals_sent_by_pair CHECK ((sent_by_workflow_run_id IS NULL) = (sent_by_step_seq IS NULL))
-constraint perennial_workflow_run_steps.perennial_workflow_run_steps_change_members CHECK ((change_target_ids IS NULL) = (change_fact_kinds IS NULL) AND (change_target_ids IS NULL) = (change_value_name_ids IS NULL) AND (change_target_ids IS NULL OR (kind IN (13, 14) AND array_ndims(change_target_ids) = 1 AND array_lower(change_target_ids, 1) = 1 AND cardinality(change_target_ids) BETWEEN 1 AND 10000 AND array_position(change_target_ids, NULL) IS NULL AND array_ndims(change_fact_kinds) = 1 AND array_lower(change_fact_kinds, 1) = 1 AND cardinality(change_fact_kinds) = cardinality(change_target_ids) AND change_fact_kinds <@ ARRAY[1, 2, 3]::smallint[] AND array_position(change_fact_kinds, NULL) IS NULL AND array_ndims(change_value_name_ids) = 1 AND array_lower(change_value_name_ids, 1) = 1 AND cardinality(change_value_name_ids) = cardinality(change_target_ids) AND array_position(change_value_name_ids, NULL) IS NULL AND 0 <= ALL (change_value_name_ids))))
+constraint perennial_workflow_run_steps.perennial_workflow_run_steps_change_members CHECK ((change_target_ids IS NULL) = (change_fact_kinds IS NULL) AND (change_target_ids IS NULL) = (change_value_name_ids IS NULL) AND (change_target_ids IS NULL OR (kind IN (13, 14) AND pg_catalog.array_ndims(change_target_ids) = 1 AND pg_catalog.array_lower(change_target_ids, 1) = 1 AND pg_catalog.cardinality(change_target_ids) BETWEEN 1 AND 10000 AND pg_catalog.array_position(change_target_ids, NULL) IS NULL AND pg_catalog.array_ndims(change_fact_kinds) = 1 AND pg_catalog.array_lower(change_fact_kinds, 1) = 1 AND pg_catalog.cardinality(change_fact_kinds) = pg_catalog.cardinality(change_target_ids) AND change_fact_kinds OPERATOR(pg_catalog.<@) ARRAY[1, 2, 3]::smallint[] AND pg_catalog.array_position(change_fact_kinds, NULL) IS NULL AND pg_catalog.array_ndims(change_value_name_ids) = 1 AND pg_catalog.array_lower(change_value_name_ids, 1) = 1 AND pg_catalog.cardinality(change_value_name_ids) = pg_catalog.cardinality(change_target_ids) AND pg_catalog.array_position(change_value_name_ids, NULL) IS NULL AND 0 <= ALL (change_value_name_ids))))
 constraint perennial_workflow_run_steps.perennial_workflow_run_steps_child_by_kind CHECK (child_workflow_run_id IS NULL OR kind = 4)
 constraint perennial_workflow_run_steps.perennial_workflow_run_steps_due_by_kind CHECK (due_at IS NULL OR kind IN (5, 6, 13, 14))
 constraint perennial_workflow_run_steps.perennial_workflow_run_steps_durable_wait_kinds CHECK (kind NOT IN (7, 10, 11, 12, 13, 14, 15, 16, 18, 19) OR segment IS NOT NULL)
 constraint perennial_workflow_run_steps.perennial_workflow_run_steps_ended_by_state CHECK ((state >= 4) = (ended_at IS NOT NULL) AND (state >= 4) = (ended_rank IS NOT NULL))
-constraint perennial_workflow_run_steps.perennial_workflow_run_steps_envelope_length CHECK (octet_length(envelope) <= 268435456)
+constraint perennial_workflow_run_steps.perennial_workflow_run_steps_envelope_length CHECK (pg_catalog.octet_length(envelope) <= 268435456)
 constraint perennial_workflow_run_steps.perennial_workflow_run_steps_failed_has_error CHECK (state <> 5 OR envelope IS NOT NULL OR (kind IN (1, 2, 3) AND task_run_id IS NOT NULL))
 constraint perennial_workflow_run_steps.perennial_workflow_run_steps_graph_counters CHECK ((remaining_dependencies IS NULL) = (succeeded_dependencies IS NULL) AND (remaining_dependencies IS NULL) = (failed_dependencies IS NULL) AND (remaining_dependencies IS NULL OR (remaining_dependencies >= 0 AND succeeded_dependencies >= 0 AND failed_dependencies >= 0)))
-constraint perennial_workflow_run_steps.perennial_workflow_run_steps_hooks_shape CHECK (hook_target_ids IS NULL OR (kind IN (1, 2, 3, 4) AND segment IS NOT NULL AND array_ndims(hook_target_ids) = 1 AND array_lower(hook_target_ids, 1) = 1 AND cardinality(hook_target_ids) BETWEEN 1 AND 8 AND array_position(hook_target_ids, NULL) IS NULL))
+constraint perennial_workflow_run_steps.perennial_workflow_run_steps_hooks_shape CHECK (hook_target_ids IS NULL OR (kind IN (1, 2, 3, 4) AND segment IS NOT NULL AND pg_catalog.array_ndims(hook_target_ids) = 1 AND pg_catalog.array_lower(hook_target_ids, 1) = 1 AND pg_catalog.cardinality(hook_target_ids) BETWEEN 1 AND 8 AND pg_catalog.array_position(hook_target_ids, NULL) IS NULL))
 constraint perennial_workflow_run_steps.perennial_workflow_run_steps_inline_attempt_shape CHECK ((inline_attempt_claim_generation IS NULL) = (inline_attempt_claimed_at IS NULL) AND (inline_attempt_claim_generation IS NULL) = (inline_attempt_began_at IS NULL) AND (inline_attempt_claim_generation IS NULL OR (kind = 2 AND state = 3 AND inline_attempt_claimed_at <= inline_attempt_began_at)))
 constraint perennial_workflow_run_steps.perennial_workflow_run_steps_input_bound_shape CHECK ((input_rank_bound IS NOT NULL) = (remaining_dependencies IS NOT NULL AND kind IN (1, 2, 3) AND started_at IS NOT NULL) AND (input_rank_bound IS NULL OR input_rank_bound >= 1))
 constraint perennial_workflow_run_steps.perennial_workflow_run_steps_join_node_shape CHECK (kind <> 17 OR (segment IS NULL AND state IN (1, 4, 6, 7) AND remaining_dependencies IS NOT NULL AND static_input IS NULL))
 constraint perennial_workflow_run_steps.perennial_workflow_run_steps_kind_known CHECK (kind BETWEEN 1 AND 19)
 constraint perennial_workflow_run_steps.perennial_workflow_run_steps_limit_key_by_kind CHECK (limit_key_digest IS NULL OR (kind IN (1, 4) AND segment IS NULL))
-constraint perennial_workflow_run_steps.perennial_workflow_run_steps_match_keys CHECK (signal_match_key_digests IS NULL OR (signal_name_ids IS NOT NULL AND array_ndims(signal_match_key_digests) = 1 AND array_lower(signal_match_key_digests, 1) = 1 AND cardinality(signal_match_key_digests) = cardinality(signal_name_ids)))
+constraint perennial_workflow_run_steps.perennial_workflow_run_steps_match_keys CHECK (signal_match_key_digests IS NULL OR (signal_name_ids IS NOT NULL AND pg_catalog.array_ndims(signal_match_key_digests) = 1 AND pg_catalog.array_lower(signal_match_key_digests, 1) = 1 AND pg_catalog.cardinality(signal_match_key_digests) = pg_catalog.cardinality(signal_name_ids)))
 constraint perennial_workflow_run_steps.perennial_workflow_run_steps_outside_wait_bounded CHECK (kind NOT IN (13, 14) OR (signal_name_ids IS NULL AND change_target_ids IS NULL) OR due_at IS NOT NULL)
 constraint perennial_workflow_run_steps.perennial_workflow_run_steps_pkey PRIMARY KEY (workflow_run_id, step_seq, retention_class_id)
 constraint perennial_workflow_run_steps.perennial_workflow_run_steps_reach_record_shape CHECK (kind NOT IN (7, 12, 16, 18, 19) OR (state IN (4, 5) AND (kind <> 18 OR (state = 4) = (task_run_id IS NOT NULL)) AND (kind NOT IN (12, 19) OR (state = 4) = (target_workflow_run_id IS NOT NULL)) AND (kind <> 16 OR target_workflow_run_id IS NOT NULL) AND (kind <> 7 OR (task_run_id IS NULL) <> (target_workflow_run_id IS NULL))))
@@ -1057,13 +1072,13 @@ constraint perennial_workflow_run_steps.perennial_workflow_run_steps_signals_by_
 constraint perennial_workflow_run_steps.perennial_workflow_run_steps_span_ids_nonzero CHECK (span_id <> 0 AND wake_up_span_id <> 0)
 constraint perennial_workflow_run_steps.perennial_workflow_run_steps_started_by_state CHECK ((state IN (1, 2) AND started_at IS NULL) OR (state = 3 AND started_at IS NOT NULL) OR state >= 4)
 constraint perennial_workflow_run_steps.perennial_workflow_run_steps_state_known CHECK (state BETWEEN 1 AND 8)
-constraint perennial_workflow_run_steps.perennial_workflow_run_steps_static_input_length CHECK (octet_length(static_input) <= 267386880)
+constraint perennial_workflow_run_steps.perennial_workflow_run_steps_static_input_length CHECK (pg_catalog.octet_length(static_input) <= 267386880)
 constraint perennial_workflow_run_steps.perennial_workflow_run_steps_step_seq_positive CHECK (step_seq >= 1)
 constraint perennial_workflow_run_steps.perennial_workflow_run_steps_target_by_kind CHECK (target_workflow_run_id IS NULL OR kind IN (7, 12, 16, 19))
 constraint perennial_workflow_run_steps.perennial_workflow_run_steps_task_by_kind CHECK (task_run_id IS NULL OR kind IN (1, 2, 3, 7, 18))
 constraint perennial_workflow_run_steps.perennial_workflow_run_steps_value_home CHECK ((envelope IS NULL AND outcome_signal_seq IS NULL AND outcome_error_code_id IS NULL) OR (state IN (4, 5, 7) AND (kind NOT IN (1, 2, 3) OR task_run_id IS NULL) AND (envelope IS NULL) = (outcome_signal_seq IS NOT NULL) AND (outcome_signal_seq IS NULL OR state = 4) AND (outcome_error_code_id IS NOT NULL) = (state <> 4)))
-constraint perennial_workflow_run_steps.perennial_workflow_run_steps_wait_members_list CHECK (wait_member_step_seqs IS NULL OR (array_ndims(wait_member_step_seqs) = 1 AND array_lower(wait_member_step_seqs, 1) = 1 AND cardinality(wait_member_step_seqs) BETWEEN 1 AND 10000 AND array_position(wait_member_step_seqs, NULL) IS NULL))
-constraint perennial_workflow_run_steps.perennial_workflow_run_steps_wait_shape CHECK ((kind = 13 AND (wait_member_step_seqs IS NOT NULL OR signal_name_ids IS NOT NULL OR change_target_ids IS NOT NULL) AND remaining_members IS NULL) OR (kind = 14 AND (wait_member_step_seqs IS NOT NULL OR change_target_ids IS NOT NULL) AND remaining_members IS NOT NULL AND remaining_members >= 0 AND remaining_members <= coalesce(cardinality(wait_member_step_seqs), 0) + coalesce(cardinality(change_target_ids), 0)) OR (kind = 15 AND wait_member_step_seqs IS NOT NULL AND signal_name_ids IS NULL AND change_target_ids IS NULL AND remaining_members IS NOT NULL AND remaining_members >= 0 AND remaining_members <= cardinality(wait_member_step_seqs)) OR (kind NOT IN (13, 14, 15) AND wait_member_step_seqs IS NULL AND remaining_members IS NULL))
+constraint perennial_workflow_run_steps.perennial_workflow_run_steps_wait_members_list CHECK (wait_member_step_seqs IS NULL OR (pg_catalog.array_ndims(wait_member_step_seqs) = 1 AND pg_catalog.array_lower(wait_member_step_seqs, 1) = 1 AND pg_catalog.cardinality(wait_member_step_seqs) BETWEEN 1 AND 10000 AND pg_catalog.array_position(wait_member_step_seqs, NULL) IS NULL))
+constraint perennial_workflow_run_steps.perennial_workflow_run_steps_wait_shape CHECK ((kind = 13 AND (wait_member_step_seqs IS NOT NULL OR signal_name_ids IS NOT NULL OR change_target_ids IS NOT NULL) AND remaining_members IS NULL) OR (kind = 14 AND (wait_member_step_seqs IS NOT NULL OR change_target_ids IS NOT NULL) AND remaining_members IS NOT NULL AND remaining_members >= 0 AND remaining_members <= coalesce(pg_catalog.cardinality(wait_member_step_seqs), 0) + coalesce(pg_catalog.cardinality(change_target_ids), 0)) OR (kind = 15 AND wait_member_step_seqs IS NOT NULL AND signal_name_ids IS NULL AND change_target_ids IS NULL AND remaining_members IS NOT NULL AND remaining_members >= 0 AND remaining_members <= pg_catalog.cardinality(wait_member_step_seqs)) OR (kind NOT IN (13, 14, 15) AND wait_member_step_seqs IS NULL AND remaining_members IS NULL))
 constraint perennial_workflow_run_steps.perennial_workflow_run_steps_work_by_state CHECK (state <> 3 OR kind NOT IN (1, 2, 3) OR task_run_id IS NOT NULL)
 constraint perennial_workflow_run_wait_answers.perennial_workflow_run_wait_answers_member CHECK (member BETWEEN 0 AND 9999)
 constraint perennial_workflow_run_wait_answers.perennial_workflow_run_wait_answers_pkey PRIMARY KEY (workflow_run_id, step_seq, member)
@@ -1086,9 +1101,9 @@ constraint perennial_workflow_runs.perennial_workflow_runs_ending_shape CHECK ((
 constraint perennial_workflow_runs.perennial_workflow_runs_fire_by_origin CHECK ((origin = 2) = (fired_by IS NOT NULL) AND (origin = 2) = (skipped_before IS NOT NULL) AND (fired_by IS NULL OR fired_by IN (1, 2)) AND (fired_by IS NOT NULL AND fired_by = 2) = (fire_command_id IS NOT NULL) AND (skipped_before IS NULL OR skipped_before >= 0))
 constraint perennial_workflow_runs.perennial_workflow_runs_form_known CHECK (form IN (1, 2))
 constraint perennial_workflow_runs.perennial_workflow_runs_graph_facts_by_form CHECK ((form = 1 AND build_stage IS NOT NULL AND build_stage IN (1, 2) AND (build_stage = 1) = (shape_id IS NOT NULL) AND segment IS NULL AND segment_first_seq IS NULL) OR (form = 2 AND build_stage IS NULL AND shape_id IS NULL AND segment IS NOT NULL AND segment_first_seq IS NOT NULL AND segment >= 1 AND segment_first_seq >= 0))
-constraint perennial_workflow_runs.perennial_workflow_runs_input_length CHECK (octet_length(input) <= 267386880)
+constraint perennial_workflow_runs.perennial_workflow_runs_input_length CHECK (pg_catalog.octet_length(input) <= 267386880)
 constraint perennial_workflow_runs.perennial_workflow_runs_intended_end_by_state CHECK ((state IN (4, 5) AND intended_end IS NOT NULL AND intended_end BETWEEN 7 AND 10) OR (state NOT IN (4, 5) AND intended_end IS NULL))
-constraint perennial_workflow_runs.perennial_workflow_runs_key_text_pair CHECK ((key_text IS NULL) = (key_digest IS NULL) AND (key_text IS NULL OR octet_length(key_text) BETWEEN 1 AND 1024))
+constraint perennial_workflow_runs.perennial_workflow_runs_key_text_pair CHECK ((key_text IS NULL) = (key_digest IS NULL) AND (key_text IS NULL OR pg_catalog.octet_length(key_text) BETWEEN 1 AND 1024))
 constraint perennial_workflow_runs.perennial_workflow_runs_limit_pair CHECK ((run_limit_id IS NULL) = (limit_key_digest IS NULL))
 constraint perennial_workflow_runs.perennial_workflow_runs_limit_place_taken CHECK (limit_place_taken_at IS NULL OR (run_limit_id IS NOT NULL AND ended_at IS NOT NULL AND limit_place_taken_at <= ended_at))
 constraint perennial_workflow_runs.perennial_workflow_runs_origin_shape CHECK (origin IN (1, 2, 3, 4, 5, 6, 7) AND (origin = 3) = (parent_workflow_run_id IS NOT NULL) AND (origin <> 2 OR key_digest IS NULL) AND (origin = 4) = (rerun_of_workflow_run_id IS NOT NULL) AND (rerun_of_workflow_run_id IS NULL) = (rerun_root_workflow_run_id IS NULL) AND ((origin = 5 AND started_by_workflow_run_id IS NOT NULL AND started_by_step_seq IS NOT NULL) OR (origin = 4 AND (started_by_workflow_run_id IS NULL) = (started_by_step_seq IS NULL)) OR (origin = 7 AND started_by_workflow_run_id IS NOT NULL AND started_by_step_seq IS NULL) OR (origin NOT IN (4, 5, 7) AND started_by_workflow_run_id IS NULL AND started_by_step_seq IS NULL)) AND (origin = 6) = (hook_of_workflow_run_id IS NOT NULL) AND (origin = 6) = (hook_index IS NOT NULL) AND (hook_of_step_seq IS NULL OR origin = 6) AND (hook_index IS NULL OR hook_index BETWEEN 1 AND 8))
@@ -1099,8 +1114,8 @@ constraint perennial_workflow_runs.perennial_workflow_runs_pending_move CHECK (p
 constraint perennial_workflow_runs.perennial_workflow_runs_pkey PRIMARY KEY (id, retention_class_id)
 constraint perennial_workflow_runs.perennial_workflow_runs_placement CHECK (wake_up_placement IN (1, 2) AND (wake_up_placement = 2 OR (wake_up_suspect_count < 2 AND quarantine_reason IS DISTINCT FROM 4)))
 constraint perennial_workflow_runs.perennial_workflow_runs_quarantine_by_state CHECK (((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 25) OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9, 17)) OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL)) AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL) AND (quarantine_reason IS NULL) = (quarantine_event_seq IS NULL) AND (quarantine_reason IS NULL) = (quarantined_at IS NULL))
-constraint perennial_workflow_runs.perennial_workflow_runs_quarantine_detail_length CHECK (quarantine_detail IS NULL OR octet_length(quarantine_detail) BETWEEN 1 AND 65536)
-constraint perennial_workflow_runs.perennial_workflow_runs_result_or_error_length CHECK (octet_length(result_or_error) <= 268435456)
+constraint perennial_workflow_runs.perennial_workflow_runs_quarantine_detail_length CHECK (quarantine_detail IS NULL OR pg_catalog.octet_length(quarantine_detail) BETWEEN 1 AND 65536)
+constraint perennial_workflow_runs.perennial_workflow_runs_result_or_error_length CHECK (pg_catalog.octet_length(result_or_error) <= 268435456)
 constraint perennial_workflow_runs.perennial_workflow_runs_row_rules CHECK (perennial_workflow_runs_row_rules(id, root_workflow_run_id, parent_workflow_run_id, key_digest, limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, started_by_workflow_run_id, fire_command_id, hook_of_workflow_run_id, trace_id, run_trace_id, started_at, due_at, ended_at, ending_started_at, deadline, end_window_ends_at, limit_place_taken_at, pause_event_seq, quarantine_event_seq, quarantined_at, ended_xact_id, wake_up_generation, wake_up_began_at, workflow_version_id, shape_id, parent_step_seq, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, wake_up_worker_id, wake_up_span_id, run_span_id, pending_version_id, run_limit_id, started_by_step_seq, hook_of_step_seq, schedule_name_id, skipped_before, answer_limit_kind, answer_limit_wait_seq, answer_limit_arrives_at, state, state_change_seq, pause_reason, quarantine_reason, intended_end, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, origin, hook_index, fired_by, start_priority, segment_step_limit, ending_task_policy, ending_cause, input, result_or_error, key_text, quarantine_detail, trace_carrier))
 constraint perennial_workflow_runs.perennial_workflow_runs_run_span_nonzero CHECK (run_span_id <> 0)
 constraint perennial_workflow_runs.perennial_workflow_runs_run_trace_nonzero CHECK (run_trace_id <> '00000000-0000-0000-0000-000000000000'::uuid)
@@ -1109,7 +1124,7 @@ constraint perennial_workflow_runs.perennial_workflow_runs_segment_step_limit CH
 constraint perennial_workflow_runs.perennial_workflow_runs_start_priority CHECK (start_priority IS NULL OR start_priority BETWEEN 1 AND 100)
 constraint perennial_workflow_runs.perennial_workflow_runs_state_change_seq_positive CHECK (state_change_seq >= 1)
 constraint perennial_workflow_runs.perennial_workflow_runs_state_known CHECK (state BETWEEN 1 AND 10)
-constraint perennial_workflow_runs.perennial_workflow_runs_trace_carrier_length CHECK (octet_length(trace_carrier) <= 4096)
+constraint perennial_workflow_runs.perennial_workflow_runs_trace_carrier_length CHECK (pg_catalog.octet_length(trace_carrier) <= 4096)
 constraint perennial_workflow_runs.perennial_workflow_runs_trace_pair CHECK ((trace_carrier IS NULL) = (trace_id IS NULL))
 constraint perennial_workflow_runs.perennial_workflow_runs_wake_up_shape CHECK (wake_up_state IN (1, 2) AND (wake_up_state = 2) = (wake_up_began_at IS NOT NULL) AND (wake_up_state = 2) = (wake_up_worker_id IS NOT NULL) AND (wake_up_state = 1 OR wake_up_generation IS NOT NULL))
 constraint perennial_workflow_runs.perennial_workflow_runs_wake_up_span_shape CHECK ((wake_up_state = 2) = (wake_up_span_id IS NOT NULL) AND (wake_up_span_id IS NULL OR wake_up_span_id <> 0))
@@ -1118,7 +1133,7 @@ constraint perennial_workflow_version_waits.perennial_workflow_version_waits_low
 constraint perennial_workflow_version_waits.perennial_workflow_version_waits_pkey PRIMARY KEY (workflow_version_id, edge_kind, target_kind, target_id)
 constraint perennial_workflow_version_waits.perennial_workflow_version_waits_row_rules CHECK (perennial_workflow_version_waits_row_rules(edge_kind, target_kind, lowest_target_version))
 constraint perennial_workflow_version_waits.perennial_workflow_version_waits_version_fkey FOREIGN KEY (workflow_version_id) REFERENCES perennial_workflow_versions(workflow_version_id)
-constraint perennial_workflow_versions.perennial_workflow_versions_hooks_shape CHECK (hook_target_ids IS NULL OR (array_ndims(hook_target_ids) = 1 AND array_lower(hook_target_ids, 1) = 1 AND cardinality(hook_target_ids) BETWEEN 1 AND 8 AND array_position(hook_target_ids, NULL) IS NULL))
+constraint perennial_workflow_versions.perennial_workflow_versions_hooks_shape CHECK (hook_target_ids IS NULL OR (pg_catalog.array_ndims(hook_target_ids) = 1 AND pg_catalog.array_lower(hook_target_ids, 1) = 1 AND pg_catalog.cardinality(hook_target_ids) BETWEEN 1 AND 8 AND pg_catalog.array_position(hook_target_ids, NULL) IS NULL))
 constraint perennial_workflow_versions.perennial_workflow_versions_identity UNIQUE (workflow_id, version)
 constraint perennial_workflow_versions.perennial_workflow_versions_mode_known CHECK (execution_mode IN (1, 2, 3))
 constraint perennial_workflow_versions.perennial_workflow_versions_pkey PRIMARY KEY (workflow_version_id)
@@ -1128,21 +1143,21 @@ constraint perennial_workflow_versions.perennial_workflow_versions_row_rules CHE
 constraint perennial_workflow_versions.perennial_workflow_versions_run_deadline_shape CHECK (run_deadline_kind IN (1, 2) AND (run_deadline_kind = 1) = (run_deadline_length IS NOT NULL) AND (run_deadline_length IS NULL OR run_deadline_length > interval '0'))
 constraint perennial_workflow_versions.perennial_workflow_versions_run_limit_fkey FOREIGN KEY (run_limit_id, run_limit_scope) REFERENCES perennial_run_limits(run_limit_id, scope)
 constraint perennial_workflow_versions.perennial_workflow_versions_run_limit_shape CHECK ((run_limit_id IS NULL) = (run_limit_scope IS NULL) AND (run_limit_scope IS NULL OR run_limit_scope IN (1, 2, 3)))
-constraint perennial_workflow_versions.perennial_workflow_versions_signals_shape CHECK (signal_name_ids IS NULL OR (array_ndims(signal_name_ids) = 1 AND array_lower(signal_name_ids, 1) = 1 AND cardinality(signal_name_ids) BETWEEN 1 AND 1001 AND array_position(signal_name_ids, NULL) IS NULL))
+constraint perennial_workflow_versions.perennial_workflow_versions_signals_shape CHECK (signal_name_ids IS NULL OR (pg_catalog.array_ndims(signal_name_ids) = 1 AND pg_catalog.array_lower(signal_name_ids, 1) = 1 AND pg_catalog.cardinality(signal_name_ids) BETWEEN 1 AND 1001 AND pg_catalog.array_position(signal_name_ids, NULL) IS NULL))
 constraint perennial_workflow_versions.perennial_workflow_versions_version_positive CHECK (version >= 1)
 constraint perennial_workflow_versions.perennial_workflow_versions_wake_up_priority_range CHECK (wake_up_priority BETWEEN 1 AND 100)
 constraint perennial_workflow_versions.perennial_workflow_versions_workflow_fkey FOREIGN KEY (workflow_id) REFERENCES perennial_workflows(workflow_id)
 constraint perennial_workflows.perennial_workflows_form_known CHECK (form IN (1, 2))
 constraint perennial_workflows.perennial_workflows_name_key UNIQUE (name)
-constraint perennial_workflows.perennial_workflows_name_length CHECK (octet_length(name) BETWEEN 1 AND 255)
+constraint perennial_workflows.perennial_workflows_name_length CHECK (pg_catalog.octet_length(name) BETWEEN 1 AND 255)
 constraint perennial_workflows.perennial_workflows_pkey PRIMARY KEY (workflow_id)
 constraint perennial_workflows.perennial_workflows_row_rules CHECK (perennial_workflows_row_rules(form, name))
 function perennial_active_wake_up_span_id(p_workflow_run_id uuid, p_retention_class_id smallint) -> bigint
 function perennial_arm_wake_up(p_workflow_run_id uuid, p_retention_class_id smallint, p_route_id integer, p_priority smallint, p_due_at timestamp with time zone, p_run_limit_id integer DEFAULT NULL::integer, p_limit_key_digest uuid DEFAULT NULL::uuid) -> text
 function perennial_attempt_drain_releases_refuse_row(claimed_at timestamp with time zone, began_at timestamp with time zone, released_at timestamp with time zone, attempt smallint, claims smallint) -> boolean
 function perennial_attempt_drain_releases_row_rules(claimed_at timestamp with time zone, began_at timestamp with time zone, released_at timestamp with time zone, attempt smallint, claims smallint) -> boolean
-function perennial_attempt_queue_refuse_row(workflow_run_id uuid, limit_key_digest uuid, due_at timestamp with time zone, arrives_at timestamp with time zone, lease_until timestamp with time zone, claimed_at timestamp with time zone, parked_at timestamp with time zone, claim_generation bigint, limit_wait_seq bigint, begun_at timestamp with time zone, stop_requested_at timestamp with time zone, worker_id integer, run_limit_id integer, step_seq integer, priority smallint, state smallint, attempt smallint, claims smallint, origin smallint, suspect_count smallint, failed_begins smallint, stop_cause smallint, queue_stripe smallint, cluster_stripe smallint) -> boolean
-function perennial_attempt_queue_row_rules(workflow_run_id uuid, limit_key_digest uuid, due_at timestamp with time zone, arrives_at timestamp with time zone, lease_until timestamp with time zone, claimed_at timestamp with time zone, parked_at timestamp with time zone, claim_generation bigint, limit_wait_seq bigint, begun_at timestamp with time zone, stop_requested_at timestamp with time zone, worker_id integer, run_limit_id integer, step_seq integer, priority smallint, state smallint, attempt smallint, claims smallint, origin smallint, suspect_count smallint, failed_begins smallint, stop_cause smallint, queue_stripe smallint, cluster_stripe smallint) -> boolean
+function perennial_attempt_queue_refuse_row(workflow_run_id uuid, limit_key_digest uuid, due_at timestamp with time zone, arrives_at timestamp with time zone, lease_until timestamp with time zone, claimed_at timestamp with time zone, parked_at timestamp with time zone, claim_generation bigint, limit_wait_seq bigint, begun_at timestamp with time zone, stop_requested_at timestamp with time zone, worker_id integer, run_limit_id integer, step_seq integer, priority smallint, state smallint, attempt smallint, claims smallint, origin smallint, suspect_count smallint, failed_begins smallint, stop_cause smallint, queue_stripe smallint, cluster_stripe smallint, sent_alone smallint) -> boolean
+function perennial_attempt_queue_row_rules(workflow_run_id uuid, limit_key_digest uuid, due_at timestamp with time zone, arrives_at timestamp with time zone, lease_until timestamp with time zone, claimed_at timestamp with time zone, parked_at timestamp with time zone, claim_generation bigint, limit_wait_seq bigint, begun_at timestamp with time zone, stop_requested_at timestamp with time zone, worker_id integer, run_limit_id integer, step_seq integer, priority smallint, state smallint, attempt smallint, claims smallint, origin smallint, suspect_count smallint, failed_begins smallint, stop_cause smallint, queue_stripe smallint, cluster_stripe smallint, sent_alone smallint) -> boolean
 function perennial_begin_wake_up(p_workflow_run_id uuid, p_retention_class_id smallint, p_worker_id integer, p_claim_generation bigint, p_served_version_ids integer[] DEFAULT NULL::integer[], p_crash_limit smallint DEFAULT NULL::smallint) -> TABLE(begin_status text, began_at timestamp with time zone, run_state smallint, workflow_version_id integer, pending_version_id integer, form smallint, wake_up_placement smallint, wake_up_crash_count smallint, wake_up_suspect_count smallint, ended_at timestamp with time zone, deadline timestamp with time zone, end_window_ends_at timestamp with time zone, had_older_running_defect boolean, run_trace_id uuid, run_span_id bigint, wake_up_span_id bigint)
 function perennial_caller_commands_refuse_row(applied_at timestamp with time zone, kind smallint, state smallint, answer smallint, payload bytea, answer_detail bytea) -> boolean
 function perennial_caller_commands_row_rules(applied_at timestamp with time zone, kind smallint, state smallint, answer smallint, payload bytea, answer_detail bytea) -> boolean
@@ -1151,8 +1166,8 @@ function perennial_child_process_incidents_row_rules(exit_value integer, executi
 function perennial_claim_routes_refuse_row(workflow_version_id integer, kind smallint, execution_mode smallint) -> boolean
 function perennial_claim_routes_row_rules(workflow_version_id integer, kind smallint, execution_mode smallint) -> boolean
 function perennial_clock_timestamp() -> timestamp with time zone
-function perennial_cluster_settings_refuse_row(stored_value_limit_kind smallint, stored_value_limit bigint, cluster_cap integer, worker_snapshot_days smallint, incident_record_days smallint, request_record_days smallint, batches_at_once integer) -> boolean
-function perennial_cluster_settings_row_rules(stored_value_limit_kind smallint, stored_value_limit bigint, cluster_cap integer, worker_snapshot_days smallint, incident_record_days smallint, request_record_days smallint, batches_at_once integer) -> boolean
+function perennial_cluster_settings_refuse_row(stored_value_limit_kind smallint, stored_value_limit bigint, cluster_cap integer, worker_snapshot_days smallint, incident_record_days smallint, request_record_days smallint, batches_at_once integer, suspected_tasks smallint) -> boolean
+function perennial_cluster_settings_row_rules(stored_value_limit_kind smallint, stored_value_limit bigint, cluster_cap integer, worker_snapshot_days smallint, incident_record_days smallint, request_record_days smallint, batches_at_once integer, suspected_tasks smallint) -> boolean
 function perennial_commit_waits_for_replication() -> void
 function perennial_count_failed_begin(p_task_run_id uuid, p_worker_id integer, p_generation bigint, p_schema_version bigint, p_ended_by smallint, p_error_code text, p_error_message text, p_delay interval) -> text
 function perennial_count_refused_wake_up(p_workflow_run_id uuid, p_retention_class_id smallint, p_worker_id integer, p_claim_generation bigint, p_crash_limit smallint) -> integer
@@ -1180,8 +1195,10 @@ function perennial_feed_readers_refuse_row(max_lag interval, name text) -> boole
 function perennial_feed_readers_row_rules(max_lag interval, name text) -> boolean
 function perennial_feed_sequence(p_batch integer, p_bytes bigint, p_whole_table boolean, OUT moved integer, OUT groups_left smallint) -> record
 function perennial_feed_summarise_pages() -> boolean
+function perennial_feed_task_placement(p_task_name_id integer, p_task_run_id uuid, p_placement smallint, p_cause smallint, p_at timestamp with time zone, p_reason text) -> void
 function perennial_feed_waiting(p_count_cap integer, p_whole_look_seconds integer, OUT groups bigint, OUT oldest_xact_id bigint, OUT next_xact_id bigint, OUT open_xact_ids bigint[], OUT whole_look_due boolean) -> record
 function perennial_feed_workflow_event_data(p_data bytea, p_step_seq integer, p_state_after smallint) -> bytea
+function perennial_give_back_sent_alone(p_task_name_ids integer[], p_task_run_ids uuid[], p_sent_alone smallint[]) -> void
 function perennial_give_back_unbegun_wake_up(p_workflow_run_id uuid, p_worker_id integer, p_claim_generation bigint, p_due_after interval) -> text
 function perennial_graph_shapes_refuse_row(node_count smallint) -> boolean
 function perennial_graph_shapes_row_rules(node_count smallint) -> boolean
@@ -1209,8 +1226,10 @@ function perennial_owe_notice(p_channel text, p_payload text) -> void
 function perennial_owe_permit_notice(p_kind smallint, p_queue_id smallint) -> void
 function perennial_owe_run_change(p_run_id uuid) -> void
 function perennial_owed_permit_returns_of(p_owed text) -> TABLE(pool_id smallint, stripe smallint, returned integer)
+function perennial_park_waiting_step_tasks(p_workflow_run_id uuid, p_at timestamp with time zone) -> integer
 function perennial_partition_ranges_refuse_row(lower_id uuid, upper_id uuid, closed_at timestamp with time zone, purged_at timestamp with time zone, dropped_at timestamp with time zone, state smallint) -> boolean
 function perennial_partition_ranges_row_rules(lower_id uuid, upper_id uuid, closed_at timestamp with time zone, purged_at timestamp with time zone, dropped_at timestamp with time zone, state smallint) -> boolean
+function perennial_place_task(p_command_id uuid, p_task_name text, p_kind smallint, p_reason text, p_clock_skew interval) -> TABLE(outcome text, at timestamp with time zone, stored_kind smallint, stored_subject integer, deleted_below timestamp with time zone)
 function perennial_quarantine_workflow_run(p_workflow_run_id uuid, p_retention_class_id smallint, p_quarantine_reason smallint, p_quarantine_detail bytea, p_worker_id integer DEFAULT NULL::integer, p_claim_generation bigint DEFAULT NULL::bigint, p_steps_recorded integer DEFAULT NULL::integer, p_event_data bytea DEFAULT NULL::bytea, p_crash_limit smallint DEFAULT NULL::smallint) -> TABLE(write_status text, run_state smallint, quarantine_event_seq bigint, quarantined_at timestamp with time zone)
 function perennial_queue_permit_pools_refuse_row(permit_limit integer, queue_id smallint, kind smallint, stripe_count smallint) -> boolean
 function perennial_queue_permit_pools_row_rules(permit_limit integer, queue_id smallint, kind smallint, stripe_count smallint) -> boolean
@@ -1267,18 +1286,21 @@ function perennial_schedule_sets_refuse_row(name text) -> boolean
 function perennial_schedule_sets_row_rules(name text) -> boolean
 function perennial_schedule_state_refuse_row(last_fire_at timestamp with time zone, paused_at timestamp with time zone, last_fire_subject_id uuid, pause_command_id uuid, fire_count integer, skipped_since_fire integer, firing_state smallint, config_hash bytea) -> boolean
 function perennial_schedule_state_row_rules(last_fire_at timestamp with time zone, paused_at timestamp with time zone, last_fire_subject_id uuid, pause_command_id uuid, fire_count integer, skipped_since_fire integer, firing_state smallint, config_hash bytea) -> boolean
+function perennial_send_attempts_alone(p_task_run_ids uuid[], p_worker_id integer, p_generations bigint[]) -> TABLE(task_run_id uuid, outcome text)
 function perennial_send_owed_notices(p_limit integer) -> TABLE(notices_sent integer, gap_rows_taken integer)
+function perennial_settle_sent_alone(p_task_name_ids integer[], p_task_run_ids uuid[], p_sent_alone smallint[], p_ended_hows smallint[], p_error_codes text[]) -> void
 function perennial_signal_names_refuse_row(buffer_limit integer, match_key_rule smallint, name text) -> boolean
 function perennial_signal_names_row_rules(buffer_limit integer, match_key_rule smallint, name text) -> boolean
 function perennial_span_carrier(p_trace_id uuid, p_span_id bigint) -> text
 function perennial_span_id_from_text(p_text text) -> bigint
 function perennial_step_span_id(p_workflow_run_id uuid, p_step_seq integer) -> bigint
 function perennial_steps_recorded_since(p_workflow_run_id uuid, p_retention_class_id smallint, p_segment_first_seq integer, p_began_at timestamp with time zone) -> integer
+function perennial_suspect_tasks(p_task_name_ids integer[]) -> void
 function perennial_sweep_marks_refuse_row(deleted_below timestamp with time zone, record_kind smallint) -> boolean
 function perennial_sweep_marks_row_rules(deleted_below timestamp with time zone, record_kind smallint) -> boolean
 function perennial_task_fact_leaf_name(p_table text, p_retention_class_id smallint, p_id uuid) -> text
-function perennial_task_names_refuse_row(run_limit_id integer, queue_id smallint, kind smallint, execution_mode smallint, run_limit_scope smallint, name text, retention_class_id smallint) -> boolean
-function perennial_task_names_row_rules(run_limit_id integer, queue_id smallint, kind smallint, execution_mode smallint, run_limit_scope smallint, name text, retention_class_id smallint) -> boolean
+function perennial_task_names_refuse_row(run_limit_id integer, queue_id smallint, kind smallint, execution_mode smallint, run_limit_scope smallint, name text, retention_class_id smallint, placement smallint, tests_owed smallint, tests_open integer, incident_streak smallint, runs_without_crash smallint, found_by smallint, found_in_task_run_id uuid, placed_at timestamp with time zone, placed_reason text) -> boolean
+function perennial_task_names_row_rules(run_limit_id integer, queue_id smallint, kind smallint, execution_mode smallint, run_limit_scope smallint, name text, retention_class_id smallint, placement smallint, tests_owed smallint, tests_open integer, incident_streak smallint, runs_without_crash smallint, found_by smallint, found_in_task_run_id uuid, placed_at timestamp with time zone, placed_reason text) -> boolean
 function perennial_task_run_ends_refuse_row(ended_at timestamp with time zone, claimed_at timestamp with time zone, began_at timestamp with time zone, claim_generation bigint, worker_id integer, error_code_id integer, exit_value integer, final_attempt smallint, claims smallint, ended_how smallint, exit_kind smallint, outcome smallint, ended_by smallint, origin smallint, error_message text, result bytea, error_data bytea) -> boolean
 function perennial_task_run_ends_row_rules(ended_at timestamp with time zone, claimed_at timestamp with time zone, began_at timestamp with time zone, claim_generation bigint, worker_id integer, error_code_id integer, exit_value integer, final_attempt smallint, claims smallint, ended_how smallint, exit_kind smallint, outcome smallint, ended_by smallint, origin smallint, error_message text, result bytea, error_data bytea) -> boolean
 function perennial_task_run_output_refuse_row(bytes_through bigint, seq integer, attempt smallint, kind smallint, data bytea) -> boolean

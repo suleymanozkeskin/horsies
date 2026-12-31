@@ -1,4 +1,4 @@
-//! 0.9.0 scheduler tick and service loop.
+//! Scheduler tick and service loop.
 //!
 //! Scans due schedules from `perennial_schedule_state` in bounded keyset batches
 //! and fires each due schedule via [`perennial_core_store::broker::schedules::fire_schedule_slot`].
@@ -445,7 +445,7 @@ fn log_deferred_fire(due: &DueScheduleEntry, fire_time: DateTime<Utc>, deferral:
     }
 }
 
-/// Long-running 0.9.0 scheduler loop over the ticks of its passes, and
+/// Long-running scheduler loop over the ticks of its passes, and
 /// code-owned schedule synchronization.
 #[derive(Clone)]
 pub struct SchedulerService {

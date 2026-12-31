@@ -1,4 +1,4 @@
-//! Database and SQL contract tests for 0.9.0 task reruns (`origin = 3`):
+//! Database and SQL contract tests for task reruns (`origin = 3`):
 //! - baseline CHECK constraints on `perennial_task_runs`, `perennial_operator_commands`
 //!   (`kind = 10`), `perennial_caller_commands` (`kind = 4`), and `perennial_app_outbox`
 //!   (`kind = 4`);

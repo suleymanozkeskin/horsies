@@ -176,6 +176,7 @@ See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/) for what th
 | `Cluster(stored_value_limit=)` | 8 MiB | 1 KiB to 255 MiB, or `StoredValueLimit.LARGEST_STORABLE` | The size limit of one stored value: see [The Size Limit of a Stored Value](/perennial/internals/serialization/#the-size-limit-of-a-stored-value). |
 | `Cluster(batches_at_once=)` | 4 | 0 to 10,000 | The batches that the cluster writes at once. The live lock table size is checked against it. |
 | `Cluster(lock_entries_for_other_apps=)` | 1,000 | | The lock table entries that the check leaves for other applications on the same server. |
+| `Cluster(suspected_tasks=)` | `SuspectedTasks.TEST_ALONE` | `TEST_ALONE`, `KEEP_SHARED` | What becomes of a task that was in a crash of a shared child process. See [A Task That Crashes Shared Child Processes](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes). |
 
 | Python | TypeScript | Rust |
 |--------|------------|------|
@@ -183,6 +184,7 @@ See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/) for what th
 | `Worker(child_preload=ChildPreload.APP)` | Not there: a child has no import to share | Not there: a child is the program itself |
 | `WorkflowPolicy(wake_up_crash_limit=, wake_up_time_limit=, wake_up_time_slice=, linger=)` | `worker: { workflows: { wakeUpCrashLimit, wakeUpTimeLimit, wakeUpTimeSlice, linger } }` | `WorkflowPolicy::new(wake_up_crash_limit).wake_up_time_limit(..).wake_up_time_slice(..).linger(..)` |
 | `Cluster(stored_value_limit=, batches_at_once=, lock_entries_for_other_apps=)` | `Definitions({ cluster: { storedValueLimit, batchesAtOnce, lockEntriesForOtherApps } })` | `Cluster::new().stored_value_limit(..).batches_at_once(..).lock_entries_for_other_apps(..)` |
+| `Cluster(suspected_tasks=SuspectedTasks.KEEP_SHARED)` | `Definitions({ cluster: { suspectedTasks: "KEEP_SHARED" } })` | `Cluster::new().suspected_tasks(SuspectedTasks::KeepShared)` |
 
 Workflows also have a wake-up time limit (`WorkflowPolicy(wake_up_time_limit=...)`, default 60 s). A wake-up that overruns it is charged to its own code: an overrun that fires inside an inline step stays charged to the step's code through the step's end write, so the step ends with `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` and the wake-up with `TIME_LIMIT_ALONE_IN_OWN_CODE` or `TIME_LIMIT_ON_SHARED_SEAT`, never `TIME_LIMIT_IN_DATABASE_CALL`. The step ends when its code has stopped. A step whose code does not stop within 5 s makes the wake-up stuck: the worker ends the child process, and the step ends with `TASK_STUCK`. Repeated attributed overruns count toward `wake_up_crash_limit`; only time inside a Perennial database call is not charged.
 

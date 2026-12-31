@@ -543,6 +543,7 @@ function serializeClusterSettings(cluster: Cluster | undefined): unknown {
     batches_at_once: cluster?.batchesAtOnce ?? CLIENT_DEFAULTS.cluster.batchesAtOnce,
     lock_entries_for_other_apps:
       cluster?.lockEntriesForOtherApps ?? CLIENT_DEFAULTS.cluster.lockEntriesForOtherApps,
+    suspected_tasks: cluster?.suspectedTasks ?? "TEST_ALONE",
     site: null,
   };
 }

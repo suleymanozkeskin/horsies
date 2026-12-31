@@ -71,7 +71,7 @@ enum LeavesNow {
 pub(crate) static READ_LEAVES_NOW: TypedStatement = TypedStatement::new(
     "leaf_answer_read_leaves_now",
     "SELECT EXISTS ( \
-         SELECT 1 FROM unnest($3::text[]) AS t(fact_table) \
+         SELECT 1 FROM pg_catalog.unnest($3::text[]) AS t(fact_table) \
          WHERE to_regclass('perennial.' || \
                    perennial.perennial_workflow_fact_leaf_name(t.fact_table, $1, $2)) IS NULL \
      ) AS one_is_gone",

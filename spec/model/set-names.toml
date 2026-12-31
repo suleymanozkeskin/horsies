@@ -78,12 +78,12 @@ reason = "Several calls share the set, so no single call names it."
 names = [
   "CommandOutcome", "WorkflowCommandOutcome", "WorkflowCommandReason", "NoWaitWorkflowCommandOutcome",
   "NoWaitWorkflowCommandReason", "RecordedWorkflowCommandOutcome", "RecordedWorkflowCommandReason",
-  "QueueCommandOutcome", "QueueCommandReason", "PageReadReason", "OpsReadReason", "RecordedNewRunReason",
+  "QueueCommandOutcome", "QueueCommandReason", "TaskCommandOutcome", "TaskCommandReason", "PageReadReason", "OpsReadReason", "RecordedNewRunReason",
   "RecordedKeyedNewRunReason", "HeldNewRunReason", "HeldBatchReason", "HeldKeyedBatchReason", "OutboxCallReason",
   "OutboxBatchReason",
 ]
 code_sets = [
-  "Command", "RecordedCommand", "QueueCommand", "ReadById", "ReadPages", "OpsRead", "ApplyRefused", "RecordedValue",
+  "Command", "RecordedCommand", "QueueCommand", "TaskCommand", "ReadById", "ReadPages", "OpsRead", "ApplyRefused", "RecordedValue",
   "OutboxCall",
 ]
 

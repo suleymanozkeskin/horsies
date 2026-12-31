@@ -1,4 +1,4 @@
-//! Layer 1: task fundamentals on a live v0.9 worker — basic execution, inputs,
+//! Layer 1: task fundamentals on a live worker — basic execution, inputs,
 //! declared errors, complex outputs, timeouts, retries, panics, idempotency
 //! keys, task-from-task sends, fencing tokens, reruns, delays, batches,
 //! published values, output chunks, and pending cancel.

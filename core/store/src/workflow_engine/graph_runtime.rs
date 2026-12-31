@@ -1,6 +1,6 @@
 //! Graph workflow blueprints, `check_inputs` static validation, canonical
 //! `perennial_graph_shapes` persistence, deterministic step/child ID minting,
-//! and worker-side graph builder registration for Perennial 0.9.0.
+//! and worker-side graph builder registration for Perennial.
 //!
 //! Design invariants:
 //! - Every graph workflow run starts in `build_stage = 2` with no shape and no
@@ -1044,7 +1044,7 @@ pub enum GraphValidationProblem {
 }
 
 impl GraphValidationProblem {
-    /// Stable descriptive problem code matching the 0.9.0 catalog.
+    /// Stable descriptive problem code matching the catalog.
     pub const fn code(&self) -> &'static str {
         match self {
             Self::CheckInputsEmpty => "GRAPH_CHECK_INPUTS_EMPTY",
@@ -1122,7 +1122,7 @@ fn match_key_problem(
     }
 }
 
-/// Validates a built [`GraphBlueprint`] against all 0.9.0 structural, typing,
+/// Validates a built [`GraphBlueprint`] against all structural, typing,
 /// join, dataflow, timer, and end-rule invariants.
 pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphValidationProblem>> {
     let mut problems = Vec::new();

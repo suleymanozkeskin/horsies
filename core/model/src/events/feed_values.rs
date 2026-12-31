@@ -328,6 +328,26 @@ pub enum HeldCallRunNotice {
     NotReadable,
 }
 
+/// What changed where the attempts of a task run, and why.
+#[derive(Debug, Clone, PartialEq, Eq, perennial_core_derive::EventSchema)]
+pub enum TaskPlacementChangeNotice {
+    /// Each attempt runs alone now: this run was alone in a fresh child process,
+    /// and the process died.
+    CrashedAlone { run: Uuid },
+    /// Each attempt runs alone now: this run held the event loop of its child
+    /// process.
+    BlockedEventLoop { run: Uuid },
+    /// Each attempt runs alone now: the body of this run did not stop.
+    Stuck { run: Uuid },
+    /// Each attempt runs alone now, by an operator.
+    SetAloneByOperator { reason: ReasonText },
+    /// The attempts share a process again: 100 of them in sequence ran alone
+    /// without a crash.
+    RanWithoutCrash,
+    /// The attempts share a process again, by an operator.
+    SharedAgainByOperator { reason: ReasonText },
+}
+
 /// The definition that a held call names.
 #[derive(Debug, Clone, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum HeldCallDefinitionNotice {
@@ -775,5 +795,11 @@ pub enum FeedEventNotice {
         item: OptionalItem,
         refusal: HeldCallRefusalNotice,
         refused_at: DateTime<Utc>,
+    },
+    /// The attempts of a task began to run alone, or share a process again.
+    TaskPlacementChanged {
+        task: NoticeName,
+        change: TaskPlacementChangeNotice,
+        changed_at: DateTime<Utc>,
     },
 }

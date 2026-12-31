@@ -433,6 +433,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
             batches_at_once: 16,
             lock_entries_for_other_apps:
                 perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            suspected_tasks: perennial_core_model::core::declarations::SuspectedTasks::TestAlone,
         },
     };
 

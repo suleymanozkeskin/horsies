@@ -1706,6 +1706,9 @@ pub(crate) fn call_name_to_core(value: CallName) -> Option<perennial_core::opera
         CallName::QueueState => Some(perennial_core::operations::CallName::QueueState),
         CallName::PauseQueue => Some(perennial_core::operations::CallName::PauseQueue),
         CallName::ResumeQueue => Some(perennial_core::operations::CallName::ResumeQueue),
+        CallName::TaskState => Some(perennial_core::operations::CallName::TaskState),
+        CallName::RunTaskAlone => Some(perennial_core::operations::CallName::RunTaskAlone),
+        CallName::ShareTaskAgain => Some(perennial_core::operations::CallName::ShareTaskAgain),
         CallName::SetMaxOpen => Some(perennial_core::operations::CallName::SetMaxOpen),
         CallName::LimitState => Some(perennial_core::operations::CallName::LimitState),
         CallName::LimitRuns => Some(perennial_core::operations::CallName::LimitRuns),
@@ -1784,6 +1787,9 @@ pub(crate) fn call_name_of_core(value: perennial_core::operations::CallName) -> 
         perennial_core::operations::CallName::QueueState => CallName::QueueState,
         perennial_core::operations::CallName::PauseQueue => CallName::PauseQueue,
         perennial_core::operations::CallName::ResumeQueue => CallName::ResumeQueue,
+        perennial_core::operations::CallName::TaskState => CallName::TaskState,
+        perennial_core::operations::CallName::RunTaskAlone => CallName::RunTaskAlone,
+        perennial_core::operations::CallName::ShareTaskAgain => CallName::ShareTaskAgain,
         perennial_core::operations::CallName::SetMaxOpen => CallName::SetMaxOpen,
         perennial_core::operations::CallName::LimitState => CallName::LimitState,
         perennial_core::operations::CallName::LimitRuns => CallName::LimitRuns,
@@ -2200,6 +2206,7 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::TaskRunsWithoutLiveWorker => {
             perennial_core::check::CheckProblemCode::TaskRunsWithoutLiveWorker
         }
+        CheckProblemCode::TaskRunsAlone => perennial_core::check::CheckProblemCode::TaskRunsAlone,
         CheckProblemCode::ScheduleStoredInputDoesNotFit => {
             perennial_core::check::CheckProblemCode::ScheduleStoredInputDoesNotFit
         }
@@ -2664,6 +2671,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         perennial_core::check::CheckProblemCode::TaskRunsWithoutLiveWorker => {
             Some(CheckProblemCode::TaskRunsWithoutLiveWorker)
+        }
+        perennial_core::check::CheckProblemCode::TaskRunsAlone => {
+            Some(CheckProblemCode::TaskRunsAlone)
         }
         perennial_core::check::CheckProblemCode::ScheduleStoredInputDoesNotFit => {
             Some(CheckProblemCode::ScheduleStoredInputDoesNotFit)

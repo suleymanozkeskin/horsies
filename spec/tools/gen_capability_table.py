@@ -26,7 +26,7 @@ PREFIX = {
     "app": "app", "no_wait_app": "attempt.app", "caller_transaction": "tx", "outbox_transaction": "tx (app database)",
     "calls_now": "tx.now", "calls_after_commit": "tx.after_commit",
     "outbox_calls_after_commit": "tx (app database).after_commit",
-    "schedules": "app.schedules", "queues": "app.queues", "limits": "app.limits", "feed": "app.feed", "ops": "app.ops",
+    "schedules": "app.schedules", "queues": "app.queues", "tasks": "app.tasks", "limits": "app.limits", "feed": "app.feed", "ops": "app.ops",
     "attempt": "attempt", "output_writer": "attempt.output", "workflow_context": "ctx", "change_of": "ChangeOf",
     "graph_builder": "g", "test_runtime": "rt", "test_clock": "rt.clock", "module": "perennial", "task": "task",
     "durable_function": "workflow", "graph": "workflow", "task_run_id": "TaskRunId", "workflow_run_id": "WorkflowRunId",

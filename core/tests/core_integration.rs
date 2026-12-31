@@ -4,6 +4,7 @@
 //! process, so state of the process (a panic hook, a global log listener, an environment variable) has no place here: a
 //! file that needs it gets a `[[test]]` of its own in `Cargo.toml`.
 
+mod built_ins_by_schema;
 mod db_statement_layer;
 mod held_leaf_statements;
 mod layer_rule;
@@ -14,6 +15,7 @@ mod logger_of_each_crate;
 mod partition_seed_guard;
 mod permit_return_order;
 mod public_surface;
+mod queue_entry_deletes;
 mod stop_look_places;
 mod user_value_text;
 #[cfg(feature = "web")]
@@ -28,6 +30,10 @@ mod production_sources;
 /// The crates of the core, for the scans that read their source.
 #[path = "common/core_crates.rs"]
 mod core_crates;
+
+/// Every SQL text of that source.
+#[path = "common/sql_of_source.rs"]
+mod sql_of_source;
 
 use perennial_core_db::db_test_support::databases as test_database;
 use perennial_core_store::test_support::installed_database;

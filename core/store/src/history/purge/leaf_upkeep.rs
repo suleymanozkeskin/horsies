@@ -58,7 +58,7 @@ const LEAF_AUTOVACUUM_THRESHOLD: u32 = 1_000;
 static READ_FIRST_UNATTACHED_LEAF: TypedStatement = TypedStatement::new(
     "purge_read_first_unattached_leaf",
     "SELECT q.name AS leaf \
-     FROM unnest($1::text[]) WITH ORDINALITY AS q(name, place) \
+     FROM pg_catalog.unnest($1::text[]) WITH ORDINALITY AS q(name, place) \
      LEFT JOIN pg_namespace n ON n.nspname = $2 \
      LEFT JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = q.name \
      LEFT JOIN pg_inherits i ON i.inhrelid = c.oid \
@@ -81,8 +81,8 @@ static READ_INDEX_VALIDITY: TypedStatement = TypedStatement::new(
 static READ_LEAF_STORAGE: TypedStatement = TypedStatement::new(
     "purge_read_leaf_storage",
     "SELECT c.relname::text AS leaf, \
-            c.reltoastrelid <> 0 AS has_toast, \
-            coalesce(c.reloptions @> ARRAY['autovacuum_vacuum_scale_factor=0.02']::text[], false) \
+            c.reltoastrelid <> 0::oid AS has_toast, \
+            coalesce(c.reloptions OPERATOR(pg_catalog.@>) ARRAY['autovacuum_vacuum_scale_factor=0.02']::text[], false) \
                 AS tuned \
      FROM pg_class c \
      JOIN pg_namespace n ON n.oid = c.relnamespace \

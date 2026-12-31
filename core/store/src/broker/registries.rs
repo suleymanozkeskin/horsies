@@ -53,8 +53,8 @@ use perennial_core_model::core::declarations::{
     EndHookDeadline, HookTargetSpec, PlaceReuse, PlaceReuseStart, QueueDeclaration,
     RetentionClassDeclaration, RetentionFamily, RetentionKind, RetentionPeriodOutOfRange,
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleSetDeclaration,
-    ScheduleTargetSpec, SignalDeclaration, StoredDeadlineError, TaskDeclaration, TaskKind,
-    TaskOptionsSpec, TaskPlacement, UnknownStoredCode, WaitEdgeSpec, WaitTarget,
+    ScheduleTargetSpec, SignalDeclaration, StoredDeadlineError, SuspectedTasks, TaskDeclaration,
+    TaskKind, TaskOptionsSpec, TaskPlacement, UnknownStoredCode, WaitEdgeSpec, WaitTarget,
     WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
     WorkflowVersionDeclaration, BATCHES_AT_ONCE_MAXIMUM, DEADLINE_LENGTH_MAXIMUM,
     MAX_CLUSTER_WINDOW_DAYS, MAX_PRIORITY, MAX_SIGNAL_BUFFER_LIMIT, MIN_PRIORITY,
@@ -1267,6 +1267,56 @@ async fn lookup_run_limit_id(
     Ok(row.get(0))
 }
 
+/// With [`SuspectedTasks::KeepShared`], locks every row of the task names in the order of
+/// their ids, before the first write of one of them. An incident and the end of an attempt
+/// lock these rows in the same order and read the setting after it, so none of them puts a
+/// task on test beside this registration or after it. Nothing with
+/// [`SuspectedTasks::TestAlone`]: that registration locks the rows of its own tasks.
+async fn lock_task_names_of_suspicions(
+    tx: &Transaction<'_>,
+    suspected_tasks: SuspectedTasks,
+) -> Result<(), RegistrationError> {
+    match suspected_tasks {
+        SuspectedTasks::TestAlone => Ok(()),
+        SuspectedTasks::KeepShared => {
+            let _locked = tx
+                .execute(
+                    "SELECT 1 FROM perennial.perennial_task_names \
+                     ORDER BY task_name_id FOR NO KEY UPDATE",
+                    &[],
+                )
+                .await?;
+            Ok(())
+        }
+    }
+}
+
+/// With [`SuspectedTasks::KeepShared`], the tasks on test and the tasks that the
+/// engine found share a process again. A task that an operator set alone stays.
+/// Nothing with [`SuspectedTasks::TestAlone`]. The caller holds the rows
+/// ([`lock_task_names_of_suspicions`]).
+async fn forget_suspicions(
+    tx: &Transaction<'_>,
+    suspected_tasks: SuspectedTasks,
+) -> Result<(), RegistrationError> {
+    match suspected_tasks {
+        SuspectedTasks::TestAlone => Ok(()),
+        SuspectedTasks::KeepShared => {
+            let _forgotten = tx
+                .execute(
+                    "UPDATE perennial.perennial_task_names \
+                     SET placement = 1, tests_owed = 0, incident_streak = 0, \
+                         runs_without_crash = 0, found_by = NULL, \
+                         found_in_task_run_id = NULL, placed_at = NULL \
+                     WHERE placement IN (2, 3) OR (placement = 1 AND incident_streak > 0)",
+                    &[],
+                )
+                .await?;
+            Ok(())
+        }
+    }
+}
+
 /// Refuses a binding whose scope differs from the scope of its limit.
 ///
 /// Errors: [`RegistrationError::RunLimitBindingScopeConflict`]; a database
@@ -1877,13 +1927,13 @@ pub(crate) async fn insert_worker_row_in_tx(
                  shared_thread_connections, shared_thread_replaced_after_tasks, \
                  shared_thread_replaced_above_bytes \
              ) VALUES ( \
-                 nextval('perennial.perennial_worker_id')::integer, 0, perennial.perennial_now(), perennial.perennial_now(), \
+                 pg_catalog.nextval('perennial.perennial_worker_id'::regclass)::integer, 0, perennial.perennial_now(), perennial.perennial_now(), \
                  NULL, NULL, NULL, NULL, $1, $2, $3, $4, $5, \
-                 $6::bigint * interval '1 microsecond', $7::bigint * interval '1 microsecond', \
-                 $8::bigint * interval '1 microsecond', \
-                 $9::bigint * interval '1 microsecond', $10::bigint * interval '1 microsecond', \
-                 $11::bigint * interval '1 microsecond', $12::bigint * interval '1 microsecond', \
-                 $13::bigint * interval '1 microsecond', $14::bigint * interval '1 microsecond', \
+                 $6::bigint::float8 * interval '1 microsecond', $7::bigint::float8 * interval '1 microsecond', \
+                 $8::bigint::float8 * interval '1 microsecond', \
+                 $9::bigint::float8 * interval '1 microsecond', $10::bigint::float8 * interval '1 microsecond', \
+                 $11::bigint::float8 * interval '1 microsecond', $12::bigint::float8 * interval '1 microsecond', \
+                 $13::bigint::float8 * interval '1 microsecond', $14::bigint::float8 * interval '1 microsecond', \
                  $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31 \
              ) \
              RETURNING worker_id, booted_at",
@@ -1913,6 +1963,7 @@ async fn write_declaration_in_tx(
 ) -> Result<RegisteredIds, RegistrationError> {
     let mut ids = RegisteredIds::of_worker(worker_id);
     write_queues_and_limits_in_tx(tx, req, &mut ids).await?;
+    lock_task_names_of_suspicions(tx, req.cluster_settings.suspected_tasks).await?;
     let tasks: Vec<&TaskDeclaration> = req.tasks.iter().collect();
     write_tasks_in_tx(tx, &tasks, &mut ids).await?;
     write_workflows_and_schedules_in_tx(tx, req, schedules, &mut ids).await?;
@@ -1989,7 +2040,7 @@ async fn write_queues_and_limits_in_tx(
                         max_open, \
                         CASE \
                             WHEN place_reuse_after IS NULL THEN NULL \
-                            ELSE ROUND(EXTRACT(EPOCH FROM place_reuse_after) * 1000000)::bigint \
+                            ELSE ROUND(EXTRACT(EPOCH FROM place_reuse_after) * 1000000::numeric)::bigint \
                         END AS place_reuse_after_us, \
                         when_full, \
                         key_field, \
@@ -2040,7 +2091,7 @@ async fn write_queues_and_limits_in_tx(
                      ) VALUES ( \
                          $1, $2, $2, \
                          CASE WHEN $3::bigint IS NULL THEN NULL \
-                              ELSE ($3::bigint || ' microseconds')::interval \
+                              ELSE ($3::bigint::text || ' microseconds')::interval \
                          END, \
                          $4, $5, $6, $7, $8 \
                      )",
@@ -2289,7 +2340,7 @@ async fn write_workflows_and_schedules_in_tx(
                 "SELECT workflow_version_id, run_limit_id, wake_up_queue_id, \
                         wake_up_priority, execution_mode, run_limit_scope, hook_target_ids, \
                         run_deadline_kind, \
-                        (EXTRACT(EPOCH FROM run_deadline_length) * 1000000)::int8, \
+                        (EXTRACT(EPOCH FROM run_deadline_length) * 1000000::numeric)::int8, \
                         signal_name_ids \
                  FROM perennial.perennial_workflow_versions \
                  WHERE workflow_id = $1 AND version = $2",
@@ -2359,7 +2410,7 @@ async fn write_workflows_and_schedules_in_tx(
                          wake_up_queue_id, wake_up_priority, version, execution_mode, \
                          run_limit_scope, run_deadline_kind, hook_target_ids, signal_name_ids, \
                          registered_at, retention_class_id \
-                     ) VALUES ($1, $2, $9::int8 * interval '1 microsecond', $3, $4, $5, $6, $7, \
+                     ) VALUES ($1, $2, $9::int8::float8 * interval '1 microsecond', $3, $4, $5, $6, $7, \
                                $8, $10, NULL, $11, perennial.perennial_now(), $12)",
                     &[
                         &new_id,
@@ -2500,7 +2551,7 @@ async fn write_workflows_and_schedules_in_tx(
         tx.execute(
             "INSERT INTO perennial.perennial_worker_workflow_versions (workflow_version_id, worker_id) \
              SELECT workflow_version_id, $2 \
-             FROM unnest($1::integer[]) AS served (workflow_version_id) \
+             FROM pg_catalog.unnest($1::integer[]) AS served (workflow_version_id) \
              ON CONFLICT (workflow_version_id, worker_id) DO NOTHING",
             &[&served, &worker_id],
         )
@@ -2532,9 +2583,9 @@ async fn write_workflows_and_schedules_in_tx(
         "INSERT INTO perennial.perennial_cluster_settings ( \
              registered_at, stored_value_limit, registered_by, cluster_cap, \
              worker_snapshot_days, incident_record_days, request_record_days, batches_at_once, \
-             stored_value_limit_kind \
+             suspected_tasks, stored_value_limit_kind \
          ) VALUES ( \
-             perennial.perennial_now(), $1, $2, $3, $4, $5, $6, $7, $8 \
+             perennial.perennial_now(), $1, $2, $3, $4, $5, $6, $7, $8, $9 \
          ) \
          ON CONFLICT ((true)) DO UPDATE SET \
              registered_at = EXCLUDED.registered_at, \
@@ -2545,6 +2596,7 @@ async fn write_workflows_and_schedules_in_tx(
              incident_record_days = EXCLUDED.incident_record_days, \
              request_record_days = EXCLUDED.request_record_days, \
              batches_at_once = EXCLUDED.batches_at_once, \
+             suspected_tasks = EXCLUDED.suspected_tasks, \
              stored_value_limit_kind = EXCLUDED.stored_value_limit_kind",
         &[
             &req.cluster_settings.stored_value_limit.stored_bytes(),
@@ -2554,10 +2606,12 @@ async fn write_workflows_and_schedules_in_tx(
             &req.cluster_settings.incident_record_days,
             &req.cluster_settings.request_record_days,
             &req.cluster_settings.batches_at_once,
+            &req.cluster_settings.suspected_tasks.to_db_code(),
             &req.cluster_settings.stored_value_limit.stored_kind(),
         ],
     )
     .await?;
+    forget_suspicions(tx, req.cluster_settings.suspected_tasks).await?;
 
     // 17. The permit pools of the queues and of the cluster, last: the claims and the ends of a
     //     changed pool wait for the commit, and a new pool counts the entries that run now.

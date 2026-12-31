@@ -22,6 +22,7 @@ mod fires;
 mod queues_limits;
 mod run_commands;
 mod schedules;
+mod tasks;
 mod values;
 
 // The requests of the commands: a typed client builds them and passes them
@@ -38,8 +39,8 @@ use crate::operations::commands::{
     CancelTaskRun, CancelWorkflowRun, ChangeSchedule, CreateSchedule, FailWorkflowRun,
     FireSchedule, ListLimitRuns, ListScheduleFires, MoveWorkflowToVersion, PauseQueue,
     PauseSchedule, PauseWorkflowRun, ReadLimitState, ReadQueueState, ReadScheduleState,
-    RemoveSchedule, RequestWorkflowEnd, ResumeQueue, ResumeSchedule, ResumeWorkflowRun, SetMaxOpen,
-    UnblockWorkflowRun,
+    ReadTaskState, RemoveSchedule, RequestWorkflowEnd, ResumeQueue, ResumeSchedule,
+    ResumeWorkflowRun, RunTaskAlone, SetMaxOpen, ShareTaskAgain, UnblockWorkflowRun,
 };
 
 crate::wire_family!(
@@ -62,6 +63,9 @@ crate::wire_family!(
     ReadQueueState,
     PauseQueue,
     ResumeQueue,
+    ReadTaskState,
+    RunTaskAlone,
+    ShareTaskAgain,
     SetMaxOpen,
     ReadLimitState,
     ListLimitRuns,

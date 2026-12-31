@@ -1,4 +1,4 @@
-//! Layer 8: health, database time, and web UI reads against live v0.9 workers.
+//! Layer 8: health, database time, and web UI reads against live workers.
 
 use std::time::Duration;
 

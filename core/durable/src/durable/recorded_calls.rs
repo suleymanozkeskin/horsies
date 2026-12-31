@@ -1161,7 +1161,7 @@ impl DurableContext {
                  VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING RETURNING step_seq \
              ) \
              SELECT (SELECT step_seq FROM ins) AS inserted_step, \
-                    (SELECT count(perennial.perennial_owe_notice($7, $1::text)) FROM ins) AS owed, \
+                    (SELECT pg_catalog.count(perennial.perennial_owe_notice($7, $1::text)) FROM ins) AS owed, \
                     (SELECT replied_at FROM perennial.{replies} \
                      WHERE workflow_run_id = $1 AND dedup_digest = $2 AND retention_class_id = $6) AS earlier_at",
             replies = self.leaves.replies_leaf
@@ -1273,7 +1273,7 @@ static REPLY_ITEM: TypedStatement = TypedStatement::new(
     "INSERT INTO perennial.perennial_workflow_run_inbox ( \
          workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
          kind, outcome_kind, command, fact_kind, ending_task_policy \
-     ) VALUES ($1, nextval('perennial.perennial_workflow_run_inbox_seq'), $2, $3, NULL, \
+     ) VALUES ($1, pg_catalog.nextval('perennial.perennial_workflow_run_inbox_seq'::regclass), $2, $3, NULL, \
                6::smallint, NULL, NULL, NULL, NULL)",
     &[
         ParameterType::Uuid,

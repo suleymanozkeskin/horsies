@@ -185,6 +185,7 @@ async fn ends_in_the_feed(h: &GraphTestHarness, run: Uuid) -> Vec<WakeUpEndCode>
             | FeedEvent::TaskRun(_)
             | FeedEvent::ChildProcessIncident(_)
             | FeedEvent::ScheduleFireRefused(_)
+            | FeedEvent::TaskPlacementChanged(_)
             | FeedEvent::HeldCallRefused(_) => None,
         })
         .collect()

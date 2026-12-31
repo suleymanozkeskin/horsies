@@ -42,6 +42,7 @@ pub enum FeedEvent {
     ChildProcessIncident(ChildProcessIncident),
     ScheduleFireRefused(ScheduleFireRefused),
     HeldCallRefused(HeldCallRefused),
+    TaskPlacementChanged(TaskPlacementChanged),
 }
 
 /// What made a run.
@@ -397,6 +398,39 @@ pub struct ScheduleFireRefused {
     pub code: FireRefusalCode,
     pub refused_at: DateTime<Utc>,
     pub skipped_before: u32,
+}
+
+/// What changed where the attempts of a task run, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskPlacementChange {
+    /// Each attempt runs alone now, because of this run.
+    CrashedAlone {
+        task_run_id: Uuid,
+    },
+    BlockedEventLoop {
+        task_run_id: Uuid,
+    },
+    Stuck {
+        task_run_id: Uuid,
+    },
+    /// Each attempt runs alone now, by an operator.
+    SetAloneByOperator {
+        reason: String,
+    },
+    /// The attempts share a process again after runs alone without a crash.
+    RanWithoutCrash,
+    /// The attempts share a process again, by an operator.
+    SharedAgainByOperator {
+        reason: String,
+    },
+}
+
+/// The attempts of a task began to run alone, or share a process again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskPlacementChanged {
+    pub task: String,
+    pub change: TaskPlacementChange,
+    pub changed_at: DateTime<Utc>,
 }
 
 /// The definition that a held call names.

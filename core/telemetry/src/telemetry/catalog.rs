@@ -15,9 +15,10 @@ use std::time::Duration;
 use crate::telemetry::labels::{
     CallResult, ClaimPassResult, ClaimReleaseReason, DeadlineStep, DeclaredSource, EventDropCause,
     FleetQuery, FleetWorkerState, LabelName, LabelValue, LabelValues, ListenerEvent,
-    LiveTaskStatus, LiveWorkflowStatus, MemoryProcess, OpenWaitKind, PassFailure, ProcessFact,
-    ReaperAction, RefusedBeginState, RelayResult, RelaySource, ReplaceReason, ResendCause,
-    RunFamily, SignalOutcome, WakeUpUnwrittenCause, CAUSE_CODE_VALUES, ERROR_CODE_VALUES,
+    LiveTaskStatus, LiveWorkflowStatus, MemoryProcess, OpenWaitKind, PassFailure, PlacementLabel,
+    ProcessFact, ReaperAction, RefusedBeginState, RelayResult, RelaySource, ReplaceReason,
+    ResendCause, RunFamily, SignalOutcome, WakeUpUnwrittenCause, CAUSE_CODE_VALUES,
+    ERROR_CODE_VALUES,
 };
 use perennial_core_model::catalog::{QuarantineReason, RunEndKind, SeatEndCode};
 use perennial_core_model::core::task::execution::ExecutionMode;
@@ -241,6 +242,7 @@ pub enum MetricId {
     RecoveryRows,
     RecoveryPassFailures,
     RecoveryRunsWaitingForPartition,
+    TasksNotShared,
     WorkflowWakeUps,
     WorkflowWakeUpsUnwritten,
     WorkflowWakeUpBeginsRefused,
@@ -300,7 +302,7 @@ pub enum MetricId {
 
 impl MetricId {
     /// Every metric, in declaration order.
-    pub const ALL: [Self; 72] = [
+    pub const ALL: [Self; 73] = [
         Self::TaskAttempts,
         Self::TaskAttemptsEndNotKnown,
         Self::TaskRunDuration,
@@ -318,6 +320,7 @@ impl MetricId {
         Self::RecoveryRows,
         Self::RecoveryPassFailures,
         Self::RecoveryRunsWaitingForPartition,
+        Self::TasksNotShared,
         Self::WorkflowWakeUps,
         Self::WorkflowWakeUpsUnwritten,
         Self::WorkflowWakeUpBeginsRefused,
@@ -395,6 +398,7 @@ impl MetricId {
             Self::RecoveryRows => &RECOVERY_ROWS,
             Self::RecoveryPassFailures => &RECOVERY_PASS_FAILURES,
             Self::RecoveryRunsWaitingForPartition => &RECOVERY_RUNS_WAITING_FOR_PARTITION,
+            Self::TasksNotShared => &TASKS_NOT_SHARED,
             Self::WorkflowWakeUps => &WORKFLOW_WAKE_UPS,
             Self::WorkflowWakeUpsUnwritten => &WORKFLOW_WAKE_UPS_UNWRITTEN,
             Self::WorkflowWakeUpBeginsRefused => &WORKFLOW_WAKE_UP_BEGINS_REFUSED,
@@ -677,6 +681,23 @@ static RECOVERY_RUNS_WAITING_FOR_PARTITION: MetricSpec = MetricSpec {
         name: LabelName::Step,
         values: <DeadlineStep as LabelValue>::VALUES,
     }],
+};
+
+static TASKS_NOT_SHARED: MetricSpec = MetricSpec {
+    name: "perennial.tasks.not_shared",
+    kind: MetricKind::Gauge,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Tasks whose runs do not all share a process, because a shared child process died or \
+           an operator set it. The value is 1 for each task and placement, and 0 when it ended. \
+           Each worker reports the same tasks: take the maximum over the workers.",
+    labels: &[
+        TASK,
+        LabelSpec {
+            name: LabelName::Placement,
+            values: <PlacementLabel as LabelValue>::VALUES,
+        },
+    ],
 };
 
 static WORKFLOW_WAKE_UPS: MetricSpec = MetricSpec {

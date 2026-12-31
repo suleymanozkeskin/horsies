@@ -153,6 +153,7 @@ pub(crate) const fn kind_text(kind: FeedEventKind) -> &'static str {
         FeedEventKind::ChildProcessIncident => "CHILD_PROCESS_INCIDENT",
         FeedEventKind::ScheduleFireRefused => "SCHEDULE_FIRE_REFUSED",
         FeedEventKind::HeldCallRefused => "HELD_CALL_REFUSED",
+        FeedEventKind::TaskPlacementChanged => "TASK_PLACEMENT_CHANGED",
     }
 }
 
@@ -161,7 +162,8 @@ fn subject_run(event: &PackedEvent) -> Option<RunIdView> {
     match event.kind {
         FeedEventKind::TaskRunSent
         | FeedEventKind::TaskRunEnded
-        | FeedEventKind::AttemptSuperseded => event.subject.map(RunIdView::Task),
+        | FeedEventKind::AttemptSuperseded
+        | FeedEventKind::TaskPlacementChanged => event.subject.map(RunIdView::Task),
         FeedEventKind::WorkflowRunStarted
         | FeedEventKind::SignalReceived
         | FeedEventKind::WakeUpEnded
@@ -190,7 +192,8 @@ fn other_run(event: &PackedEvent) -> Option<RunIdView> {
         | FeedEventKind::WakeUpEnded
         | FeedEventKind::WorkflowRunEvent
         | FeedEventKind::ChildProcessIncident
-        | FeedEventKind::ScheduleFireRefused => false,
+        | FeedEventKind::ScheduleFireRefused
+        | FeedEventKind::TaskPlacementChanged => false,
         FeedEventKind::HeldCallRefused => matches!(
             CallerCommandKind::from_db_code(event.code),
             Some(CallerCommandKind::TaskSend | CallerCommandKind::TaskRerun)

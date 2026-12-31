@@ -1,6 +1,6 @@
 //! Attempt cancel/stop routing and held-dispatch registry for a worker process.
 //!
-//! Tracks every attempt currently held on a child seat keyed by its 0.9.0
+//! Tracks every attempt currently held on a child seat keyed by its
 //! fence [`AttemptFenceKey`] (`task_run_id`, `claim_generation`). Routes stops
 //! arriving from:
 //! - PostgreSQL `LISTEN` notices on [`CANCEL_CHANNEL`] (`<task_run_id> <claim_generation>`

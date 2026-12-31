@@ -54,7 +54,7 @@ use perennial_core_model::compiled_once::compiled_once;
 static ADMIT_RANGES_OF_RUNS: TypedStatement = TypedStatement::new(
     "call_ranges_admit_ranges_of_runs",
     concat!(
-        "SELECT perennial.perennial_id_range_admit(coalesce(array_agg(p.range_id), '{}')) AS not_open \
+        "SELECT perennial.perennial_id_range_admit(coalesce(pg_catalog.array_agg(p.range_id), '{}')) AS not_open \
      FROM unnest($1::smallint[], $2::uuid[]) AS run(retention_class_id, run_id) \
      JOIN ",
         range_of_id!("run.retention_class_id", "run.run_id"),

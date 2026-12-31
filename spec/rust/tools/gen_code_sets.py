@@ -177,6 +177,8 @@ NAMES: dict[str, str] = {
     "schedules.fires:NotRead": "ScheduleFiresReadReason",
     "queues.state:NotRead": "QueueReadReason",
     "queues.pause:NotApplied": "QueueCommandReason",
+    "tasks.state:NotRead": "TaskStateReadReason",
+    "tasks.run_alone:NotApplied": "TaskCommandReason",
     "limits.set_max_open:NotApplied": "LimitSetMaxOpenReason",
     "limits.state:NotRead": "LimitReadReason",
     "limits.list_runs:NotRead": "LimitRunsReadReason",

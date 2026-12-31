@@ -78,7 +78,7 @@ BEGIN
     END IF;
 
     IF v_kind = 2 THEN
-        RETURN p_table || '_c' || p_retention_class_id;
+        RETURN p_table || '_c' || p_retention_class_id::text;
     END IF;
 
     BEGIN
@@ -89,8 +89,9 @@ BEGIN
 
     v_days := v_birth_date - DATE '1970-01-01';
     v_width := greatest(coalesce(v_leaf_days, 1)::integer, 1);
-    v_lower := DATE '1970-01-01' + ((floor(v_days::numeric / v_width)::integer) * v_width);
-    RETURN p_table || '_c' || p_retention_class_id || '_' || to_char(v_lower, 'YYYYMMDD');
+    v_lower := DATE '1970-01-01' + ((pg_catalog.floor(v_days::numeric / v_width::numeric)::integer) * v_width);
+    RETURN p_table || '_c' || p_retention_class_id::text || '_'
+        || pg_catalog.to_char(v_lower::timestamp, 'YYYYMMDD');
 END;
 $perennial$;
 
@@ -654,7 +655,7 @@ $perennial$;
 CREATE FUNCTION perennial_crash_limit_event_data(p_crash_count smallint, p_crash_limit smallint) RETURNS bytea
 LANGUAGE sql IMMUTABLE STRICT
 AS $perennial$
-    SELECT int2send(p_crash_count) || int2send(p_crash_limit);
+    SELECT pg_catalog.int2send(p_crash_count) || pg_catalog.int2send(p_crash_limit);
 $perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------

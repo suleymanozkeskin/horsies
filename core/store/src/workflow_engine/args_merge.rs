@@ -1,5 +1,5 @@
 //! The stored input of a graph node, made from its stored parts, and the step
-//! error envelopes of 0.9.0 graph workflows.
+//! error envelopes of graph workflows.
 //!
 //! Design invariants:
 //! - The parts of a node input are its static input, the values of upstream

@@ -1,4 +1,4 @@
-//! 0.9.0 field provenance map for a task rerun (`origin = 3`).
+//! Field provenance map for a task rerun (`origin = 3`).
 //!
 //! A rerun creates a brand-new standalone queued task run (`origin = 3`,
 //! `invocation = 1`, `workflow_run_id = NULL`) that references its terminal
@@ -44,7 +44,7 @@ pub struct RerunFieldProvenance {
 }
 
 /// Complete provenance table for every column of `perennial_task_runs` and
-/// `perennial_attempt_queue` created by a 0.9.0 task rerun (`origin = 3`).
+/// `perennial_attempt_queue` created by a task rerun (`origin = 3`).
 pub const RERUN_FIELD_PROVENANCE: &[RerunFieldProvenance] = &[
     RerunFieldProvenance {
         field: "id",

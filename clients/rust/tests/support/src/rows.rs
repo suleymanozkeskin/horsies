@@ -1,4 +1,4 @@
-//! Reads of the v0.9 task and workflow tables, for the waits and the checks
+//! Reads of the task and workflow tables, for the waits and the checks
 //! that the client API does not offer.
 //!
 //! Each read panics with its subject on a database error.

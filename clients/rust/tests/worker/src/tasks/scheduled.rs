@@ -1,4 +1,4 @@
-//! Scheduled tasks for `Instance::Scheduler` (v0.9.0).
+//! Scheduled tasks for `Instance::Scheduler`.
 
 use std::time::Duration;
 

@@ -53,7 +53,7 @@ static COUNT_FAILED_BEGIN: TypedStatement = TypedStatement::new(
          p_ended_by => $5, \
          p_error_code => $6, \
          p_error_message => $7, \
-         p_delay => ($8::bigint * interval '1 microsecond') \
+         p_delay => ($8::bigint::float8 * interval '1 microsecond') \
      ) AS outcome",
     &[
         ParameterType::Uuid,

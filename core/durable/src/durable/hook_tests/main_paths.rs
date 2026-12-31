@@ -951,6 +951,7 @@ async fn assert_the_ends_are_events_with_their_causes(
             | FeedEvent::TaskRun(_)
             | FeedEvent::ChildProcessIncident(_)
             | FeedEvent::ScheduleFireRefused(_)
+            | FeedEvent::TaskPlacementChanged(_)
             | FeedEvent::HeldCallRefused(_) => None,
         })
     };

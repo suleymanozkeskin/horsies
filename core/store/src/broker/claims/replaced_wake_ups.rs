@@ -293,9 +293,9 @@ async fn probe_leaf(
         "SELECT r.id, r.wake_up_generation, p.generations, p.seat_ends \
          FROM perennial.{runs_leaf} r \
          LEFT JOIN LATERAL ( \
-             SELECT array_agg(w.wake_up_generation ORDER BY w.wake_up_generation DESC) \
+             SELECT pg_catalog.array_agg(w.wake_up_generation ORDER BY w.wake_up_generation DESC) \
                         AS generations, \
-                    array_agg(w.ended_how ORDER BY w.wake_up_generation DESC) AS seat_ends \
+                    pg_catalog.array_agg(w.ended_how ORDER BY w.wake_up_generation DESC) AS seat_ends \
              FROM (SELECT w.wake_up_generation, w.ended_how FROM perennial.{wake_ups_leaf} w \
                    WHERE w.workflow_run_id = r.id AND w.retention_class_id = $2 \
                      AND w.wake_up_generation <= r.wake_up_generation \

@@ -1,4 +1,4 @@
-//! Live PostgreSQL integration suites for the 0.9.0 graph wake-up engine:
+//! Live PostgreSQL integration suites for the graph wake-up engine:
 //! first-wake-up shape build, offline `check_inputs`, joins, skip propagation,
 //! dataflow between nodes, stored values under a codec and their size, durable
 //! sleeps and signal waits, child workflows, pause/resume/cancel/ending drain,

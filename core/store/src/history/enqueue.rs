@@ -1,7 +1,7 @@
 //! Task send and batch preparation, validation, pre-codec digest derivation,
 //! and stored-value codec framing.
 //!
-//! All 0.9.0 send paths operate on plain canonical input bytes and plain UTF-8
+//! All send paths operate on plain canonical input bytes and plain UTF-8
 //! key text: digests (`request_digest`, `key_digest`) are computed strictly on
 //! plain bytes BEFORE [`perennial_core_model::core::value_codec::ValueCodec`] encoding, and user payloads never
 //! pass through `serde_json::Value`.

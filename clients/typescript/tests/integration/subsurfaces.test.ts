@@ -164,6 +164,33 @@ describe("subsurfaces give v10 outcomes", () => {
     });
   });
 
+  test("tasks: an operator lets a task run alone and share a process again", async () => {
+    await withTempDatabase("subs_tasks", async (dbUrl) => {
+      const rt = await openRuntime(dbUrl);
+
+      try {
+        const { tasks } = rt.app;
+        const before = await tasks.state("subs_sched_task");
+
+        assert.ok(before.kind === "FOUND", before.kind);
+        assert.deepEqual(before.value, { kind: "SHARES_PROCESS" });
+        assert.equal((await tasks.runAlone("subs_sched_task", { reason: "it crashes" })).kind, "APPLIED");
+
+        const alone = await tasks.state("subs_sched_task");
+
+        assert.ok(alone.kind === "FOUND" && alone.value.kind === "RUNS_ALONE", JSON.stringify(alone));
+        assert.deepEqual(alone.value.cause, { kind: "SET_BY_OPERATOR", reason: "it crashes" });
+        assert.ok(isInstant(alone.value.since));
+        assert.equal(alone.value.runsWithoutCrash, 0);
+        assert.equal((await tasks.shareAgain("subs_sched_task", { reason: "repaired" })).kind, "APPLIED");
+        assert.equal((await tasks.shareAgain("subs_sched_task", { reason: "r" })).kind, "ALREADY_IN_TARGET_STATE");
+        assert.equal((await tasks.state("no_such_task")).kind, "NOT_READ");
+      } finally {
+        await rt.close();
+      }
+    });
+  });
+
   test("queues and limits: FOUND, APPLIED, ALREADY_IN_TARGET_STATE, MAX_OPEN_CHANGED, NOT_READ", async () => {
     await withTempDatabase("subs_ql", async (dbUrl) => {
       const rt = await openRuntime(dbUrl);

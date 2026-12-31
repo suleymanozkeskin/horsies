@@ -253,8 +253,36 @@ fn gate_failure(failed: tokio::task::JoinError) -> ApiError {
 /// The mount path of a request that the framework-neutral handler serves:
 /// the base path that its host framework gave. When present, it is the base
 /// path of the page and of `/api/meta` in place of axum's nested path.
+/// Only [`Self::parse`] makes one.
 #[derive(Debug, Clone)]
-pub(crate) struct MountPath(pub(crate) String);
+pub(crate) struct MountPath(String);
+
+impl MountPath {
+    /// The mount path `text` of a host: empty or `/` at the root, else a path that begins
+    /// with exactly one `/`. A host can take it from a request header, and the page loads
+    /// its script relative to it, so a text that a browser can read as another origin is
+    /// refused: no `//` and no `\` (a browser reads it as `/`), no control character (a
+    /// browser drops it), no query, no fragment, and no `.` or `..` segment. Pure.
+    ///
+    /// Errors: 400 `INVALID_INPUT`, with the rule.
+    pub(crate) fn parse(text: String) -> Result<Self, ApiError> {
+        let path = text.strip_suffix('/').unwrap_or(&text);
+        let is_path = path.is_empty() || path.starts_with('/');
+        let has_a_refused_character = |c: char| c.is_control() || matches!(c, '\\' | '?' | '#');
+        let has_a_refused_segment = path
+            .split('/')
+            .skip(1)
+            .any(|segment| matches!(segment, "" | "." | ".."));
+        match is_path && !path.contains(has_a_refused_character) && !has_a_refused_segment {
+            true => Ok(Self(text)),
+            false => Err(ApiError::invalid(format!(
+                "the base path {text:?} is not a path of this site: it begins with one `/`, and \
+                 it has no `//`, no `\\`, no `?`, no `#`, no control character and no `.` or \
+                 `..` segment"
+            ))),
+        }
+    }
+}
 
 pub(crate) fn build_router(state: WebState) -> Router {
     let read_routes = routes::read_router()

@@ -6,7 +6,7 @@
 // `curl` and `tar`. Each external tool runs at most `TOOL_RUN_BOUND_MS`. `docs-tree.ts` keeps the pages that a
 // TypeScript user reads and replaces the output folder only after the new copy is complete.
 
-import { mkdirSync, readdirSync, statSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { isPlainObject, isString } from "./result.ts";
@@ -268,7 +268,7 @@ export function tarballCheckout(deps: FetchDeps, reference: DocsRef, workspace: 
     return err({ kind: "tarballLayout", url });
   }
 
-  const stats = attempt(() => statSync(top, { throwIfNoEntry: false }));
+  const stats = attempt(() => lstatSync(top, { throwIfNoEntry: false }));
 
   if (!stats.ok) {
     return err({ kind: "workspace", path: top, operation: "read the unpack folder", cause: stats.error });
@@ -306,8 +306,9 @@ export function fetchDocs(deps: FetchDeps, reference: DocsRef, workspace: string
   }
 
   const copied = assembleOutput({
-    docs: join(checkout.value, DOCS_REPO_PATH),
-    llms: join(checkout.value, LLMS_REPO_PATH),
+    checkout: checkout.value,
+    docs: DOCS_REPO_PATH,
+    llms: LLMS_REPO_PATH,
     output: folder,
     docsName: gitNameOf(reference),
   });

@@ -2570,6 +2570,15 @@ export const feedGroup = {
       "detail": 0,
       "number": 4,
       "at": "2026-12-23T04:28:39Z"
+    },
+    {
+      "kind": "TASK_PLACEMENT_CHANGED",
+      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
+      "other": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow",
+      "code": 1,
+      "detail": 0,
+      "number": 4,
+      "at": "2026-12-23T04:28:39Z"
     }
   ]
 } satisfies FeedGroup;

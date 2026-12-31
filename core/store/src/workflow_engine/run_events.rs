@@ -103,7 +103,7 @@ pub async fn insert_durable_workflow_event_in(
              INSERT INTO perennial.{events_leaf} ( \
                  workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data \
              ) VALUES ( \
-                 $1, nextval('perennial.perennial_workflow_run_event_seq'), $2, $3, $4, $5, $6, $7 \
+                 $1, pg_catalog.nextval('perennial.perennial_workflow_run_event_seq'::regclass), $2, $3, $4, $5, $6, $7 \
              ) \
              RETURNING workflow_run_id, seq, kind, code, at, data, step_seq \
          ), \
@@ -111,7 +111,7 @@ pub async fn insert_durable_workflow_event_in(
              INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
              SELECT \
                  pg_current_xact_id()::text::bigint, \
-                 nextval('perennial.perennial_feed_pending_seq'), \
+                 pg_catalog.nextval('perennial.perennial_feed_pending_seq'::regclass), \
                  1::smallint, \
                  perennial.perennial_feed_event( \
                      8::smallint, \

@@ -130,11 +130,19 @@ __all__ = [
     'HeldCallRefusalNoticeDeploy',
     'HeldCallRefusalNoticeInvalidCall',
     'HeldCallRefusalNotice',
+    'TaskPlacementChangeNoticeCrashedAlone',
+    'TaskPlacementChangeNoticeBlockedEventLoop',
+    'TaskPlacementChangeNoticeStuck',
+    'TaskPlacementChangeNoticeSetAloneByOperator',
+    'TaskPlacementChangeNoticeRanWithoutCrash',
+    'TaskPlacementChangeNoticeSharedAgainByOperator',
+    'TaskPlacementChangeNotice',
     'FeedEventNoticeTaskRun',
     'FeedEventNoticeWorkflowRun',
     'FeedEventNoticeChildProcessIncident',
     'FeedEventNoticeScheduleFireRefused',
     'FeedEventNoticeHeldCallRefused',
+    'FeedEventNoticeTaskPlacementChanged',
     'FeedEventNotice',
     'FeedNotice',
     'AnyEvent',
@@ -146,7 +154,7 @@ __all__ = [
     'decode_event',
 ]
 
-EVENT_CONTRACT_VERSION: Final = 29
+EVENT_CONTRACT_VERSION: Final = 30
 
 
 type SignalDeliveryNotice = Literal['DELIVERED', 'BUFFERED']
@@ -862,6 +870,55 @@ type HeldCallRefusalNotice = HeldCallRefusalNoticeReason | HeldCallRefusalNotice
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class TaskPlacementChangeNoticeCrashedAlone:
+    """Each attempt runs alone now: this run was alone in a fresh child process,
+    and the process died.
+    """
+
+    run: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TaskPlacementChangeNoticeBlockedEventLoop:
+    """Each attempt runs alone now: this run held the event loop of its child
+    process.
+    """
+
+    run: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TaskPlacementChangeNoticeStuck:
+    """Each attempt runs alone now: the body of this run did not stop."""
+
+    run: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TaskPlacementChangeNoticeSetAloneByOperator:
+    """Each attempt runs alone now, by an operator."""
+
+    reason: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TaskPlacementChangeNoticeRanWithoutCrash:
+    """The attempts share a process again: 100 of them in sequence ran alone
+    without a crash.
+    """
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TaskPlacementChangeNoticeSharedAgainByOperator:
+    """The attempts share a process again, by an operator."""
+
+    reason: str
+
+
+type TaskPlacementChangeNotice = TaskPlacementChangeNoticeCrashedAlone | TaskPlacementChangeNoticeBlockedEventLoop | TaskPlacementChangeNoticeStuck | TaskPlacementChangeNoticeSetAloneByOperator | TaskPlacementChangeNoticeRanWithoutCrash | TaskPlacementChangeNoticeSharedAgainByOperator
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class FeedEventNoticeTaskRun:
     """An event of a task run."""
 
@@ -932,7 +989,18 @@ class FeedEventNoticeHeldCallRefused:
     refused_at: datetime
 
 
-type FeedEventNotice = FeedEventNoticeTaskRun | FeedEventNoticeWorkflowRun | FeedEventNoticeChildProcessIncident | FeedEventNoticeScheduleFireRefused | FeedEventNoticeHeldCallRefused
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FeedEventNoticeTaskPlacementChanged:
+    """The attempts of a task began to run alone, or share a process again."""
+
+    task: str
+
+    change: TaskPlacementChangeNotice
+
+    changed_at: datetime
+
+
+type FeedEventNotice = FeedEventNoticeTaskRun | FeedEventNoticeWorkflowRun | FeedEventNoticeChildProcessIncident | FeedEventNoticeScheduleFireRefused | FeedEventNoticeHeldCallRefused | FeedEventNoticeTaskPlacementChanged
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -2782,6 +2850,87 @@ def _read_held_call_refusal_notice_invalid_call(fields: list[object], here: _At)
     )
 
 
+def _read_task_placement_change_notice(value: object, at: _At) -> TaskPlacementChangeNotice | MalformedEvent:
+    parsed = _read_variant(value, at, 'TaskPlacementChangeNotice')
+    if isinstance(parsed, MalformedEvent):
+        return parsed
+    tag, fields = parsed
+    if tag == 'CrashedAlone':
+        return _read_task_placement_change_notice_crashed_alone(fields, at.inside('CrashedAlone'))
+    elif tag == 'BlockedEventLoop':
+        return _read_task_placement_change_notice_blocked_event_loop(fields, at.inside('BlockedEventLoop'))
+    elif tag == 'Stuck':
+        return _read_task_placement_change_notice_stuck(fields, at.inside('Stuck'))
+    elif tag == 'SetAloneByOperator':
+        return _read_task_placement_change_notice_set_alone_by_operator(fields, at.inside('SetAloneByOperator'))
+    elif tag == 'RanWithoutCrash':
+        return _read_task_placement_change_notice_ran_without_crash(fields, at.inside('RanWithoutCrash'))
+    elif tag == 'SharedAgainByOperator':
+        return _read_task_placement_change_notice_shared_again_by_operator(fields, at.inside('SharedAgainByOperator'))
+    return at.refuse(f'TaskPlacementChangeNotice has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
+
+
+def _read_task_placement_change_notice_crashed_alone(fields: list[object], here: _At) -> TaskPlacementChangeNoticeCrashedAlone | MalformedEvent:
+    if len(fields) != 1:
+        return here.refuse(f'expected 1 items, found {len(fields)}')
+    value_run = _read_uuid(fields[0], here.inside('run'))
+    if isinstance(value_run, MalformedEvent):
+        return value_run
+    return TaskPlacementChangeNoticeCrashedAlone(
+        run=value_run,
+    )
+
+
+def _read_task_placement_change_notice_blocked_event_loop(fields: list[object], here: _At) -> TaskPlacementChangeNoticeBlockedEventLoop | MalformedEvent:
+    if len(fields) != 1:
+        return here.refuse(f'expected 1 items, found {len(fields)}')
+    value_run = _read_uuid(fields[0], here.inside('run'))
+    if isinstance(value_run, MalformedEvent):
+        return value_run
+    return TaskPlacementChangeNoticeBlockedEventLoop(
+        run=value_run,
+    )
+
+
+def _read_task_placement_change_notice_stuck(fields: list[object], here: _At) -> TaskPlacementChangeNoticeStuck | MalformedEvent:
+    if len(fields) != 1:
+        return here.refuse(f'expected 1 items, found {len(fields)}')
+    value_run = _read_uuid(fields[0], here.inside('run'))
+    if isinstance(value_run, MalformedEvent):
+        return value_run
+    return TaskPlacementChangeNoticeStuck(
+        run=value_run,
+    )
+
+
+def _read_task_placement_change_notice_set_alone_by_operator(fields: list[object], here: _At) -> TaskPlacementChangeNoticeSetAloneByOperator | MalformedEvent:
+    if len(fields) != 1:
+        return here.refuse(f'expected 1 items, found {len(fields)}')
+    value_reason = _read_text(fields[0], here.inside('reason'), 1024)
+    if isinstance(value_reason, MalformedEvent):
+        return value_reason
+    return TaskPlacementChangeNoticeSetAloneByOperator(
+        reason=value_reason,
+    )
+
+
+def _read_task_placement_change_notice_ran_without_crash(fields: list[object], here: _At) -> TaskPlacementChangeNoticeRanWithoutCrash | MalformedEvent:
+    if len(fields) != 0:
+        return here.refuse(f'expected 0 items, found {len(fields)}')
+    return TaskPlacementChangeNoticeRanWithoutCrash()
+
+
+def _read_task_placement_change_notice_shared_again_by_operator(fields: list[object], here: _At) -> TaskPlacementChangeNoticeSharedAgainByOperator | MalformedEvent:
+    if len(fields) != 1:
+        return here.refuse(f'expected 1 items, found {len(fields)}')
+    value_reason = _read_text(fields[0], here.inside('reason'), 1024)
+    if isinstance(value_reason, MalformedEvent):
+        return value_reason
+    return TaskPlacementChangeNoticeSharedAgainByOperator(
+        reason=value_reason,
+    )
+
+
 def _read_feed_event_notice(value: object, at: _At) -> FeedEventNotice | MalformedEvent:
     parsed = _read_variant(value, at, 'FeedEventNotice')
     if isinstance(parsed, MalformedEvent):
@@ -2797,6 +2946,8 @@ def _read_feed_event_notice(value: object, at: _At) -> FeedEventNotice | Malform
         return _read_feed_event_notice_schedule_fire_refused(fields, at.inside('ScheduleFireRefused'))
     elif tag == 'HeldCallRefused':
         return _read_feed_event_notice_held_call_refused(fields, at.inside('HeldCallRefused'))
+    elif tag == 'TaskPlacementChanged':
+        return _read_feed_event_notice_task_placement_changed(fields, at.inside('TaskPlacementChanged'))
     return at.refuse(f'FeedEventNotice has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
 
 
@@ -2920,6 +3071,25 @@ def _read_feed_event_notice_held_call_refused(fields: list[object], here: _At) -
         item=value_item,
         refusal=value_refusal,
         refused_at=value_refused_at,
+    )
+
+
+def _read_feed_event_notice_task_placement_changed(fields: list[object], here: _At) -> FeedEventNoticeTaskPlacementChanged | MalformedEvent:
+    if len(fields) != 3:
+        return here.refuse(f'expected 3 items, found {len(fields)}')
+    value_task = _read_text(fields[0], here.inside('task'), 255)
+    if isinstance(value_task, MalformedEvent):
+        return value_task
+    value_change = _read_task_placement_change_notice(fields[1], here.inside('change'))
+    if isinstance(value_change, MalformedEvent):
+        return value_change
+    value_changed_at = _read_time(fields[2], here.inside('changed_at'))
+    if isinstance(value_changed_at, MalformedEvent):
+        return value_changed_at
+    return FeedEventNoticeTaskPlacementChanged(
+        task=value_task,
+        change=value_change,
+        changed_at=value_changed_at,
     )
 
 
