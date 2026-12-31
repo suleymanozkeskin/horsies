@@ -3828,6 +3828,28 @@ requires = ["postgres-createdb", "pgbouncer"]
 kind = "LINK"
 
 [[entry]]
+cell = "P12/smoke"
+guarantee = "P12"
+client = "rust"
+runner = "cargo"
+id = "perennial-test-worker --exact a_worker_behind_a_transaction_pooler_with_a_direct_session_url_runs_a_task_and_a_graph_to_their_results"
+requires = ["postgres-createdb", "pgbouncer"]
+kind = "LINK"
+cargo_target = "pooler_live"
+cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
+
+[[entry]]
+cell = "P12/smoke"
+guarantee = "P12"
+client = "rust"
+runner = "cargo"
+id = "perennial-test-worker --exact a_worker_behind_a_transaction_pooler_starts_on_server_connections_that_hold_statements_of_another_process"
+requires = ["postgres-createdb", "pgbouncer"]
+kind = "LINK"
+cargo_target = "pooler_live"
+cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
+
+[[entry]]
 cell = "P12/restart"
 guarantee = "P12"
 client = "python"

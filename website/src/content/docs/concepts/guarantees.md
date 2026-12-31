@@ -491,7 +491,7 @@ These rows are about the engine, so they hold for all clients. Each test runs th
 A row of the harness puts a fault into real processes, shows that the fault happened, and then checks the result. [What Ran for This Page](#what-ran-for-this-page) names the run and the commit.
 
 - The rows run Python workers, except where a line names another client.
-- A row counts only with the settings that the harness calls `default-bounds`: `self_stop_after` is 150 s (the default is 120 s), and a worker holds results through an outage of 60 s and up to 256 MiB.
+- A row counts only with the profile `default-bounds` of the harness. It uses the default times of a worker: `beat_interval` 30 s, `self_stop_after` 120 s and `liveness_margin` 30 s.
 - `AMBER` means that the row holds with a limit that the documentation states. A worker that is killed during an end write loses the result, and the attempt ends as lost with its worker.
 - The numbers in a line belong to the test. They are no bounds for other settings.
 
@@ -571,7 +571,9 @@ Each item is the intended behaviour. No test of this page checks it.
 
 - **Every client feature behind a transaction pooler.** The row `behind-a-transaction-pooler` names the features that a test covers. The other features have no test through a pooler.
 - **The fencing token after a failover that lost the begin of an attempt.** Two runs of the body can then have the same token. No test makes this case. See [Fencing Token](/perennial/concepts/fencing-token/#the-fencing-token).
-- **A client on the old primary after a promotion.** The row `L51-two-primaries` shows that a worker of the old primary stops and that each run ends once on the new one. No test shows what a client gets that still sends to the old primary. Its writes are not on the new one.
+- **More losses during one end write.** The rows cut the connection once, refuse it for a time, or kill the PostgreSQL server at that moment. No row cuts it again while the worker repeats the write, and no row cuts the database from the worker that recovers the attempt.
+- **A signal during a failover.** The row `L50-signals` shows that a signal that was accepted before the kill of the primary is taken once after the promotion. No row sends a signal, or the reply to one, while the failover runs.
+- **Two primaries.** In the row `L51-two-primaries` the old primary lives on after the promotion: it acknowledges no task end, its worker stops itself, and each run ends once on the new primary. No row lets a client send to the old primary, or gives the old primary a standby of its own that confirms its commits. Such writes are not on the new primary. Fence the old primary before you promote.
 - **A machine that loses its power or is suspended.** The tests kill and freeze processes and containers, not machines.
 - **A rolling deploy under load.** No test replaces the workers of a fleet one by one while work arrives.
 - **Behaviour at a large scale.** No test of this page saturates a server with load.
