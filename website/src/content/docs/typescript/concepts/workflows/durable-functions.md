@@ -62,6 +62,7 @@ import {
   implement,
   ok,
   Retention,
+  RunDeadline,
   type WorkflowResult,
 } from "perennial-engine";
 
@@ -101,7 +102,7 @@ export const checkout = defineDurableFunction({
   output: h.object({ receiptId: h.string(), totalCents: h.int(), startedAt: h.instant(), approvedBy: h.string() }),
   errors: CHECKOUT_ERRORS,
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: Retention.days(1),
   signals: [approved],
   published: [STAGE],
@@ -231,7 +232,7 @@ receipt total: 600 approved by: ada
 declared error OUT_OF_STOCK for xylophone
 ```
 
-- `defineDurableFunction` takes `name`, `version`, `input`, `output`, `execution` and `deadline` as required fields. `deadline: null` is the written choice for no deadline.
+- `defineDurableFunction` takes `name`, `version`, `input`, `output`, `execution` and `deadline` as required fields. The deadline is `RunDeadline.after(duration)` or `RunDeadline.NO_DEADLINE`.
 - `errors` lists the declared errors of the function. The body returns one as `err(OutOfStock({ sku }))`. The caller of `app.wait` gets it as a value with `kind: "OUT_OF_STOCK"`.
 - `implement(definition, body)` gives the body. The `Definitions` of a process lists the implementations.
 - `app.wait(run, ...)` answers `COMPLETED`, a declared error of the function, `NOT_COMPLETED`, `STILL_OPEN` or `NOT_READ`. See [Retrieving Results](/perennial/typescript/tasks/retrieving-results/).
@@ -314,7 +315,7 @@ Replay needs a body that makes the same calls in the same order, given the same 
 - reads no clock, no randomness, no file, no network and no database directly. It reads time with `await ctx.now()`, makes an id with `await ctx.newId()`, and puts every other effect in a task. `await ctx.record(schema, compute)` runs a pure function once and records its value.
 - starts no concurrency of its own: no `Promise.all`, `Promise.allSettled`, `Promise.race`, `Promise.any`, timer (`setTimeout`, `setInterval`, `setImmediate`, `queueMicrotask`) and no `new Worker()`. Use `ctx.startStep` with `ctx.waitAll`, and `ctx.sleep`.
 - does not catch the suspend of a `ctx` call and go on. A `try` around a `ctx` call that swallows the suspend quarantines the run with `DURABLE_SUSPEND_SWALLOWED`: the state of the run is `QUARANTINED` and the quarantine reason names the code.
-- does not catch the error of a `ctx` call that quarantined the run, and go on. A recorded value that does not fit its declared type quarantines the run with `RECORD_UNREADABLE`. When the value codec raises on a value of a `ctx` call or on a stored value, the wake-up ends, and the run is due again after 5 seconds. When it raises on the returned value, the wake-up ends with `RESULT_REFUSED_BY_VALUE_CODEC`: the run is due again after 30 seconds, and the end counts toward `wakeUpCrashLimit`. A call that has no `InvalidCall` outcome quarantines the run with `WORKFLOW_CODE_RAISED` when Perennial refuses it: a step input, a published value or a reply that does not fit its schema, a step deadline of zero length, a sleep of zero, a second reply to one signal. The detail of the quarantine names the call and the code of the refusal. A `catch` around the `ctx` call does not change that, and each later `ctx` call throws the same error. A call that has an `InvalidCall` outcome, for example `ctx.signal`, gives the refusal to the body, and the body goes on. A step or a child whose input is above the stored value limit does not quarantine the run: it ends at its start with a `NOT_COMPLETED` outcome and the code `STEP_INPUT_REFUSED`, and the body gets that outcome. This end is recorded, so a replay gives the same end, also after you raise the limit.
+- does not catch the error of a `ctx` call that quarantined the run, and go on. A recorded value that does not fit its declared type quarantines the run with `RECORD_UNREADABLE`. When the value codec raises on a value of a `ctx` call or on a stored value, the wake-up ends, and the run is due again after 5 seconds. When it raises on the returned value, the wake-up ends with `RESULT_REFUSED_BY_VALUE_CODEC`: the run is due again after 30 seconds, and the end counts toward `wakeUpCrashLimit`. A call that has no `InvalidCall` outcome quarantines the run with `WORKFLOW_CODE_RAISED` when Perennial refuses it: a step input, a published value or a reply that does not fit its schema, an option that the call does not take, a length with a part below one microsecond, an `until` that is no time, a step deadline of zero length, a sleep of zero, a second reply to one signal. The detail of the quarantine names the call and the code of the refusal. A `catch` around the `ctx` call does not change that, and each later `ctx` call throws the same error. A call that has an `InvalidCall` outcome, for example `ctx.signal`, gives the refusal to the body, and the body goes on. A step or a child whose input is above the stored value limit does not quarantine the run: it ends at its start with a `NOT_COMPLETED` outcome and the code `STEP_INPUT_REFUSED`, and the body gets that outcome. This end is recorded, so a replay gives the same end, also after you raise the limit.
 - makes the calls of a replay in the same order. A replay that meets another kind of call, another name or another order quarantines the run with `JOURNAL_MISMATCH`, and so does a body that returns before it made every recorded call. A replay that meets another input for a recorded step quarantines it with `STEP_INPUT_CHANGED`.
 - makes one `ctx` call at a time. A call with no `await` runs until it ends. A call that comes while another one runs is refused, and the run is quarantined with `WORKFLOW_CODE_RAISED`, also when the body catches the refusal. To run steps beside each other, start each one with `await ctx.startStep(...)` and wait with `ctx.waitAll`.
 
@@ -426,7 +427,7 @@ A database step writes your own tables and the record of the step in one transac
 
 <!-- ts-check: alone -->
 ```ts
-import { Duration, defineDatabaseStepTask, defineDurableFunction, defineTask, h, implement, ok } from "perennial-engine";
+import { Duration, defineDatabaseStepTask, defineDurableFunction, defineTask, h, implement, ok, RunDeadline } from "perennial-engine";
 import type { DatabaseStepResult, TaskResult, WorkflowResult } from "perennial-engine";
 
 const Payment = h.object({ orderId: h.string(), cents: h.int() });
@@ -470,7 +471,7 @@ const takePayment = defineDurableFunction({
   input: Payment,
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
 });
 
 export const takePaymentBody = implement(takePayment, async (ctx, input): Promise<WorkflowResult<string>> => {
@@ -599,7 +600,7 @@ A **patch** is a named change inside a version. `await ctx.patchApplies(PATCH)` 
 `workflow_v2.ts` declares the second version of `checkout` with a patch:
 
 ```ts title="workflow_v2.ts"
-import { defineDurableFunction, Duration, err, h, implement, ok, Patch, Retention, type WorkflowResult } from "perennial-engine";
+import { defineDurableFunction, Duration, err, h, implement, ok, Patch, Retention, RunDeadline, type WorkflowResult } from "perennial-engine";
 
 import { checkStock, priceItem } from "./tasks.ts";
 import {
@@ -624,7 +625,7 @@ export const checkoutV2 = defineDurableFunction({
   output: h.object({ receiptId: h.string(), totalCents: h.int(), startedAt: h.instant(), approvedBy: h.string() }),
   errors: [OutOfStock, NotApproved, PricingTimedOut],
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: Retention.days(1),
   signals: [approved],
   published: [STAGE],
@@ -745,7 +746,7 @@ After a move, make the typed ref from the definition of the target version: `che
 | Items of `startSteps` | 1 to 10,000 |
 | Calls in one segment | `maxStepsPerSegment`, 1 to 10,000, default 1,000 |
 | `endHooks` of a definition | 0 to 8 (see [End Hooks](/perennial/typescript/concepts/workflows/workflow-api/#end-hooks)) |
-| `deadline` | A `Duration`, or `null` as a written choice for no deadline. A definition with a `WAIT` run limit needs a finite deadline. |
+| `deadline` | `RunDeadline.after(duration)` or `RunDeadline.NO_DEADLINE`. A definition with a `WAIT` run limit needs a finite deadline. |
 
 ## Next Steps
 

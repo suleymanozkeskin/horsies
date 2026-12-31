@@ -55,6 +55,7 @@ use perennial_core_store::broker::claims::{
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::expiry_and_orphans::run_lease_expiry_pass;
 use perennial_core_store::test_support::partitions::covered_workflow_range;
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -184,7 +185,7 @@ pub(super) fn two_steps_side_by_side() -> GraphBlueprint {
 /// Claims the one due wake-up as the claim pass does, and does not begin it.
 pub(super) async fn claim_one_wake_up(h: &GraphTestHarness) -> ClaimedWakeUp {
     let request = ClaimWakeUpsRequest {
-        worker_id: h.ids.worker_id,
+        registration: registration_of(&h.pool, h.ids.worker_id).await,
         routes: h.all_wake_up_routes(),
         limit: ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),
@@ -205,7 +206,7 @@ pub(super) async fn claim_waiting_attempts(
     limit: ClaimLimit,
 ) -> Vec<ClaimedAttempt> {
     let request = ClaimAttemptsRequest {
-        worker_id: h.ids.worker_id,
+        registration: registration_of(&h.pool, h.ids.worker_id).await,
         routes: h.all_attempt_routes(),
         limit,
         lease: Duration::from_secs(60),

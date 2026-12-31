@@ -47,7 +47,7 @@ async def _send_and_read(attempt: perennial.AsyncAttempt, value: str) -> perenni
     'inline_app_flow',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=WEEK,
     other_targets=(_send_and_read,),
 )

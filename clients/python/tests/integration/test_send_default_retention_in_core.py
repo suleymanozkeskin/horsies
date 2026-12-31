@@ -50,7 +50,7 @@ async def _forever_task(attempt: perennial.AsyncAttempt, value: Num) -> perennia
     'sr_default_wf',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=2),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=2)),
 )
 async def _default_wf(ctx: perennial.AsyncWorkflowContext, value: Num) -> perennial.WorkflowResult[int]:
     _ = ctx
@@ -61,7 +61,7 @@ async def _default_wf(ctx: perennial.AsyncWorkflowContext, value: Num) -> perenn
     'sr_forever_wf',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=2),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=2)),
     retention=perennial.Retention.forever(),
 )
 async def _forever_wf(ctx: perennial.AsyncWorkflowContext, value: Num) -> perennial.WorkflowResult[int]:

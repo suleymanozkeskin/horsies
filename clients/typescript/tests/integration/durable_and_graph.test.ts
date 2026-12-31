@@ -23,6 +23,7 @@ import {
   QuorumOf,
   Retention,
   Retry,
+  RunDeadline,
   TestRuntime,
   defineDatabaseStepTask,
   defineDurableFunction,
@@ -155,7 +156,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
             parallelSum: h.int(),
           }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
       });
 
@@ -242,7 +243,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
             rootOriginKind: h.string(),
           }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(10),
+        deadline: RunDeadline.after(Duration.minutes(10)),
         retention: Retention.days(7),
       });
 
@@ -270,7 +271,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
             parentRootOrigin: h.string(),
           }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(10),
+        deadline: RunDeadline.after(Duration.minutes(10)),
         retention: Retention.days(7),
       });
 
@@ -390,7 +391,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
           }),
           output: h.object({ winner: h.string(), detail: h.string() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
         signals: [PingSignal, NotifySignal],
         published: [ProgressPub],
@@ -452,7 +453,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
             readFinalStage: h.string(),
           }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
         // The observer reads the run that it starts by a ref: an observed target is declared, as in Python.
         otherTargets: [raceFlow],
@@ -642,7 +643,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
           }),
           errors: [FlowFailed],
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
         patches: [FeaturePatch],
         maxStepsPerSegment: 20,
@@ -721,7 +722,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         input: h.object({ tag: h.string() }),
           output: h.object({ done: h.bool() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(10),
+        deadline: RunDeadline.after(Duration.minutes(10)),
         retention: Retention.days(7),
         signals: [NotifySignal],
       });
@@ -948,7 +949,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         version: 1,
         input: childGraphSig.input, output: childGraphSig.output,
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
       });
 
@@ -974,7 +975,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         input: h.object({ failA: h.bool(), failB: h.bool(), failC: h.bool() }),
           output: h.object({ tag: h.string() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
       });
 
@@ -985,7 +986,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         input: h.object({ failA: h.bool(), failB: h.bool(), failC: h.bool() }),
           output: h.object({ tag: h.string() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
       });
 
@@ -1002,7 +1003,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
           }),
           output: h.object({ tag: h.string() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
       });
 
@@ -1013,7 +1014,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         input: h.object({ failUpstream: h.bool() }),
           output: h.object({ observedKind: h.string(), skippedNode: h.string() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
       });
 
@@ -1023,7 +1024,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         version: 1,
         input: featuresGraphSig.input, output: featuresGraphSig.output,
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(10),
+        deadline: RunDeadline.after(Duration.minutes(10)),
         retention: Retention.days(7),
         signals: [GraphApprovalSignal],
         published: [GraphStagePub],
@@ -1036,7 +1037,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         input: h.object({ label: h.string() }),
           output: h.object({ tag: h.string() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(10),
+        deadline: RunDeadline.after(Duration.minutes(10)),
         retention: Retention.days(7),
         signals: [GraphApprovalSignal],
       });
@@ -1422,7 +1423,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
           input: h.object({}),
             output: h.object({ approvedBy: h.string() }),
           execution: "SHARED_ASYNC", queue: WF_QUEUE,
-          deadline: Duration.minutes(5),
+          deadline: RunDeadline.after(Duration.minutes(5)),
           retention: Retention.days(7),
           signals: [GraphApprovalSignal],
         });
@@ -1546,7 +1547,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         input: h.object({ prompt: h.string() }),
           output: h.object({ answer: h.string() }),
         execution: "SHARED_ASYNC", queue: codecWfQueue,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
         signals: [PingSignal],
         published: [ProgressPub],
@@ -1658,7 +1659,7 @@ const secretWorkflow = defineDurableFunction({
   input: h.object({ prompt: h.string() }),
     output: h.object({ answer: h.string() }),
   execution: "SHARED_ASYNC", queue: codecWfQueue,
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(7),
   signals: [PingSignal],
   published: [ProgressPub],
@@ -1865,7 +1866,7 @@ process.exit(0);
         input: h.object({ n: h.int() }),
           output: h.object({ taskSource: h.string(), dbSource: h.string(), result: h.int() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
         otherTargets: [workTask, dbStepTask],
       });

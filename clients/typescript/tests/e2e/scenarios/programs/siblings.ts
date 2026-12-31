@@ -11,6 +11,7 @@
 import {
   AllOf,
   Duration,
+  RunDeadline,
   RunLimit,
   defineDurableFunction,
   defineGraph,
@@ -139,7 +140,7 @@ export function program(): Program {
     input: turnSchema,
     output: turnSchema,
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     runLimit: TURNS,
   });
@@ -150,7 +151,7 @@ export function program(): Program {
     input: turnSchema,
     output: turnSchema,
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     runLimit: TURNS,
   });
@@ -161,7 +162,7 @@ export function program(): Program {
     input: siblingsInSchema,
     output: turnSchema,
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Go],
   });

@@ -81,6 +81,7 @@ use perennial_core_store::history::enqueue::{
 };
 use perennial_core_store::history::identity::uuid7::mint_task_id;
 use perennial_core_store::test_support::fault_proxy::{warm_pool_connection, TaskFaultProxy};
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::test_support::sql;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_store::test_support::TestDatabase;
@@ -190,7 +191,7 @@ async fn send_and_claim_begin(
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id,
                 queue_id,
@@ -293,7 +294,7 @@ async fn fault_lost_begin_reply_reset_peer_reconciles_without_duplicates() {
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id,
                 queue_id,
@@ -462,7 +463,7 @@ async fn claim_one_live_and_one_expired_attempt(
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id,
                 queue_id,
@@ -604,7 +605,7 @@ async fn a_failed_classification_keeps_the_begun_attempts_and_leaves_the_others_
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id,
                 queue_id,
@@ -772,7 +773,7 @@ async fn a_failed_group_b_keeps_committed_group_a_items_and_records_group_b_unbe
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id,
                 queue_id,
@@ -899,7 +900,7 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id: capped_route_id,
                 queue_id: capped_queue_id,
@@ -999,7 +1000,7 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id: default_route_id,
                 queue_id: default_queue_id,
@@ -1350,7 +1351,7 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id: isolated_route_id,
                 queue_id: default_queue_id,
@@ -1493,7 +1494,7 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id: isolated_route_id,
                 queue_id: default_queue_id,
@@ -1898,7 +1899,7 @@ async fn fault_sync_live_output_chunk_lost_reply_next_number_and_stale_fence() {
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id,
                 queue_id: fx.ids.queues["default"],
@@ -2807,7 +2808,7 @@ const HELD_END_SETTLE_BOUND: Duration = Duration::from_secs(30);
 /// A coordinator of the fixture's worker for `plain_task` on the isolated
 /// route of the `default` queue, whose main pool is `main_pool`, holding its
 /// ends in `held_ends`.
-fn held_end_coordinator(
+async fn held_end_coordinator(
     fx: &TaskSendFixture,
     main_pool: CorePool,
     held_ends: crate::worker::held_ends::HeldEnds,
@@ -2822,7 +2823,7 @@ fn held_end_coordinator(
         perennial_core_store::broker::pools::open_pools_for_test_url(fx.pool.url()),
         crate::worker::relay::AppOutboxRelays::none(),
         crate::worker::worker::WorkerCoordinatorConfig {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id,
                 queue_id,
@@ -2937,7 +2938,8 @@ async fn fault_a_coordinator_end_is_sent_again_through_a_cut_database_and_writte
         &fx,
         proxy.open_warm_pool(fx.pool.url()).await,
         held_ends.clone(),
-    );
+    )
+    .await;
     let attempt = begun_through(&fx, &coordinator).await;
     let owed = input_not_text(&attempt);
     proxy.cut_connections();
@@ -2995,7 +2997,8 @@ async fn fault_a_coordinator_end_held_for_t_self_stops_the_worker_by_the_livenes
         &fx,
         proxy.open_warm_pool(fx.pool.url()).await,
         held_ends.clone(),
-    );
+    )
+    .await;
     let attempt = begun_through(&fx, &coordinator).await;
     assert_eq!(
         coordinator.claim_gate(),

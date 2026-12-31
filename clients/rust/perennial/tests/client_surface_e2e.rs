@@ -231,7 +231,7 @@ async fn assert_the_web_ui_under_a_mount(app: &perennial::Client) {
         .ops()
         .web_ui(
             perennial::WebAccess::checked_by(|_| async {
-                perennial::WebAccessLevel::ViewAndCommand
+                Ok(perennial::WebAccessLevel::ViewAndCommand)
             }),
             true,
         )
@@ -399,7 +399,7 @@ async fn reads_waits_reruns_feed_ops_and_web_ui_work_on_test_runtime() {
             );
             let web = app.ops().web_ui(
                 perennial::WebAccess::checked_by(|_| async {
-                    perennial::WebAccessLevel::ViewAndCommand
+                    Ok(perennial::WebAccessLevel::ViewAndCommand)
                 }),
                 false,
             );

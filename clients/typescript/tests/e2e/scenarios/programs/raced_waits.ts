@@ -21,6 +21,7 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
   type Unfinished,
 } from "../../../../perennial/src/index.ts";
@@ -155,7 +156,7 @@ export function program(mode: PortedMode): Program {
     input: h.object({ label: h.string(), endsBy: h.enumOf(ENDS_BY), unfinished: h.enumOf(["LET_RUN", "STOP"]) }),
     output: h.object({ answer: h.string() }),
     execution: executionOf(mode),
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Decided],
     otherTargets: [follow.definition],

@@ -10,6 +10,7 @@ import {
   Definitions,
   Duration,
   Retention,
+  RunDeadline,
   TestRuntime,
   defineDatabaseStepTask,
   defineDurableFunction,
@@ -68,7 +69,7 @@ const childTakesTexts = defineDurableFunction({
   input: h.array(h.string()),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: RETENTION,
 });
 
@@ -78,7 +79,7 @@ const givesLargeInputs = defineDurableFunction({
   input: h.object({ call: h.enumOf(CALLS), size: h.enumOf(SIZES), texts: h.array(h.string()) }),
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: RETENTION,
   otherTargets: [takesTexts, databaseStepTakesTexts, childTakesTexts],
 });

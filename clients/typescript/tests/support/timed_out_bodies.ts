@@ -3,7 +3,7 @@
 
 import { appendFileSync } from "node:fs";
 
-import { defineDurableFunction, Definitions, defineTask, Duration, h, implement, ok, Retention, Retry } from "../../perennial/src/index.ts";
+import { defineDurableFunction, Definitions, defineTask, Duration, h, implement, ok, Retention, Retry, RunDeadline } from "../../perennial/src/index.ts";
 
 const SHARED = { execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(1), retention: Retention.days(1) } as const;
 const ONCE_MORE = { maxAttempts: 2, delay: Duration.seconds(1), on: ["TASK_TIMEOUT", "TASK_STUCK"] } as const;
@@ -29,7 +29,7 @@ export const HOLDS_THE_LOOP = defineTask({ name: "holds_the_loop", input: h.stri
 /** It is cancelled, and its grace passes, while another body holds the event loop. */
 export const STARTS_LATE = defineTask({ name: "starts_late", input: h.string(), output: h.none(), ...SHARED, timeout: Duration.seconds(1), cancelGrace: Duration.milliseconds(500), retry: Retry.none() });
 
-export const RUNS_INLINE = defineDurableFunction({ name: "runs_the_inline_step", version: 1, input: h.string(), output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), retention: Retention.days(1) });
+export const RUNS_INLINE = defineDurableFunction({ name: "runs_the_inline_step", version: 1, input: h.string(), output: h.int(), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(5)), retention: Retention.days(1) });
 
 function write(file: string, line: string): void {
   appendFileSync(file, `${line}\n`);

@@ -26,7 +26,9 @@ use super::{
 use crate::broker::claims::SkippedTaskNameIds;
 use crate::broker::core_rows::{checkout_batch, query_in, StatementLog};
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+use crate::broker::registries::WorkerRegistration;
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::test_support::registries::registration_of;
 use crate::test_support::task_send_fixture::{TaskSendFixture, RETRYING_TASK};
 
 use perennial_core_db::db::{CorePool, IsolationLevel, PooledConnection};
@@ -195,9 +197,13 @@ async fn due_attempts(
     (routes.into_iter().map(|(_, route)| route).collect(), due)
 }
 
-fn attempts_request(fx: &TaskSendFixture, routes: Vec<ClaimRouteInput>) -> ClaimAttemptsRequest {
+async fn attempts_request(
+    fx: &TaskSendFixture,
+    routes: Vec<ClaimRouteInput>,
+) -> ClaimAttemptsRequest {
     ClaimAttemptsRequest {
-        worker_id: fx.ids.worker_id,
+        registration: crate::test_support::registries::registration_of(&fx.core, fx.ids.worker_id)
+            .await,
         routes,
         limit: limit(),
         lease: Duration::from_secs(60),
@@ -236,7 +242,7 @@ macro_rules! assert_order_and_locks {
 async fn attempts_of_several_routes_are_taken_by_due_time_and_leave_the_rest_unlocked() {
     let fx = TaskSendFixture::new().await;
     let (routes, due) = due_attempts(&fx, DUE_IN_EACH_ROUTE).await;
-    let request = attempts_request(&fx, routes);
+    let request = attempts_request(&fx, routes).await;
     let pass = AttemptsPass::new(&request, 60_000_000);
     assert_order_and_locks!(&fx.core, pass, &due, task_run_id);
 }
@@ -272,7 +278,7 @@ async fn a_take_whose_first_entries_are_held_goes_on_with_the_other_routes() {
         .expect("hold the oldest entries");
     assert_eq!(locked.len(), QUEUE_CAP);
 
-    let request = attempts_request(&fx, routes);
+    let request = attempts_request(&fx, routes).await;
     let pass = AttemptsPass::new(&request, 60_000_000);
     for (form, wanted) in [(Form::Simple, TAKEN_AT_ONCE), (Form::Capped, QUEUE_CAP)] {
         let bindings = bindings(form, &pass.routes());
@@ -283,4 +289,64 @@ async fn a_take_whose_first_entries_are_held_goes_on_with_the_other_routes() {
         });
     }
     client.batch_execute("ROLLBACK").await.expect("roll back");
+}
+
+/// A failover lost the registration of a worker, and the new primary gave its number to
+/// another process. No form of the take gives the worker an entry, and the other process
+/// gets the due ones.
+#[tokio::test]
+async fn a_lost_registration_takes_no_attempt_under_its_reissued_number() {
+    let fx = TaskSendFixture::new().await;
+    let (routes, due) = due_attempts(&fx, 1).await;
+    let of_the_other = attempts_request(&fx, routes).await;
+    let mut of_the_lost_one = of_the_other.clone();
+    of_the_lost_one.registration.booted_at -= Duration::from_micros(1);
+    let pass = AttemptsPass::new(&of_the_lost_one, 60_000_000);
+    let deadline = fx.core.worker_parent_work_deadline();
+    for form in FORMS {
+        let bindings = bindings(form, &pass.routes());
+        let mut conn = connection(&fx.core).await;
+        let mut tx = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .expect("begin");
+        let (statement, bound) = pass.bound(&bindings);
+        let rows = query_in(&mut tx, StatementLog::Off, &bound, deadline)
+            .await
+            .expect("the take");
+        let taken = pass.decode(statement, &rows).expect("the taken rows");
+        assert!(!taken.flags.worker_found, "{form:?}: it is another worker");
+        assert!(taken.claimed.is_empty(), "{form:?}: {:?}", taken.claimed);
+        tx.commit(deadline).await.expect("commit");
+    }
+
+    let claimed = super::claim_attempts(&fx.core, StatementLog::Off, &of_the_other)
+        .await
+        .expect("the claim of the other process");
+    assert_eq!(claimed.claimed.len(), due.len().min(TAKEN_AT_ONCE));
+}
+
+/// The look of a pass that finds no free permit: a row of the same number with another
+/// start time is not the worker.
+#[tokio::test]
+async fn a_lost_registration_is_not_live_when_its_number_is_reissued() {
+    let fx = TaskSendFixture::new().await;
+    let other = registration_of(&fx.core, fx.ids.worker_id).await;
+    let lost = WorkerRegistration {
+        booted_at: other.booted_at - Duration::from_micros(1),
+        ..other
+    };
+    let deadline = fx.core.worker_parent_work_deadline();
+    let mut conn = connection(&fx.core).await;
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    for (registration, live) in [(lost, false), (other, true)] {
+        let found = super::worker_is_live(&mut tx, StatementLog::Off, registration, deadline)
+            .await
+            .expect("the look");
+        assert_eq!(found, live, "{registration:?}");
+    }
+    tx.commit(deadline).await.expect("commit");
 }

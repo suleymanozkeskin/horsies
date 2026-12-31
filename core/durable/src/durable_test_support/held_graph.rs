@@ -161,12 +161,13 @@ impl HeldGraph {
         use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
         use perennial_core_store::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
         use perennial_core_store::broker::core_rows::StatementLog;
+        use perennial_core_store::test_support::registries::registration_of;
 
         let claimed = claim_wake_ups(
             &self.h.pool,
             StatementLog::Off,
             &ClaimWakeUpsRequest {
-                worker_id: self.h.ids.worker_id,
+                registration: registration_of(&self.h.pool, self.h.ids.worker_id).await,
                 routes: self.h.all_wake_up_routes(),
                 limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 runs_held_by_worker: Vec::new(),

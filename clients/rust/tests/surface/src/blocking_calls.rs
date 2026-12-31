@@ -246,7 +246,9 @@ pub fn sub_surfaces(
     app.ops().on_notice(|_event| {});
     // The handler of the web UI is async in both clients: a web framework awaits it.
     read(app.ops().web_ui(
-        perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }),
+        perennial::WebAccess::checked_by(|_| async {
+            Ok(perennial::WebAccessLevel::ViewAndCommand)
+        }),
         true,
     ));
     let _stopped = app.serve();

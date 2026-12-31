@@ -13,6 +13,7 @@ import {
   ok,
   Queue,
   Retention,
+  RunDeadline,
 } from "../../perennial/src/index.ts";
 
 const STEP_QUEUE = Queue("live_step_queue_work", { priority: 50 });
@@ -41,7 +42,7 @@ export const STEPS_WORKFLOW = defineDurableFunction({
   input: h.object({ key: h.string() }),
   output: h.object({ inline: h.string(), database: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
   otherTargets: [INLINE_TASK, DATABASE_STEP],
 });

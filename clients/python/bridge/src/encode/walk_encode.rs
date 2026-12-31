@@ -2025,19 +2025,19 @@ fn try_encode_flat_dataclass(
         let dict_any = val.getattr(helpers.attr_dict.bind(py))?;
         if let Ok(dict) = dict_any.cast::<PyDict>() {
             if dict.len() == n {
+                // Each value is held until the last field is written: the encode of a field can
+                // run Python code (`tzinfo.utcoffset`), which can take a later value out of the
+                // dict and free it.
+                let mut vals: [Option<Bound<'_, PyAny>>; 16] = std::array::from_fn(|_| None);
                 let mut ptrs = [std::ptr::null_mut::<ffi::PyObject>(); 16];
                 let mut all_present = true;
                 for (i, f) in spec.fields.iter().enumerate() {
-                    let p =
-                        unsafe { ffi::PyDict_GetItemWithError(dict.as_ptr(), f.py_name.as_ptr()) };
-                    if p.is_null() {
-                        if unsafe { !ffi::PyErr_Occurred().is_null() } {
-                            return Err(WalkError::Py(PyErr::fetch(py)));
-                        }
+                    let Some(fv) = dict.get_item(f.py_name.bind(py))? else {
                         all_present = false;
                         break;
-                    }
-                    ptrs[i] = p;
+                    };
+                    ptrs[i] = fv.as_ptr();
+                    vals[i] = Some(fv);
                 }
                 if all_present {
                     // Check every field is fast-encodable BEFORE writing `{` so `Ok(false)` leaves `out` untouched!
@@ -2052,15 +2052,13 @@ fn try_encode_flat_dataclass(
                         check_not_engine_key(&f.name, out.len() + usize::from(i > 0))?;
                         let key_bytes = if i == 0 { &f.key_first } else { &f.key_next };
                         out.push(key_bytes).map_err(|_| over())?;
-                        // SAFETY: `ptrs[i]` is borrowed from `dict`, which stays alive for
-                        // this whole scope, and we only read primitive/builtin fields.
-                        let borrowed = unsafe { Bound::from_borrowed_ptr(py, ptrs[i]) };
+                        let fv = vals[i].as_ref().expect("filled above");
                         match try_encode_inline_scalar(
                             py,
                             helpers,
                             nodes,
                             f.node,
-                            &borrowed,
+                            fv,
                             out,
                             child_depth,
                         ) {
@@ -2119,6 +2117,9 @@ fn try_encode_flat_dataclass(
 /// type's fast path (so `try_encode_flat_dataclass` never writes partial bytes
 /// before discovering a cross-representation value like `int` for `float` or a
 /// bad type!).
+///
+/// `ptrs` holds one pointer for each field of `spec`, and the caller holds a reference to each of
+/// these objects.
 #[inline]
 fn can_fast_encode_fields(
     py: Python<'_>,
@@ -2128,6 +2129,7 @@ fn can_fast_encode_fields(
     ptrs: &[*mut ffi::PyObject],
 ) -> bool {
     for (i, f) in spec.fields.iter().enumerate() {
+        // SAFETY: the caller holds a reference to the object of each pointer.
         let borrowed = unsafe { Bound::from_borrowed_ptr(py, ptrs[i]) };
         if !can_fast_encode_one(helpers, nodes, f.node, &borrowed) {
             return false;
@@ -2880,7 +2882,7 @@ fn extract_untyped_dataclass_fields(
     let plain_getattro = unsafe { ffi::PyType_GetSlot(cls_ptr, ffi::Py_tp_getattro) as usize }
         == helpers.obj_tp_getattro;
     let inline_tp_traverse = if !has_any_slots && !has_field_descriptor && plain_getattro {
-        resolve_tp_traverse(cls_ptr)
+        resolve_tp_traverse(&cls)
     } else {
         None
     };

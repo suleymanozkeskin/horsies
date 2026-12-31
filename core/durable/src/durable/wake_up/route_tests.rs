@@ -33,6 +33,7 @@ use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_store::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, ClaimedWakeUp};
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::workflow_engine::lifecycle::{CommandAnswer, WorkflowRunCommandAction};
 use perennial_core_store::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
@@ -126,7 +127,7 @@ async fn place_of(h: &GraphTestHarness, run: Uuid) -> Place {
 /// every route; `None` when no claim finds one.
 async fn claim_next(h: &GraphTestHarness) -> Option<ClaimedWakeUp> {
     let request = ClaimWakeUpsRequest {
-        worker_id: h.ids.worker_id,
+        registration: registration_of(&h.pool, h.ids.worker_id).await,
         routes: h.all_wake_up_routes(),
         limit: ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),

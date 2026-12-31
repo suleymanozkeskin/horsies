@@ -31,7 +31,7 @@ npm install perennial-engine@~0.10.0
 
 The range `~0.10.0` takes each patch release of 0.10 and no other minor release. A minor release can break your code. See [Versions and Breaking Changes](/perennial/operations/versions-and-breaking-changes/).
 
-The package is ES modules only. Its entry points are `perennial-engine`, and `perennial-engine/sets` for the code sets of each call. The `exports` map allows no other import path. The package declares its `bin`: `perennial`, the command of [CLI Reference](/perennial/typescript/cli/).
+The package is ES modules only. Its entry points are `perennial-engine`, and `perennial-engine/sets` for the code sets of each call. The `exports` map also exposes `perennial-engine/package.json`, and no other path. The package declares its `bin`: `perennial`, the command of [CLI Reference](/perennial/typescript/cli/).
 
 Schemas are the `h.*` kinds of the package. The package needs no peer package for them. The package reads the optional peer package `@opentelemetry/api` when it is installed: it makes spans and producer metrics through it. The package also declares the optional peers `pg` and `postgres` for caller transactions with those drivers. A `postgres` (postgres.js) client needs a small adapter: reserve one connection and pass `{ query: (text, params) => reserved.unsafe(text, params) }`. See [Tracing Setup](/perennial/typescript/observability/tracing-setup/). See [Wire Types](/perennial/typescript/tasks/wire-types/).
 

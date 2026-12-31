@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use perennial::{
     Client, CommandOutcome, LimitKey, LimitPlace, LimitRole, LimitSetMaxOpenOutcome, PageRequest,
-    Reason, ReasonCode, RunDeadline, RunEndKind, RunSummary, RunningSteps, StartBy, WaitAnswer,
-    WaitError, WorkflowRunState,
+    Reason, ReasonCode, RunEndKind, RunSummary, RunningSteps, StartBy, WaitAnswer, WaitError,
+    WorkflowRunState,
 };
 use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
 use perennial_e2e::invariants::{
@@ -290,7 +290,7 @@ async fn scenario(mode: Mode) {
                     raises: false,
                 },
             )
-            .deadline(RunDeadline::After(START_BY)),
+            .deadline(START_BY),
         )
         .await;
     let late_session = match late_session {

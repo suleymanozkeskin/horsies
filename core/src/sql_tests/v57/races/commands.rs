@@ -36,6 +36,7 @@ use perennial_core_model::core::declarations::WaitTarget;
 use perennial_core_store::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
 use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::workflow_engine::lifecycle::{
     run_command_locked_in_tx, run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer,
     CommandOutcome, CommandRefusal, WorkflowRunCommand, WorkflowRunCommandAction,
@@ -279,7 +280,7 @@ async fn claim_on_version(h: &GraphTestHarness, version: i16) -> (Uuid, i64) {
         .filter(|route| route.workflow_version_id == version_id)
         .collect();
     let request = ClaimWakeUpsRequest {
-        worker_id: h.ids.worker_id,
+        registration: registration_of(&h.pool, h.ids.worker_id).await,
         routes,
         limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),

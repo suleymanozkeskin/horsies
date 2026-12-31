@@ -416,7 +416,7 @@ fn task_cancel_record_of(
         CancelTaskRunOutcome::TaskRunIsStepOfWorkflowRun { workflow_run_id } => {
             RecordedTaskRunCancel::TaskRunIsStepOfWorkflowRun { workflow_run_id }
         }
-        CancelTaskRunOutcome::TaskAbsent => return Ok(TaskCancelRecord::RowGone),
+        CancelTaskRunOutcome::TaskAbsent { reason } => RecordedTaskRunCancel::Absent(reason.into()),
         CancelTaskRunOutcome::MissingLeaf { .. } => {
             return Ok(TaskCancelRecord::Defer(
                 DeferredCallCause::TaskRunEndLeafMissing {

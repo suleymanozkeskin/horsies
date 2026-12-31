@@ -32,6 +32,7 @@ from perennial import (
     Perennial,
     Ok,
     Retention,
+    RunDeadline,
     Sent,
     Started,
     TaskResult,
@@ -80,7 +81,7 @@ def perf_public_workflow_node(_attempt: Attempt, text: str) -> TaskResult[str, N
     WORKFLOW_NAME,
     version=1,
     execution=Execution.ISOLATED,
-    deadline=_WORKFLOW_DEADLINE,
+    deadline=RunDeadline.after(_WORKFLOW_DEADLINE),
     retention=Retention.forever(),
     check_inputs=('x' * INPUT_TEXT_BYTES,),
 )

@@ -8,8 +8,8 @@ tags: [rust, monitoring, runs, RunFilter, PageRequest, Feed, queues, limits, Com
 # Monitoring Queries
 
 Every read and command gives its outcome as a value. A read gives `Result<value, reason>`; `?` passes a failure on and
-never an answer. A command gives `CommandOutcome::Applied { applied_at }`, `AlreadyInTargetState`,
-`NotApplied(reason)` or `MaybeApplied(maybe)`. No call panics. Only a defect of the program panics, with a
+never an answer. Most commands give `CommandOutcome::Applied { applied_at }`, `AlreadyInTargetState`,
+`NotApplied(reason)` or `MaybeApplied(maybe)`. `request_end` gives `RequestEndOutcome` (`EndRequestRecorded`, `EarlierEndRequestKept`, `NotApplied`, `MaybeApplied`), `move_to_version` gives `VersionMoveOutcome` (`VersionMoveRecorded`, `NotApplied`, `MaybeApplied`), and `limits().set_max_open` gives `LimitSetMaxOpenOutcome`. No call panics. Only a defect of the program panics, with a
 `PerennialDefect` payload.
 
 ## Read One Run
@@ -88,7 +88,7 @@ pub async fn list_not_completed(app: &Client) -> Result<Vec<RunSummary>, String>
 - Filters: `RunFilter::open_task_runs()`, `ended_task_runs()` (without the runs of steps), `open_workflow_runs()` (active, paused and ending), `ended_workflow_runs(ChildRuns)`, `quarantined_workflow_runs()`, `children_of(&run)`, `steps_of(&run)` and `reruns_of(&run)`.
 - Each list has its own narrowings, and another one does not compile: `.states(&[..])` of an open list, `.ends(&[..])` of an ended list, `.reasons(&[..])` of the quarantined runs. Each of these lists takes `.definition(Definition::definition())` or `.name("x")`, and `.before(timestamp)`. `.name("x")` matches every registered version of a workflow; `.definition(..)` matches one version. A set that you do not give is every member; an empty one is an `InvalidCall`. `NOT_COMPLETED_ENDS` holds `Failed`, `Cancelled` and `DeadlinePassed`.
 - `PageRequest::first(size)` and `PageRequest::after(cursor, size)`: size is 1 to 1,000. Page until `next_page` is `None`.
-- No filter lists the open and the ended runs together. Read the open list first and the ended list after it: a run that ends in between is in both, and none is missed. Pass `.before(..)` from `app.ops().database_time().await` to pin the end of a list while you page.
+- A list by state (`open_task_runs`, `ended_task_runs`, `open_workflow_runs`, `ended_workflow_runs`, `quarantined_workflow_runs`) does not list the open and the ended runs together; `children_of`, `steps_of` and `reruns_of` list both. Read the open list first and the ended list after it: a run that ends in between is in both, and none is missed. Pass `.before(..)` from `app.ops().database_time().await` to pin the end of a list while you page.
 - `RunSummary` is `RunSummary::Task(..)` or `RunSummary::Workflow(..)`; a `match` on it names both.
 - A workflow row holds the id of its run and its `form`. Act on it with a ref from both, with no read for each run: `DurableRunRef::of_id(row.run_id)` for `WorkflowForm::DurableFunction`, `GraphRunRef::of_id(row.run_id)` for `WorkflowForm::Graph`. `TaskRunRef::of_id(row.run_id)` is the ref of a task row. These refs leave the values encoded; `Definition::ref_of(id)` gives a typed ref.
 
@@ -174,7 +174,7 @@ pub async fn cancel_then_rerun(
 
 - `CancelScope::StopIfRunning` stops a running attempt (it gets a stop request). `CancelScope::OnlyIfNotRunning` cancels only a waiting run.
 - `Applied` for a running task says that the stop was requested, not that the run has ended. Wait for the end with `app.wait` before `app.rerun`: a rerun of a run that has not ended gives `NotRerun` with `RERUN_REFUSED_SOURCE_NOT_ENDED`.
-- `app.rerun(&run, reason)` makes a new run from a failed, cancelled or deadline-passed run. The new run has `Origin::RerunOf`. `app.rerun_keyed(&run, key, reason)` takes a `Once`. A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now. A rerun of a workflow run keeps the version and the run limit of its source. A cancel of a run of a workflow step is refused (`TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`): cancel the workflow run.
+- `app.rerun(&run, reason)` makes a new run from a failed, cancelled or deadline-passed run. The new run has `Origin::RerunOf`. `app.rerun_keyed(&run, key, reason)` takes a `Once`. A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now. A rerun of a workflow run keeps the version and the run limit of its source. A cancel of a run of a workflow step is refused (`TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`): cancel the workflow run. A cancel of an id that names no run gives the reason of the absence, as a read does: `RUN_NOT_FOUND_MAY_STILL_COMMIT` while the id window is open (cancel again later), `RUN_NOT_FOUND` after it closed, or `RUN_DROPPED_BY_RETENTION` and `RUN_DROPPED_OUTSIDE_RETENTION` for a run that is gone.
 - Workflow commands: `app.pause(&run, reason)`, `app.resume(&run, reason)`, `app.cancel(&run, RunningSteps::StopRunningSteps, reason)`, `app.fail(&run, RunningSteps::LetRunningStepsFinish, reason)`, `app.request_end(&run, window, reason)`, `app.unblock(&run, &quarantine_id, reason)` and `app.move_to_version(&run, version, reason)`. `request_end` and `move_to_version` take only a `DurableRunRef`: a graph run does not compile there. Allowed commands depend on the state: read `app.state(&run).await?.allowed_commands`. A run that is ending takes only a cancel: a `fail` or a `resume` gives `NotApplied` with `COMMAND_NOT_ALLOWED_IN_STATE`. See [Workflow API](/perennial/rust/concepts/workflows/workflow-api/).
 
 ## Quarantine
@@ -220,7 +220,7 @@ pub async fn repair_if_quarantined(
 ```
 
 - `unblock` returns the run to the state that it had (running, paused or ending). A quarantine id never becomes current again: read the state again after a change.
-- A run quarantined by `StepInputChanged` can move to a version that matches. Record the move first with `app.move_to_version(&run, version, reason)`, then unblock the run with `app.unblock(&run, &quarantine.id, reason)`: the run has no wake-up until the unblock, and the next wake-up replays on the new version. A graph run has no version move.
+- A run quarantined by `StepInputChanged` while it ran or was paused can move to a version that matches. A run quarantined while ending takes no move (`COMMAND_NOT_ALLOWED_IN_STATE`): unblock it or cancel it. Record the move first with `app.move_to_version(&run, version, reason)`, then unblock the run with `app.unblock(&run, &quarantine.id, reason)`: the run has no wake-up until the unblock, and the next wake-up replays on the new version. A graph run has no version move.
 - A cancel of a run that is quarantined while ending lifts the quarantine and keeps the end.
 - Find quarantined runs with `RunFilter::quarantined_workflow_runs().name("name")`. Find them before a deploy with `app.ops().replay_test(max_runs)`.
 

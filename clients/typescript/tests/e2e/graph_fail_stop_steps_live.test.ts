@@ -10,7 +10,7 @@ import { describe, test } from "node:test";
 
 import { Client } from "pg";
 
-import { AllOf, Definitions, defineGraph, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry } from "../../perennial/src/index.ts";
+import { AllOf, Definitions, defineGraph, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry, RunDeadline } from "../../perennial/src/index.ts";
 import { BIN_PATH, PERENNIAL_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -25,12 +25,12 @@ const OPEN_BODY_STATES = [3, 5] as const;
 
 const GRAPH_SOURCE = [
   `const slow = defineTask({ name: "stop_steps_slow", input: h.none(), output: h.none(), execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(2), timeout: Duration.seconds(120), retry: Retry.none(), retention: Retention.days(1) });`,
-  `const graph = defineGraph({ name: "stop_steps_graph", version: 1, input: h.none(), output: h.none(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), retention: Retention.days(1) });`,
+  `const graph = defineGraph({ name: "stop_steps_graph", version: 1, input: h.none(), output: h.none(), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(5)), retention: Retention.days(1) });`,
 ].join("\n");
 
 function moduleSource(): string {
   return [
-    `import { Definitions, defineGraph, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry, AllOf } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
+    `import { Definitions, defineGraph, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry, AllOf, RunDeadline } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     GRAPH_SOURCE,
     `export const definitions = Definitions({`,
     `  tasks: [implement(slow, async () => { await new Promise((resolve) => setTimeout(resolve, ${String(BODY_SLEEP_MS)})); return ok(null); })],`,
@@ -44,7 +44,7 @@ function moduleSource(): string {
 }
 
 const SLOW = defineTask({ name: "stop_steps_slow", input: h.none(), output: h.none(), execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(2), timeout: Duration.seconds(120), retry: Retry.none(), retention: Retention.days(1) });
-const GRAPH = defineGraph({ name: "stop_steps_graph", version: 1, input: h.none(), output: h.none(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), retention: Retention.days(1) });
+const GRAPH = defineGraph({ name: "stop_steps_graph", version: 1, input: h.none(), output: h.none(), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(5)), retention: Retention.days(1) });
 
 async function openBodies(pg: Client): Promise<number> {
   const rows = await pg.query("SELECT count(*)::int AS n FROM perennial.perennial_attempt_queue WHERE state = ANY($1::int[])", [[...OPEN_BODY_STATES]]);

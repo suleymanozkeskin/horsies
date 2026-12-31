@@ -52,7 +52,7 @@ async def _named_transaction(attempt: perennial.AsyncAttempt, value: WithTransac
 
 
 @perennial.durable_function(
-    'ctx_report', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(days=1), retention=WEEK
+    'ctx_report', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(days=1)), retention=WEEK
 )
 async def _report_of_version_1(
     ctx: perennial.AsyncWorkflowContext, value: int
@@ -62,7 +62,7 @@ async def _report_of_version_1(
 
 
 @perennial.durable_function(
-    'ctx_report', version=2, execution=perennial.Execution.SHARED, deadline=timedelta(days=1), retention=WEEK
+    'ctx_report', version=2, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(days=1)), retention=WEEK
 )
 async def _report_of_version_2(
     ctx: perennial.AsyncWorkflowContext, value: int
