@@ -7,7 +7,6 @@ from __future__ import annotations
 import html
 import json
 import re
-import re
 from collections.abc import MutableMapping
 from typing import Any
 
