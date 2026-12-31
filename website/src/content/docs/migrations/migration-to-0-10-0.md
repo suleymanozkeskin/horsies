@@ -8,7 +8,7 @@ tags: [migration, 0.10.0, breaking-changes, database]
 
 # Migrating to 0.10.0
 
-0.10.0 needs a new database. It does not upgrade a database that 0.9.0 installed. Your definitions keep their form, except the two limits in bytes: see [The Limit of a Stored Value](#the-limit-of-a-stored-value) and [The Names of the Limits in Bytes](#the-names-of-the-limits-in-bytes). The check of 0.10.0 also refuses some definitions that 0.9.0 took: see [Definitions That the Check Now Refuses](#definitions-that-the-check-now-refuses).
+0.10.0 needs a new database. It does not upgrade a database that 0.9.0 installed, and the runs, results, history and operator-made schedules of 0.9.0 do not move to it. 0.10.0 can run on its new database beside 0.9.0 on the old one, so the upgrade needs no full stop: see [Upgrade Order](#upgrade-order). Your definitions keep their form, except the two limits in bytes: see [The Limit of a Stored Value](#the-limit-of-a-stored-value) and [The Names of the Limits in Bytes](#the-names-of-the-limits-in-bytes). The check of 0.10.0 also refuses some definitions that 0.9.0 took: see [Definitions That the Check Now Refuses](#definitions-that-the-check-now-refuses).
 
 To see which release installed a database, read its migration chain:
 
@@ -25,32 +25,44 @@ A database of 0.9.0 holds the version 1. A database of 0.10.0 holds the version 
    - Write the two limits in bytes with their new names. See [The Limit of a Stored Value](#the-limit-of-a-stored-value) and [The Names of the Limits in Bytes](#the-names-of-the-limits-in-bytes).
    - Give each mount of the web UI its `access`. See [The Access of the Web UI](#the-access-of-the-web-ui).
    - Add the new codes where your code lists every built-in code, every wake-up end code, every deployment code, every call name or every check problem code, and the new event where it lists every feed event. See [The New Codes](#the-new-codes).
-   - Run `perennial check` with 0.10.0 on your definitions, for example in CI. It needs no database. It refuses what `create` of 0.10.0 refuses, so a definition that 0.10.0 does not take shows before the stop of 0.9.0. See [Definitions That the Check Now Refuses](#definitions-that-the-check-now-refuses).
-2. Let the open runs of 0.9.0 end, and save what you need of its results. 0.10.0 does not read them.
-3. Stop every 0.9.0 process: each worker, and each app that sends, starts, waits or reads. To drain the workers, see [Drain the Workers of the Old Build](/perennial/operations/upgrading-the-release-line/#drain-the-workers-of-the-old-build).
-4. Give the process supervisor at least the stop grace that a 0.10.0 worker logs at its start: 562 s with the default times. 0.9.0 logged 557 s for the same times, one wait for killed children too little.
-5. Give 0.10.0 a new database. Or drop the schema of 0.9.0:
+   - Run `perennial check` with 0.10.0 on your definitions, for example in CI. It needs no database. It refuses what `create` of 0.10.0 refuses, so a definition that 0.10.0 does not take shows before you move to 0.10.0. See [Definitions That the Check Now Refuses](#definitions-that-the-check-now-refuses).
+2. Write down the state that an operator made at run time on 0.9.0. The new database does not have it: the schedules made with `app.schedules.create`, the paused schedules (`app.schedules.pause`), the paused queues (`app.queues.pause`) and the changed run limits (`app.limits.set_max_open`). The schedules of your definitions come back by themselves: a worker that starts writes the schedules of its set.
+3. Make a new database for 0.10.0. Keep the database of 0.9.0: its workers still need it. 0.10.0 runs beside 0.9.0, so no full stop is needed.
+4. Give the process supervisor of the 0.10.0 workers at least the stop grace that a 0.10.0 worker logs at its start: 562 s with the default `shutdown_wait_limit` (300 s), `self_stop_after` (120 s) and `beat_interval` (30 s). 0.9.0 logged 557 s for the same times, one wait for killed children too little. For a platform with a shorter stop time, see rule B of [Restart Settings](/perennial/workers/worker-architecture/#restart-settings).
+5. Start one 0.10.0 worker on the new database. It installs the schema. Then start the other 0.10.0 workers, and make again the state of step 2.
+6. Move each app to 0.10.0 and the new database. A process loads one release, so each app process is either of 0.9.0 or of 0.10.0. A 0.10.0 app writes to the new database, and the 0.9.0 workers go on with the open runs of the old one.
 
-   ```sql
-   DROP SCHEMA perennial CASCADE;
-   ```
-
-   **This deletes every run, result and schedule in the schema.** Make a backup first if you can need them again.
-6. If an app sends in a transaction of its own, separate database: drop its two outbox tables there, because an outbox belongs to one installation of Perennial. First let the 0.9.0 workers deliver what is in it. Name the schema that your `AppDatabase` declares (default `public`):
+   An app that sends in a transaction of its own, separate database, has an outbox there, and an outbox belongs to one installation of Perennial. For such an app: stop its 0.9.0 processes, let the 0.9.0 workers deliver what is in the outbox, and drop the two outbox tables. Name the schema that your `AppDatabase` declares (default `public`):
 
    ```sql
    DROP TABLE public.perennial_app_outbox, public.perennial_app_outbox_owner;
    ```
 
-   Then install the outbox again after step 7. See [Send in Your Transaction](/perennial/operations/send-in-your-transaction/).
-7. Start one 0.10.0 worker. It installs the schema. Then start the other workers and the apps.
+   Then install the outbox again with 0.10.0, and start the 0.10.0 app. This app sends nothing between its stop and its start. See [Send in Your Transaction](/perennial/operations/send-in-your-transaction/).
+7. Keep the 0.9.0 workers running on the old database until their open runs end. See [Open Runs, History and Operator State](#open-runs-history-and-operator-state).
+8. Stop the 0.9.0 workers when no open run is left, and each 0.9.0 process that still waits or reads. To drain the workers, see [Drain the Workers of the Old Build](/perennial/operations/upgrading-the-release-line/#drain-the-workers-of-the-old-build).
+
+To use the database of 0.9.0 for 0.10.0 instead, stop every 0.9.0 process after step 2, and drop the schema of 0.9.0:
+
+```sql
+DROP SCHEMA perennial CASCADE;
+```
+
+**This deletes every run, result and schedule in the schema.** Make a backup first if you can need them again. Then go on with steps 4 and 5, and start the apps. No app can send between the stop of 0.9.0 and the start of the first 0.10.0 worker.
 
 A process on a database of the other release is refused, and it changes nothing in the database:
 
 | Case | Answer |
 |------|--------|
-| A 0.10.0 worker or app on a database of 0.9.0 | `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`. The worker exits with the code 3. A call of an app gives `DeployError` with this code (retry `AFTER_DEPLOYMENT_CHANGE`), and its detail names the schema version of the database and that of the release. |
+| A 0.10.0 worker or app on a database of 0.9.0 | `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`. The worker exits with the code 3 (`DEPLOYMENT_PROBLEM`), and a restart gives the same refusal: the cure is a new database. A call of an app gives `DeployError` with this code (retry `AFTER_DEPLOYMENT_CHANGE`), and its detail names the schema version of the database and that of the release. |
 | A 0.9.0 worker or app on a database of 0.10.0 | `DATABASE_SCHEMA_NOT_OWN_CHAIN`. |
+
+## Open Runs, History and Operator State
+
+- **See the open runs of 0.9.0** in its web UI, or with `GET /api/tasks?live_only=true` of its web API.
+- **A run that cannot end in time**, for example a workflow that waits for a signal, a long sleep, or a run on a paused queue: cancel it on 0.9.0, or let it end there. Start it again on 0.10.0 by hand if you need it, with its input.
+- **Keep the history of 0.9.0**: keep its database, or make a backup of its schema `perennial` with `pg_dump`. Only 0.9.0 reads its runs and results. If 0.9.0 ran with a `stored_value_limit_bytes` of 256 MiB, `pg_dump` can refuse the schema (see [The Limit of a Stored Value](#the-limit-of-a-stored-value)): then keep the database.
+- **Operator state does not move**: make again on 0.10.0 each schedule of `app.schedules.create`, each pause of a schedule or a queue, and each change of a run limit (step 2 of [Upgrade Order](#upgrade-order)).
 
 ## The New Codes
 
@@ -59,7 +71,7 @@ A process on a database of the other release is refused, and it changes nothing 
 `ATTEMPT_LOST_NOT_HELD_BY_WORKER` ends an attempt that the database shows as begun by a worker that lives and does not hold it. A failover to an asynchronous standby can leave such an attempt, when it loses the record of the end. In 0.9.0 the run stayed open until that worker stopped. See [After a Failover to an Asynchronous Standby](/perennial/operations/deployment-topology/#after-a-failover-to-an-asynchronous-standby).
 
 - **A match over every built-in code needs the new case.** The type checker or the compiler names the place.
-- **`PROCESS_LOSS_CODES` does not hold the code**, because the body has normally run to its end. To run such a body again, name the code in the retry policy beside `PROCESS_LOSS_CODES`. A policy is stored with the run at its send, so a changed policy holds for the runs that are sent after the change.
+- **`PROCESS_LOSS_CODES` does not hold the code**, because the body has normally run to its end. To run such a body again, name the code in the retry policy beside `PROCESS_LOSS_CODES`: `on=(*PROCESS_LOSS_CODES, BuiltInCode.ATTEMPT_LOST_NOT_HELD_BY_WORKER)` in Python, `on: [...PROCESS_LOSS_CODES, "ATTEMPT_LOST_NOT_HELD_BY_WORKER"]` in TypeScript, `.on_built_in(PROCESS_LOSS_CODES).on_built_in(&[BuiltInCode::AttemptLostNotHeldByWorker])` in Rust. A retry repeats the effects of the body, unless its calls to other systems use the operation key of the attempt (`attempt.operation_key`; TypeScript: `attempt.operationKey`; Rust: `attempt.operation_key()`). See [Fencing Token](/perennial/concepts/fencing-token/). A policy is stored with the run at its send, so a changed policy holds for the runs that are sent after the change.
 - **A task and an inline step behave in another way than in 0.9.0.** In this state 0.9.0 ended the attempt with `ATTEMPT_LOST_WITH_WORKER` when its worker stopped, and `PROCESS_LOSS_CODES` ran the body again. In 0.10.0 the caller of the task or the durable function gets the failure, unless the policy names the new code.
 
 The wake-up end code `NOT_HELD_BY_WORKER` says the same of a turn of a workflow run. 0.9.0 gave such a turn `WORKER_LOST`, so a count of `WORKER_LOST` no longer holds these turns. A match over every wake-up end code needs the new case too.
@@ -223,7 +235,7 @@ A supervisor that sends `SIGTERM` to every process of a worker, as systemd does 
 ## Connections
 
 - **Idle connections close.** A connection pool closes a connection that waited for a call longer than `close_idle_after` (TypeScript: `closeIdleAfter`). The default is 10 minutes. To keep every connection open, as 0.9.0 does, set `IdleClose.NEVER` (Rust: `IdleClose::Never`) in the database settings.
-- **Perennial sets `statement_timeout` on its sessions.** A pool that keeps its session sets `statement_timeout` to the bound of an idle transaction, 40 s with the default settings, when the server has no limit or a longer one. Behind PgBouncer in transaction mode the session is not its own, and the pool sets nothing: `perennial check --live` reports `STATEMENT_TIMEOUT_OFF` when `statement_timeout` is 0 there.
+- **Perennial sets `statement_timeout` on its sessions.** A pool that keeps its session sets `statement_timeout` when the server has no limit or a longer one: the longer of `acquire_timeout` (TypeScript: `acquireTimeout`) and 30 s, or the `beat_interval` of a worker when that is longer, plus 10 s. That is 40 s with the default settings. A database step sets its own limit for its transaction. Behind PgBouncer in transaction mode the session is not its own, and the pool sets nothing: `perennial check --live` reports `STATEMENT_TIMEOUT_OFF` when `statement_timeout` is 0 there.
 
 ## The Web UI and Its API
 

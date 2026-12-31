@@ -400,7 +400,7 @@ failing ('unit', 'lint'): END_JOIN_NOT_MET
 | Argument | Meaning |
 |----------|---------|
 | `name`, `version` | The stored name and the version (1 to 32,767). |
-| `execution` | `Execution.SHARED` or `Execution.ISOLATED`: the kind of seat that runs the wake-ups of the run, and the builder with them. The tasks of the nodes have their own `execution`. |
+| `execution` | `Execution.SHARED` or `Execution.ISOLATED`: the kind of seat that runs the wake-ups of the run, and the builder with them. `SHARED` is an async seat of a shared child process (`SharedAsyncProcesses`), also though the builder is a plain `def`, so a worker with thread seats only does not serve the graph. `ISOLATED` is an isolated child process. The tasks of the nodes have their own `execution`. |
 | `deadline` | A `timedelta`, or `None` as a written choice for no deadline. A run that is open at its deadline ends `DeadlinePassed`. |
 | `check_inputs` | 1 to 100 example inputs. `perennial check` runs the builder on each one and validates the graph that it makes. Include the edge cases: an empty list, one item, the failing item. |
 | `signals` | The signals that the graph receives. A graph takes only signals with no reply. |
@@ -433,7 +433,7 @@ A graph has up to 10,000 nodes. A node id is unique in the graph and has 1 to 25
 | `g.sleep(id, until, waits_for=)` | Waits for a length of time from the moment it is ready, or for a time. A sleep that becomes ready while the run is paused starts at the resume, so its length counts from the resume. |
 | `g.join(id, join)` | Holds a join as a node, so that several later nodes can wait for it. |
 
-`end_hooks` start a task or a workflow at each end of the node. A step or a node whose start is refused (a full run limit, a passed deadline, the nesting depth) ends as failed with no run, and its end hooks run too. A node that is skipped starts no hook.
+`end_hooks` start a task or a workflow at each end of the node. A step or a node whose start is refused (a full run limit with `WhenFull.REFUSE`, a passed deadline, the nesting depth, an input above the stored value limit) ends as failed with no run, and its end hooks run too. At a full limit with `WhenFull.WAIT`, it waits for a place. A node that is skipped starts no hook.
 
 ## Joins
 

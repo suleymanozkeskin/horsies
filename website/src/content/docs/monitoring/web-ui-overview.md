@@ -8,7 +8,7 @@ tags: [web ui, monitoring, operator commands]
 
 # Web UI Overview
 
-The web UI is a page and a JSON API that read the database of a Perennial cluster. It is part of the client library. It is not a separate service. An app mounts it in the server of the host: Python as an ASGI app (see [Web UI Mount](/perennial/monitoring/web-ui-mount/)), TypeScript through `WebUi.handle(request)` (see [Web UI Mount](/perennial/typescript/monitoring/web-ui-mount/)), Rust through `WebUi::handle(method, path)` (see [Web UI Mount](/perennial/rust/monitoring/web-ui-mount/)). The page is embedded in the library and needs no other server.
+The web UI is a page and a JSON API that read the database of a Perennial cluster. It is part of the client library. It is not a separate service. An app mounts it in the server of the host: Python as an ASGI app (see [Web UI Mount](/perennial/monitoring/web-ui-mount/)), TypeScript through `WebUi.handle(request)` (see [Web UI Mount](/perennial/typescript/monitoring/web-ui-mount/)), Rust through `WebUi::handle(request)` with a `WebUiRequest` (see [Web UI Mount](/perennial/rust/monitoring/web-ui-mount/)). The page is embedded in the library and needs no other server.
 
 ## Pages
 
@@ -102,6 +102,7 @@ A published value shows as its JSON text, because a run publishes it for its rea
 | the size, `too large to show` | The value has more than 64 KiB. A client reads it with its published call. |
 | `erased` | The encryption key of the run tree was destroyed. |
 | `not readable` | The value codec of this app does not read the stored bytes: its key is missing, or another codec wrote them. |
+| `removed` | The value was the result of a task run whose record is gone. |
 
 An app that must not show a published value to every viewer refuses the viewer in its access check. See [Web UI Mount](/perennial/monitoring/web-ui-mount/).
 
@@ -130,11 +131,11 @@ An app that must not show a published value to every viewer refuses the viewer i
 
 ## Live Updates
 
-The page follows the event feed through `GET /api/events`. A mark in the top bar shows the state of the stream: `starting`, `live` or `retrying`. A change of a run refreshes the views that show it. The page needs no polling interval. The stream carries ids, codes and positions only. It carries no input, output or reason text.
+The page follows the event feed through `GET /api/events`. A mark in the top bar shows the state of the stream: `starting`, `live` or `retrying`. A change of a run refreshes the views that show it. You set no polling interval. Some facts have no event, so the page also reads them on fixed timers while it is visible: the workers and the health every 15 s, the detail of an open run every 2 s, and a list with an open run every 10 s. The stream carries ids, codes and positions only. It carries no input, output or reason text.
 
 ## Commands
 
-A deployment turns commands on with `allow_commands=True` (TypeScript `allowCommands: true`). The Rust handler serves the reads only: see [Web UI Mount](/perennial/rust/monitoring/web-ui-mount/). With commands off, the page shows no command button and every command route answers 403. With commands on, each command asks for a reason, sends it, and shows the answer. A refused command shows its closed code and its cause. A command whose reply was lost shows that the outcome is unknown and that the same command can be sent again (see [The Same Call Again](/perennial/tasks/errors/#the-same-call-again)). See [Action Semantics](/perennial/monitoring/action-semantics/).
+A deployment turns commands on with `allow_commands=True` (TypeScript `allowCommands: true`, Rust `web_ui(access, true)`: see [Web UI Mount](/perennial/rust/monitoring/web-ui-mount/)). A command then runs only for a caller that `access` gives the level `VIEW_AND_COMMAND`. `WebAccess.open_to_every_caller` gives this level to every caller. With commands off, the page shows no command button and every command route answers 403. With commands on, each command asks for a reason, sends it, and shows the answer. A refused command shows its closed code and its cause. A command whose reply was lost shows that the outcome is unknown and that the same command can be sent again (see [The Same Call Again](/perennial/tasks/errors/#the-same-call-again)). See [Action Semantics](/perennial/monitoring/action-semantics/).
 
 ## Refusals at the Start
 
@@ -144,7 +145,7 @@ The page stops before it shows any data when one of these holds. Each has its ow
 |--------|-------|
 | No Perennial schema | The database has no Perennial schema. A worker installs it. |
 | Schema has no version | The schema table has no version row. |
-| Schema is newer than this build | The database was installed by a newer build. |
+| Schema is newer than this build | The database was installed by a newer build whose schema does not admit this build. |
 | Schema is older than this build | The database was installed by an older build. |
 | Not authorized | The viewer has no access (a 403 from your own guard, or the access policy). |
 | Could not reach the web API | `/api/meta` answered a failure. The page shows its code and detail. |

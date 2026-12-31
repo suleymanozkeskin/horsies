@@ -353,7 +353,7 @@ The same task in [TypeScript](/perennial/typescript/tasks/retry-policy/#when-a-w
 
 **A deploy that kills a worker without a drain fails the attempts that run in it, unless their policy names `PROCESS_LOSS_CODES`.** Let the worker drain instead: send it `SIGTERM`, or call `app.ops.drain_worker(worker_id, reason=)`. It then claims nothing more, waits for its running bodies up to `shutdown_wait_limit`, and stops.
 
-- Give the process supervisor a stop time of at least the one that the worker logs at its start, 562 s with the default times. A supervisor that ends the wait earlier kills the worker. See [Run the Worker under a Supervisor](/perennial/workers/worker-architecture/#run-the-worker-under-a-supervisor).
+- Give the process supervisor a stop time of at least the one that the worker logs at its start, 562 s with the default times. A supervisor that ends the wait earlier kills the worker. On a platform with a shorter stop time (for example Kubernetes, 30 s by default), set `shutdown_wait_limit` so that it and the steps after the drain fit inside that time. The worker then ends each body that still runs with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN` before the kill. See [Restart Settings](/perennial/workers/worker-architecture/#restart-settings).
 - Set `shutdown_wait_limit` (at most 1 hour) above the longest `timeout` of your tasks. A body that runs longer ends with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`.
 - A long body can look for the stop request with the cause `WORKER_DRAINING` and return it. Its attempt is then released: it is no failure, and another worker runs the body again from its start.
 

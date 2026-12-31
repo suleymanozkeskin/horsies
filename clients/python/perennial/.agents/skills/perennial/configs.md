@@ -83,7 +83,7 @@ Each group also takes `recycle_after_count=` and `recycle_above_memory_bytes=`: 
 The child reads its resident memory when a run ends (no timer). A run in progress is not stopped: an isolated child retires after that run, and a shared child takes no new run and retires when its runs end. A size that the child cannot read never recycles it.
 `max_drain_time`: when a body does not stop, its child process takes no new run, and the worker kills the child after this time at the latest. It kills it earlier when only stuck runs remain.
 
-`database_step_connections` is the number of database connections of each shared child for database steps (`ctx.run_database_step`). Not set, a child has as many as its pool for wake-ups when a workflow of the mode runs a database step. 0 disables database steps, and the check refuses a workflow that runs one (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`).
+`database_step_connections` is the number of database connections of each shared child for database steps (`ctx.run_database_step`). Not set, when a workflow of the mode runs a database step: a shared async child has 1 connection for each 10 seats, at least 2 and at most 40, and never more than `pool_size`; a shared thread child has as many as its pool for wake-ups. 0 disables database steps, and the check refuses a workflow that runs one (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`).
 
 ```python
 from perennial import ChildPreload, ChildProcessStart, IsolatedProcesses, ParentCpu, SharedThreadProcesses
@@ -225,7 +225,7 @@ async def run_check_example(url: str) -> None:
     assert isinstance(built, Ok)  # create opens no connection, so nothing needs closing
 ```
 
-- `Ok(CheckPassed)` holds `definitions`, `builders_run`, `findings` and `defaults` (the defaults that each definition uses). A finding is a thing that the check could not verify (for example `BODY_SOURCE_NOT_AVAILABLE`). A finding never refuses `create`.
+- `Ok(CheckPassed)` holds `definitions`, `builders_run`, `findings` and `defaults` (the defaults that each definition uses). A finding is advice: it does not stop the app. Examples: `BODY_SOURCE_NOT_AVAILABLE` (the check could not read a body) and `WORKER_HAS_NO_SCHEDULER`. A finding never refuses `create`, and `perennial check` exits with 7.
 - `Err(InvalidConfig(problems=...))` lists every problem. A `ConfigProblem` has `code` (`CheckProblemCode`), `severity` (`PROBLEM` or `FINDING`), `subject`, `detail` and `location`: `SourceLocation(file, line, column)` or `NoSourceLocation(cause)`.
 - Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` must also name `PROCESS_LOSS_CODES`),
   `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`.

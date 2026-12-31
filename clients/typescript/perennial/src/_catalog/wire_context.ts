@@ -1655,6 +1655,7 @@ export type CtxSignalAnsAcceptedSentReceiverRetention =
 export interface CtxSignalAnsAcceptedSentReceiver {
   readonly workflowRunId: string;
   readonly retention: CtxSignalAnsAcceptedSentReceiverRetention;
+  readonly retentionClassId: number;
 }
 
 export interface CtxSignalAnsAcceptedSent {
@@ -1920,6 +1921,7 @@ export type CtxSignalOrStartAnsStartedWithSignalSentReceiverRetention =
 export interface CtxSignalOrStartAnsStartedWithSignalSentReceiver {
   readonly workflowRunId: string;
   readonly retention: CtxSignalOrStartAnsStartedWithSignalSentReceiverRetention;
+  readonly retentionClassId: number;
 }
 
 export interface CtxSignalOrStartAnsStartedWithSignalSent {
@@ -1977,6 +1979,7 @@ export type CtxSignalOrStartAnsSignaledOpenRunSentReceiverRetention =
 export interface CtxSignalOrStartAnsSignaledOpenRunSentReceiver {
   readonly workflowRunId: string;
   readonly retention: CtxSignalOrStartAnsSignaledOpenRunSentReceiverRetention;
+  readonly retentionClassId: number;
 }
 
 export interface CtxSignalOrStartAnsSignaledOpenRunSent {
@@ -9439,9 +9442,17 @@ function decCtxSignalAnsAcceptedSentReceiver(raw: WireJson | undefined, dec: Wir
   const rawRetention = obj["retention"];
   const fRetention = decCtxSignalAnsAcceptedSentReceiverRetention(rawRetention, dec);
 
+  if (!Object.hasOwn(obj, "retention_class_id")) {
+    throw new WireDecodeError("missing member CtxSignalAnsAcceptedSentReceiver.retention_class_id");
+  }
+
+  const rawRetentionClassId = obj["retention_class_id"];
+  const fRetentionClassId = dec.expectInt(rawRetentionClassId, "CtxSignalAnsAcceptedSentReceiver.retention_class_id");
+
   return {
     workflowRunId: fWorkflowRunId,
     retention: fRetention,
+    retentionClassId: fRetentionClassId,
   };
 }
 
@@ -10090,9 +10101,17 @@ function decCtxSignalOrStartAnsStartedWithSignalSentReceiver(raw: WireJson | und
   const rawRetention = obj["retention"];
   const fRetention = decCtxSignalOrStartAnsStartedWithSignalSentReceiverRetention(rawRetention, dec);
 
+  if (!Object.hasOwn(obj, "retention_class_id")) {
+    throw new WireDecodeError("missing member CtxSignalOrStartAnsStartedWithSignalSentReceiver.retention_class_id");
+  }
+
+  const rawRetentionClassId = obj["retention_class_id"];
+  const fRetentionClassId = dec.expectInt(rawRetentionClassId, "CtxSignalOrStartAnsStartedWithSignalSentReceiver.retention_class_id");
+
   return {
     workflowRunId: fWorkflowRunId,
     retention: fRetention,
+    retentionClassId: fRetentionClassId,
   };
 }
 
@@ -10319,9 +10338,17 @@ function decCtxSignalOrStartAnsSignaledOpenRunSentReceiver(raw: WireJson | undef
   const rawRetention = obj["retention"];
   const fRetention = decCtxSignalOrStartAnsSignaledOpenRunSentReceiverRetention(rawRetention, dec);
 
+  if (!Object.hasOwn(obj, "retention_class_id")) {
+    throw new WireDecodeError("missing member CtxSignalOrStartAnsSignaledOpenRunSentReceiver.retention_class_id");
+  }
+
+  const rawRetentionClassId = obj["retention_class_id"];
+  const fRetentionClassId = dec.expectInt(rawRetentionClassId, "CtxSignalOrStartAnsSignaledOpenRunSentReceiver.retention_class_id");
+
   return {
     workflowRunId: fWorkflowRunId,
     retention: fRetention,
+    retentionClassId: fRetentionClassId,
   };
 }
 
