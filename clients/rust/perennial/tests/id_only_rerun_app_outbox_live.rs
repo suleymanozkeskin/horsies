@@ -16,6 +16,11 @@ use perennial::{
 
 const DAY: Duration = Duration::from_secs(86_400);
 
+/// The name suffix of the database of the Perennial schema of the test.
+const MAIN_DATABASE: &str = "rust_idrerun_main";
+/// The name suffix of the database of the app outbox.
+const APP_DATABASE: &str = "rust_idrerun_app";
+
 struct ScratchDatabase {
     admin_url: String,
     psql: String,
@@ -24,7 +29,10 @@ struct ScratchDatabase {
 }
 
 impl ScratchDatabase {
-    fn create(suffix: &str) -> ScratchDatabase {
+    /// The scratch database with the name suffix `suffix`, from the variables of the test run: the same in the test
+    /// process and in the child processes of its worker, which get the environment of the test unchanged. Creates
+    /// nothing.
+    fn of(suffix: &str) -> ScratchDatabase {
         let admin_url = std::env::var("PERENNIAL_TEST_DATABASE_URL")
             .or_else(|_| std::env::var("PERENNIAL_TEST_PG_URL"))
             .expect("PERENNIAL_TEST_DATABASE_URL or PERENNIAL_TEST_PG_URL must be set");
@@ -36,12 +44,17 @@ impl ScratchDatabase {
         let (server, _) = admin_url
             .rsplit_once('/')
             .expect("the URL ends with a database name");
-        let scratch = ScratchDatabase {
+        ScratchDatabase {
             url: format!("{server}/{name}"),
             admin_url,
             psql,
             name,
-        };
+        }
+    }
+
+    /// The scratch database [`of`](Self::of) `suffix`, dropped first when it is there and created new.
+    fn create(suffix: &str) -> ScratchDatabase {
+        let scratch = ScratchDatabase::of(suffix);
         scratch.statement(&format!("DROP DATABASE IF EXISTS {}", scratch.name));
         scratch.statement(&format!("CREATE DATABASE {}", scratch.name));
         scratch
@@ -108,8 +121,8 @@ fn worker_config(url: String, app_url: String) -> Config {
 
 fn main() {
     if std::env::args().any(|arg| arg == "--perennial-child") {
-        let url = std::env::var("PERENNIAL_ID_ONLY_RERUN_MAIN_URL").expect("main url env");
-        let app_url = std::env::var("PERENNIAL_ID_ONLY_RERUN_APP_URL").expect("app url env");
+        let url = ScratchDatabase::of(MAIN_DATABASE).url;
+        let app_url = ScratchDatabase::of(APP_DATABASE).url;
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -131,8 +144,8 @@ fn main() {
 }
 
 async fn run_test() {
-    let database = ScratchDatabase::create("rust_idrerun_main");
-    let app_database = ScratchDatabase::create("rust_idrerun_app");
+    let database = ScratchDatabase::create(MAIN_DATABASE);
+    let app_database = ScratchDatabase::create(APP_DATABASE);
     let url = database.url.clone();
     let app_url = app_database.url.clone();
     let result: Result<(), TestRuntimeReason> =
@@ -183,12 +196,7 @@ async fn run_test() {
             drop(pg_client);
             let _ = conn_task.await;
 
-            // Set env vars for the child processes spawned by `worker_client.serve()`.
-            // SAFETY: set before spawning `serve` and read only by child processes.
-            unsafe {
-                std::env::set_var("PERENNIAL_ID_ONLY_RERUN_MAIN_URL", &url);
-                std::env::set_var("PERENNIAL_ID_ONLY_RERUN_APP_URL", &app_url);
-            }
+            // The child processes of `worker_client.serve()` find both databases as `ScratchDatabase::of` names them.
             let worker_client = Client::create(defs(), worker_config(url.clone(), app_url.clone()))
                 .expect("worker client valid");
             let serve_task = tokio::spawn(async move {
