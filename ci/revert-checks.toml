@@ -3166,8 +3166,8 @@ timeout_minutes = 45
 [[check]]
 id = "the-stop-is-written-again-after-the-lost-ends"
 file = "core/worker/src/worker/from_manifest/serve.rs"
-find = '        Ok(_ended) => coordinator.write_own_stop().await,'
-replace = '        Ok(_ended) => first,'
+find = '        _ => coordinator.write_own_stop(booted_at).await,'
+replace = '        _ => first,'
 command = 'cargo test -p perennial-core-worker --lib -- worker::claim_hold_tests::lost_end_tests::the_stop_ends_a_lost_end_and_then_writes_itself --exact'
 expect = "fail"
 timeout_minutes = 45
