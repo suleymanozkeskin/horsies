@@ -4,13 +4,16 @@ a command that may run answers `INTENT_HEADER_MISSING` before it connects."""
 from __future__ import annotations
 
 import json
+import types
 from collections.abc import MutableMapping
 from typing import Any
 
 import pytest
 
 import perennial
+import perennial._core as _core
 from perennial import AccessRuleFailed, Err, Ok, WebAccess, WebAccessLevel, WebAccessRequest
+from perennial.core import web as web_mod
 
 COMMAND = '/api/queues/reports/pause'
 LOCALHOST = (b'Host', b'localhost:8000')
@@ -173,3 +176,57 @@ async def test_the_answer_to_a_body_over_the_limit_has_the_headers_of_every_answ
     assert sent[0]['status'] == 413
     names = {name for name, _value in sent[0]['headers']}
     assert {b'content-security-policy', b'x-frame-options', b'x-content-type-options', b'referrer-policy', b'cache-control'} <= names
+
+
+@pytest.mark.parametrize(
+    ('raw', 'expected'),
+    [
+        ('PUBLIC', web_mod._RouteAccessNeed.PUBLIC),  # pyright: ignore[reportPrivateUsage]
+        ('VIEW', web_mod._RouteAccessNeed.VIEW),  # pyright: ignore[reportPrivateUsage]
+        ('VIEW_REPORT_ACT', web_mod._RouteAccessNeed.VIEW_REPORT_ACT),  # pyright: ignore[reportPrivateUsage]
+        ('VIEW_AND_ACT', web_mod._RouteAccessNeed.VIEW_AND_ACT),  # pyright: ignore[reportPrivateUsage]
+    ],
+)
+def test_route_access_need_maps_the_four_core_values(raw: str, expected: web_mod._RouteAccessNeed) -> None:  # pyright: ignore[reportPrivateUsage]
+    assert web_mod._route_access_need(raw) is expected  # pyright: ignore[reportPrivateUsage]
+
+
+def test_route_access_need_refuses_an_unknown_value() -> None:
+    with pytest.raises(perennial.PerennialDefect, match='unknown route access need'):
+        web_mod._route_access_need('ADMIN')  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.asyncio
+async def test_asgi_web_ui_refuses_an_unknown_route_access_need() -> None:
+    asked: list[WebAccessRequest] = []
+    handled: list[str] = []
+
+    class _FakeHandler:
+        max_request_body_bytes = 8
+
+        def route_access(self, method: str, path: str) -> types.SimpleNamespace:
+            _ = (method, path)
+            return types.SimpleNamespace(need='ADMIN')
+
+        async def handle_async(self, req: _core.WebRequest) -> types.SimpleNamespace:
+            _ = req
+            handled.append('called')
+            return types.SimpleNamespace(status=200, headers=[('content-type', 'text/plain')], body=b'ok')
+
+    async def rule(request: WebAccessRequest) -> Ok[WebAccessLevel]:
+        asked.append(request)
+        return Ok(WebAccessLevel.VIEW_AND_COMMAND)
+
+    ui = object.__new__(web_mod.AsgiWebUi)
+    # SAFETY: `_FakeHandler` provides the `max_request_body_bytes`, `route_access`, and `handle_async` members that `_handle_http` calls
+    ui._handler = _FakeHandler()  # type: ignore[assignment]
+    # SAFETY: the test pins the private `_allow_commands` on an `AsgiWebUi` constructed without a core handler
+    ui._allow_commands = True  # pyright: ignore[reportPrivateUsage]
+    # SAFETY: the test pins the private `_access` on an `AsgiWebUi` constructed without a core handler
+    ui._access = WebAccess.checked_by(rule)  # pyright: ignore[reportPrivateUsage]
+
+    with pytest.raises(perennial.PerennialDefect, match='unknown route access need'):
+        await _call(ui, 'POST', COMMAND)
+
+    assert asked == []
+    assert handled == []

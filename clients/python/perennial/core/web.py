@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, MutableMapping, Sequence
+from enum import StrEnum
 from typing import Any, Final, Literal, assert_never, cast
 from urllib.parse import quote
 
@@ -75,6 +76,30 @@ def _view_verdict(level: WebAccessLevel) -> Literal['ALLOWED', 'REFUSED']:
             return 'ALLOWED'
         case _:
             assert_never(level)
+
+
+class _RouteAccessNeed(StrEnum):
+    """The access verdicts that a route of the core asks for."""
+
+    PUBLIC = 'PUBLIC'
+    VIEW = 'VIEW'
+    VIEW_REPORT_ACT = 'VIEW_REPORT_ACT'
+    VIEW_AND_ACT = 'VIEW_AND_ACT'
+
+
+def _route_access_need(need: str) -> _RouteAccessNeed:
+    """The closed access need matching `need` from the core. Any other string is a defect."""
+    match need:
+        case 'PUBLIC':
+            return _RouteAccessNeed.PUBLIC
+        case 'VIEW':
+            return _RouteAccessNeed.VIEW
+        case 'VIEW_REPORT_ACT':
+            return _RouteAccessNeed.VIEW_REPORT_ACT
+        case 'VIEW_AND_ACT':
+            return _RouteAccessNeed.VIEW_AND_ACT
+        case _:
+            raise PerennialDefect(_MOUNT, f'the core returned the unknown route access need {need!r}')
 
 
 def _strip_root_path(path: str, root_path: str) -> str:
@@ -210,7 +235,7 @@ class AsgiWebUi:
         body = b''.join(chunks)
 
         access = self._handler.route_access(method, rel_path)
-        grant = await self._grant(access.need, method, rel_path, headers)
+        grant = await self._grant(_route_access_need(access.need), method, rel_path, headers)
         if isinstance(grant, AccessRuleFailed):
             await self._send_response(send, await self._handler.answer_to_a_failed_rule_async(grant.cause))
             return
@@ -233,20 +258,29 @@ class AsgiWebUi:
         await send({'type': 'http.response.body', 'body': resp.body, 'more_body': False})
 
     async def _grant(
-        self, need: str, method: str, path: str, headers: Mapping[str, str]
+        self, need: _RouteAccessNeed, method: str, path: str, headers: Mapping[str, str]
     ) -> _core.AccessGrant | AccessRuleFailed:
         """The verdicts for a request of a route that needs `need`, or the failure of the rule. The rule is not asked for
         a public route."""
-        if need == 'PUBLIC':
-            return _core.AccessGrant(view='NOT_ASKED', act='NOT_ASKED')
-        level = await self._level_of(WebAccessRequest(method=method, path=path, headers=headers))
-        if isinstance(level, AccessRuleFailed):
-            return level
-        view = _view_verdict(level)
-        if need == 'VIEW' or view == 'REFUSED':
-            return _core.AccessGrant(view=view, act='NOT_ASKED')
-        may_command = self._allow_commands and level is WebAccessLevel.VIEW_AND_COMMAND
-        return _core.AccessGrant(view=view, act='ALLOWED' if may_command else 'REFUSED')
+        match need:
+            case _RouteAccessNeed.PUBLIC:
+                return _core.AccessGrant(view='NOT_ASKED', act='NOT_ASKED')
+            case _RouteAccessNeed.VIEW:
+                level = await self._level_of(WebAccessRequest(method=method, path=path, headers=headers))
+                if isinstance(level, AccessRuleFailed):
+                    return level
+                return _core.AccessGrant(view=_view_verdict(level), act='NOT_ASKED')
+            case _RouteAccessNeed.VIEW_REPORT_ACT | _RouteAccessNeed.VIEW_AND_ACT:
+                level = await self._level_of(WebAccessRequest(method=method, path=path, headers=headers))
+                if isinstance(level, AccessRuleFailed):
+                    return level
+                view = _view_verdict(level)
+                if view == 'REFUSED':
+                    return _core.AccessGrant(view=view, act='NOT_ASKED')
+                may_command = self._allow_commands and level is WebAccessLevel.VIEW_AND_COMMAND
+                return _core.AccessGrant(view=view, act='ALLOWED' if may_command else 'REFUSED')
+            case _ as unreachable:
+                assert_never(unreachable)
 
     async def _level_of(self, request: WebAccessRequest) -> WebAccessLevel | AccessRuleFailed:
         """What the caller may do. An error that the rule raises is a defect of the app: it goes to the server."""
