@@ -13,6 +13,7 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
 } from "../../../../perennial/src/index.ts";
 
@@ -247,7 +248,7 @@ export function program(mode: Mode, build: number): Program {
     input: h.object({ claimId: h.string() }),
     output: h.object({ claimId: h.string(), adjuster: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Decision],
   });
@@ -336,7 +337,7 @@ export function program(mode: Mode, build: number): Program {
     input: h.object({ claimId: h.int() }),
     output: h.object({ claimId: h.string(), adjuster: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Decision],
   });

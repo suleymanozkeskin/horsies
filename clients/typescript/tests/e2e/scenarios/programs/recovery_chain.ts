@@ -14,6 +14,7 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type GraphDefinition,
+  RunDeadline,
   type TaskDefinition,
   type TaskImplementation,
   type WorkflowImplementation,
@@ -216,7 +217,7 @@ export function program(mode: Mode): Program {
       seen: h.object({ chainId: h.string(), cCode: h.string(), dCode: h.string() }),
     }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

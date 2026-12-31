@@ -233,7 +233,7 @@ def _graph_with_check_input(check_input: object) -> perennial.Graph[_In, int]:
         version=1,
         execution=perennial.Execution.SHARED,
         queue=_Q,
-        deadline=timedelta(hours=1),
+        deadline=perennial.RunDeadline.after(timedelta(hours=1)),
         retention=perennial.Retention.days(1),
         # SAFETY: the check input is deliberately not an `_In`, which the decorator's type refuses
         check_inputs=(check_input,),  # type: ignore[arg-type]
@@ -297,7 +297,7 @@ def _graph_with_a_builder_that_has_no_source(other_targets: tuple[perennial.AnyT
         version=1,
         execution=perennial.Execution.SHARED,
         queue=_Q,
-        deadline=timedelta(hours=1),
+        deadline=perennial.RunDeadline.after(timedelta(hours=1)),
         retention=perennial.Retention.days(1),
         check_inputs=(_In(value=1),),
         other_targets=other_targets,

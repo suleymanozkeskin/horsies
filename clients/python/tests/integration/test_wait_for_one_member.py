@@ -26,7 +26,7 @@ class Go(perennial.Signal):
 
 
 @perennial.durable_function(
-    'wait_one', version=1, execution=perennial.Execution.SHARED, deadline=None, retention=WEEK, signals=(Go,), other_targets=(ok_task,)
+    'wait_one', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE, retention=WEEK, signals=(Go,), other_targets=(ok_task,)
 )
 async def one_of_each(ctx: perennial.AsyncWorkflowContext, value: Num) -> perennial.WorkflowResult[list[str], Never]:
     """Waits for a step, for the end of another run, for a signal, and for a signal that does not come."""

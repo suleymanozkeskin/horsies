@@ -87,7 +87,7 @@ def program() -> Program:
             await attempt.output.write(CUT_CHUNK)
         return perennial.Ok(WorkOut(label=value.label))
 
-    @perennial.durable_function('obs04_child', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('obs04_child', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def child(ctx: perennial.AsyncWorkflowContext, value: WorkIn) -> perennial.WorkflowResult[WorkOut]:
         match await ctx.run_step(step, value):
             case perennial.Completed(done):
@@ -96,14 +96,14 @@ def program() -> Program:
                 return failure
 
     @perennial.durable_function(
-        'obs04_bad', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, run_limit=BAD_LIMIT
+        'obs04_bad', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), run_limit=BAD_LIMIT
     )
     async def bad(ctx: perennial.AsyncWorkflowContext, value: WorkIn) -> perennial.WorkflowResult[WorkOut]:
         _ = ctx
         raise RuntimeError(f'obs04 failure for {value.label}')
 
     @perennial.durable_function(
-        'obs04_segment', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, max_steps_per_segment=4
+        'obs04_segment', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), max_steps_per_segment=4
     )
     async def segment(ctx: perennial.AsyncWorkflowContext, value: WorkIn) -> perennial.WorkflowResult[WorkOut]:
         for _ in range(4):
@@ -111,7 +111,7 @@ def program() -> Program:
         return perennial.Ok(WorkOut(label=value.label))
 
     @perennial.durable_function(
-        'obs04_segment_below', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, max_steps_per_segment=5
+        'obs04_segment_below', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), max_steps_per_segment=5
     )
     async def segment_below(ctx: perennial.AsyncWorkflowContext, value: WorkIn) -> perennial.WorkflowResult[WorkOut]:
         for _ in range(3):
@@ -119,7 +119,7 @@ def program() -> Program:
         return perennial.Ok(WorkOut(label=value.label))
 
     @perennial.durable_function(
-        'obs04_segment_at', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, max_steps_per_segment=5
+        'obs04_segment_at', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), max_steps_per_segment=5
     )
     async def segment_at(ctx: perennial.AsyncWorkflowContext, value: WorkIn) -> perennial.WorkflowResult[WorkOut]:
         for _ in range(4):
@@ -134,7 +134,7 @@ def program() -> Program:
             raise RuntimeError(f'obs04_held {value.label}: the gate {closed.gate} was never opened')
         return perennial.Ok(WorkOut(label=value.label))
 
-    @perennial.durable_function('obs04_held', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('obs04_held', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def held(ctx: perennial.AsyncWorkflowContext, value: WorkIn) -> perennial.WorkflowResult[WorkOut]:
         match await ctx.run_inline_step(held_step, value):
             case perennial.Completed(done):
@@ -142,13 +142,13 @@ def program() -> Program:
             case perennial.NotCompleted() as failure:
                 return failure
 
-    @perennial.durable_function('obs04_sleeper', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('obs04_sleeper', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def sleeper(ctx: perennial.AsyncWorkflowContext, value: WorkIn) -> perennial.WorkflowResult[WorkOut]:
         await ctx.sleep(SLEEPER_SLEEP)
         return perennial.Ok(WorkOut(label=value.label))
 
     @perennial.graph(
-        'obs04_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'obs04_graph', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(WorkIn(label='check'),), signals=(Go,),
     )
     def graph(g: perennial.GraphBuilder, value: WorkIn) -> perennial.GraphEnd[WorkOut]:
@@ -161,7 +161,7 @@ def program() -> Program:
         return g.end(output=finish, completes_when=perennial.AllOf(finish))
 
     @perennial.graph(
-        'obs04_wait_bad', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'obs04_wait_bad', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(WorkIn(label='check'),),
     )
     def wait_bad(g: perennial.GraphBuilder, value: WorkIn) -> perennial.GraphEnd[WorkOut]:

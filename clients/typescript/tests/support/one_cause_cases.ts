@@ -13,6 +13,7 @@ import {
   ok,
   Queue,
   Retention,
+  RunDeadline,
   Schedule,
   ScheduleSet,
   SchedulePattern,
@@ -50,7 +51,7 @@ function durableNamed(name: string, options: Record<string, unknown> = {}): Retu
     output: h.int(),
     execution: "SHARED_ASYNC",
     queue: QUEUE,
-    deadline: Duration.minutes(5),
+    deadline: RunDeadline.after(Duration.minutes(5)),
     retention: Retention.days(7),
     ...options,
   } as Parameters<typeof defineDurableFunction>[0]);

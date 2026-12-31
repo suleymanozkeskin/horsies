@@ -128,7 +128,7 @@ def program() -> Program:
         return perennial.Ok(Placed(key=value.key))
 
     @perennial.durable_function(
-        'queue_places_hold_a_place_awake', version=1, execution=shared, deadline=WORKFLOW_DEADLINE, queue=CAPPED
+        'queue_places_hold_a_place_awake', version=1, execution=shared, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), queue=CAPPED
     )
     async def hold_a_place_awake(ctx: perennial.AsyncWorkflowContext, value: PlaceIn) -> perennial.WorkflowResult[Placed]:
         steps = [await ctx.start_step(hold_place, PlaceIn(key=key)) for key in awake_step_keys(value.key)]
@@ -146,13 +146,13 @@ def program() -> Program:
         return perennial.Ok(Placed(key=value.key))
 
     @perennial.durable_function(
-        'queue_places_wait_on_east', version=1, execution=shared, deadline=WORKFLOW_DEADLINE, queue=EAST, signals=(Go,)
+        'queue_places_wait_on_east', version=1, execution=shared, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), queue=EAST, signals=(Go,)
     )
     async def wait_on_east(ctx: perennial.AsyncWorkflowContext, value: PlaceIn) -> perennial.WorkflowResult[Placed]:
         return await _wait_for_go(ctx, value)
 
     @perennial.durable_function(
-        'queue_places_wait_on_west', version=1, execution=shared, deadline=WORKFLOW_DEADLINE, queue=WEST, signals=(Go,)
+        'queue_places_wait_on_west', version=1, execution=shared, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), queue=WEST, signals=(Go,)
     )
     async def wait_on_west(ctx: perennial.AsyncWorkflowContext, value: PlaceIn) -> perennial.WorkflowResult[Placed]:
         return await _wait_for_go(ctx, value)

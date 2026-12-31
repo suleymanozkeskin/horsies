@@ -17,6 +17,7 @@ import {
   Once,
   Queue,
   Retention,
+  RunDeadline,
   RunFilter,
   RunLimit,
   SchedulePattern,
@@ -65,7 +66,7 @@ const meteredFlow = defineDurableFunction({
   input: h.object({ amount: h.float() }),
   output: h.none(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   queue: QUEUE,
   runLimit: PER_AMOUNT,
 });
@@ -78,7 +79,7 @@ const flow = defineDurableFunction({
   input: h.object({ tag: h.string() }),
   output: h.none(),
   execution: "SHARED_ASYNC",
-  deadline: null,
+  deadline: RunDeadline.NO_DEADLINE,
   queue: QUEUE,
   signals: [nudge],
 });
@@ -89,7 +90,7 @@ const sender = defineDurableFunction({
   input: h.none(),
   output: h.array(h.array(h.string())),
   execution: "SHARED_ASYNC",
-  deadline: null,
+  deadline: RunDeadline.NO_DEADLINE,
   queue: QUEUE,
 });
 
@@ -99,7 +100,7 @@ const pipeline = defineGraph({
   input: h.none(),
   output: h.none(),
   execution: "SHARED_ASYNC",
-  deadline: null,
+  deadline: RunDeadline.NO_DEADLINE,
   queue: QUEUE,
 });
 

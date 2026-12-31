@@ -13,6 +13,7 @@ import {
   implement,
   ok,
   Retention,
+  RunDeadline,
 } from "../../perennial/src/index.ts";
 
 const LISTED = defineTask({ name: "ref_listed", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(5) });
@@ -23,7 +24,7 @@ const WORKFLOW_OPTIONS = {
   input: h.int(),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(1),
+  deadline: RunDeadline.after(Duration.minutes(1)),
   retention: Retention.days(1),
 } as const;
 

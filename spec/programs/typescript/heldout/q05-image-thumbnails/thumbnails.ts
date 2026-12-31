@@ -8,6 +8,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunDeadline,
   WorkflowRunId,
   check,
   defineError,
@@ -136,7 +137,7 @@ export const generateThumbnails = defineGraph({
   input: uploadInputSchema,
   output: manifestSchema,
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(10),
+  deadline: RunDeadline.after(Duration.minutes(10)),
   queue: mediaQueue,
   retention: Retention.days(30),
 });

@@ -30,14 +30,14 @@ const task = defineTask({ name: "t", input: h.string(), output: h.string(), exec
 `;
 
 const durable = `
-import { defineDurableFunction, Duration, h, implement, ok } from "perennial-engine";
-const flow = defineDurableFunction({ name: "f", version: 1, input: h.string(), output: h.string(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
+import { defineDurableFunction, Duration, h, implement, ok, RunDeadline } from "perennial-engine";
+const flow = defineDurableFunction({ name: "f", version: 1, input: h.string(), output: h.string(), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(5)) });
 `;
 
 const graph = `
-import { AllOf, defineGraph, defineTask, Duration, h, implement } from "perennial-engine";
+import { AllOf, defineGraph, defineTask, Duration, h, implement, RunDeadline } from "perennial-engine";
 const task = defineTask({ name: "t", input: h.string(), output: h.string(), execution: "SHARED_ASYNC" });
-const fan = defineGraph({ name: "g", version: 1, input: h.string(), output: h.string(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
+const fan = defineGraph({ name: "g", version: 1, input: h.string(), output: h.string(), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(5)) });
 `;
 
 const missing = [{ messageId: "missingReturnType" }] as const;
