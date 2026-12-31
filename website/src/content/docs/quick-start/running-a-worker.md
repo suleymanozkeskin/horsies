@@ -77,10 +77,11 @@ DEFINITIONS = Definitions(tasks=(fetch_title, resize_image, render_report))
 import os
 from datetime import timedelta
 
-from perennial import (, InvalidConfig
+from perennial import (
     AsyncPerennial,
     Database,
     Err,
+    InvalidConfig,
     IsolatedProcesses,
     Ok,
     SharedAsyncProcesses,
