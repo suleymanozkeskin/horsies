@@ -2274,6 +2274,17 @@ CREATE TABLE perennial_workflow_run_steps (
     CONSTRAINT perennial_workflow_run_steps_failed_has_error CHECK (
         state <> 5 OR envelope IS NOT NULL OR (kind IN (1, 2, 3) AND task_run_id IS NOT NULL)
     ),
+    -- a succeeded step has its value: here, in the signal that it names, or on the end row of its own task run. A stop of
+    -- steps (15) and a join (17) have none, and neither has the sleep of a durable function (5 with a segment)
+    CONSTRAINT perennial_workflow_run_steps_succeeded_has_value CHECK (
+        state <> 4 OR envelope IS NOT NULL OR outcome_signal_seq IS NOT NULL
+        OR (kind IN (1, 2, 3) AND task_run_id IS NOT NULL)
+        OR kind IN (15, 17) OR (kind = 5 AND segment IS NOT NULL)
+    ),
+    -- a cancelled step has an error only when its work is a child run: the error of the child
+    CONSTRAINT perennial_workflow_run_steps_cancelled_error_of_child CHECK (
+        state <> 7 OR envelope IS NULL OR kind = 4
+    ),
     CONSTRAINT perennial_workflow_run_steps_envelope_length CHECK (octet_length(envelope) <= 268435456),
     CONSTRAINT perennial_workflow_run_steps_child_by_kind CHECK (child_workflow_run_id IS NULL OR kind = 4),
     -- a stored limit key belongs to a graph task step or a graph child step (a durable step's run holds its own key)
