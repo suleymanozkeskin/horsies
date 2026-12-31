@@ -19,13 +19,12 @@ def is_overload(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
 
 
 def is_guarded(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    """Whether the body is the check of the wake-up and then one `try`, whose last statement names this call."""
+    """Whether the body is the check of the wake-up and then one `try` whose handler names this call."""
     statements = function.body[1:] if ast.get_docstring(function) is not None else function.body
     match statements:
-        case [ast.Expr(value=check), *between, ast.Try(handlers=[ast.ExceptHandler(type=ast.Name(id='Exception'), body=[*_, last])])]:
+        case [ast.Expr(value=check), ast.Try(handlers=[ast.ExceptHandler(type=ast.Name(id='Exception'), body=[last])])]:
             return (
                 ast.unparse(check) == 'self._eng.require_open_wake_up()'
-                and all(isinstance(statement, ast.AnnAssign) for statement in between)
                 and ast.unparse(last) == f"raise refused_call(self._eng, 'ctx.{function.name}', raised)"
             )
         case _:

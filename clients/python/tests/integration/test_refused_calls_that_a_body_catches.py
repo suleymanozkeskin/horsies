@@ -29,6 +29,12 @@ class Undeclared(perennial.Signal[Never]):
     note: str
 
 
+@perennial.signal('refused_calls_go', buffer_limit=1)
+@dataclass(frozen=True)
+class Go(perennial.Signal[Never]):
+    note: str
+
+
 # SAFETY: each value is an argument that the type of the call refuses, as a program with no type check gives it.
 WRONG_TIME: Final = cast('timedelta', 5)
 WRONG_MEMBER: Final = cast('perennial.Pending[int]', 5)
@@ -47,7 +53,7 @@ def ok_task_ref() -> perennial.AnyTaskRunRef:
     return ok_task.ref(perennial.TaskRunId(uuid4()))
 
 
-def flow_ref() -> perennial.AnyWorkflowRunRef:
+def flow_ref() -> perennial.AnyDurableRunRef:
     return hides_async.ref(perennial.WorkflowRunId(uuid4()))
 
 
@@ -89,10 +95,8 @@ ASYNC_CALLS: Final[dict[str, Callable[[perennial.AsyncWorkflowContext], Awaitabl
     'start, a deadline of another type': lambda ctx: ctx.start(hides_blocking, 'none', deadline=WRONG_TIME),
     'start_keyed, a deadline of another type': lambda ctx: ctx.start_keyed(hides_blocking, 'none', key=KEY, deadline=WRONG_TIME),
     'send_keyed, a start_by of another type': lambda ctx: ctx.send_keyed(ok_task, Num(n=1), key=KEY, start_by=WRONG_START_BY),
-    'signal, an undeclared signal': lambda ctx: ctx.signal(flow_ref(), Undeclared(note='text')),
-    'signal_or_start, an undeclared signal': lambda ctx: ctx.signal_or_start(
-        hides_blocking, 'none', Undeclared(note='text'), key=KEY
-    ),
+    'signal, no run': lambda ctx: call_async(ctx.signal, 5, Go(note='text')),
+    'signal_or_start, no workflow': lambda ctx: call_async(ctx.signal_or_start, 5, 'none', Go(note='text'), key=KEY),
     'wait_all_list, a number as a member': lambda ctx: ctx.wait_all_list([WRONG_MEMBER]),
     'patch_applies, no patch': lambda ctx: ctx.patch_applies(WRONG_PATCH),
     'state, no run': lambda ctx: call_async(ctx.state, 5),
@@ -107,7 +111,7 @@ BLOCKING_CALLS: Final[dict[str, Callable[[perennial.WorkflowContext], object]]] 
     'cancel, no scope': lambda ctx: call_blocking(ctx.cancel, ok_task_ref(), reason='test'),
     'fail, running_steps of another type': lambda ctx: ctx.fail(flow_ref(), running_steps=WRONG_RUNNING_STEPS, reason='test'),
     'start_keyed, a deadline of another type': lambda ctx: ctx.start_keyed(hides_blocking, 'none', key=KEY, deadline=WRONG_TIME),
-    'signal, an undeclared signal': lambda ctx: ctx.signal(flow_ref(), Undeclared(note='text')),
+    'signal, no run': lambda ctx: call_blocking(ctx.signal, 5, Go(note='text')),
     'wait_all_list, a number as a member': lambda ctx: ctx.wait_all_list([WRONG_MEMBER]),
     'patch_applies, no patch': lambda ctx: ctx.patch_applies(WRONG_PATCH),
 }
@@ -188,33 +192,3 @@ async def test_each_later_call_of_the_body_raises_the_error_of_the_first_refused
     assert LATER_CALLS_SEEN == [True, True, True, True]
     assert isinstance(state, perennial.WorkflowRunQuarantined), state
     assert 'ctx.sleep: ' in state.quarantine.detail, state.quarantine
-
-
-def raises_a_value_error() -> str:
-    raise ValueError('of the app')
-
-
-@perennial.durable_function(
-    'refused_calls_record',
-    version=1,
-    execution=perennial.Execution.SHARED,
-    deadline=perennial.RunDeadline.after(HOUR),
-    retention=WEEK,
-)
-async def handles_the_error_of_compute(ctx: perennial.AsyncWorkflowContext, call: str) -> perennial.WorkflowResult[str]:
-    try:
-        _ = await ctx.record(raises_a_value_error)
-    except ValueError as raised:
-        return perennial.Ok(f'{call}: {raised}')
-    return perennial.Ok('answered')
-
-
-async def test_a_body_can_handle_the_exception_of_its_own_function_in_record(db_url: str) -> None:
-    runtime = await open_runtime(perennial.Definitions(tasks=(), workflows=(handles_the_error_of_compute,)), db_url)
-    async with runtime:
-        started = await runtime.app.start(handles_the_error_of_compute, 'handled')
-        assert isinstance(started, perennial.Started), started
-        await run_idle(runtime)
-        ended = await runtime.app.wait(started.run, max_wait=MINUTE)
-    assert isinstance(ended, perennial.Completed), ended
-    assert ended.value == 'handled: of the app'

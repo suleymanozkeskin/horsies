@@ -805,7 +805,6 @@ except (Exception, KeyboardInterrupt, SystemExit) as exc:
     await self._eng._call_async(
         f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
     )
-    error_of_the_app = exc
     raise
 encoded = encode_as_declared(val, ret_tp)
 if isinstance(encoded, Err) and not isinstance(encoded.error, AboveStoredMaximum):

@@ -1217,7 +1217,6 @@ class AsyncWorkflowContext:
         """Runs `compute` once and records its value; a replay gives the recorded value. `compute` does no I/O and
                 calls no Perennial (`RECORD_FUNCTION_*`)."""
         self._eng.require_open_wake_up()
-        error_of_the_app: BaseException | None = None
         try:
             ret_tp = _record_return_type(compute)
             b_meta, b_values = wc.encode_ctx_record_begin(wc.CtxRecordBeginReq())
@@ -1249,7 +1248,6 @@ class AsyncWorkflowContext:
                 await self._eng._call_async(
                     f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
                 )
-                error_of_the_app = exc
                 raise
             encoded = encode_as_declared(val, ret_tp)
             if isinstance(encoded, Err) and not isinstance(encoded.error, AboveStoredMaximum):
@@ -1282,8 +1280,6 @@ class AsyncWorkflowContext:
             # SAFETY: the recorded value decoded with the return type of `compute`.
             return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(fin, ret_tp)))
         except Exception as raised:
-            if raised is error_of_the_app:
-                raise
             raise refused_call(self._eng, 'ctx.record', raised)
 
     async def now(self) -> datetime:
@@ -2378,7 +2374,6 @@ class WorkflowContext:
         """Runs `compute` once and records its value; a replay gives the recorded value. `compute` does no I/O and
                 calls no Perennial (`RECORD_FUNCTION_*`)."""
         self._eng.require_open_wake_up()
-        error_of_the_app: BaseException | None = None
         try:
             ret_tp = _record_return_type(compute)
             b_meta, b_values = wc.encode_ctx_record_begin(wc.CtxRecordBeginReq())
@@ -2410,7 +2405,6 @@ class WorkflowContext:
                 self._eng._call_blocking(
                     f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
                 )
-                error_of_the_app = exc
                 raise
             encoded = encode_as_declared(val, ret_tp)
             if isinstance(encoded, Err) and not isinstance(encoded.error, AboveStoredMaximum):
@@ -2443,8 +2437,6 @@ class WorkflowContext:
             # SAFETY: the recorded value decoded with the return type of `compute`.
             return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(fin, ret_tp)))
         except Exception as raised:
-            if raised is error_of_the_app:
-                raise
             raise refused_call(self._eng, 'ctx.record', raised)
 
     def now(self) -> datetime:

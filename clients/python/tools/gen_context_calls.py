@@ -50,11 +50,6 @@ def to_blocking(text: str) -> str:
 _WORKFLOW_CONTEXT = 'AsyncWorkflowContext'
 _NO_CALL = frozenset({'origin', 'root_origin'})
 """The members of a workflow context that read a fact of the wake-up: they call nothing, and nothing in them can fail."""
-_RUNS_CODE_OF_THE_APP = frozenset({'record'})
-"""The members whose body runs a function of the app. It puts the exception of that function in `error_of_the_app`, and that
-exception leaves the call as it is: the body can handle it."""
-
-
 def _in_guard(member: str, body: str) -> str:
     """`body`, the statements or the full `def` of a `ctx` call, inside the `try` that keeps each refusal of the call
     (`perennial.core.durable.refused_call`). Before it, a wake-up that ended raises its first error again."""
@@ -72,14 +67,11 @@ def _in_guard(member: str, body: str) -> str:
 
 
 def _guarded_statements(member: str, statements: str) -> str:
-    runs_code_of_the_app = member in _RUNS_CODE_OF_THE_APP
     return '\n'.join([
         'self._eng.require_open_wake_up()',
-        *(['error_of_the_app: BaseException | None = None'] if runs_code_of_the_app else []),
         'try:',
         textwrap.indent(statements, '    '),
         'except Exception as raised:',
-        *(['    if raised is error_of_the_app:', '        raise'] if runs_code_of_the_app else []),
         f"    raise refused_call(self._eng, 'ctx.{member}', raised)",
     ])
 
