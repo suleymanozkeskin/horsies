@@ -198,6 +198,7 @@ core/durable/src/durable/run_stop_watch.rs	FIRST_LOOK_AFTER	Duration	Duration::f
 core/durable/src/durable/step_definitions.rs	EDGE_KIND_STEP	i16	1	no
 core/durable/src/durable/waits/answers.rs	ROOM_OF_EACH_MEMBER	usize	128	no
 core/durable/src/durable/wake_up.rs	DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS	u64	5_000_000	no
+core/durable/src/durable/wake_up.rs	FIRST_LOCK_WAIT	Duration	Duration::from_secs(1)	no
 core/durable/src/durable/wire_context/mod.rs	POSTGRES_NAME_BYTES_MAXIMUM	usize	63	no
 core/durable/src/durable/wire_context/mod.rs	SQLSTATE_TEXT_BYTES	usize	5	no
 core/durable/src/durable/wire_context/mod.rs	STEP_ROW_COLUMNS_MAXIMUM	usize	1_664	no
@@ -1150,6 +1151,7 @@ core/worker/src/worker/executor/handler_child/spans.rs	SPAN_QUEUE_CAPACITY	NonZe
 core/worker/src/worker/executor/placement.rs	MAX_CPU_ID	u32	65_535	no
 core/worker/src/worker/executor/placement.rs	MAX_SIBLING_LIST_BYTES	u64	4_096	no
 core/worker/src/worker/executor/placement.rs	MAX_WORKER_THREADS	usize	4_096	no
+core/worker/src/worker/executor/process_control.rs	UNUSED_ARGUMENT	libc::c_ulong	0	no
 core/worker/src/worker/executor/protocol/attempt_frames.rs	ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT	usize	4	no
 core/worker/src/worker/executor/protocol/attempt_frames.rs	FIRST	Self	Self(1)	no
 core/worker/src/worker/executor/protocol/exit_codes.rs	BAD_ARGUMENTS_EXIT_CODE	i32	73	no
