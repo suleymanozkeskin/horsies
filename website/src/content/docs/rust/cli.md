@@ -85,7 +85,7 @@ A `worker` exits when it receives a stop signal or a drain request from `app.ops
 served definition uses but does not list, is a refused config. `Client::create` returns its problem list, with the code, the subject, the detail and the location of each problem.
 See [App Config](/perennial/rust/configuration/app-config/) and [Worker Setup](/perennial/rust/workers/worker-setup/).
 
-A `SIGTERM` that comes before the program has begun to serve ends the process by the signal itself: a shell shows 143, and nothing was claimed or written. On a Linux server this is about the first 0.05 s of a start. After that, a stop signal gives 0 at each moment of the start, also while no database answers.
+A `SIGTERM` that comes before the program has begun to serve ends the process by the signal itself: a shell shows 143, and nothing was claimed or written. This window lasts as long as the code of your program before it serves; with a small test app on a Linux server it was about 0.05 s. After that, a stop signal gives 0 at each moment of the start, also while no database answers.
 
 ## Check Without the Command Line
 
