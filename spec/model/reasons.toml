@@ -43,7 +43,7 @@ meaning = "Only from app.repeat and app.held_answer: retention removed the recor
 [reason.CallerTransactionFailed]
 code = "CALLER_TRANSACTION_FAILED"
 retry = "AFTER_CALLER_TRANSACTION_RESTART"
-fields = { cause = "TransientCode or DeployCode or CallerTransactionCode (TRANSACTION_ALREADY_ABORTED)" }
+fields = { cause = "TransientCode or DeployCode or CallerTransactionCode" }
 cause_profile_key = "CallerTransactionFailed"
 meaning = "A statement failed on the caller connection; the caller transaction can only roll back."
 

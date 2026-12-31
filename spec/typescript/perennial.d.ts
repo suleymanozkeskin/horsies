@@ -206,8 +206,11 @@ export type TransientCode =
   | "DATABASE_STORAGE_FAILED";
 
 /** The causes of `CallerTransactionFailed` that are neither a transient nor a deployment code.
- * `TRANSACTION_ALREADY_ABORTED`: the caller's transaction was aborted before this call (SQLSTATE 25P02). */
-export type CallerTransactionCode = "TRANSACTION_ALREADY_ABORTED";
+ * `TRANSACTION_ALREADY_ABORTED`: the caller's transaction was aborted before this call (SQLSTATE 25P02).
+ * `SQLSTATE_NOT_CLASSIFIED`: the server refused a statement of the call with a SQLSTATE that Perennial does not classify;
+ * `detail` has it. `CALLER_DRIVER_FAILED`: the driver failed a statement of the call and gave no SQLSTATE that can be
+ * read; `detail` has the text of the driver. */
+export type CallerTransactionCode = "TRANSACTION_ALREADY_ABORTED" | "SQLSTATE_NOT_CLASSIFIED" | "CALLER_DRIVER_FAILED";
 /** The causes of `DeployError`. Each call gives only the codes of its own set (the `…Code` aliases at the end of this
  * file). */
 export type DeployCode =

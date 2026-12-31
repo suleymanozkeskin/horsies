@@ -390,6 +390,12 @@ fn other_payload_forms() -> Vec<RefusalKind> {
         RefusalKind::CallerTransactionFailed {
             cause: CallerStatementCause::TransactionAlreadyAborted,
         },
+        RefusalKind::CallerTransactionFailed {
+            cause: CallerStatementCause::SqlstateNotClassified,
+        },
+        RefusalKind::CallerTransactionFailed {
+            cause: CallerStatementCause::CallerDriverFailed,
+        },
     ];
     kinds.extend(unsure_forms());
     kinds.push(repeat_refused_for_options());

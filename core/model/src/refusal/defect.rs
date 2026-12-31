@@ -371,11 +371,6 @@ pub enum DefectCause {
     /// passed or for a thread that the operating system did not start. The
     /// text is the refusal of the start: it names the setting or the cause.
     WorkerStartRefused { refusal: BoundedText },
-    /// The caller's driver failed a statement with an error that did not come
-    /// from the server and did not lose the connection (encoding, decoding or
-    /// another failure of the driver itself). `message` has the text of the
-    /// driver.
-    CallerDriverFailed { message: BoundedText },
     /// A test runtime could not go on, for a cause that no database condition
     /// clears (a body that does not end, a definition with no body). `message`
     /// names the cause.
@@ -440,9 +435,6 @@ pub enum DefectCauseCode {
     CallerTransactionNotAborted,
     /// The worker did not start, and no code of serve names the cause.
     WorkerStartRefused,
-    /// The driver of the caller's transaction failed a statement by itself:
-    /// the error did not come from the server.
-    CallerDriverFailed,
     /// A test runtime could not go on, for a cause that no database condition
     /// clears.
     TestRuntimeStepFailed,
@@ -484,7 +476,6 @@ impl DefectCause {
                 DefectCauseCode::CallerTransactionNotAborted
             }
             Self::WorkerStartRefused { .. } => DefectCauseCode::WorkerStartRefused,
-            Self::CallerDriverFailed { .. } => DefectCauseCode::CallerDriverFailed,
             Self::TestRuntimeStepFailed { .. } => DefectCauseCode::TestRuntimeStepFailed,
         }
     }
@@ -518,7 +509,6 @@ impl DefectCause {
             Self::CorePanicked { message } => format!("the core panicked with a payload that is not a Perennial defect: {}", message.as_str()),
             Self::CallerTransactionNotAborted { cause } => format!("a failed call in the caller's transaction could not leave the transaction able only to roll back: {}", cause.words()),
             Self::WorkerStartRefused { refusal } => format!("the worker did not start: {}", refusal.as_str()),
-            Self::CallerDriverFailed { message } => format!("the driver of the caller's transaction failed a statement by itself, not by an answer of the server: {}", message.as_str()),
             Self::TestRuntimeStepFailed { message } => format!("the test runtime cannot go on: {}", message.as_str()),
         }
     }
