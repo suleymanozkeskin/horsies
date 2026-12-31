@@ -45,7 +45,12 @@ fn refused(status: u16, code: &str) -> (u16, String) {
 async fn an_open_mount_serves_its_hosts_and_refuses_another_host_and_none() {
     let web = mount(WebAccess::open_to_every_caller(["localhost"]), true);
     assert_eq!(call(&web, "GET", "/", &[LOCALHOST]).await.0, 200);
-    assert_eq!(call(&web, "GET", "/", &[(":authority", "localhost")]).await.0, 200);
+    assert_eq!(
+        call(&web, "GET", "/", &[(":authority", "localhost")])
+            .await
+            .0,
+        200
+    );
     let command = call(&web, "POST", COMMAND, &[LOCALHOST]).await;
     assert_eq!(command, refused(403, "INTENT_HEADER_MISSING"));
 
@@ -54,7 +59,11 @@ async fn an_open_mount_serves_its_hosts_and_refuses_another_host_and_none() {
     for headers in foreign {
         for (method, path) in [("GET", "/"), ("GET", "/api/tasks"), ("POST", COMMAND)] {
             let answer = call(&web, method, path, headers).await;
-            assert_eq!(answer, refused(421, "HOST_NOT_SERVED"), "{path} {headers:?}");
+            assert_eq!(
+                answer,
+                refused(421, "HOST_NOT_SERVED"),
+                "{path} {headers:?}"
+            );
         }
     }
 }
@@ -65,9 +74,16 @@ async fn a_command_runs_only_with_its_level_and_with_the_commands_on() {
         (WebAccessLevel::NoAccess, true, "NOT_AUTHORIZED"),
         (WebAccessLevel::View, true, "NOT_AUTHORIZED"),
         (WebAccessLevel::ViewAndCommand, false, "NOT_AUTHORIZED"),
-        (WebAccessLevel::ViewAndCommand, true, "INTENT_HEADER_MISSING"),
+        (
+            WebAccessLevel::ViewAndCommand,
+            true,
+            "INTENT_HEADER_MISSING",
+        ),
     ] {
-        let web = mount(WebAccess::checked_by(move |_| async move { level }), allow_commands);
+        let web = mount(
+            WebAccess::checked_by(move |_| async move { level }),
+            allow_commands,
+        );
         let answer = call(&web, "POST", COMMAND, &[]).await;
         assert_eq!(answer, refused(403, code), "{level:?} {allow_commands}");
     }
@@ -85,7 +101,13 @@ async fn a_rule_sees_each_read_and_command_and_not_the_page() {
 
     assert_eq!(call(&web, "GET", "/", &[]).await.0, 200);
     assert!(asked.lock().expect("no panic").is_empty());
-    let answer = call(&web, "GET", "/api/tasks?size=1", &[("Authorization", "Bearer a")]).await;
+    let answer = call(
+        &web,
+        "GET",
+        "/api/tasks?size=1",
+        &[("Authorization", "Bearer a")],
+    )
+    .await;
     assert_eq!(answer, refused(403, "NOT_AUTHORIZED"));
     let expected = WebAccessRequest {
         method: "GET".to_owned(),
@@ -106,7 +128,9 @@ async fn an_open_mount_with_no_host_or_with_a_text_that_is_none_is_a_defect() {
         let access = WebAccess::open_to_every_caller(hosts.iter().copied());
         let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| mount(access, false)));
         let panic = made.expect_err("a defect");
-        let defect = panic.downcast_ref::<PerennialDefect>().expect("the payload");
+        let defect = panic
+            .downcast_ref::<PerennialDefect>()
+            .expect("the payload");
         assert!(defect.cause.contains(text), "{hosts:?}: {}", defect.cause);
     }
 }
