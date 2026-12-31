@@ -27,8 +27,10 @@ and there is no migration contract between pre-1.0 versions.
     Python, TypeScript and Rust clients.
   - `Cluster(suspected_tasks=SuspectedTasks.KEEP_SHARED)` turns the tests off.
   - The finding `TASK_RUNS_ALONE` of `perennial check --live`, the metric
-    `perennial.tasks.not_shared`, the alert `PerennialTaskRunsAlone`, and the feed
-    event `TaskPlacementChangedEvent`.
+    `perennial.tasks.not_shared` and the alert `PerennialTaskRunsAlone`.
+  - **Breaking: the feed event `TaskPlacementChangedEvent`** (Rust:
+    `FeedEvent::TaskPlacementChanged`), a new member of `FeedEvent` in the Python,
+    TypeScript and Rust clients. A match over every feed event needs the new case.
 - **`StoredValueLimit.LARGEST_STORABLE`** (Rust: `LargestStorable`), for an app
   that wants no limit of its own for a stored value. It is the largest value
   that Perennial can store, 255 MiB in this release, and it follows a later

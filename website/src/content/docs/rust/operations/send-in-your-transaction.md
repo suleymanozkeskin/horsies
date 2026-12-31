@@ -80,7 +80,8 @@ pub async fn send_with_the_order(
           FeedEvent::TaskRun(_)
           | FeedEvent::WorkflowRun(_)
           | FeedEvent::ChildProcessIncident { .. }
-          | FeedEvent::ScheduleFireRefused { .. } => None,
+          | FeedEvent::ScheduleFireRefused { .. }
+          | FeedEvent::TaskPlacementChanged { .. } => None,
       }
   }
   ```

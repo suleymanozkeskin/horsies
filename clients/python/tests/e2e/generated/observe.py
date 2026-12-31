@@ -161,6 +161,8 @@ def _event_fields(event: object) -> _EventFields:  # SAFETY: the value is an out
                 ('call_id', str(call_id)), ('verb', verb), ('run', run), ('definition', definition), ('item', item),
                 ('code', code), ('refused_at', refused_at),
             )
+        case perennial.TaskPlacementChangedEvent(task=task, placement=placement, cause=cause):
+            return (('task', task), ('placement', placement), ('cause', cause))
         case perennial.VersionMovedEvent(run_id=run, version=version):
             return (('run', run), ('version', version))
         case perennial.VersionMoveRefusedEvent(run_id=run, version=version, detail=detail):
