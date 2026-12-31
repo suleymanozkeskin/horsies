@@ -48,6 +48,7 @@ use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 use perennial_core_store::history::enqueue::{
     prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
 };
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::test_support::round_trip_ceilings::{
     counted, counted_named, send_item, within, LOG,
 };
@@ -305,9 +306,9 @@ async fn a_workflow_start_of_one_run_is_one_statement_in_one_round_trip() {
     h.teardown().await;
 }
 
-fn wake_up_claim(h: &GraphTestHarness) -> ClaimWakeUpsRequest {
+async fn wake_up_claim(h: &GraphTestHarness) -> ClaimWakeUpsRequest {
     ClaimWakeUpsRequest {
-        worker_id: h.ids.worker_id,
+        registration: registration_of(&h.pool, h.ids.worker_id).await,
         routes: h.all_wake_up_routes(),
         limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),
@@ -318,13 +319,13 @@ fn wake_up_claim(h: &GraphTestHarness) -> ClaimWakeUpsRequest {
 async fn a_wake_up_claim_and_begin_stay_within_their_ceilings() {
     let h = graph_harness().await;
     let _ = start_item(&h).await;
-    let warm = claim_wake_ups(&h.pool, LOG, &wake_up_claim(&h))
+    let request = wake_up_claim(&h).await;
+    let warm = claim_wake_ups(&h.pool, LOG, &request)
         .await
         .expect("warm claim");
     assert_eq!(warm.claimed.len(), 1);
     let _ = start_item(&h).await;
-    let (claim_count, claimed) =
-        counted(&h.pool, claim_wake_ups(&h.pool, LOG, &wake_up_claim(&h))).await;
+    let (claim_count, claimed) = counted(&h.pool, claim_wake_ups(&h.pool, LOG, &request)).await;
     let entry = claimed
         .expect("claim")
         .claimed
@@ -521,7 +522,7 @@ async fn claimed_step_attempt(h: &GraphTestHarness) -> ClaimedAttempt {
         &h.pool,
         LOG,
         &ClaimAttemptsRequest {
-            worker_id: h.ids.worker_id,
+            registration: registration_of(&h.pool, h.ids.worker_id).await,
             routes: h.all_attempt_routes(),
             limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),

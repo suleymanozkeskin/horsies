@@ -11,6 +11,7 @@ import {
   ok,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
 } from "../../../../perennial/src/index.ts";
 
 import { RETENTION, WORKFLOW_DEADLINE, scenarioDefinitions, type Mode, type WorkerProfileOptions } from "./common.ts";
@@ -50,7 +51,7 @@ export function program(): Program {
     input: labelSchema,
     output: labelSchema,
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Fail],
   });

@@ -594,7 +594,7 @@ def build_workflows(
         return g.end(output=nodes[spec.end.output], completes_when=join_of(spec.end.completes_when, nodes))
 
     @perennial.durable_function(
-        'gen_durable', version=1, execution=durable.execution, deadline=None, signals=(GenNote, GenTight, GenAsk),
+        'gen_durable', version=1, execution=durable.execution, deadline=perennial.RunDeadline.NO_DEADLINE, signals=(GenNote, GenTight, GenAsk),
         published=(GEN_PUBLISHED,), patches=(GEN_PATCH,),
     )
     def gen_durable_v1(ctx: perennial.WorkflowContext, value: RunIn) -> perennial.WorkflowResult[RunSummary, GenError]:
@@ -602,7 +602,7 @@ def build_workflows(
         return cast('perennial.WorkflowResult[RunSummary, GenError]', interpret_durable(ctx, value))
 
     @perennial.durable_function(
-        'gen_durable', version=2, execution=durable.execution, deadline=None, signals=(GenNote, GenTight, GenAsk),
+        'gen_durable', version=2, execution=durable.execution, deadline=perennial.RunDeadline.NO_DEADLINE, signals=(GenNote, GenTight, GenAsk),
         published=(GEN_PUBLISHED,), patches=(GEN_PATCH,),
     )
     def gen_durable_v2(ctx: perennial.WorkflowContext, value: RunIn) -> perennial.WorkflowResult[RunSummary, GenError]:
@@ -610,7 +610,7 @@ def build_workflows(
         return cast('perennial.WorkflowResult[RunSummary, GenError]', interpret_durable(ctx, value))
 
     @perennial.graph(
-        'gen_graph', version=1, execution=graph.execution, deadline=None, signals=(GenNote, GenTight),
+        'gen_graph', version=1, execution=graph.execution, deadline=perennial.RunDeadline.NO_DEADLINE, signals=(GenNote, GenTight),
         check_inputs=check_inputs,
         other_targets=(
             *(

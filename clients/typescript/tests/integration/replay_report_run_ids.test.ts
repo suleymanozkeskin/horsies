@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { defineDurableFunction, Definitions, Duration, DurableRunRef, h, implement, ok, Retention, TestRuntime } from "../../perennial/src/index.ts";
+import { defineDurableFunction, Definitions, Duration, DurableRunRef, h, implement, ok, Retention, RunDeadline, TestRuntime } from "../../perennial/src/index.ts";
 import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { assertKind, assertOk } from "../support/outcomes.ts";
@@ -17,7 +17,7 @@ const FLOW = defineDurableFunction({
   input: h.none(),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(2),
+  deadline: RunDeadline.after(Duration.hours(2)),
   retention: Retention.days(1),
 });
 

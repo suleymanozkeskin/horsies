@@ -37,6 +37,7 @@ use super::*;
 use perennial_core_model::catalog::{AttemptEndedBy, SeatEndCode, WorkflowRunState};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// The longest that one side of the two-session database step test waits
@@ -640,7 +641,7 @@ async fn claim_the_step(fx: &DurableFixture) {
         &fx.pool,
         StatementLog::Off,
         &perennial_core_store::broker::claims::ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.pool, fx.ids.worker_id).await,
             routes: vec![perennial_core_store::broker::claims::ClaimRouteInput {
                 route_id: fx.task_route_id,
                 queue_id: fx.queue_id,

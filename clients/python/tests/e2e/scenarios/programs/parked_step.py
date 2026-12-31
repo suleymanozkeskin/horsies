@@ -83,7 +83,7 @@ def program() -> Program:
         return perennial.Ok(StepDone(key=value.key))
 
     @perennial.durable_function(
-        'parked_run', version=1, execution=perennial.Execution.SHARED, deadline=WORKFLOW_DEADLINE, other_targets=(step,)
+        'parked_run', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), other_targets=(step,)
     )
     async def parked(ctx: perennial.AsyncWorkflowContext, value: ClaimIn) -> perennial.WorkflowResult[StepDone]:
         outcome = await ctx.start_step(step, value)
@@ -97,7 +97,7 @@ def program() -> Program:
                 raise AssertionError(f'unexpected wait_all_list result: {outcomes}')
 
     @perennial.durable_function(
-        'parked_due_retry', version=1, execution=perennial.Execution.SHARED, deadline=WORKFLOW_DEADLINE,
+        'parked_due_retry', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         other_targets=(retry_step,),
     )
     async def due_retry(ctx: perennial.AsyncWorkflowContext, value: ClaimIn) -> perennial.WorkflowResult[StepDone]:

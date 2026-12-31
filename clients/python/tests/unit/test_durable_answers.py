@@ -33,7 +33,7 @@ class Ping(perennial.Signal[str]):
     'answers_receiver',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     signals=(Ping,),
 )
 async def receiver(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:

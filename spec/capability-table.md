@@ -98,7 +98,7 @@ Rows: 222.
 | DEF-17 | @perennial.database_step_task(name, timeout=, retry=Retry.none()) on a body (tx: AsyncCallerTransaction \| CallerTransaction, input) | impl DatabaseStepTask (StepConnection) | defineDatabaseStepTask({ name, signature, timeout, retry? }) + implement |
 | DEF-18 | `task.name / workflow.name()` | `task.name / workflow.name()` | `task.name / workflow.name()` |
 | DEF-19 | `workflow.version()` | `workflow.version()` | `workflow.version()` |
-| DEF-20 | deadline=timedelta \| None (required; None is a written choice) | Option<Duration> | deadline: Duration \| null |
+| DEF-20 | deadline=RunDeadline.after(timedelta) \| RunDeadline.NO_DEADLINE (required) | RunDeadline::After(Duration) \| RunDeadline::NoDeadline (required) | deadline: RunDeadline.after(Duration) \| RunDeadline.NO_DEADLINE (required) |
 | DEF-21 | `perennial.check(definitions)` → Ok \| Err(1) | `perennial.check(definitions)` → Ok(Ok), Err(Err(1)) | `perennial.check(definitions)` → "OK" \| "ERR"(1) |
 | DEF-22 | max_steps_per_segment=1_000 (1 to 10,000) | .max_steps_per_segment(n) | maxStepsPerSegment? |
 | DEF-23 | @perennial.signal(name, buffer_limit=, match_key=MatchKey.NOT_TAKEN or MatchKey.REQUIRED) on a frozen dataclass of Signal[R] (Signal: no reply) | const S: Signal<P, R> = Signal::new(name, buffer_limit); with a match key: const S: Signal<P, R, MatchKeyRequired> = Signal::new(name, buffer_limit).match_key_required() | defineSignal({ name, payload, reply?, bufferLimit, matchKey? }) |

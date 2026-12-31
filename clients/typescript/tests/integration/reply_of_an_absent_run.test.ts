@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { Definitions, Duration, TestRuntime, defineDurableFunction, defineSignal, h, implement, ok } from "../../perennial/src/index.ts";
+import { Definitions, Duration, RunDeadline, TestRuntime, defineDurableFunction, defineSignal, h, implement, ok } from "../../perennial/src/index.ts";
 import { assertKind, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -15,7 +15,7 @@ const receiver = defineDurableFunction({
   input: h.object({ n: h.int() }),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   signals: [question],
 });
 

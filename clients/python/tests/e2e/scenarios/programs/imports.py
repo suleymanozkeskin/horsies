@@ -94,14 +94,14 @@ def program(mode: Mode) -> Program:
         return perennial.Ok(Done(stage='flush', label=value.label))
 
     @perennial.graph(
-        'sig05_child_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'sig05_child_graph', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(Label(label='check'),),
     )
     def child_graph(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[Done]:
         step = g.task('child', child_step, value)
         return g.end(output=step, completes_when=perennial.AllOf(step))
 
-    @perennial.durable_function('sig05_child_durable', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('sig05_child_durable', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def child_durable(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
         match await ctx.run_step(child_step, value):
             case perennial.Completed(done):
@@ -111,7 +111,7 @@ def program(mode: Mode) -> Program:
             case _:
                 raise AssertionError(f'child durable {value.label}: the child step gave an unexpected outcome')
 
-    @perennial.durable_function('sig05_import_job', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('sig05_import_job', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def import_job(ctx: perennial.AsyncWorkflowContext, value: ImportIn) -> perennial.WorkflowResult[Imported, Any]:
         cancel_input = Label(label=child_label(value.label, 'cancel'))
         keep_input = Label(label=child_label(value.label, 'keep'))
@@ -164,7 +164,7 @@ def program(mode: Mode) -> Program:
         return perennial.Ok(Imported(label=value.label))
 
     @perennial.durable_function(
-        'sig05_signal_child', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Nudge,)
+        'sig05_signal_child', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Nudge,)
     )
     async def signal_child(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[ChildSignalOut, Any]:
         match await ctx.wait(Nudge.arrival(), until=ACCEPT_WINDOW):
@@ -176,7 +176,7 @@ def program(mode: Mode) -> Program:
                 raise AssertionError(f'{value.label}: wait_first gave an unexpected outcome')
 
     @perennial.durable_function(
-        'sig05_signal_parent', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Nudge,)
+        'sig05_signal_parent', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Nudge,)
     )
     async def signal_parent(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[ChildSignalOut, Any]:
         pending = await ctx.start_child(signal_child, value, when_parent_ends=perennial.ChildAtParentEnd.CANCEL)

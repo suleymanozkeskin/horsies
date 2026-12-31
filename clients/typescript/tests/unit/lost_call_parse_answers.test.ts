@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { defineDurableFunction, defineGraph, defineTask, Duration, h, parseLostCall } from "../../perennial/src/index.ts";
+import { defineDurableFunction, defineGraph, defineTask, Duration, h, parseLostCall, RunDeadline } from "../../perennial/src/index.ts";
 import { getAddon } from "../../perennial/src/engine/bridge.ts";
 import type { NativeLostCallRunsOutcome } from "../../perennial/src/engine/bridge.ts";
 
@@ -14,8 +14,8 @@ const RUN_UUID = "0192f6b0-0000-7000-8000-0000000000a1";
 const VALUES = { input: h.int(), output: h.int() };
 
 const SENT = defineTask({ name: "charge", ...VALUES, execution: "SHARED_ASYNC", timeout: Duration.seconds(5) });
-const STARTED = defineDurableFunction({ name: "report", version: 2, ...VALUES, execution: "SHARED_ASYNC", deadline: null });
-const STARTED_GRAPH = defineGraph({ name: "report", version: 2, ...VALUES, execution: "SHARED_ASYNC", deadline: null });
+const STARTED = defineDurableFunction({ name: "report", version: 2, ...VALUES, execution: "SHARED_ASYNC", deadline: RunDeadline.NO_DEADLINE });
+const STARTED_GRAPH = defineGraph({ name: "report", version: 2, ...VALUES, execution: "SHARED_ASYNC", deadline: RunDeadline.NO_DEADLINE });
 
 type Named = Pick<NativeLostCallRunsOutcome, "form" | "taskName" | "workflowName" | "workflowVersion" | "workflowForm">;
 

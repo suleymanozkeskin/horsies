@@ -23,6 +23,7 @@ import {
   type DurableFunctionDefinition,
   type GraphDefinition,
   type Origin,
+  RunDeadline,
   type TaskDefinition,
 } from "../../../../perennial/src/index.ts";
 
@@ -208,7 +209,7 @@ export function program(): Program {
     input: reportInSchema,
     output: reportSchema,
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -218,7 +219,7 @@ export function program(): Program {
     input: visitsInSchema,
     output: reportSchema,
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -228,7 +229,7 @@ export function program(): Program {
     input: surveyInSchema,
     output: reportSchema,
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

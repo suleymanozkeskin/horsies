@@ -123,7 +123,7 @@ def _durable(
         name,
         version=version,
         execution=perennial.Execution.SHARED,
-        deadline=deadline,
+        deadline=perennial.RunDeadline.after(deadline),
         retention=WEEK,
         signals=signals,
         published=published,
@@ -306,7 +306,7 @@ async def _task_without_retention(attempt: perennial.AsyncAttempt, value: Num) -
     return perennial.Ok(value.n)
 
 
-@perennial.durable_function('rcd_no_retention_flow', version=1, execution=perennial.Execution.SHARED, deadline=None)
+@perennial.durable_function('rcd_no_retention_flow', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE)
 async def _flow_without_retention(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:
     _ = ctx
     return perennial.Ok(value)

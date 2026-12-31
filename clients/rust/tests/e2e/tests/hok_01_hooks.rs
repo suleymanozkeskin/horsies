@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use perennial::{
     BuiltInCode, Client, CommandOutcome, EndHookNotStartedCause, EndHooksReadAnswer, FeedEvent,
-    Origin, Reason, ReasonCode, RunDeadline, RunEndKind, RunId, RunningSteps, SignalOutcome,
-    StepKind, WaitAnswer, WaitError, WorkflowRef, WorkflowRunEvent, sets::TaskRunEndReason,
+    Origin, Reason, ReasonCode, RunEndKind, RunId, RunningSteps, SignalOutcome, StepKind,
+    WaitAnswer, WaitError, WorkflowRef, WorkflowRunEvent, sets::TaskRunEndReason,
 };
 use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use perennial_e2e::invariants::{self, BodyKey, StepAddress, body_key, completed_text, effect_set};
@@ -607,7 +607,7 @@ async fn scenario(mode: Mode) {
                     hold_pack: false,
                 },
             )
-            .deadline(RunDeadline::After(Duration::from_secs(2))),
+            .deadline(Duration::from_secs(2)),
         )
         .await
     {

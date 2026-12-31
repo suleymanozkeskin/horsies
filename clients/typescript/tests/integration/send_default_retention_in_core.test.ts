@@ -8,6 +8,7 @@ import {
   Once,
   Retention,
   Retry,
+  RunDeadline,
   SchedulePattern,
   TestRuntime,
   defineDurableFunction,
@@ -52,7 +53,7 @@ const defaultWorkflow = defineDurableFunction({
   input: INPUT,
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(2),
+  deadline: RunDeadline.after(Duration.minutes(2)),
 });
 
 const foreverWorkflow = defineDurableFunction({
@@ -61,7 +62,7 @@ const foreverWorkflow = defineDurableFunction({
   input: INPUT,
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(2),
+  deadline: RunDeadline.after(Duration.minutes(2)),
   retention: Retention.forever(),
 });
 
@@ -171,7 +172,7 @@ describe("send and start default retention lives in the core", () => {
         input: INPUT,
         output: h.int(),
         execution: "SHARED_ASYNC",
-        deadline: Duration.minutes(2),
+        deadline: RunDeadline.after(Duration.minutes(2)),
         signals: [ping],
       });
 
@@ -186,7 +187,7 @@ describe("send and start default retention lives in the core", () => {
         input: INPUT,
         output: h.int(),
         execution: "SHARED_ASYNC",
-        deadline: Duration.minutes(2),
+        deadline: RunDeadline.after(Duration.minutes(2)),
         otherTargets: [receiver],
       });
 

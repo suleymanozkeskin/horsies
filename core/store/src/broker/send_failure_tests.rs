@@ -27,6 +27,7 @@ use crate::history::enqueue::{
     prepare_task_send, PrepareSendConfig, SendValidationError, TaskSendItem, TaskSendTrace,
 };
 use crate::test_support::fault_proxy::TaskFaultProxy;
+use crate::test_support::registries::registration_of;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_db::db::CorePool;
@@ -205,7 +206,7 @@ async fn trace_pair_at_begin(
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![isolated_route(fx).await],
             limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(120),

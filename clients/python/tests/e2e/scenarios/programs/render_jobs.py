@@ -189,7 +189,7 @@ def program(mode: Mode) -> Program:
 
     if mode.blocking:
 
-        @perennial.durable_function('mod01_render_job', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('mod01_render_job', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         def render_job(ctx: perennial.WorkflowContext, value: RenderIn) -> perennial.WorkflowResult[Rendered]:
             pending = [
                 ctx.start_step(render_page, PageIn(job=value.job, page=page)) for page in range(1, PAGES_PER_JOB + 1)
@@ -206,7 +206,7 @@ def program(mode: Mode) -> Program:
 
     else:
 
-        @perennial.durable_function('mod01_render_job', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('mod01_render_job', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         async def render_job(ctx: perennial.AsyncWorkflowContext, value: RenderIn) -> perennial.WorkflowResult[Rendered]:
             pending = [
                 await ctx.start_step(render_page, PageIn(job=value.job, page=page))
@@ -223,7 +223,7 @@ def program(mode: Mode) -> Program:
             return perennial.Ok(Rendered(job=value.job, pages=tuple(pages)))
 
     @perennial.graph(
-        'mod01_render_sheet', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'mod01_render_sheet', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(SheetIn(job='check'),),
     )
     def render_sheet(g: perennial.GraphBuilder, value: SheetIn) -> perennial.GraphEnd[NodeDone]:

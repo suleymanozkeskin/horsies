@@ -18,6 +18,7 @@ import {
   h,
   implement,
   ok,
+  RunDeadline,
 } from "../../perennial/src/index.ts";
 import type { DurableRunRef } from "../../perennial/src/index.ts";
 import { assertDone, assertOk } from "../support/outcomes.ts";
@@ -32,7 +33,7 @@ const ANOTHER = Retention.days(30);
 const GO = defineSignal({ name: "retention_go", payload: h.string(), reply: h.string(), bufferLimit: 4 });
 
 const TASK = { input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(30) } as const;
-const FLOW = { version: 1, input: h.int(), output: h.string(), execution: "SHARED_ASYNC", deadline: null, retention: ANOTHER } as const;
+const FLOW = { version: 1, input: h.int(), output: h.string(), execution: "SHARED_ASYNC", deadline: RunDeadline.NO_DEADLINE, retention: ANOTHER } as const;
 
 const echo = defineTask({ ...TASK, name: "retention_echo", retention: OF_THE_DEFINITION });
 

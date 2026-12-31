@@ -88,7 +88,7 @@ async def send_welcome(attempt: AsyncAttempt, input: WelcomeInput) -> TaskResult
     "signup",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(days=3),
+    deadline=perennial.RunDeadline.after(timedelta(days=3)),
     signals=(EmailConfirmed,),
 )
 async def signup(ctx: AsyncWorkflowContext, input: SignupInput) -> WorkflowResult[SignupDone, SignupExpired]:
@@ -114,7 +114,7 @@ async def signup(ctx: AsyncWorkflowContext, input: SignupInput) -> WorkflowResul
 DEFINITIONS = Definitions(tasks=(create_account, send_welcome), workflows=(signup,))
 ```
 
-- `@perennial.durable_function` takes four required arguments: the name, `version`, `execution` and `deadline`. `deadline=None` is a written choice for no deadline. `version` is from 1 to 32,767.
+- `@perennial.durable_function` takes four required arguments: the name, `version`, `execution` and `deadline`. The deadline is `RunDeadline.after(timedelta)` or `RunDeadline.NO_DEADLINE`. `version` is from 1 to 32,767.
 - `signals=(EmailConfirmed,)` declares the signals that the function receives. `@perennial.signal(name, buffer_limit=, match_key=)` declares a signal type. A signal is a dataclass. `buffer_limit` is from 1 to 10,000. `MatchKey.REQUIRED` says that each send and each wait gives a match key: a call with none is refused.
 - `class SignupExpired(perennial.Error, code="SIGNUP_EXPIRED")` declares an error of the function. `WorkflowResult[SignupDone, SignupExpired]` is the contract of the run: a value of `SignupDone`, or the declared error.
 - `ctx.run_step(task, input)` runs a task as a step and waits for its end. It returns `Completed(value)`, a declared error of the task, or a `NotCompleted`. The function returns a `NotCompleted` as it is. The run then ends as failed, and the step is the cause.

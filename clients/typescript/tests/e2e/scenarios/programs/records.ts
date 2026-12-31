@@ -39,6 +39,7 @@ import {
   type GraphDefinition,
   type PlainDate,
   type PlainTime,
+  RunDeadline,
   type TaskDefinition,
   type Uuid,
   StoredValueLimit,
@@ -522,7 +523,7 @@ export function program(): Program {
     input: EchoSchema,
     output: EchoSchema,
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     otherTargets: [
       doubleInt,
       halveFloat,
@@ -547,7 +548,7 @@ export function program(): Program {
     output: h.object({ customerId: h.uuid() }),
     errors: [DataRejected],
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     otherTargets: [
       doubleInt,
       halveFloat,
@@ -582,7 +583,7 @@ export function program(): Program {
     input: h.object({ blob: h.string() }),
     output: h.object({ blob: h.string() }),
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     otherTargets: [
       doubleInt,
       halveFloat,
@@ -606,7 +607,7 @@ export function program(): Program {
     input: h.object({ echo: EchoSchema, reject: h.object({ customer: CustomerSchema }) }),
     output: h.object({ echoed: EchoSchema, rejection: DataRejectedDataSchema }),
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -616,7 +617,7 @@ export function program(): Program {
     input: h.object({ blob: h.string() }),
     output: h.object({ blob: h.string() }),
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

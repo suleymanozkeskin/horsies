@@ -35,6 +35,7 @@ use perennial_core_store::broker::registries::refresh::{
     do_registry_duty, read_registry_duty, RefreshDone, RefreshFailure, RegistryDuty,
     ScheduleSetWrite, WrittenRows,
 };
+use perennial_core_store::broker::registries::WorkerRegistration;
 use perennial_core_store::broker::registries::{
     RegistrationError, RegistrationRequest, REGISTRY_REFRESH_INTERVAL,
 };
@@ -48,7 +49,7 @@ pub(super) struct RegistryRefresh {
     /// prepares its statements by name.
     pub session_work: Arc<CorePool>,
     pub log: StatementLog,
-    pub worker_id: i32,
+    pub registration: WorkerRegistration,
     /// The declaration that the worker registered with.
     pub declaration: Arc<RegistrationRequest>,
     /// The value codec of the app; none when it declares no codec.
@@ -78,7 +79,7 @@ pub(super) async fn refresh_registrations(
     let duty = read_registry_duty(
         &refresh.main,
         refresh.log,
-        refresh.worker_id,
+        refresh.registration,
         &refresh.declaration,
     )
     .await
@@ -108,7 +109,7 @@ async fn write_again(refresh: &RegistryRefresh) -> Result<RefreshDone, RefreshFa
     let done = do_registry_duty(
         connection.session_client_mut(),
         bound,
-        refresh.worker_id,
+        refresh.registration,
         &refresh.declaration,
         refresh.codec.as_deref(),
     )
@@ -168,11 +169,11 @@ pub(super) async fn run_registry_refresh(refresh: &RegistryRefresh, stop: &Cance
         match refresh_registrations(refresh).await {
             Ok(RefreshDone::LeftToTheNewestWorker) => {}
             Ok(RefreshDone::Done { rows, schedule_set }) => {
-                log_rows(refresh.worker_id, &rows);
-                log_schedule_set(refresh.worker_id, &schedule_set);
+                log_rows(refresh.registration.worker_id, &rows);
+                log_schedule_set(refresh.registration.worker_id, &schedule_set);
             }
             Err(failed) => tracing::warn!(
-                worker_id = refresh.worker_id,
+                worker_id = refresh.registration.worker_id,
                 error = %failed,
                 "a registry refresh of the worker failed ({failed}); the next one runs after \
                  the refresh interval"
