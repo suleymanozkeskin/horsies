@@ -56,9 +56,9 @@ from ._outcomes import (
     ReplyWaitOutcome, RequestEndOutcome, RunForKeyOutcome, ScheduleChangeOutcome, ScheduleCreateOutcome,
     ScheduleFireOutcome, ScheduleFiresReadOutcome, SchedulePauseOutcome, ScheduleReadOutcome,
     ScheduleRemoveOutcome, SendOutcome, SignalOrStartOutcome, SignalOutcome, StartOutcome, StateReadOutcome,
-    StepOutcome, StopRequested, TaskCancelOutcome, TaskRerunOutcome, TaskWaitOutcome, TokenChangeWaitOutcome,
-    TokenPublishedWaitOutcome, UnblockOutcome, VersionMoveOutcome, WorkerDrainOutcome, WorkflowCommandOutcome,
-    WorkflowRerunOutcome, WorkflowRunReadOutcome,
+    StepOutcome, StopRequested, TaskCancelOutcome, TaskCommandOutcome, TaskRerunOutcome, TaskStateReadOutcome,
+    TaskWaitOutcome, TokenChangeWaitOutcome, TokenPublishedWaitOutcome, UnblockOutcome, VersionMoveOutcome,
+    WorkerDrainOutcome, WorkflowCommandOutcome, WorkflowRerunOutcome, WorkflowRunReadOutcome,
 )
 from ._reasons import (
     DeployError, InvalidCall, LostReplyCallAgain, LostReplyOnlyAsRepeat, NewSegmentWithOpenSteps, TransientError,
@@ -409,6 +409,17 @@ class Queues:
     def resume(self, name: str, *, reason: str) -> QueueCommandOutcome: ...
 
 @final
+class Tasks:
+    """Where the attempts of a task run. A task that crashes shared child processes is found by the engine and runs alone."""
+    def state(self, name: str) -> TaskStateReadOutcome:
+        """`SharesProcess`, `OnTest` or `RunsAlone`."""
+    def run_alone(self, name: str, *, reason: str) -> TaskCommandOutcome:
+        """Every new attempt of the task runs alone in an isolated child process, until `share_again`. Attempts that run now go
+        on where they are."""
+    def share_again(self, name: str, *, reason: str) -> TaskCommandOutcome:
+        """The attempts of the task share a process again, and nothing is known against it. For use after a repair."""
+
+@final
 class Limits:
     def set_max_open(self, name: str, *, max_open: int, reason: str) -> LimitSetMaxOpenOutcome:
         """Sets the live bound of a run limit (1 to 10,000; `initial_max_open` only seeds it)."""
@@ -703,6 +714,8 @@ class Perennial(NoWaitApp):
     def schedules(self) -> Schedules: ...
     @property
     def queues(self) -> Queues: ...
+    @property
+    def tasks(self) -> Tasks: ...
     @property
     def limits(self) -> Limits: ...
     @property

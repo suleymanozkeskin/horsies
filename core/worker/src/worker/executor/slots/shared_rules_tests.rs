@@ -434,9 +434,10 @@ fn moved(run: RunRef, left: Duration) -> DeadlineMovedFrame {
     }
 }
 
-/// The timeout of an async run whose body waited for its host passes when the
-/// child says. While the body waits, each frame moves the first backstop. A child
-/// that is frozen sends none, so the backstop comes due and finds it.
+/// Only the child knows how long the body of an async run waited for its begin, so
+/// the timeout passed when the child reports it, not by the clock of the parent.
+/// While the body waits, each frame moves the first backstop. A child that is frozen
+/// sends none, so the backstop comes due and finds it.
 #[test]
 fn the_wait_of_a_body_for_its_host_does_not_count_against_the_timeout() {
     let work = async_work();
@@ -458,13 +459,14 @@ fn the_wait_of_a_body_for_its_host_does_not_count_against_the_timeout() {
     let mut now = sent_at;
     for _ in 0..3 {
         now += timeout;
-        let rearm = runs.note_deadline_moved(&moved(run, timeout), now);
+        // The child was lost before its frame came: the run did not time out.
+        assert_eq!(state(&runs, now), DeadlineState::Pending);
+        let rearm = runs.note_deadline_moved(&moved(run, timeout));
         let whole_run = timeout + grace + SHARED_BACKSTOP_MARGIN;
         assert_eq!(rearm, Ok(FirstRearm::NoEarlierThan(whole_run)));
         assert_eq!(whole_run, first_backstop(work));
-        let before = now + timeout - Duration::from_millis(1);
-        assert_eq!(state(&runs, before), DeadlineState::Pending);
     }
+    let _timeout = runs.note_deadline(run).expect("the deadline fired");
     assert_eq!(state(&runs, now + timeout), DeadlineState::Passed);
     // The next report of a child that lives comes before the backstop is due.
     assert!(timeout.max(HOST_WAIT_REPORT_INTERVAL) < first_backstop(work));
@@ -486,8 +488,23 @@ fn a_moved_deadline_that_comes_after_the_progress_of_the_end_path_moves_nothing(
     let _window = runs
         .note_end_progress(&progress)
         .expect("the first progress of the run");
-    let late = runs.note_deadline_moved(&moved(run, Duration::from_millis(5)), now);
+    let late = runs.note_deadline_moved(&moved(run, Duration::from_millis(5)));
     assert_eq!(late, Ok(FirstRearm::Unchanged));
+}
+
+/// The frame crossed the cancel of the parent: the time of the stop counts, and the
+/// time that the body has left does not move the check of a child that is frozen.
+#[test]
+fn a_moved_deadline_that_crosses_a_cancel_moves_nothing() {
+    let now = Instant::now();
+    let mut runs = SeatRuns::new(NonZeroUsize::MIN);
+    runs.add(seat(1, async_work(), now));
+    let run = run_ref(1);
+    let sent = runs.note_cancel_sent(run.dispatch, StopCause::OperatorCancel);
+    assert!(matches!(sent, CancelSend::Send(_)), "{sent:?}");
+    let crossed = runs.note_deadline_moved(&moved(run, Duration::from_secs(1)));
+    assert_eq!(crossed, Ok(FirstRearm::Unchanged));
+    let _applied = runs.note_cancel_fired(run).expect("the stop was sent");
 }
 
 #[test]
@@ -499,10 +516,10 @@ fn a_moved_deadline_out_of_order_or_of_a_thread_run_is_out_of_turn() {
     let left = Duration::from_millis(5);
     let why = |noted: Result<FirstRearm, FrameOutOfTurn>| noted.unwrap_err().why;
 
-    let of_thread = runs.note_deadline_moved(&moved(run_ref(1), left), now);
+    let of_thread = runs.note_deadline_moved(&moved(run_ref(1), left));
     assert_eq!(why(of_thread), OutOfTurn::NoSuchStep);
     let _timeout = runs.note_deadline(run_ref(2)).expect("the deadline fired");
-    let late = runs.note_deadline_moved(&moved(run_ref(2), left), now);
+    let late = runs.note_deadline_moved(&moved(run_ref(2), left));
     assert_eq!(why(late), OutOfTurn::StepOutOfOrder);
 }
 
@@ -528,7 +545,7 @@ fn a_host_seat_report_out_of_order_or_of_an_async_run_is_out_of_turn() {
 #[test]
 fn the_deadline_state_comes_from_the_report_the_clock_and_the_closer() {
     let sent_at = Instant::now();
-    let mut run = seat(1, async_work(), sent_at);
+    let mut run = seat(1, thread_work(), sent_at);
     let before = sent_at + Duration::from_millis(999);
     let after = sent_at + Duration::from_millis(1_000);
     assert_eq!(

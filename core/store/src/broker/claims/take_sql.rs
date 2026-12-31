@@ -398,6 +398,7 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
              q.claims, \
              q.origin, \
              q.suspect_count, \
+             q.sent_alone, \
              q.retention_class_id, \
              q.queue_stripe, \
              q.cluster_stripe \
@@ -469,6 +470,10 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
          u.claims, \
          u.origin, \
          u.suspect_count, \
+         u.sent_alone, \
+         (CASE tn.placement WHEN 1 THEN 1 WHEN 3 THEN 4 WHEN 4 THEN 5 ELSE \
+             CASE WHEN tn.tests_owed > 0 AND tn.tests_open < greatest(tn.incident_streak, 1) \
+                  THEN 3 ELSE 2 END END)::smallint AS task_placement, \
          u.retention_class_id, \
          u.queue_stripe, \
          u.cluster_stripe \
@@ -698,6 +703,7 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
              q.claims, \
              q.origin, \
              q.suspect_count, \
+             q.sent_alone, \
              q.retention_class_id, \
              q.queue_stripe, \
              q.cluster_stripe \
@@ -762,6 +768,10 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
          u.claims, \
          u.origin, \
          u.suspect_count, \
+         u.sent_alone, \
+         (CASE tn.placement WHEN 1 THEN 1 WHEN 3 THEN 4 WHEN 4 THEN 5 ELSE \
+             CASE WHEN tn.tests_owed > 0 AND tn.tests_open < greatest(tn.incident_streak, 1) \
+                  THEN 3 ELSE 2 END END)::smallint AS task_placement, \
          u.retention_class_id, \
          u.queue_stripe, \
          u.cluster_stripe \

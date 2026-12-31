@@ -241,6 +241,15 @@ blocking = true
 returns = "Queues"
 
 [[call]]
+id = "app.tasks"
+capability = ["TSK-1"]
+surfaces = ["app"]
+name = "tasks"
+family = "value"
+blocking = true
+returns = "Tasks"
+
+[[call]]
 id = "app.limits"
 capability = ["LIM-1"]
 surfaces = ["app"]

@@ -1,4 +1,4 @@
-//! The 0.9.0 schema install: the embedded migration chain, its bookkeeping
+//! The schema install: the embedded migration chain, its bookkeeping
 //! in [`MIGRATIONS_TABLE`], the install advisory lock and the client family
 //! record, on the statement layer ([`perennial_core_db::db`]).
 //!
@@ -1012,7 +1012,7 @@ impl From<StatementFailure> for RunFailure {
     }
 }
 
-/// Installs the 0.9.0 default baseline schema on `pool` for client family `own`.
+/// Installs the default baseline schema on `pool` for client family `own`.
 pub async fn install_schema_on(
     pool: &CorePool,
     own: ClientFamily,
@@ -1022,7 +1022,7 @@ pub async fn install_schema_on(
     install_schema_with_form_on(pool, own, BaselineForm::RowRules, lock, log).await
 }
 
-/// Installs the 0.9.0 baseline schema in `form` ([`BaselineForm::RowRules`] or
+/// Installs the baseline schema in `form` ([`BaselineForm::RowRules`] or
 /// [`BaselineForm::Readable`]) on `pool` for client family `own`.
 pub(crate) async fn install_schema_with_form_on(
     pool: &CorePool,

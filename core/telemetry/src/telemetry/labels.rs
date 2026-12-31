@@ -65,6 +65,7 @@ pub enum LabelName {
     Event,
     SignalOutcome,
     WaitKind,
+    Placement,
     Sqlstate,
     HeldCall,
     RefusalCode,
@@ -106,6 +107,7 @@ impl LabelName {
             Self::Event => "event",
             Self::SignalOutcome => "outcome",
             Self::WaitKind => "kind",
+            Self::Placement => "placement",
             Self::Sqlstate => "sqlstate",
             Self::HeldCall => "call",
             Self::RefusalCode => "code",
@@ -149,6 +151,7 @@ impl LabelName {
             Self::Event => "perennial.listener.event",
             Self::SignalOutcome => "perennial.workflow.signal.outcome",
             Self::WaitKind => "perennial.workflow.wait.kind",
+            Self::Placement => "perennial.task.placement",
             Self::Sqlstate => "db.response.status_code",
             Self::HeldCall => "perennial.held_call",
             Self::RefusalCode => "perennial.held_call.refusal.code",
@@ -822,7 +825,7 @@ closed_label! {
     /// The step of a reaper pass that failed (the `step` label of
     /// `perennial.recovery.pass.failures`). One value for each
     /// [`perennial_core_worker::worker::recovery::RecoveryStep`], with the name of that step.
-    PassFailure, 17 {
+    PassFailure, 18 {
         DeclareDead => "declare_dead",
         ReapDeadWorkers => "reap_dead_workers",
         LeaseExpiry => "lease_expiry",
@@ -832,6 +835,7 @@ closed_label! {
         WorkflowArrivals => "workflow_arrivals",
         LimitGrow => "limit_grow",
         IdleLimitKeys => "idle_limit_keys",
+        TaskPlacements => "task_placements",
         PartitionCoverage => "partition_coverage",
         PartitionClose => "partition_close",
         PartitionDrop => "partition_drop",
@@ -850,6 +854,15 @@ closed_label! {
     DeadlineStep, 2 {
         TaskDeadlines => "task_deadlines",
         WakeUpDeadlines => "wake_up_deadlines",
+    }
+}
+
+closed_label! {
+    /// Where the attempts of a task run that do not all share a process (the `placement`
+    /// label of `perennial.tasks.not_shared`).
+    PlacementLabel, 2 {
+        OnTest => "on_test",
+        RunsAlone => "runs_alone",
     }
 }
 

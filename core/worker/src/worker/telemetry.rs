@@ -21,7 +21,7 @@
 
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::{TryRecvError, TrySendError};
@@ -43,8 +43,8 @@ use perennial_core_telemetry::telemetry::declared::{
 };
 use perennial_core_telemetry::telemetry::labels::{
     ClaimPassResult, ClaimReleaseReason, DeadlineStep, EventDropCause, ListenerEvent,
-    MemoryProcess, PassFailure, ReaperAction, RefusedBeginState, RelayResult, RelaySource,
-    ReplaceReason, ResendCause, RunFamily, SignalOutcome, WakeUpUnwrittenCause,
+    MemoryProcess, PassFailure, PlacementLabel, ReaperAction, RefusedBeginState, RelayResult,
+    RelaySource, ReplaceReason, ResendCause, RunFamily, SignalOutcome, WakeUpUnwrittenCause,
 };
 use perennial_core_telemetry::telemetry::registry::{
     Counter, Gauge, HandleRefused, Histogram, ProcessFacts, Registry,
@@ -159,6 +159,8 @@ pub struct TelemetryOn {
     registry: Arc<Registry>,
     metrics: PointMetrics,
     events: EventRoute,
+    /// The series of `perennial.tasks.not_shared` that are 1 now.
+    not_shared: Mutex<Vec<(TaskLabel, PlacementLabel)>>,
 }
 
 /// Checks that `registry` carries the worker facts of a worker process.
@@ -203,6 +205,7 @@ struct PointMetrics {
     recovery_rows: Counter<(ReaperAction,)>,
     recovery_failures: Counter<(PassFailure,)>,
     runs_waiting_for_partition: Gauge<(DeadlineStep,)>,
+    tasks_not_shared: Gauge<(TaskLabel, PlacementLabel)>,
     wake_ups: Counter<(WorkflowLabel, SeatEndCode)>,
     wake_ups_unwritten: Counter<(WakeUpUnwrittenCause,)>,
     wake_up_begins_refused: Counter<(RefusedBeginState,)>,
@@ -260,6 +263,7 @@ impl PointMetrics {
             recovery_failures: registry.counter(MetricId::RecoveryPassFailures)?,
             runs_waiting_for_partition: registry
                 .gauge(MetricId::RecoveryRunsWaitingForPartition)?,
+            tasks_not_shared: registry.gauge(MetricId::TasksNotShared)?,
             wake_ups: registry.counter(MetricId::WorkflowWakeUps)?,
             wake_ups_unwritten: registry.counter(MetricId::WorkflowWakeUpsUnwritten)?,
             wake_up_begins_refused: registry.counter(MetricId::WorkflowWakeUpBeginsRefused)?,
@@ -317,6 +321,7 @@ impl TelemetryOn {
             metrics: PointMetrics::of(&registry)?,
             registry,
             events: EventRoute::NoHandlerChild,
+            not_shared: Mutex::default(),
         })
     }
 
@@ -341,6 +346,7 @@ impl TelemetryOn {
             registry,
             metrics,
             events: EventRoute::HandlerChildLink(link),
+            not_shared: Mutex::default(),
         };
         Ok((on, queue))
     }

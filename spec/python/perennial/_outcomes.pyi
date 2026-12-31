@@ -23,7 +23,8 @@ from ._codes import (
     WorkerDrainInvalid, WorkerDrainTransient, OpsReadDeploy, OpsReadTransient, OpsRegisteredWorkflowDeploy,
     OpsRegisteredWorkflowInvalid, OpsRegisteredWorkflowTransient, OutboxInstallDeploy, OutboxInstallInvalid,
     OutboxInstallTransient, ParseHeldCallInvalid, ParseInvalid, QueueCommandDeploy, QueueCommandInvalid,
-    QueueCommandTransient, QueueReadDeploy, QueueReadInvalid, QueueReadTransient, ReadByIdDeploy,
+    TaskCommandDeploy, TaskCommandInvalid, TaskCommandTransient, TaskStateReadDeploy, TaskStateReadInvalid,
+    TaskStateReadTransient, QueueCommandTransient, QueueReadDeploy, QueueReadInvalid, QueueReadTransient, ReadByIdDeploy,
     ReadByIdTransient, DurableStepEndHooksReadDeploy, DurableStepEndHooksReadInvalid, DurableStepEndHooksReadTransient,
     GraphStepEndHooksReadDeploy, GraphStepEndHooksReadInvalid, GraphStepEndHooksReadTransient, ReadPagesDeploy,
     ReadPagesInvalid, ReadPagesTransient, PublishedReadDeploy, PublishedReadInvalid, PublishedReadTransient,
@@ -76,7 +77,7 @@ from ._reasons import (
 from ._runs import (
     AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, AttemptFacts, DurableRunRef, EncodedError, EncodedTaskRunRef,
     EncodedValue, EncodedWorkflowRunRef, GraphRunRef, EndHooksStarted, EventAtPosition, FeedEvent,
-    FeedPosition, Fire, HealthReport, KeyedRun, OutputChunk, OutputPosition, Page, QueueState, RegisteredWorkflow, RunEndKind,
+    FeedPosition, Fire, HealthReport, KeyedRun, OnTest, OutputChunk, OutputPosition, Page, RunsAlone, SharesProcess, QueueState, RegisteredWorkflow, RunEndKind,
     RunLimitState, RunPage, ScheduleState, SignalSent, StepFacts, StopCause, TaskRunStateCode,
     WorkflowRunEvent, WorkflowRunFacts, WorkflowRunStateCode, ChangeToken, ReplyNotComingCause,
 )
@@ -1556,6 +1557,15 @@ type QueueCommandOutcome = (
     | NotApplied[DeployError[QueueCommandDeploy]] | NotApplied[TransientError[QueueCommandTransient]] | MaybeApplied
 )
 """`queues.pause` and `queues.resume`."""
+type TaskStateReadOutcome = (
+    Found[SharesProcess] | Found[OnTest] | Found[RunsAlone] | NotRead[InvalidCall[TaskStateReadInvalid]]
+    | NotRead[DeployError[TaskStateReadDeploy]] | NotRead[TransientError[TaskStateReadTransient]]
+)
+type TaskCommandOutcome = (
+    Applied | AlreadyInTargetState | NotApplied[InvalidCall[TaskCommandInvalid]]
+    | NotApplied[DeployError[TaskCommandDeploy]] | NotApplied[TransientError[TaskCommandTransient]] | MaybeApplied
+)
+"""`tasks.run_alone` and `tasks.share_again`."""
 type LimitSetMaxOpenOutcome = (
     MaxOpenChanged | NotApplied[InvalidCall[LimitSetMaxOpenInvalid]]
     | NotApplied[DeployError[LimitSetMaxOpenDeploy]] | NotApplied[TransientError[LimitSetMaxOpenTransient]] | MaybeApplied

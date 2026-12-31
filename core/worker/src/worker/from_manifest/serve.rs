@@ -1489,6 +1489,11 @@ fn dispatch_turn(serving: &Serving, turn: WorkerClaimTurn) -> usize {
         .saturating_add(turn.ends_before_launch.len())
         .saturating_add(turn.moved_to_isolated_route)
         .saturating_add(turn.settled_without_dispatch);
+    if turn.moved_to_isolated_route > 0 {
+        if let Some(on_demand) = serving.children.on_demand() {
+            on_demand.seat().look_at_the_next_step();
+        }
+    }
     let now = Instant::now();
     for attempt in turn.claimed_ahead.iter().chain(&turn.begin_unanswered) {
         attempt.read.hold.renew_lease_from(now);

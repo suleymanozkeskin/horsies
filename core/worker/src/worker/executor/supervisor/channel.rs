@@ -181,14 +181,15 @@ pub enum SendFailure {
 }
 
 /// The frames that one seat of a child holds in the mailbox at most: the 4
-/// frames of the stop and the end of its run, and one progress frame of its end
-/// path (the inbox keeps one per run: [`enqueue`]).
-const MAILBOX_FRAMES_PER_SEAT: usize = 5;
+/// frames of the stop and the end of its run, one `deadline_moved`, and one
+/// progress frame of its end path (the inbox keeps one of each per run:
+/// [`enqueue`]).
+const MAILBOX_FRAMES_PER_SEAT: usize = 6;
 /// The frames of the child as a whole that the mailbox holds besides those of
 /// its seats.
 const MAILBOX_FRAMES_PER_CHILD: usize = 2;
 
-/// How many frames a child may write ahead of the parent: `seats * 5 + 2`.
+/// How many frames a child may write ahead of the parent: `seats * 6 + 2`.
 /// A child past it is a protocol violation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MailboxBound(NonZeroUsize);
@@ -282,8 +283,8 @@ pub(super) enum ProgressRun {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Enqueued {
     Queued,
-    /// A progress frame that took the place of the queued one of its run: only
-    /// the count changed.
+    /// A progress frame, or a `deadline_moved`, that took the place of the queued
+    /// one of its run: only the count, or the time that is left, changed.
     Merged,
     /// The inbox holds its bound; the frame was not queued.
     Full,
@@ -358,6 +359,8 @@ fn push_within_bound(
 /// its last queued frame takes the place of that frame, with the larger count:
 /// the frame keeps its place, so the frames of the run keep their order, and a
 /// run holds one progress frame at most. A count that is not larger is refused.
+/// A `deadline_moved` takes the place of the one before it in the same way: a body
+/// that waits sends it again and again, and only the last one counts.
 /// Every other frame, and a progress frame behind another frame of its run, is
 /// queued at the back while the inbox is below its bound.
 pub(super) fn enqueue(
@@ -367,6 +370,7 @@ pub(super) fn enqueue(
 ) -> Enqueued {
     let run = match &frame {
         ChildFrame::EndProgress(new) => FrameRun::Dispatch(new.run.dispatch),
+        ChildFrame::DeadlineMoved(new) => FrameRun::Dispatch(new.run.dispatch),
         ChildFrame::IsolatedEndPath(new) => FrameRun::Task(new.task_id),
         ChildFrame::Ready(_)
         | ChildFrame::BootFailed(_)
@@ -383,7 +387,6 @@ pub(super) fn enqueue(
         | ChildFrame::LeftoverCancel(_)
         | ChildFrame::LeftoverStuck(_)
         | ChildFrame::HostSeat(_)
-        | ChildFrame::DeadlineMoved(_)
         | ChildFrame::LoopBlocked(_)
         | ChildFrame::HandlerStats(_)
         | ChildFrame::NoticeEvents(_)
@@ -410,6 +413,12 @@ pub(super) fn enqueue(
                 task_id: new.task_id,
             };
             Some(merge_count(&mut queued.work, new.work, run))
+        }
+        (Some(ChildFrame::DeadlineMoved(queued)), ChildFrame::DeadlineMoved(new))
+            if queued.run == new.run =>
+        {
+            *queued = *new;
+            Some(Enqueued::Merged)
         }
         (Some(_) | None, _) => None,
     };

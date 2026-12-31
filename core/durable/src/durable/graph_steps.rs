@@ -1,4 +1,4 @@
-//! 0.9.0 graph wake-up execution engine, first-wake-up build (`build_stage 2 -> 1`),
+//! Graph wake-up execution engine, first-wake-up build (`build_stage 2 -> 1`),
 //! join evaluation, skip propagation, task/sleep/signal-wait/child dispatch,
 //! ending drain, graph operator commands, and due-timer wake-up pass.
 //!
@@ -381,12 +381,7 @@ static PEEK_OPEN_TASK_ATTEMPTS: TypedStatement = TypedStatement::new(
 
 static PARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
     "graph_steps_park_waiting_step_tasks",
-    "UPDATE perennial.perennial_attempt_queue \
-     SET state = 4::smallint, \
-         parked_at = $2 \
-     WHERE workflow_run_id = $1 \
-       AND origin = 4 \
-       AND state = 1",
+    "SELECT perennial.perennial_park_waiting_step_tasks($1, $2)",
     &[ParameterType::Uuid, ParameterType::Timestamptz],
 );
 

@@ -1147,6 +1147,8 @@ DECLARE
     v_del_outcomes smallint[];
     v_del_key_digests uuid[];
     v_del_lookup_keys boolean[];
+    v_del_sent_alone smallint[];
+    v_del_ended_hows smallint[];
 
     v_del_count integer := 0;
     v_has_permits boolean := false;
@@ -1155,6 +1157,7 @@ DECLARE
     v_has_key_work boolean := false;
     v_has_step_ends boolean := false;
     v_has_step_retries boolean := false;
+    v_tells_about_task boolean := false;
     v_retry_parked boolean[];
     v_step_seq integer;
     v_wf_leaf text;
@@ -1778,6 +1781,7 @@ BEGIN
             q.retention_class_id,
             q.queue_stripe,
             q.cluster_stripe,
+            q.sent_alone,
             inp.ord AS item_ord,
             inp.ended_by AS item_ended_by,
             inp.outcome AS item_outcome,
@@ -1820,6 +1824,7 @@ BEGIN
             d.retention_class_id,
             d.queue_stripe,
             d.cluster_stripe,
+            d.sent_alone,
             d.item_ord AS ord,
             d.item_ended_by AS req_ended_by,
             d.item_outcome AS req_outcome,
@@ -1883,6 +1888,7 @@ BEGIN
             inp.retention_class_id,
             NULL::smallint AS queue_stripe,
             NULL::smallint AS cluster_stripe,
+            NULL::smallint AS sent_alone,
             inp.ord,
             inp.ended_by AS req_ended_by,
             inp.outcome AS req_outcome,
@@ -2057,6 +2063,9 @@ BEGIN
         array_agg(c.final_outcome ORDER BY c.task_run_id),
         array_agg(c.req_key_digest ORDER BY c.task_run_id),
         array_agg(c.lookup_key_digest ORDER BY c.task_run_id),
+        array_agg(c.sent_alone ORDER BY c.task_run_id),
+        array_agg(CASE WHEN c.has_attempt THEN c.ended_how END ORDER BY c.task_run_id),
+        coalesce(bool_or(c.sent_alone IS NOT NULL OR (NOT c.is_direct AND c.has_attempt AND c.ended_how IN (8, 13, 14))), false),
         coalesce(bool_or(c.queue_stripe IS NOT NULL OR c.cluster_stripe IS NOT NULL), false),
         coalesce(bool_or(c.will_retry AND NOT c.is_direct), false),
         coalesce(bool_or(NOT c.will_retry AND NOT c.is_direct AND c.run_limit_id IS NOT NULL), false),
@@ -2099,6 +2108,9 @@ BEGIN
         v_del_outcomes,
         v_del_key_digests,
         v_del_lookup_keys,
+        v_del_sent_alone,
+        v_del_ended_hows,
+        v_tells_about_task,
         v_has_permits,
         v_has_retries,
         v_has_limits,
@@ -2120,6 +2132,19 @@ BEGIN
                 v_ended_ats := array_append(v_ended_ats, v_del_ended_ats[v_i]);
             END IF;
         END LOOP;
+
+        IF v_tells_about_task THEN
+            PERFORM perennial_settle_sent_alone(
+                array_agg(v_del_task_name_ids[u.i]),
+                array_agg(v_del_ids[u.i]),
+                array_agg(v_del_sent_alone[u.i]),
+                array_agg(v_del_ended_hows[u.i]),
+                array_agg(p_error_codes[v_del_ords[u.i]])
+            )
+            FROM generate_series(1, v_del_count) AS u(i)
+            WHERE v_del_sent_alone[u.i] IS NOT NULL
+               OR (NOT v_del_is_direct[u.i] AND v_del_ended_hows[u.i] IN (8, 13, 14));
+        END IF;
 
         -- Re-enqueue retrying attempts in a subsequent command ID (after DELETE) while keeping
         -- held run-limit places intact. Retrying workflow step tasks whose owning workflow run
@@ -3023,6 +3048,463 @@ BEGIN
     END IF;
 
     RETURN perennial_release_attempt(p_task_run_id, p_worker_id, p_generation);
+END;
+$perennial$;
+
+------------------------------------------------------------------------------------------------------------------------
+-- Tasks that crash shared child processes
+------------------------------------------------------------------------------------------------------------------------
+
+-- Writes the feed event of a changed placement of a task (feed event kind 12), in the transaction of the change.
+CREATE FUNCTION perennial_feed_task_placement(
+    p_task_name_id integer,
+    p_task_run_id uuid,
+    p_placement smallint,
+    p_cause smallint,
+    p_at timestamptz,
+    p_reason text
+) RETURNS void
+LANGUAGE sql
+SET search_path = perennial, pg_temp
+AS $perennial$
+    INSERT INTO perennial_feed_pending (xact_id, seq, event_count, events)
+    VALUES (
+        pg_current_xact_id()::text::bigint,
+        nextval('perennial_feed_pending_seq'),
+        1,
+        perennial_feed_event(12::smallint, p_task_run_id, NULL, p_placement, p_cause, p_task_name_id, p_at, NULL, p_reason)
+    );
+$perennial$;
+
+-- Puts the shared tasks that stood in a child process incident on test, in the transaction that writes the incident. A
+-- task with k incidents since it last proved itself owes at least 2^(k-1) attempts alone, at most 32.
+-- An incident says nothing about a task that did not stand in it, which can run in another process on another worker. So
+-- it changes nothing of such a task: neither the tests that it owes nor its count of incidents. The count goes back to 0
+-- when the task passes its 32 tests (perennial_settle_sent_alone) and when an operator shares it again. An incident of
+-- wake-ups alone names no task (an empty list).
+-- A task that runs alone (placements 3 and 4) keeps its placement.
+-- With suspected_tasks 2 it changes nothing. It reads the setting after it has the rows: a registration that turns the
+-- tests off holds every row of the task names up to its commit.
+-- Locks the rows of the named tasks in the order of their ids, and no other row.
+CREATE FUNCTION perennial_suspect_tasks(p_task_name_ids integer[]) RETURNS void
+LANGUAGE plpgsql
+SET search_path = perennial, pg_temp
+AS $perennial$
+BEGIN
+    PERFORM 1
+    FROM perennial_task_names tn
+    WHERE tn.task_name_id = ANY(p_task_name_ids)
+    ORDER BY tn.task_name_id
+    FOR NO KEY UPDATE;
+
+    IF EXISTS (SELECT 1 FROM perennial_cluster_settings WHERE suspected_tasks = 2) THEN
+        RETURN;
+    END IF;
+
+    UPDATE perennial_task_names tn
+    SET placement = 2,
+        incident_streak = least(tn.incident_streak + 1, 6),
+        tests_owed = greatest(tn.tests_owed, 1 << least(tn.incident_streak, 5)),
+        placed_at = coalesce(tn.placed_at, perennial_now())
+    WHERE tn.task_name_id = ANY(p_task_name_ids)
+      AND tn.placement IN (1, 2)
+      AND tn.execution_mode IN (2, 3);
+END;
+$perennial$;
+
+-- Sends the claimed attempts p_task_run_ids[i] with the generation p_generations[i], which have not begun (state 2), to
+-- the ISOLATED route of their queue under fence, when their task is on test and owes a test, or runs alone. No body
+-- began, so nothing runs twice. Each run is named once.
+-- A task has as many open tests as its count of incidents, at least one. Its other attempts share a process
+-- meanwhile. So the tests of an innocent task do not fill the isolated seat of a worker, and a task that stands in each
+-- incident shares a process less and less.
+-- One row for each attempt. outcome is SHARES: the task owes no test now, or enough are open, and nothing changed: the
+-- caller begins the attempt where it is. Else it is an answer of perennial_release_attempt: RELEASED, or why the claim is
+-- not held, and then nothing changed. Raises for a queue with no ISOLATED attempt route.
+-- Lock order: the entries by run id, the rows of the task names by id, the new pairs (route, priority), then the permit
+-- stripes in one return, which is the last lock.
+CREATE FUNCTION perennial_send_attempts_alone(
+    p_task_run_ids uuid[],
+    p_worker_id integer,
+    p_generations bigint[]
+) RETURNS TABLE (task_run_id uuid, outcome text)
+LANGUAGE plpgsql
+SET search_path = perennial, pg_temp
+AS $perennial$
+#variable_conflict use_column
+DECLARE
+    v_task_name_ids integer[];
+    v_claim record;
+    v_placement smallint;
+    v_may_test boolean;
+    v_moved_ids uuid[] := '{}';
+    v_moved_marks smallint[] := '{}';
+    v_moved_routes integer[] := '{}';
+    v_moved_queue_stripes smallint[] := '{}';
+    v_moved_cluster_stripes smallint[] := '{}';
+    v_moved integer;
+BEGIN
+    SELECT array_agg(held.task_name_id) INTO v_task_name_ids
+    FROM (
+        SELECT q.task_name_id
+        FROM perennial_attempt_queue q
+        WHERE q.task_run_id = ANY(p_task_run_ids)
+        ORDER BY q.task_run_id
+        FOR UPDATE
+    ) held;
+
+    PERFORM 1
+    FROM perennial_task_names tn
+    WHERE tn.task_name_id = ANY(v_task_name_ids)
+    ORDER BY tn.task_name_id
+    FOR NO KEY UPDATE;
+
+    FOR v_claim IN
+        SELECT u.task_run_id, q.task_name_id, q.route_id, q.queue_stripe, q.cluster_stripe,
+               CASE
+                   WHEN q.task_run_id IS NULL THEN 'TASK_ABSENT'
+                   WHEN q.worker_id IS DISTINCT FROM p_worker_id OR q.claim_generation <> u.generation THEN 'LOST_CLAIM'
+                   WHEN q.state <> 2 THEN 'SOURCE_STATE_CONFLICT'
+                   ELSE 'HELD'
+               END AS held
+        FROM unnest(p_task_run_ids, p_generations) AS u(task_run_id, generation)
+        LEFT JOIN perennial_attempt_queue q ON q.task_run_id = u.task_run_id
+        ORDER BY q.task_name_id, u.task_run_id
+    LOOP
+        IF v_claim.held <> 'HELD' THEN
+            RETURN QUERY SELECT v_claim.task_run_id, v_claim.held;
+            CONTINUE;
+        END IF;
+
+        SELECT tn.placement, tn.tests_owed > 0 AND tn.tests_open < greatest(tn.incident_streak, 1)
+        INTO v_placement, v_may_test
+        FROM perennial_task_names tn
+        WHERE tn.task_name_id = v_claim.task_name_id;
+
+        IF v_placement = 1 OR (v_placement = 2 AND NOT v_may_test) THEN
+            RETURN QUERY SELECT v_claim.task_run_id, 'SHARES'::text;
+            CONTINUE;
+        END IF;
+
+        -- An operator's placement (4) counts nothing: only the operator ends it.
+        IF v_placement IN (2, 3) THEN
+            UPDATE perennial_task_names tn
+            SET tests_open = tn.tests_open + 1,
+                tests_owed = CASE WHEN v_placement = 2 THEN tn.tests_owed - 1 ELSE 0 END
+            WHERE tn.task_name_id = v_claim.task_name_id;
+        END IF;
+
+        v_moved_ids := array_append(v_moved_ids, v_claim.task_run_id);
+        v_moved_marks := array_append(v_moved_marks, CASE WHEN v_placement IN (2, 3) THEN v_placement - 1 END::smallint);
+        v_moved_routes := array_append(v_moved_routes, v_claim.route_id);
+        v_moved_queue_stripes := array_append(v_moved_queue_stripes, v_claim.queue_stripe);
+        v_moved_cluster_stripes := array_append(v_moved_cluster_stripes, v_claim.cluster_stripe);
+        RETURN QUERY SELECT v_claim.task_run_id, 'RELEASED'::text;
+    END LOOP;
+
+    IF cardinality(v_moved_ids) = 0 THEN
+        RETURN;
+    END IF;
+
+    UPDATE perennial_attempt_queue q
+    SET route_id = alone.route_id,
+        sent_alone = m.sent_alone,
+        state = 1,
+        worker_id = NULL,
+        claim_generation = NULL,
+        claimed_at = NULL,
+        lease_until = NULL,
+        queue_stripe = NULL,
+        cluster_stripe = NULL
+    FROM unnest(v_moved_ids, v_moved_marks, v_moved_routes) AS m(task_run_id, sent_alone, route_id)
+    JOIN perennial_claim_routes claimed ON claimed.route_id = m.route_id
+    JOIN perennial_claim_routes alone
+      ON alone.kind = 1
+     AND alone.queue_id = claimed.queue_id
+     AND alone.execution_mode = 1
+    WHERE q.task_run_id = m.task_run_id;
+    GET DIAGNOSTICS v_moved = ROW_COUNT;
+    IF v_moved <> cardinality(v_moved_ids) THEN
+        RAISE EXCEPTION 'perennial_send_attempts_alone: the queue of one of the task runs % has no ISOLATED route', v_moved_ids;
+    END IF;
+
+    INSERT INTO perennial_route_priorities (route_id, priority)
+    SELECT DISTINCT q.route_id, q.priority
+    FROM perennial_attempt_queue q
+    WHERE q.task_run_id = ANY(v_moved_ids)
+      AND NOT EXISTS (
+          SELECT 1
+          FROM perennial_route_priorities rp
+          WHERE rp.route_id = q.route_id
+            AND rp.priority = q.priority
+      )
+    ORDER BY q.route_id, q.priority
+    ON CONFLICT (route_id, priority) DO NOTHING;
+
+    PERFORM perennial_owe_notice('perennial_route_' || q.route_id, q.task_run_id::text)
+    FROM perennial_attempt_queue q
+    WHERE q.task_run_id = ANY(v_moved_ids);
+
+    PERFORM perennial_return_permits_of_entries(v_moved_routes, v_moved_queue_stripes, v_moved_cluster_stripes);
+END;
+$perennial$;
+
+-- Parks the step attempts of the workflow run that wait for a claim (state 1 to 4): the run is paused. Answers their
+-- count. A parked attempt can wait for days, so it gives back a test that it was sent for (undecided in
+-- perennial_settle_sent_alone), and another attempt of the task makes the test. It stays on the ISOLATED route.
+-- Locks the entries by run id, then the rows of the task names that had an attempt sent alone, by id.
+CREATE FUNCTION perennial_park_waiting_step_tasks(p_workflow_run_id uuid, p_at timestamptz) RETURNS integer
+LANGUAGE plpgsql
+SET search_path = perennial, pg_temp
+AS $perennial$
+DECLARE
+    v_task_run_ids uuid[];
+    v_task_name_ids integer[];
+    v_sent_alone smallint[];
+BEGIN
+    SELECT array_agg(w.task_run_id), array_agg(w.task_name_id), array_agg(w.sent_alone)
+    INTO v_task_run_ids, v_task_name_ids, v_sent_alone
+    FROM (
+        SELECT q.task_run_id, q.task_name_id, q.sent_alone
+        FROM perennial_attempt_queue q
+        WHERE q.workflow_run_id = p_workflow_run_id
+          AND q.origin = 4
+          AND q.state = 1
+        ORDER BY q.task_run_id
+        FOR UPDATE
+    ) w;
+    IF v_task_run_ids IS NULL THEN
+        RETURN 0;
+    END IF;
+
+    UPDATE perennial_attempt_queue q
+    SET state = 4,
+        parked_at = p_at,
+        sent_alone = NULL
+    WHERE q.task_run_id = ANY(v_task_run_ids);
+
+    PERFORM perennial_give_back_sent_alone(v_task_name_ids, v_task_run_ids, v_sent_alone);
+    RETURN cardinality(v_task_run_ids);
+END;
+$perennial$;
+
+-- Settles the ends of attempts that say something about their task: the ends of the attempts that were sent alone, and
+-- the ends that prove a culprit. The arrays have one element for each such end. perennial_end_task_run_batch calls it in
+-- its transaction, and only for a batch that holds such an end.
+-- What an end says:
+--   - proof: seat end 8 (crashed alone in a fresh child process), 13 (blocked the event loop of its child process) and 14
+--     (its body was stuck; not TASK_STUCK_AFTER_RETURN, where the body had returned). The task runs alone from now on;
+--   - pass: seat ends 9, 17 and 19: the body ran to its end or to its time limit, and it did not end its process. A task on test that has no test left shares a
+--     process again. It keeps its incident_streak, but the streak 6 becomes 0: it passed 32 tests, so its crash share is
+--     below 9 percent with 95 percent confidence. A task that runs alone shares again after c_runs_to_share_again such
+--     ends in sequence: its crash share is then below 3 percent with 95 percent confidence. Its incident_streak is 6, so
+--     the next incident asks for 32 tests at once;
+--   - undecided: every other end, for example of a worker that died, and no end (NULL): the attempt was parked. A task
+--     on test owes the test again.
+-- An operator's placement (4) stays. Locks the rows of the task names in the order of their ids.
+CREATE FUNCTION perennial_settle_sent_alone(
+    p_task_name_ids integer[],
+    p_task_run_ids uuid[],
+    p_sent_alone smallint[],
+    p_ended_hows smallint[],
+    p_error_codes text[]
+) RETURNS void
+LANGUAGE plpgsql
+SET search_path = perennial, pg_temp
+AS $perennial$
+DECLARE
+    -- Engine tuning. A larger value finds a rarer crash of a task that was a culprit, and it runs alone for longer. No
+    -- guarantee depends on it: a task that crashes again is found again.
+    c_runs_to_share_again CONSTANT integer := 100;
+    v_end record;
+    v_found_by smallint;
+    v_now timestamptz := perennial_now();
+    v_was smallint;
+    v_is smallint;
+BEGIN
+    FOR v_end IN
+        SELECT u.task_name_id, u.task_run_id, u.sent_alone, u.ended_how, u.error_code
+        FROM unnest(p_task_name_ids, p_task_run_ids, p_sent_alone, p_ended_hows, p_error_codes)
+             AS u(task_name_id, task_run_id, sent_alone, ended_how, error_code)
+        ORDER BY u.task_name_id, u.task_run_id
+    LOOP
+        v_found_by := CASE
+            WHEN v_end.ended_how = 8 THEN 1
+            WHEN v_end.ended_how = 13 THEN 2
+            WHEN v_end.ended_how = 14 AND v_end.error_code IS DISTINCT FROM 'TASK_STUCK_AFTER_RETURN' THEN 3
+        END;
+
+        UPDATE perennial_task_names tn
+        SET tests_open = CASE WHEN v_end.sent_alone IS NULL THEN tn.tests_open ELSE greatest(tn.tests_open - 1, 0) END
+        WHERE tn.task_name_id = v_end.task_name_id
+        RETURNING tn.placement INTO v_was;
+
+        CASE
+            WHEN v_found_by IS NOT NULL THEN
+                UPDATE perennial_task_names tn
+                SET placement = 3,
+                    tests_owed = 0,
+                    incident_streak = 6,
+                    runs_without_crash = 0,
+                    found_by = v_found_by,
+                    found_in_task_run_id = v_end.task_run_id,
+                    placed_at = CASE WHEN tn.placement = 3 THEN tn.placed_at ELSE v_now END
+                WHERE tn.task_name_id = v_end.task_name_id
+                  AND tn.placement <> 4
+                  AND tn.execution_mode IN (2, 3)
+                  AND NOT EXISTS (SELECT 1 FROM perennial_cluster_settings WHERE suspected_tasks = 2);
+            WHEN v_end.sent_alone IS NOT NULL AND v_end.ended_how IN (9, 17, 19) THEN
+                UPDATE perennial_task_names tn
+                SET placement = 1,
+                    incident_streak = CASE WHEN tn.incident_streak = 6 THEN 0 ELSE tn.incident_streak END,
+                    placed_at = NULL
+                WHERE tn.task_name_id = v_end.task_name_id
+                  AND tn.placement = 2
+                  AND tn.tests_owed = 0
+                  AND tn.tests_open = 0;
+
+                UPDATE perennial_task_names tn
+                SET placement = CASE WHEN tn.runs_without_crash + 1 = c_runs_to_share_again THEN 1 ELSE 3 END,
+                    runs_without_crash = CASE WHEN tn.runs_without_crash + 1 = c_runs_to_share_again THEN 0 ELSE tn.runs_without_crash + 1 END,
+                    found_by = CASE WHEN tn.runs_without_crash + 1 = c_runs_to_share_again THEN NULL ELSE tn.found_by END,
+                    found_in_task_run_id = CASE WHEN tn.runs_without_crash + 1 = c_runs_to_share_again THEN NULL ELSE tn.found_in_task_run_id END,
+                    placed_at = CASE WHEN tn.runs_without_crash + 1 = c_runs_to_share_again THEN NULL ELSE tn.placed_at END
+                WHERE tn.task_name_id = v_end.task_name_id
+                  AND tn.placement = 3;
+            ELSE
+                UPDATE perennial_task_names tn
+                SET tests_owed = least(tn.tests_owed + 1, 32)
+                WHERE tn.task_name_id = v_end.task_name_id
+                  AND tn.placement = 2
+                  AND v_end.sent_alone = 1;
+        END CASE;
+
+        SELECT tn.placement INTO v_is FROM perennial_task_names tn WHERE tn.task_name_id = v_end.task_name_id;
+        IF v_was <> 3 AND v_is = 3 THEN
+            PERFORM perennial_feed_task_placement(v_end.task_name_id, v_end.task_run_id, 3::smallint, v_found_by, v_now, NULL);
+        ELSIF v_was = 3 AND v_is = 1 THEN
+            PERFORM perennial_feed_task_placement(v_end.task_name_id, NULL, 1::smallint, 5::smallint, v_now, NULL);
+        END IF;
+    END LOOP;
+END;
+$perennial$;
+
+-- Gives back the tests of the attempts p_task_run_ids[i] that were sent alone (p_sent_alone[i] not NULL) and that wait
+-- now for something else than a seat. The caller has set sent_alone of each entry to NULL. Locks as
+-- perennial_settle_sent_alone.
+CREATE FUNCTION perennial_give_back_sent_alone(
+    p_task_name_ids integer[],
+    p_task_run_ids uuid[],
+    p_sent_alone smallint[]
+) RETURNS void
+LANGUAGE sql
+SET search_path = perennial, pg_temp
+AS $perennial$
+    SELECT perennial_settle_sent_alone(
+        array_agg(u.task_name_id), array_agg(u.task_run_id), array_agg(u.sent_alone), array_agg(NULL::smallint), array_agg(NULL::text)
+    )
+    FROM unnest(p_task_name_ids, p_task_run_ids, p_sent_alone) AS u(task_name_id, task_run_id, sent_alone)
+    WHERE u.sent_alone IS NOT NULL
+    HAVING count(*) > 0;
+$perennial$;
+
+-- An operator's placement of a queued task: p_kind 21, its attempts run alone until the command 22; 22, they share a
+-- process again and nothing is known against the task. Writes the placement, the command record and the feed event
+-- together, under the lock of the row of the task name. An attempt that runs goes on where it is.
+-- One row, by outcome:
+--   APPLIED: at is the time of the change;
+--   ALREADY_APPLIED: this command id is recorded for the same command; at is its time;
+--   ALREADY_IN_TARGET_STATE: nothing was written; at is the time now. A task that shares a process, but was suspected
+--     before, is not in the target state of 22: the command forgets the incidents;
+--   TASK_NOT_REGISTERED: no queued task has this name;
+--   COMMAND_ID_REUSED: the id is recorded for another command or task (stored_kind, stored_subject);
+--   RECORD_LOST: the record of the id can be gone (its time is below the sweep mark, deleted_below).
+-- A repeat waits, like the first call, until its commit is replicated (perennial_commit_waits_for_replication).
+CREATE FUNCTION perennial_place_task(
+    p_command_id uuid,
+    p_task_name text,
+    p_kind smallint,
+    p_reason text,
+    p_clock_skew interval
+) RETURNS TABLE (outcome text, at timestamptz, stored_kind smallint, stored_subject integer, deleted_below timestamptz)
+LANGUAGE plpgsql
+SET search_path = perennial, pg_temp
+AS $perennial$
+#variable_conflict use_column
+DECLARE
+    v_task_name_id integer;
+    v_placement smallint;
+    v_incident_streak smallint;
+    v_now timestamptz := perennial_now();
+    v_command perennial_operator_commands%ROWTYPE;
+    v_deleted_below timestamptz;
+BEGIN
+    IF p_kind NOT IN (21, 22) THEN
+        RAISE EXCEPTION 'perennial_place_task: unknown command kind %', p_kind;
+    END IF;
+
+    SELECT tn.task_name_id, tn.placement, tn.incident_streak INTO v_task_name_id, v_placement, v_incident_streak
+    FROM perennial_task_names tn
+    WHERE tn.name = p_task_name
+      AND tn.kind = 1
+    FOR NO KEY UPDATE;
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT 'TASK_NOT_REGISTERED', v_now, NULL::smallint, NULL::integer, NULL::timestamptz;
+        RETURN;
+    END IF;
+
+    SELECT * INTO v_command FROM perennial_operator_commands c WHERE c.command_id = p_command_id;
+    IF FOUND THEN
+        IF v_command.kind = p_kind AND v_command.subject_number = v_task_name_id THEN
+            PERFORM perennial_commit_waits_for_replication();
+            RETURN QUERY SELECT 'ALREADY_APPLIED', v_command.applied_at, NULL::smallint, NULL::integer, NULL::timestamptz;
+        ELSE
+            RETURN QUERY SELECT 'COMMAND_ID_REUSED', v_command.applied_at, v_command.kind, v_command.subject_number, NULL::timestamptz;
+        END IF;
+        RETURN;
+    END IF;
+
+    SELECT m.deleted_below INTO v_deleted_below FROM perennial_sweep_marks m WHERE m.record_kind = 2;
+    IF perennial_uuid_time(p_command_id) - p_clock_skew < v_deleted_below THEN
+        RETURN QUERY SELECT 'RECORD_LOST', v_now, NULL::smallint, NULL::integer, v_deleted_below;
+        RETURN;
+    END IF;
+
+    IF (p_kind = 21 AND v_placement = 4) OR (p_kind = 22 AND v_placement = 1 AND v_incident_streak = 0) THEN
+        RETURN QUERY SELECT 'ALREADY_IN_TARGET_STATE', v_now, NULL::smallint, NULL::integer, NULL::timestamptz;
+        RETURN;
+    END IF;
+
+    -- Two calls with one id for two tasks hold two rows of the task names. The second waits here for the first.
+    INSERT INTO perennial_operator_commands (command_id, applied_at, subject_number, kind, answer, operator_reason)
+    VALUES (p_command_id, v_now, v_task_name_id, p_kind, 1, p_reason)
+    ON CONFLICT (command_id) DO NOTHING;
+    IF NOT FOUND THEN
+        SELECT * INTO STRICT v_command FROM perennial_operator_commands c WHERE c.command_id = p_command_id;
+        RETURN QUERY SELECT 'COMMAND_ID_REUSED', v_command.applied_at, v_command.kind, v_command.subject_number, NULL::timestamptz;
+        RETURN;
+    END IF;
+
+    UPDATE perennial_task_names tn
+    SET placement = CASE WHEN p_kind = 21 THEN 4 ELSE 1 END,
+        tests_owed = 0,
+        incident_streak = 0,
+        runs_without_crash = 0,
+        found_by = NULL,
+        found_in_task_run_id = NULL,
+        placed_at = CASE WHEN p_kind = 21 THEN v_now END,
+        placed_reason = CASE WHEN p_kind = 21 THEN p_reason END
+    WHERE tn.task_name_id = v_task_name_id;
+
+    PERFORM perennial_feed_task_placement(
+        v_task_name_id,
+        NULL,
+        CASE WHEN p_kind = 21 THEN 4::smallint ELSE 1::smallint END,
+        CASE WHEN p_kind = 21 THEN 4::smallint ELSE 6::smallint END,
+        v_now,
+        p_reason
+    );
+    RETURN QUERY SELECT 'APPLIED', v_now, NULL::smallint, NULL::integer, NULL::timestamptz;
 END;
 $perennial$;
 

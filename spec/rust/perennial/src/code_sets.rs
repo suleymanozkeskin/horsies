@@ -7062,6 +7062,106 @@ code_set!(StepEndFailure => FailureCause {
     ResultRefusedByDatabase, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish,
 });
 
+/// The `DeployError` codes of the calls of profile `task_command`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskCommandDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    TaskNotRegistered,
+    ClientClockSkewTooLarge,
+    DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing,
+    DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
+}
+
+code_set!(TaskCommandDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, ClientClockSkewTooLarge,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
+});
+
+/// The `InvalidCall` codes of the calls of profile `task_command`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskCommandInvalid {
+    TextSizeOutOfRange,
+    NameInvalid,
+    TextHasNul,
+}
+
+code_set!(TaskCommandInvalid => InvalidCallCode {
+    TextSizeOutOfRange, NameInvalid, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `task_command`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskCommandTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(TaskCommandTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed,
+});
+
 /// The `DeployError` codes of the calls of profile `task_rerun`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TaskRerunDeploy {
@@ -7255,6 +7355,103 @@ code_set!(TaskRunEndFailure => FailureCause {
     AttemptLostSeatStartFailed, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, UnhandledFailedOutcome,
     UnhandledMaybeOutcome, WorkerResolutionError, ResultRefusedByValueCodec, ResultRefusedByDatabase, TaskCancelled,
     ValueTooLargeToRecord, ValueTooLargeToPublish,
+});
+
+/// The `DeployError` codes of the calls of profile `task_state_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskStateReadDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    TaskNotRegistered,
+    DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing,
+    DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
+}
+
+code_set!(TaskStateReadDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+});
+
+/// The `InvalidCall` codes of the calls of profile `task_state_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskStateReadInvalid {
+    NameInvalid,
+    TextHasNul,
+}
+
+code_set!(TaskStateReadInvalid => InvalidCallCode {
+    NameInvalid, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `task_state_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskStateReadTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(TaskStateReadTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `test_clock_advance`.
@@ -12169,6 +12366,34 @@ reason_set!(QueueCommandReason {
     TransientError
 });
 
+/// The reasons of `tasks.state:NotRead`.
+#[derive(Debug, Clone)]
+pub enum TaskStateReadReason {
+    InvalidCall(InvalidCall<TaskStateReadInvalid>),
+    DeployError(DeployError<TaskStateReadDeploy>),
+    TransientError(TransientError<TaskStateReadTransient>),
+}
+
+reason_set!(TaskStateReadReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
+
+/// The reasons of `tasks.run_alone:NotApplied`, `tasks.share_again:NotApplied`.
+#[derive(Debug, Clone)]
+pub enum TaskCommandReason {
+    InvalidCall(InvalidCall<TaskCommandInvalid>),
+    DeployError(DeployError<TaskCommandDeploy>),
+    TransientError(TransientError<TaskCommandTransient>),
+}
+
+reason_set!(TaskCommandReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
+
 /// The reasons of `limits.set_max_open:NotApplied`.
 #[derive(Debug, Clone)]
 pub enum LimitSetMaxOpenReason {
@@ -13100,8 +13325,10 @@ pub mod in_sets {
         SignalWaitEndCancel, SignalWaitEndFailure, SignalWaitEndReason, StartDeploy, StartInvalid,
         StartReason, StartTransient, StateReadDeploy, StateReadInvalid, StateReadTransient,
         StepEndCancel, StepEndDeadline, StepEndFailure, StepEndReason, TaskCancelReason,
+        TaskCommandDeploy, TaskCommandInvalid, TaskCommandReason, TaskCommandTransient,
         TaskRerunDeploy, TaskRerunInvalid, TaskRerunReason, TaskRerunTransient, TaskRunEndCancel,
-        TaskRunEndDeadline, TaskRunEndFailure, TaskRunEndReason, TestClockAdvanceDeploy,
+        TaskRunEndDeadline, TaskRunEndFailure, TaskRunEndReason, TaskStateReadDeploy,
+        TaskStateReadInvalid, TaskStateReadReason, TaskStateReadTransient, TestClockAdvanceDeploy,
         TestClockAdvanceInvalid, TestClockAdvanceTransient, TestClockNowDeploy,
         TestClockNowTransient, TestCreateDeploy, TestCreateInvalid, TestCreateTransient,
         TestRunDeploy, TestRunTransient, TestRunUntilIdleDeploy, TestRunUntilIdleInvalid,

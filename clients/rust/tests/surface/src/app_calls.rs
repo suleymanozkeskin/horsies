@@ -1449,6 +1449,11 @@ fn feed_event(event: &FeedEvent) -> String {
             };
             format!("{call_id} {verb:?} {run:?} {definition:?} {item:?} {code} {refused_at}")
         }
+        FeedEvent::TaskPlacementChanged {
+            task,
+            placement,
+            cause,
+        } => format!("{task} {placement:?} {cause:?}"),
     }
 }
 

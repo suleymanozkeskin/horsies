@@ -604,7 +604,7 @@ _REPAIRED_BY_READING_THE_STATE: Final[frozenset[str]] = frozenset(
         'cancel_task_run', 'cancel_workflow_run', 'pause_workflow_run', 'resume_workflow_run', 'unblock_workflow_run',
         'fail_workflow_run', 'request_workflow_end', 'move_workflow_to_version', 'create_schedule', 'change_schedule',
         'remove_schedule', 'pause_schedule', 'resume_schedule', 'fire_schedule', 'pause_queue', 'resume_queue',
-        'set_max_open', 'drain_worker',
+        'set_max_open', 'drain_worker', 'run_task_alone', 'share_task_again',
     }
 )
 """The commands (`LostReplyRepair::ReadsTheState`): the same call again acts on the state that it finds. A repeat of its

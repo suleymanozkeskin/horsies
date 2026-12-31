@@ -1,5 +1,5 @@
 //! Layer 2: multi-worker distribution, custom queues + caps, cluster-wide cap,
-//! soft-cap prefetch, and worker crash recovery on live v0.9 workers.
+//! soft-cap prefetch, and worker crash recovery on live workers.
 
 use std::collections::BTreeSet;
 use std::path::Path;

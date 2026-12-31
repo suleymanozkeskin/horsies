@@ -1,4 +1,4 @@
-//! PostgreSQL 18.2 integration tests for 0.9.0 fleet execution-class coverage.
+//! PostgreSQL 18.2 integration tests for fleet execution-class coverage.
 
 use crate::broker::claims::{
     claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,

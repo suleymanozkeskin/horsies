@@ -337,6 +337,7 @@ export const FEED_EVENT_KINDS = [
   'CHILD_PROCESS_INCIDENT',
   'SCHEDULE_FIRE_REFUSED',
   'HELD_CALL_REFUSED',
+  'TASK_PLACEMENT_CHANGED',
 ] as const;
 export type FeedEventKind = (typeof FEED_EVENT_KINDS)[number];
 

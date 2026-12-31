@@ -807,12 +807,12 @@ async fn no_other_schema_takes_over_a_built_in_of_a_text_without_a_bound_path() 
 }
 
 /// Each of `calls` as a text with the types of its parameters.
-async fn texts_of_kinds(client: &Client, calls: impl Iterator<Item = &&str>) -> Vec<Text> {
+async fn texts_of_kinds(client: &Client, calls: Vec<&str>) -> Vec<Text> {
     let mut texts = Vec::new();
     for sql in calls {
         texts.push(Text {
             place: "a kind".to_owned(),
-            sql: (*sql).to_owned(),
+            sql: sql.to_owned(),
             parameters: parameter_types(client, sql, "")
                 .await
                 .expect("the text parses"),
@@ -861,8 +861,8 @@ async fn the_traps_catch_each_kind_of_call_and_pass_its_repaired_form() {
             "SELECT $1::int4[] OPERATOR(pg_catalog.@>) $2::int4[]",
         ),
     ]);
-    let open = texts_of_kinds(client, kinds.keys()).await;
-    let repaired = texts_of_kinds(client, kinds.values()).await;
+    let open = texts_of_kinds(client, kinds.keys().copied().collect()).await;
+    let repaired = texts_of_kinds(client, kinds.values().copied().collect()).await;
     let mut names = names_of(client, &open).await;
     names.extend(names_of(client, &repaired).await);
     let _traps = set_the_traps(client, &names).await;

@@ -99,7 +99,7 @@ pub struct ClaimedTask {
     pub queue_name: String,
     /// The timestamp when this attempt was claimed.
     pub claimed_at: DateTime<Utc>,
-    /// The monotonic 0.9.0 claim generation fence of this attempt.
+    /// The monotonic claim generation fence of this attempt.
     pub claim_generation: i64,
     /// The timestamp committed by parent batch `begin`.
     pub begun_at: DateTime<Utc>,
@@ -230,7 +230,7 @@ impl fmt::Display for NotRunCause {
 /// child, read from the child's frames. A run that ends at the kill of its child (the
 /// worker killed it before the child reported) carries no cancel end
 /// ([`TimeoutCancel::NoSignal`]): the design names no end for it, and the
-/// `TASK_TIMEOUT` error data of 0.9.0 carries none.
+/// `TASK_TIMEOUT` error data carries none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelEnd {
     /// The task and its work ended within the cancel grace after the cancel
@@ -315,7 +315,7 @@ pub struct BodyReturn {
 }
 
 /// How one attempt ended in the executor. Each submitted task gets exactly
-/// one. The outcome writer maps it to a 0.9.0 end or release statement.
+/// one. The outcome writer maps it to an end or release statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttemptEnd {
     /// The task never reached a child; the row goes back to the queue.

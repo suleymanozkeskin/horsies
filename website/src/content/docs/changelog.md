@@ -24,6 +24,23 @@ and there is no migration contract between pre-1.0 versions.
   has the steps.
 
 ### Added
+- **A task that crashes shared child processes is found by its name and runs
+  alone.** After a crash with no known cause, the next attempt of each task in the
+  process runs alone in a new child process. A task that crashes there is the cause,
+  and each of its attempts runs alone, until 100 in a row end without a crash. Before,
+  only the retry of the same run ran alone, so each new run of the task ended its
+  neighbours again. A run that was lost still ends as its retry policy says.
+  - `app.tasks.state`, `app.tasks.share_again` and `app.tasks.run_alone`, in the
+    Python, TypeScript and Rust clients.
+  - `Cluster(suspected_tasks=SuspectedTasks.KEEP_SHARED)` turns the tests off.
+  - The finding `TASK_RUNS_ALONE` of `perennial check --live`, the metric
+    `perennial.tasks.not_shared` and the alert `PerennialTaskRunsAlone`.
+  - **Breaking: the feed event `TaskPlacementChangedEvent`** (Rust:
+    `FeedEvent::TaskPlacementChanged`), a new member of `FeedEvent` in the Python,
+    TypeScript and Rust clients. A match over every feed event needs the new case.
+  - **Breaking: the call names `TASK_STATE`, `RUN_TASK_ALONE` and
+    `SHARE_TASK_AGAIN`**, new members of `CallName` in the three clients. A match
+    over every member of `CallName` needs the new cases.
 - **`StoredValueLimit.LARGEST_STORABLE`** (Rust: `LargestStorable`), for an app
   that wants no limit of its own for a stored value. It is the largest value
   that Perennial can store, 255 MiB in this release, and it follows a later
@@ -64,6 +81,13 @@ and there is no migration contract between pre-1.0 versions.
   its body is compiled in one crate only.
 
 ### Changed
+- **Breaking: a page of `GET /api/tasks` with `task_name` or `origin` can be short.** Such a
+  page looks at 10,000 runs at most, because a rare name read the whole history. It can
+  hold fewer entries than `size`, or none, and still have a next page. A client must read
+  on with `next_cursor` until `has_more` is `false`, and not until a page is short.
+- **A retry after a crash starts sooner on a worker without an isolated group.** The
+  worker looks for such work when its isolated child ends and when it moved an attempt
+  there itself. Before, it looked at most once in 5 seconds.
 - **A PostgreSQL session of a worker uses less memory.** The rules of the rows of
   each table with a CHECK are now in two functions, and a session loads the second,
   `<table>_refuse_row`, only when a row breaks a rule. On PostgreSQL 18, with 8
@@ -229,6 +253,18 @@ and there is no migration contract between pre-1.0 versions.
   held an `@` or a `/` without its percent-encoding. The masked text now hides
   the whole password in every form of a connection text. Such a URL is still
   wrong: write `%40` and `%2F`.
+- **Web API: `GET /api/tasks?live_only=true` with `task_name` or `origin` leaves no open run
+  out.** With more than 10,000 open runs it stopped there and said `has_more: false`.
+- **Web API: a page of `GET /api/tasks` after a cursor does not read the newer runs again.**
+- **`perennial get-docs` copies no symbolic link.** A download that holds a link is
+  refused, and the output folder stays as it was. Before, the copy read the target of
+  the link, which can be any file of the computer. Python and TypeScript.
+- **Web UI: a base path that is no path of the site is refused with 400.** It begins
+  with exactly one `/`, and it has no `//`, `\`, `?`, `#`, control character, `.` or
+  `..` segment. This matters for a host that takes the base path from a request
+  header: `//other.example` made the page load its script from there.
+- **Python web UI: a WebSocket request is closed with code 1008.** It raised
+  `PerennialDefect`.
 - **Behind a transaction pooler, a session setting of a database step no longer
   reaches a later statement of Perennial.** A body that ran
   `SET synchronous_commit = off` left the value on the shared server session. The
@@ -255,6 +291,8 @@ and there is no migration contract between pre-1.0 versions.
 - **The timeout of a body in a shared async child counts from its begin.** Before,
   the time in which the body waited for the event loop counted too, so a run could
   end `TASK_TIMEOUT` although its body never ran.
+  Only the child process knows this wait. So a run that was past its timeout in a child
+  that froze or crashed before it reported is recorded as a neighbour of the lost child.
 - **An app never uses named statements on a URL that it could not check.** With one
   URL, the first call checks that the URL keeps a session. When the check could not
   finish, for example behind a busy transaction pooler, the app went on. Such a

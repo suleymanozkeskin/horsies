@@ -1,4 +1,4 @@
-//! 0.9.0 attempt lifecycle model: queue states, claim fences, end outcomes,
+//! Attempt lifecycle model: queue states, claim fences, end outcomes,
 //! child-process exit facts, and solo-at-once probation decisions.
 
 use chrono::{DateTime, Utc};
