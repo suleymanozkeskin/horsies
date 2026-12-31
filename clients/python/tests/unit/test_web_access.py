@@ -119,6 +119,12 @@ def test_an_open_mount_with_no_host_or_with_a_text_that_is_none_is_refused_where
         _mount(WebAccess.open_to_every_caller(hosts=hosts))
 
 
+@pytest.mark.parametrize('rule', [None, 'VIEW', WebAccessLevel.VIEW])
+def test_a_rule_that_cannot_be_called_is_refused_where_it_is_given(rule: Any) -> None:  # SAFETY: an app with no type check can give any value
+    with pytest.raises(perennial.PerennialDefect, match='it is an async function'):
+        WebAccess.checked_by(rule)
+
+
 def test_a_text_is_no_list_of_hosts() -> None:
     with pytest.raises(perennial.PerennialDefect, match='is a list of names'):
         WebAccess.open_to_every_caller(hosts='localhost')

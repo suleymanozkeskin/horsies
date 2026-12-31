@@ -29,7 +29,7 @@ The mount names who reaches it: a rule of your app that answers for each read an
 
 Guard the mount before you deploy it:
 
-1. Give the mount a rule that reads a credential of the caller. Or put a server with its own login in front, such as a reverse proxy, and open the mount to every caller under the host names of that server. Then no other way may lead to the mount.
+1. Give the mount a rule that reads a credential of the caller. Or put a server with its own login in front, such as a reverse proxy, and open the mount to every caller. The hosts of the mount are then the names that the proxy puts in `Host`, which can be its own name for your process. `X-Forwarded-Host` is not read. No other way may lead to the mount.
 2. Serve it over TLS. The rule of the example reads a bearer token, and a token over plain HTTP is readable.
 3. Start with `allow_commands=False` (TypeScript `allowCommands: false`, Rust `web_ui(access, false)`). Turn commands on only for the people who may run them. With commands on, the rule still gives them only to the callers of the level `VIEW_AND_COMMAND`.
 

@@ -100,6 +100,22 @@ describe("a rule", () => {
   });
 });
 
+describe("a value of a program with no type check", () => {
+  for (const rule of [undefined, null, "VIEW"]) {
+    it(`is refused as a rule: ${String(rule)}`, () => {
+      // SAFETY: a program with no type check can give any value.
+      assert.throws(() => WebAccess.checkedBy(rule as unknown as () => Promise<WebAccessLevel>), /it is an async function/);
+    });
+  }
+
+  for (const options of [undefined, {}, { hosts: "localhost" }, { hosts: ["localhost", 1] }]) {
+    it(`is refused as the hosts: ${JSON.stringify(options)}`, () => {
+      // SAFETY: a program with no type check can give any value.
+      assert.throws(() => WebAccess.openToEveryCaller(options as unknown as { readonly hosts: readonly string[] }), /it is a list of host names/);
+    });
+  }
+});
+
 describe("a mount", () => {
   it("with no access or with another value is refused where it is made", () => {
     for (const options of [{ allowCommands: false }, { access: true, allowCommands: false }]) {
