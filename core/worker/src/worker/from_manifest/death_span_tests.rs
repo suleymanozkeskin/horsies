@@ -406,6 +406,88 @@ async fn a_living_worker_ends_the_attempt_that_another_process_left_under_its_nu
     scene.database.drop().await;
 }
 
+/// Takes the registration of worker `worker_id` away and gives its number to the next
+/// process that registers, as a failover does that lost the registration.
+async fn lose_the_registration(database: &TestDatabase, worker_id: i32) {
+    database
+        .client()
+        .batch_execute(&format!(
+            "BEGIN; \
+             SET LOCAL session_replication_role = replica; \
+             DELETE FROM perennial.perennial_worker_workflow_versions WHERE worker_id = {worker_id}; \
+             DELETE FROM perennial.perennial_workers WHERE worker_id = {worker_id}; \
+             SELECT setval('perennial.perennial_worker_id', {worker_id}, false); \
+             COMMIT"
+        ))
+        .await
+        .expect("lose the registration");
+}
+
+/// The number and the start time of the newest live worker.
+async fn newest_worker(database: &TestDatabase) -> Option<(i32, chrono::DateTime<chrono::Utc>)> {
+    database
+        .client()
+        .query_opt(
+            "SELECT worker_id, booted_at FROM perennial.perennial_workers \
+             WHERE dead_at IS NULL AND stopped_at IS NULL ORDER BY booted_at DESC LIMIT 1",
+            &[],
+        )
+        .await
+        .expect("read the workers")
+        .map(|row| (row.get(0), row.get(1)))
+}
+
+/// Two real workers with one number: a failover lost the registration of the first one,
+/// and the second one got its number. The first one stops itself at its next beat. Its end
+/// changes nothing for the second one, which lives on and runs a task.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn of_two_workers_with_one_number_the_one_with_the_lost_registration_stops_itself() {
+    let recovery = slow_beat_recovery();
+    let database = TestDatabase::create_empty().await;
+    let directory = TestDir::new();
+    let worker = |name: &str| {
+        let pid_file = directory.file(name);
+        let manifest = manifest_with(&recovery, &database, Path::new(&pid_file));
+        RunningWorker::start(manifest, definitions())
+    };
+    let first = worker("first.pid");
+    until_serving(&database).await;
+    let class = registered_class(&database).await;
+    let (number, _first_start) = newest_worker(&database).await.expect("the first worker");
+    lose_the_registration(&database, number).await;
+
+    let second = worker("second.pid");
+    until("the second worker registers", BOOT_WAIT, || async {
+        newest_worker(&database).await.is_some()
+    })
+    .await;
+    let of_the_second = newest_worker(&database).await;
+    assert_eq!(of_the_second.map(|(worker_id, _)| worker_id), Some(number));
+    until("the first worker stops itself", BOOT_WAIT, || async {
+        first.has_self_stopped()
+    })
+    .await;
+    // In a process of its own the exit would follow. Here its stop runs to the end.
+    first.request_stop();
+    until("the first worker ended", BOOT_WAIT, || async {
+        first.has_ended()
+    })
+    .await;
+
+    assert!(!second.has_self_stopped() && !second.has_ended());
+    assert_eq!(newest_worker(&database).await, of_the_second, "it lives on");
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let run =
+        send_attempts_when_open(&pool, super::tests::TASK_NAME, class, br#"{"n":1}"#, 1).await;
+    let record = tokio::time::timeout(BOOT_WAIT, ended_run(&pool, run))
+        .await
+        .expect("the second worker runs the task");
+    assert_eq!(record.outcome, RunEndKind::Completed);
+    let _stopped = second.stop().await;
+    pool.close();
+    database.drop().await;
+}
+
 /// The begun work of a dead worker ends at the end of its settle span, and does
 /// not wait for the regular recovery turn after it. The turns are 8 s apart: the
 /// first one finds the dead worker, its settle span of 1 s ends after it, and the

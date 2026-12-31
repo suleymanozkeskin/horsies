@@ -284,12 +284,12 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
-- **Two workers never share a worker number after a failover.** A failover to a
-  standby that did not have the registration of a worker could give its number to
-  another process. Both then wrote their beats into one row, and each could release or
-  stop the work of the other. A worker whose registration is lost now stops itself at
-  its next beat, with exit code 5, and its supervisor starts it again under a new
-  number. No write of a worker about itself touches the row of another process.
+- **A worker whose registration a failover lost stops itself at its next beat.** The
+  new primary can give the number of that worker to another process. Both then wrote
+  their beats into one row and went on under one number, and each could release or stop
+  the work of the other. The worker with the lost registration now ends with exit code
+  5 at its next beat, and its supervisor starts it again under a new number. Until that
+  beat its beats, its releases and its stop leave the other process alone.
   The process that has the number now ends the work that the other one left under it.
 - **A worker that stops right after a failover gives back its lost wake-ups.** When
   the new primary did not have the end of a workflow wake-up, and the worker got its
