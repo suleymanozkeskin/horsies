@@ -31,6 +31,8 @@
 use std::fmt;
 use std::time::Duration;
 
+use perennial_core_model::core::config::connection_text_mask::{is_scheme, mask_database_url};
+
 use super::environment::{variable_rule, ConnectionEnvironment, EnvironmentPassword, VariableRule};
 use super::tls::{
     ClientFile, RootCertificates, SslMode, SslModeSource, TlsNegotiation, TlsPolicyError,
@@ -98,7 +100,7 @@ const NOT_SUPPORTED_PARAMETERS: &[&str] = &[
     "oauth_scope",
 ];
 
-/// A connection URL with its password masked, for errors and logs.
+/// A connection URL with its password masked ([`mask_database_url`]), for errors and logs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MaskedUrl(String);
 
@@ -234,7 +236,9 @@ pub enum HostOrder {
 }
 
 /// A parsed connection URL. Only [`parse_connection_url`] builds it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `Debug` shows only the masked URL: a password with an unencoded `@` or `/` leaves a part of
+/// itself in the host or in the database.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ConnectionSettings {
     endpoints: Vec<Endpoint>,
     user: UserName,
@@ -248,6 +252,12 @@ pub struct ConnectionSettings {
     channel_binding: ChannelBindingPolicy,
     host_order: HostOrder,
     masked_url: MaskedUrl,
+}
+
+impl fmt::Debug for ConnectionSettings {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "ConnectionSettings({})", self.masked_url)
+    }
 }
 
 impl ConnectionSettings {
@@ -486,31 +496,18 @@ pub fn parse_connection_url(
             limit: MAX_URL_BYTES,
         });
     }
-    let (scheme, rest) = split_scheme(text)?;
-    let parts = split_parts(rest);
+    let parts = split_parts(after_scheme(text)?);
     let credentials = parse_userinfo(parts.userinfo)?;
     let authority_hosts = parse_hostspec(parts.hostspec)?;
     let path_database = decode_text(parts.path, &UrlComponent::Database)?;
-    let query = parse_query(parts.query)?;
-    let masked_url = MaskedUrl(format!(
-        "{scheme}://{}{}{}{}",
-        masked_userinfo(parts.userinfo),
-        parts.hostspec,
-        parts.path_with_slash,
-        query.masked,
-    ));
-    let named = set_parameters(
-        &credentials,
-        &authority_hosts,
-        &path_database,
-        &query.parameters,
-    );
+    let parameters = parse_query(parts.query)?;
+    let named = set_parameters(&credentials, &authority_hosts, &path_database, &parameters);
     let settings = assemble(
         credentials,
         authority_hosts,
         path_database,
-        query.parameters,
-        masked_url,
+        parameters,
+        MaskedUrl(mask_database_url(text)),
     )?;
     check_environment(environment, &named, &settings.password)?;
     Ok(settings)
@@ -623,23 +620,18 @@ fn check_environment(
 struct UrlParts<'a> {
     userinfo: Option<&'a str>,
     hostspec: &'a str,
-    /// The path as written, with its leading `/` (empty when absent).
-    path_with_slash: &'a str,
     /// The path without its leading `/`.
     path: &'a str,
     query: Option<&'a str>,
 }
 
-fn split_scheme(text: &str) -> Result<(&str, &str), UrlError> {
+/// The text after the `://` of an accepted scheme.
+fn after_scheme(text: &str) -> Result<&str, UrlError> {
     let Some((scheme, rest)) = text.split_once("://") else {
         return Err(UrlError::NotAUrl);
     };
-    let looks_like_scheme = !scheme.is_empty()
-        && scheme
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || "+-.".contains(character));
-    match (ACCEPTED_SCHEMES.contains(&scheme), looks_like_scheme) {
-        (true, _) => Ok((scheme, rest)),
+    match (ACCEPTED_SCHEMES.contains(&scheme), is_scheme(scheme)) {
+        (true, _) => Ok(rest),
         (false, true) => Err(UrlError::UnsupportedScheme {
             scheme: scheme.to_owned(),
         }),
@@ -664,19 +656,8 @@ fn split_parts(rest: &str) -> UrlParts<'_> {
     UrlParts {
         userinfo,
         hostspec,
-        path_with_slash,
         path,
         query,
-    }
-}
-
-fn masked_userinfo(userinfo: Option<&str>) -> String {
-    match userinfo {
-        None => String::new(),
-        Some(userinfo) => match userinfo.split_once(':') {
-            Some((user, _password)) => format!("{user}:***@"),
-            None => format!("{userinfo}@"),
-        },
     }
 }
 
@@ -815,20 +796,10 @@ struct QueryParameters {
     load_balance_hosts: Option<String>,
 }
 
-struct ParsedQuery {
-    parameters: QueryParameters,
-    /// `?` and the query as written, with the `password` value masked; empty
-    /// when the URL has no query.
-    masked: String,
-}
-
-fn parse_query(query: Option<&str>) -> Result<ParsedQuery, UrlError> {
+fn parse_query(query: Option<&str>) -> Result<QueryParameters, UrlError> {
     let mut parameters = QueryParameters::default();
     let Some(query) = query else {
-        return Ok(ParsedQuery {
-            parameters,
-            masked: String::new(),
-        });
+        return Ok(parameters);
     };
     let pieces: Vec<&str> = query.split('&').filter(|piece| !piece.is_empty()).collect();
     if pieces.len() > MAX_QUERY_PARAMETERS {
@@ -837,7 +808,6 @@ fn parse_query(query: Option<&str>) -> Result<ParsedQuery, UrlError> {
             limit: MAX_QUERY_PARAMETERS,
         });
     }
-    let mut masked_pieces = Vec::with_capacity(pieces.len());
     for (index, piece) in pieces.iter().enumerate() {
         let Some((raw_name, raw_value)) = piece.split_once('=') else {
             return Err(UrlError::MalformedParameter {
@@ -845,16 +815,9 @@ fn parse_query(query: Option<&str>) -> Result<ParsedQuery, UrlError> {
             });
         };
         let name = decode_text(raw_name, &UrlComponent::ParameterName)?;
-        masked_pieces.push(match name.as_str() {
-            "password" => "password=***".to_owned(),
-            _ => (*piece).to_owned(),
-        });
         store_parameter(&mut parameters, &name, raw_value)?;
     }
-    Ok(ParsedQuery {
-        parameters,
-        masked: format!("?{}", masked_pieces.join("&")),
-    })
+    Ok(parameters)
 }
 
 fn store_parameter(
@@ -1205,6 +1168,7 @@ mod tests {
     use super::*;
     use crate::db::environment::{EnvironmentPassword, HomeDirectory};
     use crate::db::tls::{AttemptOrder, FileRoots, StrictRoots, TlsMode};
+    use perennial_core_model::core::config::connection_text_mask::SHOWN_PARAMETERS;
 
     fn environment_with(
         variables: Vec<&'static str>,
@@ -1496,6 +1460,36 @@ mod tests {
             "postgres://h/d?user=u&password=***&application_name=a",
         );
         assert!(!format!("{settings:?}").contains("secret"));
+    }
+
+    /// The parser reads these texts as another host, port or database, as libpq does. The
+    /// masked URL and the `Debug` form show no part of the password all the same.
+    #[test]
+    fn a_password_that_is_not_encoded_stays_hidden_in_the_parsed_settings() {
+        for text in [
+            "postgresql://u:p@secret@h/d",
+            "postgresql://u:12/secret@h/d",
+        ] {
+            let settings = parse(text).expect("the parser accepts it");
+            assert_eq!(settings.masked_url().as_str(), "postgresql://u:***@h/d");
+            assert!(!format!("{settings:?}").contains("secret"), "{text}");
+        }
+    }
+
+    /// The mask hides each parameter that it does not know. So a parameter that the parser
+    /// accepts must stand in its list.
+    #[test]
+    fn the_mask_shows_each_parameter_that_the_parser_accepts() {
+        for name in SHOWN_PARAMETERS {
+            let stored = store_parameter(&mut QueryParameters::default(), name, "1");
+            assert_eq!(stored, Ok(()), "{name}");
+        }
+        let text = "postgresql:///?host=h&port=5432&user=u&dbname=d&application_name=a&options=o\
+                    &connect_timeout=3&sslmode=verify-full&sslrootcert=r&sslcert=c&sslkey=k\
+                    &sslnegotiation=postgres&channel_binding=prefer&target_session_attrs=any\
+                    &load_balance_hosts=random";
+        let settings = parse(text).expect("every parameter but the password");
+        assert_eq!(settings.masked_url().as_str(), text);
     }
 
     #[test]

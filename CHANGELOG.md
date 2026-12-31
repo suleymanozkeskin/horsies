@@ -196,6 +196,10 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- A connection error or a log line could show a part of a database password that
+  held an `@` or a `/` without its percent-encoding. The masked text now hides
+  the whole password in every form of a connection text. Such a URL is still
+  wrong: write `%40` and `%2F`.
 - **Behind a transaction pooler, a session setting of a database step no longer
   reaches a later statement of Perennial.** A body that ran
   `SET synchronous_commit = off` left the value on the shared server session. The
