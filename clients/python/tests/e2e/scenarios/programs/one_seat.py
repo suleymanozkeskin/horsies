@@ -82,7 +82,7 @@ def program(mode: Mode) -> Program:
             ledger.apply_effect('step', key, facts_of(attempt))
             return perennial.Ok(Stepped(run=value.run, number=value.number))
 
-        @perennial.durable_function('mod04_chain3', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('mod04_chain3', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         def chain3(ctx: perennial.WorkflowContext, value: ChainIn) -> perennial.WorkflowResult[Chained]:
             for number in range(1, STEPS_PER_RUN + 1):
                 match ctx.run_step(work, StepIn(run=value.run, number=number)):
@@ -102,7 +102,7 @@ def program(mode: Mode) -> Program:
             await ledger.apply_effect_async('step', key, facts_of(attempt))
             return perennial.Ok(Stepped(run=value.run, number=value.number))
 
-        @perennial.durable_function('mod04_chain3', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('mod04_chain3', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         async def chain3(ctx: perennial.AsyncWorkflowContext, value: ChainIn) -> perennial.WorkflowResult[Chained]:
             for number in range(1, STEPS_PER_RUN + 1):
                 match await ctx.run_step(work, StepIn(run=value.run, number=number)):

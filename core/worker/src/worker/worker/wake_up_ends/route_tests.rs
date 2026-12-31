@@ -28,12 +28,15 @@ use crate::worker::claim_pass::{
 };
 use crate::worker::executor::slots::WakeUpSettlement;
 use crate::worker::finalize_batch::CloseReport;
+use crate::worker::from_manifest::write_own_stop_past_lost_ends;
 use crate::worker::held_ends::{
     test_held_ends, test_held_ends_watched, HeldEnds, HELD_ENDS_BYTE_BOUND,
 };
+use crate::worker::own_stop::OwnStopWrite;
 use crate::worker::probation::{ChildExitTrigger, WakeUpOccupantFacts};
 use crate::worker::recovery::ReaperPassOptions;
 use crate::worker::relay::AppOutboxRelays;
+use crate::worker::worker::lost_ends::LostEndRule;
 use crate::worker::worker::{
     ChildExitInput, ExitedWakeUp, WorkerCoordinator, WorkerCoordinatorConfig,
 };
@@ -55,6 +58,7 @@ use perennial_core_store::broker::pools::{
     open_pools_for_test_url, session_core_pool_for_test_url,
 };
 use perennial_core_store::broker::terminalization::EndBatchOptions;
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::test_support::LogCapture;
 use perennial_core_store::workflow_engine::lifecycle::{CommandAnswer, WorkflowRunCommandAction};
 use perennial_core_store::workflow_engine::start::{
@@ -91,25 +95,28 @@ pub(in crate::worker::worker) async fn fixture() -> GraphTestHarness {
 }
 
 /// The worker of `h`, which serves every version on every wake-up route.
-pub(super) fn coordinator(h: &GraphTestHarness) -> WorkerCoordinator {
-    coordinator_holding_in(h, test_held_ends())
+pub(super) async fn coordinator(h: &GraphTestHarness) -> WorkerCoordinator {
+    coordinator_holding_in(h, test_held_ends()).await
 }
 
 /// [`coordinator`] whose metrics are those of `watched`.
-fn watched_coordinator(h: &GraphTestHarness, watched: &WatchedTelemetry) -> WorkerCoordinator {
+async fn watched_coordinator(
+    h: &GraphTestHarness,
+    watched: &WatchedTelemetry,
+) -> WorkerCoordinator {
     let seat = NonZeroUsize::MIN;
     let held_ends = test_held_ends_watched(seat, HELD_ENDS_BYTE_BOUND, watched.telemetry.clone());
-    coordinator_holding_in(h, held_ends)
+    coordinator_holding_in(h, held_ends).await
 }
 
 /// [`coordinator`] with the held end store `held_ends`.
-fn coordinator_holding_in(h: &GraphTestHarness, held_ends: HeldEnds) -> WorkerCoordinator {
-    coordinator_claiming(h, held_ends, ClaimLimit::from_constant(1))
+async fn coordinator_holding_in(h: &GraphTestHarness, held_ends: HeldEnds) -> WorkerCoordinator {
+    coordinator_claiming(h, held_ends, ClaimLimit::from_constant(1)).await
 }
 
 /// [`coordinator`] with the held end store `held_ends`, which claims at most
 /// `claim_limit` wake-ups in one turn.
-pub(in crate::worker::worker) fn coordinator_claiming(
+pub(in crate::worker::worker) async fn coordinator_claiming(
     h: &GraphTestHarness,
     held_ends: HeldEnds,
     claim_limit: ClaimLimit,
@@ -122,11 +129,12 @@ pub(in crate::worker::worker) fn coordinator_claiming(
         claim_limit,
         RegisteredWorkflowVersions::from_ids(served),
     )
+    .await
 }
 
 /// [`coordinator_claiming`] that claims on every wake-up route and serves only
 /// the versions `served`.
-fn coordinator_serving(
+async fn coordinator_serving(
     h: &GraphTestHarness,
     held_ends: HeldEnds,
     claim_limit: ClaimLimit,
@@ -140,7 +148,11 @@ fn coordinator_serving(
         open_pools_for_test_url(h.db.url()),
         AppOutboxRelays::none(),
         WorkerCoordinatorConfig {
-            worker_id: h.ids.worker_id,
+            registration: perennial_core_store::test_support::registries::registration_of(
+                &h.pool,
+                h.ids.worker_id,
+            )
+            .await,
             routes: Vec::new(),
             isolated_routes: HashMap::new(),
             registered_bodies: RegisteredTaskBodies::default(),
@@ -258,7 +270,7 @@ pub(super) async fn stop(worker: WorkerCoordinator, h: GraphTestHarness) {
 #[tokio::test]
 async fn a_run_with_its_own_start_priority_is_claimed_again_after_the_death_of_its_child() {
     let h = fixture().await;
-    let worker = coordinator(&h);
+    let worker = coordinator(&h).await;
     let run = start_with_its_own_priority(&h).await;
     let first = next_wake_up(&worker).await.expect("the first wake-up");
     assert_eq!(
@@ -286,7 +298,7 @@ async fn a_run_with_its_own_start_priority_is_claimed_again_after_the_death_of_i
 #[tokio::test]
 async fn the_wake_up_after_a_crash_in_a_version_move_runs_the_code_of_the_new_version() {
     let h = fixture().await;
-    let worker = coordinator(&h);
+    let worker = coordinator(&h).await;
     let run = h.start_graph(FLOW, 1, b"{}").await;
     let moved = h
         .command(run, WorkflowRunCommandAction::MoveToVersion { version: 2 })
@@ -350,7 +362,7 @@ async fn begun_of(h: &GraphTestHarness, wake_up: &PreparedBegunWakeUp) -> BegunW
 #[tokio::test]
 async fn the_record_of_a_wake_up_that_died_with_its_child_counts_the_steps_that_it_recorded() {
     let h = fixture().await;
-    let worker = coordinator(&h);
+    let worker = coordinator(&h).await;
     for (occupants_done, seat_end) in [
         (0, SeatEndCode::CrashedAloneInFreshChildProcess),
         (1, SeatEndCode::LostInReusedChildProcess),
@@ -395,7 +407,7 @@ async fn the_record_of_a_wake_up_that_died_with_its_child_counts_the_steps_that_
 async fn the_reconcile_adds_the_steps_of_a_wake_up_that_it_releases_to_the_metric() {
     let h = fixture().await;
     let watched = WatchedTelemetry::new();
-    let worker = watched_coordinator(&h, &watched);
+    let worker = watched_coordinator(&h, &watched).await;
     let run = h.start_graph(FLOW, 1, b"{}").await;
     let wake_up = next_wake_up(&worker).await.expect("the wake-up");
     h.record_two_values_and_die(&begun_of(&h, &wake_up).await)
@@ -427,6 +439,93 @@ async fn the_reconcile_adds_the_steps_of_a_wake_up_that_it_releases_to_the_metri
     stop(worker, h).await;
 }
 
+/// The rule of the lost ends of the worker of `h`, as its present registration has it.
+async fn own_rule(h: &GraphTestHarness) -> LostEndRule {
+    LostEndRule {
+        booted_at: registration_of(&h.pool, h.ids.worker_id).await.booted_at,
+        confirm_after: Duration::from_secs(5),
+        look_every: Duration::from_secs(150),
+    }
+}
+
+/// The worker that the entry of `run` names, and how its last wake-up ended.
+async fn claim_and_end_of(h: &GraphTestHarness, run: Uuid) -> (Option<i32>, Option<i16>) {
+    let row =
+        h.db.client()
+            .query_one(
+                "SELECT q.worker_id, w.ended_how \
+                 FROM perennial.perennial_wake_up_queue q \
+                 LEFT JOIN perennial.perennial_workflow_run_wake_ups w \
+                   ON w.workflow_run_id = q.workflow_run_id \
+                 WHERE q.workflow_run_id = $1",
+                &[&run],
+            )
+            .await
+            .expect("the entry of the run");
+    (row.get(0), row.get(1))
+}
+
+/// A failover lost the end of a wake-up, and the worker stops before its listener is back:
+/// no reconcile ran. The stop releases the wake-up, so the run is due at once, and the row
+/// of the worker gets its stop. The reaper has nothing to wait for.
+#[tokio::test]
+async fn the_stop_releases_a_wake_up_whose_end_a_failover_lost_and_then_writes_itself() {
+    let h = fixture().await;
+    let worker = coordinator(&h).await;
+    let run = h.start_graph(FLOW, 1, b"{}").await;
+    let wake_up = next_wake_up(&worker).await.expect("the wake-up");
+    let _begun = begun_of(&h, &wake_up).await;
+    let own = own_rule(&h).await;
+    let first = worker.write_own_stop().await;
+    assert!(matches!(first, OwnStopWrite::NotMatched), "{first:?}");
+
+    let stopped = write_own_stop_past_lost_ends(&worker, own).await;
+
+    assert!(
+        matches!(stopped, OwnStopWrite::Written { .. }),
+        "{stopped:?}"
+    );
+    let not_held = SeatEndCode::NotHeldByWorker.to_db_code();
+    assert_eq!(claim_and_end_of(&h, run).await, (None, Some(not_held)));
+    stop(worker, h).await;
+}
+
+/// The new primary gave the number of the worker to another process: the wake-ups of that
+/// registration are not the ones of this worker. Neither the look after a reconnect of the
+/// listener nor the stop releases one.
+#[tokio::test]
+async fn no_reconcile_releases_a_wake_up_of_another_registration_of_the_number() {
+    let h = fixture().await;
+    let worker = coordinator(&h).await;
+    let run = h.start_graph(FLOW, 1, b"{}").await;
+    let wake_up = next_wake_up(&worker).await.expect("the wake-up");
+    let _begun = begun_of(&h, &wake_up).await;
+    let own = own_rule(&h).await;
+    let _updated =
+        h.db.client()
+            .execute(
+                "UPDATE perennial.perennial_workers \
+                 SET booted_at = booted_at + interval '1 microsecond' WHERE worker_id = $1",
+                &[&h.ids.worker_id],
+            )
+            .await
+            .expect("register the number again");
+
+    let reconciled = worker
+        .reconcile_claimed_wake_ups(&HashSet::new())
+        .await
+        .expect("the reconcile");
+    assert_eq!(reconciled.released_unhosted, 0, "after a reconnect");
+    let stopped = write_own_stop_past_lost_ends(&worker, own).await;
+
+    assert!(matches!(stopped, OwnStopWrite::NotMatched), "{stopped:?}");
+    assert_eq!(
+        claim_and_end_of(&h, run).await,
+        (Some(h.ids.worker_id), None)
+    );
+    stop(worker, h).await;
+}
+
 /// A claim turn that gives back a wake-up of a version that the worker does
 /// not serve logs one line with the version, and begins nothing.
 #[tokio::test]
@@ -440,7 +539,8 @@ async fn a_released_wake_up_of_a_version_that_the_worker_does_not_serve_is_logge
         test_held_ends(),
         ClaimLimit::from_constant(1),
         RegisteredWorkflowVersions::from_ids([other_version]),
-    );
+    )
+    .await;
     let capture = LogCapture::new();
     let logged = {
         let _default = capture.set_default();

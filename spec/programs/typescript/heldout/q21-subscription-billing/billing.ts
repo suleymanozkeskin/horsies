@@ -7,6 +7,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunDeadline,
   WorkflowRunId,
   check,
   defineDurableFunction,
@@ -215,7 +216,7 @@ export const customerSubscription = defineDurableFunction({
   output: subscriptionEndSchema,
   execution: "SHARED_ASYNC",
   // Runs open longer than 5 years end DEADLINE_PASSED automatically.
-  deadline: Duration.days(FIVE_YEARS_DAYS),
+  deadline: RunDeadline.after(Duration.days(FIVE_YEARS_DAYS)),
   queue: billingQueue,
   retention: billingRetention,
   signals: [signupSignal, planChangedSignal, cancelSubscriptionSignal],

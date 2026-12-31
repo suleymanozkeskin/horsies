@@ -123,6 +123,16 @@ marked **Breaking** below.
   crate awaits, so that its body is compiled in one crate only.
 
 ### Changed
+- **Breaking: TypeScript: a durable body cannot hide a call that the client refuses.** A `ctx`
+  call with an unknown option, with a length that has a part below one microsecond, or with
+  another argument that it does not take quarantines the run with `WORKFLOW_CODE_RAISED`,
+  also when the body catches the error. Before, the step or the sleep did not run, and the
+  run could end `COMPLETED`.
+- **Breaking: TypeScript: `app.inTransaction` refuses a connection that already has an open
+  transaction**, with a `PerennialDefect` before `BEGIN`. Before, the call gave `COMMITTED`,
+  and its `COMMIT` also committed what the program wrote on the connection before the call.
+  Put those statements in the body. A driver that does not report its transaction status
+  gets two more round trips for each call.
 - **Breaking: the web UI refuses a frame on another origin and scripts that are not
   its own.** Each answer has a content security policy, `X-Frame-Options:
   SAMEORIGIN`, `X-Content-Type-Options: nosniff` and `Referrer-Policy:
@@ -137,6 +147,9 @@ marked **Breaking** below.
   argument `access`; 0.9.0 served every request. `WebAccess.checked_by(rule)` asks
   an async rule of the app for each read and each command, and the rule gives
   `NO_ACCESS`, `VIEW` or `VIEW_AND_COMMAND`.
+  A rule that cannot decide gives `Err(AccessRuleFailed(cause))` (TypeScript
+  `err({ cause })`, Rust `Err(AccessRuleFailed { cause })`): the caller gets HTTP 503
+  and the new code `ACCESS_RULE_FAILED`, and only the log gets the cause.
   `WebAccess.open_to_every_caller(hosts=[...])` serves each caller under the host
   names that it lists, and answers another `Host` with HTTP 421 and the new code
   `HOST_NOT_SERVED`, so that a page of another site cannot read a web UI on
@@ -202,6 +215,16 @@ marked **Breaking** below.
   gauge above 60 s for 1 minute), and an alert or a dashboard of your own on the
   gauge, now also fire when the sequencer moves groups more slowly than they are
   written: the new meaning reports a fault that 0.9.0 hid.
+- **Breaking: the deadline of a workflow has one form in the three clients.** A
+  definition takes `RunDeadline.after(length)` or `RunDeadline.NO_DEADLINE`
+  (Python, TypeScript). `deadline=timedelta(...)`, `None`, a bare `Duration` and
+  `null` on a definition are refused. Rust keeps its enum `RunDeadline`.
+- **Breaking: no start can ask for no deadline.** A start takes a length, or
+  nothing for the deadline of its version. In Python, `deadline=None` on a start
+  is refused: it gave the deadline of the version, and could be read as no
+  deadline. In Rust, `.deadline(..)` of a call takes a `Duration`, before a
+  `RunDeadline`. So a run of a workflow with a `WAIT` run limit always has a
+  deadline.
 - **Breaking: `Cluster(stored_value_limit_bytes=n)` is now
   `Cluster(stored_value_limit=StoredValueLimit.at_most_bytes(n))`.** TypeScript:
   `storedValueLimitBytes: n` is now
@@ -325,6 +348,63 @@ marked **Breaking** below.
   `DURATION_NOT_WHOLE_MICROSECONDS` in both; the config gave `VALUE_OUT_OF_BOUND`.
 - **`ctx.new_segment::<Self>(input)` compiles** in a Rust workflow. The macro wrote
   `Self` after the impl, where it has no meaning.
+- **Breaking: a cancel of a task run that it does not find gives the reason of the
+  absence.** `app.cancel` gave `RUN_NOT_FOUND`, whose retry is `NEVER`, also when the
+  id window of the run was still open. A transaction of a caller could then commit the
+  run after the caller stopped, and the run ran with no cancel. The cancel now reads the
+  reason, as every read does: `RUN_NOT_FOUND_MAY_STILL_COMMIT` for an open window,
+  `RUN_NOT_FOUND` for a closed one, and `RUN_DROPPED_BY_RETENTION` or
+  `RUN_DROPPED_OUTSIDE_RETENTION` for a run that is gone. A cancel of the task run of
+  an inline step or a database step whose body runs gives
+  `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN` with its workflow run, as for every other step;
+  it gave `RUN_NOT_FOUND`. 0.9.0 has these faults.
+- **A type plan of the Python client refuses a dataclass whose class is not a class.**
+  The native plan read the type slots of the object that its descriptor named as the
+  class, before any check that it is one. For another object, such as an instance of the
+  dataclass, it read memory outside that object and could later call an address from
+  there. `perennial._core.TypePlan` now gives a `TypeError` for it.
+- **A child process of a Python worker makes no file object of a descriptor number
+  that is not open.** The child keeps its socket open for the drain of its log through
+  a duplicate. It made that duplicate from a `UnixStream` of the number that it got,
+  and the standard library allows that only for an open descriptor. The child now asks
+  the OS for the duplicate (`F_DUPFD_CLOEXEC`), which refuses a number with no
+  descriptor.
+- **A worker start that adds a cap to a queue or to the cluster can no longer
+  deadlock with running work.** The registration locked the task names before the
+  running attempts of the queue, and the attempts queue by queue. The end of an attempt
+  takes both in the other order, and an end batch takes its attempts by their ids, so
+  PostgreSQL could end one of the two transactions (`40P01`). The registration now
+  makes its new caps first, and locks the running attempts and wake-ups of all of them
+  in the order of their ids. A cap that is stored already changes last, as before.
+- **A worker registers again when PostgreSQL rolled its registration back for a
+  deadlock (`40P01`) or a serialization failure (`40001`).** Before, the start ended
+  with the exit code 4. The repeats follow the waits of the database connect at a
+  start: at most 16, with waits from 0.5 s to 30 s. Nothing of a rolled-back
+  registration is stored, so a repeat is safe. A registration whose reply was lost is
+  not repeated.
+- **The Python encoder reads no freed value when a time zone changes the object that it
+  encodes.** The `tzinfo` of a `datetime` or `time` field can run code of its own that
+  replaces or removes a later attribute of the same dataclass. The process could crash or
+  store wrong bytes. The encode now writes the values that it read before the first field.
+- **The native module of the Python client declares that it needs the GIL.** A build from
+  source for a free-threaded interpreter said the opposite. Such an interpreter now turns
+  the GIL on when it imports the module, and it gives a `RuntimeWarning`.
+- **A worker whose registration a failover lost stops itself at its next beat.** The
+  new primary can give the number of that worker to another process. Both then wrote
+  their beats into one row and went on under one number, and each could release or stop
+  the work of the other. The worker with the lost registration now ends with exit code
+  5 at its next beat, and its supervisor starts it again under a new number. Until that
+  beat its beats, its releases and its stop leave the other process alone.
+  It also claims no task and no workflow wake-up under that number, and it does not
+  write its own declaration of queues, tasks and schedules over that of the other
+  process.
+  The process that has the number now ends the work that the other one left under it.
+- **A worker that stops right after a failover gives back its lost wake-ups.** When
+  the new primary did not have the end of a workflow wake-up, and the worker got its
+  stop before it had looked at the new primary, the wake-up stayed claimed. The
+  workflow then went on only when the worker was declared dead, 185 seconds later with
+  the default times. The stop now releases such a wake-up, and the workflow goes on
+  at once.
 - **A TypeScript value codec can write each value into one buffer that it keeps.** Perennial
   copies the answer of `encode` and `decode` before the codec can run again. Before, a call
   could store the bytes of another call when a codec used its output buffer again. The same

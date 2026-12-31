@@ -179,7 +179,7 @@ async def _int_db_batch_step(tx: perennial.AsyncCallerTransaction, base: int) ->
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _int_simple_flow(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[int]:
@@ -193,7 +193,7 @@ async def _int_simple_flow(ctx: perennial.AsyncWorkflowContext, x: int) -> peren
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _int_parallel_steps_flow(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[int]:
@@ -216,7 +216,7 @@ async def _int_parallel_steps_flow(ctx: perennial.AsyncWorkflowContext, x: int) 
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
     patches=(PATCH_V2,),
 )
@@ -237,7 +237,7 @@ async def _int_replay_flow(ctx: perennial.AsyncWorkflowContext, seed: str) -> pe
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
     signals=(_PingSig, _TightSig),
 )
@@ -263,7 +263,7 @@ async def _int_signal_flow(ctx: perennial.AsyncWorkflowContext, mode: str) -> pe
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _int_end_request_flow(ctx: perennial.AsyncWorkflowContext, tag: str) -> perennial.WorkflowResult[str]:
@@ -279,7 +279,7 @@ async def _int_end_request_flow(ctx: perennial.AsyncWorkflowContext, tag: str) -
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
     max_steps_per_segment=5,
 )
@@ -303,7 +303,7 @@ _SEGMENT_REFUSALS_SEEN: list[str] = []
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _int_segment_refusal_flow(ctx: perennial.AsyncWorkflowContext, remaining: int) -> perennial.WorkflowResult[int]:
@@ -327,7 +327,7 @@ _CMD_FLOW_FAIL: dict[str, bool] = {'crash': False}
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _int_cmd_flow(ctx: perennial.AsyncWorkflowContext, mode: str) -> perennial.WorkflowResult[str]:
@@ -342,7 +342,7 @@ async def _int_cmd_flow(ctx: perennial.AsyncWorkflowContext, mode: str) -> peren
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _int_db_batch_flow(ctx: perennial.AsyncWorkflowContext, base: int) -> perennial.WorkflowResult[list[str]]:
@@ -356,7 +356,7 @@ async def _int_db_batch_flow(ctx: perennial.AsyncWorkflowContext, base: int) -> 
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
     end_hooks=(perennial.EndHook.task(_int_end_hook, start_within=timedelta(minutes=5)),),
     check_inputs=(3,),

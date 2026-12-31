@@ -145,14 +145,14 @@ def program(mode: Mode) -> Program:
     graph_execution = perennial.Execution.SHARED if mode is Mode.ISOLATED else perennial.Execution.ISOLATED
 
     @perennial.graph(
-        'que01_report_graph', version=1, execution=graph_execution, deadline=WORKFLOW_DEADLINE, check_inputs=(RunIn(label='check'),)
+        'que01_report_graph', version=1, execution=graph_execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=(RunIn(label='check'),)
     )
     def report_graph(g: perennial.GraphBuilder, value: RunIn) -> perennial.GraphEnd[Stepped]:
         first = g.task('first', report_task, StepIn(key=f'{value.label}-1'))
         second = g.task('second', report_task, StepIn(key=f'{value.label}-2'))
         return g.end(output=second, completes_when=perennial.AllOf(first, second))
 
-    @perennial.durable_function('que01_sweep', version=1, execution=thread, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('que01_sweep', version=1, execution=thread, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     def sweep(ctx: perennial.WorkflowContext, value: RunIn) -> perennial.WorkflowResult[Ran]:
         steps = [
             ctx.start_step(bulk_step, StepIn(key=f'p{priority}'), priority=priority) for priority in SWEEP_PRIORITIES
@@ -161,7 +161,7 @@ def program(mode: Mode) -> Program:
         return perennial.Ok(Ran(label=value.label, detail=','.join(ends)))
 
     @perennial.durable_function(
-        'que01_rush', version=1, execution=thread, deadline=WORKFLOW_DEADLINE, other_targets=(report_graph,)
+        'que01_rush', version=1, execution=thread, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), other_targets=(report_graph,)
     )
     def rush(ctx: perennial.WorkflowContext, value: RunIn) -> perennial.WorkflowResult[Ran]:
         steps = [ctx.start_step(urgent_step, StepIn(key=f'u{n}')) for n in range(1, URGENT_STEPS + 1)]
@@ -169,18 +169,18 @@ def program(mode: Mode) -> Program:
         ends = [describe(outcome) for outcome in ctx.wait_all_list([*steps, child])]
         return perennial.Ok(Ran(label=value.label, detail=','.join(ends)))
 
-    @perennial.durable_function('que01_pause_watch', version=1, execution=thread, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('que01_pause_watch', version=1, execution=thread, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     def pause_watch(ctx: perennial.WorkflowContext, value: RunIn) -> perennial.WorkflowResult[Ran]:
         outcome = ctx.run_step(bulk_step, StepIn(key='paused'), start_by=perennial.FirstAttempt(PAUSE_START_BY))
         return perennial.Ok(Ran(label=value.label, detail=describe(outcome)))
 
-    @perennial.durable_function('que01_capped_fan', version=1, execution=thread, deadline=WORKFLOW_DEADLINE, queue=BULK)
+    @perennial.durable_function('que01_capped_fan', version=1, execution=thread, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), queue=BULK)
     def capped_fan(ctx: perennial.WorkflowContext, value: RunIn) -> perennial.WorkflowResult[Ran]:
         steps = [ctx.start_step(hold_bulk, StepIn(key=f'c{n}', gate=FAN_GATE)) for n in range(1, CAPPED_FAN_STEPS + 1)]
         ends = [describe(outcome) for outcome in ctx.wait_all_list(steps)]
         return perennial.Ok(Ran(label=value.label, detail=','.join(ends)))
 
-    @perennial.durable_function('que01_cluster_fan', version=1, execution=thread, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('que01_cluster_fan', version=1, execution=thread, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     def cluster_fan(ctx: perennial.WorkflowContext, value: RunIn) -> perennial.WorkflowResult[Ran]:
         urgent = [ctx.start_step(hold_urgent, StepIn(key=f'h{n}', gate=CLUSTER_GATE)) for n in range(1, CLUSTER_FAN_URGENT + 1)]
         bulk = [ctx.start_step(hold_bulk, StepIn(key=f'b{n}', gate=CLUSTER_GATE)) for n in range(1, CLUSTER_FAN_BULK + 1)]

@@ -56,6 +56,7 @@ import {
   implement,
   ok,
   Retention,
+  RunDeadline,
   type WorkflowResult,
 } from "perennial-engine";
 
@@ -71,7 +72,7 @@ export const review = defineDurableFunction({
   output: h.int(),
   errors: [Negative],
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
 });
 
@@ -89,7 +90,7 @@ export const pipeline = defineGraph({
   input: h.object({ n: h.int() }),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
 });
 
@@ -114,7 +115,7 @@ export const report = defineDurableFunction({
   input: h.object({ values: h.array(h.int()) }),
   output: h.object({ total: h.int(), failures: h.array(h.string()) }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(10),
+  deadline: RunDeadline.after(Duration.minutes(10)),
   retention: Retention.days(1),
 });
 

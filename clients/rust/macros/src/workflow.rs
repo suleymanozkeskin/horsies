@@ -2288,14 +2288,15 @@ mod tests {
 
     #[test]
     fn a_new_segment_of_self_names_the_type_of_the_impl_after_the_impl() {
-        for (target, written) in [("Self", "Pay"), ("Next<(Self, A)>", "Next < (Pay , A) >")] {
+        for (target, written) in [("Self", "Pay"), ("Next<(Self, A)>", "Next<(Pay,A)>")] {
             let text = expanded(&format!(
                 "impl DurableFunction for Pay {{ const NAME: &'static str = \"pay\"; async fn run(ctx: WorkflowContext, value: In) -> Out {{ ctx.new_segment::<{target}>(value) }} }}",
             ));
             let (_the_impl, after) = text
                 .split_once("assert_same_workflow")
                 .expect("the assertion");
-            assert!(after.contains(&format!("< {written} as")), "{after}");
+            let after: String = after.split_whitespace().collect();
+            assert!(after.contains(&format!("<{written}as::perennial::")), "{after}");
             assert!(!after.contains("Self"), "{after}");
         }
     }

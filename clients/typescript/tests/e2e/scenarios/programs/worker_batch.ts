@@ -16,6 +16,7 @@ import {
   implement,
   ok,
   outcomesOf,
+  RunDeadline,
   valuesOf,
   type Attempt,
   type Definitions as DefinitionsType,
@@ -222,7 +223,7 @@ export function program(mode: Mode): Program {
     }),
     output: h.object({ orderId: h.string(), items: h.array(h.string()) }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -274,7 +275,7 @@ export function program(mode: Mode): Program {
     output: h.object({ orderId: h.string(), approver: h.string() }),
     errors: [PackFailed, ApprovalExpired],
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Approved],
   });
@@ -384,7 +385,7 @@ export function program(mode: Mode): Program {
       failed: h.array(h.array(h.string())),
     }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

@@ -17,6 +17,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunDeadline,
 } from "../../perennial/src/index.ts";
 import type { NodeMethod, TargetMethod } from "../../perennial/src/check/body_rules.ts";
 import type { CallTarget, CallAmong, ContextTargetCall } from "../../perennial/src/check/body_scan.ts";
@@ -218,7 +219,7 @@ describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
     output: h.int(),
     execution: "SHARED_ASYNC",
     queue,
-    deadline: Duration.minutes(5),
+    deadline: RunDeadline.after(Duration.minutes(5)),
     retention: Retention.days(1),
   });
 
@@ -229,7 +230,7 @@ describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
     output: h.int(),
     execution: "SHARED_ASYNC",
     queue,
-    deadline: Duration.minutes(5),
+    deadline: RunDeadline.after(Duration.minutes(5)),
     retention: Retention.days(1),
     otherTargets: [targetTask],
   });

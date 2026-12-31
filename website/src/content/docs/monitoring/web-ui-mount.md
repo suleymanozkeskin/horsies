@@ -23,7 +23,7 @@ The mount needs `access`. It has two forms:
 
 | `access` | Who gets in |
 |----------|-------------|
-| `WebAccess.checked_by(rule)` | Your async rule answers for each read and each command: `WebAccessLevel.NO_ACCESS` (the answer is 403), `VIEW`, or `VIEW_AND_COMMAND`. It gets the method, the path below the mount, and the headers with lower-case names. When the rule raises, the caller gets nothing: the error goes to your ASGI server, which answers 500. |
+| `WebAccess.checked_by(rule)` | Your async rule answers for each read and each command with `Ok(level)`: `WebAccessLevel.NO_ACCESS` (the answer is 403), `VIEW`, or `VIEW_AND_COMMAND`. It gets the method, the path below the mount, and the headers with lower-case names. When the rule cannot decide, for example because a session store is down, it gives `Err(AccessRuleFailed(cause))`: the answer is 503 `ACCESS_RULE_FAILED`, the log gets the cause once, and the caller does not. An error that the rule raises is a defect of the rule, and the caller gets nothing: the error goes to your ASGI server, which answers 500. |
 | `WebAccess.open_to_every_caller(hosts=[...])` | Each caller that reaches the server. Use it for a server that checks its callers before the mount, or that only trusted callers reach. |
 
 - **`hosts` is the list of names under which the page is served**, such as `["ops.example.com"]` or `["localhost"]`, with no port. A request with another `Host`, or with none, gets 421 `HOST_NOT_SERVED`. Without this check, a page of another site in the browser of a person near the server can point its own name at the address of the server and read the web UI (DNS rebinding). A server that listens on `localhost` only needs the check too. Behind a proxy, list the name that the proxy puts in `Host`. `X-Forwarded-Host` is not read.
@@ -32,7 +32,70 @@ The mount needs `access`. It has two forms:
 - The page and its files hold no fact of a run, so the rule is not asked for them. A browser sends the cookies of the site with each call of the page, so a rule for people reads the session cookie of your site.
 - With `allow_commands=False` no caller gives a command, whatever `access` grants.
 
-## A FastAPI Site with a Bearer Token
+## A First Look on Your Machine
+
+This site shows the runs of [Getting Started](/perennial/quick-start/getting-started/) in a browser. It is open to each caller on your machine, and it gives no command. Install Perennial with its extra `web` (FastAPI and uvicorn):
+
+```bash
+uv add "perennial-engine[web]~=0.10.0"
+```
+
+`local_ops.py`, in the folder of Getting Started:
+
+<!-- check: skip partial -- uses tasks.py of Getting Started -->
+```python title="local_ops.py"
+import os
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from typing import cast
+
+from fastapi import FastAPI
+from perennial import AsyncPerennial, Database, Err, Ok, WebAccess
+from starlette.types import ASGIApp
+
+from tasks import DEFINITIONS
+
+
+def build_local_app() -> AsyncPerennial:
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
+
+
+local_app = build_local_app()
+
+
+@asynccontextmanager
+async def lifespan(site: FastAPI) -> AsyncGenerator[None]:
+    async with local_app:
+        yield
+
+
+site = FastAPI(lifespan=lifespan)
+web_ui = local_app.ops.web_ui(
+    access=WebAccess.open_to_every_caller(hosts=["localhost", "127.0.0.1"]),
+    allow_commands=False,
+)
+site.mount("/ops", cast(ASGIApp, web_ui))
+```
+
+```bash
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
+uv run uvicorn local_ops:site
+```
+
+Open `http://localhost:8000/ops/`. With the worker of Getting Started running, send the task again, and the page shows the run.
+
+- uvicorn listens on `127.0.0.1` by default, so no other machine reaches the site.
+- `hosts` lists the names under which the browser opens the page. The check ignores the port. Another name gets 421 `HOST_NOT_SERVED`.
+- `open_to_every_caller` gives each caller the level `VIEW_AND_COMMAND`. With `allow_commands=False` no caller gives a command.
+- Do not use this form on a server that other people reach. For that, use a rule: see the next section.
+
+## A Site for Scripts: a Bearer Token
+
+A browser sends no `Authorization` header, so the rule of this section serves scripts. A rule for people reads the session cookie of your site.
 
 The ops site below has no worker. It connects to the same database as the workers, and it uses the same `Definitions` as the workers (`tasks.py` of [Health Reads](/perennial/monitoring/health-reads/)).
 
@@ -68,12 +131,12 @@ def build_ops_app() -> AsyncPerennial:
 ops_app = build_ops_app()
 
 
-async def level_of(request: WebAccessRequest) -> WebAccessLevel:
+async def level_of(request: WebAccessRequest) -> Ok[WebAccessLevel]:
     """A caller with the token reads and gives commands. Another caller gets nothing."""
     given = request.headers.get("authorization", "").encode()
     if hmac.compare_digest(given, f"Bearer {OPS_TOKEN}".encode()):
-        return WebAccessLevel.VIEW_AND_COMMAND
-    return WebAccessLevel.NO_ACCESS
+        return Ok(WebAccessLevel.VIEW_AND_COMMAND)
+    return Ok(WebAccessLevel.NO_ACCESS)
 
 
 @asynccontextmanager
@@ -87,24 +150,24 @@ web_ui = ops_app.ops.web_ui(access=WebAccess.checked_by(level_of), allow_command
 site.mount("/ops", cast(ASGIApp, web_ui))
 ```
 
-- `level_of` is the rule. A caller without the token gets 403 `NOT_AUTHORIZED`, before the request reaches the database. A rule can also ask a session store: it is async.
+- `level_of` is the rule. A caller without the token gets 403 `NOT_AUTHORIZED`, before the request reaches the database. A rule can also ask a session store: it is async, and it gives `Err(AccessRuleFailed(cause))` when the store does not answer.
 - The UI has no WebSocket route. It closes each WebSocket request, and the rule is not asked.
 - `hmac.compare_digest` compares the token in constant time.
 - The `lifespan` opens the app at the start of the site and closes it at the end.
 - `web_ui` returns an `AsgiApp`. Its message type differs from the Starlette type `ASGIApp`, so `cast` states that it is an ASGI app for the type checker.
 
-Run the site with an ASGI server, for example `uvicorn ops_site:site`.
+Run the site with an ASGI server, with `DATABASE_URL` and `OPS_TOKEN` set: `uv run uvicorn ops_site:site`.
 
 ## Options of the Page
 
 | Argument | Effect |
 |----------|--------|
 | `trace_link=` | A `TraceLink`: it links the trace id in a task detail. `TraceLink.parse(text)` reads the template, an `http` or `https` URL with one `{trace_id}`, such as `https://traces.example.com/trace/{trace_id}`. It gives `Ok(link)`, or `Err(InvalidCall)` with the code `TEXT_FORM_MALFORMED` and the rule that does not hold. With no link the page shows the trace id as text. |
-| `style_sheet_url=` | Adds the style sheet at this URL to the page, after its own. The URL is a path of your site, or an `http` or `https` URL whose host is a name or an IPv4 address. Another URL is a `PerennialDefect` where the mount is made, because the browser would block it. |
+| `style_sheet_url=` | Adds the style sheet at this URL to the page, after its own. The URL is a path of your site, or an `http` or `https` URL whose host has only letters, digits, `.` and `-` (a name or an IPv4 address), with a port or none and no user name. A text that is empty, has a space at its start or end, a control character or a `\`, and every other URL, is a `PerennialDefect` where the mount is made, because the browser would block it. |
 
 ## Check the Rule
 
-`check_site.py` calls the site through an in-process ASGI transport. No server and no port are needed.
+`check_site.py` calls the site through an in-process ASGI transport. No server and no port are needed. Run it with the worker of Health Reads running, and with `DATABASE_URL` and `OPS_TOKEN` set: it pauses the queue `reports` of that program.
 
 `check_site.py`:
 
@@ -149,7 +212,6 @@ token, command with the intent header: 200 APPLIED
 resume: 200 APPLIED
 ```
 
-Run it with the worker of Health Reads running and with `DATABASE_URL` and `OPS_TOKEN` set.
 
 ## Paths
 
@@ -184,3 +246,8 @@ A query parameter such as `state`, `sort` or `owner` takes one of a closed set o
 Every other refusal has the fields `code` and `detail`.
 
 The API writes the id of a run in the text form of the client: `tr_...` for a task run, `wr_...` for a workflow run, as `to_text()` of the id gives it. A path takes that text or the UUID of the run. The [address of a run](/perennial/monitoring/web-ui-overview/#the-address-of-a-run) in the page has the same text.
+
+## Next Steps
+
+- [Web UI Deployment](/perennial/monitoring/web-ui-deployment/): what the UI exposes, its headers and limits.
+- [Deploy Checklist](/perennial/operations/deploy-checklist/): the settings to check before production.

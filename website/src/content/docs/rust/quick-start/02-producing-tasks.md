@@ -82,6 +82,8 @@ pub async fn place_order(app: &Client, order: Order) -> String {
 }
 ```
 
+List `ValidateOrder` in the `Definitions` of the sender and of the worker (`Definitions::new().task::<ValidateOrder>()`), and run a worker with it, as in [Getting Started](/perennial/rust/quick-start/getting-started/). A send of a task that no worker has registered is refused with `TASK_NOT_REGISTERED`, and it writes nothing.
+
 - `SendOutcome::Sent(sent)` holds the typed `TaskRunRef` in `sent.run`. `SendOutcome::NotSent(reason)` writes nothing; `reason.code()` names the cause and `reason.retry()` says when a second call can work. `SendOutcome::MaybeSent(maybe)` means the reply was lost: call `app.repeat(maybe)`, never `send` again.
 - A keyed send gives `KeyedSendOutcome`: `Sent(sent)` for a new run, `AlreadySent(already)` for the run of an earlier, equal send, `KeyConflict(conflict)`, `NotSent(reason)` or `MaybeKeyedSent(maybe)`. `Once::keep(key, keep)` keeps the key for `keep` after the run ends; `Once::forever(key)` keeps it with no end.
 - A write outcome is `#[must_use]`. `?` does not compile on it on purpose.

@@ -2391,3 +2391,13 @@ pub mod run_of_an_attempt_is_an_id {
         attempt.run()
     }
 }
+
+#[cfg(feature = "start_without_a_deadline")]
+pub mod start_without_a_deadline {
+    use crate::fixtures::*;
+    use perennial::{DurableFunction, DurableFunctionCall, RunDeadline};
+    /// Only a definition says that its runs have no deadline: a start takes a length (E0308).
+    pub fn case(order: Order) -> DurableFunctionCall<Order, Receipt, OrderError> {
+        Fulfill::call(order).deadline(RunDeadline::NoDeadline)
+    }
+}

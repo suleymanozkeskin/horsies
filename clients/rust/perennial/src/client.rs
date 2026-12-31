@@ -2148,6 +2148,13 @@ pub enum WebAccessLevel {
     ViewAndCommand,
 }
 
+/// The rule of [`WebAccess::checked_by`] could not decide, for example because a session store is down. The caller gets 503
+/// `ACCESS_RULE_FAILED`. The log gets `cause` once, and the caller never.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessRuleFailed {
+    pub cause: String,
+}
+
 /// One request of the web UI, for the rule of [`WebAccess::checked_by`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebAccessRequest {
@@ -2172,13 +2179,15 @@ impl std::fmt::Debug for WebAccess {
 }
 
 impl WebAccess {
-    /// `rule` answers for each read and each command. A rule that gives `View` must read a credential that another site
+    /// `rule` answers for each read and each command: a level, or [`AccessRuleFailed`] when it cannot decide. The caller of
+    /// a failed rule gets 503 and no fact of a run. A panic of the rule is a defect: it goes to the server, and the caller
+    /// gets nothing. A rule that gives `View` must read a credential that another site
     /// cannot send (a cookie, a token); a rule that reads none must check the header `host`, as `open_to_every_caller`
     /// does.
     pub fn checked_by<F, Answer>(rule: F) -> WebAccess
     where
         F: Fn(WebAccessRequest) -> Answer + Send + Sync + 'static,
-        Answer: Future<Output = WebAccessLevel> + Send + 'static,
+        Answer: Future<Output = Result<WebAccessLevel, AccessRuleFailed>> + Send + 'static,
     {
         let callers = crate::web_access::Callers::checked_by(rule);
         WebAccess { callers }

@@ -39,8 +39,8 @@ use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::partition_maintenance::ensure_partition_coverage;
 use perennial_core_store::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
 use perennial_core_store::broker::registries::{
-    register_worker, register_worker_with_codec, RegisteredIds, RegistrationError,
-    RegistrationRequest, WorkerIdentity,
+    register_worker, register_worker_with_codec, RegisteredIds, RegisteredWorker,
+    RegistrationError, RegistrationRequest, WorkerIdentity,
 };
 use perennial_core_store::broker::terminalization::EndBatchOptions;
 use perennial_core_store::history::commands::CoverageOptions;
@@ -152,11 +152,10 @@ impl Worker {
         let pools = handle.pools().map_err(WorkerBootRefused::Pools)?;
         let mut direct = DirectConnection::open(inputs.plan).await?;
         let request = registration_of(inputs);
-        let ids =
+        let registered =
             register_worker_with_codec(direct.client_mut(), &request, inputs.codec.as_deref())
                 .await
-                .map_err(WorkerBootRefused::Registration)?
-                .ids;
+                .map_err(WorkerBootRefused::Registration)?;
         let pool = pools.pools().main_shared();
         ensure_partition_coverage(&pool, StatementLog::Off, &CoverageOptions::default())
             .await
@@ -169,16 +168,17 @@ impl Worker {
             inputs.wake_up_crash_limit,
         )
         .map_err(|error| WorkerBootRefused::WakeUpPolicy(error.to_string()))?;
-        let queue_names = QueueNames::of_registered(&ids.queues);
+        let queue_names = QueueNames::of_registered(&registered.ids.queues);
         let end_options = end_options_of(inputs.definitions);
-        let (coordinator, writer) = coordinator_of(&pools, &ids, inputs, policy, end_options);
+        let (coordinator, writer) =
+            coordinator_of(&pools, &registered, inputs, policy, end_options);
         Ok(Worker {
             _handle: handle,
             pools,
             pool,
             coordinator: Arc::new(coordinator),
             writer,
-            ids,
+            ids: registered.ids,
             queue_names,
             slots: InProcessSlots::default(),
             unanswered_begins: Mutex::default(),
@@ -356,11 +356,12 @@ fn end_options_of(definitions: &AppDefinitions) -> EndBatchOptions {
 /// The coordinator and the outcome writer of a registered worker.
 fn coordinator_of(
     pools: &Arc<OpenPools>,
-    ids: &RegisteredIds,
+    registered: &RegisteredWorker,
     inputs: &BootInputs<'_>,
     policy: WakeUpPolicy,
     end_options: EndBatchOptions,
 ) -> (WorkerCoordinator, OutcomeWriter) {
+    let ids = &registered.ids;
     let (routes, isolated_routes) = claim_routes_of(ids, inputs.queues);
     let wake_up_routes = wake_up_routes_of(ids, inputs.queues);
     let bodies =
@@ -397,7 +398,7 @@ fn coordinator_of(
         Arc::clone(pools),
         AppOutboxRelays::none(),
         WorkerCoordinatorConfig {
-            worker_id: ids.worker_id,
+            registration: registered.registration(),
             routes,
             isolated_routes,
             registered_bodies: bodies,

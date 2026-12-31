@@ -32,7 +32,7 @@ async def _outcome_text(attempt: perennial.AsyncAttempt, value: ErrorText) -> pe
     'fc_child',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=30),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=30)),
     retention=perennial.Retention.days(7),
     check_inputs=(Num(n=1),),
 )
@@ -45,7 +45,7 @@ def _child(g: perennial.GraphBuilder, data: Num) -> perennial.GraphEnd[int]:
     'fc_parent',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=30),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=30)),
     retention=perennial.Retention.days(7),
     check_inputs=(Num(n=1),),
 )

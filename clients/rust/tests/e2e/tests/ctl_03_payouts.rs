@@ -7,8 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use perennial::{
-    DurableFunction, ReasonCode, RunDeadline, RunEndKind, StateChangeCause, WaitError,
-    WorkflowRunEvent,
+    DurableFunction, ReasonCode, RunEndKind, StateChangeCause, WaitError, WorkflowRunEvent,
 };
 use perennial_e2e::flt_helpers::start_run;
 use perennial_e2e::harness::{Scenario, producer, wait_for_workers};
@@ -178,7 +177,7 @@ async fn ctl_03_the_deadline_of_a_delayed_start_counts_from_its_due_time() {
             label: "delayed".to_owned(),
         })
         .delay(START_DELAY)
-        .deadline(RunDeadline::After(DEADLINE_OF_THE_DELAYED_RUN))
+        .deadline(DEADLINE_OF_THE_DELAYED_RUN)
     })
     .await;
     let facts = app

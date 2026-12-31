@@ -733,13 +733,13 @@ pub(crate) async fn run_claim_and_begin_pass(
     let pass = ClaimPass {
         pool,
         log,
-        worker_id: request.worker_id,
+        worker_id: request.registration.worker_id,
         scope,
         drain,
         stop,
     };
     pass.begin_claims(claims, &mut outcome).await;
-    log_missing_partitions(request.worker_id, &outcome.missing_partitions);
+    log_missing_partitions(request.registration.worker_id, &outcome.missing_partitions);
     Ok(outcome)
 }
 
@@ -2616,7 +2616,7 @@ pub async fn run_wake_up_claim_and_begin_pass(
     let begins = WakeUpBegins {
         pool,
         log,
-        worker_id: request.worker_id,
+        worker_id: request.registration.worker_id,
         registered_versions,
         crash_limit,
         replaced: &replaced,

@@ -37,7 +37,7 @@ use perennial_core_model::check_words::problem_code::CheckProblemCode;
 use perennial_core_model::core::keys::MatchKeyRule;
 use perennial_core_model::core::schedule_times::{canonical_pattern_text, parse_timezone};
 use perennial_core_model::core::value_codec::ValueCodec;
-use permit_pools::{settle_permit_pools, DeclaredCap, PoolOwner};
+use permit_pools::{change_stored_pools, make_new_pools, DeclaredCap, PoolOwner, PoolsToChange};
 use worker_configuration::ConfigurationColumns;
 pub use worker_configuration::{
     ChildrenConfiguration, ModeConfiguration, StartedConfiguration, TurnConfiguration,
@@ -225,13 +225,13 @@ pub enum RegistrationFinding {
     },
 }
 
-/// The row of a worker process as its registration wrote it.
+/// One registration of a worker process. The number alone does not name it: a failover can
+/// lose a registration, and the new primary then gives its number to another process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct WorkerRow {
-    pub(crate) worker_id: i32,
-    /// When the worker registered. With `worker_id` it names one registration,
-    /// also when a failover lost a registration and its number was given again.
-    pub(crate) booted_at: DateTime<Utc>,
+pub struct WorkerRegistration {
+    pub worker_id: i32,
+    /// `perennial_workers.booted_at`: when the worker registered.
+    pub booted_at: DateTime<Utc>,
 }
 
 /// What a registration gives the process that registered.
@@ -239,6 +239,16 @@ pub(crate) struct WorkerRow {
 pub struct RegisteredWorker {
     pub booted_at: DateTime<Utc>,
     pub ids: RegisteredIds,
+}
+
+impl RegisteredWorker {
+    /// The registration that the process has now. Pure.
+    pub const fn registration(&self) -> WorkerRegistration {
+        WorkerRegistration {
+            worker_id: self.ids.worker_id,
+            booted_at: self.booted_at,
+        }
+    }
 }
 
 /// Database IDs resolved or created during [`register_worker`].
@@ -1811,7 +1821,7 @@ async fn register_worker_in_tx(
     lock_registry_in_tx(tx).await?;
     lock_code_schedules_in_tx(tx, &req.code_schedules).await?;
     seed_registry_singletons_in_tx(tx).await?;
-    let WorkerRow {
+    let WorkerRegistration {
         worker_id,
         booted_at,
     } = insert_worker_row_in_tx(tx, &req.worker).await?;
@@ -1904,7 +1914,7 @@ async fn seed_registry_singletons_in_tx(tx: &Transaction<'_>) -> Result<(), Regi
 pub(crate) async fn insert_worker_row_in_tx(
     tx: &Transaction<'_>,
     worker: &WorkerIdentity,
-) -> Result<WorkerRow, RegistrationError> {
+) -> Result<WorkerRegistration, RegistrationError> {
     // 4. Allocate worker_id and insert the worker process row. The row records the schema version of
     // this build: an installer refuses a migration that this version cannot serve while the worker lives.
     let schema_version: i64 = crate::broker::migrations::expected_schema_version();
@@ -1952,7 +1962,7 @@ pub(crate) async fn insert_worker_row_in_tx(
             &values,
         )
         .await?;
-    Ok(WorkerRow {
+    Ok(WorkerRegistration {
         worker_id: row.try_get("worker_id")?,
         booted_at: row.try_get("booted_at")?,
     })
@@ -1975,10 +1985,16 @@ async fn write_declaration_in_tx(
 ) -> Result<RegisteredIds, RegistrationError> {
     let mut ids = RegisteredIds::of_worker(worker_id);
     write_queues_and_limits_in_tx(tx, req, &mut ids).await?;
+    // Before the first lock of a task name: a new pool locks the entries that run, and every
+    // other transaction locks its entries before its task names.
+    let pools = make_pools_of_new_caps(tx, req, &ids).await?;
     lock_task_names_of_suspicions(tx, req.cluster_settings.suspected_tasks).await?;
     let tasks: Vec<&TaskDeclaration> = req.tasks.iter().collect();
     write_tasks_in_tx(tx, &tasks, &mut ids).await?;
     write_workflows_and_schedules_in_tx(tx, req, schedules, &mut ids).await?;
+    // 17. The stored permit pools, last: the claims and the ends of a changed pool wait for the
+    //     commit.
+    change_permit_pools(tx, pools, &mut ids).await?;
     Ok(ids)
 }
 
@@ -2623,20 +2639,16 @@ async fn write_workflows_and_schedules_in_tx(
         ],
     )
     .await?;
-    forget_suspicions(tx, req.cluster_settings.suspected_tasks).await?;
-
-    // 17. The permit pools of the queues and of the cluster, last: the claims and the ends of a
-    //     changed pool wait for the commit, and a new pool counts the entries that run now.
-    register_permit_pools(tx, req, ids).await
+    forget_suspicions(tx, req.cluster_settings.suspected_tasks).await
 }
 
-/// Writes the permit pools of the declared queues and of the cluster, and
-/// keeps their ids in `ids`.
-async fn register_permit_pools(
+/// Makes the permit pools of the declared queues and of the cluster that have a cap and no
+/// pool yet ([`make_new_pools`]).
+async fn make_pools_of_new_caps(
     tx: &Transaction<'_>,
     req: &RegistrationRequest,
-    ids: &mut RegisteredIds,
-) -> Result<(), RegistrationError> {
+    ids: &RegisteredIds,
+) -> Result<PoolsToChange, RegistrationError> {
     let mut declared =
         BTreeMap::from([(PoolOwner::Cluster, cluster_cap_of(&req.cluster_settings)?)]);
     for queue in &req.queues {
@@ -2644,7 +2656,17 @@ async fn register_permit_pools(
         let cap = DeclaredCap::of(queue.permit_limit, queue.stripe_count)?;
         let _none = declared.insert(PoolOwner::Queue { queue_id }, cap);
     }
-    let pool_ids = settle_permit_pools(tx, &declared).await?;
+    make_new_pools(tx, &declared).await
+}
+
+/// Gives the stored permit pools their declared caps ([`change_stored_pools`]), and keeps the
+/// ids of all pools in `ids`.
+async fn change_permit_pools(
+    tx: &Transaction<'_>,
+    pools: PoolsToChange,
+    ids: &mut RegisteredIds,
+) -> Result<(), RegistrationError> {
+    let pool_ids = change_stored_pools(tx, pools).await?;
     ids.cluster_permit_pool = pool_ids.get(&PoolOwner::Cluster).copied();
     for (name, &queue_id) in &ids.queues {
         if let Some(&pool_id) = pool_ids.get(&PoolOwner::Queue { queue_id }) {

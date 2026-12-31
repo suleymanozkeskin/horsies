@@ -70,7 +70,7 @@ async def one_statement(tx: perennial.AsyncCallerTransaction, value: int) -> per
 
 
 @perennial.durable_function(
-    'cost_nothing', version=1, execution=perennial.Execution.SHARED, deadline=DEADLINE,
+    'cost_nothing', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(DEADLINE),
     max_steps_per_segment=SEGMENT_STEPS,
 )
 async def nothing(ctx: perennial.AsyncWorkflowContext, value: Units) -> perennial.WorkflowResult[int]:
@@ -79,7 +79,7 @@ async def nothing(ctx: perennial.AsyncWorkflowContext, value: Units) -> perennia
 
 
 @perennial.durable_function(
-    'cost_after_the_end', version=1, execution=perennial.Execution.SHARED, deadline=DEADLINE,
+    'cost_after_the_end', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(DEADLINE),
     max_steps_per_segment=SEGMENT_STEPS,
 )
 async def after_the_end(
@@ -90,7 +90,7 @@ async def after_the_end(
 
 
 @perennial.durable_function(
-    'cost_hooked', version=1, execution=perennial.Execution.SHARED, deadline=DEADLINE,
+    'cost_hooked', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(DEADLINE),
     max_steps_per_segment=SEGMENT_STEPS, end_hooks=(perennial.EndHook.workflow(after_the_end),),
 )
 async def hooked(ctx: perennial.AsyncWorkflowContext, value: Units) -> perennial.WorkflowResult[int]:
@@ -100,7 +100,7 @@ async def hooked(ctx: perennial.AsyncWorkflowContext, value: Units) -> perennial
 
 
 @perennial.durable_function(
-    'cost_queued_steps', version=1, execution=perennial.Execution.SHARED, deadline=DEADLINE,
+    'cost_queued_steps', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(DEADLINE),
     max_steps_per_segment=SEGMENT_STEPS,
 )
 async def queued_steps(ctx: perennial.AsyncWorkflowContext, value: Units) -> perennial.WorkflowResult[int]:
@@ -110,7 +110,7 @@ async def queued_steps(ctx: perennial.AsyncWorkflowContext, value: Units) -> per
 
 
 @perennial.durable_function(
-    'cost_inline_steps', version=1, execution=perennial.Execution.SHARED, deadline=DEADLINE,
+    'cost_inline_steps', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(DEADLINE),
     max_steps_per_segment=SEGMENT_STEPS,
 )
 async def inline_steps(ctx: perennial.AsyncWorkflowContext, value: Units) -> perennial.WorkflowResult[int]:
@@ -120,7 +120,7 @@ async def inline_steps(ctx: perennial.AsyncWorkflowContext, value: Units) -> per
 
 
 @perennial.durable_function(
-    'cost_database_steps', version=1, execution=perennial.Execution.SHARED, deadline=DEADLINE,
+    'cost_database_steps', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(DEADLINE),
     max_steps_per_segment=SEGMENT_STEPS,
 )
 async def database_steps(ctx: perennial.AsyncWorkflowContext, value: Units) -> perennial.WorkflowResult[int]:
@@ -130,7 +130,7 @@ async def database_steps(ctx: perennial.AsyncWorkflowContext, value: Units) -> p
 
 
 @perennial.durable_function(
-    'cost_records', version=1, execution=perennial.Execution.SHARED, deadline=DEADLINE,
+    'cost_records', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(DEADLINE),
     max_steps_per_segment=SEGMENT_STEPS,
 )
 async def records(ctx: perennial.AsyncWorkflowContext, value: Units) -> perennial.WorkflowResult[int]:
@@ -140,7 +140,7 @@ async def records(ctx: perennial.AsyncWorkflowContext, value: Units) -> perennia
 
 
 @perennial.durable_function(
-    'cost_spaced_steps', version=1, execution=perennial.Execution.SHARED, deadline=DEADLINE,
+    'cost_spaced_steps', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(DEADLINE),
     max_steps_per_segment=SEGMENT_STEPS,
 )
 async def spaced_steps(ctx: perennial.AsyncWorkflowContext, value: Units) -> perennial.WorkflowResult[int]:
@@ -151,7 +151,7 @@ async def spaced_steps(ctx: perennial.AsyncWorkflowContext, value: Units) -> per
 
 
 @perennial.durable_function(
-    'cost_sends', version=1, execution=perennial.Execution.SHARED, deadline=DEADLINE,
+    'cost_sends', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(DEADLINE),
     max_steps_per_segment=SEGMENT_STEPS,
 )
 async def sends(ctx: perennial.AsyncWorkflowContext, value: Units) -> perennial.WorkflowResult[int]:
@@ -161,7 +161,7 @@ async def sends(ctx: perennial.AsyncWorkflowContext, value: Units) -> perennial.
 
 
 @perennial.durable_function(
-    'cost_fan_out', version=1, execution=perennial.Execution.SHARED, deadline=DEADLINE,
+    'cost_fan_out', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(DEADLINE),
     max_steps_per_segment=SEGMENT_STEPS,
 )
 async def fan_out(ctx: perennial.AsyncWorkflowContext, value: Units) -> perennial.WorkflowResult[int]:
@@ -172,7 +172,7 @@ async def fan_out(ctx: perennial.AsyncWorkflowContext, value: Units) -> perennia
 
 
 @perennial.durable_function(
-    'cost_stops', version=1, execution=perennial.Execution.SHARED, deadline=DEADLINE,
+    'cost_stops', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(DEADLINE),
     max_steps_per_segment=SEGMENT_STEPS,
 )
 async def stops(ctx: perennial.AsyncWorkflowContext, value: Units) -> perennial.WorkflowResult[int]:
@@ -183,7 +183,7 @@ async def stops(ctx: perennial.AsyncWorkflowContext, value: Units) -> perennial.
 
 
 @perennial.durable_function(
-    'cost_first_waits', version=1, execution=perennial.Execution.SHARED, deadline=DEADLINE,
+    'cost_first_waits', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(DEADLINE),
     max_steps_per_segment=SEGMENT_STEPS,
 )
 async def first_waits(ctx: perennial.AsyncWorkflowContext, value: Units) -> perennial.WorkflowResult[int]:
@@ -194,7 +194,7 @@ async def first_waits(ctx: perennial.AsyncWorkflowContext, value: Units) -> pere
 
 
 @perennial.durable_function(
-    'cost_children', version=1, execution=perennial.Execution.SHARED, deadline=DEADLINE,
+    'cost_children', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(DEADLINE),
     max_steps_per_segment=SEGMENT_STEPS,
 )
 async def children(ctx: perennial.AsyncWorkflowContext, value: Units) -> perennial.WorkflowResult[int]:
@@ -204,7 +204,7 @@ async def children(ctx: perennial.AsyncWorkflowContext, value: Units) -> perenni
 
 
 @perennial.durable_function(
-    'cost_sleeps', version=1, execution=perennial.Execution.SHARED, deadline=DEADLINE,
+    'cost_sleeps', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(DEADLINE),
     max_steps_per_segment=SEGMENT_STEPS,
 )
 async def sleeps(ctx: perennial.AsyncWorkflowContext, value: Units) -> perennial.WorkflowResult[int]:
@@ -214,7 +214,7 @@ async def sleeps(ctx: perennial.AsyncWorkflowContext, value: Units) -> perennial
 
 
 @perennial.durable_function(
-    'cost_signals', version=1, execution=perennial.Execution.SHARED, deadline=DEADLINE,
+    'cost_signals', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(DEADLINE),
     max_steps_per_segment=SEGMENT_STEPS, signals=(Ping,),
 )
 async def signals(ctx: perennial.AsyncWorkflowContext, value: Units) -> perennial.WorkflowResult[int]:
@@ -228,7 +228,7 @@ async def signals(ctx: perennial.AsyncWorkflowContext, value: Units) -> perennia
 
 
 @perennial.graph(
-    'cost_chain', version=1, execution=perennial.Execution.SHARED, deadline=DEADLINE, check_inputs=(Units(count=2),)
+    'cost_chain', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(DEADLINE), check_inputs=(Units(count=2),)
 )
 def chain(g: perennial.GraphBuilder, value: Units) -> perennial.GraphEnd[int]:
     """`count` task nodes, each waiting for the one before."""
@@ -239,7 +239,7 @@ def chain(g: perennial.GraphBuilder, value: Units) -> perennial.GraphEnd[int]:
 
 
 @perennial.graph(
-    'cost_wide', version=1, execution=perennial.Execution.SHARED, deadline=DEADLINE, check_inputs=(Units(count=2),)
+    'cost_wide', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(DEADLINE), check_inputs=(Units(count=2),)
 )
 def wide(g: perennial.GraphBuilder, value: Units) -> perennial.GraphEnd[int]:
     """`count` task nodes at once, and the end that waits for all of them."""

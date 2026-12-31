@@ -9,7 +9,7 @@ tags: [typescript, quick start, graph, workflow, tutorial]
 
 A graph is a workflow whose nodes are known when the run starts. A builder function reads the input and declares the nodes. Each node says what it waits for. This page builds a graph with three nodes. Two nodes double a number. The third node adds the two results.
 
-The page assumes the setup of [Getting Started](/perennial/typescript/quick-start/getting-started/).
+The page assumes the setup of [Getting Started](/perennial/typescript/quick-start/getting-started/). Use a new folder with the setup of Getting Started, and stop the worker of the last page with Ctrl+C: this page writes its own `workflow.ts`, `app.ts` and `producer.ts`.
 
 ## 1. Define the Tasks and the Graph
 
@@ -25,6 +25,7 @@ import {
   h,
   implement,
   ok,
+  RunDeadline,
   type TaskResult,
 } from "perennial-engine";
 
@@ -58,7 +59,7 @@ export const sumOfDoubles = defineGraph({
   input: h.object({ first: h.int(), second: h.int() }),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
 });
 
 export const sumOfDoublesBody = implement(sumOfDoubles, {
@@ -83,7 +84,7 @@ export const definitions = Definitions({
 });
 ```
 
-- `defineGraph` takes six required fields: `name`, `version`, `input`, `output`, `execution` and `deadline`. `deadline: null` is a written choice for no deadline. `version` is from 1 to 32,767.
+- `defineGraph` takes six required fields: `name`, `version`, `input`, `output`, `execution` and `deadline`. The deadline is `RunDeadline.after(duration)` or `RunDeadline.NO_DEADLINE`. `version` is from 1 to 32,767.
 - `implement(graph, { checkInputs, build })` gives the graph its builder. `build(g, input)` reads the input and declares the nodes on the graph builder `g`. It returns `g.end(...)`.
 - `g.task(nodeId, task, input)` adds a node that runs a task. The node id is unique in the graph. The type of the input is the input type of the task.
 - A node with no `waitsFor` is ready at once. Both `double` nodes run at the same time.
@@ -101,30 +102,27 @@ import { Duration, Perennial } from "perennial-engine";
 
 import { definitions } from "./workflow.ts";
 
-const created = Perennial.create(definitions, {
-  database: { url: process.env["DATABASE_URL"] ?? "" },
-  worker: {
-    name: "docs-worker",
-    sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) },
-    workflows: { wakeUpCrashLimit: 3 },
-  },
-});
-
-if (created.kind !== "OK") {
-  throw new Error(`invalid Perennial config: ${JSON.stringify(created.error.problems)}`);
+export function buildApp() {
+  return Perennial.create(definitions, {
+    database: { url: process.env["DATABASE_URL"] ?? "" },
+    worker: {
+      name: "docs-worker",
+      sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) },
+      workflows: { wakeUpCrashLimit: 3 },
+    },
+  });
 }
 
 export { definitions };
-export const app = created.value;
 ```
 
-`workflows: { wakeUpCrashLimit: 3 }` sets the count of failed wake-ups that quarantines one run (1 to 1,000). See [What Counts Toward the Crash Limit](/perennial/workers/worker-architecture/#what-counts-toward-the-crash-limit). A worker that serves workflows sets this policy.
+`workflows: { wakeUpCrashLimit: 3 }` sets the count of failed wake-ups that quarantines one run (1 to 1,000). A wake-up is one turn in which a worker moves a workflow run forward. A quarantined run runs no wake-up until `app.unblock` after a fix of the cause. See [What Counts Toward the Crash Limit](/perennial/workers/worker-architecture/#what-counts-toward-the-crash-limit). A worker that serves workflows sets this policy.
 
 Check the graph, then run the worker:
 
 ```bash
-perennial check app.ts
-perennial worker app.ts
+npx perennial check app.ts:buildApp
+npx perennial worker app.ts:buildApp
 ```
 
 ```text
@@ -218,3 +216,5 @@ The other nodes run while `completesWhen` can still hold. When a failure makes i
 
 - [First Durable Function](/perennial/typescript/quick-start/first-durable-function/): the other form of workflow, written as a function.
 - [Running a Worker](/perennial/typescript/quick-start/running-a-worker/): the child processes of a worker.
+- [Web UI Mount](/perennial/typescript/monitoring/web-ui-mount/): see your runs in a browser.
+- [Deploy Checklist](/perennial/operations/deploy-checklist/): the settings to check before production.

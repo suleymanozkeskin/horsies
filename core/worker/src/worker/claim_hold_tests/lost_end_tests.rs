@@ -39,7 +39,7 @@ async fn rule(fx: &TaskSendFixture) -> LostEndRule {
 async fn one_begun() -> (TaskSendFixture, WorkerCoordinator, Uuid, WorkerClaimTurn) {
     let fx = TaskSendFixture::new().await;
     registered_code(&fx, BuiltInCode::AttemptLostNotHeldByWorker).await;
-    let coordinator = direct_coordinator(&fx);
+    let coordinator = direct_coordinator(&fx).await;
     let run = sent(&fx.core, "plain_task", fx.period_14d_class).await;
     let turn = claim_turn(&coordinator, BeginRoom::unbounded()).await;
     assert_eq!(dispatched(&turn), vec![run]);
@@ -289,7 +289,7 @@ async fn retry_on(fx: &TaskSendFixture, run: Uuid, options_id: i32, code: BuiltI
 async fn only_a_policy_that_names_the_code_retries_a_lost_end() {
     let fx = TaskSendFixture::new().await;
     registered_code(&fx, BuiltInCode::AttemptLostNotHeldByWorker).await;
-    let coordinator = direct_coordinator(&fx);
+    let coordinator = direct_coordinator(&fx).await;
     let after_a_loss = sent(&fx.core, "plain_task", fx.period_14d_class).await;
     retry_on(&fx, after_a_loss, 9301, BuiltInCode::AttemptLostWithWorker).await;
     let by_its_name = sent(&fx.core, "plain_task", fx.period_14d_class).await;

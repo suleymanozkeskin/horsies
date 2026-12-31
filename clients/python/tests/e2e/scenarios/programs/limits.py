@@ -113,14 +113,14 @@ def program(mode: Mode) -> Program:
         return perennial.Ok(value.ref)
 
     @perennial.durable_function(
-        'lim01_vendor_session', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, run_limit=LIMIT
+        'lim01_vendor_session', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), run_limit=LIMIT
     )
     async def vendor_session(ctx: perennial.AsyncWorkflowContext, value: SessionIn) -> perennial.WorkflowResult[SessionOut]:
         _ = ctx
         return perennial.Ok(SessionOut(ref=value.ref))
 
     @perennial.durable_function(
-        'lim01_orchestrate', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Resume,),
+        'lim01_orchestrate', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Resume,),
         other_targets=(call_vendor, vendor_session),
     )
     async def orchestrate(ctx: perennial.AsyncWorkflowContext, value: OrchestrateIn) -> perennial.WorkflowResult[Refusals]:
@@ -134,7 +134,7 @@ def program(mode: Mode) -> Program:
                 return perennial.Ok(Refusals(step_code='RESUME_NEVER_CAME', child_code='RESUME_NEVER_CAME'))
 
     @perennial.durable_function(
-        'lim01_two_steps', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(call_vendor,),
+        'lim01_two_steps', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), other_targets=(call_vendor,),
     )
     async def two_steps(ctx: perennial.AsyncWorkflowContext, value: SessionIn) -> perennial.WorkflowResult[str]:
         # The first step takes the only place and keeps it at the gate, so the full limit refuses the second step.
@@ -144,7 +144,7 @@ def program(mode: Mode) -> Program:
         return perennial.Ok(code_of(second))
 
     @perennial.graph(
-        'lim01_vendor_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'lim01_vendor_graph', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(SessionIn(ref='check'),),
     )
     def vendor_graph(g: perennial.GraphBuilder, value: SessionIn) -> perennial.GraphEnd[SessionOut]:

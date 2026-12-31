@@ -22,6 +22,7 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
 } from "../../../../perennial/src/index.ts";
 
@@ -157,7 +158,7 @@ export function program(mode: Mode): Program {
     output: h.object({ ticketId: h.string(), texts: h.array(h.string()) }),
     errors: [NoReply],
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [CustomerReply, CustomerNote],
   });
@@ -169,7 +170,7 @@ export function program(mode: Mode): Program {
     output: h.object({ texts: h.array(h.string()) }),
     errors: [NoReply],
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [CustomerNote, CustomerReply],
   });

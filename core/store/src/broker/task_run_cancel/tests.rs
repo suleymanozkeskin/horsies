@@ -96,6 +96,21 @@ async fn claim_entry(fx: &TaskSendFixture, task_run_id: Uuid, state: i16) -> i64
     .unwrap()
 }
 
+/// Gives every id range that covers `task_run_id`, of each class, the column
+/// values `assignments`.
+async fn change_covering_ranges(fx: &TaskSendFixture, task_run_id: Uuid, assignments: &str) {
+    let changed = sql::query(&format!(
+        "UPDATE perennial.perennial_partition_ranges SET {assignments} \
+         WHERE lower_id <= $1 AND upper_id > $1"
+    ))
+    .bind(task_run_id)
+    .execute(&fx.pool)
+    .await
+    .unwrap()
+    .rows_affected();
+    assert!(changed > 0, "no id range covers {task_run_id}");
+}
+
 /// The operator command row of a command id: its kind, answer and issuer.
 async fn command_row(fx: &TaskSendFixture, command_id: Uuid) -> Option<(i16, i16, Option<Uuid>)> {
     sql::query_as::<(i16, i16, Option<Uuid>)>(
@@ -111,7 +126,12 @@ async fn command_row(fx: &TaskSendFixture, command_id: Uuid) -> Option<(i16, i16
 async fn a_cancel_of_an_absent_task_run_answers_absent_and_a_waiting_one_ends_cancelled_once() {
     let fx = fixture().await;
     let absent = cancel(&fx, mint_task_id().unwrap(), OPERATOR, STOP);
-    assert_eq!(run(&fx, &absent).await, CancelTaskRunOutcome::TaskAbsent);
+    assert_eq!(
+        run(&fx, &absent).await,
+        CancelTaskRunOutcome::TaskAbsent {
+            reason: TaskAbsenceReason::RunNotFoundMayStillCommit
+        }
+    );
 
     let waiting = send_plain(&fx, "cancel-waiting").await;
     assert!(matches!(
@@ -577,6 +597,7 @@ async fn a_concurrent_claim_and_cancel_leave_one_consistent_outcome() {
     use crate::broker::claims::{
         claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
     };
+    use crate::test_support::registries::registration_of;
     use perennial_core_model::core::task::ExecutionMode;
 
     let fx = fixture().await;
@@ -594,7 +615,7 @@ async fn a_concurrent_claim_and_cancel_leave_one_consistent_outcome() {
         let task_id = send_plain(&fx, &format!("race-{round}")).await;
         let cancel_req = cancel(&fx, task_id, OPERATOR, NOT_RUNNING);
         let claim_req = ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id,
                 queue_id: default_qid,
@@ -765,4 +786,25 @@ async fn a_missing_end_leaf_is_distinguished_by_whether_maintenance_covers_its_w
         run(&fx, &cancel(&fx, waiting, OPERATOR, STOP)).await,
         CancelTaskRunOutcome::EndLeafNotCovered { leaf_name }
     );
+}
+
+/// A cancel of an id with no run reads why the run is absent: an open id window
+/// can still commit the run, a closed window cannot, and a purged window lost
+/// it to retention. Before this, each of the three was `RUN_NOT_FOUND`.
+#[tokio::test]
+async fn a_cancel_of_an_absent_task_run_gives_the_reason_of_its_absence() {
+    let fx = fixture().await;
+    let id = mint_task_id().unwrap();
+    let absence = |reason| CancelTaskRunOutcome::TaskAbsent { reason };
+    let outcome = run(&fx, &cancel(&fx, id, OPERATOR, STOP)).await;
+    assert_eq!(
+        outcome,
+        absence(TaskAbsenceReason::RunNotFoundMayStillCommit)
+    );
+    change_covering_ranges(&fx, id, "state = 2, closed_at = now()").await;
+    let outcome = run(&fx, &cancel(&fx, id, OPERATOR, STOP)).await;
+    assert_eq!(outcome, absence(TaskAbsenceReason::RunNotFound));
+    change_covering_ranges(&fx, id, "purged_at = now()").await;
+    let outcome = run(&fx, &cancel(&fx, id, OPERATOR, STOP)).await;
+    assert_eq!(outcome, absence(TaskAbsenceReason::RunDroppedByRetention));
 }

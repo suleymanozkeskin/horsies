@@ -70,7 +70,7 @@ async fn a_web_workflow_detail_carries_the_declared_segment_fill_warning() {
             assert!(steps >= 1, "the test runtime ran no step");
             let web = runtime.app().ops().web_ui(
                 perennial::WebAccess::checked_by(|_| async {
-                    perennial::WebAccessLevel::ViewAndCommand
+                    Ok(perennial::WebAccessLevel::ViewAndCommand)
                 }),
                 false,
             );

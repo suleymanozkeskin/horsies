@@ -27,13 +27,13 @@ use super::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
-    register_worker, RegistrationError, RegistrationRequest, REGISTRY_ORDER_LOCK_KEY1,
-    REGISTRY_ORDER_LOCK_KEY2,
+    register_worker, RegistrationError, RegistrationRequest, WorkerRegistration,
+    REGISTRY_ORDER_LOCK_KEY1, REGISTRY_ORDER_LOCK_KEY2,
 };
 use crate::broker::schedules::{pause_schedule, PauseScheduleRequest};
 use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::registries::{
-    empty_request, queued_task, simple_workflow, uncapped_queue,
+    empty_request, queued_task, registration_on, simple_workflow, uncapped_queue,
 };
 use crate::test_support::TestDatabase;
 use perennial_core_model::core::declarations::{
@@ -235,7 +235,8 @@ fn tasks(names: &[&str]) -> WrittenRows {
 }
 
 async fn refresh(client: &mut Client, worker_id: i32, request: &RegistrationRequest) -> Refreshed {
-    let done = do_registry_duty(client, AMPLE, worker_id, request, None)
+    let registration = registration_on(client, worker_id).await;
+    let done = do_registry_duty(client, AMPLE, registration, request, None)
         .await
         .expect("a refresh of a live worker");
     match done {
@@ -638,7 +639,8 @@ async fn a_refused_refresh_writes_nothing() {
 
     // The run limit of a task never changes: the stored task has none.
     let conflicting = new_build_with_a_limited_task();
-    let refused = do_registry_duty(&mut client, AMPLE, live, &conflicting, None).await;
+    let registration = registration_on(&client, live).await;
+    let refused = do_registry_duty(&mut client, AMPLE, registration, &conflicting, None).await;
 
     assert!(
         matches!(
@@ -664,9 +666,14 @@ async fn a_refresh_by_a_worker_that_is_not_live_is_refused_with_its_own_cause() 
     let gone = register(&mut client, &new_build()).await;
     stopped(&client, gone, Duration::ZERO).await;
 
-    let not_live = do_registry_duty(&mut client, AMPLE, gone, &old_build(), None).await;
+    let stopped_one = registration_on(&client, gone).await;
+    let not_live = do_registry_duty(&mut client, AMPLE, stopped_one, &old_build(), None).await;
     let unknown = gone + 1_000;
-    let not_registered = do_registry_duty(&mut client, AMPLE, unknown, &old_build(), None).await;
+    let never = WorkerRegistration {
+        worker_id: unknown,
+        booted_at: stopped_one.booted_at,
+    };
+    let not_registered = do_registry_duty(&mut client, AMPLE, never, &old_build(), None).await;
 
     assert!(
         matches!(
@@ -816,7 +823,8 @@ async fn an_empty_set_comes_back_after_a_late_old_build_filled_it() {
 
     let read = {
         let pool = session_core_pool_for_test_url(db.url(), 1);
-        read_registry_duty(&pool, StatementLog::Off, live, &empty)
+        let registration = registration_on(&client, live).await;
+        read_registry_duty(&pool, StatementLog::Off, registration, &empty)
             .await
             .expect("read the duty of a live worker")
     };
@@ -923,7 +931,8 @@ async fn the_task_rows_are_written_although_the_set_is_refused() {
         ("the first pass", tasks(&["billing.task"])),
         ("a later pass", WrittenRows::NoRow),
     ] {
-        let done = do_registry_duty(&mut case.client, AMPLE, case.live, &case.billing, None)
+        let registration = registration_on(&case.client, case.live).await;
+        let done = do_registry_duty(&mut case.client, AMPLE, registration, &case.billing, None)
             .await
             .unwrap_or_else(|failed| panic!("{pass}: {failed}"));
         assert_only_the_set_is_refused(&done, &rows);
@@ -962,7 +971,8 @@ async fn the_whole_declaration_is_written_although_the_set_is_refused() {
     let mut case = a_name_that_another_set_took().await;
     stopped(&case.client, case.newest, Duration::ZERO).await;
 
-    let done = do_registry_duty(&mut case.client, AMPLE, case.live, &case.billing, None)
+    let registration = registration_on(&case.client, case.live).await;
+    let done = do_registry_duty(&mut case.client, AMPLE, registration, &case.billing, None)
         .await
         .expect("the rows are written");
 
@@ -1028,7 +1038,8 @@ async fn a_failed_write_of_the_set_leaves_the_rows_and_another_live_worker_write
         .await
         .expect("make each write of a set fail");
 
-    let done = do_registry_duty(&mut client, AMPLE, first, &billing, None)
+    let registration = registration_on(&client, first).await;
+    let done = do_registry_duty(&mut client, AMPLE, registration, &billing, None)
         .await
         .expect("the first transaction commits");
 
@@ -1092,7 +1103,8 @@ async fn a_write_of_the_set_that_passes_its_bound_leaves_the_rows() {
         .expect("hold the state row of the schedule");
 
     let mut cut_client = db.connect().await;
-    let done = do_registry_duty(&mut cut_client, CUT, live, &billing, None)
+    let registration = registration_on(&cut_client, live).await;
+    let done = do_registry_duty(&mut cut_client, CUT, registration, &billing, None)
         .await
         .expect("the first transaction commits");
 
@@ -1175,4 +1187,52 @@ fn the_duty_of_a_worker_follows_from_the_last_writer_and_the_newest_live_worker(
              schedule set {schedule_set:?}"
         );
     }
+}
+
+/// A failover lost the registration of a worker, and the new primary gave its number to
+/// another process, which is the newest live worker. The last writer is gone, so the
+/// registry is the duty of that number: only the other process has it.
+#[tokio::test]
+async fn a_lost_registration_has_no_duty_under_its_reissued_number() {
+    let db = crate::test_support::installed_database().await;
+    let mut client = db.connect().await;
+    let number = register(&mut client, &new_build()).await;
+    let last_writer = register(&mut client, &old_build()).await;
+    stopped(&client, last_writer, Duration::ZERO).await;
+    let other = registration_on(&client, number).await;
+    let lost = WorkerRegistration {
+        booted_at: other.booted_at - Duration::from_micros(1),
+        ..other
+    };
+
+    let read = {
+        let pool = session_core_pool_for_test_url(db.url(), 1);
+        read_registry_duty(&pool, StatementLog::Off, lost, &new_build()).await
+    };
+    let refused = do_registry_duty(&mut client, AMPLE, lost, &new_build(), None).await;
+
+    assert!(
+        matches!(
+            read,
+            Err(RegistrationError::WorkerNotRegistered { worker_id }) if worker_id == number
+        ),
+        "got {read:?}"
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(RefreshFailure::Registration(RegistrationError::WorkerNotRegistered {
+                worker_id
+            })) if worker_id == number
+        ),
+        "got {refused:?}"
+    );
+    assert_eq!(
+        registry(&client).await,
+        registry_of_the_old_build(last_writer),
+        "the lost registration wrote nothing"
+    );
+    let _written = refresh(&mut client, number, &new_build()).await;
+    assert_eq!(registry(&client).await, registry_of_the_new_build(number));
+    db.drop().await;
 }

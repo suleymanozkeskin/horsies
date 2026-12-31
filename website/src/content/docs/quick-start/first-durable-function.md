@@ -8,9 +8,9 @@ tags: [quickstart, durable function, signal, workflow, tutorial]
 
 # First Durable Function
 
-A durable function is a workflow that you write as an `async def` function. The body runs tasks, waits and branches with ordinary code. The run suspends at a wait and resumes at a later wake-up. Every call on the context is recorded and replayed.
+A durable function is a workflow that you write as an `async def` function. The body runs tasks, waits and branches with ordinary code. The run suspends at a wait and resumes at a later wake-up: a turn in which a worker moves the run forward. Every call on the context is recorded and replayed.
 
-This page builds a signup. The function creates an account, waits at most two days for a confirmation signal, and sends a welcome message. The page assumes the setup of [Getting Started](/perennial/quick-start/getting-started/).
+This page builds a signup. The function creates an account, waits at most two days for a confirmation signal, and sends a welcome message. The page assumes the setup of [Getting Started](/perennial/quick-start/getting-started/). Use a new folder with the setup of Getting Started, and stop the worker of the last page with Ctrl+C: this page writes its own `workflow.py`, `app.py` and `producer.py`.
 
 ## 1. Define the Signal, the Tasks and the Function
 
@@ -88,7 +88,7 @@ async def send_welcome(attempt: AsyncAttempt, input: WelcomeInput) -> TaskResult
     "signup",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(days=3),
+    deadline=perennial.RunDeadline.after(timedelta(days=3)),
     signals=(EmailConfirmed,),
 )
 async def signup(ctx: AsyncWorkflowContext, input: SignupInput) -> WorkflowResult[SignupDone, SignupExpired]:
@@ -114,7 +114,7 @@ async def signup(ctx: AsyncWorkflowContext, input: SignupInput) -> WorkflowResul
 DEFINITIONS = Definitions(tasks=(create_account, send_welcome), workflows=(signup,))
 ```
 
-- `@perennial.durable_function` takes four required arguments: the name, `version`, `execution` and `deadline`. `deadline=None` is a written choice for no deadline. `version` is from 1 to 32,767.
+- `@perennial.durable_function` takes four required arguments: the name, `version`, `execution` and `deadline`. The deadline is `RunDeadline.after(timedelta)` or `RunDeadline.NO_DEADLINE`. `version` is from 1 to 32,767.
 - `signals=(EmailConfirmed,)` declares the signals that the function receives. `@perennial.signal(name, buffer_limit=, match_key=)` declares a signal type. A signal is a dataclass. `buffer_limit` is from 1 to 10,000. `MatchKey.REQUIRED` says that each send and each wait gives a match key: a call with none is refused.
 - `class SignupExpired(perennial.Error, code="SIGNUP_EXPIRED")` declares an error of the function. `WorkflowResult[SignupDone, SignupExpired]` is the contract of the run: a value of `SignupDone`, or the declared error.
 - `ctx.run_step(task, input)` runs a task as a step and waits for its end. It returns `Completed(value)`, a declared error of the task, or a `NotCompleted`. The function returns a `NotCompleted` as it is. The run then ends as failed, and the step is the cause.
@@ -129,7 +129,7 @@ DEFINITIONS = Definitions(tasks=(create_account, send_welcome), workflows=(signu
 import os
 from datetime import timedelta
 
-from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
+from perennial import AsyncPerennial, Database, Err, InvalidConfig, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
 
 from workflow import DEFINITIONS
 
@@ -140,24 +140,17 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncPerennial:
-    match AsyncPerennial.create(
+def build_app() -> Ok[AsyncPerennial] | Err[InvalidConfig]:
+    return AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
-    ):
-        case Ok(app):
-            return app
-        case Err(error):
-            raise SystemExit(f"invalid Perennial config: {error.problems}")
-
-
-app = build_app()
+    )
 ```
 
 ```bash
-perennial check app:app
-perennial worker app:app
+uv run perennial check app:build_app
+uv run perennial worker app:build_app
 ```
 
 ```text
@@ -247,7 +240,7 @@ asyncio.run(main())
 ```
 
 ```bash
-python producer.py
+uv run python producer.py
 ```
 
 ```text
@@ -257,10 +250,13 @@ welcome-u-1
 - `app.start` starts the run of a durable function or a graph.
 - `app.signal(run, EmailConfirmed(...), match_key="u-1")` writes the signal to the run. `match_key` selects the wait that takes the signal: `arrival(match_key="u-1")`.
 - `app.wait` returns the declared error of the function as itself: `SignupExpired(...)` is a case of the match.
-- A signal with a reply type is answered with `ctx.reply`. The sender reads the answer with `app.wait_reply`.
+- A signal with a reply type is answered with `ctx.reply`. The sender reads the answer with `app.wait_reply`. See [Replies](/perennial/concepts/workflows/signals/#replies).
 
 ## Next Steps
 
-- [First Graph](/perennial/quick-start/first-graph/): the other form of workflow, with nodes known at the start.
 - [Running a Worker](/perennial/quick-start/running-a-worker/): the child processes of a worker.
+- [Durable Functions](/perennial/concepts/workflows/durable-functions/): every call of a body, and the rules of a replay.
+- [Signals](/perennial/concepts/workflows/signals/): match keys, dedup keys and replies.
+- [Web UI Mount](/perennial/monitoring/web-ui-mount/): see your runs in a browser.
+- [Deploy Checklist](/perennial/operations/deploy-checklist/): the settings to check before production.
 - [Workflow Semantics](/perennial/concepts/workflows/workflow-semantics/): states and rules of a workflow run.

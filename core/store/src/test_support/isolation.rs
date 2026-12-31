@@ -104,6 +104,11 @@ pub async fn answer_after_a_lock_wait<T: Debug>(
 
 /// Returns once a session of the test database waits for a lock.
 pub async fn until_a_session_waits_for_a_lock(observer: &Client) {
+    until_sessions_wait(observer, 1).await;
+}
+
+/// Waits until `count` sessions of the database of `observer` wait for a lock.
+pub async fn until_sessions_wait(observer: &Client, count: i64) {
     let started = Instant::now();
     loop {
         let waiting: i64 = observer
@@ -115,12 +120,12 @@ pub async fn until_a_session_waits_for_a_lock(observer: &Client) {
             .await
             .expect("read the waiting sessions")
             .get(0);
-        if waiting > 0 {
+        if waiting >= count {
             return;
         }
         assert!(
             started.elapsed() < LOCK_WAIT_LIMIT,
-            "no session waited for a lock within {LOCK_WAIT_LIMIT:?}"
+            "{waiting} of {count} sessions waited for a lock within {LOCK_WAIT_LIMIT:?}"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }

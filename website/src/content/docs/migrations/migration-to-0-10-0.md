@@ -8,7 +8,7 @@ tags: [migration, 0.10.0, breaking-changes, database]
 
 # Migrating to 0.10.0
 
-0.10.0 needs a new database. It does not upgrade a database that 0.9.0 installed, and the runs, results, history and operator-made schedules of 0.9.0 do not move to it. 0.10.0 can run on its new database beside 0.9.0 on the old one, so the upgrade needs no full stop: see [Upgrade Order](#upgrade-order). Your definitions keep their form, except the two limits in bytes: see [The Limit of a Stored Value](#the-limit-of-a-stored-value) and [The Names of the Limits in Bytes](#the-names-of-the-limits-in-bytes). The check of 0.10.0 also refuses some definitions that 0.9.0 took: see [Definitions That the Check Now Refuses](#definitions-that-the-check-now-refuses).
+0.10.0 needs a new database. It does not upgrade a database that 0.9.0 installed, and the runs, results, history and operator-made schedules of 0.9.0 do not move to it. 0.10.0 can run on its new database beside 0.9.0 on the old one, so the upgrade needs no full stop: see [Upgrade Order](#upgrade-order). Your definitions keep their form, except the deadline of a workflow (see [The Deadline of a Workflow](#the-deadline-of-a-workflow)) and the two limits in bytes: see [The Limit of a Stored Value](#the-limit-of-a-stored-value) and [The Names of the Limits in Bytes](#the-names-of-the-limits-in-bytes). The check of 0.10.0 also refuses some definitions that 0.9.0 took: see [Definitions That the Check Now Refuses](#definitions-that-the-check-now-refuses).
 
 To see which release installed a database, read its migration chain:
 
@@ -23,6 +23,7 @@ A database of 0.9.0 holds the version 1. A database of 0.10.0 holds the version 
 1. Change the code for 0.10.0 while 0.9.0 still runs, and check it:
    - Change the range of the package: `perennial-engine~=0.10.0` in Python, `"~0.10.0"` in TypeScript and Rust.
    - Write the two limits in bytes with their new names. See [The Limit of a Stored Value](#the-limit-of-a-stored-value) and [The Names of the Limits in Bytes](#the-names-of-the-limits-in-bytes).
+   - Write the deadline of each workflow with `RunDeadline`. See [The Deadline of a Workflow](#the-deadline-of-a-workflow).
    - Give each mount of the web UI its `access`. See [The Access of the Web UI](#the-access-of-the-web-ui).
    - Add the new codes where your code lists every built-in code, every wake-up end code, every deployment code, every call name or every check problem code, and the new event where it lists every feed event. See [The New Codes](#the-new-codes).
    - Run `perennial check` with 0.10.0 on your definitions, for example in CI. It needs no database. It refuses what `create` of 0.10.0 refuses, so a definition that 0.10.0 does not take shows before you move to 0.10.0. See [Definitions That the Check Now Refuses](#definitions-that-the-check-now-refuses).
@@ -106,7 +107,7 @@ Run `perennial check` with 0.10.0 before the upgrade (step 1 of [Upgrade Order](
 
 ## The Live Check Reports a Server That Is Not Verified
 
-`perennial check --live` has the new finding `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`: a URL of the app names a server that is not local, with an `sslmode` below `verify-full` and without `channel_binding=require`. A database in another container is not local. Set `sslmode=verify-full` or `channel_binding=require` in the URL (see [TLS](/perennial/configuration/broker-config/#tls)), or accept the exit code 7 in the job. A worker logs the same line before it connects, and it refuses nothing. For the new member of `CheckProblemCode` and the exit code 7, see [Four New Findings of `perennial check --live`](#four-new-findings-of-perennial-check---live).
+`perennial check --live` has the new finding `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`: a URL of the app names a server that is not local, with an `sslmode` below `verify-full` and without `channel_binding=require`. A database in another container is not local. Set `sslmode=verify-full` or `channel_binding=require` in the URL (see [TLS](/perennial/configuration/database-tls-and-rights/#tls)), or accept the exit code 7 in the job. A worker logs the same line before it connects, and it refuses nothing. For the new member of `CheckProblemCode` and the exit code 7, see [Four New Findings of `perennial check --live`](#four-new-findings-of-perennial-check---live).
 
 ## Step Reads After Retention
 
@@ -137,6 +138,23 @@ A limit in a unit names its unit. A limit of a count, such as `Cap.at_most(n)`, 
 
 The meaning of the limit does not change.
 
+## The Deadline of a Workflow
+
+A definition names the kind of its deadline, in the same words in the three clients:
+
+| Client | 0.9.0 | 0.10.0 |
+| --- | --- | --- |
+| Python, a definition | `deadline=timedelta(hours=1)` | `deadline=RunDeadline.after(timedelta(hours=1))` |
+| Python, a definition with none | `deadline=None` | `deadline=RunDeadline.NO_DEADLINE` |
+| TypeScript, a definition | `deadline: Duration.hours(1)` | `deadline: RunDeadline.after(Duration.hours(1))` |
+| TypeScript, a definition with none | `deadline: null` | `deadline: RunDeadline.NO_DEADLINE` |
+| Rust, a definition | `RunDeadline::After(length)`, `RunDeadline::NoDeadline` | the same |
+| Rust, a start | `call.deadline(RunDeadline::After(length))` | `call.deadline(length)` |
+
+- A start takes a length, or nothing. With nothing, the run has the deadline of its version.
+- In Python, leave `deadline` out of a start where you wrote `deadline=None`. The value `None` is refused: it gave the deadline of the version, and could be read as no deadline.
+- No start can ask for no deadline. A Rust program that wrote `.deadline(RunDeadline::NoDeadline)` declares the workflow with `RunDeadline::NoDeadline` instead.
+
 ## The Access of the Web UI
 
 In 0.9.0 the web UI served every request that reached it. In 0.10.0 the mount needs the argument `access`. A mount without it does not compile in Rust and TypeScript, and fails where it is made in Python and in JavaScript.
@@ -150,7 +168,7 @@ In 0.9.0 the web UI served every request that reached it. In 0.10.0 the mount ne
 Choose the value of `access` by what stands in front of the mount today:
 
 - **Your server checks the callers before the mount, or only trusted callers reach it.** Keep that check, and open the mount under the host names of the page: `WebAccess.open_to_every_caller(hosts=["ops.example.com"])` in Python, `WebAccess.openToEveryCaller({ hosts: ["ops.example.com"] })` in TypeScript, `WebAccess::open_to_every_caller(["ops.example.com"])` in Rust. List each name that a browser, a proxy or a scraper of `/metrics` puts in `Host`, with no port. A request with another host gets 421 `HOST_NOT_SERVED`.
-- **Nothing checks the callers.** Give a rule: `WebAccess.checked_by(rule)` in Python, `WebAccess.checkedBy(rule)` in TypeScript, `WebAccess::checked_by(rule)` in Rust. It gives `NO_ACCESS`, `VIEW` or `VIEW_AND_COMMAND` from the headers of the request.
+- **Nothing checks the callers.** Give a rule: `WebAccess.checked_by(rule)` in Python, `WebAccess.checkedBy(rule)` in TypeScript, `WebAccess::checked_by(rule)` in Rust. It gives `NO_ACCESS`, `VIEW` or `VIEW_AND_COMMAND` from the headers of the request, or a failure with its cause when it cannot decide.
 
 See Web UI Mount for [Python](/perennial/monitoring/web-ui-mount/#who-reaches-the-web-ui), [TypeScript](/perennial/typescript/monitoring/web-ui-mount/#who-reaches-the-web-ui) and [Rust](/perennial/rust/monitoring/web-ui-mount/#who-reaches-the-web-ui).
 
@@ -165,6 +183,14 @@ The web UI of 0.10.0 sends headers that restrict the browser. See [Headers of th
 ## Rust: Statements of a Caller Transaction
 
 On `tokio-postgres`, the server and not the adapter refuses a parameter text that does not fit its type. The error has the SQLSTATE of the server (`22P02`), and the transaction is then aborted. Roll the transaction back after such an error. The `sqlx` adapter does not change.
+
+## TypeScript: A Refused Call That a Durable Body Catches
+
+A `ctx` call with no `InvalidCall` outcome can be refused by the client before the call reaches the core: an option that the call does not take, a length with a part below one microsecond, an `until` that is no time, a member list that the wait does not take. In 0.9.0 a `catch` around the call hid the refusal, the step or the sleep did not run, and the run could end `COMPLETED`. Such a run is now quarantined with `WORKFLOW_CODE_RAISED`, and the detail names the call and the cause. Correct the call.
+
+## TypeScript: A Connection with an Open Transaction
+
+`app.inTransaction` refuses a connection that already has an open transaction, with a `PerennialDefect` before its `BEGIN`. In 0.9.0 the call gave `COMMITTED`, and its `COMMIT` also committed what your program wrote before the call. Remove the `BEGIN` of your program and put its statements in the body. See [Send in Your Transaction](/perennial/typescript/operations/send-in-your-transaction/).
 
 ## Rust: The Core Is Divided into Crates
 

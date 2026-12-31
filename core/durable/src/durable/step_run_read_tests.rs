@@ -34,6 +34,10 @@ use perennial_core_store::broker::history_reads::{
     read_task_run_attempts, read_task_run_detail, END_READ, INLINE_ATTEMPT_STATEMENT,
 };
 use perennial_core_store::broker::public_state::PublicTaskRunLifecycle;
+use perennial_core_store::broker::task_run_cancel::test_cancels::cancel_of;
+use perennial_core_store::broker::task_run_cancel::{
+    cancel_task_run, CancelScope, CancelTaskRunCause, CancelTaskRunOutcome,
+};
 use perennial_core_store::broker::task_waits::{
     wait_task_run_end, TaskWaitOptions, TaskWaitOutcome,
 };
@@ -216,6 +220,66 @@ async fn the_end_of_a_step_task_run_that_succeeded_holds_the_result_of_its_step(
     assert_eq!(
         last.status,
         TaskAttemptEntryStatus::Final(RunEndKind::Completed)
+    );
+}
+
+/// An operator cancel of the task run of an inline step while its body runs:
+/// the run has a row and no queue entry, and its workflow run owns its
+/// commands. The cancel names that workflow run and writes nothing; before,
+/// it answered that no run has the id.
+#[tokio::test]
+async fn a_cancel_of_the_task_run_of_a_running_inline_step_names_its_workflow_run() {
+    let fx = DurableFixture::new().await;
+    let workflow_run_id = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let answered = Arc::new(Mutex::new(None::<CancelTaskRunOutcome>));
+    let (pool, answered_in) = (Arc::clone(&fx.pool), Arc::clone(&answered));
+    let _report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &begun,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            Box::pin(async move {
+                let _outcome = ctx
+                    .inline_step_attempt(
+                        "work.inline",
+                        b"{}".to_vec(),
+                        InlineStepConfig::default(),
+                        &[],
+                        move |facts, input| {
+                            let (pool, answered) = (Arc::clone(&pool), Arc::clone(&answered_in));
+                            async move {
+                                let cancel = cancel_of(
+                                    facts.step_task_run_id,
+                                    None,
+                                    CancelTaskRunCause::Operator,
+                                    CancelScope::StopIfRunning,
+                                );
+                                let outcome =
+                                    cancel_task_run(&pool, StatementLog::Off, &cancel, None)
+                                        .await
+                                        .expect("the cancel answers");
+                                *answered.lock().expect("the lock") = Some(outcome);
+                                Ok(input)
+                            }
+                        },
+                    )
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"{}".to_vec()))
+            })
+        },
+    )
+    .await
+    .expect("the wake-up runs");
+    let outcome = answered
+        .lock()
+        .expect("the lock")
+        .take()
+        .expect("the body ran");
+    assert_eq!(
+        outcome,
+        CancelTaskRunOutcome::TaskRunIsStepOfWorkflowRun { workflow_run_id }
     );
 }
 

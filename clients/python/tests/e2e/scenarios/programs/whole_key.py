@@ -88,7 +88,7 @@ def program() -> Program:
         return perennial.Ok(Worked(ref=value.ref))
 
     @perennial.graph(
-        'lim05_account_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'lim05_account_flow', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(AccountIn(account='acme-east', ref='check'),),
     )
     def account_flow(g: perennial.GraphBuilder, value: AccountIn) -> perennial.GraphEnd[Worked]:

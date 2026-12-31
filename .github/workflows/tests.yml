@@ -195,13 +195,14 @@ jobs:
 
       # kein-slop: code that leaves types, states and failures unnamed. `doctor`
       # reports the Ruff rules that kein-slop leaves to Ruff and that the project
-      # has not turned on; the second command runs those rules.
+      # has not turned on; the last command runs those rules. E902 is a path that
+      # Ruff cannot read: without it, Ruff only warns and checks the other paths.
       - name: kein-slop
         working-directory: clients/python
         run: |
           uvx --python 3.13 --from kein-slop==0.2.1 kein-slop check perennial tests
           uvx --python 3.13 --from kein-slop==0.2.1 --with ruff==0.17.8 kein-slop doctor
-          uvx ruff@0.17.8 check --no-cache --select B006,RUF012,E722,S110,E721,F601,F602,F632,E711,SIM115,B909,ANN001,ANN201,ANN202,PGH003,FIX001,FIX002,FIX004,ASYNC210,ASYNC220,ASYNC221,ASYNC222,ASYNC230,ASYNC251 Perennial tests
+          uvx ruff@0.17.8 check --no-cache --select E902,B006,RUF012,E722,S110,E721,F601,F602,F632,E711,SIM115,B909,ANN001,ANN201,ANN202,PGH003,FIX001,FIX002,FIX004,ASYNC210,ASYNC220,ASYNC221,ASYNC222,ASYNC230,ASYNC251 perennial tests
 
       # Type-check the python blocks of the docs and the skill files with
       # pyright in strict mode. A block that is not meant to check carries a
@@ -252,6 +253,7 @@ jobs:
           .github/scripts/test_repeated_code.py
           .github/scripts/test_release_job_graph.py
           .github/scripts/test_retry_release.py
+          .github/scripts/test_release_evidence_diff.py
           .github/scripts/test_landing_plan.py
           .github/scripts/test_core_crates.py
           .github/scripts/test_core_layout.py
@@ -999,7 +1001,7 @@ jobs:
       - name: Test the outside client of the core
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial-core
-        run: cargo test -p perennial-outside-client --test life
+        run: cargo test -p perennial-outside-client --features web --test life
 
       # Some tests of the Rust client make their database with psql.
       - name: Make sure that psql is on the path
@@ -2239,7 +2241,7 @@ jobs:
         run: cargo test -p perennial-typescript-codegen
 
       - name: Test the bridge crate
-        run: cargo test -p perennial-typescript --lib
+        run: cargo test -p perennial-typescript --features test-probes --lib
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}

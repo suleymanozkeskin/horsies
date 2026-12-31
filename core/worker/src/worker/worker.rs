@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant as StdInstant};
 
+use chrono::{DateTime, Utc};
 use tokio::time::Instant as TokioInstant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -74,6 +75,7 @@ use perennial_core_store::broker::enqueue_task::NoticeDrain;
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::owed_notices::NoticePump;
 use perennial_core_store::broker::pools::OpenPools;
+use perennial_core_store::broker::registries::WorkerRegistration;
 use perennial_core_store::broker::terminalization::{
     EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry, LostWorkCause,
 };
@@ -101,7 +103,7 @@ pub struct ClaimRenewalReport {
 /// Configuration for constructing a [`WorkerCoordinator`].
 #[derive(Debug, Clone)]
 pub struct WorkerCoordinatorConfig {
-    pub worker_id: i32,
+    pub registration: WorkerRegistration,
     pub routes: Vec<ClaimRouteInput>,
     /// Mapping from `queue_id` to its `ISOLATED` claim `route_id` for solo-at-once probation.
     pub isolated_routes: HashMap<i16, i32>,
@@ -526,6 +528,14 @@ pub enum WorkerCoordinatorError {
     },
 }
 
+impl WorkerCoordinatorError {
+    /// Whether a statement waited in the server until its end
+    /// ([`BrokerError::waited_in_the_server`]). Pure.
+    pub(crate) fn waited_in_the_server(&self) -> bool {
+        matches!(self, Self::Broker(error) if error.waited_in_the_server())
+    }
+}
+
 /// Cohesive worker parent coordinator wiring claim -> parent batch begin
 /// -> the one settle of a child exit -> unified 64-item end batch -> recovery.
 mod attempt_confirmations;
@@ -616,6 +626,8 @@ impl WakeUpReconcile {
 
 pub struct WorkerCoordinator {
     worker_id: i32,
+    /// `perennial_workers.booted_at` of the registration of this worker.
+    booted_at: DateTime<Utc>,
     main_pool: Arc<CorePool>,
     session_pool: Arc<CorePool>,
     log: StatementLog,
@@ -698,7 +710,8 @@ impl WorkerCoordinator {
         let releaser = TaskEndDeadWorkerReleaser::new(Arc::clone(&notice_pump));
 
         Self {
-            worker_id: config.worker_id,
+            worker_id: config.registration.worker_id,
+            booted_at: config.registration.booted_at,
             main_pool,
             session_pool,
             log,
@@ -902,7 +915,7 @@ impl WorkerCoordinator {
         };
 
         let request = ClaimAttemptsRequest {
-            worker_id: self.worker_id,
+            registration: self.registration(),
             routes,
             limit: self.claim_limit.min_usize(room),
             lease: self.claim_lease,
@@ -1299,7 +1312,7 @@ impl WorkerCoordinator {
             });
         }
         let req = ClaimWakeUpsRequest {
-            worker_id: self.worker_id,
+            registration: self.registration(),
             routes,
             limit: self.claim_limit.min_usize(free_seats_nz),
             runs_held_by_worker,
@@ -1469,7 +1482,8 @@ impl WorkerCoordinator {
         .await
     }
 
-    /// Reconciles the wake-up entries that this worker claimed: each entry
+    /// Reconciles the wake-up entries that this worker claimed under its
+    /// registration: each entry
     /// of a run that `held_runs` does not name (no seat, no wait for a seat
     /// and no keep for a fresh confirmation of this worker holds it) is
     /// released, due again at once; the entries of the held runs stay
@@ -1492,6 +1506,21 @@ impl WorkerCoordinator {
             .await
     }
 
+    /// [`Self::reconcile_claimed_wake_ups`] of a worker that serves. It also leaves the
+    /// claims whose give-back failed: another session can hold their runs, a release
+    /// waits for that session until its deadline, and the claim loop waits with it. Each
+    /// of them has tries of its own, which wait 1 s at most
+    /// ([`Self::give_back_kept_wake_up_claims`]).
+    ///
+    /// Errors: as [`Self::reconcile_claimed_wake_ups`].
+    pub(crate) async fn reconcile_claimed_wake_ups_while_serving(
+        &self,
+        mut held_runs: HashSet<Uuid>,
+    ) -> Result<ReconciledWorkerWakeUps, WorkerCoordinatorError> {
+        held_runs.extend(self.kept_claims.runs());
+        self.reconcile_claimed_wake_ups(&held_runs).await
+    }
+
     /// [`Self::reconcile_claimed_wake_ups`], where a begun wake-up ends for
     /// `cause`.
     pub async fn release_unheld_wake_ups(
@@ -1501,7 +1530,7 @@ impl WorkerCoordinator {
     ) -> Result<ReconciledWorkerWakeUps, WorkerCoordinatorError> {
         let kept = self.wake_up_reconcile.kept_runs(held_runs);
         let (pool, log) = (&self.main_pool, self.log);
-        let reconciled = release_unheld_wake_ups(pool, log, self.worker_id, &kept, cause)
+        let reconciled = release_unheld_wake_ups(pool, log, self.registration(), &kept, cause)
             .await
             .map_err(WorkerCoordinatorError::from)?;
         self.count_recorded_steps(&reconciled.released).await;
@@ -1512,7 +1541,15 @@ impl WorkerCoordinator {
     /// last write of a clean stop, after its beats ended. Writes
     /// `stopped_at` only when the worker holds no claimed or begun entry.
     pub async fn write_own_stop(&self) -> OwnStopWrite {
-        write_own_stop(&self.main_pool, self.log, self.worker_id).await
+        write_own_stop(&self.main_pool, self.log, self.registration()).await
+    }
+
+    /// The registration of this worker. Pure.
+    const fn registration(&self) -> WorkerRegistration {
+        WorkerRegistration {
+            worker_id: self.worker_id,
+            booted_at: self.booted_at,
+        }
     }
 
     /// The id of this worker in `perennial_workers`.
@@ -2054,7 +2091,11 @@ mod tests {
             perennial_core_store::broker::pools::open_pools_for_test_url(fx.pool.url()),
             AppOutboxRelays::none(),
             WorkerCoordinatorConfig {
-                worker_id: fx.ids.worker_id,
+                registration: perennial_core_store::test_support::registries::registration_of(
+                    &fx.core,
+                    fx.ids.worker_id,
+                )
+                .await,
                 routes: vec![
                     ClaimRouteInput {
                         route_id: isolated_route_id,
@@ -2507,7 +2548,11 @@ mod tests {
             perennial_core_store::broker::pools::open_pools_for_test_url(db.url()),
             AppOutboxRelays::none(),
             WorkerCoordinatorConfig {
-                worker_id: ids.worker_id,
+                registration: perennial_core_store::test_support::registries::registration_of(
+                    &main_pool,
+                    ids.worker_id,
+                )
+                .await,
                 routes: Vec::new(),
                 isolated_routes: HashMap::new(),
                 registered_bodies: RegisteredTaskBodies::default(),
@@ -2818,7 +2863,10 @@ mod tests {
             ),
             AppOutboxRelays::none(),
             WorkerCoordinatorConfig {
-                worker_id: 1,
+                registration: WorkerRegistration {
+                    worker_id: 1,
+                    booted_at: DateTime::UNIX_EPOCH,
+                },
                 routes: Vec::new(),
                 isolated_routes: HashMap::new(),
                 registered_bodies: RegisteredTaskBodies::default(),
@@ -2919,7 +2967,11 @@ mod tests {
             perennial_core_store::broker::pools::open_pools_for_test_url(fx.pool.url()),
             AppOutboxRelays::none(),
             WorkerCoordinatorConfig {
-                worker_id: fx.ids.worker_id,
+                registration: perennial_core_store::test_support::registries::registration_of(
+                    &fx.core,
+                    fx.ids.worker_id,
+                )
+                .await,
                 routes: vec![
                     ClaimRouteInput {
                         route_id: isolated_route_id,

@@ -720,9 +720,7 @@ def test_decide_l03_verdict_all_outcomes() -> None:
         worker_running=True,
         reset_toxic_proven=True,
         dropped_backend_count=2,
-        metrics_scraped=True,
-        unstarted_released_from_running_delta=2,
-        unstarted_released_from_claimed_delta=1,
+        lost_begin_answers=2,
         multi_claim_completed_count=2,
         extra_claims_on_completed_tasks=2,
         single_attempt_completed_count=20,
@@ -738,12 +736,14 @@ def test_decide_l03_verdict_all_outcomes() -> None:
     assert decide_l3_start_reply_verdict(
         replace(base_start, dropped_backend_count=0),
     ).verdict is Verdict.INCONCLUSIVE
-    # Unstarted crash is RED even if from="running" delta is 0 or metrics were not scraped.
+    # A dropped connection and a complete run do not say that a begin lost its answer.
+    assert decide_l3_start_reply_verdict(replace(base_start, lost_begin_answers=0)).verdict is Verdict.INCONCLUSIVE
+    # A task lost before its body is RED also with no proven lost answer.
     red_start = decide_l3_start_reply_verdict(
         replace(
             base_start,
             completed_tasks=18,
-            unstarted_released_from_running_delta=0,
+            lost_begin_answers=0,
             unstarted_crashed_count=2,
         ),
     )
@@ -771,8 +771,7 @@ def test_decide_l03_verdict_all_outcomes() -> None:
         replace(
             base_start,
             worker_running=False,
-            metrics_scraped=False,
-            unstarted_released_from_running_delta=0,
+            lost_begin_answers=0,
         ),
     ).verdict is Verdict.RED
     # Incomplete tasks -> RED.
@@ -781,19 +780,16 @@ def test_decide_l03_verdict_all_outcomes() -> None:
     ).verdict is Verdict.RED
 
 
-def test_parse_unstarted_released_metrics() -> None:
-    from faults.tier1.harness.metrics import parse_unstarted_released
+def test_a_lost_begin_answer_leaves_a_retry_wait_between_the_begin_and_the_body() -> None:
+    from faults.tier1.app.config import CLAIM_RETRY_INITIAL_MS
+    from faults.tier1.harness.verdicts import LOST_BEGIN_MIN_GAP_S, count_lost_begin_answers
 
-    sample = '\n'.join(
-        [
-            '# HELP perennial_finalize_unstarted_released_total Released unstarted attempts.',
-            '# TYPE perennial_finalize_unstarted_released_total counter',
-            'perennial_finalize_unstarted_released_total{from="claimed"} 3',
-            'perennial_finalize_unstarted_released_total{from="running"} 2',
-        ],
-    )
-    assert parse_unstarted_released(sample) == {'claimed': 3, 'running': 2}
-    assert parse_unstarted_released('') == {'claimed': 0, 'running': 0}
+    backoff_rs = (Path(__file__).resolve().parents[3] / 'core/worker/src/worker/backoff.rs').read_text(encoding='utf-8')
+    assert 'START_RETRY_JITTER_SHARE: f64 = 0.25;' in backoff_rs
+    assert LOST_BEGIN_MIN_GAP_S == CLAIM_RETRY_INITIAL_MS * 0.75 / 1_000.0 == 0.375
+    assert count_lost_begin_answers([]) == 0
+    assert count_lost_begin_answers([(100.0, 100.02), (100.0, 100.3)]) == 0
+    assert count_lost_begin_answers([(100.0, 100.02), (100.0, 100.6), (101.0, 103.0)]) == 2
 
 
 def test_decide_l04_verdict_all_outcomes() -> None:

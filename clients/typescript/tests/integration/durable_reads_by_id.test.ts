@@ -12,6 +12,7 @@ import {
   DurableRunRef,
   Duration,
   Retention,
+  RunDeadline,
   TaskRunId,
   TaskRunRef,
   TestRuntime,
@@ -48,7 +49,7 @@ const targetFlow = defineDurableFunction({
   input: h.none(),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: RETENTION,
   published: [STAGE],
 });
@@ -61,7 +62,7 @@ const reader = defineDurableFunction({
   input: h.object({ read: h.enumOf(READS), id: h.string(), by: h.enumOf(["DEFINITION", "ID"]) }),
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: RETENTION,
   otherTargets: [target, targetFlow],
 });
@@ -160,7 +161,7 @@ const otherFlow = defineDurableFunction({
   input: h.none(),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: RETENTION,
 });
 
@@ -173,7 +174,7 @@ const mistaken = defineDurableFunction({
   input: h.object({ how: h.enumOf(MISTAKES), id: h.string() }),
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: RETENTION,
   otherTargets: [targetFlow, otherFlow],
 });
@@ -184,7 +185,7 @@ const waitingFlow = defineDurableFunction({
   input: h.none(),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: RETENTION,
   published: [STAGE],
 });

@@ -169,7 +169,7 @@ def program(mode: Mode) -> Program:
         return NodeIn(label=value.label, node=node)
 
     graph_options: dict[str, Any] = {  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
-        'version': 1, 'execution': execution, 'deadline': WORKFLOW_DEADLINE, 'check_inputs': (GraphIn(label='check'),),
+        'version': 1, 'execution': execution, 'deadline': perennial.RunDeadline.after(WORKFLOW_DEADLINE), 'check_inputs': (GraphIn(label='check'),),
     }
 
     @perennial.graph('grf02_quorum_graph', **graph_options)

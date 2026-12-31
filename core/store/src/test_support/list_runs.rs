@@ -9,6 +9,7 @@ use crate::broker::ops::list_runs::{list_runs, RunFilter, RunListRequest, RunPag
 use crate::broker::task_run_cancel::{cancel_task_run, CancelScope, TaskRunCancel};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::history::identity::uuid7::mint_workflow_id;
+use crate::test_support::registries::registration_of;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::workflow_engine::lifecycle::CommandIssuer;
 use perennial_core_db::db::{ParameterType, TypedStatement};
@@ -78,7 +79,7 @@ pub(crate) async fn claim_one(fixture: &TaskSendFixture) {
         &fixture.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fixture.ids.worker_id,
+            registration: registration_of(&fixture.core, fixture.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id: route,
                 queue_id: queue,

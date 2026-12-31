@@ -160,7 +160,13 @@ async def welcome(address: str) -> dict[str, str]:
         case NotSent(reason):
             raise HTTPException(status_code=status_for(reason), detail=reason.code.value)
         case MaybeSent() as maybe:
-            return {"run_id": maybe.run.id.to_text(), "status": "not confirmed yet"}
+            match await app.repeat(maybe):
+                case Sent(run):
+                    return {"run_id": run.id.to_text()}
+                case NotSent(reason):
+                    raise HTTPException(status_code=status_for(reason), detail=reason.code.value)
+                case MaybeSent() as still:
+                    return {"run_id": still.run.id.to_text(), "status": "not confirmed yet"}
 
 
 @api.post("/charge/{invoice_id}")
@@ -203,7 +209,8 @@ async def read_run(run_id: str) -> dict[str, str]:
 |---------|-------------------|
 | `Sent(run)` | 202 with `run.id.to_text()`. The run exists. |
 | `NotSent(reason)` | The status that `reason.retry` says (see the table below). Nothing was sent, and nothing will be. |
-| `MaybeSent`, `MaybeKeyedSent` | 202 with the run id and a note. The send may have committed. The run id is the id that a repeat uses: `app.repeat(maybe)` for a send with no key, and the same call again or `app.repeat(maybe)` for a keyed send. |
+| `MaybeSent` | The send may have committed. The route calls `app.repeat(maybe)` before it answers: only a repeat repairs a send with no key, and the run id alone cannot, because no run has that id when the send did not commit. When the reply of the repeat is lost too, the route answers 202 with the run id and a note. |
+| `MaybeKeyedSent` | 202 with the run id and a note. The send may have committed. The same call again or `app.repeat(maybe)` repairs it. `app.repeat(maybe)` keeps the ids of the first call. The same call again gives the run that the key names, and its id can differ from `maybe.run.id`. |
 
 `reason.retry` says what must change before a second try can work. The route maps it to a status, so a new reason gets its answer without a change in the route:
 
@@ -217,7 +224,7 @@ async def read_run(run_id: str) -> dict[str, str]:
 
 ## The Idempotency Key
 
-`app.send_keyed(task, input, key=Once(key_text, keep=timedelta(days=1)))` makes one run for one key. The key is 1 to 255 bytes and has no NUL character (`TEXT_HAS_NUL`). While the run is open, and for `keep` after its end, the same key, the same input and the same options (`queue`, `priority`, `delay`, `start_by`, `retention`) give the existing run: `AlreadySent(run)`. Another input or another option gives `KeyConflict(run)`. Give `delay` and `start_by` as a `timedelta`: a `datetime` from the clock differs in each call.
+`app.send_keyed(task, input, key=Once(key_text, keep=timedelta(days=1)))` makes one run for one key. The key is 1 to 255 bytes and has no NUL character (`TEXT_HAS_NUL`). While the run is open, and for `keep` after its end, the same key, the same input and the same options (`queue`, `priority`, `delay`, `start_by`, `retention`) give the existing run: `AlreadySent(run)`. Another input or another option gives `KeyConflict(run)`. Give `delay` as a `timedelta`, and `start_by` as `FirstAttempt(timedelta(...))` or `EveryAttempt(timedelta(...))`: a `datetime` from the clock differs in each call.
 
 The route answers 202 for a new run, 200 for a repeated request and 409 for a key that names another input.
 

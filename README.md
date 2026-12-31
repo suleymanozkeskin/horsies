@@ -21,6 +21,14 @@ Perennial refuses those trade-offs. You get **all** of it.
 [**Benchmarks**](https://suleymanozkeskin.github.io/perennial/benchmarks/) |
 [**Changelog**](https://suleymanozkeskin.github.io/perennial/changelog/)
 
+### Start
+
+| Client | Install | First page |
+|--------|---------|------------|
+| Python | `uv add "perennial-engine~=0.10.0"` | [Getting Started](https://suleymanozkeskin.github.io/perennial/quick-start/getting-started/) |
+| TypeScript | `npm install perennial-engine@~0.10.0` | [Getting Started](https://suleymanozkeskin.github.io/perennial/typescript/quick-start/getting-started/) |
+| Rust | `cargo add perennial-engine@0.10` | [Getting Started](https://suleymanozkeskin.github.io/perennial/rust/quick-start/getting-started/) |
+
 ---
 
 ### What Perennial brings together
@@ -288,5 +296,4 @@ paywall, and no license trap. Every fix and every feature ships for
 everyone, and self-hosting stays first-class.
 
 Perennial is pre-1.0. Breaking API changes can occur before 1.0 and are
-recorded in the [changelog](https://suleymanozkeskin.github.io/perennial/changelog/). 0.10.0 needs a new
-database: see [Migrating to 0.10.0](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-10-0/).
+recorded in the [changelog](https://suleymanozkeskin.github.io/perennial/changelog/).
