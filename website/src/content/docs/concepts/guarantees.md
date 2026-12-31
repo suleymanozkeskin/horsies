@@ -573,7 +573,7 @@ Each item is the intended behaviour. No test of this page checks it.
 
 - **Every client feature behind a transaction pooler.** The row `behind-a-transaction-pooler` names the features that a test covers. The other features have no test through a pooler.
 - **The fencing token after a failover that lost the begin of an attempt.** Two runs of the body can then have the same token. No test makes this case. See [Fencing Token](/perennial/concepts/fencing-token/#the-fencing-token).
-- **A signal during a failover.** The row `L50-signals` shows that a signal that was accepted before the kill of the primary is taken once after the promotion. No row sends a signal, or the reply to one, while the failover runs.
+- **A signal during a failover.** With synchronous replication, the row `L50-signals` shows that a signal that was accepted before the kill of the primary is taken once after the promotion. Without it such a signal can be lost, and the control row `L50-signals-async` shows that. No row sends a signal, or the reply to one, while the failover runs.
 - **Two primaries.** In the row `L51-two-primaries` the old primary lives on after the promotion: it acknowledges no task end, its worker stops itself, and each run ends once on the new primary. No row lets a client send to the old primary, or gives the old primary a standby of its own that confirms its commits. Such writes are not on the new primary. Fence the old primary before you promote.
 - **A machine that loses its power or is suspended.** The tests kill and freeze processes and containers, not machines.
 - **A rolling deploy under load.** No test replaces the workers of a fleet one by one while work arrives.
