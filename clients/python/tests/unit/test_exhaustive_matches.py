@@ -70,6 +70,10 @@ ALLOWED: dict[Key, str] = {
         'The subject is the class name text of a core refusal. The arm looks the name up in the table of refusals with no '
         'payload and hands every other name to `_decode_payload_refusal`, which raises `WireDecodeError` for an unknown name.'
     ),
+    ('core/worker/__init__.py', 'answer', 'return NoCreateResult(type(answer).__name__)'): (
+        'The subject is what a function of the user returned, a value of any type. The arm refuses every value that is no '
+        'result of `create`, and names its type.'
+    ),
     ('core/worker/rerun_entry.py', 'entry', 'if not os.path.exists(path):\n    return NotRerunnableEntry(EntryNotRerunnable.SCRIPT_PATH_NOT_FOUND, path)'): (
         'The subject is the first word of the command line of the worker, a text. After the named words (`""`, `-c`, `-`, '
         '`-m`) every other text is a script path: the arm checks that the path exists.'
