@@ -173,7 +173,7 @@ static INSERT_STEP_TASK_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
      INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('perennial.perennial_feed_pending_seq'), \
+         pg_catalog.nextval('perennial.perennial_feed_pending_seq'::regclass), \
          count(*)::smallint, \
          string_agg( \
              perennial.perennial_feed_event( \
@@ -312,7 +312,7 @@ static INSERT_CHILD_WORKFLOW_RUNS_WITH_FEED: TypedStatement = TypedStatement::ne
      INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('perennial.perennial_feed_pending_seq'), \
+         pg_catalog.nextval('perennial.perennial_feed_pending_seq'::regclass), \
          count(*)::smallint, \
          string_agg( \
              perennial.perennial_feed_event( \

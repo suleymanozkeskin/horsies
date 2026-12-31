@@ -148,7 +148,7 @@ static LIST_LIMITED_RUNS: TypedStatement = TypedStatement::new(
      ) \
      SELECT w.runs, w.oldest_sent_at, perennial.perennial_now() AS as_of, \
             l.name AS limit_name, l.max_open, \
-            round(extract(epoch FROM l.place_reuse_after) * 1000000)::int8 AS reuse_micros, \
+            round(extract(epoch FROM l.place_reuse_after) * 1000000::numeric)::int8 AS reuse_micros, \
             l.place_reuse_from, \
             s.part, s.key_digest, s.is_workflow, s.is_drawn, s.due_at, s.live_state, s.taken_from, \
             s.claimed_at, s.ended_at, s.in_line, s.change \

@@ -284,7 +284,7 @@ fn begin_new_step_sql(task_runs_leaf: &str, steps_leaf: &str, run_leaf: &str) ->
          ), feed AS ( \
              INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
              SELECT pg_current_xact_id()::text::bigint, \
-                    nextval('perennial.perennial_feed_pending_seq'), \
+                    pg_catalog.nextval('perennial.perennial_feed_pending_seq'::regclass), \
                     1::smallint, \
                     perennial.perennial_feed_event( \
                         1::smallint, ins.id, ins.workflow_run_id, ins.origin, ins.invocation, \
@@ -2893,7 +2893,7 @@ fn folded_end_success_sql(begun: &BegunInlineAttempt<'_>) -> String {
              RETURNING task_run_id, xact_id, ended_at \
          ), feed AS ( \
              INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
-             SELECT ended.xact_id, nextval('perennial.perennial_feed_pending_seq'), 1::smallint, \
+             SELECT ended.xact_id, pg_catalog.nextval('perennial.perennial_feed_pending_seq'::regclass), 1::smallint, \
                     perennial.perennial_feed_event(2::smallint, ended.task_run_id, $1::uuid, \
                         1::smallint, 1::smallint, 0::bigint, ended.ended_at, NULL::bytea, NULL::text) \
              FROM ended \

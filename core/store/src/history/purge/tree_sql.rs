@@ -68,7 +68,7 @@ pub(super) fn members_statement(leaves: &RangeLeaves) -> Result<String, HistoryE
     let workflow_runs = leaves.leaf(WORKFLOW_RUNS_TABLE)?;
     let task_runs = leaves.leaf(TASK_RUNS)?;
     Ok(format!(
-        "WITH cand AS (SELECT DISTINCT u.root_id FROM unnest($1::uuid[]) AS u(root_id)), \
+        "WITH cand AS (SELECT DISTINCT u.root_id FROM pg_catalog.unnest($1::uuid[]) AS u(root_id)), \
          tree AS ( \
              SELECT c.root_id, w.id AS wf_id, w.depth \
              FROM cand c JOIN perennial.{workflow_runs} w \
@@ -100,7 +100,7 @@ pub(super) fn eligible_roots_statement(leaves: &RangeLeaves) -> Result<String, H
     let ends = leaves.leaf(TASK_RUN_ENDS)?;
     let period = sql_days!("$3");
     Ok(format!(
-        "WITH cand AS (SELECT DISTINCT u.root_id FROM unnest($1::uuid[]) AS u(root_id)), \
+        "WITH cand AS (SELECT DISTINCT u.root_id FROM pg_catalog.unnest($1::uuid[]) AS u(root_id)), \
          cutoff AS (SELECT perennial.perennial_now() - {period} AS at), \
          tree AS ( \
              SELECT c.root_id, w.id AS wf_id, w.ended_at, w.key_digest \

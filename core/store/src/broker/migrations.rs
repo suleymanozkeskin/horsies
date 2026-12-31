@@ -473,11 +473,11 @@ pub(crate) static READ_SCHEMA_CATALOG: TypedStatement = TypedStatement::new(
     "SELECT
          to_regnamespace($1) IS NOT NULL AS schema_present,
          NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c
-                     WHERE c.relnamespace = to_regnamespace($1))
+                     WHERE c.relnamespace = to_regnamespace($1)::oid)
          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
-                         WHERE p.pronamespace = to_regnamespace($1))
+                         WHERE p.pronamespace = to_regnamespace($1)::oid)
          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type t
-                         WHERE t.typnamespace = to_regnamespace($1)) AS schema_empty,
+                         WHERE t.typnamespace = to_regnamespace($1)::oid) AS schema_empty,
          to_regclass('perennial.perennial_migrations') IS NOT NULL AS migrations_table,
          to_regclass('perennial.perennial_client_family') IS NOT NULL AS family_table",
     &[ParameterType::Text],

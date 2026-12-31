@@ -3100,10 +3100,10 @@ SELECT ddl_case('K', 'index: the reruns of a run, partial', 'ACCEPT',
         RAISE check_violation USING CONSTRAINT = 'reruns_missing'; END IF; END $d$$q$);
 SELECT ddl_case('K', 'function: perennial_now is STABLE, its body SELECT now', 'ACCEPT',
     $q$DO $d$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'perennial_now' AND provolatile = 's'
-        AND prosrc = 'SELECT now()') THEN RAISE check_violation USING CONSTRAINT = 'perennial_now_form'; END IF; END $d$$q$);
+        AND prosrc = 'SELECT pg_catalog.now()') THEN RAISE check_violation USING CONSTRAINT = 'perennial_now_form'; END IF; END $d$$q$);
 SELECT ddl_case('K', 'function: perennial_clock_timestamp is VOLATILE, its body SELECT clock_timestamp', 'ACCEPT',
     $q$DO $d$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'perennial_clock_timestamp' AND provolatile = 'v'
-        AND prosrc = 'SELECT clock_timestamp()') THEN RAISE check_violation USING CONSTRAINT = 'perennial_clock_form'; END IF; END $d$$q$);
+        AND prosrc = 'SELECT pg_catalog.clock_timestamp()') THEN RAISE check_violation USING CONSTRAINT = 'perennial_clock_form'; END IF; END $d$$q$);
 SELECT ddl_case('K', 'function: perennial_now equals now in one transaction', 'ACCEPT',
     $q$DO $d$ BEGIN IF perennial_now() <> now() THEN RAISE check_violation USING CONSTRAINT = 'perennial_now_value'; END IF; END $d$$q$);
 

@@ -27,14 +27,14 @@ static READ_HOOK_TARGETS: TypedStatement = TypedStatement::new(
     "end_hooks_read_targets",
     "SELECT \
          t.hook_target_id, t.kind, t.deadline_kind, \
-         (EXTRACT(EPOCH FROM t.deadline_length) * 1000000)::int8 AS deadline_micros, \
+         (EXTRACT(EPOCH FROM t.deadline_length) * 1000000::numeric)::int8 AS deadline_micros, \
          tn.task_name_id, tn.options_id, tn.kind AS task_kind, o.options AS task_options, \
          ar.route_id AS attempt_route_id, \
          tn.run_limit_id AS task_run_limit_id, tn.run_limit_scope AS task_run_limit_scope, \
          trl.name AS task_run_limit_name, \
          wv.workflow_version_id, wf.name AS workflow_name, wf.form, wv.wake_up_priority, \
          wv.run_deadline_kind, \
-         (EXTRACT(EPOCH FROM wv.run_deadline_length) * 1000000)::int8 AS run_deadline_micros, \
+         (EXTRACT(EPOCH FROM wv.run_deadline_length) * 1000000::numeric)::int8 AS run_deadline_micros, \
          wr.route_id AS wake_up_route_id, \
          wv.run_limit_id AS workflow_run_limit_id, wv.run_limit_scope AS workflow_run_limit_scope, \
          wrl.name AS workflow_run_limit_name \

@@ -65,8 +65,8 @@ static SEND_ONE_ITEM: TypedStatement = TypedStatement::new(
          SELECT t.task_name_id, t.options_id, r.route_id, d.due_at, d.deadline \
          FROM (SELECT perennial.perennial_now() AS db_now, perennial.perennial_clock_timestamp() AS called_at) c \
          CROSS JOIN LATERAL ( \
-             SELECT coalesce($6::timestamptz, greatest(c.called_at, c.db_now) + $7::bigint * interval '1 microsecond') AS due_at, \
-                 coalesce($8::timestamptz, greatest(c.called_at, c.db_now) + $9::bigint * interval '1 microsecond') AS deadline \
+             SELECT coalesce($6::timestamptz, greatest(c.called_at, c.db_now) + $7::bigint::float8 * interval '1 microsecond') AS due_at, \
+                 coalesce($8::timestamptz, greatest(c.called_at, c.db_now) + $9::bigint::float8 * interval '1 microsecond') AS deadline \
          ) d \
          CROSS JOIN held \
          CROSS JOIN perennial.perennial_cluster_settings s \
@@ -82,8 +82,8 @@ static SEND_ONE_ITEM: TypedStatement = TypedStatement::new(
              AND (d.deadline IS NULL OR d.deadline > d.due_at) \
              AND held.at IS NOT NULL \
              AND ($24::timestamptz IS NULL \
-                 OR (held.at - $24::timestamptz <= $25::bigint * interval '1 microsecond' \
-                     AND $24::timestamptz - c.called_at <= $25::bigint * interval '1 microsecond')) \
+                 OR (held.at - $24::timestamptz <= $25::bigint::float8 * interval '1 microsecond' \
+                     AND $24::timestamptz - c.called_at <= $25::bigint::float8 * interval '1 microsecond')) \
              AND CASE WHEN NOT (", runs_at_read_committed!(), ") THEN false \
                  WHEN $18::boolean THEN perennial.perennial_id_range_admit_one(( \
                      SELECT p.range_id FROM (SELECT 1) AS one JOIN ", range_of_id!("$13::smallint", "$1::uuid"), " \
@@ -95,7 +95,7 @@ static SEND_ONE_ITEM: TypedStatement = TypedStatement::new(
      ), new_key AS ( \
          INSERT INTO perennial.perennial_idempotency_keys ( \
              key_digest, subject_id, request_digest, expires_at, keep, subject_kind, state, end_kind) \
-         SELECT $3::uuid, $1::uuid, $2::uuid, NULL, $17::bigint * interval '1 microsecond', 1::smallint, 1::smallint, NULL \
+         SELECT $3::uuid, $1::uuid, $2::uuid, NULL, $17::bigint::float8 * interval '1 microsecond', 1::smallint, 1::smallint, NULL \
          FROM go WHERE $3::uuid IS NOT NULL AND (SELECT count(*) FROM route_priority) >= 0 \
          ON CONFLICT (key_digest) DO NOTHING RETURNING 1 \
      ), run AS ( \
@@ -110,7 +110,7 @@ static SEND_ONE_ITEM: TypedStatement = TypedStatement::new(
          RETURNING id, due_at, deadline, task_name_id, route_id, sent_at \
      ), feed AS ( \
          INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
-         SELECT pg_current_xact_id()::text::bigint, nextval('perennial.perennial_feed_pending_seq'), 1::smallint, \
+         SELECT pg_current_xact_id()::text::bigint, pg_catalog.nextval('perennial.perennial_feed_pending_seq'::regclass), 1::smallint, \
              perennial.perennial_feed_event(1::smallint, run.id, NULL::uuid, 1::smallint, 1::smallint, run.task_name_id::bigint, \
                  run.sent_at, NULL::bytea, NULL::text) \
          FROM run \
