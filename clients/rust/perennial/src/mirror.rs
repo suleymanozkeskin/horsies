@@ -410,9 +410,6 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> perennial_core::catalog:
         DeployCode::DatabaseInstallationTableMissing => {
             perennial_core::catalog::DeployCode::DatabaseInstallationTableMissing
         }
-        DeployCode::WorkerStoppedDuringCheck => {
-            perennial_core::catalog::DeployCode::WorkerStoppedDuringCheck
-        }
         DeployCode::DatabaseServerVersionUnsupported => {
             perennial_core::catalog::DeployCode::DatabaseServerVersionUnsupported
         }
@@ -632,9 +629,6 @@ pub(crate) fn deploy_code_of_core(value: perennial_core::catalog::DeployCode) ->
         }
         perennial_core::catalog::DeployCode::DatabaseInstallationTableMissing => {
             DeployCode::DatabaseInstallationTableMissing
-        }
-        perennial_core::catalog::DeployCode::WorkerStoppedDuringCheck => {
-            DeployCode::WorkerStoppedDuringCheck
         }
         perennial_core::catalog::DeployCode::DatabaseServerVersionUnsupported => {
             DeployCode::DatabaseServerVersionUnsupported
@@ -3218,9 +3212,6 @@ pub(crate) fn reason_code_to_core(
         ReasonCode::DatabaseInstallationTableMissing => {
             Some(perennial_core::refusal::RefusalCode::DatabaseInstallationTableMissing)
         }
-        ReasonCode::WorkerStoppedDuringCheck => {
-            Some(perennial_core::refusal::RefusalCode::WorkerStoppedDuringCheck)
-        }
         ReasonCode::DatabaseServerVersionUnsupported => {
             Some(perennial_core::refusal::RefusalCode::DatabaseServerVersionUnsupported)
         }
@@ -3747,9 +3738,6 @@ pub(crate) fn reason_code_of_core(
         }
         perennial_core::refusal::RefusalCode::DatabaseInstallationTableMissing => {
             Some(ReasonCode::DatabaseInstallationTableMissing)
-        }
-        perennial_core::refusal::RefusalCode::WorkerStoppedDuringCheck => {
-            Some(ReasonCode::WorkerStoppedDuringCheck)
         }
         perennial_core::refusal::RefusalCode::DatabaseServerVersionUnsupported => {
             Some(ReasonCode::DatabaseServerVersionUnsupported)

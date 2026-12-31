@@ -54,7 +54,7 @@ const TRANSIENT_CODES: [RefusalCode; 30] = [
 
 /// The codes of a `DeployError`: the call is valid and the deployment is not
 /// ready.
-const DEPLOY_CODES: [RefusalCode; 80] = [
+const DEPLOY_CODES: [RefusalCode; 79] = [
     RefusalCode::DatabaseServerDiskFull,
     RefusalCode::DatabaseAuthenticationRefused,
     RefusalCode::DatabasePermissionDenied,
@@ -127,7 +127,6 @@ const DEPLOY_CODES: [RefusalCode; 80] = [
     RefusalCode::DatabaseSchemaMissing,
     RefusalCode::DatabaseInstallationNotRecorded,
     RefusalCode::DatabaseInstallationTableMissing,
-    RefusalCode::WorkerStoppedDuringCheck,
     RefusalCode::DatabaseServerVersionUnsupported,
     RefusalCode::WakeUpRouteNotRegistered,
     RefusalCode::TaskNotQueued,

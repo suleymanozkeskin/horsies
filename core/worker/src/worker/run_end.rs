@@ -6,7 +6,9 @@
 //! - `2` (`WORKER_CONFIG_MISSING`): worker started without a configured profile/role.
 //! - `3` (`DEPLOYMENT_PROBLEM`): schema, client family, registration, child pool,
 //!   or service-loop failure.
-//! - `4` (`DATABASE_UNREACHABLE`): database connectivity or start timeout exhausted.
+//! - `4` (`TRANSIENT_ERROR`): a cause that may clear, or the start timeout exhausted.
+//! - `9` (`DEPLOYMENT_PROBLEM_MAY_CLEAR`): a deployment problem whose cause can pass with no
+//!   change of the deployment. The commands give it by `DeployCode::cause_passes`.
 //! - `5` (`SELF_STOPPED_BY_LIVENESS`): monotonic liveness watchdog self-stop or
 //!   reaper death declaration.
 
@@ -26,8 +28,8 @@ pub enum WorkerExitCode {
     WorkerConfigMissing = 2,
     /// Non-retryable deployment, schema, registration, or child-pool problem (`3`).
     DeploymentProblem = 3,
-    /// Database unreachable or start retry budget exhausted (`4`).
-    DatabaseUnreachable = 4,
+    /// A cause that may clear, or the start retry budget exhausted (`4`).
+    TransientError = 4,
     /// Fail-closed self-stop triggered by worker liveness watchdog (`5`).
     SelfStoppedByLiveness = SELF_STOPPED_BY_LIVENESS_EXIT_CODE,
 }
@@ -45,7 +47,7 @@ impl WorkerExitCode {
             Self::ConfigInvalid => "CONFIG_INVALID",
             Self::WorkerConfigMissing => "WORKER_CONFIG_MISSING",
             Self::DeploymentProblem => "DEPLOYMENT_PROBLEM",
-            Self::DatabaseUnreachable => "DATABASE_UNREACHABLE",
+            Self::TransientError => "TRANSIENT_ERROR",
             Self::SelfStoppedByLiveness => "SELF_STOPPED_BY_LIVENESS",
         }
     }
@@ -57,7 +59,7 @@ impl WorkerExitCode {
             1 => Some(Self::ConfigInvalid),
             2 => Some(Self::WorkerConfigMissing),
             3 => Some(Self::DeploymentProblem),
-            4 => Some(Self::DatabaseUnreachable),
+            4 => Some(Self::TransientError),
             SELF_STOPPED_BY_LIVENESS_EXIT_CODE => Some(Self::SelfStoppedByLiveness),
             _ => None,
         }
@@ -138,7 +140,7 @@ impl WorkerBootCause {
         match self {
             Self::ConfigRefused => WorkerExitCode::ConfigInvalid,
             Self::WorkerConfigMissing => WorkerExitCode::WorkerConfigMissing,
-            Self::StartTimedOut | Self::DatabaseUnavailable => WorkerExitCode::DatabaseUnreachable,
+            Self::StartTimedOut | Self::DatabaseUnavailable => WorkerExitCode::TransientError,
             Self::SchemaRefused
             | Self::ClientFamilyRefused
             | Self::StatementPooledUrl
@@ -317,11 +319,7 @@ mod tests {
                 "WORKER_CONFIG_MISSING",
             ),
             (WorkerExitCode::DeploymentProblem, 3, "DEPLOYMENT_PROBLEM"),
-            (
-                WorkerExitCode::DatabaseUnreachable,
-                4,
-                "DATABASE_UNREACHABLE",
-            ),
+            (WorkerExitCode::TransientError, 4, "TRANSIENT_ERROR"),
             (
                 WorkerExitCode::SelfStoppedByLiveness,
                 5,
@@ -376,7 +374,7 @@ mod tests {
                     bound: std::time::Duration::from_secs(30),
                 },
                 WorkerBootCause::StartTimedOut,
-                WorkerExitCode::DatabaseUnreachable,
+                WorkerExitCode::TransientError,
             ),
             (
                 WorkerError::CoverageGateBusy {
@@ -384,7 +382,7 @@ mod tests {
                     attempts: 3,
                 },
                 WorkerBootCause::DatabaseUnavailable,
-                WorkerExitCode::DatabaseUnreachable,
+                WorkerExitCode::TransientError,
             ),
             (
                 WorkerError::Registration(RegistrationError::ClusterCapWithPrefetch),
@@ -399,7 +397,7 @@ mod tests {
                     },
                 )),
                 WorkerBootCause::DatabaseUnavailable,
-                WorkerExitCode::DatabaseUnreachable,
+                WorkerExitCode::TransientError,
             ),
             (
                 WorkerError::ChildHookFailed,

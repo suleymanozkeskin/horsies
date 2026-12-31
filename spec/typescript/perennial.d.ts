@@ -288,7 +288,6 @@ export type DeployCode =
   | "DATABASE_SCHEMA_MISSING"
   | "DATABASE_INSTALLATION_NOT_RECORDED"
   | "DATABASE_INSTALLATION_TABLE_MISSING"
-  | "WORKER_STOPPED_DURING_CHECK"
   | "DATABASE_SERVER_VERSION_UNSUPPORTED"
   | "WAKE_UP_ROUTE_NOT_REGISTERED"
   | "TASK_NOT_QUEUED"
@@ -1846,10 +1845,11 @@ export interface RegisteredWorkflow {
  * - `0` `STOPPED`: exited cleanly on stop signal or drain request.
  * - `1` `CONFIG_INVALID`: configuration or static check failed.
  * - `2` `WORKER_CONFIG_MISSING`: started without a `Worker` configuration.
- * - `3` `DEPLOYMENT_PROBLEM`: database deployment or registration refused startup.
- * - `4` `DATABASE_UNREACHABLE`: could not reach the database at startup.
+ * - `3` `DEPLOYMENT_PROBLEM`: the deployment refused the worker (schema, registration, permissions). A new start alone is refused again.
+ * - `4` `TRANSIENT_ERROR`: a cause that may clear stopped the start or the serve, for example a database that cannot be reached, a deadlock or a serialization conflict. The code in the line on stderr tells which.
  * - `5` `SELF_STOPPED_BY_LIVENESS`: worker self-stopped after exceeding `selfStopAfter`.
  * - `6` `MODULE_IMPORT_FAILED`: importing the module of the app raised.
+ * - `9` `DEPLOYMENT_PROBLEM_MAY_CLEAR`: the deployment refused the worker for a cause that can pass with no change of the deployment, for example an older worker that still runs or a start hook that failed. Start the worker again.
  * - `64` `USAGE_INVALID`: the command line was called wrong (an unknown option, a missing argument); 64 is `EX_USAGE` of `sysexits.h`.
  * - `70` `WORKER_DEFECT`: a defect ended the worker, for example a service loop of it that died. The settings were accepted, and a start of the worker again can repair it; 70 is `EX_SOFTWARE` of `sysexits.h`. */
 export type WorkerExitCode =
@@ -1857,9 +1857,10 @@ export type WorkerExitCode =
   | "CONFIG_INVALID"
   | "WORKER_CONFIG_MISSING"
   | "DEPLOYMENT_PROBLEM"
-  | "DATABASE_UNREACHABLE"
+  | "TRANSIENT_ERROR"
   | "SELF_STOPPED_BY_LIVENESS"
   | "MODULE_IMPORT_FAILED"
+  | "DEPLOYMENT_PROBLEM_MAY_CLEAR"
   | "USAGE_INVALID"
   | "WORKER_DEFECT";
 

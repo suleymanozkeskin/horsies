@@ -194,7 +194,7 @@ perennial get-docs                           # download the docs of the installe
 ```
 
 `module:attr` is a Python locator. `attr` is a function that returns the result of `create`, an `AsyncPerennial`, a `Perennial` or a `Definitions` (`--live` and `worker` need the function or an app).
-Exit codes of `check`: 0 passed, 3 the deployment refused the live check, 4 transient fault, 6 the import of the locator raised, 7 findings only, 8 a problem or an app that `create` refused, 64 usage invalid, 70 an exception stopped the check.
+Exit codes of `check`: 0 passed, 3 the deployment refused the live check, 4 transient fault, 6 the import of the locator raised, 7 findings only, 8 a problem or an app that `create` refused, 9 the deployment refused the live check for a cause that can pass (run it again), 64 usage invalid, 70 an exception stopped the check.
 Each problem and finding is three lines on stderr. The third line is the suggested fix:
 
 ```text
@@ -204,7 +204,7 @@ Each problem and finding is three lines on stderr. The third line is the suggest
 ```
 
 A problem with no place in the code prints `--> no source:` and its cause, for example `a setting of the database server`.
-Exit codes of `worker`: 0 stopped, 1 config invalid (the problems are on stderr) or the locator gives no app, 2 no worker profile (`WORKER_CONFIG_MISSING`), 3 deployment problem, 4 database unreachable,
+Exit codes of `worker`: 0 stopped, 1 config invalid (the problems are on stderr) or the locator gives no app, 2 no worker profile (`WORKER_CONFIG_MISSING`), 3 deployment problem (change the deployment), 4 any transient cause, 9 a deployment problem that may clear (`DEPLOYMENT_PROBLEM_MAY_CLEAR`),
 5 the worker stopped itself by liveness, 6 the import of the locator raised or the module has no such attribute, 64 usage invalid, 70 a defect ended the worker (start it again; when it ends the same way again, a restart does not repair it: read the log).
 
 ## Checks

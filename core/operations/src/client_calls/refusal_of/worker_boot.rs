@@ -131,16 +131,16 @@ fn listener_start_failure(cause: &ListenerStartFailure, site: &CallSite) -> Fail
     }
 }
 
-/// The failure of a listener that was interrupted: its connection was lost.
+/// The failure of a listener that was interrupted in its probe: its connection was lost, or it
+/// was closed. The stop of a worker is no failure: it ends the start before this answer.
 pub fn interruption_failure(interruption: CheckInterruption) -> Failure {
     match interruption {
         CheckInterruption::Reconnected => {
             connection_lost("the listener lost its connection before its probe ended")
         }
-        CheckInterruption::Stopped => deploy(
-            DeployCode::WorkerStoppedDuringCheck,
-            "the worker stopped before its listener probe ended",
-        ),
+        CheckInterruption::Stopped => {
+            connection_lost("the listener was closed before its probe ended")
+        }
     }
 }
 

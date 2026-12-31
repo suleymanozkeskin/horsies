@@ -15,10 +15,12 @@ use crate::code_sets::*;
 use crate::definitions::{
     BuiltInCode, DefinitionRef, ExecutionKind, MatchKey, NoError, Signal, Value, WhenFull,
 };
+use crate::mirror::deploy_code_to_core;
 use crate::outcomes::StepError;
 use crate::reasons::*;
 use crate::run_ops::{RerunSource, StoredError};
 use crate::sealed::Sealed;
+use perennial_core::catalog::DeployCausePasses;
 use perennial_core::definitions::WorkflowForm as CoreWorkflowForm;
 use serde::de::DeserializeOwned;
 
@@ -2468,47 +2470,59 @@ pub struct RegisteredWorkflow {
 /// Why a worker process exited.
 ///
 /// Numeric exit codes: `Stopped` 0, `ConfigInvalid` 1, `WorkerConfigMissing` 2,
-/// `DeploymentProblem` 3, `DatabaseUnreachable` 4, `SelfStoppedByLiveness` 5,
-/// `ModuleImportFailed` 6, `UsageInvalid` 64.
+/// `DeploymentProblem` 3, `TransientError` 4, `SelfStoppedByLiveness` 5,
+/// `ModuleImportFailed` 6, `DeploymentProblemMayClear` 9, `UsageInvalid` 64.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkerExitCode {
     Stopped,
     ConfigInvalid,
     WorkerConfigMissing,
     DeploymentProblem,
-    DatabaseUnreachable,
+    /// A cause that may clear, for example a database that cannot be reached, a deadlock or a serialization
+    /// conflict. The code in the line on stderr tells which.
+    TransientError,
     SelfStoppedByLiveness,
     ModuleImportFailed,
+    /// The deployment refused the worker for a cause that can pass with no change of the deployment, for example an
+    /// older worker that still runs or a start hook that failed. Start the worker again.
+    DeploymentProblemMayClear,
     UsageInvalid,
 }
 
 impl WorkerExitCode {
     /// The process exit status of this code: `Stopped` 0, `ConfigInvalid` 1, `WorkerConfigMissing` 2,
-    /// `DeploymentProblem` 3, `DatabaseUnreachable` 4, `SelfStoppedByLiveness` 5, `ModuleImportFailed` 6,
-    /// `UsageInvalid` 64. The numbers are the same in the three clients.
+    /// `DeploymentProblem` 3, `TransientError` 4, `SelfStoppedByLiveness` 5, `ModuleImportFailed` 6,
+    /// `DeploymentProblemMayClear` 9, `UsageInvalid` 64. The numbers are the same in the three clients.
     pub const fn number(self) -> u8 {
         match self {
             Self::Stopped => 0,
             Self::ConfigInvalid => 1,
             Self::WorkerConfigMissing => 2,
             Self::DeploymentProblem => 3,
-            Self::DatabaseUnreachable => 4,
+            Self::TransientError => 4,
             Self::SelfStoppedByLiveness => 5,
             Self::ModuleImportFailed => 6,
+            Self::DeploymentProblemMayClear => 9,
             Self::UsageInvalid => 64,
         }
     }
 
-    /// The exit code of a worker process whose `serve` was refused: a transient refusal is `DatabaseUnreachable`, a
-    /// deploy refusal is `DeploymentProblem`, a missing worker setting is `WorkerConfigMissing`. The match names every
+    /// The exit code of a worker process whose `serve` was refused: a transient refusal is `TransientError`, a
+    /// deploy refusal is `DeploymentProblem`, or `DeploymentProblemMayClear` when its cause can pass with no change of
+    /// the deployment, a missing worker setting is `WorkerConfigMissing`. The match names every
     /// reason and every code of `serve`, so a new one fails the build.
     pub fn of_serve_reason(reason: &ServeReason) -> WorkerExitCode {
         match reason {
             ServeReason::InvalidCall(invalid) => match invalid.code {
                 ServeInvalid::WorkerConfigMissing => WorkerExitCode::WorkerConfigMissing,
             },
-            ServeReason::DeployError(_) => WorkerExitCode::DeploymentProblem,
-            ServeReason::TransientError(_) => WorkerExitCode::DatabaseUnreachable,
+            ServeReason::DeployError(refused) => {
+                match deploy_code_to_core(DeployCode::from(refused.code)).cause_passes() {
+                    DeployCausePasses::WithNoChange => WorkerExitCode::DeploymentProblemMayClear,
+                    DeployCausePasses::AfterAChange => WorkerExitCode::DeploymentProblem,
+                }
+            }
+            ServeReason::TransientError(_) => WorkerExitCode::TransientError,
         }
     }
 }
@@ -3187,9 +3201,10 @@ mod worker_exit_code_tests {
             (WorkerExitCode::ConfigInvalid, 1),
             (WorkerExitCode::WorkerConfigMissing, 2),
             (WorkerExitCode::DeploymentProblem, 3),
-            (WorkerExitCode::DatabaseUnreachable, 4),
+            (WorkerExitCode::TransientError, 4),
             (WorkerExitCode::SelfStoppedByLiveness, 5),
             (WorkerExitCode::ModuleImportFailed, 6),
+            (WorkerExitCode::DeploymentProblemMayClear, 9),
             (WorkerExitCode::UsageInvalid, 64),
         ];
         for (code, number) in numbers {
@@ -3210,6 +3225,11 @@ mod worker_exit_code_tests {
             subject: subject(),
             detail: "refused".to_owned(),
         });
+        let may_clear = ServeReason::DeployError(DeployError {
+            code: ServeDeploy::ChildStartHookFailed,
+            subject: subject(),
+            detail: "the hook failed".to_owned(),
+        });
         let transient = ServeReason::TransientError(TransientError {
             code: ServeTransient::DatabaseUnreachable,
             subject: subject(),
@@ -3224,8 +3244,12 @@ mod worker_exit_code_tests {
             WorkerExitCode::DeploymentProblem
         );
         assert_eq!(
+            WorkerExitCode::of_serve_reason(&may_clear),
+            WorkerExitCode::DeploymentProblemMayClear
+        );
+        assert_eq!(
             WorkerExitCode::of_serve_reason(&transient),
-            WorkerExitCode::DatabaseUnreachable
+            WorkerExitCode::TransientError
         );
     }
 

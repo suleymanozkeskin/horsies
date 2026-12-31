@@ -649,7 +649,6 @@ export interface BridgeAddon {
     registeredGraphKeys: ReadonlyArray<string>,
   ): NativeEnvelope<NativeCheckOutcome>;
   checkExitCodeOfListed(problems: number, findings: number): NativeEnvelope<number>;
-  checkExitCodeOfNotRun(cause: string): NativeEnvelope<number>;
   checkExitCodeNamed(name: string): NativeEnvelope<number>;
   renderStaticCheckReport(
     ok: boolean,

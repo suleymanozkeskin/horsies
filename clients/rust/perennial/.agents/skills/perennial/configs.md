@@ -152,9 +152,9 @@ fn main() -> ExitCode {
 }
 ```
 
-Exit codes of `worker` (`WorkerExitCode::number()`): 0 `Stopped`, 1 `ConfigInvalid`, 2 `WorkerConfigMissing`, 3 `DeploymentProblem`, 4 `DatabaseUnreachable`, 5 `SelfStoppedByLiveness`,
+Exit codes of `worker` (`WorkerExitCode::number()`): 0 `Stopped`, 1 `ConfigInvalid`, 2 `WorkerConfigMissing`, 3 `DeploymentProblem`, 4 `TransientError`, 5 `SelfStoppedByLiveness`, 9 `DeploymentProblemMayClear`,
 64 `UsageInvalid`. Code 6 (`ModuleImportFailed`) is for the Python and TypeScript commands.
-Exit codes of `check`: 0 nothing listed, 7 findings only, 8 a problem. `check --live` adds 4 for a transient fault, and 3 when the deployment refused the live check. `worker` takes no flag.
+Exit codes of `check`: 0 nothing listed, 7 findings only, 8 a problem. `check --live` adds 4 for a transient fault, 3 when the deployment refused the live check, and 9 when the cause of the refusal can pass. `worker` takes no flag.
 Each problem and finding of `check` is three lines on stderr: the code with its subject and detail, the place in the code (`--> src/tasks.rs:18:1`) and a suggested fix (`= fix: ...`). A problem with no place in the code prints `--> no source:` and its cause.
 
 The `main` of form 2:

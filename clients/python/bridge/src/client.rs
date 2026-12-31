@@ -14,6 +14,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use perennial_core::catalog::DeployCode;
 use perennial_core::check::{
     check_client, check_definitions as core_check_definitions, format_default_line,
     render_live_check_found_problems, render_live_check_not_run, render_live_check_passed,
@@ -581,24 +582,9 @@ pub fn check_exit_code_of_listed(problems: usize, findings: usize) -> u8 {
     CheckExitCode::of_listed(problems, findings).number()
 }
 
-/// The exit status of a live check that could not run: `TRANSIENT_FAULT` or
-/// `DEPLOY_REFUSAL`.
-///
-/// Errors: `ValueError` for another cause.
-#[pyfunction]
-pub fn check_exit_code_of_not_run(cause: &str) -> PyResult<u8> {
-    match cause {
-        "TRANSIENT_FAULT" => Ok(CheckExitCode::of_not_run(NotRunCause::TransientFault).number()),
-        "DEPLOY_REFUSAL" => Ok(CheckExitCode::of_not_run(NotRunCause::DeployRefusal).number()),
-        other => Err(PyValueError::new_err(format!(
-            "unknown cause of a check that did not run: {other:?}"
-        ))),
-    }
-}
-
 /// The exit status that the wire text `name` names (`PASSED`, `FINDINGS`,
-/// `PROBLEMS`, `TRANSIENT`, `APP_IMPORT_RAISED`, `USAGE_INVALID`,
-/// `CHECK_CRASHED`).
+/// `PROBLEMS`, `DEPLOYMENT_PROBLEM`, `DEPLOYMENT_PROBLEM_MAY_CLEAR`, `TRANSIENT`,
+/// `APP_IMPORT_RAISED`, `USAGE_INVALID`, `CHECK_CRASHED`).
 ///
 /// Errors: `ValueError` for another text.
 #[pyfunction]
@@ -697,12 +683,18 @@ pub fn render_live_check_report<'py>(
             error_code.unwrap_or(""),
             error_detail.unwrap_or(""),
         ),
-        "DEPLOY_REFUSAL" => render_live_check_not_run(
-            &static_core,
-            NotRunCause::DeployRefusal,
-            error_code.unwrap_or(""),
-            error_detail.unwrap_or(""),
-        ),
+        "DEPLOY_REFUSAL" => {
+            let text = error_code.unwrap_or("");
+            let code: DeployCode = text.parse().map_err(|_unknown| {
+                PyValueError::new_err(format!("unknown deployment code {text:?}"))
+            })?;
+            render_live_check_not_run(
+                &static_core,
+                NotRunCause::DeployRefusal(code.cause_passes()),
+                text,
+                error_detail.unwrap_or(""),
+            )
+        }
         other => {
             return Err(PyValueError::new_err(format!(
                 "unknown live check report kind {other:?}"

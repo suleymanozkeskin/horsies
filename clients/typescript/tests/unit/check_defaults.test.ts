@@ -270,6 +270,11 @@ describe("live check report carries static findings", () => {
       ...bodySource,
       { stream: "STDERR", text: "deploy error (DATABASE_SCHEMA_OBJECT_MISSING): no schema" },
     ]);
+
+    const mayClear = renderLiveCheckReport("DEPLOY_REFUSAL", null, null, [], [], "DATABASE_SERVER_DISK_FULL", "no space");
+
+    assert.equal(mayClear.exitCode, 9);
+    assert.deepEqual(mayClear.lines, [{ stream: "STDERR", text: "deploy error (DATABASE_SERVER_DISK_FULL): no space" }]);
   });
 });
 
@@ -281,8 +286,6 @@ describe("the exit statuses of `perennial check` are the closed set of the core"
     assert.equal(exits.ofListed([]), 0);
     assert.equal(exits.ofListed([{ severity: "FINDING" }]), 7);
     assert.equal(exits.ofListed([{ severity: "FINDING" }, { severity: "PROBLEM" }]), 8);
-    assert.equal(exits.ofNotRun("TRANSIENT_FAULT"), 4);
-    assert.equal(exits.ofNotRun("DEPLOY_REFUSAL"), 3);
   });
 });
 

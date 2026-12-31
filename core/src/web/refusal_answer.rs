@@ -241,7 +241,6 @@ macro_rules! deploy_answer_arms {
             | DeployCode::DatabaseDataCorrupted
             | DeployCode::DatabaseInstallationNotRecorded
             | DeployCode::DatabaseInstallationTableMissing
-            | DeployCode::WorkerStoppedDuringCheck
             | DeployCode::AppDatabaseIsEngineDatabase
             | DeployCode::AppDatabaseOutboxSchemaOld
             | DeployCode::AppDatabaseOutboxOfAnotherInstallation

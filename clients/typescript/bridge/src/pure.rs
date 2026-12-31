@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use napi::bindgen_prelude::{BigInt, Object};
 use napi::Env;
 use napi_derive::napi;
-use perennial_core::catalog::{CodeEnum, InvalidCallCode};
+use perennial_core::catalog::{CodeEnum, DeployCode, InvalidCallCode};
 use perennial_core::check::{
     check_definitions, format_default_line, render_live_check_found_problems,
     render_live_check_not_run, render_live_check_passed, render_static_check_passed,
@@ -1041,12 +1041,21 @@ pub fn render_live_check_report(
                 error_code.as_deref().unwrap_or(""),
                 error_detail.as_deref().unwrap_or(""),
             ),
-            "DEPLOY_REFUSAL" => render_live_check_not_run(
-                &static_core,
-                NotRunCause::DeployRefusal,
-                error_code.as_deref().unwrap_or(""),
-                error_detail.as_deref().unwrap_or(""),
-            ),
+            "DEPLOY_REFUSAL" => {
+                let text = error_code.as_deref().unwrap_or("");
+                let Ok(code) = text.parse::<DeployCode>() else {
+                    return Envelope::Thrown(crate::call::thrown::NativeThrown::ClientDefect {
+                        subject: "render_live_check_report".to_owned(),
+                        rule: format!("unknown deployment code {text:?}"),
+                    });
+                };
+                render_live_check_not_run(
+                    &static_core,
+                    NotRunCause::DeployRefusal(code.cause_passes()),
+                    text,
+                    error_detail.as_deref().unwrap_or(""),
+                )
+            }
             other => {
                 return Envelope::Thrown(crate::call::thrown::NativeThrown::ClientDefect {
                     subject: "render_live_check_report".to_owned(),
@@ -1065,25 +1074,6 @@ pub fn check_exit_code_of_listed(problems: u32, findings: u32) -> Envelope<u32> 
     sync_call("check_exit_code_of_listed", || {
         let listed = CheckExitCode::of_listed(problems as usize, findings as usize);
         Envelope::Value(u32::from(listed.number()))
-    })
-}
-
-/// The exit status of a live check that could not run: `TRANSIENT_FAULT` or `DEPLOY_REFUSAL`. Another text is a
-/// defect of the package.
-#[napi(ts_return_type = "NativeEnvelope<number>")]
-pub fn check_exit_code_of_not_run(cause: String) -> Envelope<u32> {
-    sync_call("check_exit_code_of_not_run", || {
-        let cause = match cause.as_str() {
-            "TRANSIENT_FAULT" => NotRunCause::TransientFault,
-            "DEPLOY_REFUSAL" => NotRunCause::DeployRefusal,
-            other => {
-                return Envelope::Thrown(crate::call::thrown::NativeThrown::ClientDefect {
-                    subject: "check_exit_code_of_not_run".to_owned(),
-                    rule: format!("unknown cause of a check that did not run: {other:?}"),
-                })
-            }
-        };
-        Envelope::Value(u32::from(CheckExitCode::of_not_run(cause).number()))
     })
 }
 

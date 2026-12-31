@@ -219,6 +219,30 @@ marked **Breaking** below.
 - **Breaking: `OutputLimit.at_most(n)` is now `OutputLimit.at_most_bytes(n)`**
   (TypeScript: `atMostBytes`, Rust: `AtMostBytes`). A limit in a unit names its
   unit. A limit of a count, such as `Cap.at_most(n)`, keeps its name.
+- **Breaking: the name of the worker exit code 4 is `TRANSIENT_ERROR`, before
+  `DATABASE_UNREACHABLE`** (Rust: `WorkerExitCode::TransientError`), in the
+  Python, TypeScript and Rust clients. The worker gives it for every transient
+  cause, also for a deadlock and a serialization conflict, and the code in its
+  line on stderr tells which. The number stays 4, so the settings of a supervisor
+  do not change. The transient code `DATABASE_UNREACHABLE` keeps its name.
+- **Breaking: `perennial worker` and `perennial check --live` have the new exit code
+  9, `DEPLOYMENT_PROBLEM_MAY_CLEAR`** (Rust:
+  `WorkerExitCode::DeploymentProblemMayClear`), in the Python, TypeScript and Rust
+  clients. The deployment refused the command for a cause that can pass with no
+  change of the deployment: `CHILD_START_HOOK_FAILED`,
+  `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `CHILD_SLOT_DEFECTS_REPEATED`,
+  `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`,
+  `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and
+  `DATABASE_SERVER_DISK_FULL`. Before, they gave 3, so a supervisor that does not
+  start a worker again after 3 left it down after a short outage of a start hook or a
+  rolling deploy. Now 3 always needs a change of the deployment. Start a worker again
+  after 4, 5, 9 and 70. `perennial installation reset` gives 9 for these codes too. Of
+  them, `check --live` can meet only `DATABASE_SERVER_DISK_FULL`.
+- **Breaking: the deployment code `WORKER_STOPPED_DURING_CHECK` is gone** from
+  `DeployCode` in the Python, TypeScript and Rust clients. It named a listener that
+  was closed during its probe, not the stop of a worker. That cause is now
+  `DATABASE_CONNECTION_LOST`, a transient code. A stop signal at the start of a worker
+  ends it with the exit code 0, as before.
 - **Breaking: a stored value has at most 255 MiB, before 256 MiB.** This is the
   highest limit of the cluster settings; the default stays 8 MiB. `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea`
   as hex. A run whose input and result both had 256 MiB made a database that
