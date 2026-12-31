@@ -25,7 +25,7 @@ class _Question(perennial.Signal[str]):
     'roar_receiver',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     signals=(_Question,),
 )
 async def _receiver(ctx: perennial.AsyncWorkflowContext, data: Num) -> perennial.WorkflowResult[int]:

@@ -131,7 +131,7 @@ def program(mode: Mode) -> Program:
             'flt05_onboarding_batch',
             version=1,
             execution=execution,
-            deadline=WORKFLOW_DEADLINE,
+            deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         )
         def onboarding_batch(ctx: perennial.WorkflowContext, value: BatchIn) -> perennial.WorkflowResult[BatchDone]:
             done: list[str] = []
@@ -149,7 +149,7 @@ def program(mode: Mode) -> Program:
             'flt05_onboarding_batch',
             version=1,
             execution=execution,
-            deadline=WORKFLOW_DEADLINE,
+            deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         )
         async def onboarding_batch(
             ctx: perennial.AsyncWorkflowContext, value: BatchIn

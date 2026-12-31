@@ -31,6 +31,7 @@ import {
   ok,
   Queue,
   Retention,
+  RunDeadline,
   type TaskResult,
   type WorkflowContext,
   type WorkflowResult,
@@ -78,7 +79,7 @@ function approveReportDeclaration(version: number) {
     input: h.object({ name: h.string() }),
     output: h.string(),
     execution: "SHARED_ASYNC",
-    deadline: Duration.hours(1),
+    deadline: RunDeadline.after(Duration.hours(1)),
     retention: Retention.days(1),
     signals: [APPROVAL],
     published: [STAGE],
@@ -111,7 +112,7 @@ export const reportBatch = defineGraph({
   input: h.object({ names: h.array(h.string()), seconds: h.int() }),
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: Retention.days(1),
 });
 

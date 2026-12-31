@@ -6,7 +6,7 @@ import path from "node:path";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { Definitions, Duration, Perennial, Queue, Retention, Retry, defineDurableFunction, defineTask, h, ignore, implement, ok } from "perennial-engine";
+import { Definitions, Duration, Perennial, Queue, Retention, Retry, defineDurableFunction, defineTask, h, ignore, implement, ok, RunDeadline } from "perennial-engine";
 import type { WorkerId } from "perennial-engine";
 
 import { assertOk, stateCodeText } from "../support/outcomes.ts";
@@ -68,7 +68,7 @@ const timerFlow = defineDurableFunction({
   input: h.object({ label: h.string() }),
   output: h.object({ label: h.string() }),
   execution: "SHARED_ASYNC", queue: wfQueue,
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(7),
 });
 
@@ -96,7 +96,7 @@ const defs = Definitions({
 
 const WORKER_SOURCE = `
 import { existsSync } from "node:fs";
-import { Definitions, Duration, Perennial, Queue, Retention, Retry, defineDurableFunction, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};
+import { Definitions, Duration, Perennial, Queue, Retention, Retry, defineDurableFunction, defineTask, h, implement, ok, RunDeadline } from ${JSON.stringify(PERENNIAL_INDEX_URL)};
 
 ${DEFINITIONS_SOURCE}
 
@@ -148,7 +148,7 @@ const timerFlow = defineDurableFunction({
   input: h.object({ label: h.string() }),
   output: h.object({ label: h.string() }),
   execution: "SHARED_ASYNC", queue: wfQueue,
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(7),
 });
 

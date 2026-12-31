@@ -92,7 +92,7 @@ def program(mode: Mode) -> Program:
         await ledger.apply_effect_async('prepare', value.ref, facts_of(attempt))
         return perennial.Ok(Prepared(ref=value.ref))
 
-    @perennial.durable_function('lim04_step_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('lim04_step_flow', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def step_flow(ctx: perennial.AsyncWorkflowContext, value: WorkIn) -> perennial.WorkflowResult[FlowOut]:
         match await ctx.run_step(work, value):
             case perennial.Completed(done):
@@ -100,7 +100,7 @@ def program(mode: Mode) -> Program:
             case perennial.NotCompleted() as failed:
                 return failed
 
-    @perennial.durable_function('lim04_send_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('lim04_send_flow', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def send_flow(ctx: perennial.AsyncWorkflowContext, value: WorkIn) -> perennial.WorkflowResult[FlowOut]:
         sent = await ctx.send(work, value)
         if not isinstance(sent, perennial.Sent):
@@ -108,7 +108,7 @@ def program(mode: Mode) -> Program:
         return perennial.Ok(FlowOut(ref=value.ref))
 
     @perennial.graph(
-        'lim04_keyed_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'lim04_keyed_graph', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(WorkIn(tenant='check', ref='check'),),
     )
     def keyed_graph(g: perennial.GraphBuilder, value: WorkIn) -> perennial.GraphEnd[Worked]:

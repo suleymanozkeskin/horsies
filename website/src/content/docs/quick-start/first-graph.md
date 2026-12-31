@@ -64,7 +64,7 @@ async def add(attempt: AsyncAttempt, input: AddInput) -> TaskResult[int]:
     "sum_of_doubles",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     check_inputs=(PairInput(first=1, second=2),),
 )
 def sum_of_doubles(g: GraphBuilder, input: PairInput) -> GraphEnd[int]:
@@ -82,7 +82,7 @@ def sum_of_doubles(g: GraphBuilder, input: PairInput) -> GraphEnd[int]:
 DEFINITIONS = Definitions(tasks=(double, add), workflows=(sum_of_doubles,))
 ```
 
-- `@perennial.graph` takes five required arguments: the name, `version`, `execution`, `deadline` and `check_inputs`. `deadline=None` is a written choice for no deadline. `version` is from 1 to 32,767.
+- `@perennial.graph` takes five required arguments: the name, `version`, `execution`, `deadline` and `check_inputs`. The deadline is `RunDeadline.after(timedelta)` or `RunDeadline.NO_DEADLINE`. `version` is from 1 to 32,767.
 - The function takes a `GraphBuilder` and the input. It returns `GraphEnd[int]`: the output type of the graph is `int`.
 - `g.task(node_id, task, input)` adds a node that runs a task. The node id is unique in the graph and has 1 to 255 bytes. A graph has up to 10,000 nodes.
 - A node with no `waits_for` is ready at once. Both `double` nodes run at the same time.

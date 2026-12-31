@@ -12,7 +12,7 @@ import { describe, test } from "bun:test";
 
 import { Client } from "pg";
 
-import { defineDurableFunction, Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry, RunLimit } from "../../perennial/src/index.ts";
+import { defineDurableFunction, Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry, RunDeadline, RunLimit } from "../../perennial/src/index.ts";
 import { BIN_PATH, PERENNIAL_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -29,12 +29,12 @@ const PAGE_SIZE = 10;
 const DEFINITIONS_SOURCE = [
   `const TENANT = RunLimit(${JSON.stringify(LIMIT_NAME)}, { initialMaxOpen: 1, whenFull: "WAIT" });`,
   `const work = defineTask({ name: "ts_one_key_work", input: h.object({ tenant: h.string(), ref: h.string(), hold: h.bool() }), output: h.none(), execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), timeout: Duration.seconds(60), retry: Retry.none(), retention: Retention.days(1), runLimit: TENANT.perKey({ field: "tenant" }) });`,
-  `const flow = defineDurableFunction({ name: "ts_one_key_flow", version: 1, input: h.object({ tenant: h.string(), ref: h.string(), hold: h.bool() }), output: h.none(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), retention: Retention.days(1), otherTargets: [work] });`,
+  `const flow = defineDurableFunction({ name: "ts_one_key_flow", version: 1, input: h.object({ tenant: h.string(), ref: h.string(), hold: h.bool() }), output: h.none(), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(5)), retention: Retention.days(1), otherTargets: [work] });`,
 ].join("\n");
 
 function moduleSource(): string {
   return [
-    `import { defineDurableFunction, Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry, RunLimit } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
+    `import { defineDurableFunction, Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry, RunDeadline, RunLimit } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     DEFINITIONS_SOURCE,
     `const holdUntilStopped = async (attempt) => { for (let i = 0; i < 800; i += 1) { if (attempt.stopRequest().kind === "STOP_REQUESTED") { return; } await new Promise((resolve) => setTimeout(resolve, 50)); } };`,
     `export const definitions = Definitions({`,
@@ -68,7 +68,7 @@ const FLOW = defineDurableFunction({
   input: h.object({ tenant: h.string(), ref: h.string(), hold: h.bool() }),
   output: h.none(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
 });
 

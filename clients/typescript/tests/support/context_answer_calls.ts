@@ -7,6 +7,7 @@ import {
   EndRequest,
   Once,
   Patch,
+  RunDeadline,
   RunLimit,
   defineDatabaseStepTask,
   defineDurableFunction,
@@ -68,7 +69,7 @@ const SampleLimitedFlow = defineDurableFunction({
   output: h.int(),
   errors: [SampleError],
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   signals: [SampleSignal],
   runLimit: LIMIT,
 });

@@ -21,6 +21,7 @@ import {
   implement,
   ok,
   Retention,
+  RunDeadline,
   TestRuntime,
 } from "../../perennial/src/index.ts";
 import { oneCauseCases } from "../support/one_cause_cases.ts";
@@ -40,7 +41,7 @@ const AS_DURABLE = defineDurableFunction({
   input: h.int(),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
 });
 
@@ -50,7 +51,7 @@ const AS_GRAPH = defineGraph({
   input: h.int(),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
 });
 

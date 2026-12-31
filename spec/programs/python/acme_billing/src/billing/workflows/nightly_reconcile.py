@@ -22,7 +22,7 @@ QUORUM_PERCENT = 80
     "nightly_reconcile",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(hours=4),
+    deadline=perennial.RunDeadline.after(timedelta(hours=4)),
     queue=WORKFLOWS,
     retention=Retention.days(30),
     check_inputs=(ReconcileInput(tenant_id="check", account_ids=("acct-1", "acct-2", "acct-3")),),

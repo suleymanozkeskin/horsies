@@ -64,13 +64,13 @@ def program() -> Program:
                 raise RuntimeError(f'obs01_refused_move {value.label}: no signal')
 
     @perennial.durable_function(
-        'obs01_refused_move', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(MoveGo,),
+        'obs01_refused_move', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(MoveGo,),
     )
     async def version_one(ctx: perennial.AsyncWorkflowContext, value: MoveIn) -> perennial.WorkflowResult[MoveIn]:
         return await rest_of(ctx, await ctx.run_step(first, value), value)
 
     @perennial.durable_function(
-        'obs01_refused_move', version=2, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(MoveGo,),
+        'obs01_refused_move', version=2, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(MoveGo,),
     )
     async def version_two(ctx: perennial.AsyncWorkflowContext, value: MoveIn) -> perennial.WorkflowResult[MoveIn]:
         return await rest_of(ctx, await ctx.run_step(other, value), value)

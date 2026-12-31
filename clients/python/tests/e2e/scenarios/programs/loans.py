@@ -108,7 +108,7 @@ def program(mode: Mode, build: int) -> Program:
                 return failure
 
     settings: dict[str, Any] = {  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
-        'version': 1, 'execution': execution, 'deadline': WORKFLOW_DEADLINE, 'signals': (Approval,),
+        'version': 1, 'execution': execution, 'deadline': perennial.RunDeadline.after(WORKFLOW_DEADLINE), 'signals': (Approval,),
     }
     if build == UNPATCHED_BUILD:
 

@@ -215,6 +215,16 @@ marked **Breaking** below.
   gauge above 60 s for 1 minute), and an alert or a dashboard of your own on the
   gauge, now also fire when the sequencer moves groups more slowly than they are
   written: the new meaning reports a fault that 0.9.0 hid.
+- **Breaking: the deadline of a workflow has one form in the three clients.** A
+  definition takes `RunDeadline.after(length)` or `RunDeadline.NO_DEADLINE`
+  (Python, TypeScript). `deadline=timedelta(...)`, `None`, a bare `Duration` and
+  `null` on a definition are refused. Rust keeps its enum `RunDeadline`.
+- **Breaking: no start can ask for no deadline.** A start takes a length, or
+  nothing for the deadline of its version. In Python, `deadline=None` on a start
+  is refused: it gave the deadline of the version, and could be read as no
+  deadline. In Rust, `.deadline(..)` of a call takes a `Duration`, before a
+  `RunDeadline`. So a run of a workflow with a `WAIT` run limit always has a
+  deadline.
 - **Breaking: `Cluster(stored_value_limit_bytes=n)` is now
   `Cluster(stored_value_limit=StoredValueLimit.at_most_bytes(n))`.** TypeScript:
   `storedValueLimitBytes: n` is now
@@ -322,6 +332,27 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **Breaking: a cancel of a task run that it does not find gives the reason of the
+  absence.** `app.cancel` gave `RUN_NOT_FOUND`, whose retry is `NEVER`, also when the
+  id window of the run was still open. A transaction of a caller could then commit the
+  run after the caller stopped, and the run ran with no cancel. The cancel now reads the
+  reason, as every read does: `RUN_NOT_FOUND_MAY_STILL_COMMIT` for an open window,
+  `RUN_NOT_FOUND` for a closed one, and `RUN_DROPPED_BY_RETENTION` or
+  `RUN_DROPPED_OUTSIDE_RETENTION` for a run that is gone. A cancel of the task run of
+  an inline step or a database step whose body runs gives
+  `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN` with its workflow run, as for every other step;
+  it gave `RUN_NOT_FOUND`. 0.9.0 has these faults.
+- **A type plan of the Python client refuses a dataclass whose class is not a class.**
+  The native plan read the type slots of the object that its descriptor named as the
+  class, before any check that it is one. For another object, such as an instance of the
+  dataclass, it read memory outside that object and could later call an address from
+  there. `perennial._core.TypePlan` now gives a `TypeError` for it.
+- **A child process of a Python worker makes no file object of a descriptor number
+  that is not open.** The child keeps its socket open for the drain of its log through
+  a duplicate. It made that duplicate from a `UnixStream` of the number that it got,
+  and the standard library allows that only for an open descriptor. The child now asks
+  the OS for the duplicate (`F_DUPFD_CLOEXEC`), which refuses a number with no
+  descriptor.
 - **A worker start that adds a cap to a queue or to the cluster can no longer
   deadlock with running work.** The registration locked the task names before the
   running attempts of the queue, and the attempts queue by queue. The end of an attempt
@@ -348,6 +379,9 @@ marked **Breaking** below.
   the work of the other. The worker with the lost registration now ends with exit code
   5 at its next beat, and its supervisor starts it again under a new number. Until that
   beat its beats, its releases and its stop leave the other process alone.
+  It also claims no task and no workflow wake-up under that number, and it does not
+  write its own declaration of queues, tasks and schedules over that of the other
+  process.
   The process that has the number now ends the work that the other one left under it.
 - **A worker that stops right after a failover gives back its lost wake-ups.** When
   the new primary did not have the end of a workflow wake-up, and the worker got its

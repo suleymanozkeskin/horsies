@@ -8,7 +8,7 @@ import { describe, it } from "node:test";
 import { STORED_VALUE_MAXIMUM } from "../../perennial/src/_catalog/defaults.ts";
 import { createWorkflowContext, decodeStepOutcome, DurableLedger } from "../../perennial/src/engine/context.ts";
 import type { WorkflowContextWithLedger } from "../../perennial/src/engine/context.ts";
-import { defineDurableFunction, defineError, defineTask, EndRequest, Once, Queue } from "../../perennial/src/engine/definitions.ts";
+import { defineDurableFunction, defineError, defineTask, EndRequest, Once, Queue, RunDeadline } from "../../perennial/src/engine/definitions.ts";
 import { makeTaskRunIdFromUuid } from "../../perennial/src/engine/ids.ts";
 import { PerennialDefect } from "../../perennial/src/engine/results.ts";
 import { h } from "../../perennial/src/engine/schema.ts";
@@ -39,7 +39,7 @@ const nextVersion = defineDurableFunction({
   input: h.object({ orderId: h.string() }),
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(10),
+  deadline: RunDeadline.after(Duration.minutes(10)),
 });
 
 const otherWorkflow = defineDurableFunction({
@@ -48,7 +48,7 @@ const otherWorkflow = defineDurableFunction({
   input: h.object({ orderId: h.string() }),
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(10),
+  deadline: RunDeadline.after(Duration.minutes(10)),
 });
 
 const stepOutput = h.object({ id: h.string() });
@@ -334,7 +334,7 @@ describe("the request of an input above the largest stored value", () => {
     input: h.array(h.string()),
     output: h.string(),
     execution: "SHARED_ASYNC",
-    deadline: Duration.minutes(10),
+    deadline: RunDeadline.after(Duration.minutes(10)),
   });
 
   /** The member `name` of the request in `meta`, and how many bytes of values go with it. */

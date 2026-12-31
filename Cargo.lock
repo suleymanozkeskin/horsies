@@ -1931,6 +1931,7 @@ dependencies = [
  "futures-util",
  "gethostname",
  "itoa",
+ "libc",
  "memchr",
  "mimalloc",
  "perennial-core",

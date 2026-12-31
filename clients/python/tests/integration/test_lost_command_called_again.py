@@ -40,7 +40,7 @@ class _Nudge(perennial.Signal[Never]):
     'sca_waiting',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=_WEEK,
     signals=(_Nudge,),
 )
@@ -57,7 +57,7 @@ async def _waiting(ctx: perennial.AsyncWorkflowContext, data: Num) -> perennial.
     'sca_raising',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=_WEEK,
 )
 async def _raising(ctx: perennial.AsyncWorkflowContext, data: Num) -> perennial.WorkflowResult[int]:
@@ -70,7 +70,7 @@ async def _raising(ctx: perennial.AsyncWorkflowContext, data: Num) -> perennial.
     'sca_moving',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=_WEEK,
 )
 async def _moving_1(ctx: perennial.AsyncWorkflowContext, data: Num) -> perennial.WorkflowResult[int]:
@@ -82,7 +82,7 @@ async def _moving_1(ctx: perennial.AsyncWorkflowContext, data: Num) -> perennial
     'sca_moving',
     version=2,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=_WEEK,
 )
 async def _moving_2(ctx: perennial.AsyncWorkflowContext, data: Num) -> perennial.WorkflowResult[int]:

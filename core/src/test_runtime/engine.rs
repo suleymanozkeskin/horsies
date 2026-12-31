@@ -17,7 +17,6 @@
     clippy::unused_result_ok
 )]
 
-use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -136,8 +135,6 @@ pub(crate) struct Worker {
     pub(crate) coordinator: Arc<WorkerCoordinator>,
     pub(crate) writer: OutcomeWriter,
     pub(crate) ids: RegisteredIds,
-    /// `perennial_workers.booted_at` of the registration of the worker.
-    pub(crate) booted_at: DateTime<Utc>,
     pub(crate) queue_names: QueueNames,
     /// The slots whose children run the bodies of the attempts.
     pub(crate) slots: InProcessSlots,
@@ -155,7 +152,7 @@ impl Worker {
         let pools = handle.pools().map_err(WorkerBootRefused::Pools)?;
         let mut direct = DirectConnection::open(inputs.plan).await?;
         let request = registration_of(inputs);
-        let RegisteredWorker { booted_at, ids } =
+        let registered =
             register_worker_with_codec(direct.client_mut(), &request, inputs.codec.as_deref())
                 .await
                 .map_err(WorkerBootRefused::Registration)?;
@@ -171,17 +168,17 @@ impl Worker {
             inputs.wake_up_crash_limit,
         )
         .map_err(|error| WorkerBootRefused::WakeUpPolicy(error.to_string()))?;
-        let queue_names = QueueNames::of_registered(&ids.queues);
+        let queue_names = QueueNames::of_registered(&registered.ids.queues);
         let end_options = end_options_of(inputs.definitions);
-        let (coordinator, writer) = coordinator_of(&pools, &ids, inputs, policy, end_options);
+        let (coordinator, writer) =
+            coordinator_of(&pools, &registered, inputs, policy, end_options);
         Ok(Worker {
             _handle: handle,
             pools,
             pool,
             coordinator: Arc::new(coordinator),
             writer,
-            ids,
-            booted_at,
+            ids: registered.ids,
             queue_names,
             slots: InProcessSlots::default(),
             unanswered_begins: Mutex::default(),
@@ -359,11 +356,12 @@ fn end_options_of(definitions: &AppDefinitions) -> EndBatchOptions {
 /// The coordinator and the outcome writer of a registered worker.
 fn coordinator_of(
     pools: &Arc<OpenPools>,
-    ids: &RegisteredIds,
+    registered: &RegisteredWorker,
     inputs: &BootInputs<'_>,
     policy: WakeUpPolicy,
     end_options: EndBatchOptions,
 ) -> (WorkerCoordinator, OutcomeWriter) {
+    let ids = &registered.ids;
     let (routes, isolated_routes) = claim_routes_of(ids, inputs.queues);
     let wake_up_routes = wake_up_routes_of(ids, inputs.queues);
     let bodies =
@@ -400,7 +398,7 @@ fn coordinator_of(
         Arc::clone(pools),
         AppOutboxRelays::none(),
         WorkerCoordinatorConfig {
-            worker_id: ids.worker_id,
+            registration: registered.registration(),
             routes,
             isolated_routes,
             registered_bodies: bodies,

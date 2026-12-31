@@ -15,8 +15,8 @@ use perennial::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec,
     BlockingTask, BlockingTaskSpec, BoundedWaitAnswer, BuiltInCode, ChildAtParentEnd, Definitions,
     DurableFunction, DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph,
-    GraphBuilder, GraphEnd, GraphRunRef, GraphSpec, NoError, PerennialError, RunDeadline, RunStop,
-    Signal, StepError, StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    GraphBuilder, GraphEnd, GraphRunRef, GraphSpec, NoError, PerennialError, RunStop, Signal,
+    StepError, StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
     sets::GraphChildEndReason,
 };
 use serde::{Deserialize, Serialize};
@@ -393,7 +393,7 @@ macro_rules! async_program {
                     let a5 = ctx
                         .start_child(
                             SettleAccount::child_call(account("a5", "hold"))
-                                .deadline(RunDeadline::After(CHILD_DEADLINE)),
+                                .deadline(CHILD_DEADLINE),
                             ChildAtParentEnd::Cancel,
                         )
                         .await;
@@ -418,7 +418,7 @@ macro_rules! async_program {
                             LedgerCheck::child_call(Label {
                                 label: "l3".to_owned(),
                             })
-                            .deadline(RunDeadline::After(CHILD_DEADLINE)),
+                            .deadline(CHILD_DEADLINE),
                             ChildAtParentEnd::Cancel,
                         )
                         .await;
@@ -692,8 +692,7 @@ pub mod shared_thread {
                 ChildAtParentEnd::Cancel,
             );
             let a5 = ctx.start_child(
-                SettleAccount::child_call(account("a5", "hold"))
-                    .deadline(RunDeadline::After(CHILD_DEADLINE)),
+                SettleAccount::child_call(account("a5", "hold")).deadline(CHILD_DEADLINE),
                 ChildAtParentEnd::Cancel,
             );
             let l1 = ctx.start_child(
@@ -712,7 +711,7 @@ pub mod shared_thread {
                 LedgerCheck::child_call(Label {
                     label: "l3".to_owned(),
                 })
-                .deadline(RunDeadline::After(CHILD_DEADLINE)),
+                .deadline(CHILD_DEADLINE),
                 ChildAtParentEnd::Cancel,
             );
             let (a1, a2, a3, a4, a5, l1, l2, l3) = ctx.wait_all((a1, a2, a3, a4, a5, l1, l2, l3));

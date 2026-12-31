@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "bun:test";
 
-import { Definitions, Duration, Perennial, Retention, defineDurableFunction, h, implement, ok } from "../../perennial/src/index.ts";
+import { Definitions, Duration, Perennial, Retention, defineDurableFunction, h, implement, ok, RunDeadline } from "../../perennial/src/index.ts";
 import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -53,14 +53,14 @@ const CASES: Readonly<Record<string, LimitCase>> = {
  * is the child host there. */
 function workerSource({ declaredLimit, inputLength, times }: LimitCase): string {
   return `
-import { Definitions, Duration, Perennial, Retention, StoredValueLimit, defineDatabaseStepTask, defineDurableFunction, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};
+import { Definitions, Duration, Perennial, Retention, RunDeadline, StoredValueLimit, defineDatabaseStepTask, defineDurableFunction, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};
 
 const text = { input: h.string(), output: h.string(), timeout: Duration.seconds(30) };
 const repeated = (input) => ok(input.repeat(${String(times)}));
 const queued = defineTask({ ...text, name: "step_limit_queued", execution: "SHARED_ASYNC", retention: Retention.days(1) });
 const inline = defineTask({ ...text, name: "step_limit_inline", execution: "SHARED_ASYNC", retention: Retention.days(1) });
 const database = defineDatabaseStepTask({ ...text, name: "step_limit_database" });
-const flow = defineDurableFunction({ name: "step_limit_flow", version: 1, input: h.none(), output: h.array(h.string()), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), retention: Retention.days(1), otherTargets: [queued, inline, database] });
+const flow = defineDurableFunction({ name: "step_limit_flow", version: 1, input: h.none(), output: h.array(h.string()), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(5)), retention: Retention.days(1), otherTargets: [queued, inline, database] });
 
 const endText = (end) => (end.kind === "COMPLETED" ? "COMPLETED " + String(end.value.length) : end.kind + " " + String(end.reason?.code));
 
@@ -103,7 +103,7 @@ const flow = defineDurableFunction({
   input: h.none(),
   output: h.array(h.string()),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
 });
 

@@ -36,6 +36,7 @@ use perennial_core_store::broker::enqueue_task::{
 use perennial_core_store::broker::migrations::expected_schema_version;
 use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use perennial_core_store::test_support::broken_rows::{change_one_row, lift_checks};
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::test_support::task_send_fixture::{TaskSendFixture, RETRYING_TASK};
 use perennial_core_telemetry::telemetry::labels::ClaimReleaseReason;
 
@@ -115,7 +116,7 @@ pub(super) async fn pass_with_room(
         })
         .collect();
     let request = ClaimAttemptsRequest {
-        worker_id: fx.ids.worker_id,
+        registration: registration_of(&fx.core, fx.ids.worker_id).await,
         routes,
         limit: ClaimLimit::from_constant(16),
         lease: Duration::from_secs(60),
