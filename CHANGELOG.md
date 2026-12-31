@@ -274,6 +274,12 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **A worker that stops right after a failover gives back its lost wake-ups.** When
+  the new primary did not have the end of a workflow wake-up, and the worker got its
+  stop before it had looked at the new primary, the wake-up stayed claimed. The
+  workflow then went on only when the worker was declared dead, 185 seconds later with
+  the default times. The stop now releases such a wake-up, and the workflow goes on
+  at once.
 - **Two log lines of a worker and its children no longer stand in one line.** Each line
   went to stderr in two writes, the text and then the line break, and a line of another
   process could come between. A JSON line was then no JSON. Each line and its line break

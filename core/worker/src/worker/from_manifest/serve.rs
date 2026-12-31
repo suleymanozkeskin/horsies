@@ -2273,9 +2273,10 @@ async fn stop_serving(
 }
 
 /// Writes the stop of the worker. When an entry of the worker keeps the stop
-/// from its row, ends the lost ends of the worker and writes the stop once more:
-/// a begun attempt whose end a failover lost then ends here, and not a death
-/// span later. A failed end is logged; the reaper ends those attempts.
+/// from its row, ends the lost ends of the worker, releases its lost wake-ups, and
+/// writes the stop once more: a begun attempt or a wake-up whose end a failover lost is
+/// then over here, and not a death span later. A failed end or release is logged; the
+/// reaper does that work.
 pub(in crate::worker) async fn write_own_stop_past_lost_ends(
     coordinator: &WorkerCoordinator,
     lost_ends: LostEndRule,
@@ -2287,21 +2288,33 @@ pub(in crate::worker) async fn write_own_stop_past_lost_ends(
             return first;
         }
     }
-    match coordinator
+    let ended = coordinator
         .end_lost_ends_at_the_stop(lost_ends.booted_at)
         .await
-    {
-        Ok(0) => first,
-        Ok(_ended) => coordinator.write_own_stop().await,
-        Err(error) => {
+        .unwrap_or_else(|error| {
             tracing::warn!(
                 worker_id = coordinator.worker_id(),
                 %error,
                 "the lost ends of the worker were not ended at its stop ({error}); the reaper \
                  ends the attempts once the worker is declared dead"
             );
-            first
-        }
+            0
+        });
+    let released = coordinator
+        .release_lost_wake_ups_at_the_stop(lost_ends.booted_at)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(
+                worker_id = coordinator.worker_id(),
+                %error,
+                "the lost wake-ups of the worker were not released at its stop ({error}); the \
+                 reaper releases them once the worker is declared dead"
+            );
+            0
+        });
+    match (ended, released) {
+        (0, 0) => first,
+        _ => coordinator.write_own_stop().await,
     }
 }
 

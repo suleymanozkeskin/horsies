@@ -166,6 +166,20 @@ static LIST_WORKER_CLAIMED_WAKE_UPS: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4],
 );
 
+/// As [`LIST_WORKER_CLAIMED_WAKE_UPS`], while the row of the worker has the start time `$2`.
+static LIST_CLAIMED_WAKE_UPS_OF_REGISTRATION: TypedStatement = TypedStatement::new(
+    "wake_up_list_claimed_of_registration",
+    "SELECT workflow_run_id, retention_class_id, claim_generation \
+     FROM perennial.perennial_wake_up_queue \
+     WHERE worker_id = $1 \
+       AND EXISTS ( \
+           SELECT 1 FROM perennial.perennial_workers w \
+           WHERE w.worker_id = $1 AND w.booted_at = $2 \
+       ) \
+     ORDER BY workflow_run_id",
+    &[ParameterType::Int4, ParameterType::Timestamptz],
+);
+
 // ---------------------------------------------------------------------------
 // Policy & configuration validation
 // ---------------------------------------------------------------------------
@@ -1465,30 +1479,58 @@ pub async fn release_unheld_wake_ups(
     locally_held: &HashSet<Uuid>,
     cause: LostWorkCause,
 ) -> Result<ReconciledWorkerWakeUps, BrokerError> {
+    let list = &LIST_WORKER_CLAIMED_WAKE_UPS;
+    let bound = list.bind().value(&worker_id).finish();
     let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(pool, &LIST_WORKER_CLAIMED_WAKE_UPS, deadline).await?;
-    let rows = read_on(
-        &mut conn,
-        log,
-        &LIST_WORKER_CLAIMED_WAKE_UPS
-            .bind()
-            .value(&worker_id)
-            .finish(),
-        deadline,
-    )
-    .await?;
+    let mut conn = checkout_batch(pool, list, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     drop(conn);
+    release_listed_wake_ups(pool, log, worker_id, (list, &rows), locally_held, cause).await
+}
 
+/// As [`release_unheld_wake_ups`], for the registration `booted_at` of the worker
+/// `worker_id` only: it releases nothing when the row of the worker is gone or belongs to
+/// another registration. A failover can lose a registration, and the new primary can then
+/// give its number to another process.
+///
+/// Errors: as [`release_unheld_wake_ups`].
+pub async fn release_unheld_wake_ups_of_registration(
+    pool: &CorePool,
+    log: StatementLog,
+    (worker_id, booted_at): (i32, DateTime<Utc>),
+    locally_held: &HashSet<Uuid>,
+    cause: LostWorkCause,
+) -> Result<ReconciledWorkerWakeUps, BrokerError> {
+    let list = &LIST_CLAIMED_WAKE_UPS_OF_REGISTRATION;
+    let bound = list.bind().value(&worker_id).value(&booted_at).finish();
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, list, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
+    drop(conn);
+    release_listed_wake_ups(pool, log, worker_id, (list, &rows), locally_held, cause).await
+}
+
+/// Releases each wake-up in `rows` of the statement `list`, claimed by `worker_id`, whose
+/// run `locally_held` does not name.
+///
+/// Errors: a row does not decode, or a release failed. A release that waited for the lock
+/// of its run lets the others go on, and gives its error at the end.
+async fn release_listed_wake_ups(
+    pool: &CorePool,
+    log: StatementLog,
+    worker_id: i32,
+    (list, rows): (&TypedStatement, &[Row]),
+    locally_held: &HashSet<Uuid>,
+    cause: LostWorkCause,
+) -> Result<ReconciledWorkerWakeUps, BrokerError> {
     let mut summary = ReconciledWorkerWakeUps::default();
     let mut to_release = Vec::new();
     let mut seen = BTreeSet::new();
 
-    for row in &rows {
-        let workflow_run_id: Uuid = column(row, &LIST_WORKER_CLAIMED_WAKE_UPS, "workflow_run_id")?;
-        let retention_class_id: i16 =
-            column(row, &LIST_WORKER_CLAIMED_WAKE_UPS, "retention_class_id")?;
-        let claim_generation: Option<i64> =
-            column(row, &LIST_WORKER_CLAIMED_WAKE_UPS, "claim_generation")?;
+    for row in rows {
+        let workflow_run_id: Uuid = column(row, list, "workflow_run_id")?;
+        let retention_class_id: i16 = column(row, list, "retention_class_id")?;
+        let claim_generation: Option<i64> = column(row, list, "claim_generation")?;
         let Some(gen_id) = claim_generation else {
             summary.skipped += 1;
             continue;

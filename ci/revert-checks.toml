@@ -3389,3 +3389,21 @@ replace = "TRUE"
 command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::v57::v57_ddl_checks_row_rules --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "the-stop-of-a-worker-releases-its-lost-wake-ups"
+file = "core/durable/src/durable/wake_up.rs"
+find = 'WHERE w.worker_id = $1 AND w.booted_at = $2 \'
+replace = 'WHERE w.worker_id = $1 AND w.booted_at <> $2 \'
+command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::the_stop_releases_a_wake_up_whose_end_a_failover_lost_and_then_writes_itself --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-stop-releases-no-wake-up-of-another-registration"
+file = "core/durable/src/durable/wake_up.rs"
+find = 'WHERE w.worker_id = $1 AND w.booted_at = $2 \'
+replace = 'WHERE w.worker_id = $1 AND w.booted_at >= $2 \'
+command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::the_stop_releases_no_wake_up_of_another_registration_of_its_number --exact'
+expect = "fail"
+timeout_minutes = 45
