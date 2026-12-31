@@ -280,7 +280,8 @@ and there is no migration contract between pre-1.0 versions.
   When their times together passed 5 seconds, the worker counted the loop as
   blocked, killed the child, and each run in it lost its attempt. For example, 1,000
   bodies of 6 ms each were enough. A body now starts in a turn of its own, in Python
-  and in TypeScript. A body that comes alone starts at once, as before.
+  and in TypeScript, and so does a body that goes on after the answer of a Perennial
+  call. A body or an answer that comes alone goes on at once, as before.
 - **The timeout of a body in a shared async child counts from its begin.** Before,
   the time in which the body waited for the event loop counted too, so a run could
   end `TASK_TIMEOUT` although its body never ran.

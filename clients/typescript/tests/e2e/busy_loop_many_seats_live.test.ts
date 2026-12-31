@@ -22,6 +22,7 @@ const WAITS_AT_ONCE = 25;
 const RUNTIMES = { bun: process.execPath, node: execFileSync("which", ["node"], { encoding: "utf8" }).trim() } as const;
 
 const SPIN = defineTask({ name: "spin", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(60), retry: Retry.none(), retention: Retention.days(1) });
+const CALL = defineTask({ name: "call_and_spin", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(100), retry: Retry.none(), retention: Retention.days(1) });
 const HOLD = defineTask({ name: "hold_the_loop", input: h.string(), output: h.none(), execution: "SHARED_ASYNC", timeout: Duration.seconds(60), retry: Retry.none(), retention: Retention.days(1) });
 const SHORT = defineTask({ name: "short", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(1), cancelGrace: Duration.milliseconds(500), retry: Retry.none(), retention: Retention.days(1) });
 const FLOW = defineDurableFunction({ name: "short_flow", version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), retention: Retention.days(1) });
@@ -30,14 +31,26 @@ const SCRIPT = [
   `import { writeFileSync } from "node:fs";`,
   `import { defineDurableFunction, Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
   `const spin = defineTask({ name: "spin", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(60), retry: Retry.none(), retention: Retention.days(1) });`,
+  `const call = defineTask({ name: "call_and_spin", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(100), retry: Retry.none(), retention: Retention.days(1) });`,
   `const hold = defineTask({ name: "hold_the_loop", input: h.string(), output: h.none(), execution: "SHARED_ASYNC", timeout: Duration.seconds(60), retry: Retry.none(), retention: Retention.days(1) });`,
   `const short = defineTask({ name: "short", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(1), cancelGrace: Duration.milliseconds(500), retry: Retry.none(), retention: Retention.days(1) });`,
   `const flow = defineDurableFunction({ name: "short_flow", version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), retention: Retention.days(1) });`,
   `const spinFor = (milliseconds) => { const until = performance.now() + milliseconds; while (performance.now() < until) { /* hold the loop */ } };`,
   // A spin holds the event loop for 6 ms and a hold for 3.5 s: both are below the block limit of 5 s. All spins together take
   // more than the limit.
+  // The bodies call at the same moment: the input without its last digit, in ms. The body with the last digit 1 then holds the
+  // loop while the answers collect. Each body spins only after its answer, and longer than a spin: the answers need the database,
+  // so fewer of them collect.
+  `const callAndSpin = async (attempt, input) => {`,
+  `  await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.floor(input / 10) - Date.now())));`,
+  `  const answer = attempt.output.write(new Uint8Array([120]));`,
+  `  if (input % 10 === 1) { await new Promise((resolve) => setTimeout(resolve, 50)); spinFor(3_500); }`,
+  `  await answer;`,
+  `  spinFor(15);`,
+  `  return ok(0);`,
+  `};`,
   `const definitions = Definitions({`,
-  `  tasks: [implement(spin, async (_attempt, input) => { spinFor(6); return ok(input); }), implement(hold, async (_attempt, marker) => { writeFileSync(marker, "held"); spinFor(3_500); return ok(null); }), implement(short, async (_attempt, input) => ok(input))],`,
+  `  tasks: [implement(spin, async (_attempt, input) => { spinFor(6); return ok(input); }), implement(call, callAndSpin), implement(hold, async (_attempt, marker) => { writeFileSync(marker, "held"); spinFor(3_500); return ok(null); }), implement(short, async (_attempt, input) => ok(input))],`,
   `  workflows: [implement(flow, async (_ctx, input) => ok(input))],`,
   `});`,
   `const created = Perennial.create(definitions, {`,
@@ -104,7 +117,7 @@ async function withManySeats(runtime: string, runtimePath: string, body: (app: P
       const worker = spawnWorker([scriptPath], databaseUrl, {}, runtimePath);
 
       const created = Perennial.create(
-        Definitions({ tasks: [implement(SPIN, async () => ok(0)), implement(HOLD, async () => ok(null)), implement(SHORT, async () => ok(0))], workflows: [implement(FLOW, async () => ok(0))] }),
+        Definitions({ tasks: [implement(SPIN, async () => ok(0)), implement(CALL, async () => ok(0)), implement(HOLD, async () => ok(null)), implement(SHORT, async () => ok(0))], workflows: [implement(FLOW, async () => ok(0))] }),
         { database: { url: databaseUrl } },
       );
 
@@ -142,6 +155,23 @@ describe("a shared async child with many seats", () => {
 
         for (let start = 0; start < RUNS; start += BATCH) {
           const sent = await app.sendBatch(SPIN, Array.from({ length: BATCH }, (_unused, index) => ({ input: start + index })));
+
+          assert.ok(sent.kind === "BATCH_SENT", JSON.stringify(sent).slice(0, 500));
+          runs.push(...sent.answers.map((answer) => answer.run));
+        }
+
+        assert.deepEqual(await countByEnd(runs, (run) => endOfTask(app, run)), { COMPLETED: RUNS }, stderr().slice(-2_000));
+      });
+    }, TIMEOUT_MS);
+
+    test(`keeps its runs when the answers of their calls come together [${runtime}]`, async () => {
+      await withManySeats(runtime, runtimePath, async (app, _directory, stderr) => {
+        // Every body runs before this moment.
+        const moment = Date.now() + 15_000;
+        const runs: TaskRunRef<number, number, never>[] = [];
+
+        for (let start = 0; start < RUNS; start += BATCH) {
+          const sent = await app.sendBatch(CALL, Array.from({ length: BATCH }, (_unused, index) => ({ input: moment * 10 + (start + index === 0 ? 1 : 0) })));
 
           assert.ok(sent.kind === "BATCH_SENT", JSON.stringify(sent).slice(0, 500));
           runs.push(...sent.answers.map((answer) => answer.run));

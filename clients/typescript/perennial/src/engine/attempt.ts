@@ -16,7 +16,7 @@ import {
 } from "../_catalog/wire_ops.ts";
 import { makeOutcome } from "../api/outcomes.ts";
 import type { LedgerSlot, OutcomeLedger } from "../api/outcomes.ts";
-import { unwrapAsync, unwrapSync } from "./bridge.ts";
+import { unwrapAsync, unwrapAsyncAtOnce, unwrapSync } from "./bridge.ts";
 import type { NativeCoreAttempt } from "./bridge.ts";
 import type { PublishedValueInternal } from "./definitions.ts";
 import { makeTaskRunIdFromWire, makeWorkerId, taskRunIdToUuid } from "./ids.ts";
@@ -216,7 +216,7 @@ class StopSignalOfAttempt {
   }
 
   async #abortAtStop(controller: AbortController): Promise<void> {
-    const end = await unwrapAsync("CoreAttempt.waitStopRequest", () => this.#native.waitStopRequest());
+    const end = await unwrapAsyncAtOnce("CoreAttempt.waitStopRequest", () => this.#native.waitStopRequest());
 
     if (this.#wait === "WAITS" && end === "STOP_REQUESTED") {
       this.#wait = "OVER";

@@ -1,48 +1,48 @@
-//! The starts on a real asyncio loop.
+//! The turns of a real asyncio loop.
 
 use std::ffi::CStr;
 
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use super::{BodyStart, BodyStarts, StartEnd};
+use super::{turns_of, LoopStep, LoopTurnWait, TurnUse};
 
 /// A start that calls a Python function, which says whether it started a body.
 struct CalledStart {
     function: Py<PyAny>,
 }
 
-impl BodyStart for CalledStart {
-    fn start(&self, py: Python<'_>) -> StartEnd {
+impl LoopStep for CalledStart {
+    fn run(&self, py: Python<'_>) -> TurnUse {
         let started = self
             .function
             .call0(py)
             .and_then(|answer| answer.extract::<bool>(py))
             .expect("the function of a test answers a bool");
         match started {
-            true => StartEnd::Started,
-            false => StartEnd::NotStarted,
+            true => TurnUse::Taken,
+            false => TurnUse::NotTaken,
         }
     }
 }
 
+/// The turns of the loop that each call names.
 #[pyclass(frozen)]
-struct Starts {
-    starts: BodyStarts,
-}
+struct Starts;
 
 #[pymethods]
 impl Starts {
     #[new]
     fn new() -> Self {
-        Self {
-            starts: BodyStarts::default(),
-        }
+        Self
     }
 
     fn add(&self, event_loop: &Bound<'_, PyAny>, function: Py<PyAny>) -> PyResult<()> {
-        self.starts
-            .add(event_loop, Box::new(CalledStart { function }))
+        turns_of(event_loop)?.add(event_loop, Box::new(CalledStart { function }))
+    }
+
+    fn later(&self, event_loop: &Bound<'_, PyAny>) -> PyResult<LoopTurnWait> {
+        turns_of(event_loop)?.later(event_loop)
     }
 }
 
@@ -154,6 +154,72 @@ assert seen == ['ran', 'ran'], seen
 first.close()
 gc.collect()
 assert gone() is None
+second.close()
+");
+}
+
+#[test]
+fn work_in_pieces_goes_behind_the_steps_that_wait_and_before_the_ones_that_come_later() {
+    run(c"
+import asyncio
+
+async def main():
+    starts, seen, loop = Starts(), [], asyncio.get_running_loop()
+    for name in 'abc':
+        starts.add(loop, lambda name=name: seen.append(name) or True)
+    turn = starts.later(loop)
+    starts.add(loop, lambda: seen.append('d') or True)
+    assert not turn.came
+    while not turn.came:
+        await asyncio.sleep(0)
+    assert seen == ['a', 'b', 'c'], seen
+    while len(seen) < 4:
+        await asyncio.sleep(0)
+
+asyncio.run(main())
+");
+}
+
+#[test]
+fn work_in_pieces_that_is_alone_gets_the_next_turn() {
+    run(c"
+import asyncio
+
+async def main():
+    starts, loop = Starts(), asyncio.get_running_loop()
+    for _ in range(3):
+        turn = starts.later(loop)
+        assert not turn.came, 'the loop has not turned'
+        await asyncio.sleep(0)
+        assert turn.came
+
+asyncio.run(main())
+");
+}
+
+#[test]
+fn two_loops_that_are_used_in_turn_keep_the_order_of_their_own_starts() {
+    run(c"
+import asyncio
+
+starts, first, second, seen = Starts(), asyncio.new_event_loop(), asyncio.new_event_loop(), []
+for name in 'abc':
+    starts.add(first, lambda name=name: seen.append(name) or True)
+starts.add(second, lambda: seen.append('x') or True)
+starts.add(first, lambda: seen.append('d') or True)
+starts.add(second, lambda: seen.append('y') or True)
+assert seen == ['a', 'x'], seen
+def one_turn(loop):
+    loop.call_soon(loop.stop)
+    loop.run_forever()
+
+for number in range(3):
+    one_turn(first)
+    assert len([name for name in seen if name in 'abcd']) == number + 2, seen
+one_turn(second)
+assert [name for name in seen if name in 'abcd'] == ['a', 'b', 'c', 'd'], seen
+assert [name for name in seen if name in 'xy'] == ['x', 'y'], seen
+first.close()
 second.close()
 ");
 }

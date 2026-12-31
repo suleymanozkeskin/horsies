@@ -25,7 +25,6 @@
 
 mod app_code;
 mod attempt;
-mod body_starts;
 mod bridge;
 mod build_text;
 mod caller_tx;
@@ -38,6 +37,7 @@ mod errors;
 mod frames;
 mod logging;
 mod loop_occupant;
+mod loop_turns;
 mod parse_config;
 mod parse_definitions;
 mod process_core;
@@ -151,6 +151,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(client::schedule_pattern_problems, module)?)?;
     module.add_function(wrap_pyfunction!(client::stored_step_options, module)?)?;
     module.add_function(wrap_pyfunction!(loop_occupant::loop_occupant, module)?)?;
+    module.add_function(wrap_pyfunction!(loop_turns::later_loop_turn, module)?)?;
+    module.add_class::<loop_turns::LoopTurnWait>()?;
     module.add_function(wrap_pyfunction!(child::serve_child_blocking, module)?)?;
 
     Ok(())

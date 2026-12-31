@@ -8,10 +8,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Generator
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
-if TYPE_CHECKING:
-    import perennial._core as _core
+import perennial._core as _core
 
 type Pieces[T] = Generator[None, None, T]
 """Work on a value that pauses at each `yield`, and returns a `T`."""
@@ -38,6 +37,24 @@ async def in_turns[T](pieces: Pieces[T], returned: _core.CoreAttempt | None) -> 
             return cast('T', end.value)
         _tell_progress(returned)
         await asyncio.sleep(0)
+
+
+async def in_later_turns[T](pieces: Pieces[T], returned: _core.CoreAttempt | None) -> T:
+    """`in_turns` for the work on a value that a body returned. Many bodies can return at once, and each piece holds the loop: so
+    before each next piece the bodies that wait to begin or to go on have their turns. Each turn of the loop until then counts as
+    progress too: the loop goes on."""
+    while True:
+        try:
+            next(pieces)
+        except StopIteration as end:
+            # SAFETY: a `StopIteration` holds the value that the generator returned, and `Pieces` names its type.
+            return cast('T', end.value)
+        turn = _core.later_loop_turn()
+        while True:
+            _tell_progress(returned)
+            await asyncio.sleep(0)
+            if turn is None or turn.came:
+                break
 
 
 def _tell_progress(returned: _core.CoreAttempt | None) -> None:

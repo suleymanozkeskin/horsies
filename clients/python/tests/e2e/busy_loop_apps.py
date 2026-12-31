@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import pathlib
 import time
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
 
@@ -14,8 +16,10 @@ from tests import environment
 
 SPIN_SECONDS: Final[float] = 0.01
 """How long a body holds the event loop. The limit of a blocked loop is 5 s: far above one body, and below all of them together."""
+SPIN_AFTER_AN_ANSWER_SECONDS: Final[float] = 0.015
+"""Longer than `SPIN_SECONDS`: the answers need the database, so fewer of them collect."""
 HOLD_SECONDS: Final[float] = 3.5
-"""How long the first body holds the loop, so that the starts of the others collect. It is below the limit too."""
+"""How long the first body holds the loop, so that the starts, or the answers, of the others collect. It is below the limit."""
 SEATS: Final[int] = 1_000
 
 
@@ -97,8 +101,38 @@ async def short(
     return perennial.Ok(number)
 
 
+@dataclass(frozen=True)
+class CallAt:
+    """The bodies of a test call at the same moment. `holds` marks the one that then holds the loop while the answers collect."""
+
+    unix_seconds: float
+    holds: bool
+
+
+@perennial.task(
+    'call_and_spin',
+    execution=perennial.Execution.SHARED,
+    timeout=timedelta(seconds=100),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(1),
+)
+async def call_and_spin(
+    attempt: perennial.AsyncAttempt, call: CallAt
+) -> perennial.TaskResult[None]:
+    """Holds the loop only after the answer of its call."""
+    await asyncio.sleep(max(0.0, call.unix_seconds - time.time()))
+    answer = asyncio.create_task(attempt.output.write(b'x'))
+    if call.holds:
+        # The calls of the other bodies go out first.
+        await asyncio.sleep(0.05)
+        _hold_the_loop(HOLD_SECONDS)
+    await answer
+    _hold_the_loop(SPIN_AFTER_AN_ANSWER_SECONDS)
+    return perennial.Ok(None)
+
+
 DEFINITIONS: Final[perennial.Definitions] = perennial.Definitions(
-    tasks=(spin, hold_the_loop, hold_the_interpreter, short)
+    tasks=(spin, hold_the_loop, hold_the_interpreter, short, call_and_spin)
 )
 
 

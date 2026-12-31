@@ -42,8 +42,8 @@ The coroutines of one child share one process, one event loop and one memory. On
 
 - A body must not block the event loop. Use `await` for I/O, or make the task a `def` task.
 - A blocking call in an `async def` body (`time.sleep`, a blocking client) blocks the loop.
-- Bodies that start at the same time start one after the other, and the loop turns between two starts. So many short bodies that start together do not add up to one block.
-- The timeout of a run counts from the begin of its body. The time in which the body waits for the loop does not count.
+- Bodies that start at the same time start one after the other, and the loop turns between two starts. The same holds for bodies whose Perennial calls are answered at the same time. So many short bodies do not add up to one block. Bodies that wait for the same moment with `asyncio.sleep` do add up.
+- The timeout of a run counts from the begin of its body: the time in which the body waits for the loop to begin it does not count.
 - The loop of a child that does not turn for 5 seconds is blocked. The worker kills the child. A pause of the whole worker (a frozen container or host) does not count. The run that holds the loop ends `TASK_BLOCKED_EVENT_LOOP`, also when an asyncio task that its body started holds it. The runs beside it end `NEIGHBOUR_BLOCKED_LOOP`. The worker writes one ERROR record with the source line that held the loop: `the event loop of a shared child did not turn at /srv/app/tasks.py:31 in fetch; killing the child`. The encode of the returned value runs on the loop and counts too: return a very large value from a `def` task or an isolated task.
 - The default executor of the loop (`asyncio.to_thread`) has one thread for each async seat of the child, 2 at least and 32 at most.
 - `sys.exit()` in a body is an exception of that body: only its attempt ends, with `UNHANDLED_EXCEPTION`. `os._exit()` ends the child and every run in it.

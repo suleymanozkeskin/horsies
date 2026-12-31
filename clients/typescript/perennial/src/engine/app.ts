@@ -143,11 +143,11 @@ import type {
 } from "../_catalog/wire_ops.ts";
 import { bodyOutcomeEndAnswer, judgeBodyEnd, returnedOutcomeAnswer, thrownEndText } from "./body_end.ts";
 import { LOOP_MARKS_OFF } from "./loop_marks.ts";
-import { WalkWork, atOnce, inTurns } from "./pieces.ts";
+import { WalkWork, atOnce, inLaterTurns, inTurns } from "./pieces.ts";
 import type { Pieces } from "./pieces.ts";
 import type { LoopMarks } from "./loop_marks.ts";
 import { createAttempt, registerNoWaitAppFactory } from "./attempt.ts";
-import { getAddon, LARGEST_BRIDGE_COUNT, unwrapAsync, unwrapSync, wrapBodyCallback, wrapNativeCallback } from "./bridge.ts";
+import { getAddon, laterLoopTurn, LARGEST_BRIDGE_COUNT, unwrapAsync, unwrapAsyncAtOnce, unwrapSync, wrapBodyCallback, wrapNativeCallback } from "./bridge.ts";
 import type {
   NativeChildHookAnswer,
   NativeChildHookInvocation,
@@ -1349,7 +1349,7 @@ export async function runTaskBodyAttempt(options: {
     const result = await whileRunning(taskRunId, () => callBody(() => bodyOfTask(impl)(attempt, decodedInput.value))).finally(bodyEnded);
 
     if (!answersStopRequest(result)) {
-      const first = await unwrapAsync("CoreAttempt.enterEndPath", () => nativeAttempt.enterEndPath());
+      const first = await unwrapAsyncAtOnce("CoreAttempt.enterEndPath", () => nativeAttempt.enterEndPath());
 
       if (first === "ALREADY_STOPPED") {
         return { kind: "STOP_REQUESTED" };
@@ -1359,7 +1359,7 @@ export async function runTaskBodyAttempt(options: {
     const pieces = taskResultInPieces(result, def._signature.output, def._signature.errors ?? [], ledger);
 
     // The core counts each piece: a run whose body returned must show progress until its end is written.
-    return await inTurns(pieces, () => {
+    return await inLaterTurns(pieces, laterLoopTurn, () => {
       unwrapSync("CoreAttempt.endPathStep", () => nativeAttempt.endPathStep());
     });
   } catch (err) {
@@ -1461,7 +1461,9 @@ export function createHostCallbacks(
 
   const dbStepBody =
     dbStepMap.size > 0
-      ? wrapBodyCallback<NativeDbStepInvocation, NativeTaskAnswer>(async (inv) => {
+      ? // The transaction of the step is open, so its body waits for no turn of the loop. Its connection comes from the pool of the
+        // steps, which bounds how many begin together.
+        wrapNativeCallback<NativeDbStepInvocation, NativeTaskAnswer>(async (inv) => {
           const impl = dbStepMap.get(inv.taskName);
 
           if (impl === undefined) {
@@ -1486,6 +1488,7 @@ export function createHostCallbacks(
             const callBody = bodyCallerAt(inv.place, loopMarks, false);
             const result = await inDatabaseStep(inv.tx, { valueCodec, ledger }, (tx) => callBody(() => bodyOfTask(impl)(tx, decodedInput.value)));
 
+            // The transaction is still open: this work waits for no other body.
             return await inTurns(
               taskResultInPieces(result, def._signature.output, def._signature.errors ?? [], ledger),
             );
@@ -1534,7 +1537,7 @@ export function createHostCallbacks(
 
             const result = await callBody(() => body(ctx, decodedInput.value));
 
-            return await inTurns(durableResultInPieces(result, def._signature.output, def._signature.errors ?? [], ledger));
+            return await inLaterTurns(durableResultInPieces(result, def._signature.output, def._signature.errors ?? [], ledger), laterLoopTurn);
           });
         })
       : null;

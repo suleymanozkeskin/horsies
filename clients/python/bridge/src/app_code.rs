@@ -56,9 +56,9 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::attempt::CoreAttempt;
-use crate::body_starts::{BodyStart, BodyStarts, StartEnd};
 use crate::durable_context::{CoreDurableContext, CoreStepTx, StepTxMsg};
 use crate::loop_occupant::{mark_context, LoopHolder, LoopOccupant, LoopWatch};
+use crate::loop_turns::{give_turns_to_answers, turns_of, LoopStep, TurnUse};
 use crate::parse_config::{req_bool, req_dict, req_item, req_list, req_str};
 use crate::parse_definitions::req_number;
 use crate::run_tasks::{cancel_on_loop, Piece, RunTasks};
@@ -70,8 +70,6 @@ use crate::value_codec::PyValueCodec;
 pub struct EventLoopSlot {
     loop_obj: Arc<Mutex<Option<Py<PyAny>>>>,
     watch: LoopWatch,
-    /// The coroutines that the core starts on the loop, one in each turn.
-    starts: BodyStarts,
 }
 
 impl EventLoopSlot {
@@ -79,7 +77,6 @@ impl EventLoopSlot {
         Self {
             loop_obj: Arc::new(Mutex::new(initial)),
             watch: LoopWatch::NotWatched,
-            starts: BodyStarts::default(),
         }
     }
 
@@ -88,7 +85,6 @@ impl EventLoopSlot {
         Self {
             loop_obj: Arc::new(Mutex::new(None)),
             watch: LoopWatch::Watched(host_loop),
-            starts: BodyStarts::default(),
         }
     }
 
@@ -128,6 +124,10 @@ pub fn parse_app_code(
     if let Some(ev_loop) = code.get_item("event_loop")? {
         if !ev_loop.is_none() {
             loop_slot.set(py, &ev_loop);
+            match loop_slot.watch {
+                LoopWatch::Watched(_) => give_turns_to_answers(&ev_loop)?,
+                LoopWatch::NotWatched => {}
+            }
         }
     }
     let tasks = parse_task_bodies(&req_dict(code, "tasks")?, loop_slot)?;
@@ -592,7 +592,7 @@ impl AsyncTaskFn for PyAsyncTask {
                 occupant,
                 run_tasks,
                 &self.task_name,
-                host_wait,
+                CoroBegin::InATurn(host_wait),
             )
             .await;
             match outcome {
@@ -671,12 +671,7 @@ impl DatabaseStepBody for PyDatabaseStepBody {
                             // Ends with the body, also when its call panics.
                             let _held = held;
                             Python::try_attach(|py| {
-                                let py_tx =
-                                    Py::new(py, step_tx).map_err(|e| format_py_err(py, &e))?;
-                                let py_input = PyBytes::new(py, &plain_input);
-                                callable
-                                    .bind(py)
-                                    .call1((py_tx, py_input))
+                                call_step_body(py, &callable, step_tx, &plain_input)
                                     .map(Bound::unbind)
                                     .map_err(|e| format_py_err(py, &e))
                             })
@@ -693,11 +688,8 @@ impl DatabaseStepBody for PyDatabaseStepBody {
                         &loop_slot,
                         workflow_run_id,
                         DATABASE_STEP_BODY,
-                        move |py| {
-                            let py_tx = Py::new(py, step_tx)?;
-                            let py_input = PyBytes::new(py, &plain_input);
-                            callable.bind(py).call1((py_tx, py_input))
-                        },
+                        CoroBegin::AtOnce(wait_of_the_run()),
+                        move |py| call_step_body(py, &callable, step_tx, &plain_input),
                     ))
                 };
             let mut host_fut = host_fut;
@@ -722,6 +714,19 @@ impl DatabaseStepBody for PyDatabaseStepBody {
             database_step_end(raw_outcome)
         })
     }
+}
+
+/// Call the body of a database step with its transaction and its stored input.
+fn call_step_body<'py>(
+    py: Python<'py>,
+    callable: &Py<PyAny>,
+    step_tx: CoreStepTx,
+    plain_input: &[u8],
+) -> PyResult<Bound<'py, PyAny>> {
+    let py_tx = Py::new(py, step_tx)?;
+    callable
+        .bind(py)
+        .call1((py_tx, PyBytes::new(py, plain_input)))
 }
 
 /// The end of a database step whose Python body ended with `raw_outcome`: the
@@ -822,10 +827,16 @@ async fn end_of_async_durable_body(
     loop_slot: &EventLoopSlot,
     workflow_run_id: Uuid,
 ) -> HostBodyEnd {
-    let answer = run_wake_up_code_on_loop(loop_slot, workflow_run_id, DURABLE_BODY, move |py| {
-        let ctx_obj = Py::new(py, py_ctx)?;
-        callable.bind(py).call1((ctx_obj,))
-    })
+    let answer = run_wake_up_code_on_loop(
+        loop_slot,
+        workflow_run_id,
+        DURABLE_BODY,
+        CoroBegin::InATurn(wait_of_the_run()),
+        move |py| {
+            let ctx_obj = Py::new(py, py_ctx)?;
+            callable.bind(py).call1((ctx_obj,))
+        },
+    )
     .await;
     match answer {
         Ok(obj) => {
@@ -1082,11 +1093,30 @@ impl PyCoroDone {
     }
 }
 
+/// When the loop begins a coroutine that the core starts.
+/// The value is the wait of the run for its host, which ends when the body begins.
+#[derive(Debug)]
+enum CoroBegin {
+    /// In a turn in which no other body is set going.
+    InATurn(Option<HostWait>),
+    /// When the loop finds it: the body of a database step, whose transaction is
+    /// open. It holds a connection of the pool of the steps, which bounds how many
+    /// begin together.
+    AtOnce(Option<HostWait>),
+}
+
+/// Where the arrival of a start on the loop puts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArrivalPlace {
+    InATurn,
+    AtOnce,
+}
+
 /// The callback of `loop.call_soon_threadsafe`, which brings the start of one
 /// coroutine to the thread of the loop.
 #[pyclass(module = "perennial._core", name = "_PyCoroArrival", frozen)]
 struct PyCoroArrival {
-    starts: BodyStarts,
+    arrives: ArrivalPlace,
     start: Mutex<Option<PyCoroStart>>,
 }
 
@@ -1094,7 +1124,7 @@ struct PyCoroArrival {
 impl PyCoroArrival {
     /// Runs the start now, or gives it a later turn.
     ///
-    /// Errors: as [`BodyStarts::add`].
+    /// Errors: as [`turns_of`] and [`crate::loop_turns::LoopTurns::add`].
     fn __call__(&self, py: Python<'_>) -> PyResult<()> {
         let start = self
             .start
@@ -1105,7 +1135,14 @@ impl PyCoroArrival {
             None => Ok(()),
             Some(start) => {
                 let event_loop = start.event_loop.clone_ref(py);
-                self.starts.add(event_loop.bind(py), Box::new(start))
+                let event_loop = event_loop.bind(py);
+                match self.arrives {
+                    ArrivalPlace::InATurn => turns_of(event_loop)?.add(event_loop, Box::new(start)),
+                    ArrivalPlace::AtOnce => {
+                        let _used = start.run(py);
+                        Ok(())
+                    }
+                }
             }
         }
     }
@@ -1126,12 +1163,12 @@ struct PyCoroStart {
     body_run: Option<BodyRun>,
 }
 
-impl BodyStart for PyCoroStart {
+impl LoopStep for PyCoroStart {
     /// Start the coroutine. A panic of the start (a defect of the factory
     /// that builds the coroutine) is caught and answered on the reply slot
     /// as the defect, with its subject and cause: it never unwinds into the
     /// loop, where the awaiting core call would wait forever.
-    fn start(&self, py: Python<'_>) -> StartEnd {
+    fn run(&self, py: Python<'_>) -> TurnUse {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.start_task(py))) {
             Ok(end) => end,
             Err(payload) => {
@@ -1147,26 +1184,26 @@ impl BodyStart for PyCoroStart {
                         defect.cause.text()
                     ),
                 );
-                StartEnd::NotStarted
+                TurnUse::NotTaken
             }
         }
     }
 }
 
 impl PyCoroStart {
-    /// The body of [`BodyStart::start`]: every failure is answered on
+    /// The body of [`LoopStep::run`]: every failure is answered on
     /// the reply slot. A coroutine whose waiter is gone does not start: the
     /// loop was busy, and the core has ended the call since.
-    fn start_task(&self, py: Python<'_>) -> StartEnd {
+    fn start_task(&self, py: Python<'_>) -> TurnUse {
         if matches!(*lock_place(&self.place), CoroPlace::Abandoned) {
-            return StartEnd::NotStarted;
+            return TurnUse::NotTaken;
         }
         let task = match self.create_task(py) {
             Ok(Some(task)) => task,
-            Ok(None) => return StartEnd::NotStarted,
+            Ok(None) => return TurnUse::NotTaken,
             Err(err) => {
                 finish_coro_err(&self.reply, format_py_err(py, &err));
-                return StartEnd::NotStarted;
+                return TurnUse::NotTaken;
             }
         };
         let done = PyCoroDone {
@@ -1183,7 +1220,7 @@ impl PyCoroStart {
                 err.write_unraisable(py, Some(&task));
             }
         }
-        StartEnd::Started
+        TurnUse::Taken
     }
 
     /// The asyncio task of the coroutine, in a fresh context that carries the
@@ -1297,7 +1334,14 @@ async fn run_py_coro_on_loop<F>(loop_slot: &EventLoopSlot, make_coro: F) -> Coro
 where
     F: for<'py> FnOnce(Python<'py>) -> PyResult<Bound<'py, PyAny>> + Send + 'static,
 {
-    run_on_loop(loop_slot, Box::new(make_coro), None, None, None).await
+    run_on_loop(
+        loop_slot,
+        Box::new(make_coro),
+        None,
+        None,
+        CoroBegin::InATurn(None),
+    )
+    .await
 }
 
 /// [`run_body_on_loop`] for code that runs inside the wake-up of the workflow
@@ -1308,6 +1352,7 @@ async fn run_wake_up_code_on_loop<F>(
     loop_slot: &EventLoopSlot,
     workflow_run_id: Uuid,
     code_name: &str,
+    begin: CoroBegin,
     make_coro: F,
 ) -> CoroAnswer
 where
@@ -1325,7 +1370,7 @@ where
         Some(occupant),
         run_tasks,
         code_name,
-        wait_of_the_run(),
+        begin,
     )
     .await
 }
@@ -1340,7 +1385,7 @@ async fn run_body_on_loop<F>(
     occupant: Option<LoopOccupant>,
     run_tasks: Option<Arc<RunTasks>>,
     body_name: &str,
-    host_wait: Option<HostWait>,
+    begin: CoroBegin,
 ) -> CoroAnswer
 where
     F: for<'py> FnOnce(Python<'py>) -> PyResult<Bound<'py, PyAny>> + Send + 'static,
@@ -1353,7 +1398,7 @@ where
             Err(refused) => return Err(format!("the body did not start: {refused}")),
         },
     };
-    run_on_loop(loop_slot, Box::new(make_coro), occupant, body, host_wait).await
+    run_on_loop(loop_slot, Box::new(make_coro), occupant, body, begin).await
 }
 
 /// The wait of the current run for its host, from now on; `None` outside a run.
@@ -1368,8 +1413,12 @@ async fn run_on_loop(
     make_coro: CoroFactory,
     occupant: Option<LoopOccupant>,
     body: Option<(Arc<RunTasks>, Piece)>,
-    host_wait: Option<HostWait>,
+    begin: CoroBegin,
 ) -> CoroAnswer {
+    let (arrives, host_wait) = match begin {
+        CoroBegin::InATurn(wait) => (ArrivalPlace::InATurn, wait),
+        CoroBegin::AtOnce(wait) => (ArrivalPlace::AtOnce, wait),
+    };
     let (tx, rx) = oneshot::channel();
     let place: SharedPlace = Arc::new(Mutex::new(CoroPlace::NotStarted));
     let body_run = body.as_ref().map(|(tasks, piece)| BodyRun {
@@ -1397,7 +1446,7 @@ async fn run_on_loop(
             body_run,
         };
         let arrival = PyCoroArrival {
-            starts: loop_slot.starts.clone(),
+            arrives,
             start: Mutex::new(Some(starter)),
         };
         ev_loop
@@ -2032,15 +2081,19 @@ mod tests {
         });
     }
 
-    /// The coroutine of a call that ended while it waited for its turn never
-    /// runs, and the start after it gets the turn.
-    #[test]
-    fn a_coroutine_whose_call_ended_while_it_waited_for_its_turn_never_runs() {
-        Python::initialize();
-        let names = Python::attach(|py| {
-            let names = PyDict::new(py);
-            py.run(
-                c"
+    /// An asyncio loop that turns only when the test says, and the bodies that ran.
+    struct TurnedLoop {
+        names: Py<PyDict>,
+        slot: EventLoopSlot,
+    }
+
+    impl TurnedLoop {
+        fn new() -> Self {
+            Python::initialize();
+            let names = Python::attach(|py| {
+                let names = PyDict::new(py);
+                py.run(
+                    c"
 import asyncio
 ran = []
 loop = asyncio.new_event_loop()
@@ -2053,13 +2106,20 @@ def turns(number):
         loop.call_soon(loop.stop)
         loop.run_forever()
 ",
-                Some(&names),
-                None,
-            )
-            .expect("the code of the test runs");
-            names.unbind()
-        });
-        let of = |name: &str| {
+                    Some(&names),
+                    None,
+                )
+                .expect("the code of the test runs");
+                names.unbind()
+            });
+            let event_loop = Self::name(&names, "loop");
+            Self {
+                names,
+                slot: EventLoopSlot::new(Some(event_loop)),
+            }
+        }
+
+        fn name(names: &Py<PyDict>, name: &str) -> Py<PyAny> {
             Python::attach(|py| {
                 names
                     .bind(py)
@@ -2068,33 +2128,74 @@ def turns(number):
                     .expect("the code of the test makes the name")
                     .unbind()
             })
-        };
-        let slot = EventLoopSlot::new(Some(of("loop")));
-        let call = |name: &'static str| {
-            let body = of("body");
-            let slot = slot.clone();
+        }
+
+        /// A call of the body `name`, which begins as `begin` says.
+        fn call(
+            &self,
+            name: &'static str,
+            begin: CoroBegin,
+        ) -> Pin<Box<dyn Future<Output = CoroAnswer>>> {
+            let body = Self::name(&self.names, "body");
+            let slot = self.slot.clone();
             let mut call = Box::pin(async move {
-                run_py_coro_on_loop(&slot, move |py| body.bind(py).call1((name,))).await
+                let make_coro: CoroFactory = Box::new(move |py| body.bind(py).call1((name,)));
+                run_on_loop(&slot, make_coro, None, None, begin).await
             });
             let mut context = std::task::Context::from_waker(std::task::Waker::noop());
             assert!(call.as_mut().poll(&mut context).is_pending());
             call
-        };
-        let turns = |number: u32| {
-            let _none =
-                Python::attach(|py| of("turns").call1(py, (number,))).expect("the loop turns");
-        };
-        let ran =
-            || Python::attach(|py| of("ran").extract::<Vec<String>>(py)).expect("a list of names");
+        }
 
-        let _first = call("first");
-        let ended = call("ended");
-        let _last = call("last");
-        turns(1);
-        assert!(ran().is_empty(), "the first body steps in the next turn");
+        fn turns(&self, number: u32) {
+            let turns = Self::name(&self.names, "turns");
+            let _none = Python::attach(|py| turns.call1(py, (number,))).expect("the loop turns");
+        }
+
+        fn ran(&self) -> Vec<String> {
+            let ran = Self::name(&self.names, "ran");
+            Python::attach(|py| ran.extract(py)).expect("a list of names")
+        }
+    }
+
+    impl Drop for TurnedLoop {
+        fn drop(&mut self) {
+            let event_loop = Self::name(&self.names, "loop");
+            let _closed = Python::attach(|py| event_loop.call_method0(py, "close"));
+        }
+    }
+
+    /// The coroutine of a call that ended while it waited for its turn never
+    /// runs, and the start after it gets the turn.
+    #[test]
+    fn a_coroutine_whose_call_ended_while_it_waited_for_its_turn_never_runs() {
+        let event_loop = TurnedLoop::new();
+        let first = event_loop.call("first", CoroBegin::InATurn(None));
+        let ended = event_loop.call("ended", CoroBegin::InATurn(None));
+        let last = event_loop.call("last", CoroBegin::InATurn(None));
+        event_loop.turns(1);
+        assert!(
+            event_loop.ran().is_empty(),
+            "the first body steps in the next turn"
+        );
         drop(ended);
-        turns(5);
-        assert_eq!(ran(), ["first", "last"]);
-        let _none = Python::attach(|py| of("loop").call_method0(py, "close")).expect("it closes");
+        event_loop.turns(5);
+        assert_eq!(event_loop.ran(), ["first", "last"]);
+        drop((first, last));
+    }
+
+    /// The body of a database step holds an open transaction, so it begins before
+    /// the bodies that wait for a turn.
+    #[test]
+    fn a_body_that_begins_at_once_waits_for_no_body_before_it() {
+        let event_loop = TurnedLoop::new();
+        let first = event_loop.call("first", CoroBegin::InATurn(None));
+        let waits = event_loop.call("waits", CoroBegin::InATurn(None));
+        let step = event_loop.call("step", CoroBegin::AtOnce(None));
+        event_loop.turns(2);
+        assert_eq!(event_loop.ran(), ["first", "step"]);
+        event_loop.turns(3);
+        assert_eq!(event_loop.ran(), ["first", "step", "waits"]);
+        drop((first, waits, step));
     }
 }

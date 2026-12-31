@@ -26,7 +26,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyTuple};
 
 use crate::bridge::blocking::{call_blocking_within, BlockingBound};
-use crate::bridge::completion_queue::call_async;
+use crate::bridge::completion_queue::{call_async, call_async_at_once};
 use crate::bridge::CallKind;
 use crate::errors::refusal_error;
 use crate::process_core::core_for_call;
@@ -346,7 +346,7 @@ impl CoreAttempt {
     fn wait_stop_request_async<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let core = core_for_call(py).map_err(refusal_error)?;
         let signal = self.cancel_signal.clone();
-        let wait = call_async(
+        let wait = call_async_at_once(
             py,
             core,
             "CoreAttempt.wait_stop_request_async",
