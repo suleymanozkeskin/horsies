@@ -299,7 +299,10 @@ impl AbortNotConfirmed {
             Self::StatementNotBuilt => "the abort statement could not be built".to_owned(),
             Self::StatementSucceeded => "the abort statement ran to its end".to_owned(),
             Self::NoServerAnswer { driver } => {
-                format!("the abort statement got no answer of the server: {}", driver.as_str())
+                format!(
+                    "the abort statement got no answer of the server: {}",
+                    driver.as_str()
+                )
             }
         }
     }
