@@ -2182,6 +2182,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::PooledSessionLacksPlannerSettings => {
             perennial_core::check::CheckProblemCode::PooledSessionLacksPlannerSettings
         }
+        CheckProblemCode::DatabaseServerIdentityNotVerified => {
+            perennial_core::check::CheckProblemCode::DatabaseServerIdentityNotVerified
+        }
         CheckProblemCode::ServerDefaultIsolationNotReadCommitted => {
             perennial_core::check::CheckProblemCode::ServerDefaultIsolationNotReadCommitted
         }
@@ -2646,6 +2649,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         perennial_core::check::CheckProblemCode::PooledSessionLacksPlannerSettings => {
             Some(CheckProblemCode::PooledSessionLacksPlannerSettings)
+        }
+        perennial_core::check::CheckProblemCode::DatabaseServerIdentityNotVerified => {
+            Some(CheckProblemCode::DatabaseServerIdentityNotVerified)
         }
         perennial_core::check::CheckProblemCode::ServerDefaultIsolationNotReadCommitted => {
             Some(CheckProblemCode::ServerDefaultIsolationNotReadCommitted)
