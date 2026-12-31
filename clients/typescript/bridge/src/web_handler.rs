@@ -185,6 +185,20 @@ impl CoreWebHandler {
         })
     }
 
+    /// The answer to a request whose access rule could not decide. The log gets `cause`.
+    #[napi(ts_return_type = "Promise<NativeEnvelope<NativeWebResponse>>")]
+    pub fn answer_to_a_failed_rule<'env>(
+        &self,
+        env: &'env Env,
+        cause: String,
+    ) -> napi::Result<Object<'env>> {
+        let handler = Arc::clone(&self.inner);
+        let name = "CoreWebHandler.answer_to_a_failed_rule";
+        spawn_operation(env, name, CallKind::Read, move |_core| async move {
+            NativeWebResponse::from(handler.answer_to_a_failed_rule(cause).await)
+        })
+    }
+
     #[napi(ts_return_type = "Promise<NativeEnvelope<NativeWebResponse>>")]
     pub fn handle<'env>(
         &self,
