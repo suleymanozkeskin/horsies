@@ -184,6 +184,12 @@ pub const SCHEDULE_REFUSAL_KEEP_DAYS: u16 = 30;
 /// Minimum leaf relation size in 8 KiB pages before partition maintenance runs `ANALYZE`.
 pub const LEAF_ANALYZE_PAGES_TRIGGER: u32 = 32;
 
+/// The longest time between two purge or drop passes of a database that counts as time for retention. A longer one is a
+/// step of the server clock ahead, or a time in which no worker ran, and retention does not count it. Engine tuning:
+/// passes run each [`PURGE_PASS_INTERVAL_SECS`]. It is the most that a record can go before its retention ends by one
+/// step of the clock. A smaller value lowers that; a shorter stop of all workers then makes records live longer.
+pub const RETENTION_CLOCK_TRUSTED_SECS: u64 = 3_600;
+
 /// Interval between pinned-leaf purge passes in seconds.
 pub const PURGE_PASS_INTERVAL_SECS: u64 = 60;
 

@@ -148,6 +148,10 @@ GUARDS_OF_FILES: Final[tuple[GuardOfFiles, ...]] = (
         ('cargo', 'test', '--offline', '--manifest-path', 'clients/rust/tests/surface/Cargo.toml', '--test', 'exhaustive_enums'), False,
     ),
     GuardOfFiles(
+        'the lint of the TypeScript client: dropped outcomes, thrown values and switch cases', ('clients/typescript/',),
+        ('node', 'clients/typescript/eslint-plugin/lint-client.ts'), False,
+    ),
+    GuardOfFiles(
         'the schema cases and the row rules', ('core/store/baseline/', 'core/src/sql_tests/'),
         (
             'cargo', 'test', '--offline', '-p', 'perennial-core', '--features', 'web,metrics-endpoint', '--lib', '--',
