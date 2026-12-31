@@ -293,6 +293,20 @@ impl WebHandler {
         Ok(RouteAccess::of(self.inner.route_access(&parsed, path)))
     }
 
+    /// The answer to a request whose access rule could not decide. The log gets `cause`.
+    fn answer_to_a_failed_rule_async<'py>(
+        &self,
+        py: Python<'py>,
+        cause: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let core = core_for_call(py).map_err(refusal_error)?;
+        let handler = Arc::clone(&self.inner);
+        let name = "WebHandler.answer_to_a_failed_rule_async";
+        call_async(py, core, name, CallKind::Read, async move {
+            WebResponse::of(handler.answer_to_a_failed_rule(cause).await)
+        })
+    }
+
     fn handle_async<'py>(
         &self,
         py: Python<'py>,
