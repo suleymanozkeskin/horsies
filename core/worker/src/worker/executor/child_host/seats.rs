@@ -125,12 +125,13 @@ use super::wake_up_seat::{serve_isolated_wake_up, WakeUpServed};
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
     AttemptOccupant, BodyEnd, BodyReturnedFrame, CancelGraceMicros, CancelRunCause, CancelTarget,
-    CancelledBody, CancelledLoop, ChildFrame, FailureDetail, IsolatedWork, LeftWorkEnd,
-    LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame, LeftoverStuckFrame,
+    CancelledBody, CancelledLoop, ChildFrame, DeadlineMovedFrame, FailureDetail, IsolatedWork,
+    LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame, LeftoverStuckFrame,
     LoopBlockedFrame, LoopCulprit, NoLeftWork, ParentFrame, ResultFrame, RunCancelledFrame, RunEnd,
     RunFrame, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, SharedRunFrame, SharedWork,
-    StoredOptionsRefusal, TaskInputText, TaskTimeoutMicros, LOOP_BLOCK_LIMIT,
+    StoredOptionsRefusal, TaskInputText, TaskTimeoutMicros, TimeLeftMicros, LOOP_BLOCK_LIMIT,
 };
+use perennial_core_durable::host::running_body::body_time::{BodyTimeLimit, LimitStep};
 use perennial_core_durable::host::running_body::end_path::{BlockingLatch, EndPathEntry};
 use perennial_core_durable::host::running_body::host_seat::HOST_SEAT_START_BOUND;
 use perennial_core_durable::host::running_body::host_seat::{
@@ -1444,8 +1445,11 @@ async fn async_body(
     });
     let body = async_body_in(task, input, open.span(), calls);
     let mut handle = scope.spawn_body(&facts.task_name, body);
-    let deadline = tokio::time::sleep(Duration::from_micros(timeout.get()));
-    tokio::pin!(deadline);
+    let mut deadline = BodyTimeLimit::new(
+        scope.cancel_signal(),
+        Duration::from_micros(timeout.get()),
+        tokio::time::Instant::now(),
+    );
     let cancel = scope.cancel_signal();
     let mut progress = AsyncProgress::new(run_ref, facts.log(span.workflow), cancel.clone());
     let mut deadline_applies = DeadlineApplies::Yes;
@@ -1497,7 +1501,15 @@ async fn async_body(
                     }
                 };
             }
-            () = &mut deadline, if deadline_applies == DeadlineApplies::Yes => {
+            step = deadline.next(), if deadline_applies == DeadlineApplies::Yes => {
+                match step {
+                    LimitStep::Passed => {}
+                    LimitStep::Moves { left } => {
+                        deadline_applies =
+                            deadline_moved(context, run_ref, scope.cancel_state(), left).await;
+                        continue;
+                    }
+                }
                 match scope.fire_cancel(CancelCause::Deadline) {
                     Fire::Won => {
                         open.close(&BodyOutcome::TimedOut);
@@ -1541,6 +1553,40 @@ async fn async_body(
     scope.close();
     watch.unregister(run_ref.dispatch);
     outcome
+}
+
+/// The timeout of a body was due, and the body, which waited for its host, has
+/// `left` of it. Tells the parent, which has a clock of the run too, and gives
+/// whether the deadline still applies. A body that returned (`state`) has no
+/// deadline, so the parent gets no frame: its end path reports its own progress.
+async fn deadline_moved(
+    context: &HostContext,
+    run: RunRef,
+    state: SignalState,
+    left: Duration,
+) -> DeadlineApplies {
+    match state {
+        SignalState::EndPath => DeadlineApplies::No,
+        SignalState::NotFired | SignalState::Fired { cause: _ } => {
+            let moved = DeadlineMovedFrame {
+                run,
+                left: time_left(left),
+            };
+            context.writer.send(ChildFrame::DeadlineMoved(moved)).await;
+            DeadlineApplies::Yes
+        }
+    }
+}
+
+/// What a body has left of its timeout, for the parent. Never more than the
+/// timeout, which has the bound of the frame. A part of a microsecond counts as
+/// one, so the parent never has the shorter time. Pure.
+fn time_left(left: Duration) -> TimeLeftMicros {
+    let micros = u64::try_from(left.as_nanos().div_ceil(1_000)).unwrap_or(u64::MAX);
+    let Some(left) = TimeLeftMicros::new(micros) else {
+        unreachable!("a body has at most its timeout left, not {left:?}")
+    };
+    left
 }
 
 /// Whether the deadline of a shared async run still applies. It stops

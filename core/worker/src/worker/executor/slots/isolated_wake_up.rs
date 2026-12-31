@@ -541,6 +541,7 @@ async fn end_of_frame(
         | ChildFrame::EndProgress(_)
         | ChildFrame::IsolatedEndPath(_)
         | ChildFrame::HostSeat(_)
+        | ChildFrame::DeadlineMoved(_)
         | ChildFrame::LoopBlocked(_)
         | ChildFrame::NoticeEvents(_)
         | ChildFrame::FeedWritten
