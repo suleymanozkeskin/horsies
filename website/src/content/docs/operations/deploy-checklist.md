@@ -79,8 +79,8 @@ A body that still runs after 60 s ends with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`. T
 
 ## The Database
 
-- **TLS.** Set `sslmode=verify-full` for each server that is not on the same machine. A database in another container is not local. With a weaker mode, `perennial check --live` gives the finding `DATABASE_SERVER_IDENTITY_NOT_VERIFIED` and exits with 7. See [TLS](/perennial/configuration/broker-config/#tls).
-- **Rights of the role.** The first worker creates the schema `perennial`: its role needs the right `CREATE` on the database. Connect all workers with the role that installed the schema. See [Rights of the Database Role](/perennial/configuration/broker-config/#rights-of-the-database-role).
+- **TLS.** Set `sslmode=verify-full` for each server that is not on the same machine. A database in another container is not local. With a weaker mode, `perennial check --live` gives the finding `DATABASE_SERVER_IDENTITY_NOT_VERIFIED` and exits with 7. See [TLS](/perennial/configuration/database-tls-and-rights/#tls).
+- **Rights of the role.** The first worker creates the schema `perennial`: its role needs the right `CREATE` on the database. Connect all workers with the role that installed the schema. See [Rights of the Database Role](/perennial/configuration/database-tls-and-rights/#rights-of-the-database-role).
 - **Server settings.** Set `idle_in_transaction_session_timeout` above 0 and below the wake-up time limit. See [Dedicated Instance and Durability](/perennial/operations/deployment-topology/#dedicated-instance-and-durability).
 - **Replication.** With asynchronous replication, a failover can lose commits. Then restart every worker and every long-lived client. See [After a Failover to an Asynchronous Standby](/perennial/operations/deployment-topology/#after-a-failover-to-an-asynchronous-standby).
 - **The live check.** Run `perennial check --live` against the production database before the first start (Rust: the `check --live` command of your binary). It exits with 0 for no finding, 7 for findings only, and 8 for a problem. See [Read the Server Settings](/perennial/configuration/remote-postgres/#read-the-server-settings).

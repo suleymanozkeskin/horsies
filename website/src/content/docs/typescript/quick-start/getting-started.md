@@ -22,7 +22,7 @@ docker run -d --name perennial-pg -p 5432:5432 \
   -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=perennial postgres:18
 ```
 
-On a PostgreSQL server that runs already, `createdb perennial` makes the database. An existing database works too: the role of the URL needs the right `CREATE` on it. See [Rights of the Database Role](/perennial/configuration/broker-config/#rights-of-the-database-role).
+On a PostgreSQL server that runs already, `createdb perennial` makes the database. An existing database works too: the role of the URL needs the right `CREATE` on it. See [Rights of the Database Role](/perennial/configuration/database-tls-and-rights/#rights-of-the-database-role).
 
 ## Install
 
