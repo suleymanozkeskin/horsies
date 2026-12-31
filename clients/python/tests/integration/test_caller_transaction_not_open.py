@@ -14,6 +14,9 @@ from typing import Any, cast
 import asyncpg  # pyright: ignore[reportMissingTypeStubs] -- asyncpg has no type stubs in this environment
 import psycopg
 import pytest
+from sqlalchemy import URL, create_engine, make_url, text
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.orm import Session
 
 import perennial
 from perennial import sets
@@ -145,3 +148,79 @@ def test_a_connection_of_a_driver_that_cannot_tell_is_not_checked() -> None:
 
     state = transaction_state_of(Unknown())
     assert isinstance(state, TransactionStateUnknown) and state.driver == 'generic'
+
+
+# --- SQLAlchemy: a connection in autocommit is refused, over each driver
+
+
+def _sqlalchemy_url(db_url: str, driver: str) -> URL:
+    return make_url(db_url).set(drivername=f'postgresql+{driver}', query={})
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize('driver', ['psycopg', 'asyncpg'])
+@pytest.mark.parametrize('set_on', ['engine', 'connection'])
+async def test_a_send_on_an_async_sqlalchemy_connection_in_autocommit_is_refused_and_writes_nothing(
+    db_url: str, driver: str, set_on: str
+) -> None:
+    url = _sqlalchemy_url(db_url, driver)
+    engine = create_async_engine(url, isolation_level='AUTOCOMMIT') if set_on == 'engine' else create_async_engine(url)
+    try:
+        async with await _open(db_url) as rt:
+            async with engine.connect() as conn:
+                if set_on == 'connection':
+                    await conn.execution_options(isolation_level='AUTOCOMMIT')
+                _refused(await rt.app.transaction(cast('Any', conn)).now.send(_task, 1))
+                # SQLAlchemy opens no transaction in the database here: `begin()` changes nothing in autocommit.
+                async with conn.begin():
+                    _refused(await rt.app.transaction(cast('Any', conn)).now.send(_task, 1))
+            assert await _task_run_count(db_url) == 0
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize('driver', ['psycopg', 'asyncpg'])
+async def test_an_async_sqlalchemy_connection_without_autocommit_sends_on_commit_and_a_rollback_takes_it_back(
+    db_url: str, driver: str
+) -> None:
+    engine = create_async_engine(_sqlalchemy_url(db_url, driver))
+    try:
+        async with await _open(db_url) as rt:
+            async with engine.connect() as conn:
+                # No statement ran yet: the first one of the send begins the transaction.
+                sent = await rt.app.transaction(cast('Any', conn)).now.send(_task, 1)
+                assert isinstance(sent, perennial.SentOnCommit), sent
+                await conn.rollback()
+                assert await _task_run_count(db_url) == 0
+                sent = await rt.app.transaction(cast('Any', conn)).now.send(_task, 1)
+                assert isinstance(sent, perennial.SentOnCommit), sent
+                await conn.commit()
+            assert await _task_run_count(db_url) == 1
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.integration
+def test_the_state_of_a_blocking_sqlalchemy_connection_is_read_from_its_driver(db_url: str) -> None:
+    engine = create_engine(_sqlalchemy_url(db_url, 'psycopg'))
+    try:
+        with engine.connect() as conn:
+            assert isinstance(transaction_state_of(conn), TransactionOpen)
+        with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as conn:
+            assert isinstance(transaction_state_of(conn), TransactionNotOpen)
+            conn.execute(text('BEGIN'))
+            assert isinstance(transaction_state_of(conn), TransactionOpen), 'the caller began a transaction by a statement'
+            conn.execute(text('ROLLBACK'))
+            assert isinstance(transaction_state_of(conn), TransactionNotOpen)
+        with engine.connect() as conn:
+            conn.invalidate()
+            assert isinstance(transaction_state_of(conn), TransactionNotOpen)
+            assert conn.invalidated, 'the check opened no new connection'
+        assert isinstance(transaction_state_of(conn), TransactionStateUnknown), 'a closed connection refuses its statement itself'
+        with Session(engine) as session:
+            assert isinstance(transaction_state_of(session), TransactionStateUnknown), 'an ORM session is not checked'
+    finally:
+        engine.dispose()

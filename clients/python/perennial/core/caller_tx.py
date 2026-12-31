@@ -182,6 +182,63 @@ _PSYCOPG_IDLE_STATUS: Final[int] = 0
 """`psycopg.pq.TransactionStatus.IDLE`: no transaction is open on the connection."""
 
 
+# SAFETY: `conn` is a connection of psycopg, by the driver kind that the caller of this function read: it has `autocommit` and `info.transaction_status`.
+def _state_of_psycopg(conn: object) -> TransactionState:
+    psycopg_conn = cast('_PsycopgConnection', conn)
+    if psycopg_conn.autocommit and int(psycopg_conn.info.transaction_status) == _PSYCOPG_IDLE_STATUS:
+        return TransactionNotOpen('the psycopg connection is in autocommit and has no open transaction')
+    return TransactionOpen()
+
+
+# SAFETY: `conn` is a connection of asyncpg, by the driver kind that the caller of this function read: it has `is_in_transaction()`.
+def _state_of_asyncpg(conn: object) -> TransactionState:
+    if cast('_AsyncpgConnection', conn).is_in_transaction():
+        return TransactionOpen()
+    return TransactionNotOpen('the asyncpg connection has no open transaction block')
+
+
+# SAFETY: the driver connection under SQLAlchemy is of any driver; the driver family is read first.
+def _driver_has_open_transaction(driver_conn: object) -> bool:
+    """Whether the driver under a SQLAlchemy connection says that a transaction is open, for example after a `BEGIN` that
+    the caller wrote as text. `False` for a driver that this library does not ask."""
+    match _driver_kind(driver_conn):
+        case 'psycopg_sync' | 'psycopg_async':
+            return isinstance(_state_of_psycopg(driver_conn), TransactionOpen)
+        case 'asyncpg':
+            return isinstance(_state_of_asyncpg(driver_conn), TransactionOpen)
+        case 'sqlalchemy_sync' | 'sqlalchemy_async' | 'generic':
+            return False
+
+
+# SAFETY: `conn` is an object of an async class of SQLAlchemy, by the driver kind that the caller of this function read; its class is checked before a member is used.
+def _sync_connection_of(conn: object) -> object:
+    """The connection that a started `AsyncConnection` runs its statements on, else `None`."""
+    from sqlalchemy.ext.asyncio import AsyncConnection
+
+    return conn.sync_connection if isinstance(conn, AsyncConnection) else None
+
+
+# SAFETY: `conn` is an object of a class of SQLAlchemy, by the driver kind that the caller of this function read; its class is checked before a member is used.
+def _state_of_sqlalchemy(conn: object, kind: DriverKind) -> TransactionState:
+    """Without autocommit SQLAlchemy begins a transaction with the first statement and keeps it for the caller. In
+    autocommit it begins none, also inside `conn.begin()`."""
+    from sqlalchemy.engine import Connection
+
+    sync_conn = _sync_connection_of(conn) if kind == 'sqlalchemy_async' else conn
+    if not isinstance(sync_conn, Connection) or sync_conn.closed:
+        return TransactionStateUnknown(kind)
+    if sync_conn.invalidated:
+        # A read of `connection` would open a new connection here.
+        return TransactionNotOpen('the SQLAlchemy connection lost its database connection, and its transaction with it')
+    pooled = sync_conn.connection
+    autocommit = getattr(pooled.dbapi_connection, 'autocommit', None)
+    if not isinstance(autocommit, bool):
+        return TransactionStateUnknown(kind)
+    if autocommit and not _driver_has_open_transaction(pooled.driver_connection):
+        return TransactionNotOpen('the SQLAlchemy connection is in autocommit and has no open transaction')
+    return TransactionOpen()
+
+
 # SAFETY: a caller connection is a connection object of any driver; the driver family is read first, and a connection of an unknown family gets `TransactionStateUnknown`.
 def transaction_state_of(conn: object) -> TransactionState:
     """The transaction state of a caller connection, asked of the driver. Does no I/O and changes nothing.
@@ -189,25 +246,20 @@ def transaction_state_of(conn: object) -> TransactionState:
     - psycopg (sync and async): not open when the connection is in autocommit and its transaction status is idle.
       Without autocommit the driver starts a transaction with the first statement and keeps it for the caller.
     - asyncpg: not open when `is_in_transaction()` is false (asyncpg commits each statement outside a transaction block).
-    - SQLAlchemy: the connection begins a transaction itself with the first statement, so a closed transaction does
-      not tell autocommit from not yet begun. Not checked.
-    - Any other connection: not checked.
+    - SQLAlchemy (`Connection` and `AsyncConnection`): not open when the connection under it is in autocommit and its
+      driver has no open transaction, or when the connection is invalidated.
+    - Any other object, an ORM session of SQLAlchemy too: not checked.
     """
     kind = _driver_kind(conn)
-    if kind in ('psycopg_sync', 'psycopg_async'):
-        # SAFETY: the driver kind says the module of the connection class is psycopg: its connection has `autocommit` and `info.transaction_status`.
-        psycopg_conn = cast('_PsycopgConnection', conn)
-        autocommit = psycopg_conn.autocommit
-        status = int(psycopg_conn.info.transaction_status)
-        if autocommit and status == _PSYCOPG_IDLE_STATUS:
-            return TransactionNotOpen('the psycopg connection is in autocommit and has no open transaction')
-        return TransactionOpen()
-    if kind == 'asyncpg':
-        # SAFETY: the driver kind says the module of the connection class is asyncpg: its connection has `is_in_transaction()`.
-        if cast('_AsyncpgConnection', conn).is_in_transaction():
-            return TransactionOpen()
-        return TransactionNotOpen('the asyncpg connection has no open transaction block')
-    return TransactionStateUnknown(kind)
+    match kind:
+        case 'psycopg_sync' | 'psycopg_async':
+            return _state_of_psycopg(conn)
+        case 'asyncpg':
+            return _state_of_asyncpg(conn)
+        case 'sqlalchemy_sync' | 'sqlalchemy_async':
+            return _state_of_sqlalchemy(conn, kind)
+        case 'generic':
+            return TransactionStateUnknown(kind)
 
 
 # SAFETY: a caller connection is a connection object of any driver; it is passed on to `transaction_state_of`, which reads the driver family first.
