@@ -375,10 +375,10 @@ async fn fail_the_first_registrations(database: &TestDatabase, times: i64, code:
     database
         .client()
         .batch_execute(&format!(
-            "CREATE SEQUENCE test_registrations; \
+            "CREATE SEQUENCE public.test_registrations; \
              CREATE FUNCTION test_fail_a_registration() RETURNS trigger LANGUAGE plpgsql AS $$ \
              BEGIN \
-                 IF nextval('test_registrations') <= {times} THEN \
+                 IF nextval('public.test_registrations') <= {times} THEN \
                      RAISE EXCEPTION 'forced by the test' USING ERRCODE = '{code}'; \
                  END IF; \
                  RETURN NEW; \
@@ -395,7 +395,7 @@ async fn tries_and_rows(database: &TestDatabase) -> (i64, i64) {
     let row = database
         .client()
         .query_one(
-            "SELECT (SELECT last_value FROM test_registrations), \
+            "SELECT (SELECT last_value FROM public.test_registrations), \
                     (SELECT count(*) FROM perennial.perennial_workers)",
             &[],
         )

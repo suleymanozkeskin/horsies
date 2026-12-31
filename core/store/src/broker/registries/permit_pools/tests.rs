@@ -672,6 +672,8 @@ async fn a_registration_that_makes_two_pools_waits_for_an_end_batch_of_both_queu
     for queue in [high_queue, low_queue] {
         let item = TaskSendItem::new(queue, fx.period_14d_class, b"{}".to_vec());
         let _sent = send_item(&fx, &item).await;
+        // An id starts with its millisecond, so the next one is higher.
+        tokio::time::sleep(Duration::from_millis(2)).await;
     }
     let mut holder = connect(&fx).await;
     let claimed = holder
@@ -679,15 +681,23 @@ async fn a_registration_that_makes_two_pools_waits_for_an_end_batch_of_both_queu
             "UPDATE perennial.perennial_attempt_queue \
              SET state = 2, worker_id = $1, claimed_at = perennial.perennial_now(), \
                  claim_generation = nextval('perennial.perennial_claim_generation'), \
-                 lease_expires_at = perennial.perennial_now() + interval '1 hour' \
-             RETURNING task_run_id",
+                 lease_until = perennial.perennial_now() + interval '1 hour' \
+             RETURNING task_run_id, \
+                 (SELECT n.name FROM perennial.perennial_task_names n \
+                  WHERE n.task_name_id = perennial_attempt_queue.task_name_id)",
             &[&ids.worker_id],
         )
         .await
         .expect("the claims");
-    let mut runs: Vec<Uuid> = claimed.iter().map(|row| row.get(0)).collect();
-    runs.sort_unstable();
-    assert_eq!(runs.len(), 2);
+    let mut named: Vec<(Uuid, String)> =
+        claimed.iter().map(|row| (row.get(0), row.get(1))).collect();
+    named.sort_unstable();
+    assert_eq!(named.len(), 2);
+    assert_eq!(
+        named[0].1, high_queue,
+        "the lower id is of the higher queue"
+    );
+    let runs: Vec<Uuid> = named.into_iter().map(|(run, _name)| run).collect();
     let items: Vec<EndTaskRunItem> = runs
         .iter()
         .map(|&run| {
