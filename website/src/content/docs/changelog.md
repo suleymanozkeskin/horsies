@@ -319,6 +319,20 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **Breaking: a recorded `ctx.send`, `ctx.start` and `ctx.signal_or_start` keeps the code
+  and the field of a refused argument.** Before, the three clients gave `InvalidCall` with
+  the code `INPUT_REFUSED` and the field `input` for each refused argument of these calls,
+  on the call and on its replay. Now the call and its replay give the code and the field
+  that the same refusal gets outside a durable body, for example
+  `DEADLINE_NOT_AFTER_DUE_TIME` at `start_by` (TypeScript: `startBy`). The code sets
+  `RecordedSendInvalid`, `RecordedKeyedSendInvalid` and `RecordedSignalOrStartInvalid` get
+  `NAME_INVALID`, and `RecordedSendInvalid` and `RecordedKeyedSendInvalid` get
+  `QUEUE_NAME_INVALID`: a match over every member needs the new cases. A run id that the
+  worker cannot make (`ID_GENERATION_FAILED`: its clock is outside the time range of an id)
+  is not recorded now: the wake-up ends, and the run is due again after 5 seconds. The
+  record of the step and the answer of the context wire have a new form (`invalid_call`
+  with `code`, `field` and `cause`), and a deferred call has the new cause
+  `id_generation_failed`.
 - **Breaking: the end of a child process that ends itself is read by its exit code.** A
   run alone in a fresh child ended `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, blamed, for every
   death of the child. Now:

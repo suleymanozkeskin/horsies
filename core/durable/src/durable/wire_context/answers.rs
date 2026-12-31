@@ -22,6 +22,7 @@ use crate::durable::recorded_calls::{
     RecordedSignalOrStart, RecordedSignalOrStartRefusal, RecordedSignalRefusal, RecordedStart,
     RecordedStartWithSignalRefusal, ReplayedRunState,
 };
+use crate::durable::wire_context::failures::{CallFieldWire, InvalidCallCodeWire};
 use crate::durable::wire_context::members::{
     name_text_of, AbsenceWire, KnownSentSignalWire, LongText, NameText, RunEndKindWire,
     SignalDeliveryWire, StepOutcomeWire,
@@ -253,7 +254,11 @@ context_union! {
             max_open: Int32,
             limit_key_digest: Uuid,
         },
-        InputRefused = "input_refused" { cause: Text<ERROR_MESSAGE_MAXIMUM> },
+        InvalidCall = "invalid_call" {
+            code: InvalidCallCodeWire,
+            field: CallFieldWire,
+            cause: Text<ERROR_MESSAGE_MAXIMUM>,
+        },
     }
 }
 
@@ -283,7 +288,11 @@ impl RunRefusalWire {
                 existing_run_id,
                 existing: existing.into(),
             },
-            RecordedRunRefusal::InputRefused { cause } => Self::InputRefused { cause: Text(cause) },
+            RecordedRunRefusal::InvalidCall { code, field, cause } => Self::InvalidCall {
+                code: InvalidCallCodeWire(code),
+                field: CallFieldWire(field),
+                cause: Text(cause),
+            },
         }
     }
 }
@@ -504,7 +513,11 @@ context_union! {
             max_open: Int32,
             limit_key_digest: Uuid,
         },
-        InputRefused = "input_refused" { cause: Text<ERROR_MESSAGE_MAXIMUM> },
+        InvalidCall = "invalid_call" {
+            code: InvalidCallCodeWire,
+            field: CallFieldWire,
+            cause: Text<ERROR_MESSAGE_MAXIMUM>,
+        },
     }
 }
 
@@ -524,8 +537,12 @@ impl StartWithSignalRefusalWire {
                 max_open: Int32(max_open),
                 limit_key_digest,
             },
-            RecordedStartWithSignalRefusal::InputRefused { cause } => {
-                Self::InputRefused { cause: Text(cause) }
+            RecordedStartWithSignalRefusal::InvalidCall { code, field, cause } => {
+                Self::InvalidCall {
+                    code: InvalidCallCodeWire(code),
+                    field: CallFieldWire(field),
+                    cause: Text(cause),
+                }
             }
         }
     }

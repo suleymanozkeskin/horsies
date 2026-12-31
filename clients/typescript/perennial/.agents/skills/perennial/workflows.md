@@ -240,7 +240,7 @@ Wait members: `Signal.arrival({ matchKey })`, `EndRequest.arrival()`, `ChangeOf.
 `ChangeOf.published(run, value)`, `ChangeOf.reply(sent)`, and a `Pending` of a started step or a `ChildPending` of a child.
 The answer of `EndRequest.arrival()` is `END_REQUESTED`. Return `answer.endRunCancelled()` to end the run cancelled. A run that is still open at the end of the window (`windowEndsAt`) ends cancelled (`END_WINDOW_PASSED`).
 List in `otherTargets` the definition of each run that the body reads (`ctx.state`, `ctx.published`) or watches with `ChangeOf`. `check` refuses a body that does so with an empty `otherTargets` (`WAIT_TARGETS_NOT_DECLARED`). It also refuses a call that writes a definition that the list does not have (`ctx.state(chargeCard.ref(runId))`). A ref whose definition the call does not write is checked at run time: the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
-Every `ctx` call that makes a run or sends a signal (`ctx.send`, `ctx.start`, `ctx.signal`, ...) is recorded and returns the same outcome kinds as the app, without the `MAYBE_...` kinds.
+Every `ctx` call that makes a run or sends a signal (`ctx.send`, `ctx.start`, `ctx.signal`, ...) is recorded and returns the same outcome kinds as the app, without the `MAYBE_...` kinds. A refused argument of `ctx.send`, `ctx.start` or `ctx.signalOrStart` is recorded as `INVALID_CALL` with its code and `field` (for example `DEADLINE_NOT_AFTER_DUE_TIME` at `startBy`); the replay gives the same refusal.
 
 ```ts
 const double = defineTask({

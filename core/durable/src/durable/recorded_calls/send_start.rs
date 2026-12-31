@@ -10,12 +10,15 @@
 //!   did not commit leaves neither, and a replay reads the record and never
 //!   calls again.
 //! - Recorded refusals (the step ended failed): a key conflict, a full key of a
-//!   REFUSE run limit, an input that the call refuses. A target that is not
-//!   registered writes no step and quarantines the run
-//!   (SENT_RUN_NOT_IN_DEFINITIONS: the registry is the check of a sent run,
-//!   which makes no wait edge); another deployment cause writes no step and
-//!   quarantines the run (STEP_START_DEPLOYMENT_PROBLEM). A range of the new id
-//!   that is not open defers the call to the next wake-up.
+//!   REFUSE run limit, an argument that the call refuses. The record of a
+//!   refused argument keeps the `InvalidCallCode` and the `CallField` that the
+//!   conversion of the refusal gives, so the first call and its replay give the
+//!   same `InvalidCall`. A target that is not registered writes no step and
+//!   quarantines the run (SENT_RUN_NOT_IN_DEFINITIONS: the registry is the
+//!   check of a sent run, which makes no wait edge); another deployment cause
+//!   writes no step and quarantines the run (STEP_START_DEPLOYMENT_PROBLEM). A
+//!   range of the new id that is not open, and a new id that the engine cannot
+//!   make (ID_GENERATION_FAILED), defer the call to the next wake-up.
 
 #![deny(
     clippy::too_many_lines,
@@ -39,8 +42,11 @@ use crate::durable::replay::ReplayDecision;
 use crate::durable::{DeferredCallCause, DurableBodyError};
 use crate::host::running_body::wake_up_report::WakeUpPhase;
 use perennial_core_db::db::{IsolationLevel, SqlScript, Transaction, WorkDeadline};
-use perennial_core_model::catalog::{DeployCode, RunEndKind};
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode, RunEndKind};
 use perennial_core_model::core::task::SendOnce;
+use perennial_core_model::refusal::{
+    CallField, DefectCause, DefectSubject, Failure, PerennialDefect,
+};
 use perennial_core_operations::client_calls::refusal_of::stored_code::{
     stored_refusal_code_of, StoredRefusalCode,
 };
@@ -205,8 +211,14 @@ pub enum RecordedRunRefusal {
         /// the limit now.
         max_open: i32,
     },
-    /// The call's input is refused (its cause as text).
-    InputRefused { cause: String },
+    /// The argument `field` of the call failed its check for `code`; `cause`
+    /// is the text of the refusal. The code and the field are the ones that
+    /// the conversion of the refusal gives on every other call path.
+    InvalidCall {
+        code: InvalidCallCode,
+        field: CallField,
+        cause: String,
+    },
 }
 
 impl RecordedRunRefusal {
@@ -214,7 +226,7 @@ impl RecordedRunRefusal {
         match self {
             Self::KeyConflict { .. } => RecordedRefusalCode::KeyConflict,
             Self::RunLimitFull { .. } => RecordedRefusalCode::RunLimitFull,
-            Self::InputRefused { .. } => RecordedRefusalCode::InputRefused,
+            Self::InvalidCall { .. } => RecordedRefusalCode::InputRefused,
         }
     }
 }
@@ -348,19 +360,44 @@ pub(super) fn deployment_cause_end(
 pub(super) enum RecordedCallRefusal {
     /// The deployment is not ready: [`deployment_cause_end`] ends the call.
     DeploymentCause(DeployCode),
-    /// The input is refused: the step records the refusal.
-    InputRefused,
+    /// The engine could not make the id of the new run (`ID_GENERATION_FAILED`:
+    /// the clock of this worker is outside the range of an id). The call did
+    /// nothing wrong, so it is deferred ([`id_generation_failed`]) and records
+    /// nothing.
+    IdGenerationFailed,
+    /// The argument `field` failed its check for `code`: the step records the
+    /// refusal.
+    InvalidCall {
+        code: InvalidCallCode,
+        field: CallField,
+    },
 }
 
 /// The kind of a refused input of the call `call`, by the conversion of the
 /// error. Pure.
+///
+/// Panics (a defect, with the call and the cause): the conversion gives a
+/// failure that is neither a deployment cause nor an invalid call. An error
+/// that the core refuses before any statement has only those two.
 pub(super) fn recorded_call_refusal_of<E: RefusalOf>(
     error: E,
     call: CallName,
 ) -> RecordedCallRefusal {
     match stored_refusal_code_of(error, call) {
         Ok(StoredRefusalCode::Deploy(code)) => RecordedCallRefusal::DeploymentCause(code),
-        Ok(StoredRefusalCode::InvalidCall(_)) | Err(_) => RecordedCallRefusal::InputRefused,
+        Ok(StoredRefusalCode::InvalidCall {
+            code: InvalidCallCode::IdGenerationFailed,
+            field: _,
+        }) => RecordedCallRefusal::IdGenerationFailed,
+        Ok(StoredRefusalCode::InvalidCall { code, field }) => {
+            RecordedCallRefusal::InvalidCall { code, field }
+        }
+        Err(Failure::Defect(defect)) => defect.raise(),
+        Err(Failure::Refused { kind, .. }) => PerennialDefect {
+            subject: DefectSubject::Call(call),
+            cause: DefectCause::RefusalOutsideCallContract { code: kind.code() },
+        }
+        .raise(),
     }
 }
 
@@ -376,7 +413,7 @@ pub(super) fn deployment_code_of<E: RefusalOf + std::fmt::Display>(
     let text = refusal.to_string();
     match recorded_call_refusal_of(refusal, call) {
         RecordedCallRefusal::DeploymentCause(code) => code,
-        RecordedCallRefusal::InputRefused => {
+        RecordedCallRefusal::IdGenerationFailed | RecordedCallRefusal::InvalidCall { .. } => {
             panic!("step {step_seq}: the deployment cause {text} has no deploy code")
         }
     }
@@ -432,16 +469,9 @@ impl DurableContext {
         let recorded = match prepare_task_send(&fresh, &config) {
             Ok(prepared) => self.apply_recorded_send(&step, &prepared).await?,
             Err(refused) => {
-                let cause = refused.to_string();
-                if let RecordedCallRefusal::DeploymentCause(code) =
-                    recorded_call_refusal_of(refused, CallName::Send)
-                {
-                    let refused = deployment_cause_end(step_seq, StepCallKind::Send, code);
-                    return Err(self
-                        .refusal_on_an_active_run(refused, StopCheck::BeforeTheCall)
-                        .await);
-                }
-                let recorded = RecordedSend::Refused(RecordedRunRefusal::InputRefused { cause });
+                let refusal =
+                    validation_refusal(step_seq, StepCallKind::Send, CallName::Send, refused);
+                let recorded = RecordedSend::Refused(self.refused_before_the_call(refusal).await?);
                 self.record_without_effect(&step, &recorded).await?;
                 recorded
             }
@@ -474,19 +504,28 @@ impl DurableContext {
         match self.prepare_frontier_start(item) {
             Ok(prepared) => self.apply_recorded_start(&step, &prepared).await,
             Err(refused) => {
-                let cause = refused.to_string();
-                if let RecordedCallRefusal::DeploymentCause(code) =
-                    recorded_call_refusal_of(refused, CallName::Start)
-                {
-                    let refused = deployment_cause_end(step_seq, StepCallKind::Start, code);
-                    return Err(self
-                        .refusal_on_an_active_run(refused, StopCheck::BeforeTheCall)
-                        .await);
-                }
-                let recorded = RecordedStart::Refused(RecordedRunRefusal::InputRefused { cause });
+                let refusal =
+                    validation_refusal(step_seq, StepCallKind::Start, CallName::Start, refused);
+                let recorded = RecordedStart::Refused(self.refused_before_the_call(refusal).await?);
                 self.record_without_effect(&step, &recorded).await?;
                 Ok(recorded)
             }
+        }
+    }
+
+    /// The refusal that a call records for an input that the core refused
+    /// before any statement, or the error that ends the call unrecorded. The
+    /// error is the refusal of the run instead when the run is not active, so
+    /// such a run gives the same answer for a good and for a bad call.
+    pub(super) async fn refused_before_the_call(
+        &self,
+        refusal: Result<RecordedRunRefusal, DurableBodyError>,
+    ) -> Result<RecordedRunRefusal, DurableBodyError> {
+        match refusal {
+            Ok(recorded) => Ok(recorded),
+            Err(unrecorded) => Err(self
+                .refusal_on_an_active_run(unrecorded, StopCheck::BeforeTheCall)
+                .await),
         }
     }
 
@@ -791,10 +830,13 @@ fn start_answer(
     }
 }
 
-/// The recorded refusal of an input that the core refused before any
-/// statement: a deployment cause ends the call unrecorded, any other cause is
-/// recorded as the refusal of the input. Pure.
-fn validation_refusal<E: RefusalOf + std::fmt::Display>(
+/// The recorded refusal of an argument that the core refused, with the code
+/// and the field of its conversion at the call `call`, or the error that ends
+/// the call unrecorded: a deployment cause ([`deployment_cause_end`]) and a new
+/// id that the engine could not make ([`id_generation_failed`]). Pure.
+///
+/// Panics: as [`recorded_call_refusal_of`].
+pub(super) fn validation_refusal<E: RefusalOf + std::fmt::Display>(
     step_seq: i32,
     step_call: StepCallKind,
     call: CallName,
@@ -805,7 +847,19 @@ fn validation_refusal<E: RefusalOf + std::fmt::Display>(
         RecordedCallRefusal::DeploymentCause(code) => {
             Err(deployment_cause_end(step_seq, step_call, code))
         }
-        RecordedCallRefusal::InputRefused => Ok(RecordedRunRefusal::InputRefused { cause }),
+        RecordedCallRefusal::IdGenerationFailed => Err(id_generation_failed(step_seq)),
+        RecordedCallRefusal::InvalidCall { code, field } => {
+            Ok(RecordedRunRefusal::InvalidCall { code, field, cause })
+        }
+    }
+}
+
+/// The end of a call whose new run id the engine could not make: the call is
+/// deferred, and a later wake-up makes it again. Pure.
+fn id_generation_failed(step_seq: i32) -> DurableBodyError {
+    DurableBodyError::CallDeferred {
+        step_seq,
+        cause: DeferredCallCause::IdGenerationFailed,
     }
 }
 
@@ -888,9 +942,9 @@ fn send_refusal(
         }
         refused @ (SendTaskError::DueTimeOverMaximum { .. }
         | SendTaskError::DeadlineNotAfterDueTime { .. }
-        | SendTaskError::DeadlineOverMaximum { .. }) => Ok(RecordedRunRefusal::InputRefused {
-            cause: refused.to_string(),
-        }),
+        | SendTaskError::DeadlineOverMaximum { .. }) => {
+            validation_refusal(step_seq, StepCallKind::Send, CallName::Send, refused)
+        }
         SendTaskError::TaskNotRegistered { task_name, .. } => Err(sent_run_not_in_definitions(
             step_seq,
             SentCall::Send,
@@ -997,9 +1051,9 @@ pub(super) fn start_refusal(
         }
         refused @ (StartWorkflowError::DeadlineNotAfterDueTime { .. }
         | StartWorkflowError::DueTimeOverMaximum { .. }
-        | StartWorkflowError::DeadlineOverMaximum { .. }) => Ok(RecordedRunRefusal::InputRefused {
-            cause: refused.to_string(),
-        }),
+        | StartWorkflowError::DeadlineOverMaximum { .. }) => {
+            validation_refusal(step_seq, step_call_of(call), CallName::Start, refused)
+        }
         StartWorkflowError::WorkflowVersionNotRegistered {
             workflow_name,
             version,
@@ -1032,6 +1086,96 @@ pub(super) fn start_refusal(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use perennial_core_model::refusal::RefusalCode;
+    use perennial_core_store::history::enqueue::SendValidationError;
+    use perennial_core_store::history::identity::uuid7::Uuid7Error;
+    use perennial_core_store::workflow_engine::signals::SignalOrStartError;
+    use perennial_core_store::workflow_engine::start::WorkflowStartValidationError;
+
+    /// The clock of a test process cannot leave the range of an id, so this
+    /// test gives the refusal of the id to the function that every recorded
+    /// send, start and signal-or-start calls with the refusal of its input.
+    #[test]
+    fn a_new_run_id_that_the_engine_cannot_make_defers_the_call_and_records_nothing() {
+        let sent = validation_refusal(
+            4,
+            StepCallKind::Send,
+            CallName::Send,
+            SendValidationError::IdGenerationFailed(Uuid7Error::ClockOutOfRange),
+        );
+        assert!(
+            matches!(
+                sent,
+                Err(DurableBodyError::CallDeferred {
+                    step_seq: 4,
+                    cause: DeferredCallCause::IdGenerationFailed,
+                })
+            ),
+            "{sent:?}"
+        );
+        let started = validation_refusal(
+            5,
+            StepCallKind::Start,
+            CallName::Start,
+            WorkflowStartValidationError::IdGenerationFailed(Uuid7Error::ClockOutOfRange),
+        );
+        assert!(
+            matches!(
+                started,
+                Err(DurableBodyError::CallDeferred {
+                    step_seq: 5,
+                    cause: DeferredCallCause::IdGenerationFailed,
+                })
+            ),
+            "{started:?}"
+        );
+    }
+
+    #[test]
+    fn a_refused_argument_is_recorded_with_the_code_and_the_field_of_its_conversion() {
+        let refused = SendValidationError::InvalidQueueName {
+            name: String::new(),
+        };
+        let cause = refused.to_string();
+        let recorded = validation_refusal(2, StepCallKind::Send, CallName::Send, refused);
+        assert!(
+            matches!(
+                &recorded,
+                Ok(RecordedRunRefusal::InvalidCall {
+                    code: InvalidCallCode::QueueNameInvalid,
+                    field: CallField::Queue,
+                    cause: text,
+                }) if *text == cause
+            ),
+            "{recorded:?}"
+        );
+    }
+
+    /// A refusal that the core gives before any statement is a deployment
+    /// cause or an invalid call. Any other failure is a defect of the call: it
+    /// is raised with the call and the code, and nothing is recorded.
+    #[test]
+    fn a_refusal_that_is_no_deployment_cause_and_no_invalid_call_is_a_defect_of_the_call() {
+        let raised = std::panic::catch_unwind(|| {
+            recorded_call_refusal_of(
+                SignalOrStartError::KeyMovedDuringCall { tries: 3 },
+                CallName::SignalOrStart,
+            )
+        });
+        let payload = raised.expect_err("the refusal is a defect");
+        let defect = payload
+            .downcast::<PerennialDefect>()
+            .expect("the panic carries a PerennialDefect");
+        assert_eq!(
+            *defect,
+            PerennialDefect {
+                subject: DefectSubject::Call(CallName::SignalOrStart),
+                cause: DefectCause::RefusalOutsideCallContract {
+                    code: RefusalCode::KeyMovedDuringCall,
+                },
+            }
+        );
+    }
 
     fn keyed(key: &str, input: &[u8]) -> WorkflowStartItem {
         let mut item = WorkflowStartItem::new("orders.flow", Some(1), 1, input.to_vec());

@@ -1458,16 +1458,16 @@ InvalidCall = ["i_parse", "i_call_database"]
 InvalidCall = ["i_time", "i_count", "i_parse", "i_window", "i_duration", "i_option_key"]
 
 [profile.recorded_send]
-InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_text_nul", "i_option_key"]
+InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_name", "i_queue_name", "i_text_nul", "i_option_key"]
 
 [profile.recorded_keyed_send]
-InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_text", "i_text_utf8", "i_text_nul", "i_option_key"]
+InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_name", "i_queue_name", "i_text", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.recorded_signal]
 InvalidCall = ["i_payload", "i_match_key", "i_text", "i_name", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.recorded_signal_or_start]
-InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_duration", "i_count", "i_due", "i_text_utf8", "i_time", "i_text_nul", "i_option_key"]
+InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_name", "i_duration", "i_count", "i_due", "i_text_utf8", "i_time", "i_text_nul", "i_option_key"]
 
 [profile.recorded_read]
 InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]

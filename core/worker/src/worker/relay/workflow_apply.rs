@@ -366,7 +366,7 @@ fn refusal_by_code(error: StartWorkflowError) -> StartApplyFailure {
         Ok(StoredRefusalCode::Deploy(code)) => {
             StartApplyFailure::Refused(CallRefusedAtApply::DeployRefused { item_index, code })
         }
-        Ok(StoredRefusalCode::InvalidCall(code)) => {
+        Ok(StoredRefusalCode::InvalidCall { code, field: _ }) => {
             StartApplyFailure::Refused(CallRefusedAtApply::InvalidCallRefused { item_index, code })
         }
         Err(failure) => panic!(

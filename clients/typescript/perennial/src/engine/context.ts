@@ -76,12 +76,15 @@ import type {
   CtxRunDatabaseStepAns,
   CtxRunInlineStepAns,
   CtxRunStepAns,
+  CtxSendAnsRefusedRefusalInvalidCall,
   CtxSendReqDeadline,
   CtxSendReqDue,
   CtxSendReqOnce,
   CtxSignalAns,
   CtxSignalAnsRefusedRefusal,
   CtxSignalOrStartAnsRefusedRefusal,
+  CtxSignalOrStartAnsRefusedRefusalStartRefusalInvalidCall,
+  CtxStartAnsRefusedRefusalInvalidCall,
   CtxStartChildAns,
   CtxStartStepAns,
   CtxStepStatementAns,
@@ -1958,11 +1961,30 @@ function decodeCtxSignalOrStartRefusal(
             limit: declaredRunLimitName("SIGNAL_OR_START", runLimit),
             maxOpen: st.maxOpen,
           };
-        case "input_refused":
-          return makeInvalidCall("INPUT_REFUSED", "SIGNAL_OR_START", st.cause, "input");
+        case "invalid_call":
+          return recordedInvalidCall("SIGNAL_OR_START", st);
       }
     }
   }
+}
+
+/**
+ * The `InvalidCall` of an argument that the core refused and recorded for `ctx.send`, `ctx.start` or
+ * `ctx.signalOrStart`: the code and the field of the record, so the call and its replay give the same refusal. Pure.
+ */
+function recordedInvalidCall(
+  call: CallName,
+  refused:
+    | CtxSendAnsRefusedRefusalInvalidCall
+    | CtxStartAnsRefusedRefusalInvalidCall
+    | CtxSignalOrStartAnsRefusedRefusalStartRefusalInvalidCall,
+): InvalidCall {
+  return makeInvalidCall(
+    /* SAFETY: the core records only a code of the code set of the call (`RecordedSendInvalid`, `RecordedKeyedSendInvalid`, `RecordedSignalOrStartInvalid`). */ refused.code as InvalidCallCode,
+    call,
+    refused.cause,
+    callFieldOfWire(refused.field),
+  );
 }
 
 function decodeCtxWorkflowCommandRefusal(
@@ -2780,8 +2802,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
             return this.#outcome("KEY_CONFLICT", { run: task.ref(makeTaskRunIdFromUuid(ref.existingRunId)) }, "ctx.send");
           case "run_limit_full":
             return this.#notSent(runLimitFull("SEND", def._runLimit, ref.maxOpen));
-          case "input_refused":
-            return this.#notSent(makeInvalidCall("INPUT_REFUSED", "SEND", ref.cause, "input"));
+          case "invalid_call":
+            return this.#notSent(recordedInvalidCall("SEND", ref));
         }
       }
     }
@@ -2920,8 +2942,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
             );
           case "run_limit_full":
             return this.#notStarted(runLimitFull("START", def._runLimit, ref.maxOpen));
-          case "input_refused":
-            return this.#notStarted(makeInvalidCall("INPUT_REFUSED", "START", ref.cause, "input"));
+          case "invalid_call":
+            return this.#notStarted(recordedInvalidCall("START", ref));
         }
       }
     }

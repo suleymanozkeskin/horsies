@@ -101,7 +101,35 @@ _COMMAND_STATES: Final[Mapping[str, frozenset[str]]] = {
 """The states that a refusal of a command can name."""
 
 
+_OF_A_NEW_RUN: Final = ('priority', 'retention', 'key', 'key.keep', 'delay')
+"""The arguments of a send and of a start that the core can refuse and record."""
+
+_OF_A_START: Final = (*_OF_A_NEW_RUN, 'workflow', 'deadline')
+
+_START_CODES: Final = (
+    'COUNT_OUT_OF_RANGE',
+    'NAME_INVALID',
+    'DURATION_OUT_OF_RANGE',
+    'DUE_TIME_OVER_MAXIMUM',
+    'DEADLINE_NOT_AFTER_DUE_TIME',
+)
+
+_RECORDED_REFUSALS: Final[Mapping[str, Mapping[str, tuple[str, ...]]]] = {
+    'send': {'code': (*_START_CODES, 'QUEUE_NAME_INVALID'), 'field': (*_OF_A_NEW_RUN, 'task', 'queue', 'start_by')},
+    'start': {'code': _START_CODES, 'field': _OF_A_START},
+    'signal_or_start': {
+        'code': (*_START_CODES, 'TEXT_SIZE_OUT_OF_RANGE', 'SIGNAL_NAME_RESERVED'),
+        'field': (*_OF_A_START, 'payload', 'match_key', 'dedup_key'),
+    },
+}
+"""The codes and the fields of a refused argument that the core records for a send, a start and a signal-or-start:
+the ones that the conversions of their refusals give (`core/operations/src/operations/sends/*/convert.rs`,
+`SignalValidationError` and `SignalOrStartError` in `core/store/src/workflow_engine/signals`). A send and a start
+with a key can also record `TEXT_SIZE_OUT_OF_RANGE` for the key. The record leaves it out: a call with no key reads the
+same answers, and its code set does not hold the code."""
+
 _OPTIONS: Final[Mapping[str, Mapping[str, tuple[str, ...]]]] = {
+    **_RECORDED_REFUSALS,
     'start_step': {'kind': ('QUEUED_TASK',)},
     'start_steps': {'kind': ('QUEUED_TASK',)},
     'start_child': {'kind': ('CHILD_WORKFLOW',)},

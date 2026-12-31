@@ -258,7 +258,11 @@ Wait members are `Signal::arrival()`, `Signal::arrival_matching(key)`, `EndReque
 `ChangeOf::state(&run)`, `ChangeOf::published(&run, VALUE)`, `ChangeOf::reply(&signaled)` and a `Pending` of a started
 step or child. A `ChangeOf` member needs `.other_target(..)` for the definition of its run: without it the run is
 quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`. Every `ctx` call that makes a run or sends a signal is recorded and
-gives `Result<answer, reason>`: a recorded call has no `Maybe`. A durable body also has the commands `ctx.cancel`, `pause`, `resume`, `unblock`, `fail`, `request_end` and `move_to_version` on another run; they are recorded too.
+gives `Result<answer, reason>`: a recorded call has no `Maybe`. An argument that Perennial refuses is recorded too:
+`send`, `start` and `signal_or_start` give `InvalidCall` with the code and the `field` of the refusal, for example
+`DEADLINE_NOT_AFTER_DUE_TIME` at `start_by`, and the replay gives the same refusal. When the worker cannot make the id of
+the new run (its clock is outside the time range of an id), nothing is recorded: the wake-up ends, and the run is due
+again after 5 seconds. A durable body also has the commands `ctx.cancel`, `pause`, `resume`, `unblock`, `fail`, `request_end` and `move_to_version` on another run; they are recorded too.
 
 A worker that dies during a `run_step` or a `run_inline_step` ends the attempt with a code of `PROCESS_LOSS_CODES`. The
 step is tried again only when the policy of `.retry(..)` lists the code (see [When a Worker Is Lost](/perennial/tasks/retry-policy/#when-a-worker-is-lost)). A database step runs again without a policy:

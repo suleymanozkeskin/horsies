@@ -109,6 +109,14 @@ The three calls of `app.tasks` add `TASK_STATE`, `RUN_TASK_ALONE` and `SHARE_TAS
 
 `STATEMENT_TIMEOUT_OFF`, `POOLED_SESSION_LACKS_PLANNER_SETTINGS`, `TASK_RUNS_ALONE` and `DATABASE_SERVER_IDENTITY_NOT_VERIFIED` are new members of `CheckProblemCode` in the three clients. A match over every member needs the new cases. They are findings, so a check that ended with the exit code 0 on 0.9.0 can end with 7 now. Repair what the finding names, or let the CI job accept 7. The exit numbers do not change. See [Exit Codes](/perennial/cli/#exit-codes).
 
+### The Code and the Field of a Refused Recorded Call
+
+In 0.9.0 a refused argument of `ctx.send`, `ctx.start` and `ctx.signal_or_start` (TypeScript: `ctx.signalOrStart`) gave `InvalidCall` with the code `INPUT_REFUSED` and the field `input`, whatever the argument was. In 0.10.0 the call and its replay give the code and the field of the refusal, the same as outside a durable body. For example, a `start_by` that is not after the due time gives `DEADLINE_NOT_AFTER_DUE_TIME` at `start_by` (TypeScript: `startBy`).
+
+- **A body that compares the code with `INPUT_REFUSED` needs the real codes.** Read `code` and `field` of the `InvalidCall`.
+- **A match over every member of the code set of the call needs new cases.** `RecordedSendInvalid`, `RecordedKeyedSendInvalid` and `RecordedSignalOrStartInvalid` get `NAME_INVALID`. `RecordedSendInvalid` and `RecordedKeyedSendInvalid` get `QUEUE_NAME_INVALID`. The type checker or the compiler names the place.
+- **A run id that the worker cannot make is not recorded.** When the clock of the worker is outside the time range of an id (`ID_GENERATION_FAILED`), the wake-up ends with a warning, and the run is due again after 5 seconds. 0.9.0 recorded the call as refused.
+
 ## Definitions That the Check Now Refuses
 
 `perennial check` and `create` run the same rules. Three rules of 0.10.0 refuse definitions that 0.9.0 took:

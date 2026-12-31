@@ -11,6 +11,8 @@ mod held_calls;
 #[cfg(test)]
 mod main_paths;
 #[cfg(test)]
+mod recorded_invalid_calls;
+#[cfg(test)]
 mod refused_recorded_calls;
 #[cfg(test)]
 mod replies;
