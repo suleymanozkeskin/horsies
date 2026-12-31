@@ -560,6 +560,7 @@ export type {
   WaitTargetRunsInsideWakeUp,
   WakeUpEndCode,
   WakeUpEndedEvent,
+  AccessRuleFailed,
   WebAccessLevel,
   WebAccessRequest,
   WebUi,

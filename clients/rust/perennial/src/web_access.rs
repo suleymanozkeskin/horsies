@@ -6,15 +6,17 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use perennial_core::web::{
-    AccessGrant, AccessNeed, HeaderName, HeaderValue, Method, RequestParts, ServedHosts, Verdict,
-    WebHandler, WebUiConfig, path_below_mount,
+    AccessGrant, AccessNeed, HeaderName, HeaderValue, Method, RequestParts, ResponseParts,
+    ServedHosts, Verdict, WebHandler, WebUiConfig, path_below_mount,
 };
 
-use crate::client::{WebAccessLevel, WebAccessRequest, WebUiRequest, WebUiResponse};
+use crate::client::{
+    AccessRuleFailed, WebAccessLevel, WebAccessRequest, WebUiRequest, WebUiResponse,
+};
 use crate::client_shared::ClientShared;
 
 /// The answer of a rule.
-type LevelFuture = Pin<Box<dyn Future<Output = WebAccessLevel> + Send>>;
+type LevelFuture = Pin<Box<dyn Future<Output = Result<WebAccessLevel, AccessRuleFailed>> + Send>>;
 
 /// The callers that a [`WebAccess`](crate::client::WebAccess) names.
 #[derive(Clone)]
@@ -38,16 +40,19 @@ impl Callers {
     pub(crate) fn checked_by<F, Answer>(rule: F) -> Callers
     where
         F: Fn(WebAccessRequest) -> Answer + Send + Sync + 'static,
-        Answer: Future<Output = WebAccessLevel> + Send + 'static,
+        Answer: Future<Output = Result<WebAccessLevel, AccessRuleFailed>> + Send + 'static,
     {
         Callers::CheckedByRule(Arc::new(move |request| Box::pin(rule(request))))
     }
 
     /// What the caller of `request` may do.
-    async fn level_of(&self, request: WebAccessRequest) -> WebAccessLevel {
+    async fn level_of(
+        &self,
+        request: WebAccessRequest,
+    ) -> Result<WebAccessLevel, AccessRuleFailed> {
         match self {
             Callers::CheckedByRule(rule) => rule(request).await,
-            Callers::Every { hosts: _ } => WebAccessLevel::ViewAndCommand,
+            Callers::Every { hosts: _ } => Ok(WebAccessLevel::ViewAndCommand),
         }
     }
 }
@@ -166,7 +171,13 @@ pub(crate) async fn handle(
                 path: path.clone(),
                 headers,
             };
-            grant_of(need, callers.level_of(asked).await, allow_commands)
+            match callers.level_of(asked).await {
+                Ok(level) => grant_of(need, level, allow_commands),
+                Err(AccessRuleFailed { cause }) => {
+                    let answer = handler.answer_to_a_failed_rule(cause);
+                    return web_ui_response_of(crate::link::with_defects(answer).await);
+                }
+            }
         }
     };
     let parts = RequestParts {
@@ -180,6 +191,11 @@ pub(crate) async fn handle(
         base_path: request.base_path,
     };
     let response = crate::link::with_defects(handler.handle(parts, grant)).await;
+    web_ui_response_of(response)
+}
+
+/// The answer of the core as the server sends it.
+fn web_ui_response_of(response: ResponseParts) -> WebUiResponse {
     WebUiResponse {
         status: response.status.as_u16(),
         headers: header_texts(&response.headers),

@@ -17,7 +17,7 @@ The mount needs `access`. It has two forms:
 
 | `access` | Who gets in |
 |----------|-------------|
-| `WebAccess.checkedBy(rule)` | Your async rule answers for each read and each command: `"NO_ACCESS"` (the answer is 403), `"VIEW"`, or `"VIEW_AND_COMMAND"`. It gets the method, the path below the mount, and the headers with lower-case names. When the rule throws, the caller gets nothing: `handle` rejects with the error. Catch it in your server and answer 500, because an unhandled rejection can end a Node process. |
+| `WebAccess.checkedBy(rule)` | Your async rule answers for each read and each command with `ok(level)`: `"NO_ACCESS"` (the answer is 403), `"VIEW"`, or `"VIEW_AND_COMMAND"`. It gets the method, the path below the mount, and the headers with lower-case names. When the rule cannot decide, for example because a session store is down, it gives `err({ cause })`: the answer is 503 `ACCESS_RULE_FAILED`, the log gets the cause once, and the caller does not. An error that the rule throws is a defect of the rule, and the caller gets nothing: `handle` rejects with the error. Catch it in your server and answer 500, because an unhandled rejection can end a Node process. |
 | `WebAccess.openToEveryCaller({ hosts })` | Each caller that reaches the server. Use it for a server that checks its callers before the mount, or that only trusted callers reach. |
 
 - **`hosts` is the list of names under which the page is served**, such as `["ops.example.com"]` or `["localhost"]`, with no port. A request with another `Host`, or with none, gets 421 `HOST_NOT_SERVED`. Without this check, a page of another site in the browser of a person near the server can point its own name at the address of the server and read the web UI (DNS rebinding). A server that listens on `localhost` only needs the check too. Behind a proxy, list the name that the proxy puts in `Host`. `X-Forwarded-Host` is not read.
@@ -33,9 +33,63 @@ The mount needs `access`. It has two forms:
 | `false` | Answer 403 `NOT_AUTHORIZED`. The page shows no command button. |
 | `true` | Run for a caller of the level `"VIEW_AND_COMMAND"`, when the request has the header `X-Perennial-Intent: action`. Without the header the answer is 403 `INTENT_HEADER_MISSING`. |
 
-The server below gives viewers and operators different levels, with two bearer tokens. Use the session or token check of your own server in its place.
+## A First Look on Your Machine
 
-## The Program
+This server shows the runs of [Getting Started](/perennial/typescript/quick-start/getting-started/) in a browser. It is open to each caller on your machine, and it gives no command. It uses `node:http`, so it runs on Node and on Bun.
+
+`local-ops.ts`, in the folder of Getting Started:
+
+```ts title="local-ops.ts"
+import { createServer } from "node:http";
+
+import { Perennial, WebAccess } from "perennial-engine";
+
+import { definitions } from "./tasks.ts";
+
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
+const app = created.value;
+
+const webUi = app.ops.webUi({
+  access: WebAccess.openToEveryCaller({ hosts: ["localhost", "127.0.0.1"] }),
+  allowCommands: false,
+});
+
+const server = createServer(async (request, response) => {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) chunks.push(Buffer.from(chunk as Uint8Array));
+  const headers = new Map<string, string>();
+  for (const [name, value] of Object.entries(request.headers)) {
+    if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(", ") : value);
+  }
+  const answer = await webUi.handle({
+    method: request.method ?? "GET",
+    path: request.url ?? "/",
+    headers,
+    body: new Uint8Array(Buffer.concat(chunks)),
+  });
+  response.writeHead(answer.status, Object.fromEntries(answer.headers));
+  response.end(answer.body);
+});
+
+server.listen(8000, "127.0.0.1", () => console.log("web UI on http://localhost:8000/"));
+```
+
+```bash
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
+node local-ops.ts
+```
+
+On Bun: `bun local-ops.ts`. Open `http://localhost:8000/`. With the worker of Getting Started running, send the task again, and the page shows the run.
+
+- The server listens on `127.0.0.1`, so no other machine reaches it.
+- `hosts` lists the names under which the browser opens the page. The check ignores the port. Another name gets 421 `HOST_NOT_SERVED`.
+- `openToEveryCaller` gives each caller the level `"VIEW_AND_COMMAND"`. With `allowCommands: false` no caller gives a command.
+- Do not use this form on a server that other people reach. For that, use a rule: see the next section.
+
+## A Server for Scripts: Two Bearer Tokens
+
+The server below gives viewers and operators different levels, with two bearer tokens. A browser sends no `Authorization` header, so this rule serves scripts. A rule for people reads the session cookie of your site. Use the session or token check of your own server in its place.
 
 `tasks.ts` and `app.ts` are the worker of [Monitoring Queries](/perennial/typescript/monitoring/monitoring-queries/). The task `build_report` runs for a number of seconds and stops at a stop request:
 
@@ -180,7 +234,7 @@ export const app = created.value;
 ```ts title="server.ts"
 import { timingSafeEqual } from "node:crypto";
 
-import { Perennial, WebAccess, type WebAccessLevel, type WebAccessRequest } from "perennial-engine";
+import { ok, type Ok, Perennial, WebAccess, type WebAccessLevel, type WebAccessRequest } from "perennial-engine";
 
 import { definitions } from "./tasks.ts";
 
@@ -206,11 +260,11 @@ if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems
 const app = created.value;
 
 /** An operator reads and gives commands, a viewer reads, and another caller gets nothing. */
-async function levelOf(request: WebAccessRequest): Promise<WebAccessLevel> {
+async function levelOf(request: WebAccessRequest): Promise<Ok<WebAccessLevel>> {
   const header = request.headers.get("authorization");
-  if (isHeader(header, OPERATOR_HEADER)) return "VIEW_AND_COMMAND";
-  if (isHeader(header, VIEW_HEADER)) return "VIEW";
-  return "NO_ACCESS";
+  if (isHeader(header, OPERATOR_HEADER)) return ok("VIEW_AND_COMMAND");
+  if (isHeader(header, VIEW_HEADER)) return ok("VIEW");
+  return ok("NO_ACCESS");
 }
 
 const webUi = app.ops.webUi({ access: WebAccess.checkedBy(levelOf), allowCommands: true });
@@ -278,7 +332,7 @@ Start the worker and the server in two terminals, then run the probe with the ad
 ```bash
 export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
 export MONITOR_VIEW_TOKEN=viewer-secret MONITOR_OPERATOR_TOKEN=operator-secret
-perennial worker app.ts
+npx perennial worker app.ts
 ```
 
 ```bash
@@ -334,10 +388,15 @@ Give `basePath` in the request to serve the web UI under a path of your site, su
 | Option of `webUi` | Effect |
 |-------------------|--------|
 | `traceLink` | A `TraceLink`: it links the trace id in a task detail. `TraceLink.parse(text)` reads the template, an `http` or `https` URL with one `{trace_id}`, such as `https://traces.example.com/trace/{trace_id}`. It gives `OK` with the link, or `ERR` with an `INVALID_CALL` of the code `TEXT_FORM_MALFORMED` and the rule that does not hold. With no link the page shows the trace id as text. |
-| `styleSheetUrl` | Adds the style sheet at this URL to the page, after its own. The URL is a path of your site, or an `http` or `https` URL whose host is a name or an IPv4 address. Another URL is a `PerennialDefect` where the mount is made, because the browser would block it. |
+| `styleSheetUrl` | Adds the style sheet at this URL to the page, after its own. The URL is a path of your site, or an `http` or `https` URL whose host has only letters, digits, `.` and `-` (a name or an IPv4 address), with a port or none and no user name. A text that is empty, has a space at its start or end, a control character or a `\`, and every other URL, is a `PerennialDefect` where the mount is made, because the browser would block it. |
 
 A request body is limited. A larger body gets 413.
 
 ## Hold the Credentials
 
 The web UI shows run data. Serve it only on a network and with an access rule that you trust. The stream `GET /api/events` carries ids, codes and positions only, and no input, output or reason text.
+
+## Next Steps
+
+- [Web UI Deployment](/perennial/monitoring/web-ui-deployment/): what the UI exposes, its headers and limits.
+- [Deploy Checklist](/perennial/operations/deploy-checklist/): the settings to check before production.

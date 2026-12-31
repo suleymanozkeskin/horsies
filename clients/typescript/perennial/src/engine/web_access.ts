@@ -2,11 +2,12 @@
 
 import { PerennialDefect } from "../defect.ts";
 import type { NativeWebVerdict } from "./bridge.ts";
+import { err, ok } from "./results.ts";
 import { brand } from "./types.ts";
-import type { WebAccess as WebAccessType, WebAccessApi, WebAccessLevel, WebAccessRequest } from "./types.ts";
+import type { AccessRuleFailed, Err, Ok, WebAccess as WebAccessType, WebAccessApi, WebAccessLevel, WebAccessRequest } from "./types.ts";
 
 type Callers =
-  | { readonly kind: "CHECKED_BY_RULE"; readonly rule: (request: WebAccessRequest) => Promise<WebAccessLevel> }
+  | { readonly kind: "CHECKED_BY_RULE"; readonly rule: (request: WebAccessRequest) => Promise<Ok<WebAccessLevel> | Err<AccessRuleFailed>> }
   | { readonly kind: "OPEN_TO_EVERY_CALLER"; readonly hosts: readonly string[] };
 
 /** The callers of each value that `WebAccess` built. */
@@ -27,7 +28,7 @@ function isListOfTexts(hosts: readonly string[] | undefined): hosts is readonly 
 }
 
 export const WebAccess: WebAccessApi = Object.freeze({
-  checkedBy(rule: (request: WebAccessRequest) => Promise<WebAccessLevel>) {
+  checkedBy(rule: (request: WebAccessRequest) => Promise<Ok<WebAccessLevel> | Err<AccessRuleFailed>>) {
     if (!(rule instanceof Function)) {
       throw new PerennialDefect("WebAccess.checkedBy", `rule is ${String(rule)}; it is an async function of one WebAccessRequest`);
     }
@@ -76,21 +77,29 @@ const LEVELS: ReadonlyMap<unknown, WebAccessLevel> = new Map(
   (["NO_ACCESS", "VIEW", "VIEW_AND_COMMAND"] as const).map((level) => [level, level]),
 );
 
-/** What the caller of `request` may do. An error of the rule goes to the server. Defect: an answer that is no
- * `WebAccessLevel`. */
-async function levelOf(callers: Callers, request: WebAccessRequest): Promise<WebAccessLevel> {
+/** What the caller of `request` may do, or the failure of the rule. An error that the rule throws is a defect of the app and
+ * goes to the server. Defect: an answer that is neither `ok` with a `WebAccessLevel` nor `err` with a cause. */
+async function levelOf(callers: Callers, request: WebAccessRequest): Promise<Ok<WebAccessLevel> | Err<AccessRuleFailed>> {
   switch (callers.kind) {
     case "OPEN_TO_EVERY_CALLER":
-      return "VIEW_AND_COMMAND";
+      return ok("VIEW_AND_COMMAND");
     case "CHECKED_BY_RULE": {
       const answer = await callers.rule(request);
-      const level = LEVELS.get(answer);
+      // A program with no type check can answer another value.
+      const given: Ok<WebAccessLevel> | Err<AccessRuleFailed> | undefined | null = answer;
 
-      if (level === undefined) {
-        throw new PerennialDefect("ops.webUi", `the rule of WebAccess.checkedBy answered ${String(answer)}, which is no WebAccessLevel`);
+      if (given?.kind === "OK" && LEVELS.has(given.value)) {
+        return given;
       }
 
-      return level;
+      if (given?.kind === "ERR") {
+        return err({ cause: String(given.error.cause) });
+      }
+
+      throw new PerennialDefect(
+        "ops.webUi",
+        `the rule of WebAccess.checkedBy answered ${JSON.stringify(answer)}; it answers ok(level) or err({ cause })`,
+      );
     }
   }
 }
@@ -122,16 +131,17 @@ export function webVerdictsOf(need: string, level: WebAccessLevel, allowCommands
   }
 }
 
-/** The verdicts for `request` on a route that needs `need`. The rule is not asked for a public route. */
+/** The verdicts for `request` on a route that needs `need`, or the failure of the rule. The rule is not asked for a public
+ * route. */
 export async function askVerdicts(
   callers: Callers,
   need: string,
   allowCommands: boolean,
   request: WebAccessRequest,
-): Promise<WebVerdicts> {
-  const level = need === "PUBLIC" ? "NO_ACCESS" : await levelOf(callers, request);
+): Promise<Ok<WebVerdicts> | Err<AccessRuleFailed>> {
+  const level = need === "PUBLIC" ? ok<WebAccessLevel>("NO_ACCESS") : await levelOf(callers, request);
 
-  return webVerdictsOf(need, level, allowCommands);
+  return level.kind === "OK" ? ok(webVerdictsOf(need, level.value, allowCommands)) : level;
 }
 
 /** `headers` with each name in lower case. Names that differ only in case are one name, and its values are joined as HTTP

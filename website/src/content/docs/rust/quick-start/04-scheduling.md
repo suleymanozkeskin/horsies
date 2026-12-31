@@ -103,17 +103,25 @@ pub fn scheduler() -> Scheduler {
 
 ## Run the Scheduler
 
-```rust
-use std::time::Duration;
+The worker of this client runs the two tasks, and `.scheduler(..)` makes it fire the schedules of its set. The block uses `scheduler()` and `definitions()` of the block above:
 
-use perennial::{Client, Config, Database, Scheduler};
+```rust
+use perennial::{Client, Config, Database, SharedAsyncProcesses, SharedProcessSpec, Worker};
 
 pub fn build_scheduler_client(database_url: &str) -> Result<Client, perennial::InvalidConfig> {
+    let processes = SharedAsyncProcesses::new(SharedProcessSpec {
+        count: 1,
+        seats_per_process: 16,
+        max_drain_time: Duration::from_secs(30),
+    });
     let config = Config::new(Database::new(database_url))
-        .scheduler(Scheduler::new().check_interval(Duration::from_secs(1)));
+        .worker(Worker::new("report-worker").shared_async(processes))
+        .scheduler(scheduler());
     Client::create(definitions(), config)
 }
 ```
+
+Run it with `app.serve().await` in `main`, as in [Getting Started](/perennial/rust/quick-start/getting-started/).
 
 Several schedulers never fire one slot twice. A worker whose config has no `.scheduler(..)` fires no schedule. The
 command `check` gives the finding `WORKER_HAS_NO_SCHEDULER` when its definitions list one. That is no fault when another

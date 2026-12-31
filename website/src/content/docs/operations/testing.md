@@ -22,8 +22,8 @@ tags: [testing, test runtime, clock, crash, recovery]
 | `runtime.clock.now()` | The clock of the runtime. |
 | `runtime.crash_at(point)` | The next pass of the engine that reaches `point` dies as a process crash would. A fresh worker recovers. |
 | `runtime.lose_worker()` | Loses the worker with its claims. The next step recovers as a new worker. |
-| `runtime.lose_next_reply(call)` | The next call of that name commits and loses its reply. The library repeats the call inside itself, so the caller sees the committed answer. |
-| `runtime.lose_reply_until_give_up(call)` | The next call of that name commits and every reply is lost until `give_up_after` passes. The caller sees the `Maybe...` outcome. |
+| `runtime.lose_next_reply(call)` | The next call of that name commits and loses its reply. The library repeats the call inside itself, so the caller sees the committed answer. This holds for a call of the app of the runtime. A call of an attempt answers its lost reply form, and a call in your own transaction gives `CallerTransactionFailed`. |
+| `runtime.lose_reply_until_give_up(call)` | The next call of that name commits and every reply is lost until `give_up_after` passes. The caller sees the `Maybe...` outcome of a write, and the transient error of a read. |
 | `runtime.with_body(task, stand_in)` | Replaces the body of a task (or of a database step task) in this runtime. |
 | `async with runtime:` | Drops the test schema and closes the connections at the end of the block. `runtime.close()` does the same. |
 

@@ -15,7 +15,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Final, assert_never
 
-from faults.tier1.app.config import ProfileTiming
+from faults.tier1.app.config import CLAIM_RETRY_INITIAL_MS, ProfileTiming
 from faults.tier1.harness.db import PostgresProbeResult
 from faults.tier1.harness.docker_ctl import ChildProcState
 from faults.tier1.harness.metrics import FLEET_STATE_GAUGES_ALWAYS_WRITTEN
@@ -650,9 +650,8 @@ class L3StartReplyObservation:
     worker_running: bool
     reset_toxic_proven: bool
     dropped_backend_count: int
-    metrics_scraped: bool
-    unstarted_released_from_running_delta: int
-    unstarted_released_from_claimed_delta: int
+    lost_begin_answers: int
+    """The attempts whose begin committed and whose answer was lost (:func:`count_lost_begin_answers`)."""
     multi_claim_completed_count: int
     extra_claims_on_completed_tasks: int
     single_attempt_completed_count: int
@@ -661,11 +660,27 @@ class L3StartReplyObservation:
     setup_failed: bool = False
 
 
+# A worker sends a begin with no answer again after its first retry wait, less the jitter of 25 %
+# (START_RETRY_FIRST_WAIT and START_RETRY_JITTER_SHARE of core/worker/src/worker/backoff.rs).
+LOST_BEGIN_MIN_GAP_S: Final = CLAIM_RETRY_INITIAL_MS * 0.75 / 1_000.0
+
+
+def count_lost_begin_answers(begun_at_and_body_start: Sequence[tuple[float, float]]) -> int:
+    """The attempts whose begin committed a retry wait or more before their body started. Pure.
+
+    A worker hands a begun attempt to a waiting child at once. When the answer to the begin is lost, the attempt has its
+    begin time, and its body starts only after the worker sent the same begin again. A begin that did not reach the
+    server leaves no such gap: its begin time is the one of the second send. Both times are of one host clock.
+    """
+    return sum(body - begun >= LOST_BEGIN_MIN_GAP_S for begun, body in begun_at_and_body_start)
+
+
 def decide_l3_start_reply_verdict(obs: L3StartReplyObservation) -> VerdictDecision:
     """Decide lost-begin-reply verdict (``begin`` reply reset after commit). Pure.
 
     Proves the fault exercised from public data:
     - the reset toxic was active and at least one worker connection dropped;
+    - at least one begin committed and lost its answer;
     - every task completed on one attempt, with one body run, and zero
       ``ATTEMPT_LOST_*`` ends with no body run or zero-overlap body duplicates;
     - the worker stayed running.
@@ -679,6 +694,7 @@ def decide_l3_start_reply_verdict(obs: L3StartReplyObservation) -> VerdictDecisi
 
     proof = (
         f'reset_peer_verified=True,dropped_backends={obs.dropped_backend_count},'
+        f'lost_begin_answers={obs.lost_begin_answers},'
         f'completed={obs.completed_tasks}/{obs.total_tasks},'
         f'single_attempt_completed={obs.single_attempt_completed_count}/{obs.total_tasks},'
         f'extra_claims_on_completed={obs.extra_claims_on_completed_tasks},'
@@ -687,6 +703,8 @@ def decide_l3_start_reply_verdict(obs: L3StartReplyObservation) -> VerdictDecisi
     )
     if obs.unstarted_crashed_count > 0 or obs.double_body_run_count > 0 or not obs.worker_running:
         return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+    if obs.lost_begin_answers < 1:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE, fault_proof=proof)
     ok = (
         obs.completed_tasks == obs.total_tasks
         and obs.single_attempt_completed_count == obs.total_tasks
