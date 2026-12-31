@@ -31,6 +31,7 @@ def _headers_by_name(headers: Sequence[tuple[bytes, bytes]]) -> dict[str, str]:
     return found
 
 
+# SAFETY: the boundary parser of the argument `access` of an app that no type checker has read.
 def _checked_access(value: object) -> WebAccess:
     """`value`, from an app that a type checker may not have read. Another value is a defect."""
     if isinstance(value, WebAccess):
@@ -38,6 +39,7 @@ def _checked_access(value: object) -> WebAccess:
     raise PerennialDefect(_MOUNT, f'access is {value!r}; it is WebAccess.checked_by(...) or WebAccess.open_to_every_caller(...)')
 
 
+# SAFETY: the boundary parser of the answer of a rule that no type checker has read.
 def _checked_level(value: object) -> WebAccessLevel:
     """The answer `value` of a rule that a type checker may not have read. Another value is a defect: it opens nothing."""
     if isinstance(value, WebAccessLevel):
