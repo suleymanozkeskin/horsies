@@ -155,6 +155,8 @@ Send `SIGTERM` or `SIGINT` to the process. The worker drains and the process exi
 
 ## Next Steps
 
+- [Deploy Checklist](/perennial/operations/deploy-checklist/): the settings to check before production.
+- [Web UI Mount](/perennial/typescript/monitoring/web-ui-mount/): see your runs in a browser.
 - [CLI Reference](/perennial/typescript/cli/)
 - [Choosing an Execution Mode](/perennial/workers/execution-modes/)
 - [Worker Architecture](/perennial/workers/worker-architecture/)

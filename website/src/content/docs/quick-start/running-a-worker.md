@@ -172,6 +172,8 @@ A program can also cancel `await app.serve()`, for example with `asyncio.timeout
 
 ## Next Steps
 
+- [Deploy Checklist](/perennial/operations/deploy-checklist/): the settings to check before production.
+- [Web UI Mount](/perennial/monitoring/web-ui-mount/): see your runs in a browser.
 - [Choosing an Execution Mode](/perennial/workers/execution-modes/)
 - [Worker Architecture](/perennial/workers/worker-architecture/)
 - [CLI Reference](/perennial/cli/)

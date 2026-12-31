@@ -15,7 +15,18 @@ This page builds a program with one task. The program has three files. `tasks.ts
 - Node 26 or later, or Bun 1.4 or later. See [Installation](/perennial/typescript/installation/).
 - A database belongs to one client. The core refuses a database that another client installed.
 
+Start a PostgreSQL 18 server with a database `perennial` in Docker:
+
+```bash
+docker run -d --name perennial-pg -p 5432:5432 \
+  -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=perennial postgres:18
+```
+
+On a PostgreSQL server that runs already, `createdb perennial` makes the database. An existing database works too: the role of the URL needs the right `CREATE` on it. See [Rights of the Database Role](/perennial/configuration/broker-config/#rights-of-the-database-role).
+
 ## Install
+
+Make a new folder with a `package.json` (`bun init -y`, or `npm init -y`), and install Perennial in it:
 
 ```bash
 bun add perennial-engine
@@ -68,31 +79,28 @@ import { Duration, Perennial } from "perennial-engine";
 
 import { definitions } from "./tasks.ts";
 
-const created = Perennial.create(definitions, {
-  database: { url: process.env["DATABASE_URL"] ?? "" },
-  worker: {
-    name: "docs-worker",
-    sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) },
-  },
-});
-
-if (created.kind !== "OK") {
-  throw new Error(`invalid Perennial config: ${JSON.stringify(created.error.problems)}`);
+export function buildApp() {
+  return Perennial.create(definitions, {
+    database: { url: process.env["DATABASE_URL"] ?? "" },
+    worker: {
+      name: "docs-worker",
+      sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) },
+    },
+  });
 }
-
-export const app = created.value;
 ```
 
-- `Perennial.create` returns `{ kind: "OK", value }` or `{ kind: "ERR", error }`. `error.problems` lists each problem with its code, its subject, its detail and its place in the code. The call opens no connection.
+- `buildApp` returns the result of `Perennial.create`: `{ kind: "OK", value }` or `{ kind: "ERR", error }`. `error.problems` lists each problem with its code, its subject, its detail and its place in the code. The call opens no connection.
 - `worker` describes the child processes of the worker. This worker starts one shared child process with 8 async seats. See [Running a Worker](/perennial/typescript/quick-start/running-a-worker/).
 - An app without `worker` can send and read but cannot serve.
-- The command line loads the module and reads its export `app`.
+- The command line loads the function: `app.ts:buildApp`. It calls the function with no argument. When the configuration is refused, the command prints each problem with its place and its fix. Each child process and each thread seat of the worker calls the function too.
+- A local install puts the command `perennial` in `node_modules/.bin`. Start it with `npx perennial` on Node, or with `bunx --bun perennial` on Bun: the command starts Node unless `--bun` is set.
 
 ## 3. Check the App
 
 ```bash
 export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
-perennial check app.ts
+npx perennial check app.ts:buildApp
 ```
 
 ```text
@@ -105,17 +113,21 @@ check passed: 1 definitions, 0 builders
 [WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 ```
 
-`perennial check` validates the definitions without a database connection. After the passed line, it prints one `[DEFAULT]` line for each option that a definition does not set, and one `[WORKER]` line with the recovery times of the worker. The exit code is 0 when the check lists nothing, 7 for findings only, 8 for a problem, and 64 for a wrong command line. `perennial check app.ts --live` also reads the database. See [CLI Reference](/perennial/typescript/cli/).
+`perennial check` validates the definitions without a database connection. After the passed line, it prints one `[DEFAULT]` line for each option that a definition does not set, and one `[WORKER]` line with the recovery times of the worker. The exit code is 0 when the check lists nothing, 7 for findings only, 8 for a problem, and 64 for a wrong command line. `npx perennial check app.ts:buildApp --live` also reads the database. See [CLI Reference](/perennial/typescript/cli/).
 
 ## 4. Run the Worker
 
 ```bash
-perennial worker app.ts
+npx perennial worker app.ts:buildApp
 ```
 
-The worker installs the schema if the database has none, registers the definitions, starts its child processes and claims tasks. It runs until it gets `SIGINT` or `SIGTERM`. Then it drains and the process exits with the code 0.
+On Bun: `bunx --bun perennial worker app.ts:buildApp`.
 
-A new database refuses each send until a worker with the task has started: with `DATABASE_SCHEMA_OBJECT_MISSING` or `TASK_NOT_REGISTERED` before the start, and with `ID_RANGE_NOT_OPEN` during it. A refused send wrote nothing. So a program that starts its worker and sends at once can repeat the send until it answers `SENT`. A program that waits first reads `app.ops.health()`: the worker is ready for sends when its entry is of kind `WORKER_FACTS` and the check `FUTURE_ID_RANGES` passes. See [Health Reads](/perennial/typescript/monitoring/health-reads/).
+The worker installs the schema if the database has none, registers the definitions, starts its child processes and claims tasks. It writes INFO lines to stderr. When its child processes run, it writes a line of the logger `perennial.worker` with the message `worker child processes ready: 1/1`. Then send the task (step 5). Another line of the start names the stop time of the worker (`worker boot: a graceful stop takes at most ... s`): a process supervisor must give the worker at least that time. See [Deploy Checklist](/perennial/operations/deploy-checklist/).
+
+The worker runs until it gets `SIGINT` (Ctrl+C) or `SIGTERM`. Then it drains and the process exits with the code 0.
+
+A send before the start of a worker is refused and writes nothing. [Health Reads](/perennial/typescript/monitoring/health-reads/) names the codes, and the read `app.ops.health()` that shows when a worker is ready for sends.
 
 ## 5. Send the Task and Wait
 
@@ -124,8 +136,12 @@ A new database refuses each send until a worker with the task has started: with 
 ```ts title="producer.ts"
 import { Duration } from "perennial-engine";
 
-import { app } from "./app.ts";
+import { buildApp } from "./app.ts";
 import { greet } from "./tasks.ts";
+
+const created = buildApp();
+if (created.kind !== "OK") throw new Error(`invalid Perennial config: ${JSON.stringify(created.error.problems)}`);
+const app = created.value;
 
 try {
   const sent = await app.send(greet, { name: "world" });
@@ -140,13 +156,15 @@ try {
 }
 ```
 
-The producer uses the app of `app.ts`. An app with a `worker` also sends and reads; only `perennial worker` starts its child processes.
+The producer calls `buildApp` of `app.ts` and checks its result. An app with a `worker` also sends and reads; only `perennial worker` starts its child processes.
 
-In a second terminal, with the same `DATABASE_URL`:
+In a second terminal, in the same folder and with the same `DATABASE_URL`:
 
 ```bash
 bun producer.ts
 ```
+
+On Node: `node producer.ts`.
 
 ```text
 hello, world
@@ -171,7 +189,9 @@ Each call returns an outcome. It does not throw for an expected failure. The `ki
 
 ## Next Steps
 
-- [Running a Worker](/perennial/typescript/quick-start/running-a-worker/): the child processes of a worker and the command line.
 - [First Graph](/perennial/typescript/quick-start/first-graph/): tasks wired into a graph.
 - [First Durable Function](/perennial/typescript/quick-start/first-durable-function/): a function that waits for a signal.
+- [Running a Worker](/perennial/typescript/quick-start/running-a-worker/): the child processes of a worker and the command line.
+- [Web UI Mount](/perennial/typescript/monitoring/web-ui-mount/): see your runs in a browser.
+- [Deploy Checklist](/perennial/operations/deploy-checklist/): the settings to check before production.
 - [Task Lifecycle](/perennial/concepts/task-lifecycle/): the states of a task run.
