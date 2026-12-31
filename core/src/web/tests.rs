@@ -800,11 +800,11 @@ async fn a_request_with_a_served_host_reaches_its_route() {
 
 // ---- the headers of every answer ----
 
-fn header_texts(parts: &super::ResponseParts, name: &http::HeaderName) -> Vec<&str> {
-    let found = parts
-        .headers
-        .iter()
-        .filter(|(known, _value)| known == name);
+fn header_texts<'parts>(
+    parts: &'parts super::ResponseParts,
+    name: &http::HeaderName,
+) -> Vec<&'parts str> {
+    let found = parts.headers.iter().filter(|(known, _value)| known == name);
     found
         .map(|(_name, value)| value.to_str().expect("text"))
         .collect()
