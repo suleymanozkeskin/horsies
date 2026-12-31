@@ -44,7 +44,8 @@ A number has one meaning, whichever command gives it. A supervisor or a CI job c
 | 70 | A defect ended the command, for example a service loop of the worker that died. The stack and `WORKER_DEFECT: <error>` or `CHECK_CRASHED: <error>` are on stderr. | `worker`, `check` |
 
 - `check` never exits with 1. The runtime itself exits with 1 after an error that nobody caught, so a CI job that accepts findings (7) does not accept such a crash. A module that calls `process.exit` itself ends the command with its own code.
-- Start `perennial worker` again after 4, 5 and 70. After the other codes a restart alone ends in the same way (systemd: `RestartPreventExitStatus=1 2 3 6 64`).
+- Start `perennial worker` again after 4, 5 and 70. After the other codes, except 3, a restart alone ends in the same way.
+- After 3, look at the code in the output. A schema, a registration or a setting needs a change of the deployment, and a restart alone ends in the same way. Child processes that cannot start any more (`CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`) can have a cause that passes, such as a short outage of the service that a start hook calls: a restart then helps. With systemd, do not put 3 in the prevent list: `RestartPreventExitStatus=1 2 6 64`.
 
 A panic in a background thread of the core is a defect of Perennial. `perennial worker` then writes one line on stderr and ends with the signal `SIGABRT`, not with a code of this table.
 
