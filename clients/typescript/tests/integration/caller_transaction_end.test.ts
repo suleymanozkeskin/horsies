@@ -173,7 +173,7 @@ describe("a pool as the connection of a transaction", () => {
 function withNoStatus(inner: Client, seen: string[]): CallerConnection {
   return {
     query(text: string, params?: readonly unknown[]): Promise<unknown> {
-      seen.push(isStatementOfACall(text) ? "CALL" : text);
+      seen.push(text);
 
       return inner.query(text, params === undefined ? undefined : [...params]);
     },
