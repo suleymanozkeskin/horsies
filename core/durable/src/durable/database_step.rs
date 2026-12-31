@@ -281,6 +281,40 @@ static CHECK_DEFERRED_CONSTRAINTS_SCRIPT: SqlScript = SqlScript::new(
 /// The name of [`engine_session_sql`].
 const RESTORE_ENGINE_SESSION: &str = "durable_db_step_restore_engine_session";
 
+/// The settings that a body can leave on a shared server session and that a later statement
+/// of the engine relies on, back at the values of the server. Each one is a reset of the
+/// session, not a `SET LOCAL`: the commit of the step ends the value of the body with it.
+///
+/// - The session user, and the role: a later statement runs with the rights of the pool.
+/// - `synchronous_commit`: the begin of an attempt that does not wait for its flush can be
+///   lost in a crash, and a second worker then begins the attempt while its body runs.
+/// - `client_min_messages`: above `warning`, the server does not say that a commit stopped
+///   waiting for its standby, and the pool reads that commit as complete.
+/// - `default_transaction_isolation`: a statement alone runs at this level, and one that reads
+///   after it waited for a lock must see what the holder of the lock committed.
+/// - `default_transaction_read_only`: no statement alone could write.
+/// - `statement_timeout`, `lock_timeout`: the bounds of a statement alone.
+/// - `session_replication_role`: `replica` turns the foreign keys off. Only a role with that
+///   right can set it, and only such a role can reset it, so the reset runs only when the
+///   value is another one than `origin`.
+///
+/// What stays on the session, on purpose:
+///
+/// - The planner settings and the `search_path`. The `connect_query` of the pooler sets them
+///   for the session, so a reset would remove what the operator gave Perennial. They change
+///   the speed of a statement and not its result: each name of the engine has its schema. For
+///   the same reason the script has no `RESET ALL`, which would also reset the settings that
+///   the pooler holds for each client (`client_encoding`, `TimeZone`, `DateStyle`).
+/// - `idle_in_transaction_session_timeout`: each `BEGIN` of the engine sets its own value.
+/// - An advisory lock of the session: it can belong to another client of the pooler.
+const RESET_OF_A_SHARED_SESSION: &str = "RESET SESSION AUTHORIZATION; RESET ROLE; \
+     RESET synchronous_commit; RESET client_min_messages; RESET default_transaction_isolation; \
+     RESET default_transaction_read_only; RESET statement_timeout; RESET lock_timeout; \
+     SELECT pg_catalog.set_config('session_replication_role', \
+         (SELECT s.reset_val FROM pg_catalog.pg_settings s \
+          WHERE s.name = 'session_replication_role'), false) \
+     WHERE pg_catalog.current_setting('session_replication_role') <> 'origin'";
+
 /// The script after the body: the role, the bounds and the planner settings of the
 /// engine's own statements. A `SET LOCAL` of the body would hold until the commit, and a
 /// `SET`, a `RESET ALL` or a `set_config` of the body would hold for each later unit of
@@ -298,9 +332,11 @@ const RESTORE_ENGINE_SESSION: &str = "durable_db_step_restore_engine_session";
 /// are settings. The reset keeps the list, so a return that a statement before it owed is not
 /// lost, and the last statement sets the mode again, also after a `RESET ALL` of the body.
 ///
-/// Behind PgBouncer in transaction mode the server session is shared. There the settings
-/// hold for the transaction only, and a session setting of the body stays on the server
-/// session, as for every client of such a pooler. Pure.
+/// Behind PgBouncer in transaction mode the server session is shared. There the settings of
+/// the engine hold for the transaction only. Of the session settings of the body, those end
+/// with the step that a later statement of the engine relies on
+/// ([`RESET_OF_A_SHARED_SESSION`]); the others stay on the server session, as for every client
+/// of such a pooler. Pure.
 pub(super) fn engine_session_sql(setup: &SessionSetup) -> String {
     let settings = match setup {
         SessionSetup::Ran(script) => {
@@ -311,7 +347,10 @@ pub(super) fn engine_session_sql(setup: &SessionSetup) -> String {
             )
         }
         SessionSetup::SharedSession(_) => {
-            format!("RESET ROLE; {}", core_statement_settings!("SET LOCAL"))
+            format!(
+                "{RESET_OF_A_SHARED_SESSION}; {}",
+                core_statement_settings!("SET LOCAL")
+            )
         }
     };
     format!(
