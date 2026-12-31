@@ -138,9 +138,11 @@ pub async fn open_closed_ranges_in(
 /// What [`make_ranges_of_runs`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RangesOfRuns {
-    /// Each time window of the runs that began has its range, or another
-    /// worker makes it at this moment.
+    /// Each time window of the runs that began has its range.
     Made,
+    /// Another worker makes a part of a window at this moment: a range can still be
+    /// missing. The parts that no other worker made are committed.
+    LeftToAnotherWorker,
     /// No time window of the runs began: their ids are ahead of the clock of
     /// the database. Nothing was made; the coverage passes make a range before
     /// its window begins.
@@ -209,8 +211,10 @@ pub async fn make_ranges_of_runs(
             "made {made} id ranges of the past for runs that are written late"
         );
     }
+    let left_to_another = report.units_held_by_another_worker + report.units_wait_timed_out > 0;
     match report.failures.into_iter().next() {
         Some(failure) => Err(failure.error),
+        None if left_to_another => Ok(RangesOfRuns::LeftToAnotherWorker),
         None => Ok(RangesOfRuns::Made),
     }
 }

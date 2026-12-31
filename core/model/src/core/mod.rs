@@ -17,6 +17,7 @@ pub mod child_start;
 pub mod crash_points;
 pub mod fault_seam;
 pub mod faults_not_met;
+pub mod fire_deferral;
 pub mod frame_bounds;
 pub mod frame_values;
 pub mod id_texts;

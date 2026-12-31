@@ -58,13 +58,13 @@ EXIT_DIFFERS: Final[int] = 1
 EXIT_CANNOT_RUN: Final[int] = 2
 
 BUILT_IN = {
-    "UNHANDLED_EXCEPTION": "The body raised an exception that it did not catch.",
+    "UNHANDLED_EXCEPTION": "The body raised an exception that it did not catch. The code is also the end of an attempt whose result could not be written after the body returned, of a database step with a statement that the database refused for a cause that stays, and of a body whose process shut down. The message names the error.",
     "RETURN_TYPE_MISMATCH": "The body returned a value that does not fit the declared output or error types.",
     "RETURN_NOT_A_TASK_RESULT": "The body returned a value that is not a `TaskResult`.",
     "RESULT_DOES_NOT_READ_BACK": "The returned value, or the data of a returned error, reads back from its stored form as another value. Nothing is stored. The message names the class and the field. See [A Value Reads Back Equal](/perennial/tasks/defining-tasks/#a-value-reads-back-equal).",
     "RETURN_VALUE_NOT_STORABLE": "The body returned a value, or the data of a declared error, of the declared type that breaks a rule of a stored value: a float that is not finite, a lone surrogate, a repeated or a reserved key, or more than 200 levels. The message names the fault.",
     "RETURN_TEXT_NOT_JSON": "The body ran, but the text that the client writer gave for the returned value is not valid JSON. The retry policy can name this code: each new attempt runs the body again.",
-    "STORED_INPUT_UNREADABLE": "The stored input is not valid JSON, or it could not be decoded into the input type. The body did not run, and no policy can retry it: each attempt reads the same input.",
+    "STORED_INPUT_UNREADABLE": "The stored input could not be read. The body did not run, and no policy can retry it: each attempt reads the same input. The message names the cause: the input does not fit the input type of this build (deploy a build that reads it, then rerun the run), it is not valid JSON, or its key was destroyed and nothing can read it again.",
     "TASK_RUN_RECORD_UNREADABLE": "The stored record of the task run (its row, its options, its input, or the row of an earlier attempt) could not be read or used. When the record fails at claim or begin, no attempt begins; when stored options are unusable in the child, the attempt fails before task code runs. The message names the broken part.",
     "TASK_RUN_BEGIN_REFUSED": "The database refused each begin of the run for a value of its row, while other runs began. No attempt began. The message names the SQLSTATE and the text of the server. See [Task Lifecycle](/perennial/concepts/task-lifecycle/#a-run-whose-begin-the-database-refuses).",
     "RESULT_TOO_LARGE": "The result, or the data of a returned error, is over the size limit of a stored value, or over the limit of a frame between the child process and the worker (1 GiB). The message names the error. No retry policy can name this code, because the same body returns the same size again. The limit of a stored value is the one that the last worker start registered. A worker that still runs with a higher limit keeps its own until it stops.",
@@ -72,9 +72,9 @@ BUILT_IN = {
     "TASK_STUCK": "The body did not stop after its cancel rounds, and its child process was killed. The task is blamed. With the default `suspected_tasks`, each later attempt of a shared task runs alone in an isolated child until 100 attempts in a row end without a crash, or until `app.tasks.share_again`.",
     "TASK_STUCK_AFTER_RETURN": "The body returned, and the work of Perennial after the return (the encode and the send of the result) made no progress for its time window, so the worker killed the child process. The result is lost. `TIMEOUT_CODES` does not hold this code, because the body did not run out of time.",
     "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT": "An inline step on the seat of a wake-up was stopped because the time limit of the wake-up passed before the timeout of the step.",
-    "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE": "The end of an inline step was not written, because a database call of its wake-up failed.",
+    "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE": "The end of an inline step was not written, because its wake-up ended first: a database call failed, the database refused a statement, a stored record could not be read, or the value codec refused the result. A retry helps after the first cause. The others stay until you repair them.",
     "STEP_TRANSACTION_ABORTED": "The body of a database step went on after a refused call or a failed statement of its transaction, so its writes could only roll back.",
-    "ATTEMPT_CRASHED_ITS_CHILD_PROCESS": "The attempt was alone in a fresh child process, and the child died. The attempt is blamed. With the default `suspected_tasks`, each later attempt of a shared task runs alone in an isolated child until 100 attempts in a row end without a crash, or until `app.tasks.share_again`.",
+    "ATTEMPT_CRASHED_ITS_CHILD_PROCESS": "The attempt was alone in a fresh child process, and the child died. The attempt is blamed. The cause can be the code of the body, a kill for memory (by the kernel, or by `recycle_above_memory_bytes` of the group), or a defect of Perennial: the log of the worker has the exit of the child. The body can have had its effects, so a retry can repeat them. With the default `suspected_tasks`, each later attempt of a shared task runs alone in an isolated child until 100 attempts in a row end without a crash, or until `app.tasks.share_again`.",
     "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS": "A shared child process died with several runs in it. No run is blamed. The run runs again, alone in an isolated child process, only if its retry policy lists this code. Each shared task with a run in the child is on test: its next attempts, of new runs too, run alone.",
     "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED": "A reused child process died with this one run in it. The run is not blamed.",
     "ATTEMPT_LOST_WITH_WORKER": "The worker process was lost, or it stopped itself because no beat committed for `self_stop_after` (a database outage of about 85 s with the default times).",
@@ -94,7 +94,7 @@ BUILT_IN = {
     "UNHANDLED_FAILED_OUTCOME": "The body returned while a failed outcome of one of its calls was never looked at.",
     "FAILED_OUTCOME_RETURNED": "The body returned the failed outcome of one of its calls. `cause` holds the returned outcome.",
     "UNHANDLED_MAYBE_OUTCOME": "The body returned while a `Maybe...` outcome of one of its calls was never looked at.",
-    "WORKER_RESOLUTION_ERROR": "The child process has no body for the task.",
+    "WORKER_RESOLUTION_ERROR": "The child process has no body for the task, or the kind of the body does not fit the seat. Deploy a worker with the present definitions.",
     "RESULT_REFUSED_BY_VALUE_CODEC": "The body ran, but the app's value codec refused, raised, or panicked on its result. The retry policy can name this code: each new attempt runs the body again.",
     "RESULT_REFUSED_BY_DATABASE": "The body ran, but PostgreSQL refused a field of the attempt end (SQLSTATE class 22 or 23). The retry policy can name this code: each new attempt runs the body again.",
     "TASK_CANCELLED": "The `error.type` of an attempt span that ended at a stop request. The run itself carries a `CancelCause`.",
@@ -137,7 +137,7 @@ QUARANTINE = {
     "OBSERVED_RUN_NOT_IN_DEFINITIONS": "A wait or a read of the body names a run of a definition that `other_targets` of the version does not list.",
     "SEGMENT_FULL": "The segment reached `max_steps_per_segment`.",
     "RECORD_UNREADABLE": "A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a child outcome, a signal payload, a reply or a recorded value; or a row that Perennial keeps for the run breaks its contract. A value that does not decode quarantines the run at once, at every limit. A row that breaks its contract quarantines the run in the wake-up that reaches `wake_up_crash_limit`; before that, the run tries again. The detail names the record and the cause.",
-    "GRAPH_BUILD_REFUSED": "The graph that the builder made was refused: it breaks a rule of a graph.",
+    "GRAPH_BUILD_REFUSED": "The graph that the builder made was refused: it breaks a rule of a graph, or it has a node whose task or workflow is not in the step definitions of the workflow or not registered. The detail names the rule or the node.",
     "WAKE_UP_END_NOT_RECORDED": "A wake-up ended and its end was not recorded.",
     "END_HOOK_TARGET_NOT_IN_DEFINITIONS": "An end hook names a target that the worker does not have.",
     "NEW_SEGMENT_VERSION_NOT_REGISTERED": "`ctx.new_segment` names a version that is not registered.",
@@ -317,6 +317,8 @@ A `signal_or_start` with a `dedup_key` has `retry` `SAME_CALL_AGAIN`: after an a
 - `DeployError` ({len(r.DeployCode)} codes, retry `AFTER_DEPLOYMENT_CHANGE`): {code_list(r.DeployCode)}.
 - `InvalidCall` ({len(r.InvalidCallCode)} codes, retry `AFTER_CALL_CHANGE`): {code_list(r.InvalidCallCode)}.
 - `CallerTransactionFailed` carries one more family: {code_list(r.CallerTransactionCode)}.
+
+`VALUE_CODEC_REFUSED` has one cause that can pass: the codec of the app failed, for example in an outage of its key service. The detail names what the codec did. Make the same call again when the service answers.
 
 Two codes of `DeployError` say that a login failed before the server answered:
 

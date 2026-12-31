@@ -191,7 +191,7 @@ mod tests {
         let none = PurgePassReport::default();
         let of_range = |range: RangePurgeOutcome| PurgePassReport {
             ranges: vec![range],
-            failures: Vec::new(),
+            ..PurgePassReport::default()
         };
         let held = of_range(RangePurgeOutcome::SealLockHeldByAnotherSession { range_id: 1 });
         let sealed = of_range(purged_range(SealOutcome::SealedPinned, 0));

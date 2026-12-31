@@ -42,9 +42,9 @@ static READ_PINNED_RANGES: TypedStatement = TypedStatement::new(
          JOIN perennial.perennial_retention_classes c \
            ON c.retention_class_id = p.retention_class_id \
          WHERE c.kind = 1 AND p.state IN (1, 5) \
-           AND perennial.perennial_now() >= perennial.perennial_uuid_time(p.upper_id) + ",
+           AND perennial.perennial_uuid_time(p.upper_id) <= perennial.perennial_retention_cutoff(",
         sql_days!("c.period_days"),
-        " ORDER BY p.range_id",
+        ") ORDER BY p.range_id",
     ),
     &[],
 );

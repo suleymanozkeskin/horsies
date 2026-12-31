@@ -94,8 +94,8 @@ TYPESCRIPT_MEANING: Final[dict[str, tuple[str, str]]] = {
         'The reply of a write was lost after every repeat inside giveUpAfter; the write may have happened. SAME_CALL_AGAIN when the call had a key (a key, a dedup key, a feed reader name); ONLY_AS_REPEAT for a send, a start, a signal, a signalOrStart or a rerun with none; SAME_CALL_READS_THE_STATE for a command, a schedule write and a schedule fire.',
     ),
     'OutcomeUnknowable': (
-        'Only from app.repeat and app.held_answer: retention removed the record of the first call, so no call can tell whether it committed.',
-        'No call can tell whether the call committed. From `app.repeat` and `app.heldAnswer`: retention removed the record of the first call. From `app.inTransaction` (`MAYBE_COMMITTED`): the reply of the `COMMIT` was lost. Reconcile by `runIds`.',
+        'Retention removed the record of the first call, so no call can tell whether it committed. From app.repeat, app.held_answer and a repeated command. run_ids is empty for a command that names no run: read the state of its target.',
+        'No call can tell whether the call committed. From `app.repeat`, `app.heldAnswer` and a repeated command: retention removed the record of the first call. From `app.inTransaction` (`MAYBE_COMMITTED`): no answer to the `COMMIT` came. Reconcile by `runIds`. They are empty for a command that names no run: read the state of its target.',
     ),
     'RunLimitFull': (
         'The limit key of the run has no free place, and the limit uses WhenFull.REFUSE. Nothing was written.',

@@ -139,7 +139,7 @@ pub fn interruption_failure(interruption: CheckInterruption) -> Failure {
         }
         CheckInterruption::Stopped => deploy(
             DeployCode::WorkerStoppedDuringCheck,
-            "the worker stopped before its listener probe ended",
+            "the listener of the worker stopped before its probe ended",
         ),
     }
 }
