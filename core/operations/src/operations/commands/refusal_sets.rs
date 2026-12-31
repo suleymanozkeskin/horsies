@@ -19,7 +19,7 @@
 use perennial_core_model::refusal::RefusalCode;
 
 /// The codes of a `TransientError`: the database could not serve the call.
-const TRANSIENT_CODES: [RefusalCode; 30] = [
+const TRANSIENT_CODES: [RefusalCode; 31] = [
     RefusalCode::DatabaseUnreachable,
     RefusalCode::DatabaseConnectionLost,
     RefusalCode::DatabasePoolWaitTimedOut,
@@ -35,6 +35,7 @@ const TRANSIENT_CODES: [RefusalCode; 30] = [
     RefusalCode::IdRangeNotOpen,
     RefusalCode::KeyMovedDuringCall,
     RefusalCode::AppDatabaseUnreachable,
+    RefusalCode::TestDatabaseInUse,
     RefusalCode::DatabaseServerInternalError,
     RefusalCode::DatabaseConnectionException,
     RefusalCode::DatabaseConnectionRejected,
@@ -136,7 +137,7 @@ const DEPLOY_CODES: [RefusalCode; 78] = [
 ];
 
 /// The codes of an `InvalidCall`: an argument failed its boundary check.
-const INVALID_CALL_CODES: [RefusalCode; 52] = [
+const INVALID_CALL_CODES: [RefusalCode; 51] = [
     RefusalCode::InputRefused,
     RefusalCode::PayloadRefused,
     RefusalCode::ValueTooLarge,
@@ -157,7 +158,6 @@ const INVALID_CALL_CODES: [RefusalCode; 52] = [
     RefusalCode::NotAFireTimeOfPattern,
     RefusalCode::WorkerConfigMissing,
     RefusalCode::TestDatabaseIsProduction,
-    RefusalCode::TestDatabaseInUse,
     RefusalCode::FeedStartPositionOutOfRange,
     RefusalCode::DurationOverMaximum,
     RefusalCode::StepOfAnotherDefinition,
