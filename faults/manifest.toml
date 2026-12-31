@@ -3753,7 +3753,7 @@ id = "B21"
 requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
 fast_inconclusive_reasons = ["outage_window_not_in_bounds", "waiter_sample_not_proven"]
-note = "Linux Docker host (Docker socket); the synchronous standby stops, the body of a task ends, and a reader asks app.wait for 90 s, longer than the deadline of the end write. app.wait never gives Completed, because the core does not cancel the wait of the commit. Then the primary is killed and the standby promoted, and the worker stores the end once there, with 0 restarts. The fast profile stops its workers before the 95 s, so the row needs default-bounds"
+note = "Linux Docker host (Docker socket); the synchronous standby stops, the body of a task ends, and a reader asks app.wait for 60 s, longer than the deadline of the end write. app.wait never gives Completed, because the core does not cancel the wait of the commit. Then the primary is killed and the standby promoted, and the worker stores the end once there, with 0 restarts. The fast profile stops its workers before the 95 s, so the row needs default-bounds"
 
 [[entry]]
 cell = "P13/standby-lost"
