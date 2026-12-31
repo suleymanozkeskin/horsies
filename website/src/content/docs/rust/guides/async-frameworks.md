@@ -7,7 +7,7 @@ tags: [rust, guide, async, axum, tokio, Client, SendOutcome]
 
 # Async Frameworks
 
-Every call of `perennial::Client` is `async`. A service that already runs on tokio, such as an axum router, holds one
+Every call of `perennial::Client` that does I/O is `async`. A service that already runs on tokio, such as an axum router, holds one
 `Client` in its shared state and awaits its calls in handlers. `Client::create` does no I/O, so the startup of the
 service builds the client without a database connection.
 

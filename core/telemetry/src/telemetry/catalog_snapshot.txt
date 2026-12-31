@@ -180,6 +180,14 @@ perennial.schedule.fires.refused
   help: Fire times of schedules that the scheduler of this worker refused, by schedule and cause. A schedule that data owns counts under (data_schedule). The schedule moves on and never fires the slot again.
   label schedule (perennial.schedule): declared schedule names, fallback "(unknown)", then "(data_schedule)"
   label cause (perennial.schedule.refusal.cause): "ID_RANGE_CLOSED" "RUN_LIMIT_FULL" "QUEUE_NOT_SERVED_FOR_TASK_MODE" "VALUE_OVER_REGISTERED_LIMIT" "FIRE_TIME_TAKEN_BY_ANOTHER_RUN" "LIMIT_KEY_INVALID" "STORED_INPUT_UNREADABLE" "TARGET_IS_NOT_A_QUEUED_TASK"
+perennial.schedule.fires.deferred
+  prometheus: perennial_schedule_fires_deferred_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Times that the scheduler of this worker deferred a due fire time, by schedule and cause. A schedule that data owns counts under (data_schedule). The schedule stays due at that fire time, and each tick that defers it again counts once more.
+  label schedule (perennial.schedule): declared schedule names, fallback "(unknown)", then "(data_schedule)"
+  label cause (perennial.schedule.deferral.cause): "ID_RANGE_NOT_OPEN" "DAY_STORAGE_NOT_MADE" "DAY_STORAGE_MADE_BY_ANOTHER_WORKER"
 perennial.relay.commands
   prometheus: perennial_relay_commands_total
   kind: counter
@@ -346,6 +354,12 @@ perennial.retention.pinned.oldest_open_age
   unit: s
   recorder: worker
   help: Age of the oldest open run that pins a range, from the time in its id; 0 when no range is pinned by an open run.
+perennial.retention.clock.not_counted
+  prometheus: perennial_retention_clock_not_counted_seconds
+  kind: gauge
+  unit: s
+  recorder: worker
+  help: Time that retention does not count at the last purge pass: the server clock stepped ahead, or no worker ran. Records live longer by it.
 perennial.telemetry.events.dropped
   prometheus: perennial_telemetry_events_dropped_total
   kind: counter
@@ -359,7 +373,7 @@ perennial.telemetry.series.dropped
   unit: 1
   recorder: worker
   help: Samples that were dropped because their metric holds its greatest number of series, by metric.
-  label metric (perennial.metric): "perennial.task.attempts" "perennial.task.attempts.end_not_known" "perennial.task.run.duration" "perennial.task.queue.duration" "perennial.task.slot_wait.duration" "perennial.task.record.duration" "perennial.task.retries" "perennial.task.claims.released" "perennial.task.begins.refused" "perennial.end_path.retries" "perennial.end_path.held_bytes" "perennial.end_path.held_ends" "perennial.end_path.held_ends.refused" "perennial.end_path.span_ended" "perennial.recovery.rows" "perennial.recovery.pass.failures" "perennial.recovery.runs.waiting_for_partition" "perennial.tasks.not_shared" "perennial.workflow.wake_ups" "perennial.workflow.wake_ups.unwritten" "perennial.workflow.wake_up.begins.refused" "perennial.workflow.wake_up.duration" "perennial.workflow.steps.recorded" "perennial.schedule.fires.refused" "perennial.relay.commands" "perennial.held_calls.refused" "perennial.worker.children.started" "perennial.worker.children.replaced" "perennial.worker.child.boot.duration" "perennial.worker.seats" "perennial.worker.seats.in_use" "perennial.worker.slots.down" "perennial.worker.claim.passes" "perennial.worker.beats.failed" "perennial.worker.listener.events" "perennial.worker.memory.rss" "perennial.db.pool.oversized_evictions" "perennial.feed.events" "perennial.feed.sequencer.groups" "perennial.feed.sequencer.stalled_for" "perennial.feed.pending.groups" "perennial.runs.ended" "perennial.workflow.quarantines" "perennial.workflow.hooks.started" "perennial.workflow.hooks.not_started" "perennial.workflow.signals" "perennial.retention.pinned.ranges" "perennial.retention.pinned.oldest_open_age" "perennial.telemetry.events.dropped" "perennial.telemetry.series.dropped" "perennial.telemetry.handler.errors" "perennial.telemetry.handler.dropped" "perennial.worker.info" "perennial.task.sent" "perennial.task.send.duration" "perennial.workflow.started" "perennial.workflow.start.duration" "perennial.queue.tasks" "perennial.queue.waiting.more_than" "perennial.queue.oldest_waiting.age" "perennial.workflow.wake_ups.waiting" "perennial.workflow.wake_ups.oldest_waiting.age" "perennial.fleet.workers" "perennial.fleet.workers.telemetry_down" "perennial.fleet.seats" "perennial.fleet.seats.in_use" "perennial.fleet.unserved_classes" "perennial.workflows" "perennial.workflow.open_waits" "perennial.schedule.last_run.age" "perennial.fleet.query.duration" "perennial.fleet.query.errors" "perennial.fleet.query.failed"
+  label metric (perennial.metric): "perennial.task.attempts" "perennial.task.attempts.end_not_known" "perennial.task.run.duration" "perennial.task.queue.duration" "perennial.task.slot_wait.duration" "perennial.task.record.duration" "perennial.task.retries" "perennial.task.claims.released" "perennial.task.begins.refused" "perennial.end_path.retries" "perennial.end_path.held_bytes" "perennial.end_path.held_ends" "perennial.end_path.held_ends.refused" "perennial.end_path.span_ended" "perennial.recovery.rows" "perennial.recovery.pass.failures" "perennial.recovery.runs.waiting_for_partition" "perennial.tasks.not_shared" "perennial.workflow.wake_ups" "perennial.workflow.wake_ups.unwritten" "perennial.workflow.wake_up.begins.refused" "perennial.workflow.wake_up.duration" "perennial.workflow.steps.recorded" "perennial.schedule.fires.refused" "perennial.schedule.fires.deferred" "perennial.relay.commands" "perennial.held_calls.refused" "perennial.worker.children.started" "perennial.worker.children.replaced" "perennial.worker.child.boot.duration" "perennial.worker.seats" "perennial.worker.seats.in_use" "perennial.worker.slots.down" "perennial.worker.claim.passes" "perennial.worker.beats.failed" "perennial.worker.listener.events" "perennial.worker.memory.rss" "perennial.db.pool.oversized_evictions" "perennial.feed.events" "perennial.feed.sequencer.groups" "perennial.feed.sequencer.stalled_for" "perennial.feed.pending.groups" "perennial.runs.ended" "perennial.workflow.quarantines" "perennial.workflow.hooks.started" "perennial.workflow.hooks.not_started" "perennial.workflow.signals" "perennial.retention.pinned.ranges" "perennial.retention.pinned.oldest_open_age" "perennial.retention.clock.not_counted" "perennial.telemetry.events.dropped" "perennial.telemetry.series.dropped" "perennial.telemetry.handler.errors" "perennial.telemetry.handler.dropped" "perennial.worker.info" "perennial.task.sent" "perennial.task.send.duration" "perennial.workflow.started" "perennial.workflow.start.duration" "perennial.queue.tasks" "perennial.queue.waiting.more_than" "perennial.queue.oldest_waiting.age" "perennial.workflow.wake_ups.waiting" "perennial.workflow.wake_ups.oldest_waiting.age" "perennial.fleet.workers" "perennial.fleet.workers.telemetry_down" "perennial.fleet.seats" "perennial.fleet.seats.in_use" "perennial.fleet.unserved_classes" "perennial.workflows" "perennial.workflow.open_waits" "perennial.schedule.last_run.age" "perennial.fleet.query.duration" "perennial.fleet.query.errors" "perennial.fleet.query.failed"
 perennial.telemetry.handler.errors
   prometheus: perennial_telemetry_handler_errors_total
   kind: counter

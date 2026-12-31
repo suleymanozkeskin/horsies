@@ -18,7 +18,10 @@ fn mount(access: WebAccess, allow_commands: bool) -> WebUi {
     app.ops().web_ui(access, allow_commands)
 }
 
-/// The status and the code of the answer; the code of an answer that is no refusal is empty.
+/// The text of an answer that a person reads, in the place of a code.
+const PAGE: &str = "a page";
+
+/// The status and the code of the answer: no text for a 200, and [`PAGE`] for a refusal that is no JSON.
 async fn call(web: &WebUi, method: &str, path: &str, headers: &[(&str, &str)]) -> (u16, String) {
     let pair = |(name, value): &(&str, &str)| ((*name).to_owned(), (*value).to_owned());
     let request = WebUiRequest {
@@ -29,10 +32,10 @@ async fn call(web: &WebUi, method: &str, path: &str, headers: &[(&str, &str)]) -
     let answer = web.handle(request).await;
     let code = match answer.status {
         200 => String::new(),
-        _ => {
-            let body: serde_json::Value = serde_json::from_slice(&answer.body).expect("JSON");
-            body["code"].as_str().expect("a code").to_owned()
-        }
+        _ => match serde_json::from_slice::<serde_json::Value>(&answer.body) {
+            Ok(body) => body["code"].as_str().expect("a code").to_owned(),
+            Err(_no_json) => PAGE.to_owned(),
+        },
     };
     (answer.status, code)
 }
@@ -57,13 +60,13 @@ async fn an_open_mount_serves_its_hosts_and_refuses_another_host_and_none() {
     let rebound = ("host", "rebind.attacker.example:8000");
     let foreign: [&[(&str, &str)]; 3] = [&[rebound], &[LOCALHOST, rebound], &[]];
     for headers in foreign {
-        for (method, path) in [("GET", "/"), ("GET", "/api/tasks"), ("POST", COMMAND)] {
+        for (method, path, code) in [
+            ("GET", "/", PAGE),
+            ("GET", "/api/tasks", "HOST_NOT_SERVED"),
+            ("POST", COMMAND, "HOST_NOT_SERVED"),
+        ] {
             let answer = call(&web, method, path, headers).await;
-            assert_eq!(
-                answer,
-                refused(421, "HOST_NOT_SERVED"),
-                "{path} {headers:?}"
-            );
+            assert_eq!(answer, refused(421, code), "{path} {headers:?}");
         }
     }
 }

@@ -60,7 +60,7 @@ pub(super) struct PinnedDay {
 }
 
 /// Sends one plain task run whose id is born at the database clock.
-async fn send_now(fx: &TaskSendFixture, class: i16) -> Uuid {
+pub(crate) async fn send_now(fx: &TaskSendFixture, class: i16) -> Uuid {
     let id = fx.mint_id_at_db_now().await;
     let mut item = TaskSendItem::new("plain_task", class, br#"{"n":1}"#.to_vec());
     item.task_run_id = Some(id);

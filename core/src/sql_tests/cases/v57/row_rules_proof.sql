@@ -12,8 +12,8 @@
 -- 2. RULECALL: the one CHECK of the table calls the function with the columns that are its arguments, in the order
 -- of the arguments, and each argument has the type of its column.
 -- 3. RULETEXT: each rule text of the function, stored as a CHECK of a copy of the table, is the same stored
--- expression as the readable CHECK of its name; the rules are in the byte order of the names; the first test of the
--- function is the AND of these rule texts, each one IS NOT FALSE.
+-- expression as the readable CHECK of its name; the rules are in the byte order of the names; the test of all rules
+-- of the function is the AND of these rule texts, each one IS NOT FALSE.
 -- 4. RULEROWS: per rule, rows over the value classes (rrp.classes) of the columns that the rule reads, on each base
 -- of its table. A base gives the values of every other column: the base 'nulls' (NULL in every column), and the
 -- written bases (rrp.base_rows: rows that pass every rule of their table). On 'nulls': every combination when
@@ -30,6 +30,13 @@
 -- row where 4 has none (a value over a length bound of 255 MiB). Both copies refuse it with SQLSTATE 23514 and the
 -- name of the rule.
 -- 7. RULEREFUSED: the rules with a refused write of 6, and the rules without one.
+-- 8. RULESHORT: a row that passes a short test of a function breaks no rule of its table, so the function may pass it
+-- without the test of all rules. Each test inside a short test is one of four forms, else it is counted as unknown: a
+-- rule of the table as it is written (a kept rule), `column = number`, `column IS NOT NULL`, and one num_nonnulls of
+-- columns that is 0. The last three fix columns. A kept rule holds, because the short test asks it. Every other rule is
+-- left out of the short test: it must read fixed columns only, and it is tested on every combination of the values that
+-- the short test lets pass (the number, NULL, or every value class that is not NULL). A left-out rule is unproven when it
+-- reads another column or when no row tested it, and broken rows are the rows for which it is false.
 \set ON_ERROR_STOP on
 CREATE SCHEMA rrp;
 SET search_path = rrp;
@@ -253,6 +260,10 @@ END $$;
 -- 'nulls' (NULL in every column); the others are written here, as the SET list that makes them from a row of NULLs.
 CREATE TABLE rrp.base_rows (tbl text NOT NULL, name text NOT NULL, assignments text NOT NULL, PRIMARY KEY (tbl, name));
 INSERT INTO rrp.base_rows VALUES
+    ('perennial_attempt_queue', 'entry_of_a_send',
+     $b$due_at = '2026-12-07 12:00+00', priority = 50, state = 1, attempt = 1, claims = 0, origin = 1, suspect_count = 0, failed_begins = 0$b$),
+    ('perennial_task_runs', 'run_of_a_send',
+     $b$request_digest = '019af000-0000-7000-8000-000000000001', due_at = '2026-12-07 12:00+00', route_id = 1, priority = 50, max_attempts = 3, origin = 1, answer_limit_kind = 1, invocation = 1, input = '\x00'$b$),
     ('perennial_partition_ranges', 'closed_range',
      $b$lower_id = '07000000-0000-0000-0000-000000000000', upper_id = '08000000-0000-0000-0000-000000000000', closed_at = '2026-12-07 12:00+00', state = 2$b$),
     ('perennial_run_limit_places', 'held_place',
@@ -433,8 +444,8 @@ SELECT w.tbl, w.conname, 'generated', 'nulls',
         FROM unnest(t.args, t.types, w.first_refused) WITH ORDINALITY AS a(name, typ, val, n))
 FROM rrp.rule_rows w JOIN rrp.tables t USING (tbl) WHERE w.first_refused IS NOT NULL;
 
--- The written rows: the rules that no row of 4 breaks first. A value over a length bound of 255 MiB is not a value
--- class. Each row here passes every rule before its own.
+-- The written rows: the rules that no row of 4 breaks first, or that only a random combination of 4 can break first.
+-- A value over a length bound of 255 MiB is not a value class. Each row here passes every rule before its own.
 INSERT INTO rrp.witness VALUES
     ('perennial_task_run_ends', 'perennial_task_run_ends_attempt_range', 'written', 'nulls',
      $w$final_attempt = 0, claims = 1, claim_generation = 1, worker_id = 1, ended_how = 10, claimed_at = '2026-12-07 11:00+00', began_at = '2026-12-07 12:00+00'$w$),
@@ -470,6 +481,8 @@ INSERT INTO rrp.witness VALUES
      $w$accept_answer = 1, payload = convert_to(repeat('a', 267386881), 'SQL_ASCII')$w$),
     ('perennial_workflow_run_steps', 'perennial_workflow_run_steps_envelope_length', 'written', 'nulls',
      $w$started_at = '2026-12-07 12:00+00', ended_at = '2026-12-07 12:00+00', ended_rank = 1, step_seq = 1, span_id = 1001, wake_up_span_id = 1002, segment = 1, kind = 9, state = 4, envelope = convert_to(repeat('a', 268435457), 'SQL_ASCII')$w$),
+    ('perennial_workflow_run_steps', 'perennial_workflow_run_steps_succeeded_has_value', 'written', 'nulls',
+     $w$ended_at = '2026-12-07 12:00+00', ended_rank = 1, step_seq = 1, span_id = 1001, wake_up_span_id = 1002, segment = 1, kind = 9, state = 4$w$),
     ('perennial_workflow_run_steps', 'perennial_workflow_run_steps_static_input_length', 'written', 'nulls',
      $w$task_run_id = '019af000-0000-7000-8000-000000000001', started_at = '2026-12-07 12:00+00', step_seq = 1, span_id = 1001, wake_up_span_id = 1002, segment = 1, kind = 2, state = 3, static_input = convert_to(repeat('a', 267386881), 'SQL_ASCII')$w$),
     ('perennial_workflow_runs', 'perennial_workflow_runs_input_length', 'written', 'new_run',
@@ -510,3 +523,78 @@ WHERE NOT EXISTS (SELECT 1 FROM rrp.witness_verdicts w
                   WHERE w.tbl = r.tbl AND w.conname = r.conname
                     AND w.readable = '23514 ' || r.conname AND w.row_rules = w.readable)
 ORDER BY r.tbl, r.conname COLLATE "C";
+
+-- 8. RULESHORT
+-- the tests of each short test, one on a line of the function: the first one, which stands alone, and the rest
+CREATE TABLE rrp.short_tests AS
+SELECT s.tbl, s.short_test, s.test,
+       CASE WHEN EXISTS (SELECT 1 FROM rrp.function_rules f
+                         WHERE f.tbl = s.tbl AND s.test = '(' || f.rule_text || ') IS NOT FALSE') THEN 'kept rule'
+            WHEN s.test ~ '^[a-z_]+ = [0-9]+$' THEN 'number'
+            WHEN s.test ~ '^[a-z_]+ IS NOT NULL$' THEN 'value'
+            WHEN s.test ~ '^pg_catalog\.num_nonnulls\([a-z_]+(, [a-z_]+)*\) = 0$' THEN 'null'
+            ELSE 'unknown' END AS form
+FROM (SELECT t.tbl, m.n AS short_test, x.test
+      FROM rrp.tables t
+      CROSS JOIN LATERAL regexp_matches(
+          t.source,
+          '    -- Short test: [^\n]*?\n    IF ([^\n]*) THEN\n        IF (.*?)\n        THEN\n            RETURN true;\n        END IF;\n    END IF;\n',
+          'g') WITH ORDINALITY AS m(found, n)
+      CROSS JOIN LATERAL unnest(m.found[1] || regexp_split_to_array(m.found[2], '\n           AND ')) AS x(test)) s;
+
+-- the columns that a short test fixes, each with every value that the short test lets pass
+CREATE TABLE rrp.short_columns (
+    tbl text NOT NULL, short_test bigint NOT NULL, col text NOT NULL, typ text NOT NULL, passing text[] NOT NULL,
+    PRIMARY KEY (tbl, short_test, col)
+);
+INSERT INTO rrp.short_columns
+SELECT s.tbl, s.short_test, a.name, a.typ,
+       CASE s.form WHEN 'number' THEN ARRAY[split_part(s.test, ' = ', 2)]
+                   WHEN 'value' THEN array_remove(rrp.classes(a.typ, e.all_rules), NULL)
+                   ELSE ARRAY[NULL::text] END
+FROM rrp.short_tests s
+JOIN rrp.tables t USING (tbl)
+CROSS JOIN LATERAL unnest(t.args, t.types) AS a(name, typ)
+CROSS JOIN LATERAL (SELECT string_agg(r.expr, ' ') AS all_rules FROM rrp.rules r WHERE r.tbl = s.tbl) e
+WHERE s.form IN ('number', 'value', 'null')
+  AND a.name = ANY (CASE s.form WHEN 'null' THEN string_to_array(substring(s.test FROM '\((.*)\)'), ', ')
+                                ELSE ARRAY[split_part(s.test, ' ', 1)] END);
+
+-- The rows for the rule p_expr, which reads the columns p_columns: every combination of the values that the short test
+-- lets pass, and the rows for which the rule is false. No row when the short test leaves one of the columns free.
+CREATE FUNCTION rrp.left_out_rule(p_tbl text, p_short_test bigint, p_columns text[], p_expr text)
+    RETURNS TABLE (row_count bigint, broken bigint) LANGUAGE plpgsql STABLE AS $$
+DECLARE
+    v_fixed integer;
+    v_rows text;
+BEGIN
+    SELECT count(*),
+           'SELECT ' || string_agg(format('u%s.v::%s AS %I', c.n, c.typ, c.col), ', ' ORDER BY c.n)
+           || ' FROM ' || string_agg(format('unnest(%L::text[]) AS u%s(v)', c.passing, c.n), ' CROSS JOIN ' ORDER BY c.n)
+        INTO v_fixed, v_rows
+    FROM (SELECT f.col, f.typ, f.passing, row_number() OVER (ORDER BY f.col) AS n FROM rrp.short_columns f
+          WHERE f.tbl = p_tbl AND f.short_test = p_short_test AND f.col = ANY (p_columns)) c;
+    IF v_fixed <> cardinality(p_columns) THEN
+        RETURN QUERY SELECT 0::bigint, 0::bigint;
+        RETURN;
+    END IF;
+    RETURN QUERY EXECUTE format('SELECT count(*), count(*) FILTER (WHERE (%s) IS FALSE) FROM (%s) s', p_expr, v_rows);
+END $$;
+
+SELECT format('RULESHORT %s short_test=%s tests=%s kept_rules=%s left_out_rules=%s rows=%s unknown_tests=%s unproven=%s broken=%s',
+              s.tbl, s.short_test, s.tests, s.kept, l.left_out, l.row_count, s.unknown, l.unproven, l.broken)
+FROM (SELECT tbl, short_test, count(*) AS tests, count(*) FILTER (WHERE form = 'kept rule') AS kept,
+             count(*) FILTER (WHERE form = 'unknown') AS unknown
+      FROM rrp.short_tests GROUP BY tbl, short_test) s
+CROSS JOIN LATERAL (
+    SELECT count(*) AS left_out, sum(v.row_count) AS row_count, count(*) FILTER (WHERE v.row_count = 0) AS unproven,
+           sum(v.broken) AS broken
+    FROM rrp.rules r
+    JOIN rrp.function_rules f ON f.tbl = r.tbl AND f.conname = r.conname
+    CROSS JOIN LATERAL (SELECT array_agg(a.attname::text) AS names FROM pg_attribute a
+                        WHERE a.attrelid = ('rd.' || r.tbl)::regclass AND a.attnum = ANY (r.conkey)) c
+    CROSS JOIN LATERAL rrp.left_out_rule(r.tbl, s.short_test, c.names, r.expr) v
+    WHERE r.tbl = s.tbl
+      AND NOT EXISTS (SELECT 1 FROM rrp.short_tests k WHERE k.tbl = s.tbl AND k.short_test = s.short_test
+                          AND k.test = '(' || f.rule_text || ') IS NOT FALSE')) l
+ORDER BY s.tbl, s.short_test;

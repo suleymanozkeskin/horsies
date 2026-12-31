@@ -753,7 +753,7 @@ fn handler_of_localhost() -> WebHandler {
     WebHandler::new(Arc::new(client), config)
 }
 
-/// The page, a read and a command: a foreign host gets none of them.
+/// A read, the metrics and a command: a foreign host gets none of them.
 #[tokio::test]
 async fn a_request_with_a_foreign_host_or_with_none_is_421_on_every_route() {
     if !OWN_PROCESS.runs_here() {
@@ -764,8 +764,9 @@ async fn a_request_with_a_foreign_host_or_with_none_is_421_on_every_route() {
 
     for host in [Some("rebind.attacker.example:8000"), None] {
         for (request, grant) in [
-            (get_request("/"), PUBLIC),
+            (get_request("/api/nothing"), PUBLIC),
             (get_request("/api/tasks"), ALLOWED),
+            (get_request("/metrics"), ALLOWED),
             (post_request(command, true, "{}"), BOTH),
         ] {
             let path = request.path.clone();
@@ -778,6 +779,39 @@ async fn a_request_with_a_foreign_host_or_with_none_is_421_on_every_route() {
             assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "{path} {host:?}");
             assert_eq!(body["code"], "HOST_NOT_SERVED", "{path} {host:?}");
         }
+    }
+}
+
+/// The page itself: a person reads why, and the answer repeats nothing of the request.
+#[tokio::test]
+async fn the_page_under_a_foreign_host_is_a_421_that_a_person_can_read() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let handler = handler_of_localhost();
+    for path in ["/", "/tasks", "/assets/index.js"] {
+        let request = RequestParts {
+            host: Some("rebind.attacker.example:8000".to_owned()),
+            ..get_request(path)
+        };
+        let parts = handler.handle(request, PUBLIC).await;
+
+        assert_eq!(parts.status, StatusCode::MISDIRECTED_REQUEST, "{path}");
+        assert_eq!(
+            header_texts(&parts, &http::header::CONTENT_TYPE),
+            ["text/html; charset=utf-8"]
+        );
+        let page = std::str::from_utf8(&parts.body).expect("text");
+        for word in [
+            "HOST_NOT_SERVED",
+            "open_to_every_caller",
+            "openToEveryCaller",
+        ] {
+            assert!(page.contains(word), "{word}");
+        }
+        assert!(!page.contains("attacker") && !page.contains("localhost"));
+        let policy = header_texts(&parts, &http::header::CONTENT_SECURITY_POLICY);
+        assert_eq!(policy.len(), 1, "{policy:?}");
     }
 }
 
