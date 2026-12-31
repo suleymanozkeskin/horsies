@@ -72,9 +72,6 @@ The parameter `sslrootcert` names the trusted authorities:
 - Not set: `~/.postgresql/root.crt`. When `verify-ca` or `verify-full` finds no such file, the connection is refused.
 
 ```python
-import os
-from perennial import Database
-
 # DATABASE_URL=postgresql://perennial:<password>@db.example.com/perennial?sslmode=verify-full&sslrootcert=/etc/perennial/ca.pem
 database = Database(url=os.environ["DATABASE_URL"])
 ```
