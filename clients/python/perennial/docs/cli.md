@@ -91,7 +91,7 @@ The cause is `STOP_SIGNAL` or `DRAIN_REQUEST`.
 | 4 | `TRANSIENT_ERROR` | Any transient cause stopped the start or the serve, for example an unreachable database, a deadlock or a serialization conflict. The code in the line tells which. The same command again can succeed. `worker transient error (<CODE>): <detail>` is on stderr. |
 | 5 | `SELF_STOPPED_BY_LIVENESS` | The worker stopped itself before its lease could expire, because its heartbeat failed for `self_stop_after`. |
 | 6 | `MODULE_IMPORT_FAILED` | The import of the app failed. `APP_IMPORT_RAISED: <cause>` is on stderr. |
-| 9 | `DEPLOYMENT_PROBLEM_MAY_CLEAR` | The deployment refused the worker for a cause that can pass with no change of the deployment: `CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `CHILD_SLOT_DEFECTS_REPEATED`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and `DATABASE_SERVER_DISK_FULL`. The same command again can succeed. `worker refused (<CODE>): <detail>` is on stderr. |
+| 9 | `DEPLOYMENT_PROBLEM_MAY_CLEAR` | The deployment refused the worker for a cause that can pass with no change of the deployment: `CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and `DATABASE_SERVER_DISK_FULL`. The same command again can succeed. `worker refused (<CODE>): <detail>` is on stderr. |
 | 64 | `USAGE_INVALID` | The command line is wrong. |
 | 70 | `WORKER_DEFECT` | A defect ended the worker. The same command again can succeed. The traceback and `WORKER_DEFECT: <type>: <text>` are on stderr. |
 
