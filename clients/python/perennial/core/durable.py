@@ -1538,7 +1538,8 @@ def _refusal_of(call: str, raised: Exception) -> PerennialDefect:
     and a value of another type raises an exception of Python. Pure."""
     if not isinstance(raised, PerennialDefect):
         return PerennialDefect(call, f'{type(raised).__name__}: {exception_message(raised)}')
-    if raised.subject.startswith(call):
+    # The subject of an item of a list goes on after the call: `ctx.start_steps, item 3`.
+    if raised.subject == call or raised.subject.startswith(f'{call},'):
         return raised
     return PerennialDefect(call, raised.cause if raised.subject.startswith('ctx.') else str(raised))
 
