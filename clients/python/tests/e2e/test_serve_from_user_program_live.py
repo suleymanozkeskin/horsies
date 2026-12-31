@@ -4,6 +4,7 @@ that runs the program again with the interpreter options and the arguments of th
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import os
 import pathlib
@@ -131,6 +132,19 @@ async def test_a_program_started_with_dash_m_runs_again_as_a_module_in_each_chil
     for facts in found.values():
         assert facts.main_module == module, facts
         assert facts.argv[1:] == ['first', '--flag'], facts
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_stop_handler_of_the_program_runs_during_serve_and_after_it(db_url: str, tmp_path: pathlib.Path) -> None:
+    async with _program_worker([str(_PROGRAMS / 'serve_beside_a_host_handler.py')], db_url, tmp_path) as worker:
+        async with _producer(serve_tasks.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app, timeout_s=60)
+        worker.send_signal(signal.SIGTERM)
+        ended = await asyncio.to_thread(worker.wait, _STOP_SECONDS)
+    said = (tmp_path / 'out.log').read_text()
+    assert ended == 0, (said, (tmp_path / 'err.log').read_text()[-3000:])
+    assert 'served: True, stops of the host during: 1, after: 1' in said, said
 
 
 _OWN_PROGRAM = 'from tests.e2e.serve_programs.serve_blocking_script import main\nraise SystemExit(main())\n'

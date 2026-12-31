@@ -1,4 +1,4 @@
-"""The native encoder holds each value that it still has to write, and the module tells the interpreter that it needs the GIL."""
+"""The native encoder holds each value that it still has to write, a type plan takes only a class as the class of a dataclass, and the module tells the interpreter that it needs the GIL."""
 
 from __future__ import annotations
 
@@ -7,11 +7,13 @@ import os
 import pathlib
 import subprocess
 import sys
+from dataclasses import dataclass
 from typing import Final
 
 import pytest
 
 import perennial._core as _core
+from perennial.core import codec_plan
 
 _PY_CLIENT_DIR: Final = pathlib.Path(__file__).resolve().parents[2]
 
@@ -86,6 +88,27 @@ def test_a_zone_that_changes_the_record_during_its_encode_frees_no_value_that_th
     assert ended.returncode == 0, ended.stderr
     note = '-'.join(['the first note'] * 3)
     assert ended.stdout.strip() == f'{{"at":{written},"note":"{note}"}}'
+
+
+@dataclass
+class _Point:
+    x: int
+
+
+def test_a_type_plan_refuses_a_dataclass_whose_class_is_not_a_class() -> None:
+    # The descriptors that the package gives the native plan, with an instance in the place of the class.
+    # `dataclasses.is_dataclass` is true for both, and the native plan reads the type slots of that object.
+    builder = codec_plan._PlanBuilder()  # pyright: ignore[reportPrivateUsage]  # SAFETY: the package has no public name for the descriptors of a plan
+    root = builder.compile(_Point)
+    builder.finish()
+    descriptor = builder.nodes[root]
+    assert descriptor['kind'] == 'dataclass'
+    # The native plan reads the type slots only for a plain class.
+    assert descriptor['plain_dict_access'] is True
+    descriptor['cls'] = _Point(1)
+    helpers = codec_plan._codec_helpers()  # pyright: ignore[reportPrivateUsage]  # SAFETY: the package has no public name for the helpers of a plan
+    with pytest.raises(TypeError):
+        _core.TypePlan(builder.nodes, root, helpers, False, False)
 
 
 class _ModuleSlot(ctypes.Structure):

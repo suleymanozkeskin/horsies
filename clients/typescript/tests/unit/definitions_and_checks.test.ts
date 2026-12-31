@@ -14,6 +14,7 @@ import {
   definePublishedValue,
   defineSignal,
   defineTask,
+  RunDeadline,
   SUPPORTED_EXECUTION_KINDS,
   Definitions,
   Duration,
@@ -213,7 +214,7 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
       version: 1,
       input: h.stepEndHookInput(baseTask), output: h.none(),
       execution: "SHARED_ASYNC", queue: defaultQueue,
-      deadline: Duration.minutes(5),
+      deadline: RunDeadline.after(Duration.minutes(5)),
       retention: Retention.days(7),
     });
 
@@ -237,7 +238,7 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
       version: 1,
       input: h.object({ id: h.string() }), output: h.object({ done: h.bool() }),
       execution: "SHARED_ASYNC", queue: defaultQueue,
-      deadline: Duration.minutes(10),
+      deadline: RunDeadline.after(Duration.minutes(10)),
       retention: Retention.days(7),
       otherTargets: [taskDef],
     });
@@ -249,7 +250,7 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
       version: 1,
       input: h.object({ id: h.string() }), output: h.object({ done: h.bool() }),
       execution: "SHARED_ASYNC", queue: defaultQueue,
-      deadline: Duration.minutes(10),
+      deadline: RunDeadline.after(Duration.minutes(10)),
       retention: Retention.days(7),
       otherTargets: [taskDef],
     });
@@ -523,7 +524,7 @@ describe("check(definitions) static verification", () => {
       input: h.object({ tenantId: h.string(), orderId: h.string() }),
         output: h.object({ ok: h.bool() }),
       execution: "SHARED_ASYNC", queue: defaultQueue,
-      deadline: Duration.minutes(10),
+      deadline: RunDeadline.after(Duration.minutes(10)),
       retention: Retention.days(7),
       signals: [sig],
       published: [progress],
@@ -537,7 +538,7 @@ describe("check(definitions) static verification", () => {
       input: h.object({ tenantId: h.string(), orderId: h.string() }),
         output: h.object({ ok: h.bool() }),
       execution: "SHARED_ASYNC", queue: defaultQueue,
-      deadline: Duration.minutes(10),
+      deadline: RunDeadline.after(Duration.minutes(10)),
       retention: Retention.days(7),
       otherTargets: [workerTask],
     });
@@ -593,7 +594,7 @@ describe("check(definitions) static verification", () => {
       version: 1,
       input: h.none(), output: h.none(),
       execution: "SHARED_ASYNC", queue: defaultQueue,
-      deadline: Duration.minutes(5),
+      deadline: RunDeadline.after(Duration.minutes(5)),
       retention: Retention.days(7),
     });
 
@@ -602,7 +603,7 @@ describe("check(definitions) static verification", () => {
       version: 1,
       input: h.none(), output: h.none(),
       execution: "SHARED_ASYNC", queue: defaultQueue,
-      deadline: Duration.minutes(5),
+      deadline: RunDeadline.after(Duration.minutes(5)),
       retention: Retention.days(7),
     });
 
@@ -666,7 +667,7 @@ describe("check(definitions) static verification", () => {
       output: h.none(),
       execution: "SHARED_ASYNC",
       queue: defaultQueue,
-      deadline: Duration.minutes(1),
+      deadline: RunDeadline.after(Duration.minutes(1)),
       retention: Retention.days(1),
     });
 
@@ -705,7 +706,7 @@ describe("check(definitions) static verification", () => {
       version: 1,
       input: h.none(), output: h.none(),
       execution: "SHARED_ASYNC", queue: defaultQueue,
-      deadline: Duration.milliseconds(0),
+      deadline: RunDeadline.after(Duration.milliseconds(0)),
       retention: Retention.days(7),
     });
 
@@ -886,7 +887,7 @@ describe("check(definitions) static verification", () => {
       version: 1,
       input: h.object({ id: h.string() }), output: h.object({ done: h.bool() }),
       execution: "SHARED_ASYNC", queue: defaultQueue,
-      deadline: Duration.minutes(5),
+      deadline: RunDeadline.after(Duration.minutes(5)),
       retention: Retention.days(7),
     });
 
@@ -921,7 +922,7 @@ describe("check(definitions) static verification", () => {
       version: 1,
       input: h.object({ id: h.string() }), output: h.object({ done: h.bool() }),
       execution: "SHARED_ASYNC", queue: defaultQueue,
-      deadline: Duration.minutes(5),
+      deadline: RunDeadline.after(Duration.minutes(5)),
       retention: Retention.days(7),
     });
 
@@ -954,7 +955,7 @@ describe("check(definitions) static verification", () => {
       version: 1,
       input: h.object({ id: h.string() }), output: h.object({ done: h.bool() }),
       execution: "SHARED_ASYNC", queue: defaultQueue,
-      deadline: Duration.minutes(5),
+      deadline: RunDeadline.after(Duration.minutes(5)),
       retention: Retention.days(7),
     });
 
@@ -987,7 +988,7 @@ describe("check(definitions) static verification", () => {
       version: 1,
       execution: "SHARED_ASYNC",
       queue: defaultQueue,
-      deadline: Duration.minutes(5),
+      deadline: RunDeadline.after(Duration.minutes(5)),
       retention: Retention.days(7),
     } as const;
 
@@ -1120,7 +1121,7 @@ describe("check(definitions) static verification", () => {
       version: 1,
       input: h.none(), output: h.none(),
       execution: "SHARED_ASYNC", queue: defaultQueue,
-      deadline: Duration.minutes(5),
+      deadline: RunDeadline.after(Duration.minutes(5)),
       retention: Retention.days(7),
       runLimit: sharedLimit,
       otherTargets: [limitedTask],
@@ -1137,7 +1138,7 @@ describe("check(definitions) static verification", () => {
     assert.ok(res.error.problems.some((p) => p.code === "RUN_LIMIT_WAIT_CYCLE"));
   });
 
-  it("reports LIMITED_WORKFLOW_WITHOUT_DEADLINE when a workflow has a WAIT run limit and deadline: null", () => {
+  it("reports LIMITED_WORKFLOW_WITHOUT_DEADLINE when a workflow has a WAIT run limit and RunDeadline.NO_DEADLINE", () => {
     const waitLimit = RunLimit("wf_wait_limit", { initialMaxOpen: 2, whenFull: "WAIT" });
 
     const unlimitedDeadlineWf = defineDurableFunction({
@@ -1145,7 +1146,7 @@ describe("check(definitions) static verification", () => {
       version: 1,
       input: h.none(), output: h.none(),
       execution: "SHARED_ASYNC", queue: defaultQueue,
-      deadline: null,
+      deadline: RunDeadline.NO_DEADLINE,
       retention: Retention.days(7),
       runLimit: waitLimit,
     });
@@ -1166,7 +1167,7 @@ describe("check(definitions) static verification", () => {
       version: 1,
       input: h.none(), output: h.none(),
       execution: "SHARED_THREAD", queue: defaultQueue,
-      deadline: Duration.minutes(5),
+      deadline: RunDeadline.after(Duration.minutes(5)),
       retention: Retention.days(7),
     });
 
@@ -1237,7 +1238,7 @@ describe("check(definitions) static verification", () => {
       output: h.object({ done: h.bool() }),
       execution: "SHARED_ASYNC",
       queue: defaultQueue,
-      deadline: Duration.minutes(5),
+      deadline: RunDeadline.after(Duration.minutes(5)),
       retention: Retention.days(7),
     });
 

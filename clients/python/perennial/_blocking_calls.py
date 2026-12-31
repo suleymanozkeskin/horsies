@@ -10,8 +10,6 @@ from __future__ import annotations
 import asyncio
 import functools
 import inspect
-import signal as _signal_mod
-from types import FrameType
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from types import TracebackType
@@ -19,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal, Never, Protocol, Self, cast, fin
 from zoneinfo import ZoneInfo
 
 import perennial._core as _core
+from perennial._definitions import _NOT_SET, _NotSetType
 from perennial._outcome_support import track_if_failed
 from perennial._catalog import wire_ops as wo
 from perennial._outcomes import (
@@ -153,8 +152,10 @@ from perennial.core.held_calls import (
     decode_start_in_caller_reply,
 )
 from perennial.core.telemetry import get_producer_metrics
+from perennial.core.stop_choices import cancel_scope_text, running_steps_text
 from perennial.core.text_refusal import text_refusal
 from perennial.core.wire_sends import (
+    start_deadline,
     build_refused_in_caller_call,
     build_rerun_call,
     build_rerun_in_caller_call,
@@ -498,17 +499,17 @@ class NoWaitApp:
         )
 
     @overload
-    def start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> NoWaitStartOutcome[DurableRunRef[In, T, E]]: ...
+    def start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> NoWaitStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    def start[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> NoWaitStartOutcome[GraphRunRef[In, T]]: ...
+    def start[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> NoWaitStartOutcome[GraphRunRef[In, T]]: ...
 
     def start(
         self,
         workflow: WorkflowDefinition,
         input: Any,
         *,
-        deadline: timedelta | None = None,
+        deadline: timedelta | _NotSetType = _NOT_SET,
         delay: timedelta | datetime | None = None,
         priority: int | None = None,
         retention: Retention | None = None,
@@ -516,23 +517,23 @@ class NoWaitApp:
         return _run_start_sync(
             self._core,
             workflow,
-            build_start_workflow_call(workflow, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention),
+            build_start_workflow_call(workflow, input, key=None, deadline=start_deadline(CallName.START.value, deadline), delay=delay, priority=priority, retention=retention),
             NotStarted,
             _decoder(decode_start_workflow_reply, workflow, keyed=False),
         )
 
     @overload
-    def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> NoWaitKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
+    def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> NoWaitKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> NoWaitKeyedStartOutcome[GraphRunRef[In, T]]: ...
+    def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> NoWaitKeyedStartOutcome[GraphRunRef[In, T]]: ...
 
     def start_keyed(
         self,
         workflow: WorkflowDefinition,
         input: Any,
         *,
-        key: Once, deadline: timedelta | None = None,
+        key: Once, deadline: timedelta | _NotSetType = _NOT_SET,
         delay: timedelta | datetime | None = None,
         priority: int | None = None,
         retention: Retention | None = None,
@@ -540,7 +541,7 @@ class NoWaitApp:
         return _run_start_sync(
             self._core,
             workflow,
-            build_start_workflow_call(workflow, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention),
+            build_start_workflow_call(workflow, input, key=key, deadline=start_deadline(CallName.START.value, deadline), delay=delay, priority=priority, retention=retention),
             NotStarted,
             _decoder(decode_start_workflow_reply, workflow, keyed=True),
         )
@@ -750,9 +751,7 @@ class NoWaitApp:
         if isinstance(run, TaskRunRef):
             if scope is None:
                 raise PerennialDefect('cancel', 'the cancel of a task run must name its `scope`')
-            task_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
-                'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
-            )
+            task_scope = cancel_scope_text(scope, 'cancel')
             meta, values = wo.encode_cancel_task_run(
                 wo.CancelTaskRunReq(run=run.id._uuid, expected=run._task_name or None, scope=task_scope, reason=reason)
             )
@@ -760,11 +759,7 @@ class NoWaitApp:
             return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_task_run_answer)
         if running_steps is None:
             raise PerennialDefect('cancel', 'the cancel of a workflow run must name its `running_steps`')
-        steps: Literal['STOP_RUNNING_STEPS', 'LET_RUNNING_STEPS_FINISH'] = (
-            'LET_RUNNING_STEPS_FINISH'
-            if running_steps is RunningSteps.LET_RUNNING_STEPS_FINISH
-            else 'STOP_RUNNING_STEPS'
-        )
+        steps = running_steps_text(running_steps, 'cancel')
         meta, values = wo.encode_cancel_workflow_run(
             wo.CancelWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, form=form_of_ref(run), running_steps=steps, reason=reason)
         )
@@ -807,9 +802,7 @@ class NoWaitApp:
         refused_reason = text_refusal(CallName.FAIL_WORKFLOW_RUN, 'reason', reason)
         if refused_reason is not None:
             return NotApplied(cast('Any', refused_reason))
-        steps: Literal['STOP_RUNNING_STEPS', 'LET_RUNNING_STEPS_FINISH'] = (
-            'LET_RUNNING_STEPS_FINISH' if running_steps is RunningSteps.LET_RUNNING_STEPS_FINISH else 'STOP_RUNNING_STEPS'
-        )
+        steps = running_steps_text(running_steps, 'fail')
         meta, values = wo.encode_fail_workflow_run(
             wo.FailWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, form=form_of_ref(run), running_steps=steps, reason=reason)
         )
@@ -1039,17 +1032,17 @@ class Perennial(NoWaitApp):
         )
 
     @overload
-    def start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> StartOutcome[DurableRunRef[In, T, E]]: ...
+    def start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> StartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    def start[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> StartOutcome[GraphRunRef[In, T]]: ...
+    def start[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> StartOutcome[GraphRunRef[In, T]]: ...
 
     def start(
         self,
         workflow: WorkflowDefinition,
         input: Any,
         *,
-        deadline: timedelta | None = None,
+        deadline: timedelta | _NotSetType = _NOT_SET,
         delay: timedelta | datetime | None = None,
         priority: int | None = None,
         retention: Retention | None = None,
@@ -1057,23 +1050,23 @@ class Perennial(NoWaitApp):
         return _run_start_sync(
             self._core,
             workflow,
-            build_start_workflow_call(workflow, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention),
+            build_start_workflow_call(workflow, input, key=None, deadline=start_deadline(CallName.START.value, deadline), delay=delay, priority=priority, retention=retention),
             NotStarted,
             _decoder(decode_start_workflow_reply, workflow, keyed=False),
         )
 
     @overload
-    def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> KeyedStartOutcome[DurableRunRef[In, T, E]]: ...
+    def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> KeyedStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> KeyedStartOutcome[GraphRunRef[In, T]]: ...
+    def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> KeyedStartOutcome[GraphRunRef[In, T]]: ...
 
     def start_keyed(
         self,
         workflow: WorkflowDefinition,
         input: Any,
         *,
-        key: Once, deadline: timedelta | None = None,
+        key: Once, deadline: timedelta | _NotSetType = _NOT_SET,
         delay: timedelta | datetime | None = None,
         priority: int | None = None,
         retention: Retention | None = None,
@@ -1081,7 +1074,7 @@ class Perennial(NoWaitApp):
         return _run_start_sync(
             self._core,
             workflow,
-            build_start_workflow_call(workflow, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention),
+            build_start_workflow_call(workflow, input, key=key, deadline=start_deadline(CallName.START.value, deadline), delay=delay, priority=priority, retention=retention),
             NotStarted,
             _decoder(decode_start_workflow_reply, workflow, keyed=True),
         )
@@ -1576,9 +1569,7 @@ class Perennial(NoWaitApp):
         if isinstance(run, TaskRunRef):
             if scope is None:
                 raise PerennialDefect('cancel', 'the cancel of a task run must name its `scope`')
-            task_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
-                'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
-            )
+            task_scope = cancel_scope_text(scope, 'cancel')
             meta, values = wo.encode_cancel_task_run(
                 wo.CancelTaskRunReq(run=run.id._uuid, expected=run._task_name or None, scope=task_scope, reason=reason)
             )
@@ -1586,11 +1577,7 @@ class Perennial(NoWaitApp):
             return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_task_run_answer)
         if running_steps is None:
             raise PerennialDefect('cancel', 'the cancel of a workflow run must name its `running_steps`')
-        steps: Literal['STOP_RUNNING_STEPS', 'LET_RUNNING_STEPS_FINISH'] = (
-            'LET_RUNNING_STEPS_FINISH'
-            if running_steps is RunningSteps.LET_RUNNING_STEPS_FINISH
-            else 'STOP_RUNNING_STEPS'
-        )
+        steps = running_steps_text(running_steps, 'cancel')
         meta, values = wo.encode_cancel_workflow_run(
             wo.CancelWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, form=form_of_ref(run), running_steps=steps, reason=reason)
         )
@@ -1636,9 +1623,7 @@ class Perennial(NoWaitApp):
         refused_reason = text_refusal(CallName.FAIL_WORKFLOW_RUN, 'reason', reason)
         if refused_reason is not None:
             return NotApplied(cast('Any', refused_reason))
-        steps: Literal['STOP_RUNNING_STEPS', 'LET_RUNNING_STEPS_FINISH'] = (
-            'LET_RUNNING_STEPS_FINISH' if running_steps is RunningSteps.LET_RUNNING_STEPS_FINISH else 'STOP_RUNNING_STEPS'
-        )
+        steps = running_steps_text(running_steps, 'fail')
         meta, values = wo.encode_fail_workflow_run(
             wo.FailWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, form=form_of_ref(run), running_steps=steps, reason=reason)
         )
@@ -1679,32 +1664,15 @@ class Perennial(NoWaitApp):
         from perennial._app import decode_serve_outcome
         from perennial._outcomes import Err as _Err
         from perennial.core.worker.child_entry import enter_serve_blocking, the_one_serve_of_this_process
+        from perennial.core.worker.stop_signals import stop_signals_go_to
 
         with the_one_serve_of_this_process():
             refused = enter_serve_blocking(self, has_worker=self._worker is not None)
             if refused is not None:
                 return _Err(refused)
             stop_signal = _core.CoreStopSignal()
-            previous: list[tuple[int, Any]] = []
-
-            def _on_stop(_signum: int, _frame: FrameType | None) -> None:
-                stop_signal.trigger()
-
-            for sig in (_signal_mod.SIGINT, _signal_mod.SIGTERM):
-                try:
-                    previous.append((sig, _signal_mod.signal(sig, _on_stop)))
-                # kein-slop: ignore[no-swallowed-failure] -- a thread that is not the main thread cannot install a signal handler: the default disposition stays and `serve` still ends by its stop signal
-                except (ValueError, OSError):
-                    pass
-            try:
+            with stop_signals_go_to(stop_signal):
                 raw = self._core.serve_blocking(stop_signal)
-            finally:
-                for sig, handler in previous:
-                    try:
-                        _signal_mod.signal(sig, handler)
-                    # kein-slop: ignore[no-swallowed-failure] -- the same thread installed the handler above; a refusal leaves the handler of this serve call in place and the process is ending its serve
-                    except (ValueError, OSError):
-                        pass
             return decode_serve_outcome(raw)
 
 
@@ -1739,24 +1707,24 @@ class CallsNow:
         )
 
     @overload
-    def start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxStartOutcome[DurableRunRef[In, T, E]]: ...
+    def start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    def start[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxStartOutcome[GraphRunRef[In, T]]: ...
+    def start[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxStartOutcome[GraphRunRef[In, T]]: ...
 
     def start(
         self,
         workflow: WorkflowDefinition,
         input: Any,
         *,
-        deadline: timedelta | None = None,
+        deadline: timedelta | _NotSetType = _NOT_SET,
         delay: timedelta | datetime | None = None,
         priority: int | None = None,
         retention: Retention | None = None,
     ) -> Any:
         return self._calls.run(
             CallName.START,
-            build_start_in_caller_call(self._calls.database, workflow, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention),
+            build_start_in_caller_call(self._calls.database, workflow, input, key=None, deadline=start_deadline(CallName.START.value, deadline), delay=delay, priority=priority, retention=retention),
             NotStarted,
             _decoder(decode_start_in_caller_reply, workflow, keyed=False),
         )
@@ -1823,24 +1791,24 @@ class CallsAfterCommit:
         )
 
     @overload
-    def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
+    def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxKeyedStartOutcome[GraphRunRef[In, T]]: ...
+    def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxKeyedStartOutcome[GraphRunRef[In, T]]: ...
 
     def start_keyed(
         self,
         workflow: WorkflowDefinition,
         input: Any,
         *,
-        key: Once, deadline: timedelta | None = None,
+        key: Once, deadline: timedelta | _NotSetType = _NOT_SET,
         delay: timedelta | datetime | None = None,
         priority: int | None = None,
         retention: Retention | None = None,
     ) -> Any:
         return self._calls.run(
             CallName.START,
-            build_start_in_caller_call(self._calls.database, workflow, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention),
+            build_start_in_caller_call(self._calls.database, workflow, input, key=key, deadline=start_deadline(CallName.START.value, deadline), delay=delay, priority=priority, retention=retention),
             NotStarted,
             _decoder(decode_start_in_caller_reply, workflow, keyed=True),
         )
@@ -2018,47 +1986,47 @@ class OutboxCallsAfterCommit:
         )
 
     @overload
-    def start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> OutboxStartOutcome[DurableRunRef[In, T, E]]: ...
+    def start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> OutboxStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    def start[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> OutboxStartOutcome[GraphRunRef[In, T]]: ...
+    def start[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> OutboxStartOutcome[GraphRunRef[In, T]]: ...
 
     def start(
         self,
         workflow: WorkflowDefinition,
         input: Any,
         *,
-        deadline: timedelta | None = None,
+        deadline: timedelta | _NotSetType = _NOT_SET,
         delay: timedelta | datetime | None = None,
         priority: int | None = None,
         retention: Retention | None = None,
     ) -> Any:
         return self._calls.run(
             CallName.START,
-            build_start_in_caller_call(self._calls.database, workflow, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention),
+            build_start_in_caller_call(self._calls.database, workflow, input, key=None, deadline=start_deadline(CallName.START.value, deadline), delay=delay, priority=priority, retention=retention),
             NotStarted,
             _decoder(decode_start_in_caller_reply, workflow, keyed=False),
         )
 
     @overload
-    def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> OutboxKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
+    def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> OutboxKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> OutboxKeyedStartOutcome[GraphRunRef[In, T]]: ...
+    def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> OutboxKeyedStartOutcome[GraphRunRef[In, T]]: ...
 
     def start_keyed(
         self,
         workflow: WorkflowDefinition,
         input: Any,
         *,
-        key: Once, deadline: timedelta | None = None,
+        key: Once, deadline: timedelta | _NotSetType = _NOT_SET,
         delay: timedelta | datetime | None = None,
         priority: int | None = None,
         retention: Retention | None = None,
     ) -> Any:
         return self._calls.run(
             CallName.START,
-            build_start_in_caller_call(self._calls.database, workflow, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention),
+            build_start_in_caller_call(self._calls.database, workflow, input, key=key, deadline=start_deadline(CallName.START.value, deadline), delay=delay, priority=priority, retention=retention),
             NotStarted,
             _decoder(decode_start_in_caller_reply, workflow, keyed=True),
         )

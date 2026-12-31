@@ -10,6 +10,7 @@ import {
   Duration,
   Retention,
   Retry,
+  RunDeadline,
   TestRuntime,
   defineDurableFunction,
   defineTask,
@@ -36,7 +37,7 @@ const FAILED_STEP_FLOW = defineDurableFunction({
   input: h.none(),
   output: h.none(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
   otherTargets: [FAILED_STEP_TASK],
 });

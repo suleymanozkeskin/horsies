@@ -34,7 +34,7 @@ def _graph(
         name,
         version=1,
         **_WF_EXEC,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=_RET,
         check_inputs=check_inputs,
     )(builder)
@@ -146,7 +146,7 @@ def test_a_graph_node_with_a_node_outcome_check_input_passes_and_a_wrong_inner_v
         'pt_outcome_pass_through',
         version=1,
         **_WF_EXEC,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=_RET,
         check_inputs=(ErrorText(outcome=perennial.Completed(1)),),
     )
@@ -158,7 +158,7 @@ def test_a_graph_node_with_a_node_outcome_check_input_passes_and_a_wrong_inner_v
         'pt_outcome_wired',
         version=1,
         **_WF_EXEC,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=_RET,
         check_inputs=(Num(n=1),),
     )
@@ -174,7 +174,7 @@ def test_a_graph_node_with_a_node_outcome_check_input_passes_and_a_wrong_inner_v
         'pt_outcome_wrong_inner',
         version=1,
         **_WF_EXEC,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=_RET,
         check_inputs=(Num(n=1),),
     )

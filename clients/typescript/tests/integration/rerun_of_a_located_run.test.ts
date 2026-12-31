@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { Definitions, Queue, TestRuntime, defineDurableFunction, h, implement, ok, ignore } from "../../perennial/src/index.ts";
+import { Definitions, Queue, RunDeadline, TestRuntime, defineDurableFunction, h, implement, ok, ignore } from "../../perennial/src/index.ts";
 import { assertKind, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -13,7 +13,7 @@ const flow = defineDurableFunction({
   input: h.none(),
   output: h.none(),
   execution: "SHARED_ASYNC",
-  deadline: null,
+  deadline: RunDeadline.NO_DEADLINE,
   queue: Queue("located_rerun_q", { priority: 50 }),
 });
 

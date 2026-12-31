@@ -47,6 +47,7 @@ use crate::broker::core_rows::{
 };
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
+use crate::broker::registries::WorkerRegistration;
 use crate::broker::terminalization::{lock_entries_of_several_ends, RunKey};
 use crate::history::ddl::classes::class_partition_name;
 use crate::history::ddl::runtime_names::period_leaf_name;
@@ -464,7 +465,8 @@ pub struct ClaimRouteInput {
 /// Parameters for one [`claim_attempts`] transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimAttemptsRequest {
-    pub worker_id: i32,
+    /// The worker that claims. A registration that the database lost claims nothing.
+    pub registration: WorkerRegistration,
     pub routes: Vec<ClaimRouteInput>,
     pub limit: ClaimLimit,
     pub lease: Duration,
@@ -617,7 +619,8 @@ pub struct WakeUpClaimRouteInput {
 /// Parameters for one [`claim_wake_ups`] transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimWakeUpsRequest {
-    pub worker_id: i32,
+    /// The worker that claims. A registration that the database lost claims nothing.
+    pub registration: WorkerRegistration,
     pub routes: Vec<WakeUpClaimRouteInput>,
     pub limit: ClaimLimit,
     /// The runs whose earlier wake-up the claiming worker still holds (on a

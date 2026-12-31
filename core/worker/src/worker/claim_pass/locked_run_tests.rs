@@ -24,6 +24,7 @@ use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use perennial_core_store::broker::claims::ClaimWakeUpsRequest;
 use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::workflow_engine::unbegun_wake_up::{
     give_back_unbegun_wake_up, WakeUpReleaseOutcome,
 };
@@ -38,7 +39,7 @@ const GIVEN_BACK_FOR: Duration = Duration::from_secs(3_600);
 
 async fn wake_up_pass(h: &GraphTestHarness) -> WakeUpClaimPassOutcome {
     let request = ClaimWakeUpsRequest {
-        worker_id: h.ids.worker_id,
+        registration: registration_of(&h.pool, h.ids.worker_id).await,
         routes: h.all_wake_up_routes(),
         limit: ClaimLimit::from_constant(16),
         runs_held_by_worker: Vec::new(),

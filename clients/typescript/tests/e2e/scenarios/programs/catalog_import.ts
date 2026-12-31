@@ -24,6 +24,7 @@ import {
   ignore,
   implement,
   ok,
+  RunDeadline,
   valuesOf,
   type Attempt,
   type Definitions as DefinitionsType,
@@ -241,7 +242,7 @@ export function program(mode: Mode): Program {
     input: h.object({ sku: h.string() }),
     output: h.object({ sku: h.string(), text: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -251,7 +252,7 @@ export function program(mode: Mode): Program {
     input: h.object({ label: h.string(), count: h.int() }),
     output: h.object({ label: h.string(), parts: h.array(h.int()) }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -261,7 +262,7 @@ export function program(mode: Mode): Program {
     input: h.object({ label: h.string(), count: h.int() }),
     output: h.object({ label: h.string(), parts: h.array(h.int()) }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -281,7 +282,7 @@ export function program(mode: Mode): Program {
     input: h.object({ sku: h.string() }),
     output: h.object({ sku: h.string(), text: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [FrontierSignal],
   });
@@ -292,7 +293,7 @@ export function program(mode: Mode): Program {
     input: h.object({ sku: h.string() }),
     output: h.object({ sku: h.string(), text: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [FrontierSignal],
   });
@@ -307,7 +308,7 @@ export function program(mode: Mode): Program {
       sharded: h.object({ label: h.string(), parts: h.array(h.int()) }),
     }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -321,7 +322,7 @@ export function program(mode: Mode): Program {
       item: h.object({ sku: h.string(), text: h.string() }),
     }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

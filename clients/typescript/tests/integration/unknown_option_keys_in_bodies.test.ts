@@ -5,7 +5,7 @@ import { test } from "node:test";
 
 import { Client } from "pg";
 
-import { Definitions, defineDurableFunction, defineTask, Duration, h, ignore, implement, ok, TestRuntime } from "../../perennial/src/index.ts";
+import { Definitions, defineDurableFunction, defineTask, Duration, h, ignore, implement, ok, RunDeadline, TestRuntime } from "../../perennial/src/index.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const work = defineTask({ name: "keys_work", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(10) });
@@ -28,7 +28,7 @@ const sender = defineDurableFunction({
   name: "keys_body_send",
   version: 1,
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   input: h.int(),
   output: h.string(),
   otherTargets: [work],
@@ -38,7 +38,7 @@ const stepper = defineDurableFunction({
   name: "keys_body_step",
   version: 1,
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   input: h.int(),
   output: h.int(),
   otherTargets: [work],

@@ -120,7 +120,7 @@ def test_signal_or_start_takes_receiver_retention_from_core_answer() -> None:
         'sos_ret_receiver',
         version=1,
         execution=perennial.Execution.SHARED,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         signals=(_Ping,),
     )
     async def _receiver(ctx: perennial.AsyncWorkflowContext, inp: int) -> perennial.WorkflowResult[int]:

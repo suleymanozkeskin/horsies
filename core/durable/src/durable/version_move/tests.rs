@@ -43,6 +43,7 @@ use perennial_core_store::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, CommandRefusal,
     CommandValidationError, WorkflowRunCommand, WorkflowRunCommandAction,
@@ -1249,7 +1250,7 @@ async fn a_move_that_is_cleared_after_the_claim_gives_the_wake_up_back_to_versio
     let run = h.start_graph("dur.mv", 1, b"{}").await;
     let _recorded = move_to(&h, run, 2).await.expect("recorded");
     let claim = ClaimWakeUpsRequest {
-        worker_id: h.ids.worker_id,
+        registration: registration_of(&h.pool, h.ids.worker_id).await,
         routes: h.all_wake_up_routes(),
         limit: ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),

@@ -37,6 +37,7 @@ import {
   passedUp,
   Retention,
   Retry,
+  RunDeadline,
   type TaskResult,
   type WorkflowResult,
 } from "perennial-engine";
@@ -62,7 +63,7 @@ export const settleOrder = defineDurableFunction({
   output: h.object({ receipt: h.string(), settledAfterHours: h.int() }),
   errors: [GatewayDown],
   execution: "SHARED_ASYNC",
-  deadline: Duration.days(2),
+  deadline: RunDeadline.after(Duration.days(2)),
   retention: Retention.days(1),
 });
 
@@ -171,8 +172,8 @@ The test proves five behaviours in one run:
 | `clock.now()` | Reads the database clock. |
 | `withBody(task, standIn)` | Runs `standIn` in place of the body of `task` in this runtime. A database step task takes a stand-in with `(tx, input)`. |
 | `crashAt(point)` | The next engine pass that reaches `point` dies there. The runtime recovers as a new worker would. |
-| `loseNextReply(call)` | The next call of that name commits and its reply is lost once. The call repeats itself, so the app sees the success. |
-| `loseReplyUntilGiveUp(call)` | The next call of that name commits and the reply of every try is lost until the bound of `giveUpAfter` passes. The app sees the `MAYBE_...` outcome with a `LostReply`. |
+| `loseNextReply(call)` | The next call of that name commits and its reply is lost once. The call repeats itself, so the app sees the success. This holds for a call of the app of the runtime. A call of an attempt answers its lost reply form, and a call in your own transaction gives `CALLER_TRANSACTION_FAILED`. |
+| `loseReplyUntilGiveUp(call)` | The next call of that name commits and the reply of every try is lost until the bound of `giveUpAfter` passes. The app sees the `MAYBE_...` outcome with a `LostReply` for a write, and the transient error of a read. |
 | `loseWorker()` | The worker of this process dies with its claims. The next step recovers as a new worker would. |
 
 A jump over more than one due time is an outage of the fleet: nothing ran between, and the next step sees every time as passed. A jump of three hours over a wait of one hour and a run deadline of two hours ends the run by its deadline. To see each time answered in its turn, move the clock in parts and run the due items after each part.

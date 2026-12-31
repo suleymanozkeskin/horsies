@@ -36,7 +36,7 @@ class Raced:
 
 
 @perennial.durable_function(
-    'unfinished_sleeper', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(days=2), retention=WEEK
+    'unfinished_sleeper', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(days=2)), retention=WEEK
 )
 async def sleeper(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:
     await ctx.sleep(timedelta(days=1))
@@ -66,7 +66,7 @@ def _child_end(
 
 
 @perennial.durable_function(
-    'unfinished_race', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(days=2), retention=WEEK
+    'unfinished_race', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(days=2)), retention=WEEK
 )
 async def race(ctx: perennial.AsyncWorkflowContext, value: Race) -> perennial.WorkflowResult[Raced]:
     """A child that sleeps for a day loses against a step, or against the time bound."""
@@ -85,7 +85,7 @@ async def race(ctx: perennial.AsyncWorkflowContext, value: Race) -> perennial.Wo
 
 
 @perennial.durable_function(
-    'unfinished_race_blocking', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(days=2), retention=WEEK
+    'unfinished_race_blocking', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(days=2)), retention=WEEK
 )
 def race_blocking(ctx: perennial.WorkflowContext, value: Race) -> perennial.WorkflowResult[Raced]:
     child = ctx.start_child(sleeper, 1, when_parent_ends=perennial.ChildAtParentEnd.CANCEL)

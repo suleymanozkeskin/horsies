@@ -77,7 +77,7 @@ async def _step(tx: perennial.AsyncCallerTransaction, how: RefusedStep) -> peren
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_QUEUE,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=WEEK,
 )
 async def _flow(ctx: perennial.AsyncWorkflowContext, how: RefusedStep) -> perennial.WorkflowResult[list[str]]:

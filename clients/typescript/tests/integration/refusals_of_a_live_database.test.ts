@@ -22,6 +22,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunDeadline,
   RunFilter,
   RunLimit,
   SchedulePattern,
@@ -106,7 +107,7 @@ const STAGES = defineDurableFunction({
   input: h.object({ label: h.string() }),
   output: h.object({ label: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.days(1),
+  deadline: RunDeadline.after(Duration.days(1)),
   retention: Retention.days(7),
   signals: [GO],
   published: [FIRST, SECOND],
@@ -118,7 +119,7 @@ const ONE_NODE = defineGraph({
   input: h.object({ label: h.string() }),
   output: h.object({ label: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.days(1),
+  deadline: RunDeadline.after(Duration.days(1)),
   retention: Retention.days(7),
 });
 

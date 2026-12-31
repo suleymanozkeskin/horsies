@@ -13,6 +13,7 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type GraphDefinition,
+  RunDeadline,
   type TaskDefinition,
 } from "../../../../perennial/src/index.ts";
 
@@ -82,7 +83,7 @@ export function program(mode: Mode): Program {
     input: h.object({ label: h.string() }),
     output: h.object({ stage: h.string(), label: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -92,7 +93,7 @@ export function program(mode: Mode): Program {
     input: h.object({ label: h.string() }),
     output: h.object({ stage: h.string(), label: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -102,7 +103,7 @@ export function program(mode: Mode): Program {
     input: h.object({ label: h.string() }),
     output: h.object({ stage: h.string(), label: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -112,7 +113,7 @@ export function program(mode: Mode): Program {
     input: h.object({ label: h.string() }),
     output: h.object({ label: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
