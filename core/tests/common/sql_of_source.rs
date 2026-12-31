@@ -360,7 +360,7 @@ fn with_arguments(body: &[TokenTree], values: &BTreeMap<String, Vec<TokenTree>>)
             (Some(value), _) => {
                 match value.as_slice() {
                     [TokenTree::Group(list)] if list.delimiter() == Delimiter::Bracket => {
-                        out.extend(inside(list))
+                        out.extend(inside(list));
                     }
                     value => out.extend(value.iter().cloned()),
                 }
@@ -372,7 +372,7 @@ fn with_arguments(body: &[TokenTree], values: &BTreeMap<String, Vec<TokenTree>>)
                 out.push(TokenTree::Group(Group::new(group.delimiter(), stream)));
             }
             (None, TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_)) => {
-                out.push(token.clone())
+                out.push(token.clone());
             }
         }
         at += 1;

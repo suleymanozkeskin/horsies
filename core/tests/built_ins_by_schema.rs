@@ -701,7 +701,9 @@ fn calls_without_schema(sql: &str, names: &BTreeSet<String>) -> Vec<String> {
                 break;
             }
         }
-        if !(name == "unnest" && commas > 0) && !sql[at..].starts_with("(*)") {
+        let has_its_schema = name == "unnest" && commas > 0;
+        let has_no_argument = sql[at..].starts_with("(*)");
+        if !has_its_schema && !has_no_argument {
             found.push(sql[name_at..].chars().take(60).collect());
         }
     }
@@ -804,6 +806,21 @@ async fn no_other_schema_takes_over_a_built_in_of_a_text_without_a_bound_path() 
     database.drop().await;
 }
 
+/// Each of `calls` as a text with the types of its parameters.
+async fn texts_of_kinds(client: &Client, calls: impl Iterator<Item = &&str>) -> Vec<Text> {
+    let mut texts = Vec::new();
+    for sql in calls {
+        texts.push(Text {
+            place: "a kind".to_owned(),
+            sql: (*sql).to_owned(),
+            parameters: parameter_types(client, sql, "")
+                .await
+                .expect("the text parses"),
+        });
+    }
+    texts
+}
+
 /// The check finds each kind of call that another schema can take over, and passes the repaired form of each.
 #[tokio::test]
 async fn the_traps_catch_each_kind_of_call_and_pass_its_repaired_form() {
@@ -844,32 +861,12 @@ async fn the_traps_catch_each_kind_of_call_and_pass_its_repaired_form() {
             "SELECT $1::int4[] OPERATOR(pg_catalog.@>) $2::int4[]",
         ),
     ]);
-    let mut texts = Vec::new();
-    for sql in kinds.iter().flat_map(|(call, repaired)| [*call, *repaired]) {
-        let parameters = parameter_types(client, sql, "")
-            .await
-            .expect("the text parses");
-        texts.push(Text {
-            place: "a kind".to_owned(),
-            sql: sql.to_owned(),
-            parameters,
-        });
-    }
-    let names = names_of(client, &texts).await;
+    let open = texts_of_kinds(client, kinds.keys()).await;
+    let repaired = texts_of_kinds(client, kinds.values()).await;
+    let mut names = names_of(client, &open).await;
+    names.extend(names_of(client, &repaired).await);
     let _traps = set_the_traps(client, &names).await;
-    let (open, repaired): (Vec<(usize, Text)>, Vec<(usize, Text)>) = texts
-        .into_iter()
-        .enumerate()
-        .partition(|(at, _)| at % 2 == 0);
-    let of = |some: Vec<(usize, Text)>| {
-        some.into_iter()
-            .map(|(_, text)| text)
-            .collect::<Vec<Text>>()
-    };
-    assert_eq!(taken_over(client, &of(open)).await.len(), kinds.len());
-    assert_eq!(
-        taken_over(client, &of(repaired)).await,
-        Vec::<String>::new()
-    );
+    assert_eq!(taken_over(client, &open).await.len(), kinds.len());
+    assert_eq!(taken_over(client, &repaired).await, Vec::<String>::new());
     database.drop().await;
 }
