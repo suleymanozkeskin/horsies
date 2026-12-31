@@ -1778,7 +1778,9 @@ impl WebUi {
     pub fn trace_link(self, link: &TraceLink) -> WebUi {
         unimplemented!("API design crate")
     }
-    /// Adds the style sheet at `url` to the page, after its own.
+    /// Adds the style sheet at `url` to the page, after its own. `url` is a path of the own site or an `http` or
+    /// `https` URL. A URL that the content policy of the page cannot allow (a user name, an IPv6 address, another scheme)
+    /// is a defect (a panic with `PerennialDefect`).
     pub fn style_sheet_url(self, url: impl Into<String>) -> WebUi {
         unimplemented!("API design crate")
     }

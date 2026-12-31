@@ -53,7 +53,7 @@ The three lines of a problem name what is wrong, where to change it, and the sug
 
 A problem with no place in the code gives `--> no source:` and its cause, for example
 `no source: a setting of the database server`. `check --live` prints `installation id: <id>` and the
-`[TRANSACTION]` line on standard output (see [CLI Reference](/perennial/cli/#perennial-check)), then `live check passed` or the problems and findings of the database. A live check that did not run prints one line on
+`[TRANSACTION]` line on standard output (see [CLI Reference](/perennial/cli/#perennial-check)), then `live check passed` or the problems and findings of the database. A live check that did not run prints the findings of the static check, if there are some, then one line on
 standard error: `transient error (<CODE>): <detail>` or `deploy error (<CODE>): <detail>`.
 
 ## Exit Codes

@@ -134,3 +134,50 @@ async fn an_open_mount_with_no_host_or_with_a_text_that_is_none_is_a_defect() {
         assert!(defect.cause.contains(text), "{hosts:?}: {}", defect.cause);
     }
 }
+
+#[tokio::test]
+async fn the_answer_to_a_method_that_is_no_token_has_the_headers_of_every_answer() {
+    let web = mount(WebAccess::open_to_every_caller(["localhost"]), true);
+    let request = WebUiRequest {
+        method: "GE T".to_owned(),
+        ..WebUiRequest::get("/")
+    };
+    let answer = web.handle(request).await;
+    assert_eq!(answer.status, 400);
+    for name in [
+        "content-security-policy",
+        "x-frame-options",
+        "x-content-type-options",
+        "referrer-policy",
+        "cache-control",
+    ] {
+        let found = answer
+            .headers
+            .iter()
+            .filter(|(known, _value)| known == name);
+        assert_eq!(found.count(), 1, "{name}");
+    }
+}
+
+#[test]
+fn a_style_sheet_that_the_policy_of_the_page_cannot_allow_is_a_defect() {
+    for url in [
+        "http://[::1]/x.css",
+        "http://user@cdn.example/x.css",
+        " /x.css",
+        "/\\cdn.example",
+    ] {
+        let web = mount(WebAccess::open_to_every_caller(["localhost"]), false);
+        let made =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| web.style_sheet_url(url)));
+        let panic = made.expect_err("a defect");
+        let defect = panic
+            .downcast_ref::<PerennialDefect>()
+            .expect("the payload");
+        assert!(
+            defect.cause.contains("the style sheet URL"),
+            "{url}: {}",
+            defect.cause
+        );
+    }
+}

@@ -56,8 +56,8 @@ waits for both: the entry of the worker is `WorkerEntry::Reported`, and the chec
 ## Database Time and Workers
 
 - `app.ops().database_time().await` gives the database clock as a `Timestamp`. Use it to pin a run-list snapshot while
-  you page: pass the timestamp to the `.before(timestamp)` of the filter, for example
-  `RunFilter::ended_task_runs().before(timestamp)`.
+  you page: pass the timestamp to `.before(timestamp)` of the list, for example
+  `RunFilter::open_task_runs().before(timestamp)`.
 - `app.ops().drain_worker(&worker_id, reason).await` asks a worker to finish its running work and claim nothing new.
   The worker reads the request at its next beat, up to `beat_interval` later. Running work then has up to
   `shutdown_wait_limit` to finish, and a body that still runs then ends with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`. An attempt is released with no failure and no retry only when its body ends with the

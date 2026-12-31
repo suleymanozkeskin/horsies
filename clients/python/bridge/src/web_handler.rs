@@ -18,9 +18,10 @@ use std::sync::Arc;
 
 use perennial_core::catalog::InvalidCallCode;
 use perennial_core::web::{
-    AccessGrant as CoreGrant, AccessNeed, Bytes, Method, RequestParts, ResponseParts,
-    RouteAccess as CoreRouteAccess, ServedHosts, TraceLink, TraceLinkRefusal, TraceLinkTemplate,
-    Verdict, WebHandler as CoreWebHandler, WebUiConfig, MAX_REQUEST_BODY_BYTES,
+    AccessGrant as CoreGrant, AccessNeed, Bytes, HeaderName, HeaderValue, Method, RequestParts,
+    ResponseParts, RouteAccess as CoreRouteAccess, ServedHosts, StyleSheetUrl, TraceLink,
+    TraceLinkRefusal, TraceLinkTemplate, Verdict, WebHandler as CoreWebHandler, WebUiConfig,
+    MAX_REQUEST_BODY_BYTES,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -157,20 +158,20 @@ pub struct WebResponse {
     body: Bytes,
 }
 
+/// Each header as the two texts that the ASGI adapter sends.
+fn header_texts(headers: &[(HeaderName, HeaderValue)]) -> Vec<(String, String)> {
+    let texts = headers.iter().map(|(name, value)| {
+        let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
+        (name.as_str().to_owned(), value)
+    });
+    texts.collect()
+}
+
 impl WebResponse {
     fn of(parts: ResponseParts) -> Self {
         Self {
             status: parts.status.as_u16(),
-            headers: parts
-                .headers
-                .iter()
-                .map(|(name, value)| {
-                    (
-                        name.as_str().to_owned(),
-                        String::from_utf8_lossy(value.as_bytes()).into_owned(),
-                    )
-                })
-                .collect(),
+            headers: header_texts(&parts.headers),
             body: parts.body,
         }
     }
@@ -254,7 +255,13 @@ impl WebHandler {
             Some(value) => parse_segment_limits(value)?,
         };
         let page = WebUiConfig {
-            custom_css_url: style_sheet_url,
+            custom_css_url: match style_sheet_url {
+                None => None,
+                Some(url) => Some(
+                    StyleSheetUrl::parse(&url)
+                        .map_err(|refused| PyValueError::new_err(refused.to_string()))?,
+                ),
+            },
             trace_link: match trace_link {
                 None => TraceLink::Text,
                 Some(text) => TraceLink::Template(template_of(text)?),
@@ -274,6 +281,11 @@ impl WebHandler {
     #[getter]
     fn max_request_body_bytes(&self) -> usize {
         MAX_REQUEST_BODY_BYTES
+    }
+
+    /// The headers of an answer that the ASGI adapter gives itself.
+    fn headers_of_own_answers(&self) -> Vec<(String, String)> {
+        header_texts(&self.inner.headers_of_own_answers())
     }
 
     fn route_access(&self, method: &str, path: &str) -> PyResult<RouteAccess> {
