@@ -140,9 +140,9 @@ unsafe fn unshared_bytes<'call>(
     let mut data = ptr::null_mut();
     let mut buffer = ptr::null_mut();
     let mut offset = 0;
-    // SAFETY: `value` is a live value of `env` (the contract), and each out
-    // pointer is a live local.
     check_status!(
+        // SAFETY: `value` is a live value of `env` (the contract), and each
+        // out pointer is a live local.
         unsafe {
             sys::napi_get_typedarray_info(
                 env,
@@ -163,9 +163,9 @@ unsafe fn unshared_bytes<'call>(
         ));
     }
     let mut plain = false;
-    // SAFETY: `buffer` is the live buffer value that napi_get_typedarray_info
-    // gave, and `plain` is a live local.
     check_status!(
+        // SAFETY: `buffer` is the live buffer value that
+        // napi_get_typedarray_info gave, and `plain` is a live local.
         unsafe { sys::napi_is_arraybuffer(env, buffer, &mut plain) },
         "the buffer of the Uint8Array cannot be read"
     )?;
