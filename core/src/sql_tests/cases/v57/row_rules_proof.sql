@@ -525,7 +525,7 @@ WHERE NOT EXISTS (SELECT 1 FROM rrp.witness_verdicts w
 ORDER BY r.tbl, r.conname COLLATE "C";
 
 -- 8. RULESHORT
--- the tests of each short test, one on a line of the function
+-- the tests of each short test, one on a line of the function: the first one, which stands alone, and the rest
 CREATE TABLE rrp.short_tests AS
 SELECT s.tbl, s.short_test, s.test,
        CASE WHEN EXISTS (SELECT 1 FROM rrp.function_rules f
@@ -537,9 +537,10 @@ SELECT s.tbl, s.short_test, s.test,
 FROM (SELECT t.tbl, m.n AS short_test, x.test
       FROM rrp.tables t
       CROSS JOIN LATERAL regexp_matches(
-          t.source, '    -- Short test: [^\n]*?\n    IF (.*?)\n    THEN\n        RETURN true;\n    END IF;\n', 'g')
-          WITH ORDINALITY AS m(found, n)
-      CROSS JOIN LATERAL regexp_split_to_table(m.found[1], '\n       AND ') AS x(test)) s;
+          t.source,
+          '    -- Short test: [^\n]*?\n    IF ([^\n]*) THEN\n        IF (.*?)\n        THEN\n            RETURN true;\n        END IF;\n    END IF;\n',
+          'g') WITH ORDINALITY AS m(found, n)
+      CROSS JOIN LATERAL unnest(m.found[1] || regexp_split_to_array(m.found[2], '\n           AND ')) AS x(test)) s;
 
 -- the columns that a short test fixes, each with every value that the short test lets pass
 CREATE TABLE rrp.short_columns (

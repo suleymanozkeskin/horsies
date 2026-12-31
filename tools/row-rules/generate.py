@@ -35,7 +35,10 @@ the columns that a rule reads:
     as it is written. So a row that passes a short test breaks no rule, when each
     rule that was left out holds for the fixed columns. The tool cannot see that:
     ``row_rules_proof.sql`` proves it for every value that a short test lets pass.
-    A row that fails the short tests goes on to the test of all rules.
+    A row that fails the short tests goes on to the test of all rules;
+  - the first condition of a short test stands alone before the rest of it.
+    PL/pgSQL prepares each expression that it reaches once in each transaction,
+    so a row of another kind pays for that one small expression only.
 
 The functions have no ``SET search_path``, and they run with the search path of
 the writer. So the tool names the schema of each function that a rule calls, and
@@ -97,6 +100,7 @@ RULE_WORDS: frozenset[str] = frozenset(
 SCHEMA_NAME = "perennial"
 # What stands between two tests of one IF: each test has a line of its own.
 TEST_BREAK = "\n       AND "
+SHORT_TEST_BREAK = "\n           AND "
 WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 STRING_RE = re.compile(r"'[^']*'")
 # A string literal, or a function of pg_catalog that a rule names without its schema.
@@ -125,7 +129,9 @@ GENERATED_HEADER = (
     "-- The function of a table that takes one row for each send first has a short test for that row. It fixes columns to",
     "-- one value, to NULL or to a value, and it has every rule that reads another column. The rules that it leaves out",
     "-- read only the fixed columns and hold for them: the test v57_row_rules_equivalence_proof proves it for every value",
-    "-- that a short test lets pass. A row that fails a short test goes on to the test of all rules.",
+    "-- that a short test lets pass. A row that fails a short test goes on to the test of all rules. The first condition",
+    "-- stands alone: PL/pgSQL prepares each expression that it reaches once in each transaction, so a row of another kind",
+    "-- pays for one small expression.",
     "",
 )
 
@@ -162,8 +168,8 @@ class CommonRow:
     free: tuple[str, ...]
 
 
-# The tables with a short test, and the rows that it is for. The first column of `equal` tells the row from the most
-# other rows of the table: a row that is not common fails at it.
+# The tables with a short test, and the rows that it is for. The function asks the first column of `equal` alone, before the
+# rest: it tells the row from the most other rows of the table.
 COMMON_ROWS: dict[str, tuple[CommonRow, ...]] = {
     "perennial_attempt_queue": (
         CommonRow(
@@ -331,15 +337,18 @@ def absent_columns(found: TableRules, row: CommonRow) -> list[str]:
 
 def short_test_sql(found: TableRules, row: CommonRow) -> str:
     """The short test of one common row. It has one test on each line: `row_rules_proof.sql` reads them from the function."""
-    tests = [f"{column} = {value}" for column, value in row.equal]
+    (first, first_value), *others = row.equal
+    tests = [f"{column} = {value}" for column, value in others]
     tests += [f"{column} IS NOT NULL" for column in row.present]
     tests.append(f"pg_catalog.num_nonnulls({', '.join(absent_columns(found, row))}) = 0")
     tests += [f"({rule.expression}) IS NOT FALSE" for rule in found.rules if rule.columns & set(row.free)]
     return (
         f"    -- Short test: {row.kind}.\n"
-        f"    IF {TEST_BREAK.join(tests)}\n"
-        f"    THEN\n"
-        f"        RETURN true;\n"
+        f"    IF {first} = {first_value} THEN\n"
+        f"        IF {SHORT_TEST_BREAK.join(tests)}\n"
+        f"        THEN\n"
+        f"            RETURN true;\n"
+        f"        END IF;\n"
         f"    END IF;\n"
     )
 

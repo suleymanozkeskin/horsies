@@ -154,14 +154,17 @@ fn with_rule_text_lifted(definition: &str, rule: &str, text: &str) -> String {
 }
 
 /// The expression of the first short test of `<table>_row_rules`, over the
-/// columns of the table. A row for which it is true passes the function
-/// without the test of all rules. Panics when the function has no short test.
+/// columns of the table: its first condition, which stands alone, and the rest.
+/// A row for which it is true passes the function without the test of all
+/// rules. Panics when the function has no short test.
 pub async fn short_test_of(client: &Client, table: &str) -> String {
     let found: Option<String> = client
         .query_one(
-            "SELECT (regexp_match(p.prosrc, \
-                 '    -- Short test: [^\\n]*?\\n    IF (.*?)\\n    THEN\\n'))[1] \
+            "SELECT short.found[1] || ' AND ' || short.found[2] \
              FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+             CROSS JOIN LATERAL regexp_match(p.prosrc, \
+                 '    -- Short test: [^\\n]*?\\n    IF ([^\\n]*) THEN\\n        IF (.*?)\\n        THEN\\n') \
+                 AS short(found) \
              WHERE n.nspname = 'perennial' AND p.proname = $1::text || '_row_rules'",
             &[&table],
         )
@@ -288,8 +291,9 @@ $function$";
     fn a_rule_that_a_short_test_keeps_is_lifted_there_too() {
         let all_rules = "BEGIN\n    IF (kind IN (1, 2)) IS NOT FALSE\n";
         let short_test_first = "BEGIN\n    -- Short test: a row of the state 1.\n    \
-             IF state = 1\n       AND (kind IN (1, 2)) IS NOT FALSE\n    THEN\n        \
-             RETURN true;\n    END IF;\n    IF (kind IN (1, 2)) IS NOT FALSE\n";
+             IF state = 1 THEN\n        IF part = 2\n           AND (kind IN (1, 2)) IS NOT FALSE\n        \
+             THEN\n            RETURN true;\n        END IF;\n    END IF;\n    \
+             IF (kind IN (1, 2)) IS NOT FALSE\n";
         assert_eq!(DEFINITION.matches(all_rules).count(), 1);
         let definition = DEFINITION.replace(all_rules, short_test_first);
 

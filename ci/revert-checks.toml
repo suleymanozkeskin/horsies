@@ -3395,7 +3395,7 @@ timeout_minutes = 45
 [[check]]
 id = "a-short-test-leaves-out-only-rules-that-are-proven"
 file = "core/store/baseline/0002_row_rules.sql"
-find = """       AND claims = 0
+find = """           AND claims = 0
 """
 replace = ""
 command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::v57::v57_row_rules_equivalence_proof --exact'
