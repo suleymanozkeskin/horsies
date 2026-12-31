@@ -17,6 +17,7 @@ use crate::broker::claims::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
+use crate::broker::pools::transaction_mode_core_pool_for_test_url;
 use crate::broker::registries::register_worker;
 use crate::broker::terminalization::{end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem};
 use crate::history::enqueue::TaskSendItem;
@@ -213,6 +214,46 @@ impl Shared {
         .await
         .expect("a probe of the row")
             == 1
+    }
+
+    /// Whether no other session holds the entry of `claimed`.
+    async fn is_entry_free(&self, claimed: &ClaimedAttempt) -> bool {
+        sql::query_scalar::<i64>(
+            "SELECT count(*) FROM ( \
+                 SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 \
+                 FOR UPDATE SKIP LOCKED) free",
+        )
+        .bind(claimed.task_run_id)
+        .fetch_one(&self.fx.pool)
+        .await
+        .expect("a probe of the entry")
+            == 1
+    }
+
+    /// Writes the entry of `moved` again until its row stands behind the one of `other` in the
+    /// table. Each write puts the new row at another free place of the page.
+    async fn move_behind(&self, moved: &ClaimedAttempt, other: &ClaimedAttempt) {
+        for _write in 0..16 {
+            let is_behind: bool = sql::query_scalar(
+                "SELECT (SELECT ctid FROM perennial.perennial_attempt_queue WHERE task_run_id = $1) \
+                      > (SELECT ctid FROM perennial.perennial_attempt_queue WHERE task_run_id = $2)",
+            )
+            .bind(moved.task_run_id)
+            .bind(other.task_run_id)
+            .fetch_one(&self.fx.pool)
+            .await
+            .expect("the places of the two rows");
+            if is_behind {
+                return;
+            }
+            self.execute(&format!(
+                "UPDATE perennial.perennial_attempt_queue SET claims = claims \
+                 WHERE task_run_id = '{}'",
+                moved.task_run_id
+            ))
+            .await;
+        }
+        panic!("the row did not move behind the other one");
     }
 
     /// Waits until a session of this database waits for a lock.
@@ -1077,17 +1118,9 @@ async fn a_begin_in_one_transaction_locks_its_entries_in_the_order_of_their_ids(
         begin_attempt_batch(&shared.fx.core, LOG, worker_id, &items, drain),
         async {
             shared.until_one_waits().await;
-            let free: i64 = sql::query_scalar(
-                "SELECT count(*) FROM ( \
-                     SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 \
-                     FOR UPDATE SKIP LOCKED) free",
-            )
-            .bind(begins.task_run_id)
-            .fetch_one(&shared.fx.pool)
-            .await
-            .expect("a probe of the entry");
+            let is_free = shared.is_entry_free(begins).await;
             holder.commit().await.expect("the release of the entry");
-            assert_eq!(free, 1, "the begin holds the higher entry");
+            assert!(is_free, "the begin holds the higher entry");
         }
     );
     let begun = begun.expect("the begin").outcomes;
@@ -1103,6 +1136,58 @@ async fn a_begin_in_one_transaction_locks_its_entries_in_the_order_of_their_ids(
             begun.get(&passed.task_run_id),
             Some(BeginAttemptOutcome::DeadlinePassed { .. })
         ),
+        "{begun:?}"
+    );
+}
+
+/// As the test above, for the begin in autocommit on a session with no planner settings of the
+/// core, as behind PgBouncer. The table has the higher entry first, and the server uses no
+/// index scan: an update alone would lock in the order of the table.
+#[tokio::test]
+async fn a_begin_behind_a_pooler_locks_its_entries_in_the_order_of_their_ids() {
+    let shared = Shared::new().await;
+    shared.send(2).await;
+    let mut claimed = shared.claim(shared.route, 2).await;
+    claimed.sort_by_key(|attempt| attempt.task_run_id);
+    let [low, high] = claimed.as_slice() else {
+        panic!("two claims, not {}", claimed.len())
+    };
+    shared.move_behind(low, high).await;
+    shared
+        .execute(
+            "DO $$ BEGIN \
+                 EXECUTE format('ALTER DATABASE %I SET enable_indexscan = off', current_database()); \
+             END $$",
+        )
+        .await;
+    let pooled = transaction_mode_core_pool_for_test_url(shared.fx.pool.url(), 2);
+    let mut holder = crate::test_support::connect(shared.fx.pool.url()).await;
+    let holder = holder.transaction().await.expect("a transaction");
+    let _held = holder
+        .execute(
+            "SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
+            &[&low.task_run_id],
+        )
+        .await
+        .expect("the entry");
+    let items = [begin_item(high), begin_item(low)];
+    let worker_id = shared.fx.ids.worker_id;
+    let drain = NoticeDrain::LeaveInOutbox;
+    let (begun, ()) = tokio::join!(
+        begin_attempt_batch(&pooled, LOG, worker_id, &items, drain),
+        async {
+            shared.until_one_waits().await;
+            let is_free = shared.is_entry_free(high).await;
+            holder.commit().await.expect("the release of the entry");
+            assert!(is_free, "the begin holds the higher entry");
+        }
+    );
+    let begun = begun.expect("the begin").outcomes;
+    assert_eq!(begun.len(), 2);
+    assert!(
+        begun
+            .values()
+            .all(|outcome| matches!(outcome, BeginAttemptOutcome::Begun { .. })),
         "{begun:?}"
     );
 }
