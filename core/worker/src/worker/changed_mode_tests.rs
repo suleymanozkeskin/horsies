@@ -185,7 +185,7 @@ fn route_of(ids: &RegisteredIds, mode: ExecutionMode) -> ClaimRouteInput {
 
 /// The coordinator of the worker `later` of the later build, which also claims
 /// the `SHARED_ASYNC` route of the old build.
-fn coordinator_of(
+async fn coordinator_of(
     fx: &TaskSendFixture,
     later: &RegisteredIds,
     telemetry: WorkerTelemetry,
@@ -195,12 +195,12 @@ fn coordinator_of(
         route_of(later, ExecutionMode::SharedThread),
         route_of(later, ExecutionMode::Isolated),
     ];
-    coordinator_on(fx, later, routes, telemetry)
+    coordinator_on(fx, later, routes, telemetry).await
 }
 
 /// The coordinator of the worker `later` of the later build, which claims
 /// `routes`.
-fn coordinator_on(
+async fn coordinator_on(
     fx: &TaskSendFixture,
     later: &RegisteredIds,
     routes: Vec<ClaimRouteInput>,
@@ -215,7 +215,11 @@ fn coordinator_on(
         open_pools_for_test_url(fx.pool.url()),
         AppOutboxRelays::none(),
         WorkerCoordinatorConfig {
-            worker_id: later.worker_id,
+            registration: perennial_core_store::test_support::registries::registration_of(
+                &fx.core,
+                later.worker_id,
+            )
+            .await,
             routes,
             isolated_routes: HashMap::from([(isolated_route.queue_id, isolated_route.route_id)]),
             registered_bodies: RegisteredTaskBodies::from_ids([(
@@ -312,7 +316,7 @@ async fn a_run_whose_new_body_does_not_fit_its_route_moves_to_the_isolated_route
     let run = sent(&fx).await;
     let later = register_the_later_build(&fx).await;
     let watched = WatchedTelemetry::new();
-    let coordinator = coordinator_of(&fx, &later, watched.telemetry.clone());
+    let coordinator = coordinator_of(&fx, &later, watched.telemetry.clone()).await;
     let every_kind = ClaimPlan::for_children(1, 1, 1);
 
     let old_route = claim_on(&coordinator, ExecutionMode::SharedAsync, every_kind).await;
@@ -359,7 +363,7 @@ async fn a_worker_with_no_isolated_child_skips_the_task_only_on_the_route_of_its
     let later = register_the_later_build(&fx).await;
     let new_run = sent(&fx).await;
     let watched = WatchedTelemetry::new();
-    let coordinator = coordinator_of(&fx, &later, watched.telemetry.clone());
+    let coordinator = coordinator_of(&fx, &later, watched.telemetry.clone()).await;
     let no_isolated = ClaimPlan::for_children(0, 1, 1);
     let old_route_id = route_of(&fx.ids, ExecutionMode::SharedAsync).route_id;
     let released = |is_due: bool| Entry {
@@ -416,7 +420,7 @@ async fn a_run_on_a_route_that_no_task_of_the_later_build_names_begins_on_a_work
         .keys()
         .map(|&(_queue_id, mode)| route_of(&later, mode))
         .collect();
-    let coordinator = coordinator_on(&fx, &later, routes, WorkerTelemetry::Off);
+    let coordinator = coordinator_on(&fx, &later, routes, WorkerTelemetry::Off).await;
     let every_kind = ClaimPlan::for_children(1, 1, 1);
 
     let mut begun: Vec<Uuid> = Vec::new();

@@ -16,6 +16,7 @@ use perennial_core_store::broker::workflow_reads::{
     WorkflowStepRecord,
 };
 use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendAnswer, SignalSendError,
     SignalSendRequest, SignalSender,
@@ -112,7 +113,7 @@ pub async fn try_begin_wake_up_of(h: &GraphTestHarness, workflow: &str) -> Optio
         .filter(|route| versions.contains(&route.workflow_version_id))
         .collect();
     let request = ClaimWakeUpsRequest {
-        worker_id: h.ids.worker_id,
+        registration: registration_of(&h.pool, h.ids.worker_id).await,
         routes,
         limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),
@@ -179,7 +180,7 @@ pub(crate) async fn pump_graph_until_idle(h: &GraphTestHarness, workflow: &str) 
 /// Claims one task attempt and leaves it claimed (state 2).
 pub async fn claim_without_begin(h: &GraphTestHarness) -> ClaimedAttempt {
     let request = ClaimAttemptsRequest {
-        worker_id: h.ids.worker_id,
+        registration: registration_of(&h.pool, h.ids.worker_id).await,
         routes: h.all_attempt_routes(),
         limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         lease: std::time::Duration::from_secs(60),

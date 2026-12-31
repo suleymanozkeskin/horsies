@@ -33,6 +33,7 @@ use crate::broker::claims::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
+use crate::test_support::registries::registration_of;
 
 use crate::broker::registries::refresh::{
     do_registry_duty, RefreshDone, ScheduleSetWrite, WrittenRows,
@@ -155,7 +156,7 @@ pub async fn claim(fx: &TaskSendFixture, queue: TestQueue) -> Vec<ClaimedAttempt
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id,
                 queue_id,
@@ -331,10 +332,11 @@ async fn a_registry_that_a_worker_with_no_cluster_cap_writes_again_has_no_cluste
     let no_cap = empty_request("no-cap");
     assert_eq!(no_cap.cluster_settings.cluster_cap, None);
 
+    let registration = registration_of(&fx.core, fx.ids.worker_id).await;
     let done = do_registry_duty(
         &mut client,
         Duration::from_secs(30),
-        fx.ids.worker_id,
+        registration,
         &no_cap,
         None,
     )
@@ -685,7 +687,7 @@ async fn a_registration_that_makes_two_pools_waits_for_an_end_batch_of_both_queu
         }
     };
     let request = ClaimAttemptsRequest {
-        worker_id: ids.worker_id,
+        registration: registration_of(&fx.core, ids.worker_id).await,
         routes: TWO_QUEUES.map(route_of).to_vec(),
         limit: CLAIM_LIMIT,
         lease: Duration::from_secs(60),

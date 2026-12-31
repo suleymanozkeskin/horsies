@@ -32,7 +32,7 @@ pub(super) async fn claimed_batch(fx: &TaskSendFixture) -> Vec<ClaimedAttempt> {
         let pass = claim_attempts(
             &fx.core,
             StatementLog::Off,
-            &claim_request(fx, route, BATCH),
+            &claim_request(fx, route, BATCH).await,
         )
         .await
         .expect("a claim pass");
@@ -306,9 +306,13 @@ async fn an_item_with_the_claim_generation_of_another_item_does_not_begin() {
     };
     let _first = send_plain(&fx, "plain_task", b"{}").await;
     let _second = send_plain(&fx, "plain_task", b"{}").await;
-    let pass = claim_attempts(&fx.core, StatementLog::Off, &claim_request(&fx, route, 2))
-        .await
-        .expect("a claim pass");
+    let pass = claim_attempts(
+        &fx.core,
+        StatementLog::Off,
+        &claim_request(&fx, route, 2).await,
+    )
+    .await
+    .expect("a claim pass");
     let right: Vec<BeginAttemptItem> = pass
         .claimed
         .iter()
