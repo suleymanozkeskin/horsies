@@ -2,6 +2,7 @@ pub mod definition;
 pub mod meta;
 pub mod node;
 pub mod status;
+pub mod steps;
 pub mod summary;
 
 pub use definition::{
@@ -16,4 +17,5 @@ pub use status::{
     RunState, WorkflowNodeStatus, WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES,
     WORKFLOW_TERMINAL_STATES,
 };
+pub use steps::{SucceededEnvelope, WorkflowStepKind, WorkflowStepState};
 pub use summary::SubWorkflowSummary;
