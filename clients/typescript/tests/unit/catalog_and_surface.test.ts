@@ -76,6 +76,55 @@ function parseFrozenTypeExports(source: string): string[] {
   return [...names].sort();
 }
 
+/**
+ * The members of each union that `source` declares as a type, by the name of the type: their texts with no white space, sorted.
+ * A `|` inside brackets or quotes ends no member. A type that is no union has one member.
+ */
+function parseTypeMembers(source: string): Map<string, string[]> {
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/[^\n]*/g, "$1");
+  const members = new Map<string, string[]>();
+
+  for (const match of code.matchAll(/^export type (\w+)/gm)) {
+    const found: string[] = [];
+    let member = "";
+    let depth = 0;
+    let quoted = false;
+
+    for (let at = match.index + match[0].length; at < code.length; at += 1) {
+      const char = code.charAt(at);
+
+      if (char === '"') {
+        quoted = !quoted;
+      } else if (!quoted && "<({[".includes(char)) {
+        depth += 1;
+      } else if (!quoted && (")}]".includes(char) || (char === ">" && code.charAt(at - 1) !== "="))) {
+        depth -= 1;
+      }
+
+      const ends = !quoted && depth === 0 && (char === "|" || char === ";");
+      // The sign after the name and its type parameters: a default of a parameter is inside brackets.
+      const begins = !quoted && depth === 0 && char === "=" && code.charAt(at + 1) !== ">";
+
+      if (begins) {
+        member = "";
+      } else if (ends) {
+        found.push(member.replace(/\s+/g, ""));
+        member = "";
+      } else {
+        member += char;
+      }
+
+      if (ends && char === ";") {
+        break;
+      }
+    }
+
+    members.set(match[1] ?? "", found.filter((text) => text.length > 0).sort());
+  }
+
+  return members;
+}
+
 function parseIndexTypeExports(source: string): string[] {
   const names = new Set<string>();
   const typeBlockRe = /export type \{([\s\S]*?)\}/gm;
@@ -215,6 +264,28 @@ describe("v10 public surface parity with frozen perennial.d.ts", () => {
 
     assert.deepEqual(extra, [], `extra type exports in index.ts: ${extra.join(", ")}`);
   });
+});
+
+describe("the members of the declared types", () => {
+  const members = parseTypeMembers(readFileSync(path.join(PERENNIAL_ROOT, "src/api/types.ts"), "utf8"));
+
+  for (const { file, codeSetsAtLeast } of [
+    { file: "sets.d.ts", codeSetsAtLeast: 200 },
+    { file: "perennial.d.ts", codeSetsAtLeast: 50 },
+  ]) {
+    it(`are those of ${file} of the spec, and no other member`, () => {
+      const source = readFileSync(path.resolve(TS_ROOT, "../../spec/typescript", file), "utf8");
+      const expected = parseTypeMembers(source);
+      const codeSets = [...expected.values()].filter((codes) => codes.every((code) => code.startsWith('"')));
+
+      assert.equal(expected.size, [...source.matchAll(/^export type \w/gm)].length);
+      assert.ok(codeSets.length > codeSetsAtLeast, `only ${codeSets.length} sets of codes in ${file}`);
+
+      for (const [name, wanted] of expected) {
+        assert.deepEqual(members.get(name), wanted, `the members of ${name}`);
+      }
+    });
+  }
 });
 
 describe("the entry perennial-engine/sets", () => {

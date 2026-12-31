@@ -64,6 +64,7 @@ export type TreeCopyError =
   | OutputRefusal
   | { readonly kind: "oldCopyNotBack"; readonly output: string; readonly oldCopy: string; readonly cause: IoCause }
   | { readonly kind: "sourceMissing"; readonly path: string }
+  | { readonly kind: "sourceHoldsLink"; readonly link: string }
   | { readonly kind: "treeBoundExceeded"; readonly path: string; readonly bound: TreeBound }
   | { readonly kind: "io"; readonly path: string; readonly operation: TreeOperation; readonly cause: IoCause }
   | { readonly kind: "noFiles" };
@@ -141,6 +142,11 @@ export function treeCopyErrorText(error: TreeCopyError): string {
       );
     case "sourceMissing":
       return `docs source directory not found: ${error.path}`;
+    case "sourceHoldsLink":
+      return (
+        `the downloaded docs hold a symbolic link, ${error.link}. ` +
+        "get-docs copies no link, because its target can be a file of this computer"
+      );
     case "treeBoundExceeded":
       return `the docs tree at ${error.path} ${treeBoundText(error.bound)}`;
     case "io":
@@ -151,7 +157,7 @@ export function treeCopyErrorText(error: TreeCopyError): string {
 }
 
 /** One walk of the docs tree: the count of the files seen, and the paths of the files copied. */
-type TreeWalk = { readonly root: string; readonly target: string; seen: number; readonly copied: string[] };
+type TreeWalk = { readonly checkout: string; readonly root: string; readonly target: string; seen: number; readonly copied: string[] };
 
 function ioError(path: string, operation: TreeOperation, cause: IoCause): TreeCopyError {
   return { kind: "io", path, operation, cause };
@@ -272,8 +278,40 @@ function checkEachEntryIsListed(output: string, known: ReadonlySet<string>): Res
 /** The move of one entry to a new name: `renameSync`, or a stand-in that fails. */
 type Rename = (from: string, to: string) => void;
 
-/** What one copy reads and where it goes. `docsName` is the git name of the docs, the first line of the list. */
-export type DocsCopy = { readonly docs: string; readonly llms: string; readonly output: string; readonly docsName: string };
+/**
+ * What one copy reads and where it goes. `checkout` is the folder of the download; `docs` and `llms` are paths in it, with
+ * `/` between the names. `docsName` is the git name of the docs, the first line of the list.
+ */
+export type DocsCopy = {
+  readonly checkout: string;
+  readonly docs: string;
+  readonly llms: string;
+  readonly output: string;
+  readonly docsName: string;
+};
+
+/**
+ * Refuse a symbolic link at `path` of `checkout` and at each folder on the way to it: a read would follow it, and its
+ * target can be any file of this computer. Effects: reads the entries; follows no link.
+ */
+function refuseLinksTo(checkout: string, path: string): Result<undefined, TreeCopyError> {
+  const names = path.split("/");
+
+  for (const depth of names.keys()) {
+    const link = names.slice(0, depth + 1).join("/");
+    const entry = attempt(() => lstatSync(join(checkout, link), { throwIfNoEntry: false }));
+
+    if (!entry.ok) {
+      return err(ioError(join(checkout, link), "read the folder", entry.error));
+    }
+
+    if (entry.value?.isSymbolicLink() === true) {
+      return err({ kind: "sourceHoldsLink", link });
+    }
+  }
+
+  return ok(undefined);
+}
 
 /**
  * Copy the kept pages of `docs` and the file `llms` (when it is a file) to `output`, with the list of the files. The
@@ -282,10 +320,19 @@ export type DocsCopy = { readonly docs: string; readonly llms: string; readonly 
  * Effects: reads the docs tree; writes beside `output` and replaces it.
  */
 export function assembleOutput(copy: DocsCopy, rename: Rename = renameSync): Result<number, TreeCopyError> {
-  const isFolder = isDirectory(copy.docs);
+  for (const path of [copy.docs, copy.llms]) {
+    const noLinks = refuseLinksTo(copy.checkout, path);
+
+    if (!noLinks.ok) {
+      return noLinks;
+    }
+  }
+
+  const docs = join(copy.checkout, copy.docs);
+  const isFolder = isDirectory(docs);
 
   if (!isFolder.ok || !isFolder.value) {
-    return isFolder.ok ? err({ kind: "sourceMissing", path: copy.docs }) : isFolder;
+    return isFolder.ok ? err({ kind: "sourceMissing", path: docs }) : isFolder;
   }
 
   // The swap moves the folder itself, not a link to it.
@@ -317,14 +364,15 @@ export function assembleOutput(copy: DocsCopy, rename: Rename = renameSync): Res
 /** Make the new copy and its list in `beside`, then put it in the place of `copy.output`. Gives the count of the docs files. */
 function placeNewCopy(copy: DocsCopy, beside: string, rename: Rename): Result<number, TreeCopyError> {
   const newCopy = join(beside, "new");
-  const walk: TreeWalk = { root: copy.docs, target: newCopy, seen: 0, copied: [] };
-  const walked = copyKeptPages(walk, copy.docs, 0);
+  const docs = join(copy.checkout, copy.docs);
+  const walk: TreeWalk = { checkout: copy.checkout, root: docs, target: newCopy, seen: 0, copied: [] };
+  const walked = copyKeptPages(walk, docs, 0);
 
   if (!walked.ok) {
     return walked;
   }
 
-  const llmsCopied = copyLlmsFile(copy.llms, newCopy);
+  const llmsCopied = copyLlmsFile(join(copy.checkout, copy.llms), newCopy);
 
   if (!llmsCopied.ok) {
     return llmsCopied;
@@ -398,7 +446,8 @@ function copyLlmsFile(llms: string, staging: string): Result<boolean, TreeCopyEr
 
 /**
  * Copy the kept pages under `folder` into the same relative paths under the walk's target, at most `MAX_DOCS_DEPTH`
- * folders deep and at most `MAX_DOCS_FILES` files read. Effects: reads the tree; writes the target.
+ * folders deep and at most `MAX_DOCS_FILES` files read. A symbolic link ends the walk. Effects: reads the tree; writes the
+ * target.
  */
 function copyKeptPages(walk: TreeWalk, folder: string, depth: number): Result<undefined, TreeCopyError> {
   if (depth > MAX_DOCS_DEPTH) {
@@ -413,6 +462,14 @@ function copyKeptPages(walk: TreeWalk, folder: string, depth: number): Result<un
 
   for (const name of names.value.toSorted()) {
     const path = join(folder, name);
+    const noLink = refuseLinksTo(folder, name);
+
+    if (!noLink.ok) {
+      const link = relative(walk.checkout, path).split(sep).join("/");
+
+      return noLink.error.kind === "sourceHoldsLink" ? err({ kind: "sourceHoldsLink", link }) : noLink;
+    }
+
     const nested = isDirectory(path);
     const step = !nested.ok ? nested : nested.value ? copyKeptPages(walk, path, depth + 1) : copyOnePage(walk, path);
 

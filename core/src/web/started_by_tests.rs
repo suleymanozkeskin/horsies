@@ -4,6 +4,7 @@
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use super::common::ApiCode;
 use super::db_tests::send_plain_task;
 use super::started_by::{task_run_starter, workflow_run_starter, StartedByView};
 use super::time_text::{task_run_text, workflow_run_text};
@@ -20,6 +21,7 @@ use perennial_core_store::broker::workflow_reads::{
 };
 use perennial_core_store::history::reads::{TaskReadOutcome, TaskRunRecord};
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::LogCapture;
 
 fn json_of(view: &StartedByView) -> Value {
     serde_json::to_value(view).expect("the view as JSON")
@@ -188,7 +190,7 @@ async fn each_origin_of_a_workflow_run_names_its_starter_by_kind() {
 }
 
 /// A row that lacks the fact of its origin is refused, and never shown as a
-/// run with no starter.
+/// run with no starter. The log names the missing fact.
 #[tokio::test]
 async fn a_run_without_the_fact_of_its_origin_is_refused() {
     let sent = TaskRunRecord {
@@ -202,13 +204,23 @@ async fn a_run_without_the_fact_of_its_origin_is_refused() {
         ..started_workflow_run().await.0
     };
 
-    let task_refusal = format!("{:?}", task_run_starter(&sent).expect_err("no sender"));
-    let child_refusal = format!("{:?}", workflow_run_starter(&child).expect_err("no parent"));
+    let capture = LogCapture::new();
+    let logging = capture.set_default();
+    let refusals = [
+        task_run_starter(&sent).expect_err("no sender"),
+        workflow_run_starter(&child).expect_err("no parent"),
+    ];
+    drop(logging);
 
-    assert!(task_refusal.contains("no sender"), "{task_refusal}");
-    assert!(child_refusal.contains("no parent run"), "{child_refusal}");
-    assert!(
-        child_refusal.contains("StoredRowRefused"),
-        "{child_refusal}"
-    );
+    for refusal in refusals {
+        assert_eq!(refusal.code(), ApiCode::StoredRowRefused);
+    }
+    let causes: Vec<String> = capture
+        .lines_starting(tracing::Level::WARN, "a web request was answered")
+        .into_iter()
+        .map(|line| line.message)
+        .collect();
+    assert_eq!(causes.len(), 2, "{causes:?}");
+    assert!(causes[0].contains("no sender"), "{causes:?}");
+    assert!(causes[1].contains("no parent run"), "{causes:?}");
 }

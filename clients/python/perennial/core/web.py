@@ -83,6 +83,9 @@ class AsgiWebUi:
         if scope_type == 'lifespan':
             await self._handle_lifespan(receive, send)
             return
+        if scope_type == 'websocket':
+            await self._refuse_websocket(receive, send)
+            return
         if scope_type != 'http':
             raise PerennialDefect('web', f'the ASGI server sent the unsupported scope type {scope_type!r}')
         await self._handle_http(scope, receive, send)
@@ -100,6 +103,16 @@ class AsgiWebUi:
             elif msg_type == 'lifespan.shutdown':
                 await send({'type': 'lifespan.shutdown.complete'})
                 return
+
+    async def _refuse_websocket(
+        self,
+        receive: Callable[[], Awaitable[_AsgiMessage]],
+        send: Callable[[_AsgiMessage], Awaitable[None]],
+    ) -> None:
+        """The UI has no WebSocket route. A close before the accept makes the server answer the handshake with 403. The
+        code 1008 is the policy violation of RFC 6455."""
+        await receive()
+        await send({'type': 'websocket.close', 'code': 1008})
 
     async def _handle_http(
         self,
