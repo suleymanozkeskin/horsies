@@ -12,8 +12,8 @@ use super::{
 };
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, send_attempts_alone, BeginAttemptItem,
-    ClaimAttemptsRequest, ClaimRouteInput, ClaimToSendAlone, ClaimedAttempt, ClaimedPlacement,
-    ReleaseAttemptOutcome, SendAloneOutcome, SentAlone, SkippedTaskNameIds,
+    BeginAttemptOutcome, ClaimAttemptsRequest, ClaimRouteInput, ClaimToSendAlone, ClaimedAttempt,
+    ClaimedPlacement, ReleaseAttemptOutcome, SendAloneOutcome, SentAlone, SkippedTaskNameIds,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
@@ -1032,6 +1032,79 @@ async fn a_begin_batch_locks_its_entries_before_the_task_name_of_one_attempt() {
         }
     );
     assert_eq!(begun.expect("the begin").outcomes.len(), 2);
+}
+
+/// A begin in one transaction begins the attempt with the higher id and settles the one with
+/// the lower id. Another writer holds the lower entry. The begin waits for it before it holds
+/// the higher one: the renewal of the leases locks both in the order of their ids.
+#[tokio::test]
+async fn a_begin_in_one_transaction_locks_its_entries_in_the_order_of_their_ids() {
+    let shared = Shared::new().await;
+    shared.send(2).await;
+    let mut claimed = shared.claim(shared.route, 2).await;
+    claimed.sort_by_key(|attempt| attempt.task_run_id);
+    let [passed, begins] = claimed.as_slice() else {
+        panic!("two claims, not {}", claimed.len())
+    };
+    shared
+        .execute(&format!(
+            "UPDATE perennial.perennial_attempt_queue \
+             SET deadline = perennial.perennial_now() - interval '1 minute' \
+             WHERE task_run_id = '{}'",
+            passed.task_run_id
+        ))
+        .await;
+    let mut holder = crate::test_support::connect(shared.fx.pool.url()).await;
+    let holder = holder.transaction().await.expect("a transaction");
+    let _held = holder
+        .execute(
+            "SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
+            &[&passed.task_run_id],
+        )
+        .await
+        .expect("the entry");
+    // A limited item with a deadline makes the begin one transaction.
+    let limited = BeginAttemptItem {
+        deadline: Some(chrono::Utc::now()),
+        run_limit_id: Some(1),
+        limit_key_digest: Some(Uuid::nil()),
+        ..begin_item(passed)
+    };
+    let items = [limited, begin_item(begins)];
+    let worker_id = shared.fx.ids.worker_id;
+    let drain = NoticeDrain::LeaveInOutbox;
+    let (begun, ()) = tokio::join!(
+        begin_attempt_batch(&shared.fx.core, LOG, worker_id, &items, drain),
+        async {
+            shared.until_one_waits().await;
+            let free: i64 = sql::query_scalar(
+                "SELECT count(*) FROM ( \
+                     SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 \
+                     FOR UPDATE SKIP LOCKED) free",
+            )
+            .bind(begins.task_run_id)
+            .fetch_one(&shared.fx.pool)
+            .await
+            .expect("a probe of the entry");
+            holder.commit().await.expect("the release of the entry");
+            assert_eq!(free, 1, "the begin holds the higher entry");
+        }
+    );
+    let begun = begun.expect("the begin").outcomes;
+    assert!(
+        matches!(
+            begun.get(&begins.task_run_id),
+            Some(BeginAttemptOutcome::Begun { .. })
+        ),
+        "{begun:?}"
+    );
+    assert!(
+        matches!(
+            begun.get(&passed.task_run_id),
+            Some(BeginAttemptOutcome::DeadlinePassed { .. })
+        ),
+        "{begun:?}"
+    );
 }
 
 /// A deploy adds a cap to a queue while an attempt of it that was sent alone ends. The end
