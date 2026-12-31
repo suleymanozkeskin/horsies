@@ -32,7 +32,7 @@ const HOUR: Duration = Duration::from_secs(3_600);
 /// Moves the clock to noon (UTC) of the next day, so that no step of a test
 /// comes near the end of a day, and makes the id ranges of that day and of the
 /// three days after it.
-async fn at_noon(fx: &TaskSendFixture) {
+pub(super) async fn at_noon(fx: &TaskSendFixture) {
     let now = fx.db_now().await;
     let noon = (now.date_naive() + chrono::Days::new(1))
         .and_hms_opt(12, 0, 0)
@@ -55,7 +55,7 @@ async fn maintain_partitions(fx: &TaskSendFixture) {
 
 /// A data schedule that sends `plain_task` once a day from now on: its id and
 /// its first fire time, a day from now.
-async fn daily(
+pub(super) async fn daily(
     fx: &TaskSendFixture,
     name: &str,
     retention_class_id: i16,
@@ -111,7 +111,10 @@ fn refused_as_closed(slot: &FireSlotOutcome) -> Option<(DateTime<Utc>, i32)> {
 
 /// The refused-fire rows of `schedule`: fire time, cause code and the fire
 /// times skipped before it, oldest first.
-async fn refusal_rows(fx: &TaskSendFixture, schedule: i32) -> Vec<(DateTime<Utc>, i16, i32)> {
+pub(super) async fn refusal_rows(
+    fx: &TaskSendFixture,
+    schedule: i32,
+) -> Vec<(DateTime<Utc>, i16, i32)> {
     sql::query_as(
         "SELECT fire_time, refusal_cause, skipped_before \
          FROM perennial.perennial_schedule_fire_refusals \
@@ -152,7 +155,7 @@ async fn a_missed_fire_time_of_a_closed_day_opens_the_day_again_and_fires() {
 
 /// Retention began to purge the range that holds `at`: the run of a fire time in
 /// it can be gone.
-async fn purge_began(fx: &TaskSendFixture, at: DateTime<Utc>) {
+pub(super) async fn purge_began(fx: &TaskSendFixture, at: DateTime<Utc>) {
     let marked = sql::query(
         "UPDATE perennial.perennial_partition_ranges SET purged_at = perennial.perennial_now() \
          WHERE retention_class_id = $1 AND perennial.perennial_uuid_time(lower_id) <= $2 \
@@ -214,7 +217,7 @@ async fn a_missed_fire_time_of_a_purged_day_is_refused_and_the_newer_fire_time_f
 }
 
 /// Makes the id range of today and no other one.
-async fn make_the_range_of_today(fx: &TaskSendFixture) {
+pub(super) async fn make_the_range_of_today(fx: &TaskSendFixture) {
     let today = fx.db_now().await.date_naive();
     let only_today = CoverageOptions {
         explicit_dates: Some((today, today)),
@@ -310,6 +313,7 @@ async fn a_missed_fire_time_of_yesterday_waits_when_the_range_of_today_will_hold
     let (slots, _, has_more_due) = fire(&fx.core, schedule).await;
     let [FireSlotOutcome::Deferred {
         fire_time: yesterday,
+        cause: FireDeferralCause::IdRangeNotOpen,
         deferral: FireDeferral::Begun,
     }] = slots.as_slice()
     else {
@@ -342,6 +346,7 @@ async fn a_deferred_fire_whose_day_ends_with_no_range_gets_one_and_fires() {
     let deferral_of = |slots: &[FireSlotOutcome]| match slots {
         [FireSlotOutcome::Deferred {
             fire_time,
+            cause: FireDeferralCause::IdRangeNotOpen,
             deferral,
         }] if *fire_time == deferred_at => *deferral,
         other => panic!("expected the fire time of today to wait, got {other:?}"),
@@ -404,6 +409,7 @@ async fn a_fire_time_of_today_waits_while_its_range_is_closed_and_fires_when_it_
     let (slots, next_fire_at, has_more_due) = fire(&fx.core, schedule).await;
     let waits = FireSlotOutcome::Deferred {
         fire_time: first,
+        cause: FireDeferralCause::IdRangeNotOpen,
         deferral: FireDeferral::Begun,
     };
     assert_eq!(slots, vec![waits]);

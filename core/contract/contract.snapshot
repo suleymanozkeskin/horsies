@@ -170,6 +170,12 @@ column perennial_retention_classes.kind smallint NOT NULL NO DEFAULT
 column perennial_retention_classes.leaf_days smallint NULL NO DEFAULT
 column perennial_retention_classes.period_days smallint NULL NO DEFAULT
 column perennial_retention_classes.retention_class_id smallint NOT NULL NO DEFAULT
+column perennial_retention_clock.last_gap interval NOT NULL NO DEFAULT
+column perennial_retention_clock.seen_at timestamp with time zone NOT NULL NO DEFAULT
+column perennial_retention_clock.stepped_back_at timestamp with time zone NULL NO DEFAULT
+column perennial_retention_clock.trusted_for interval NOT NULL NO DEFAULT
+column perennial_retention_clock_gaps.ended_at timestamp with time zone NOT NULL NO DEFAULT
+column perennial_retention_clock_gaps.length interval NOT NULL NO DEFAULT
 column perennial_route_priorities.priority smallint NOT NULL NO DEFAULT
 column perennial_route_priorities.route_id integer NOT NULL NO DEFAULT
 column perennial_run_change_notices.fact_kind smallint NOT NULL NO DEFAULT
@@ -810,6 +816,12 @@ constraint perennial_retention_classes.perennial_retention_classes_identity UNIQ
 constraint perennial_retention_classes.perennial_retention_classes_pkey PRIMARY KEY (retention_class_id)
 constraint perennial_retention_classes.perennial_retention_classes_row_rules CHECK (perennial_retention_classes_row_rules(family, kind, period_days, leaf_days))
 constraint perennial_retention_classes.perennial_retention_classes_shape_by_kind CHECK ((kind = 1 AND period_days IS NOT NULL AND period_days BETWEEN 1 AND 18250 AND leaf_days IS NOT NULL AND leaf_days = greatest(1, pg_catalog.ceil(period_days::numeric / 16.0))::smallint) OR (kind = 2 AND period_days IS NULL AND leaf_days IS NULL))
+constraint perennial_retention_clock.perennial_retention_clock_last_gap_range CHECK (last_gap >= interval '0')
+constraint perennial_retention_clock.perennial_retention_clock_row_rules CHECK (perennial_retention_clock_row_rules(trusted_for, last_gap))
+constraint perennial_retention_clock.perennial_retention_clock_trusted_for_above_zero CHECK (trusted_for > interval '0')
+constraint perennial_retention_clock_gaps.perennial_retention_clock_gaps_length_above_zero CHECK (length > interval '0')
+constraint perennial_retention_clock_gaps.perennial_retention_clock_gaps_pkey PRIMARY KEY (ended_at)
+constraint perennial_retention_clock_gaps.perennial_retention_clock_gaps_row_rules CHECK (perennial_retention_clock_gaps_row_rules(length))
 constraint perennial_route_priorities.perennial_route_priorities_pkey PRIMARY KEY (route_id, priority)
 constraint perennial_route_priorities.perennial_route_priorities_priority_range CHECK (priority BETWEEN 1 AND 100)
 constraint perennial_route_priorities.perennial_route_priorities_route_fkey FOREIGN KEY (route_id) REFERENCES perennial_claim_routes(route_id)
@@ -1249,6 +1261,11 @@ function perennial_renew_attempt_leases(p_worker_id integer, p_task_run_ids uuid
 function perennial_reset_installation(p_current uuid) -> TABLE(outcome text, installation_id uuid)
 function perennial_retention_classes_refuse_row(family smallint, kind smallint, period_days smallint, leaf_days smallint) -> boolean
 function perennial_retention_classes_row_rules(family smallint, kind smallint, period_days smallint, leaf_days smallint) -> boolean
+function perennial_retention_clock_gaps_refuse_row(length interval) -> boolean
+function perennial_retention_clock_gaps_row_rules(length interval) -> boolean
+function perennial_retention_clock_refuse_row(trusted_for interval, last_gap interval) -> boolean
+function perennial_retention_clock_row_rules(trusted_for interval, last_gap interval) -> boolean
+function perennial_retention_cutoff(p_period interval) -> timestamp with time zone
 function perennial_return_attempt_permits(p_route_id integer, p_queue_stripe smallint, p_cluster_stripe smallint) -> void
 function perennial_return_owed_permits() -> boolean
 function perennial_return_permits(p_pool_ids smallint[], p_stripes smallint[], p_counts integer[]) -> void
@@ -1386,6 +1403,7 @@ unique_index perennial_cluster_settings.perennial_cluster_settings_one_row CREAT
 unique_index perennial_feed_counter.perennial_feed_counter_one_row CREATE UNIQUE INDEX perennial_feed_counter_one_row ON perennial.perennial_feed_counter USING btree ((true))
 unique_index perennial_queue_permit_pools.perennial_queue_permit_pools_one_cluster CREATE UNIQUE INDEX perennial_queue_permit_pools_one_cluster ON perennial.perennial_queue_permit_pools USING btree (kind) WHERE (kind = 2)
 unique_index perennial_queue_permit_pools.perennial_queue_permit_pools_one_per_queue CREATE UNIQUE INDEX perennial_queue_permit_pools_one_per_queue ON perennial.perennial_queue_permit_pools USING btree (queue_id) WHERE (kind = 1)
+unique_index perennial_retention_clock.perennial_retention_clock_one_row CREATE UNIQUE INDEX perennial_retention_clock_one_row ON perennial.perennial_retention_clock USING btree ((true))
 unique_index perennial_run_limit_places.perennial_run_limit_places_holder CREATE UNIQUE INDEX perennial_run_limit_places_holder ON perennial.perennial_run_limit_places USING btree (holder_id) WHERE (holder_id IS NOT NULL)
 unique_index perennial_schedule_names.perennial_schedule_names_name CREATE UNIQUE INDEX perennial_schedule_names_name ON perennial.perennial_schedule_names USING btree (name)
 unique_index perennial_worker_states.perennial_worker_states_identity CREATE UNIQUE INDEX perennial_worker_states_identity ON perennial.perennial_worker_states USING btree (worker_id, snapshot_at DESC)

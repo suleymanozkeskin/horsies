@@ -15,7 +15,7 @@ use perennial_core_store::broker::pools::session_core_pool_for_test_url;
 use perennial_core_store::broker::workflow_reads::{
     read_workflow_run, WorkflowAbsenceReason, WorkflowReadOutcome,
 };
-use perennial_core_store::history::commands::{CloseOptions, CoverageOptions};
+use perennial_core_store::history::commands::{CloseOptions, CoverageOptions, DropOptions};
 use perennial_core_store::history::errors::HistoryError;
 use perennial_core_store::history::identity::uuid7::mint_task_id_at;
 use perennial_core_store::history::names::{ALL_FACT_TABLES, TASK_FACT_TABLES};
@@ -25,6 +25,7 @@ use perennial_core_store::history::purge::seal::{seal_range, SealStep};
 use perennial_core_store::history::purge::{
     run_purge_pass, PurgeEnd, PurgeOptions, PurgePlaces, PurgedCounts, RangePurgeOutcome,
 };
+use perennial_core_store::history::retention_clock::count_time_of_retention;
 use perennial_core_store::test_support::purge_ranges::range_id_of;
 use perennial_core_store::workflow_engine::graph_runtime::{
     ChildAtParentEnd, GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
@@ -192,6 +193,11 @@ impl PinnedLeaf {
         );
 
         let pool = session_core_pool_for_test_url(h.db.url(), 4);
+        // As each pass does: with no row of the clock of retention, the range is not past its period.
+        let _clock =
+            count_time_of_retention(&pool, StatementLog::Off, DropOptions::default().feed_keep)
+                .await
+                .expect("write the clock of retention");
         PinnedLeaf {
             running: report.running_attempts,
             h,
@@ -248,10 +254,11 @@ impl PinnedLeaf {
     /// closed late.
     pub async fn seal_and_index(&self) {
         let options = PurgeOptions::default();
-        for _round in 0..4 {
+        for round in 0..4 {
             let ranges = list_purge_ranges(&self.pool, StatementLog::Off)
                 .await
                 .expect("the candidate ranges");
+            assert!(round > 0 || !ranges.is_empty(), "no range to seal");
             let mut closed_a_range = false;
             for range in &ranges {
                 let leaves = RangeLeaves::of(range).expect("the leaves of the range");

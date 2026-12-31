@@ -63,16 +63,20 @@ const EXPECTED_ALTERNATIVES_CHECKS: usize = 52;
 /// The CHECKs of `0001_schema.sql`, and its tables that have a CHECK. Each of
 /// these tables holds its CHECKs as the rules of one row rule function
 /// (`0002_row_rules.sql`).
-const EXPECTED_TOTAL_CHECKS: usize = 301;
-const EXPECTED_ROW_RULE_TABLES: usize = 57;
+const EXPECTED_TOTAL_CHECKS: usize = 304;
+const EXPECTED_ROW_RULE_TABLES: usize = 59;
+/// The short tests of the row rule functions (`COMMON_ROWS` of
+/// `tools/row-rules/generate.py`): one for the queue entry of a send, and one
+/// for its task run.
+const EXPECTED_SHORT_TESTS: usize = 2;
 /// Objects of the schema `perennial` after the baseline files `0001` and `0002`,
 /// counted from the catalog by `v57_baseline_object_counts`: the foreign keys,
 /// the tables with the partitioned parents, the indexes with the partitioned
 /// ones, and every relation (the tables, the indexes and the sequences).
 const EXPECTED_FOREIGN_KEYS: i64 = 33;
-const EXPECTED_TABLES: i64 = 66;
-const EXPECTED_INDEXES: i64 = 126;
-const EXPECTED_RELATIONS: i64 = 203;
+const EXPECTED_TABLES: i64 = 68;
+const EXPECTED_INDEXES: i64 = 128;
+const EXPECTED_RELATIONS: i64 = 207;
 
 /// Compatibility `uuidv7()` polyfill installed only on PostgreSQL < 18
 /// (PostgreSQL 18 provides built-in `uuidv7()`).
@@ -827,8 +831,8 @@ async fn prepare_row_rules_proof_database() -> (TestDatabase, Session) {
 /// of its table, and every CHECK of the schema is a rule of one: the same
 /// expressions in the order of PostgreSQL, the same verdict for each
 /// generated row, and for every rule a real write that both forms refuse
-/// with SQLSTATE 23514 and the name of the rule (`row_rules_proof.sql`
-/// states the method).
+/// with SQLSTATE 23514 and the name of the rule. A row that passes a short
+/// test breaks no rule of its table (`row_rules_proof.sql` states the method).
 #[tokio::test]
 async fn v57_row_rules_equivalence_proof() {
     let (_database, session) = prepare_row_rules_proof_database().await;
@@ -876,6 +880,12 @@ async fn v57_row_rules_equivalence_proof() {
         "RULEWITNESS ",
         witnesses,
         " refused_alike_under_the_rule_name=true",
+    );
+    assert_proof_lines(
+        &output,
+        "RULESHORT ",
+        EXPECTED_SHORT_TESTS,
+        " unknown_tests=0 unproven=0 broken=0",
     );
     let refused = proof_lines(&output, "RULEREFUSED ");
     assert!(

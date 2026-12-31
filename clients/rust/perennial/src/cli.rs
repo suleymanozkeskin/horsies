@@ -816,7 +816,7 @@ mod tests {
             stderr,
             "[PROBLEM] VALUE_OUT_OF_BOUND (task charge): the detail\n\
              \x20\x20--> no source: the client could not read the site\n\
-             \x20\x20= fix: Set the value inside the bound of its field; the detail states the field and the value.\n\
+             \x20\x20= fix: Correct the value that the detail names: inside the bound of its field, or in the form that the field takes.\n\
              [FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n\
              \x20\x20--> no source: the client could not read the site\n\
              \x20\x20= fix: Split the body into smaller functions or steps; the detail names the bound.\n"

@@ -187,8 +187,9 @@ pub enum SessionCheckFailure {
     /// transaction pooling). Not retryable: the same URL fails again.
     #[error(
         "LISTEN on {session_url} received no NOTIFY within {} ms: the session URL does not \
-         keep session state (for example PgBouncer transaction pooling); set \
-         session_database to a separate direct or session-pooled URL",
+         keep session state (for example PgBouncer transaction pooling), or it leads to \
+         another database than the database URL; give a direct or session-pooled URL of the \
+         same database",
         .waited.as_millis()
     )]
     NotCapable {
@@ -1047,7 +1048,10 @@ mod tests {
         assert!(!not_capable.is_retryable());
         let message = not_capable.to_string();
         assert!(!message.contains("secret"), "{message}");
-        assert!(message.contains("session_database"), "{message}");
+        assert!(
+            message.ends_with("give a direct or session-pooled URL of the same database"),
+            "{message}"
+        );
         for interruption in [CheckInterruption::Reconnected, CheckInterruption::Stopped] {
             assert!(SessionCheckFailure::Interrupted(interruption).is_retryable());
         }

@@ -262,6 +262,12 @@ const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
       "rolls the transaction back and rethrows the error of the body of the user.",
   },
   {
+    file: "engine/caller_tx.ts",
+    function: "notBegun",
+    reason:
+      "rethrows the failure of the user's driver when it is no passing fault of the database (a permission or syntax failure of `BEGIN`).",
+  },
+  {
     file: "engine/context.ts",
     function: "handleUnanswered",
     reason:
@@ -283,6 +289,12 @@ const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
     file: "engine/context.ts",
     function: "#limitKeyOrEnd",
     reason: "throws again what the read of the run limit key threw, after it kept a defect as the end of the wake-up",
+  },
+  {
+    file: "engine/context.ts",
+    function: "#request",
+    reason:
+      "throws the kept `UnreadableRecordSignal` or defect again, when a part of the request has already ended the wake-up.",
   },
   {
     file: "engine/context.ts",

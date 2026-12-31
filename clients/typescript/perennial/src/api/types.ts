@@ -627,8 +627,8 @@ export interface TransientError<C extends TransientCode = TransientCode>
 /** The call is valid, and the deployment is not ready for it. Nothing was written. `C`: the codes of this call. */
 export interface DeployError<C extends DeployCode = DeployCode>
   extends ReasonShape<"DEPLOY_ERROR", C, "AFTER_DEPLOYMENT_CHANGE"> {}
-/** An argument failed the check at the boundary. Nothing was written. `field` names the argument. `C`: the codes of
- * this call. */
+/** An argument failed the check at the boundary, or a clock gave no time for a run id (`ID_GENERATION_FAILED`: correct the
+ * clock). Nothing was written. `field` names the argument. `C`: the codes of this call. */
 export interface InvalidCall<C extends InvalidCallCode = InvalidCallCode>
   extends ReasonShape<"INVALID_CALL", C, "AFTER_CALL_CHANGE"> {
   /** The argument that failed (absent: a local check that names no argument). */
@@ -676,8 +676,8 @@ export type WhyUnknown = ReplyLost | RepeatRefusedFirstMayArrive | RepeatRefused
 /** The lost reply of a command, a schedule create or a schedule fire: the same call again is safe, and its answer says
  * which state it found. `app.repeat` does not take the `MAYBE_…`. */
 export type LostReplyReadsTheState = LostReply<"SAME_CALL_READS_THE_STATE">;
-/** Only from `app.repeat` and `app.heldAnswer`: retention removed the record of the first call, so no call can tell
- * whether it committed. Reconcile by `runIds`, the ids that the call may have made (empty: a call that names no run;
+/** Retention removed the record of the first call, so no call can tell whether it committed. From `app.repeat`,
+ * `app.heldAnswer` and a repeated command. Reconcile by `runIds`, the ids that the call may have made (empty: a call that names no run;
  * read the target of `subject`). */
 export interface OutcomeUnknowable extends FlatReason<"OUTCOME_UNKNOWABLE", "RECONCILE_BY_IDS"> {
   readonly runIds: readonly (TaskRunId | WorkflowRunId)[];
@@ -6650,7 +6650,7 @@ export interface TestRuntime {
   /** The next engine pass that reaches `point` dies there; the runtime then recovers as a new worker would. */
   crashAt(point: CrashPoint): void;
   /** The next call of this name commits, and its reply is lost; the call repeats it inside `giveUpAfter`, so a test
-   * sees the repair. `SERVE`, `CREATE`, `CHECK`, `PARSE` and `TEST_RUNTIME` have no reply to lose: naming one is a
+   * sees the repair. Each arm stands for one call: armed twice, the next two calls of this name lose a reply. `SERVE`, `CREATE`, `CHECK`, `PARSE` and `TEST_RUNTIME` have no reply to lose: naming one is a
    * defect. */
   loseNextReply(call: CallName): void;
   /** The next call of this name commits, and the reply of every try is lost until the bound of `giveUpAfter` passes:
@@ -6670,8 +6670,8 @@ export interface TestRuntime {
   /** Runs due work until none is due; answers the number of items that ran. `maxItems`: 1 to 1,000,000. */
   runUntilIdle(options: { readonly maxItems: number }): Promise<Ok<number> | Err<ItemLimitReached | TestRunUntilIdleFaults>>;
   /** Drops the test schema and closes the database connections of the runtime. `await using runtime = ...` closes it
-   * at the end of the block. A fault that the test armed and that never happened, or that another armed fault replaced
-   * before it happened, is a `PerennialDefect` after the close. */
+   * at the end of the block. A fault that the test armed and that never happened is a `PerennialDefect` after the
+   * close. An armed crash point that another armed crash point replaced did not happen. */
   close(): Promise<void>;
   [Symbol.asyncDispose](): Promise<void>;
 }

@@ -21,6 +21,7 @@ use crate::telemetry::labels::{
     ERROR_CODE_VALUES,
 };
 use perennial_core_model::catalog::{QuarantineReason, RunEndKind, SeatEndCode};
+use perennial_core_model::core::fire_deferral::FireDeferralCause;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::types::status::TaskAttemptOutcome;
 use perennial_core_model::events::feed_codes::{
@@ -249,6 +250,7 @@ pub enum MetricId {
     WorkflowWakeUpDuration,
     WorkflowStepsRecorded,
     ScheduleFiresRefused,
+    ScheduleFiresDeferred,
     RelayCommands,
     HeldCallsRefused,
     ChildrenStarted,
@@ -273,6 +275,7 @@ pub enum MetricId {
     WorkflowSignals,
     RetentionPinnedRanges,
     RetentionPinnedOldestOpenAge,
+    RetentionClockNotCounted,
     EventsDropped,
     SeriesDropped,
     HandlerErrors,
@@ -302,7 +305,7 @@ pub enum MetricId {
 
 impl MetricId {
     /// Every metric, in declaration order.
-    pub const ALL: [Self; 73] = [
+    pub const ALL: [Self; 75] = [
         Self::TaskAttempts,
         Self::TaskAttemptsEndNotKnown,
         Self::TaskRunDuration,
@@ -327,6 +330,7 @@ impl MetricId {
         Self::WorkflowWakeUpDuration,
         Self::WorkflowStepsRecorded,
         Self::ScheduleFiresRefused,
+        Self::ScheduleFiresDeferred,
         Self::RelayCommands,
         Self::HeldCallsRefused,
         Self::ChildrenStarted,
@@ -351,6 +355,7 @@ impl MetricId {
         Self::WorkflowSignals,
         Self::RetentionPinnedRanges,
         Self::RetentionPinnedOldestOpenAge,
+        Self::RetentionClockNotCounted,
         Self::EventsDropped,
         Self::SeriesDropped,
         Self::HandlerErrors,
@@ -405,6 +410,7 @@ impl MetricId {
             Self::WorkflowWakeUpDuration => &WORKFLOW_WAKE_UP_DURATION,
             Self::WorkflowStepsRecorded => &WORKFLOW_STEPS_RECORDED,
             Self::ScheduleFiresRefused => &SCHEDULE_FIRES_REFUSED,
+            Self::ScheduleFiresDeferred => &SCHEDULE_FIRES_DEFERRED,
             Self::RelayCommands => &RELAY_COMMANDS,
             Self::HeldCallsRefused => &HELD_CALLS_REFUSED,
             Self::ChildrenStarted => &CHILDREN_STARTED,
@@ -429,6 +435,7 @@ impl MetricId {
             Self::WorkflowSignals => &WORKFLOW_SIGNALS,
             Self::RetentionPinnedRanges => &RETENTION_PINNED_RANGES,
             Self::RetentionPinnedOldestOpenAge => &RETENTION_PINNED_OLDEST_OPEN_AGE,
+            Self::RetentionClockNotCounted => &RETENTION_CLOCK_NOT_COUNTED,
             Self::EventsDropped => &EVENTS_DROPPED,
             Self::SeriesDropped => &SERIES_DROPPED,
             Self::HandlerErrors => &HANDLER_ERRORS,
@@ -774,6 +781,21 @@ static SCHEDULE_FIRES_REFUSED: MetricSpec = MetricSpec {
     ],
 };
 
+static SCHEDULE_FIRES_DEFERRED: MetricSpec = MetricSpec {
+    name: "perennial.schedule.fires.deferred",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Times that the scheduler of this worker deferred a due fire time, by schedule and cause. A schedule that data owns counts under (data_schedule). The schedule stays due at that fire time, and each tick that defers it again counts once more.",
+    labels: &[
+        SCHEDULE,
+        LabelSpec {
+            name: LabelName::DeferralCause,
+            values: <FireDeferralCause as LabelValue>::VALUES,
+        },
+    ],
+};
+
 static RELAY_COMMANDS: MetricSpec = MetricSpec {
     name: "perennial.relay.commands",
     kind: MetricKind::Counter,
@@ -1058,6 +1080,15 @@ static RETENTION_PINNED_OLDEST_OPEN_AGE: MetricSpec = MetricSpec {
     unit: MetricUnit::Seconds,
     recorder: Recorder::Worker,
     help: "Age of the oldest open run that pins a range, from the time in its id; 0 when no range is pinned by an open run.",
+    labels: &[],
+};
+
+static RETENTION_CLOCK_NOT_COUNTED: MetricSpec = MetricSpec {
+    name: "perennial.retention.clock.not_counted",
+    kind: MetricKind::Gauge,
+    unit: MetricUnit::Seconds,
+    recorder: Recorder::Worker,
+    help: "Time that retention does not count at the last purge pass: the server clock stepped ahead, or no worker ran. Records live longer by it.",
     labels: &[],
 };
 

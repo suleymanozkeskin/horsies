@@ -251,22 +251,24 @@ core/model/src/core/boot_failure.rs	MAX_BOOT_FAILURE_DETAIL_CHARS	usize	2400	no
 core/model/src/core/bounded_values.rs	MAX_BODY_BYTES	u64	(1 << 30) - 1	no
 core/model/src/core/child_start.rs	MAX_SEATS_PER_SHARED_ASYNC_CHILD	u64	1000	no
 core/model/src/core/child_start.rs	MAX_SEATS_PER_SHARED_THREAD_CHILD	u64	256	no
-core/model/src/core/codec/strict.rs	HIGH_BITS	u64	ONES << 7	no
+core/model/src/core/codec/plain_bytes.rs	CHUNK_BYTES	usize	16	no
+core/model/src/core/codec/plain_bytes.rs	HIGH_BITS	u64	ONES << 7	no
+core/model/src/core/codec/plain_bytes.rs	ONES	u64	u64::MAX / 0xff	no
+core/model/src/core/codec/plain_bytes.rs	PLAIN_WORD	u64	u64::from_le_bytes([b' '; 8])	no
 core/model/src/core/codec/strict.rs	KEYS_COMPARED_ONE_BY_ONE	usize	32	no
 core/model/src/core/codec/strict.rs	MIX	u64	0x9e37_79b9_7f4a_7c15	no
 core/model/src/core/codec/strict.rs	MOST_FLOAT_DIGITS	usize	17	no
-core/model/src/core/codec/strict.rs	ONES	u64	u64::MAX / 0xff	no
 core/model/src/core/codec/strict.rs	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i32>	-4..=15	no
 core/model/src/core/codec/strict.rs	STORED_FLOAT_TEXT_MAXIMUM	usize	24	no
 core/model/src/core/codec/strict.rs	ZEROS	&str	"000000000000000"	no
+core/model/src/core/codec/strict_read.rs	DIGITS_THAT_BINARY64_HOLDS	usize	f64::MAX_10_EXP as usize	no
 core/model/src/core/codec/strict_read.rs	EMPTY	Self	Self::Input { start: 0, len: 0 }	no
-core/model/src/core/codec/strict_read.rs	HI_BITS	u64	0x8080_8080_8080_8080	no
 core/model/src/core/codec/strict_read.rs	KEYS_LINEAR_THRESHOLD	usize	16	no
-core/model/src/core/codec/strict_read.rs	LO_BITS	u64	0x0101_0101_0101_0101	no
-core/model/src/core/codec/strict_read.rs	MASK_TOP3	u64	0xE0E0_E0E0_E0E0_E0E0	no
+core/model/src/core/codec/strict_read.rs	LEVELS_ON_THE_CALL_STACK	usize	24	no
 core/model/src/core/codec/strict_read.rs	MAX_INT_DIGITS	usize	4300	yes
 core/model/src/core/codec/strict_read.rs	MAX_JSON_DEPTH	usize	300	yes
 core/model/src/core/codec/strict_read.rs	STREAM_READ_BYTES	usize	64 * 1024	no
+core/model/src/core/codec/strict_read.rs	TAG_ROTATION	u32	17	no
 core/model/src/core/codec/type_plan/check.rs	JS_MAX_SAFE_INT	i64	9_007_199_254_740_991	no
 core/model/src/core/codec/type_plan/mod.rs	KIND_ARRAY	u8	1 << 5	no
 core/model/src/core/codec/type_plan/mod.rs	KIND_BOOL	u8	1 << 1	no
@@ -485,6 +487,7 @@ core/model/src/core/defaults.rs	QUEUE_NAME_MAX_BYTES	usize	255	no
 core/model/src/core/defaults.rs	RECORDED_VALUE_MAXIMUM	usize	1_048_576	no
 core/model/src/core/defaults.rs	REGISTRY_REFRESH_INTERVAL_SECS	u64	10	no
 core/model/src/core/defaults.rs	RELAY_BATCH	usize	64	no
+core/model/src/core/defaults.rs	RETENTION_CLOCK_TRUSTED_SECS	u64	3_600	no
 core/model/src/core/defaults.rs	SCHEDULE_REFUSAL_KEEP_DAYS	u16	30	no
 core/model/src/core/defaults.rs	SIGNAL_OR_START_TRIES	u32	8	no
 core/model/src/core/defaults.rs	STOP_STEPS_MAXIMUM	usize	1_000	no
@@ -899,6 +902,7 @@ core/store/src/broker/schedules/fire_list.rs	SCHEDULE_FIRES_CURSOR_LIST_TAG	u8	3
 core/store/src/broker/send_in_one_statement.rs	CLOCK_SKEW_MICROS	i64	MAX_CLIENT_CLOCK_SKEW_SECS * 1_000_000	no
 core/store/src/broker/send_in_one_statement.rs	DELAY_WITHOUT_A_CHECK	Duration	Duration::from_secs(100 * 365 * 86_400)	no
 core/store/src/broker/send_in_one_statement.rs	EXACT_MICROS_MAXIMUM	i64	1 << 53	no
+core/store/src/broker/send_in_one_statement/one_item.rs	ONE_ITEM_PARAMETERS	&[ParameterType]	KEYED_ITEM_PARAMETERS.split_at(27).0	no
 core/store/src/broker/task_waits.rs	DEFAULT_TASK_WAIT_REPOLL_SLICE	Duration	Duration::from_secs(1)	no
 core/store/src/broker/task_waits.rs	MIN_TASK_WAIT_REPOLL_SLICE	Duration	Duration::from_millis(10)	no
 core/store/src/broker/terminalization.rs	ERROR_CODE_NOT_REGISTERED_SQLSTATE	&str	"22H02"	no
