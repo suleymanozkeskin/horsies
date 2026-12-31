@@ -14,14 +14,15 @@ import pytest
 REPOSITORY: Final[Path] = Path(__file__).resolve().parents[2]
 # Built here, so that no line of this file begins with a mark.
 OPENS: Final[str] = '<' * 7 + ' '
+BASE: Final[str] = '|' * 7 + ' '
 DIVIDES: Final[str] = '=' * 7
 CLOSES: Final[str] = '>' * 7 + ' '
 
 
 def _files_with_a_mark(repository: Path) -> list[Path]:
-    """The tracked text files, as they stand in the folder, with a line that opens or closes a conflict."""
+    """The tracked text files, as they stand in the folder, with a line that opens, bases, or closes a conflict."""
     found = subprocess.run(
-        ['git', 'grep', '-z', '-l', '-I', '-e', f'^{OPENS}', '-e', f'^{CLOSES}'],
+        ['git', 'grep', '-z', '-l', '-I', '-e', f'^{OPENS}', '-e', f'^{BASE}', '-e', f'^{CLOSES}'],
         cwd=repository,
         capture_output=True,
         text=True,
@@ -39,6 +40,9 @@ def _marks_of(text: str) -> list[int]:
     in_a_conflict = False
     for number, line in enumerate(text.splitlines(), start=1):
         if line.startswith(OPENS):
+            in_a_conflict = True
+            marks.append(number)
+        elif line.startswith(BASE):
             in_a_conflict = True
             marks.append(number)
         elif line.startswith(CLOSES):
@@ -71,6 +75,7 @@ CONFLICT: Final[str] = f'before\n{OPENS}HEAD\nours\n{DIVIDES}\ntheirs\n{CLOSES}o
         pytest.param(CONFLICT, ['notes.md:2', 'notes.md:4', 'notes.md:6'], id='a whole conflict'),
         pytest.param(f'{OPENS}HEAD\nours\n', ['notes.md:1'], id='only the opening mark is left'),
         pytest.param(f'theirs\n{CLOSES}main\n', ['notes.md:2'], id='only the closing mark is left'),
+        pytest.param(f'before\n{BASE}base\nbase text\n{DIVIDES}\ntheirs\n', ['notes.md:2', 'notes.md:4'], id='a diff3 base mark is left'),
         pytest.param(f'Title\n{DIVIDES}\ntext\n', [], id='a line under a title'),
         pytest.param(f'a {OPENS}b\n', [], id='a mark that does not begin its line'),
     ],
