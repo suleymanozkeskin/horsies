@@ -3620,3 +3620,21 @@ replace = """        self.lock().armed.retain(|arm| arm.call != call);
 command = 'cargo test -p perennial-core --lib -- test_runtime::faults::tests::two_arms_of_one_name_are_the_lost_replies_of_two_calls --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-stop-waits-for-one-lock-once"
+file = "core/worker/src/worker/from_manifest/serve.rs"
+find = "                true => ReleasesAtTheStop::WaitedForALock,"
+replace = "                true => ReleasesAtTheStop::MayTry,"
+command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::a_lock_of_another_session_costs_the_stop_one_wait_and_the_claim_passes_one --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-claim-pass-does-not-repeat-a-wait-for-a-lock"
+file = "core/worker/src/worker/worker.rs"
+find = "        if !error.waited_in_the_server() {\n            self.note_wake_up_claim_reconcile_needed();"
+replace = "        {\n            self.note_wake_up_claim_reconcile_needed();"
+command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::a_lock_of_another_session_costs_the_stop_one_wait_and_the_claim_passes_one --exact'
+expect = "fail"
+timeout_minutes = 45
