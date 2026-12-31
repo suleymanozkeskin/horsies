@@ -2757,8 +2757,8 @@ timeout_minutes = 45
 [[check]]
 id = "the-release-counts-a-refused-statement-toward-the-crash-limit"
 file = "core/store/baseline/0005_workflow_functions.sql"
-find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30) THEN"
-replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 29, 30) THEN"
+find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30, 32) THEN"
+replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 29, 30, 32) THEN"
 command = 'cargo test -p perennial-core-durable --lib -- durable::engine_failure_tests::the_third_failure_that_stays_quarantines_the_run_with_its_cause --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -2766,8 +2766,8 @@ timeout_minutes = 45
 [[check]]
 id = "the-crash-count-leaves-out-a-database-failure-that-can-clear"
 file = "core/store/baseline/0005_workflow_functions.sql"
-find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30) THEN"
-replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 26, 28, 29, 30) THEN"
+find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30, 32) THEN"
+replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 26, 28, 29, 30, 32) THEN"
 command = 'cargo test -p perennial-core-durable --lib -- durable::engine_failure_tests::deadlocks_before_a_failure_that_stays_do_not_quarantine_the_run --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -2817,8 +2817,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-value-codec-that-fails-on-the-end-of-a-run-counts"
 file = "core/store/baseline/0005_workflow_functions.sql"
-find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30) THEN"
-replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29) THEN"
+find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30, 32) THEN"
+replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 32) THEN"
 command = 'cargo test -p perennial-core-durable --lib -- durable::engine_failure_tests::the_third_failure_that_stays_quarantines_the_run_with_its_cause --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3495,3 +3495,31 @@ replace = '''            Some(_) => Ok(CancelTaskRunOutcome::TaskAbsent { reason
 command = 'cargo test -p perennial-core-durable --lib -- durable::step_run_read_tests::a_cancel_of_the_task_run_of_a_running_inline_step_names_its_workflow_run --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-child-above-its-memory-limit-is-read-by-its-exit-code"
+file = "core/worker/src/worker/executor/supervisor/exit.rs"
+find = "            ExitMeaning::Protocol(ChildExitCode::MemoryLimit) => LossReading::MemoryLimitPassed,"
+replace = "            ExitMeaning::Protocol(ChildExitCode::MemoryLimit) => LossReading::Unexplained,"
+command = 'cargo test -p perennial-core-worker --lib -- worker::executor::slots::child_exit::tests::a_child_that_ended_itself_is_read_by_its_exit_code --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-child-that-ends-at-a-defect-of-perennial-blames-no-run"
+file = "core/worker/src/worker/executor/slots/child_exit.rs"
+find = "            LossReading::EngineDefect => ChildExitTrigger::SeatDefect { exit_facts },"
+replace = "            LossReading::EngineDefect => ChildExitTrigger::UnexpectedDeath { exit_facts },"
+command = 'cargo test -p perennial-core-worker --lib -- worker::executor::slots::child_exit::tests::a_child_that_ended_itself_is_read_by_its_exit_code --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-memory-limit-alone-proves-the-task-with-its-own-cause"
+file = "core/store/baseline/0004_task_functions.sql"
+find = "            WHEN v_end.ended_how = 32 THEN 4\n"
+replace = ""
+command = 'cargo test -p perennial-core-store --lib -- broker::task_placements::tests::a_memory_limit_alone_proves_the_task_with_its_own_cause --exact'
+expect = "fail"
+timeout_minutes = 45
+
