@@ -23,6 +23,10 @@ fn classify_builtin_code(code: BuiltInCode) -> (CrashCauseCategory, &'static str
             CrashCauseCategory::NativeTaskCrashedOwnProcess,
             "attempt crashed its own child process",
         ),
+        BuiltInCode::AttemptPassedChildMemoryLimit => (
+            CrashCauseCategory::NativeTaskCrashedOwnProcess,
+            "attempt passed the memory limit of its own child process",
+        ),
         BuiltInCode::AttemptLostWithSharedChildProcess => (
             CrashCauseCategory::CollateralSharedProcessLoss,
             "lost when shared child process died",

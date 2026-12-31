@@ -284,7 +284,7 @@ CHECK constraints: 6.
 | `tests_open` | `integer` | no | the live queue entries of the task with sent_alone |
 | `incident_streak` | `smallint` | no | the incidents that the task stood in since it last proved itself, counted up to 6 |
 | `runs_without_crash` | `smallint` | no | placement 3: the attempts alone in sequence that ended no process |
-| `found_by` | `smallint` | yes | placement 3: 1 it crashed alone, 2 it blocked the event loop, 3 its body was stuck |
+| `found_by` | `smallint` | yes | placement 3: 1 it crashed alone, 2 it blocked the event loop, 3 its body was stuck, 4 it passed the memory limit of its child alone |
 | `found_in_task_run_id` | `uuid` | yes | placement 3: the task run that proved it |
 | `placed_at` | `timestamp with time zone` | yes | placements 2, 3 and 4: since when |
 | `placed_reason` | `text` | yes | placement 4: the reason of the operator |
@@ -1187,7 +1187,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 20.
 | `task_name_id` | `integer` | no | the task of the task run (from its entry or its step) |
 | `final_attempt` | `smallint` | yes | the attempt that ended the task run; NULL when another path ended it |
 | `claims` | `smallint` | yes | the claims of the final attempt (more than 1: a lease expired or a release) |
-| `ended_how` | `smallint` | yes | how the final attempt ended on its seat: the seat end code list of the wake-up record, attempt codes 7-14, 16, 19-25, 27, 31 (22: an inline step stopped by its wake-up's time limit; 23: the stored input does not decode; 24, 25: the split of code 7; 27: the end of an inline step was not written, because a database call of its wake-up failed) |
+| `ended_how` | `smallint` | yes | how the final attempt ended on its seat: the seat end code list of the wake-up record, attempt codes 7-14, 16, 19-25, 27, 31, 32 (22: an inline step stopped by its wake-up's time limit; 23: the stored input does not decode; 24, 25: the split of code 7; 27: the end of an inline step was not written, because a database call of its wake-up failed) |
 | `exit_kind` | `smallint` | yes | how the child process ended, by the list of perennial_child_process_incidents.exit_kind: 1 an OS signal, 2 the core stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not seen (the worker killed it and saw no exit in CHILD_KILL_WAIT) |
 | `outcome` | `smallint` | no | 1 completed, 2 failed, 3 cancelled, 4 expired |
 | `ended_by` | `smallint` | no | 1 worker, 2 recovery (the reaper; the next wake-up for a lost inline attempt), 3 task run cancel, 4 workflow run ending, 5 deadline expiry, 6 stopped by its workflow's code, 7 task run cancel by a run, 8 refused by its run limit at its arrival, 9 its stored record could not be read: its last claim ended it before a begin. An attempt that a stop request reached (queue entry state 5) ends with the stopper's code (3, 4, 6, 7), outcome cancelled, whoever writes the end; its seat end code tells how its body ended |
@@ -1254,7 +1254,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 7.
 | `exit_value` | `integer` | yes | exit_kind 1: the signal number; 2, 3: the exit code (any value) |
 | `attempt` | `smallint` | no |  |
 | `claims` | `smallint` | no | the claims of this attempt |
-| `ended_how` | `smallint` | no | how this attempt ended on its seat: attempt codes 7-14, 16, 19, 21, 22, 24, 25, 27, 31 (20 ends the task run, so it is never superseded; 23 is never retried) |
+| `ended_how` | `smallint` | no | how this attempt ended on its seat: attempt codes 7-14, 16, 19, 21, 22, 24, 25, 27, 31, 32 (20 ends the task run, so it is never superseded; 23 is never retried) |
 | `exit_kind` | `smallint` | yes | how the child process ended, by the list of perennial_child_process_incidents.exit_kind: 1 an OS signal, 2 the core stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not seen (the worker killed it and saw no exit in CHILD_KILL_WAIT) |
 | `ended_by` | `smallint` | no | 1 worker, 2 recovery (the reaper; the next wake-up for a lost inline attempt) |
 | `retention_class_id` | `smallint` | no |  |
@@ -1347,7 +1347,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 37.
 | `form` | `smallint` | no | 1 graph, 2 durable function |
 | `depth` | `smallint` | no |  |
 | `wake_up_state` | `smallint` | no | 1 idle, 2 running |
-| `wake_up_crash_count` | `smallint` | no | the ends of wake-ups that count toward the crash limit (8, 9, 13, 14, 28, 29, 30) since the last end that ran well (1, 2, 3, 6); at most the crash limit |
+| `wake_up_crash_count` | `smallint` | no | the ends of wake-ups that count toward the crash limit (8, 9, 13, 14, 28, 29, 30, 32) since the last end that ran well (1, 2, 3, 6); at most the crash limit |
 | `wake_up_suspect_count` | `smallint` | no | the unexplained shared child process deaths that took a wake-up of this workflow run (0, 1, 2). Under solo-at-once probation, at 1 the next wake-up runs once alone on the ISOLATED wake-up route; at 2 wake_up_placement becomes 2 for the rest of the run |
 | `wake_up_placement` | `smallint` | no | the route of every new wake-up entry of the run, and the route that a clean wake-up end writes back: 1 the declared route of the version, 2 the ISOLATED route of the version for the rest of the run (set at the first blamed wake-up or when the suspect count reaches 2; never cleared; the placement rule). A wake-up that runs no code of the run (an ending, or the deadline of a quarantined run) takes the declared route |
 | `build_stage` | `smallint` | yes | graph: 1 built (shape_id set), 2 awaiting build (no shape, no step): every graph run starts in stage 2; the first wake-up of an active run in stage 2 builds it |

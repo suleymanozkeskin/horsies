@@ -516,6 +516,7 @@ from ._runs import (
     PROCESS_LOSS_CODES as PROCESS_LOSS_CODES,
     Page as Page,
     PageCursor as PageCursor,
+    PassedMemoryLimitAlone as PassedMemoryLimitAlone,
     PauseReason as PauseReason,
     Quarantine as Quarantine,
     QuarantineId as QuarantineId,

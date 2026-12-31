@@ -867,6 +867,12 @@ class Stuck:
 
 @final
 @dataclass(frozen=True)
+class PassedMemoryLimitAlone:
+    """This run was alone in a new child process, and the process passed its memory limit."""
+    run_id: TaskRunId
+
+@final
+@dataclass(frozen=True)
 class SetByOperator:
     """An operator decided it, with this reason."""
     reason: str
@@ -876,7 +882,7 @@ class SetByOperator:
 class RanWithoutCrash:
     """100 attempts of the task in sequence ran alone and ended without a crash."""
 
-type RunsAloneCause = CrashedAlone | BlockedEventLoop | Stuck | SetByOperator
+type RunsAloneCause = CrashedAlone | BlockedEventLoop | Stuck | PassedMemoryLimitAlone | SetByOperator
 
 @final
 @dataclass(frozen=True)
@@ -1217,6 +1223,8 @@ class WakeUpEndCode(Enum):
     """The value codec of the app failed on the value that ends the run: its output, or the data of its error. The run is due again after 30 seconds. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
     NOT_HELD_BY_WORKER = "NOT_HELD_BY_WORKER"
     """The database showed the wake-up begun, and its worker lived and did not hold it: a failover lost the record of its end."""
+    MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS = "MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS"
+    """The wake-up was alone in a fresh child process, and the child went above its memory limit and ended itself. The wake-up is blamed."""
 
 @final
 @dataclass(frozen=True)

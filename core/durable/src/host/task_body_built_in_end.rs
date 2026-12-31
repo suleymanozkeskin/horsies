@@ -50,6 +50,7 @@ pub fn task_body_built_in_end(code: BuiltInCode, message: String) -> RawTaskResu
         | BuiltInCode::InlineStepStoppedByDatabaseFailure
         | BuiltInCode::StepTransactionAborted
         | BuiltInCode::AttemptCrashedItsChildProcess
+        | BuiltInCode::AttemptPassedChildMemoryLimit
         | BuiltInCode::AttemptLostWithSharedChildProcess
         | BuiltInCode::AttemptLostWhenReusedChildProcessDied
         | BuiltInCode::AttemptLostWithWorker

@@ -1218,6 +1218,10 @@ fn decode_raw_task_answer(ans: NativeTaskAnswer) -> RawTaskResult {
             "task answer UNHANDLED",
             "message",
         )),
+        "SEAT_NOT_STARTED" => RawTaskResult::Err(TaskError::from_built_in_code(
+            BuiltInCode::AttemptLostSeatStartFailed,
+            answer_text(ans.message, "task answer SEAT_NOT_STARTED", "message"),
+        )),
         outcome_end @ ("UNHANDLED_FAILED_OUTCOME"
         | "UNHANDLED_MAYBE_OUTCOME"
         | "FAILED_OUTCOME_RETURNED"

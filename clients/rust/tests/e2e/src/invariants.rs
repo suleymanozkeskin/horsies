@@ -507,9 +507,10 @@ pub async fn check_tokens_grow_with_keys(
 }
 
 /// The attempt end codes that a process loss ended; the process of such an attempt is gone when its end is written.
-pub const LOSS_ATTEMPT_CODES: [BuiltInCode; 9] = [
+pub const LOSS_ATTEMPT_CODES: [BuiltInCode; 10] = [
     BuiltInCode::AttemptLostWithWorker,
     BuiltInCode::AttemptCrashedItsChildProcess,
+    BuiltInCode::AttemptPassedChildMemoryLimit,
     BuiltInCode::AttemptLostWithSharedChildProcess,
     BuiltInCode::AttemptLostWhenReusedChildProcessDied,
     BuiltInCode::AttemptLostAtWorkerShutdown,
@@ -523,8 +524,9 @@ pub const LOSS_ATTEMPT_CODES: [BuiltInCode; 9] = [
 /// writes such a code as the end of a lost inline attempt (`lost_inline_end` in
 /// core/durable/src/durable/inline_step.rs), so the end reads `Recovery` although the worker lived on. A seat
 /// lease expires when the worker no longer renews it, so `AttemptLostSeatLeaseExpired` is not here.
-pub const WORKER_LIVED_ON_CODES: [BuiltInCode; 11] = [
+pub const WORKER_LIVED_ON_CODES: [BuiltInCode; 12] = [
     BuiltInCode::AttemptCrashedItsChildProcess,
+    BuiltInCode::AttemptPassedChildMemoryLimit,
     BuiltInCode::AttemptLostWithSharedChildProcess,
     BuiltInCode::AttemptLostWhenReusedChildProcessDied,
     BuiltInCode::AttemptLostSeatDefect,

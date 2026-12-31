@@ -1566,6 +1566,13 @@ class Stuck:
 
 @final
 @dataclass(frozen=True, slots=True)
+class PassedMemoryLimitAlone:
+    """This run was alone in a new child process, and the process passed its memory limit."""
+    run_id: TaskRunId
+
+
+@final
+@dataclass(frozen=True, slots=True)
 class SetByOperator:
     """An operator decided it, with this reason."""
     reason: str
@@ -1577,7 +1584,7 @@ class RanWithoutCrash:
     """100 attempts of the task in sequence ran alone and ended without a crash."""
 
 
-type RunsAloneCause = CrashedAlone | BlockedEventLoop | Stuck | SetByOperator
+type RunsAloneCause = CrashedAlone | BlockedEventLoop | Stuck | PassedMemoryLimitAlone | SetByOperator
 
 
 @final

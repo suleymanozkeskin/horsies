@@ -402,6 +402,7 @@ fn child_exit_error_message(
         | SeatEndCode::NewSegment
         | SeatEndCode::WorkerShutdownDrainBound
         | SeatEndCode::CrashedAloneInFreshChildProcess
+        | SeatEndCode::MemoryLimitAloneInFreshChildProcess
         | SeatEndCode::TimeLimitAloneInOwnCode
         | SeatEndCode::WorkerLost
         | SeatEndCode::NotHeldByWorker

@@ -237,7 +237,8 @@ CREATE TABLE perennial_task_names (
                                                     -- counted up to 6
     runs_without_crash smallint NOT NULL DEFAULT 0, -- placement 3: the attempts alone in sequence that ended no process
     found_by smallint NULL,                         -- placement 3: 1 it crashed alone, 2 it blocked the event loop, 3
-                                                    -- its body was stuck
+                                                    -- its body was stuck, 4 it passed the memory limit of its child
+                                                    -- alone
     found_in_task_run_id uuid NULL,                 -- placement 3: the task run that proved it
     placed_at timestamptz NULL,                     -- placements 2, 3 and 4: since when
     placed_reason text NULL,                        -- placement 4: the reason of the operator
@@ -254,7 +255,7 @@ CREATE TABLE perennial_task_names (
     CONSTRAINT perennial_task_names_placement_facts CHECK (
         placement IN (1, 2, 3, 4) AND (placement = 1 OR kind = 1) AND (placement = 1) = (placed_at IS NULL)
         AND (placement = 3) = (found_by IS NOT NULL) AND (placement = 3) = (found_in_task_run_id IS NOT NULL)
-        AND (found_by IS NULL OR found_by IN (1, 2, 3))
+        AND (found_by IS NULL OR found_by IN (1, 2, 3, 4))
         AND (placement = 4) = (placed_reason IS NOT NULL) AND (placed_reason IS NULL OR octet_length(placed_reason) BETWEEN 1 AND 1024)
     ),
     CONSTRAINT perennial_task_names_placement_counts CHECK (
@@ -1609,10 +1610,11 @@ CREATE TABLE perennial_task_run_ends (
     claims smallint NULL,                 -- the claims of the final attempt (more than 1: a lease expired or a
                                           -- release)
     ended_how smallint NULL,              -- how the final attempt ended on its seat: the seat end code list of the
-                                          -- wake-up record, attempt codes 7-14, 16, 19-25, 27, 31 (22: an inline step
-                                          -- stopped by its wake-up's time limit; 23: the stored input does not
+                                          -- wake-up record, attempt codes 7-14, 16, 19-25, 27, 31, 32 (22: an inline
+                                          -- step stopped by its wake-up's time limit; 23: the stored input does not
                                           -- decode; 24, 25: the split of code 7; 27: the end of an inline step was
-                                          -- not written, because a database call of its wake-up failed)
+                                          -- not written, because a database call of its wake-up failed; 32: alone in
+                                          -- a fresh child process that passed its memory limit, blamed as 8)
     exit_kind smallint NULL,              -- how the child process ended, by the list of
                                           -- perennial_child_process_incidents.exit_kind: 1 an OS signal, 2 the core
                                           -- stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not
@@ -1657,7 +1659,7 @@ CREATE TABLE perennial_task_run_ends (
         AND (final_attempt IS NULL) = (ended_how IS NULL)
     ),
     CONSTRAINT perennial_task_run_ends_ended_how_known CHECK (
-        ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27, 31)
+        ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27, 31, 32)
     ),
     CONSTRAINT perennial_task_run_ends_attempt_range CHECK (final_attempt BETWEEN 1 AND 32767 AND claims >= 1),
     CONSTRAINT perennial_task_run_ends_began_before_end CHECK (began_at <= ended_at AND claimed_at <= began_at),
@@ -1684,8 +1686,8 @@ CREATE TABLE perennial_task_run_ends (
     CONSTRAINT perennial_task_run_ends_exit_by_seat_end CHECK (
         (exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL)))
         AND (exit_kind IS NOT NULL OR exit_value IS NULL)
-        AND (ended_how IS NULL OR ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL)
-        AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))
+        AND (ended_how IS NULL OR ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25, 32) OR exit_kind IS NOT NULL)
+        AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25, 32)))
     )
 ) PARTITION BY LIST (retention_class_id);
 -- the run list EndedTaskRuns: the ended task runs of one task and one outcome by end time, the order in which the list
@@ -1762,7 +1764,7 @@ CREATE TABLE perennial_task_run_superseded_attempts (
     attempt smallint NOT NULL,
     claims smallint NOT NULL,             -- the claims of this attempt
     ended_how smallint NOT NULL,          -- how this attempt ended on its seat: attempt codes 7-14, 16, 19, 21, 22,
-                                          -- 24, 25, 27, 31 (20 ends the task run, so it is never superseded; 23 is
+                                          -- 24, 25, 27, 31, 32 (20 ends the task run, so it is never superseded; 23 is
                                           -- never retried)
     exit_kind smallint NULL,              -- how the child process ended, by the list of
                                           -- perennial_child_process_incidents.exit_kind: 1 an OS signal, 2 the core
@@ -1778,7 +1780,7 @@ CREATE TABLE perennial_task_run_superseded_attempts (
     CONSTRAINT perennial_task_run_superseded_attempts_attempt_range CHECK (attempt BETWEEN 1 AND 32766 AND claims >= 1),
     CONSTRAINT perennial_task_run_superseded_attempts_ended_by_known CHECK (ended_by IN (1, 2)),
     CONSTRAINT perennial_task_run_superseded_attempts_ended_how_known CHECK (
-        ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25, 27, 31)
+        ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25, 27, 31, 32)
     ),
     CONSTRAINT perennial_task_run_superseded_attempts_times CHECK (
         claimed_at <= began_at AND began_at <= ended_at AND ended_at <= retry_due_at
@@ -1791,8 +1793,8 @@ CREATE TABLE perennial_task_run_superseded_attempts (
     CONSTRAINT perennial_task_run_superseded_attempts_exit_by_seat_end CHECK (
         (exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL)))
         AND (exit_kind IS NOT NULL OR exit_value IS NULL)
-        AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL)
-        AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))
+        AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25, 32) OR exit_kind IS NOT NULL)
+        AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25, 32)))
     )
 ) PARTITION BY LIST (retention_class_id);
 
@@ -1933,7 +1935,7 @@ CREATE TABLE perennial_workflow_runs (
     depth smallint NOT NULL,
     wake_up_state smallint NOT NULL,      -- 1 idle, 2 running
     wake_up_crash_count smallint NOT NULL, -- the ends of wake-ups that count toward the crash limit (8, 9, 13, 14, 28,
-                                          -- 29) since the last end that ran well (1, 2, 3, 6); at most the crash limit.
+                                          -- 29, 30, 32) since the last end that ran well (1, 2, 3, 6); at most the crash limit.
                                           -- A wake-up whose begin the database refused has no end, and counts too when
                                           -- the same claim pass began another wake-up
     wake_up_suspect_count smallint NOT NULL, -- the unexplained shared child process deaths that took a wake-up of
@@ -2509,7 +2511,7 @@ CREATE TABLE perennial_workflow_run_published_values (
 -- process was seen, or the seat occupant lease bound of that process passed); by the same release statement in the
 -- reaper after a worker death; or by the begin of the next wake-up, which reports a defect when no release recorded
 -- the wake-up (then ended_how 15 and ended_at = greatest(the run-locked time, began_at) of that begin). ended_how and the
--- crash count: two kinds of ends count. A crash counts only with a certain culprit (8, 9, 13, 14: blamed), and it moves
+-- crash count: two kinds of ends count. A crash counts only with a certain culprit (8, 9, 13, 14, 32: blamed), and it moves
 -- the run to the ISOLATED route. A failure that the next wake-up can meet again counts too (28, 29, 30): a refused
 -- statement, an unreadable record, or a value codec that failed on the end of the run. Its culprit is no child process, so
 -- the run keeps its route. A death of a reused child process
@@ -2563,7 +2565,9 @@ CREATE TABLE perennial_workflow_run_wake_ups (
                                           -- limit quarantines the run with the reason of the same name), 30
                                           -- RESULT_REFUSED_BY_VALUE_CODEC: the value codec of the app failed on the value
                                           -- that ends the run (as 28 and 29, but the wake-up is due again after the
-                                          -- longest delay of 26, from the first such end on).
+                                          -- longest delay of 26, from the first such end on), 32 alone in a fresh
+                                          -- child process that went above its memory limit and ended itself (exit 81;
+                                          -- blamed, as 8).
                                           -- When the worker process is gone, the reaper writes 10
     exit_kind smallint NULL,              -- how the child process ended, by the list of
                                           -- perennial_child_process_incidents.exit_kind: 1 an OS signal, 2 the core
@@ -2574,7 +2578,7 @@ CREATE TABLE perennial_workflow_run_wake_ups (
     CONSTRAINT perennial_workflow_run_wake_ups_pkey PRIMARY KEY (workflow_run_id, wake_up_generation, retention_class_id),
     CONSTRAINT perennial_workflow_run_wake_ups_span_id_nonzero CHECK (span_id <> 0),
     CONSTRAINT perennial_workflow_run_wake_ups_how_known CHECK (
-        ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26, 28, 29, 30, 31)
+        ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26, 28, 29, 30, 31, 32)
     ),
     -- Codes 19, 20, 22, 23 and 27 of the seat end list are attempt codes (22: an inline step stopped by its wake-up's
     -- time limit; 23: the stored input of an attempt does not decode; 27: the end of an inline step was not written,
@@ -2587,8 +2591,8 @@ CREATE TABLE perennial_workflow_run_wake_ups (
     CONSTRAINT perennial_workflow_run_wake_ups_exit_by_seat_end CHECK (
         (exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL)))
         AND (exit_kind IS NOT NULL OR exit_value IS NULL)
-        AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL)
-        AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))
+        AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25, 32) OR exit_kind IS NOT NULL)
+        AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25, 32)))
     )
 ) PARTITION BY LIST (retention_class_id);
 
@@ -2758,9 +2762,10 @@ CREATE FUNCTION perennial_feed_workflow_event_data(p_data bytea, p_step_seq inte
 --     the receiving run of a signal, none for a batch; code the kind of the caller command; detail the refusal tag of its
 --     answer; number the refused item of a batch, -1 for the whole call; data the definition of the call, then the text
 --     of its code; at applied_at); 12 task placement changed (subject the task run that proved the culprit, for the
---     causes 1 to 3; code the placement after the change: 1 shares a process, 3 runs alone, found, 4 runs alone, by an
---     operator; detail the cause: 1 crashed alone, 2 blocked the event loop, 3 stuck, 4 run_alone of an operator, 5 100
---     attempts alone without a crash, 6 share_again of an operator; number the task name id; reason the operator reason).
+--     causes 1 to 3 and 7; code the placement after the change: 1 shares a process, 3 runs alone, found, 4 runs alone,
+--     by an operator; detail the cause: 1 crashed alone, 2 blocked the event loop, 3 stuck, 4 run_alone of an operator,
+--     5 100 attempts alone without a crash, 6 share_again of an operator, 7 passed the memory limit of its child alone;
+--     number the task name id; reason the operator reason).
 CREATE TABLE perennial_feed_pending (
     xact_id bigint NOT NULL,              -- pg_current_xact_id of the writing transaction
     seq bigint NOT NULL,                  -- from perennial_feed_pending_seq: the place of the row in its transaction

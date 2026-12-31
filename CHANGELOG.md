@@ -294,6 +294,28 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **Breaking: the end of a child process that ends itself is read by its exit code.** A
+  run alone in a fresh child ended `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, blamed, for every
+  death of the child. Now:
+  - a child above its memory limit (exit 81) ends the run with the new built-in code
+    `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`, a new member of `BuiltInCode` in the Python,
+    TypeScript and Rust clients. The run is blamed, and its task runs alone with the new
+    cause `PASSED_MEMORY_LIMIT_ALONE`, a new member of `RunsAloneCause` and of the cause of
+    `TaskPlacementChangedEvent` (Python `PassedMemoryLimitAlone`, Rust
+    `RunsAloneCause::PassedMemoryLimitAlone` and `TaskPlacementCause::PassedMemoryLimitAlone`).
+    A wake-up gets the new wake-up end code `MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS`
+    (`ended_how` 32), a new member of `WakeUpEndCode`. `PROCESS_LOSS_CODES` does not hold
+    the code, and `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` refuses a policy that names it
+    without them;
+  - a child that ends at a defect of Perennial (exit 80, 84 or 72, or a frame that breaks
+    the protocol) ends each run in it with `ATTEMPT_LOST_SEAT_DEFECT`, and blames none.
+    That code is in `PROCESS_LOSS_CODES`, so a policy with that set now retries these runs;
+  - TypeScript: a thread seat that cannot start, or ends before it is ready, ends its run
+    with `ATTEMPT_LOST_SEAT_START_FAILED`, and the child goes on. A fault of the messages of
+    a seat that holds a run ends the child with exit 80.
+
+  A match over every member of these closed sets needs the new cases. See
+  [Migrating to 0.10.0](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-10-0/#the-end-of-a-child-process-that-ends-itself).
 - **Breaking: a cancel of a task run that it does not find gives the reason of the
   absence.** `app.cancel` gave `RUN_NOT_FOUND`, whose retry is `NEVER`, also when the
   id window of the run was still open. A transaction of a caller could then commit the

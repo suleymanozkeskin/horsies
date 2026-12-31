@@ -2208,6 +2208,8 @@ pub enum RunsAloneCause {
     BlockedEventLoop { run_id: TaskRunId },
     /// The body of this run did not stop.
     Stuck { run_id: TaskRunId },
+    /// This run was alone in a new child process, and the process passed its memory limit.
+    PassedMemoryLimitAlone { run_id: TaskRunId },
     /// An operator decided it, with this reason. Only `share_again` ends it.
     SetByOperator { reason: String },
 }
@@ -2247,6 +2249,8 @@ pub enum TaskPlacementCause {
     BlockedEventLoop { run_id: TaskRunId },
     /// The body of this run did not stop.
     Stuck { run_id: TaskRunId },
+    /// This run was alone in a new child process, and the process passed its memory limit.
+    PassedMemoryLimitAlone { run_id: TaskRunId },
     /// An operator decided it, with this reason.
     SetByOperator { reason: String },
     /// 100 attempts of the task in sequence ran alone and ended without a crash.
@@ -2682,6 +2686,9 @@ pub enum WakeUpEndCode {
     /// The database showed the wake-up begun, and its worker lived and did not hold it: a failover lost the record of
     /// its end.
     NotHeldByWorker,
+    /// The wake-up was alone in a fresh child process, and the child went above its memory limit and ended itself. The
+    /// wake-up is blamed.
+    MemoryLimitAloneInFreshChildProcess,
 }
 
 /// The reason of an end request was erased: the value codec of the app no longer has the key of the run.

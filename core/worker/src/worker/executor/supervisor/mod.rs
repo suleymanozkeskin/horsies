@@ -53,7 +53,7 @@ pub use channel::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use exit::RUN_LEASE_ENDED_TEXT;
-pub use exit::{log_core_stopped_child, ChildExit, EndWithoutTask, ExitState};
+pub use exit::{log_core_stopped_child, ChildExit, EndWithoutTask, ExitState, LossReading};
 #[cfg(any(test, feature = "test-support"))]
 pub use exit::{ExitMeaning, ReapedExit};
 #[cfg(all(test, target_os = "linux"))]

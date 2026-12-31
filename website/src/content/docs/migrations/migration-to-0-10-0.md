@@ -76,6 +76,21 @@ A process on a database of the other release is refused, and it changes nothing 
 
 The wake-up end code `NOT_HELD_BY_WORKER` says the same of a turn of a workflow run. 0.9.0 gave such a turn `WORKER_LOST`, so a count of `WORKER_LOST` no longer holds these turns. A match over every wake-up end code needs the new case too.
 
+### The End of a Child Process That Ends Itself
+
+0.9.0 ended the run of a fresh child process with `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` whenever that child died with the run alone in it. It blamed the run, also when the child ended itself for a cause that the protocol names. 0.10.0 reads the exit code of the child:
+
+| The child | 0.9.0 | 0.10.0 |
+|-----------|-------|--------|
+| goes above its memory limit and ends itself (exit 81) | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`, blamed |
+| ends at a defect of Perennial: its core stopped (80), the engine of a wake-up panicked (84), the worker sent it a frame that it cannot read (72), or it sent a frame that breaks the protocol | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, blamed | `ATTEMPT_LOST_SEAT_DEFECT` for every run in it, not blamed |
+| TypeScript: the thread seat of the run cannot start, or ends before it is ready | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, blamed | `ATTEMPT_LOST_SEAT_START_FAILED`, and the child goes on |
+| dies by a signal, or exits with a code that is not a code of the protocol | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` |
+
+- **A match over every built-in code needs the case `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`** (Rust: `BuiltInCode::AttemptPassedChildMemoryLimit`). A match over every wake-up end code needs `MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS`, and a match over the cause of a task that runs alone needs `PASSED_MEMORY_LIMIT_ALONE` (Python: `PassedMemoryLimitAlone`; Rust: `RunsAloneCause::PassedMemoryLimitAlone` and `TaskPlacementCause::PassedMemoryLimitAlone`).
+- **`PROCESS_LOSS_CODES` does not hold the new code.** A policy that retries a run after a memory limit names it, beside `PROCESS_LOSS_CODES`; the check refuses it without them (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`). The next attempt runs alone in an isolated child.
+- **`PROCESS_LOSS_CODES` now retries the runs of a defect of Perennial**, because `ATTEMPT_LOST_SEAT_DEFECT` is in the set. In 0.9.0 they ended as a crash, which the set does not hold. A body that ran before the defect runs again: give each outside effect the operation key of the attempt.
+
 ### The Deployment Code of a Database of an Older Release
 
 `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH` is a new member of `DeployCode` in the three clients (Rust: `DeployCode::DatabaseSchemaHasNoUpgradePath`, also in `ReasonCode` and `CallerStatementCause`). A match over every member needs the new case. The web API answers the code with HTTP 409. Its fix is a change of the deployment: a new database, or the steps of [Upgrade Order](#upgrade-order).

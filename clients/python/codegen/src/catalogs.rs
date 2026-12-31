@@ -220,6 +220,11 @@ const MEMBER_TEXTS: &[(&str, &str, &str)] = &[
         "The database showed the wake-up begun, and its worker lived and did not hold it: a failover lost the record of its end.",
     ),
     (
+        "WakeUpEndCode",
+        "MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS",
+        "The wake-up was alone in a fresh child process, and the child went above its memory limit and ended itself. The wake-up is blamed.",
+    ),
+    (
         "WhenFull",
         "WAIT",
         "The run waits in arrival order, bounded by its deadline.",

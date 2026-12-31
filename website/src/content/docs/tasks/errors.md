@@ -36,14 +36,15 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` | An inline step on the seat of a wake-up was stopped because the time limit of the wake-up passed before the timeout of the step. |
 | `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE` | The end of an inline step was not written, because a database call of its wake-up failed. |
 | `STEP_TRANSACTION_ABORTED` | The body of a database step went on after a refused call or a failed statement of its transaction, so its writes could only roll back. |
-| `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | The attempt was alone in a fresh child process, and the child died. The attempt is blamed. With the default `suspected_tasks`, each later attempt of a shared task runs alone in an isolated child until 100 attempts in a row end without a crash, or until `app.tasks.share_again`. |
+| `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | The attempt was alone in a fresh child process, and the child died for no cause that Perennial names: a signal, such as a native crash or an out-of-memory kill, or an exit code of the body. The body ran. The attempt is blamed. With the default `suspected_tasks`, each later attempt of a shared task runs alone in an isolated child until 100 attempts in a row end without a crash, or until `app.tasks.share_again`. |
+| `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT` | The attempt was alone in a fresh child process, and the child went above its memory limit (`recycle_above_memory_bytes`) and ended itself. The body ran. The attempt is blamed, so its next attempt runs alone in an isolated child. The task runs alone as for a crash, with the cause `PASSED_MEMORY_LIMIT_ALONE`. A policy retries it only when it names this code. |
 | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` | A shared child process died with several runs in it. No run is blamed. The run runs again, alone in an isolated child process, only if its retry policy lists this code. Each shared task with a run in the child is on test: its next attempts, of new runs too, run alone. |
 | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | A reused child process died with this one run in it. The run is not blamed. |
 | `ATTEMPT_LOST_WITH_WORKER` | The worker process was lost, or it stopped itself because no beat committed for `self_stop_after` (a database outage of about 85 s with the default times). |
 | `ATTEMPT_LOST_NOT_HELD_BY_WORKER` | The database shows the attempt begun, and its worker lives and does not hold it: a failover lost the record of its end. The body has normally run to its end, so `PROCESS_LOSS_CODES` does not hold this code, and a retry policy retries it only when it names the code itself. |
 | `ATTEMPT_LOST_AT_WORKER_SHUTDOWN` | The drain of the worker at its stop ended the attempt. |
 | `ATTEMPT_LOST_SEAT_LEASE_EXPIRED` | The seat lease of the attempt expired. |
-| `ATTEMPT_LOST_SEAT_DEFECT` | A defect of the seat ended the attempt. The attempt is not blamed. |
+| `ATTEMPT_LOST_SEAT_DEFECT` | A defect of Perennial ended the attempt: of the seat in the worker, or of the child process (its core stopped, the engine of a wake-up panicked, the worker sent it a frame that it cannot read, or it sent a frame that breaks the protocol). The attempt is not blamed. |
 | `ATTEMPT_LOST_SEAT_START_TIMED_OUT` | TypeScript: the thread seat of the run did not start within 30 seconds. No body ran, and the attempt is not blamed. |
 | `ATTEMPT_LOST_SEAT_START_FAILED` | TypeScript: the thread seat of the run cannot start. No body ran, and the attempt is not blamed. |
 | `NEIGHBOUR_BLOCKED_LOOP` | Another task held the event loop of the shared async child process, and the child was killed with this run in it. |
@@ -65,7 +66,7 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 
 The codes of 0.8 that 0.9.0 does not write are not in `BuiltInCode`. The [migration page](/perennial/migrations/migration-to-0-9-0/#codes-of-a-retry-policy) maps each of them to the code of 0.9.0.
 
-A child process is also lost when it sends the worker a frame that does not read: for example, a result whose bytes are not the bytes that the child checked. The worker kills that child, stores nothing of the result, and gives the exit of the child the kind `PROTOCOL_VIOLATION`. The attempt ends with one of the codes of a lost child process above.
+A child process is also lost when it sends the worker a frame that does not read: for example, a result whose bytes are not the bytes that the child checked. The worker kills that child, stores nothing of the result, and gives the exit of the child the kind `PROTOCOL_VIOLATION`. Each attempt in that child ends with `ATTEMPT_LOST_SEAT_DEFECT`, and no attempt is blamed.
 
 `PROCESS_LOSS_CODES` holds the 10 codes of an attempt that was lost with its process and that did not cause the loss: `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`, `ATTEMPT_LOST_WITH_WORKER`, `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`, `ATTEMPT_LOST_SEAT_LEASE_EXPIRED`, `ATTEMPT_LOST_SEAT_DEFECT`, `ATTEMPT_LOST_SEAT_START_TIMED_OUT`, `ATTEMPT_LOST_SEAT_START_FAILED`, `NEIGHBOUR_BLOCKED_LOOP`, `NEIGHBOUR_STUCK`. `ATTEMPT_LOST_NOT_HELD_BY_WORKER` is not in it: a retry policy names such a code itself. See [Retry Policy](/perennial/tasks/retry-policy/).
 

@@ -413,6 +413,11 @@ pub enum TaskPlacementChange {
     Stuck {
         task_run_id: Uuid,
     },
+    /// Each attempt runs alone now: this run was alone in a fresh child
+    /// process, and the process passed its memory limit.
+    PassedMemoryLimitAlone {
+        task_run_id: Uuid,
+    },
     /// Each attempt runs alone now, by an operator.
     SetAloneByOperator {
         reason: String,

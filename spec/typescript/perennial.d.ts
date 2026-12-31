@@ -385,7 +385,12 @@ export type BuiltInCode =
   | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
   | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE"
   | "STEP_TRANSACTION_ABORTED"
+  /** The attempt was alone in a fresh child process, and the child died for no cause that the protocol names: a
+   * signal, or an exit code outside the protocol. The attempt is blamed. */
   | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
+  /** The attempt was alone in a fresh child process, and the child went above its memory limit and ended itself. The
+   * body ran. The attempt is blamed, so its next attempt runs alone. */
+  | "ATTEMPT_PASSED_CHILD_MEMORY_LIMIT"
   | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
   | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
   | "ATTEMPT_LOST_WITH_WORKER"
@@ -1690,11 +1695,13 @@ export interface QueueState {
 }
 /** Why each attempt of a task runs alone. `CRASHED_ALONE`: the run was alone in a new child process, and the process died.
  * `BLOCKED_EVENT_LOOP`: the run held the event loop of its child process. `STUCK`: the body of the run did not stop.
+ * `PASSED_MEMORY_LIMIT_ALONE`: the run was alone in a new child process, and the process passed its memory limit.
  * `SET_BY_OPERATOR`: an operator decided it, with this reason; only `shareAgain` ends it. */
 export type RunsAloneCause =
   | { readonly kind: "CRASHED_ALONE"; readonly runId: TaskRunId }
   | { readonly kind: "BLOCKED_EVENT_LOOP"; readonly runId: TaskRunId }
   | { readonly kind: "STUCK"; readonly runId: TaskRunId }
+  | { readonly kind: "PASSED_MEMORY_LIMIT_ALONE"; readonly runId: TaskRunId }
   | { readonly kind: "SET_BY_OPERATOR"; readonly reason: string };
 /** Where the attempts of a task run (`app.tasks.state`). `SHARES_PROCESS`: on the seats of its declared execution.
  * `ON_TEST`: the task stood in an incident of a shared child process; `runsLeft` of its attempts still have to end alone
@@ -1977,7 +1984,10 @@ export type WakeUpEndCode =
   | "RESULT_REFUSED_BY_VALUE_CODEC"
   /** The database showed the wake-up begun, and its worker lived and did not hold it: a failover lost the record of
    * its end. */
-  | "NOT_HELD_BY_WORKER";
+  | "NOT_HELD_BY_WORKER"
+  /** The wake-up was alone in a fresh child process, and the child went above its memory limit and ended itself. The
+   * wake-up is blamed. */
+  | "MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS";
 export interface WakeUpEndedEvent {
   readonly kind: "WAKE_UP_ENDED_EVENT";
   readonly runId: WorkflowRunId;

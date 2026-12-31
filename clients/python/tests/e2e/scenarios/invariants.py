@@ -869,6 +869,8 @@ def _attempt_code_for_wake_up(code: perennial.WakeUpEndCode) -> perennial.BuiltI
             return perennial.BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS
         case perennial.WakeUpEndCode.CRASHED_ALONE_IN_FRESH_CHILD_PROCESS:
             return perennial.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS
+        case perennial.WakeUpEndCode.MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS:
+            return perennial.BuiltInCode.ATTEMPT_PASSED_CHILD_MEMORY_LIMIT
         case perennial.WakeUpEndCode.KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP:
             return perennial.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP
         case perennial.WakeUpEndCode.BLOCKED_SHARED_EVENT_LOOP:

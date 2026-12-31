@@ -19,6 +19,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::registries::register_worker;
 use crate::broker::terminalization::{end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem};
+use crate::feed::packed::decode_group;
 use crate::history::enqueue::TaskSendItem;
 use crate::test_support::isolation::until_a_session_waits_for_a_lock;
 use crate::test_support::registries::{empty_request, queued_task, uncapped_queue};
@@ -31,6 +32,7 @@ use perennial_core_model::catalog::{AttemptEndedBy, SeatEndCode};
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::declarations::SuspectedTasks;
 use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::events::feed_codes::FeedEventKind;
 
 const LOG: StatementLog = StatementLog::Off;
 const TASK: &str = "plain_task";
@@ -47,6 +49,8 @@ struct Shared {
 enum End {
     Body,
     CrashAlone,
+    /// Alone in a fresh child process that passed its memory limit (exit 81).
+    MemoryLimitAlone,
     TimeLimit,
     /// The recovery of another worker writes the end.
     WorkerLost,
@@ -88,6 +92,15 @@ impl End {
                     1,
                     SeatEndCode::CrashedAloneInFreshChildProcess,
                     "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
+                )
+            },
+            Self::MemoryLimitAlone => EndFacts {
+                exit_kind: Some(3),
+                exit_value: Some(81),
+                ..failed(
+                    1,
+                    SeatEndCode::MemoryLimitAloneInFreshChildProcess,
+                    "ATTEMPT_PASSED_CHILD_MEMORY_LIMIT",
                 )
             },
             Self::TimeLimit => failed(1, SeatEndCode::TimeLimitAloneInOwnCode, "TASK_TIMEOUT"),
@@ -384,6 +397,50 @@ async fn a_crash_alone_proves_the_task_and_its_next_attempts_run_alone() {
     }
     let counted = shared.one_attempt_alone().await;
     assert_eq!(counted.sent_alone, SentAlone::Counted);
+}
+
+/// A test alone whose child process passed its memory limit proves the task, as a crash does,
+/// and names its own cause (found_by 4). Before, the end was a crash, and the cause was
+/// `CRASHED_ALONE`.
+#[tokio::test]
+async fn a_memory_limit_alone_proves_the_task_with_its_own_cause() {
+    let shared = Shared::new().await;
+    shared.incident().await;
+    let alone = shared.one_attempt_alone().await;
+    shared.end(&alone, End::MemoryLimitAlone).await;
+    match shared.placement().await {
+        TaskPlacement::RunsAlone {
+            cause: AloneCause::Found {
+                by, task_run_id, ..
+            },
+            ..
+        } => {
+            assert_eq!(by, FoundBy::PassedMemoryLimitAlone);
+            assert_eq!(task_run_id, alone.task_run_id);
+        }
+        other @ (TaskPlacement::SharesProcess
+        | TaskPlacement::OnTest { .. }
+        | TaskPlacement::RunsAlone {
+            cause: AloneCause::SetByOperator { .. },
+            ..
+        }) => panic!("the task runs alone: {other:?}"),
+    }
+    let groups: Vec<(Vec<u8>, i16)> =
+        sql::query_as("SELECT events, event_count FROM perennial.perennial_feed_pending")
+            .fetch_all(&shared.fx.pool)
+            .await
+            .expect("the pending feed groups");
+    let placements: Vec<(i16, i16, Option<Uuid>)> = groups
+        .iter()
+        .flat_map(|(events, count)| decode_group(events, *count).expect("a group decodes"))
+        .filter(|event| event.kind == FeedEventKind::TaskPlacementChanged)
+        .map(|event| (event.code, event.detail, event.subject))
+        .collect();
+    assert_eq!(
+        placements,
+        [(3, 7, Some(alone.task_run_id))],
+        "the feed names the memory limit with its own cause, 7"
+    );
 }
 
 /// The worker of a test dies. Its recovery ends the run through the same statement as every

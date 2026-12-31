@@ -4123,6 +4123,9 @@ fn lost_inline_end(record: SeatEndCode) -> LostInlineEnd {
         SeatEndCode::CrashedAloneInFreshChildProcess => {
             same(BuiltInCode::AttemptCrashedItsChildProcess)
         }
+        SeatEndCode::MemoryLimitAloneInFreshChildProcess => {
+            same(BuiltInCode::AttemptPassedChildMemoryLimit)
+        }
         SeatEndCode::WorkerLost => same(BuiltInCode::AttemptLostWithWorker),
         SeatEndCode::NotHeldByWorker => same(BuiltInCode::AttemptLostNotHeldByWorker),
         SeatEndCode::LostWithSharedChildProcess => {
@@ -4301,6 +4304,7 @@ mod lost_attempt_tests {
         let same = [
             SeatEndCode::WorkerShutdownDrainBound,
             SeatEndCode::CrashedAloneInFreshChildProcess,
+            SeatEndCode::MemoryLimitAloneInFreshChildProcess,
             SeatEndCode::WorkerLost,
             SeatEndCode::NotHeldByWorker,
             SeatEndCode::LostWithSharedChildProcess,

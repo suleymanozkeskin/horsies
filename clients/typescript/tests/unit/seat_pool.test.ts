@@ -168,7 +168,8 @@ describe("the seat runner", () => {
     assert.equal(played.workers.length, 0);
   });
 
-  test("ends the child, and not the body, when the target cannot be named", async () => {
+  // Before, each of these ended the child, so a run alone in a fresh child was blamed as a crash, and no body had run.
+  test("answers that the seat did not start, and ends no child, when the target cannot be named", async () => {
     const ended: string[] = [];
     const played = playedPool();
 
@@ -176,21 +177,22 @@ describe("the seat runner", () => {
       () => {
         throw new Error("the child has no script argument");
       },
-      { endChild: (message) => ended.push(message), startWorker: played.start },
+      { endChild: (message) => ended.push(message), endChildAtDefect: (message) => ended.push(message), startWorker: played.start },
     );
 
     const answer = await runner.run(countedRun("work").inv);
 
-    assert.equal(ended.length, 1, JSON.stringify(ended));
-    assert.match(ended[0] ?? "", /did not start: Error: the child has no script argument/u);
-    assert.equal(answer.kind, "UNHANDLED");
+    assert.deepEqual(ended, []);
+    assert.equal(answer.kind, "SEAT_NOT_STARTED");
+    assert.match(answer.message ?? "", /did not start: Error: the child has no script argument/u);
   });
 
-  test("ends the child, and not the body, when a seat worker thread cannot start", async () => {
+  test("answers that the seat did not start, and ends no child, when a seat worker thread cannot start", async () => {
     const ended: string[] = [];
 
     const runner = createSeatRunner(() => TARGET, {
       endChild: (message) => ended.push(message),
+      endChildAtDefect: (message) => ended.push(message),
       startWorker: () => {
         throw new Error("the thread limit of the process is reached");
       },
@@ -198,8 +200,9 @@ describe("the seat runner", () => {
 
     const answer = await runner.run(countedRun("work").inv);
 
-    assert.equal(answer.kind, "UNHANDLED");
-    assert.deepEqual(ended, ["the seat worker did not start: Error: the thread limit of the process is reached"]);
+    assert.equal(answer.kind, "SEAT_NOT_STARTED");
+    assert.equal(answer.message, "the seat worker did not start: Error: the thread limit of the process is reached");
+    assert.deepEqual(ended, []);
   });
 
   test("ends the child before it answers when a worker ends while it holds a run", async () => {
@@ -218,16 +221,42 @@ describe("the seat runner", () => {
     assert.equal(worker.terminated, true);
   });
 
-  test("ends the child when a worker fails before it is ready", async () => {
+  test("answers that the seat did not start, and ends no child, when a worker fails before it is ready", async () => {
     const ended: string[] = [];
     const played = playedPool();
-    const runner = createSeatRunner(() => TARGET, { endChild: (message) => ended.push(message), startWorker: played.start });
+    const runner = createSeatRunner(() => TARGET, {
+      endChild: (message) => ended.push(message),
+      endChildAtDefect: (message) => ended.push(message),
+      startWorker: played.start,
+    });
     const answering = runner.run(countedRun("work").inv);
 
     played.workers[0]?.emit("error", new Error("the program threw"));
 
-    assert.equal((await answering).kind, "UNHANDLED");
-    assert.deepEqual(ended, ["the seat worker failed: Error: the program threw"]);
+    const answer = await answering;
+
+    assert.equal(answer.kind, "SEAT_NOT_STARTED");
+    assert.equal(answer.message, "the seat worker failed: Error: the program threw");
+    assert.deepEqual(ended, []);
+  });
+
+  test("ends the child as a seat defect, and not as a lost seat, when a ready worker sends an unreadable message", async () => {
+    const order: string[] = [];
+    const played = playedPool();
+    const runner = createSeatRunner(() => TARGET, {
+      endChild: (message) => order.push(`lost: ${message}`),
+      endChildAtDefect: (message) => order.push(`defect: ${message}`),
+      startWorker: played.start,
+    });
+    const answering = runner.run(countedRun("work").inv).then((answer) => order.push(`answer: ${answer.kind}`));
+    const worker = played.workers[0];
+
+    assert.ok(worker !== undefined);
+    worker.say({ kind: "ready", seatIndex: 0 });
+    worker.emit("messageerror", new Error("the value does not clone"));
+    await answering;
+
+    assert.deepEqual(order, ["defect: the seat worker sent an unreadable message: Error: the value does not clone", "answer: UNHANDLED"]);
   });
 
   test("lets an idle worker end without ending the child", async () => {
@@ -363,10 +392,14 @@ describe("the seat runner", () => {
   });
 
   for (const behaviour of ["THROWS", "ANSWERS_THROWN_ENVELOPE"] as const) {
-    test(`ends the child, and not the body, when the metadata of the attempt fails (${behaviour}), on a new worker`, async () => {
+    test(`ends the child as a seat defect, and not the body, when the metadata of the attempt fails (${behaviour}), on a new worker`, async () => {
       const order: string[] = [];
       const played = playedPool();
-      const runner = createSeatRunner(() => TARGET, { endChild: (message) => order.push(`end: ${message}`), startWorker: played.start });
+      const runner = createSeatRunner(() => TARGET, {
+        endChild: (message) => order.push(`lost: ${message}`),
+        endChildAtDefect: (message) => order.push(`end: ${message}`),
+        startWorker: played.start,
+      });
       const run = countedRun("work", behaviour);
       const answering = runner.run(run.inv).then((answer) => order.push(`answer: ${answer.kind}`));
       const worker = played.workers[0];
@@ -387,10 +420,14 @@ describe("the seat runner", () => {
       assert.equal(run.stopPolls(), pollsAtEnd, "the stop poll ran after the run ended");
     });
 
-    test(`ends the child, and not the body, when the metadata of the attempt fails (${behaviour}), on a reused worker`, async () => {
+    test(`ends the child as a seat defect, and not the body, when the metadata of the attempt fails (${behaviour}), on a reused worker`, async () => {
       const order: string[] = [];
       const played = playedPool();
-      const runner = createSeatRunner(() => TARGET, { endChild: (message) => order.push(`end: ${message}`), startWorker: played.start });
+      const runner = createSeatRunner(() => TARGET, {
+        endChild: (message) => order.push(`lost: ${message}`),
+        endChildAtDefect: (message) => order.push(`end: ${message}`),
+        startWorker: played.start,
+      });
       const first = runner.run(countedRun("first").inv);
       const worker = played.workers[0];
 

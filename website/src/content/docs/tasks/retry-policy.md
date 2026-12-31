@@ -259,14 +259,14 @@ A body that does not stop after its timeout ends with `TASK_STUCK`, not with `TA
 
 A body that returned does not run again after a timeout code. When the work of Perennial after the return stops, the attempt ends with `TASK_STUCK_AFTER_RETURN`. A policy retries it only when `on=` names `BuiltInCode.TASK_STUCK_AFTER_RETURN`. Name it only for a body that can run twice: its effects already happened once.
 
-A retry after a code of a dead or stuck child process runs in an isolated child process: `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK` and `TASK_STUCK_AFTER_RETURN`. A worker with shared groups only starts one isolated child process for such a retry, in the place of one shared seat. See [Where the Next Attempt Runs](/perennial/workers/execution-modes/#where-the-next-attempt-runs). After a crash of a shared child process, the attempts of other runs of the same task can run alone too: see [A Task That Crashes Shared Child Processes](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes).
+A retry after a code of a dead or stuck child process runs in an isolated child process: `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK` and `TASK_STUCK_AFTER_RETURN`. A worker with shared groups only starts one isolated child process for such a retry, in the place of one shared seat. See [Where the Next Attempt Runs](/perennial/workers/execution-modes/#where-the-next-attempt-runs). After a crash of a shared child process, the attempts of other runs of the same task can run alone too: see [A Task That Crashes Shared Child Processes](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes).
 
 `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: a body that left a `Maybe...` outcome unlooked-at may have written, and a retry could write twice. A policy that lists it is refused with `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`.
 
 `AsyncPerennial.create` and `perennial check` also refuse these policies:
 
 - A policy that names `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `TASK_RUN_BEGIN_REFUSED`, `RESULT_TOO_LARGE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` or `SIGNAL_WAIT_TIMED_OUT` (`RETRY_CODE_NOT_DECLARED_BY_TASK`). A task retry policy never retries these ends.
-- A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` without every code of `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
+- A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` or `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT` without every code of `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
 
 ## When a Worker Is Lost
 
@@ -295,7 +295,7 @@ These events end the running attempts of a task with no retry by default:
 | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` | A shared child process died with several runs in it. |
 | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | A child process that had run other work before died with this one run in it. |
 | `ATTEMPT_LOST_SEAT_LEASE_EXPIRED` | The child process got no confirmed beat of its worker in time, and ended itself. |
-| `ATTEMPT_LOST_SEAT_DEFECT` | A defect of the seat ended the attempt. |
+| `ATTEMPT_LOST_SEAT_DEFECT` | A defect of Perennial ended the attempt: of the seat, or of the child process (its core stopped, or a frame broke the protocol). |
 | `ATTEMPT_LOST_SEAT_START_TIMED_OUT` | TypeScript: the thread seat did not start within 30 seconds. No body ran. |
 | `ATTEMPT_LOST_SEAT_START_FAILED` | TypeScript: the thread seat cannot start. No body ran. |
 | `NEIGHBOUR_BLOCKED_LOOP` | Another run blocked the event loop of the shared child process, and the worker killed the child. |
@@ -303,7 +303,8 @@ These events end the running attempts of a task with no retry by default:
 
 These codes are not in the set, and a policy must name them itself:
 
-- `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`: the attempt was alone in a fresh child process, and the child died. It can be the cause, for example with too much memory, and then the next attempt dies too. A policy that names it must also name `PROCESS_LOSS_CODES`.
+- `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`: the attempt was alone in a fresh child process, and the child died. It can be the cause, for example with too much memory, and then the next attempt dies too. The body ran, so a retry runs its effects again. A policy that names it must also name `PROCESS_LOSS_CODES`.
+- `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`: the attempt was alone in a fresh child process, and the child went above `recycle_above_memory_bytes` and ended itself. The body ran. The next attempt runs alone in an isolated child. A policy that names it must also name `PROCESS_LOSS_CODES`.
 - `ATTEMPT_LOST_NOT_HELD_BY_WORKER`: a failover of the database lost the record of the end. The body has normally run to its end. See [After a Failover to an Asynchronous Standby](/perennial/operations/deployment-topology/#after-a-failover-to-an-asynchronous-standby).
 - `TASK_TIMEOUT`, `TASK_STUCK` and `TASK_BLOCKED_EVENT_LOOP`: the attempt itself ran too long or blocked its child process.
 

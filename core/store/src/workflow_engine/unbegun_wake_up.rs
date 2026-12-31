@@ -144,6 +144,7 @@ impl StepsRecorded {
             | SeatEndCode::NewSegment => Self::Known(reported),
             SeatEndCode::WorkerShutdownDrainBound
             | SeatEndCode::CrashedAloneInFreshChildProcess
+            | SeatEndCode::MemoryLimitAloneInFreshChildProcess
             | SeatEndCode::TimeLimitAloneInOwnCode
             | SeatEndCode::WorkerLost
             | SeatEndCode::NotHeldByWorker

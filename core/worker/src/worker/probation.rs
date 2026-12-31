@@ -174,8 +174,14 @@ pub enum BlockedLoopCulprit {
 /// Cause of a child process exit or kill fed into [`classify_child_exit`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChildExitTrigger {
-    /// Unexpected death (OS signal, exit 80, exit 81, other exit, protocol violation).
+    /// Unexpected death: an OS signal, an exit code that names no cause outside
+    /// the occupants, or an exit that was not seen.
     UnexpectedDeath { exit_facts: ExitFacts },
+    /// The child went above its memory limit and ended itself (exit 81). The
+    /// rule of an unexpected death decides who is a suspect; an occupant alone
+    /// in a fresh child ends with
+    /// [`SeatEndCode::MemoryLimitAloneInFreshChildProcess`].
+    MemoryLimitPassed { exit_facts: ExitFacts },
     /// Blocked event loop kill on a shared async child.
     BlockedEventLoop {
         culprit: BlockedLoopCulprit,
@@ -187,8 +193,18 @@ pub enum ChildExitTrigger {
     SeatLeaseExpired { exit_facts: ExitFacts },
     /// Worker shutdown drain bound or drain request kill.
     WorkerShutdown { exit_facts: ExitFacts },
-    /// Worker slot defect (frame encode error or slot task panic).
+    /// A defect of Perennial: of the slot of the worker (a frame encode error, a
+    /// slot task panic), or of the child (exit 80, 84 or 72, or a frame that
+    /// breaks the protocol). No occupant is blamed.
     SeatDefect { exit_facts: ExitFacts },
+}
+
+/// How a child with no named culprit ended: it died, or it passed its memory
+/// limit. Only the end of an occupant alone in a fresh child differs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnexplainedEnd {
+    Died,
+    PassedMemoryLimit,
 }
 
 /// Per-occupant verdict produced by [`classify_child_exit`].
@@ -340,15 +356,20 @@ impl ExitScope {
         }
     }
 
-    /// The seat end of the one occupant that was not stuck when a child died
-    /// with no named culprit, after `occupants_done` earlier occupants. Only
-    /// the occupant that was alone in a fresh child is a certain culprit
-    /// ([`SeatEndCode::CrashedAloneInFreshChildProcess`], blamed). Pure.
-    const fn end_of_lone_non_stuck(self, occupants_done: u64) -> SeatEndCode {
-        match (occupants_done, self.occupants) {
-            (0, 0 | 1) => SeatEndCode::CrashedAloneInFreshChildProcess,
-            (0, 2..) => SeatEndCode::LostWithSharedChildProcess,
-            (1.., _) => SeatEndCode::LostInReusedChildProcess,
+    /// The seat end of the one occupant that was not stuck when a child ended
+    /// as `end` with no named culprit, after `occupants_done` earlier
+    /// occupants. Only the occupant that was alone in a fresh child is a
+    /// certain culprit, blamed: [`SeatEndCode::CrashedAloneInFreshChildProcess`]
+    /// for a death, [`SeatEndCode::MemoryLimitAloneInFreshChildProcess`] for
+    /// the memory limit. Pure.
+    const fn end_of_lone_non_stuck(self, occupants_done: u64, end: UnexplainedEnd) -> SeatEndCode {
+        match (occupants_done, self.occupants, end) {
+            (0, 0 | 1, UnexplainedEnd::Died) => SeatEndCode::CrashedAloneInFreshChildProcess,
+            (0, 0 | 1, UnexplainedEnd::PassedMemoryLimit) => {
+                SeatEndCode::MemoryLimitAloneInFreshChildProcess
+            }
+            (0, 2.., _) => SeatEndCode::LostWithSharedChildProcess,
+            (1.., _, _) => SeatEndCode::LostInReusedChildProcess,
         }
     }
 }
@@ -491,9 +512,18 @@ fn classify_attempts_in(
             culprit: BlockedLoopCulprit::Unknown,
             exit_facts,
         }
-        | ChildExitTrigger::UnexpectedDeath { exit_facts } => {
-            classify_unexplained_death(scope, execution_mode, occupants_done, exit_facts, occupants)
-        }
+        | ChildExitTrigger::UnexpectedDeath { exit_facts } => classify_unexplained_death(
+            scope,
+            (execution_mode, occupants_done),
+            (exit_facts, UnexplainedEnd::Died),
+            occupants,
+        ),
+        ChildExitTrigger::MemoryLimitPassed { exit_facts } => classify_unexplained_death(
+            scope,
+            (execution_mode, occupants_done),
+            (exit_facts, UnexplainedEnd::PassedMemoryLimit),
+            occupants,
+        ),
     }
 }
 
@@ -512,11 +542,13 @@ fn uniform_unblamed(
     }
 }
 
+/// The verdicts of the attempts of a child that ended as `end` with no named
+/// culprit, in a child of `execution_mode` after `occupants_done` earlier
+/// occupants. Pure.
 fn classify_unexplained_death(
     scope: ExitScope,
-    execution_mode: ExecutionMode,
-    occupants_done: u64,
-    exit_facts: ExitFacts,
+    (execution_mode, occupants_done): (ExecutionMode, u64),
+    (exit_facts, end): (ExitFacts, UnexplainedEnd),
     occupants: &[ChildOccupantFacts],
 ) -> ChildExitClassification {
     let non_stuck: Vec<&ChildOccupantFacts> =
@@ -551,7 +583,7 @@ fn classify_unexplained_death(
 
     // 0 or 1 non-stuck occupant: an isolated child, or a shared child whose
     // other occupants, if any, were stuck.
-    let lone_end = scope.end_of_lone_non_stuck(occupants_done);
+    let lone_end = scope.end_of_lone_non_stuck(occupants_done, end);
     let verdicts = occupants
         .iter()
         .map(|occ| {
@@ -917,6 +949,7 @@ pub const fn decide_wake_up_probation(
         | SeatEndCode::NewSegment
         | SeatEndCode::WorkerShutdownDrainBound
         | SeatEndCode::CrashedAloneInFreshChildProcess
+        | SeatEndCode::MemoryLimitAloneInFreshChildProcess
         | SeatEndCode::TimeLimitAloneInOwnCode
         | SeatEndCode::WorkerLost
         | SeatEndCode::NotHeldByWorker
@@ -1070,9 +1103,14 @@ fn classify_wake_ups_in(
         }
         | ChildExitTrigger::UnexpectedDeath { exit_facts } => classify_unexplained_wake_up_death(
             scope,
-            execution_mode,
-            occupants_done,
-            exit_facts,
+            (execution_mode, occupants_done),
+            (exit_facts, UnexplainedEnd::Died),
+            occupants,
+        ),
+        ChildExitTrigger::MemoryLimitPassed { exit_facts } => classify_unexplained_wake_up_death(
+            scope,
+            (execution_mode, occupants_done),
+            (exit_facts, UnexplainedEnd::PassedMemoryLimit),
             occupants,
         ),
     }
@@ -1093,11 +1131,12 @@ fn uniform_wake_up_unblamed(
     }
 }
 
+/// The verdicts of the wake-ups of a child that ended as `end` with no named
+/// culprit, by the rule of [`classify_unexplained_death`]. Pure.
 fn classify_unexplained_wake_up_death(
     scope: ExitScope,
-    execution_mode: ExecutionMode,
-    occupants_done: u64,
-    exit_facts: ExitFacts,
+    (execution_mode, occupants_done): (ExecutionMode, u64),
+    (exit_facts, end): (ExitFacts, UnexplainedEnd),
     occupants: &[WakeUpOccupantFacts],
 ) -> WakeUpExitClassification {
     let non_stuck: Vec<&WakeUpOccupantFacts> =
@@ -1130,7 +1169,7 @@ fn classify_unexplained_wake_up_death(
         return WakeUpExitClassification { verdicts, incident };
     }
 
-    let lone_end = scope.end_of_lone_non_stuck(occupants_done);
+    let lone_end = scope.end_of_lone_non_stuck(occupants_done, end);
     let verdicts = occupants
         .iter()
         .map(|occ| {
@@ -1640,6 +1679,97 @@ mod tests {
                 next_suspect_count: 1
             }
         );
+    }
+
+    /// A child that passed its memory limit with one occupant in a fresh child
+    /// blames that occupant with its own end (code 32), for an attempt and for
+    /// a wake-up. With two occupants of a shared child both are suspects, and
+    /// a reused child is no proof, as for a death. Before, the lone occupant
+    /// ended `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`.
+    #[test]
+    fn a_memory_limit_alone_in_a_fresh_child_blames_its_occupant_with_its_own_end() {
+        let memory = ExitFacts::new(ChildProcessExitKind::ExitCode, Some(81)).unwrap();
+        let passed = ChildExitTrigger::MemoryLimitPassed {
+            exit_facts: memory,
+        };
+        let lone = classify_child_exit(
+            ExecutionMode::SharedThread,
+            0,
+            passed,
+            &[sample_occ(1, 10, "grows", 0)],
+        );
+        let verdict = &lone.verdicts[0];
+        assert_eq!(
+            verdict.seat_end,
+            SeatEndCode::MemoryLimitAloneInFreshChildProcess
+        );
+        assert_eq!(
+            verdict.built_in_code,
+            BuiltInCode::AttemptPassedChildMemoryLimit
+        );
+        assert!(verdict.blamed);
+        assert!(matches!(
+            verdict.routing,
+            SoloProbationDecision::IsolatedForLife { .. }
+        ));
+
+        let shared = classify_child_exit(
+            ExecutionMode::SharedThread,
+            0,
+            passed,
+            &[sample_occ(1, 10, "grows", 0), sample_occ(2, 11, "beside", 0)],
+        );
+        for verdict in &shared.verdicts {
+            assert_eq!(verdict.seat_end, SeatEndCode::LostWithSharedChildProcess);
+            assert!(!verdict.blamed);
+        }
+        assert!(shared.incident.is_some());
+
+        let reused = classify_child_exit(
+            ExecutionMode::SharedThread,
+            3,
+            passed,
+            &[sample_occ(1, 10, "grows", 0)],
+        );
+        assert_eq!(
+            reused.verdicts[0].seat_end,
+            SeatEndCode::LostInReusedChildProcess
+        );
+
+        let wake_up = classify_child_exit_with_wake_ups(
+            ExecutionMode::SharedThread,
+            0,
+            passed,
+            &[],
+            &[sample_wake_up(5)],
+        );
+        assert_eq!(
+            wake_up.wake_ups[0].seat_end,
+            SeatEndCode::MemoryLimitAloneInFreshChildProcess
+        );
+    }
+
+    /// A seat defect, the trigger of a child that ended at a defect of
+    /// Perennial (exit 80, 84 or 72, or a protocol violation), blames nobody:
+    /// a lone occupant of a fresh child ends `ATTEMPT_LOST_SEAT_DEFECT`, which
+    /// is a process loss.
+    #[test]
+    fn a_seat_defect_alone_in_a_fresh_child_blames_nobody() {
+        let core_stopped = ExitFacts::new(ChildProcessExitKind::CoreStopped, Some(80)).unwrap();
+        let classified = classify_child_exit(
+            ExecutionMode::Isolated,
+            0,
+            ChildExitTrigger::SeatDefect {
+                exit_facts: core_stopped,
+            },
+            &[sample_occ(1, 10, "innocent", 0)],
+        );
+        let verdict = &classified.verdicts[0];
+        assert_eq!(verdict.seat_end, SeatEndCode::SeatDefect);
+        assert_eq!(verdict.built_in_code, BuiltInCode::AttemptLostSeatDefect);
+        assert!(!verdict.blamed);
+        assert!(verdict.built_in_code.is_process_loss());
+        assert!(classified.incident.is_none());
     }
 
     #[test]

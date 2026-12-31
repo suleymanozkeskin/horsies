@@ -274,7 +274,7 @@ export async function runCheckExample(_url: string): Promise<void> {
 
 - `OK` holds `{ definitions, buildersRun, findings, defaults }`: the counts that the check covered, the findings, and the options that took their default. The CLI prints each default as a `[DEFAULT]` line.
 - `ERR` holds `InvalidConfig` with `problems`, all at once. A `ConfigProblem` has `severity` (`"PROBLEM"` or `"FINDING"`), `code`, `subject.text`, `detail` and `location`: a `SourceLocation` (`file`, `line`, `column`) or a `NoSourceLocation` (`cause`).
-- Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` must also name `PROCESS_LOSS_CODES`),
+- Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` or `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT` must also name `PROCESS_LOSS_CODES`),
   `DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_READS_RANDOMNESS`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`, `EXECUTION_MODE_BODY_KIND_MISMATCH`.
 - A dropped outcome is a lint error, not a check problem: turn on `perennial/no-dropped-result` of `eslint-plugin-perennial`, and `@typescript-eslint/switch-exhaustiveness-check` for a `switch` that misses an outcome.
 - Turn on `perennial/implement-return-type` too: it asks for the return type of each `implement` body, so that a new declared error of a step is reported on its `return`.

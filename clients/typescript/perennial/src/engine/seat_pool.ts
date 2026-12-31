@@ -52,10 +52,22 @@ import {
  * cause and the time are the core's, so correctness does not depend on this interval. */
 const STOP_POLL_INTERVAL_MS = 5;
 
-/** The answer of a body that did not run or whose worker ended before its result: a task that ended unhandled. */
+/** The answer of a body whose worker ended before its result: a task that ended unhandled. The child ends first, so the
+ * core ends the run by the exit of the child, and this answer goes out only when the child lives on. */
 function unhandledAnswer(message: string): NativeTaskAnswer {
   return { kind: "UNHANDLED", message };
 }
+
+/** The answer of a run whose seat did not start: no body ran. The core ends it `ATTEMPT_LOST_SEAT_START_FAILED`. */
+function seatNotStartedAnswer(message: string): NativeTaskAnswer {
+  return { kind: "SEAT_NOT_STARTED", message };
+}
+
+/** How a seat worker that holds a run was lost. `THREAD_ENDED`: its thread ended or failed, so the body that it ran ended
+ * with it; the child ends with `SEAT_LOST`, and the core's blame rule of a lost child applies. `SEAT_DEFECT`: the seat
+ * protocol broke (an unreadable message, a message outside the protocol, a failed post, a failed read of the attempt); the
+ * child ends with `CORE_STOPPED`, a defect that blames no run. */
+type SeatLoss = "THREAD_ENDED" | "SEAT_DEFECT";
 
 /** Writes a defect text to the stop cell. When the text is longer than the cell, the cell gets the defect that
  * refuses it, so the seat reads which defect limits the text. */
@@ -211,6 +223,7 @@ class SeatPool {
   readonly #slots = new Set<SeatSlot>();
   readonly #targetOf: () => SeatTarget;
   readonly #endChild: (message: string) => void;
+  readonly #endChildAtDefect: (message: string) => void;
   readonly #startWorker: SeatWorkerStarter;
   readonly #idleSeatLost: () => void;
   #closed = false;
@@ -220,6 +233,7 @@ class SeatPool {
   constructor(targetOf: () => SeatTarget, parts: Required<SeatRunnerParts>) {
     this.#targetOf = targetOf;
     this.#endChild = parts.endChild;
+    this.#endChildAtDefect = parts.endChildAtDefect;
     this.#startWorker = parts.startWorker;
     this.#idleSeatLost = parts.idleSeatLost;
   }
@@ -293,13 +307,10 @@ class SeatPool {
     });
   }
 
-  /** A seat worker that cannot start is a loss of the seat: the child ends, so the core's blame rule applies. */
+  /** A seat worker that cannot start ran no body: the run ends as a seat that did not start, and the child lives on, as
+   * for a refused `start`. */
   #refuseStart(cause: string): Promise<NativeTaskAnswer> {
-    const message = `the seat worker did not start: ${cause}`;
-
-    this.#endChild(message);
-
-    return Promise.resolve(unhandledAnswer(message));
+    return Promise.resolve(seatNotStartedAnswer(`the seat worker did not start: ${cause}`));
   }
 
   #makeJob(inv: NativeTaskInvocation, resolve: (answer: NativeTaskAnswer) => void): ActiveJob {
@@ -339,13 +350,13 @@ class SeatPool {
       this.#onMessage(slot, raw);
     });
     worker.on("messageerror", (cause: unknown) => {
-      this.#onSlotLost(slot, `the seat worker sent an unreadable message: ${seatFailureText(cause)}`);
+      this.#onSlotLost(slot, `the seat worker sent an unreadable message: ${seatFailureText(cause)}`, "SEAT_DEFECT");
     });
     worker.on("error", (cause: unknown) => {
-      this.#onSlotLost(slot, `the seat worker failed: ${seatFailureText(cause)}`);
+      this.#onSlotLost(slot, `the seat worker failed: ${seatFailureText(cause)}`, "THREAD_ENDED");
     });
     worker.on("exit", (code: number) => {
-      this.#onSlotLost(slot, `the seat worker ended with exit code ${String(code)}`);
+      this.#onSlotLost(slot, `the seat worker ended with exit code ${String(code)}`, "THREAD_ENDED");
     });
     // An idle seat worker does not keep the child alive; the child serves until its stop frame.
     worker.unref();
@@ -367,9 +378,9 @@ class SeatPool {
     const read = readAttemptMetadata(job.inv);
 
     if (read.kind === "FAILED") {
-      // The failure is in our bridge, not in the body: the run is lost with its seat, as when the worker ends. The child
-      // ends, so that the core's blame rule applies; no answer that blames the body goes out first.
-      this.#onSlotLost(slot, read.message);
+      // The failure is in our bridge, not in the body: a defect of the seat. The child ends as a defect, which blames no
+      // run; no answer that blames the body goes out first.
+      this.#onSlotLost(slot, read.message, "SEAT_DEFECT");
 
       return;
     }
@@ -443,7 +454,7 @@ class SeatPool {
     try {
       message = parseSeatToMain(raw);
     } catch (cause) {
-      this.#onSlotLost(slot, `the seat worker sent a message outside its protocol: ${seatFailureText(cause)}`);
+      this.#onSlotLost(slot, `the seat worker sent a message outside its protocol: ${seatFailureText(cause)}`, "SEAT_DEFECT");
 
       return;
     }
@@ -583,7 +594,7 @@ class SeatPool {
     try {
       slot.worker.postMessage(message);
     } catch (cause) {
-      this.#onSlotLost(slot, `a message to the seat worker failed: ${seatFailureText(cause)}`);
+      this.#onSlotLost(slot, `a message to the seat worker failed: ${seatFailureText(cause)}`, "SEAT_DEFECT");
     }
   }
 
@@ -612,28 +623,45 @@ class SeatPool {
     }
   }
 
-  #onSlotLost(slot: SeatSlot, message: string): void {
+  /** A seat worker was lost by `loss`. A run on a seat that was not ready yet ran no body: it ends as a seat that did
+   * not start, and the child lives on. A run on a ready seat is lost with it: the child ends by `loss` first, so the
+   * core ends the attempts of the child by its exit, and no answer that blames the body goes out first. */
+  #onSlotLost(slot: SeatSlot, message: string, loss: SeatLoss): void {
     if (slot.state === "dead") {
       return;
     }
 
     const job = slot.current;
-    const wasIdle = slot.state === "ready" && job === undefined;
+    const wasReady = slot.state === "ready";
 
     this.#retire(slot);
     slot.startAsked?.({ refused: message });
     slot.startAsked = undefined;
 
-    if (wasIdle) {
-      this.#idleSeatLost();
+    if (job === undefined) {
+      if (wasReady) {
+        this.#idleSeatLost();
+      }
+
+      return;
     }
 
-    if (job !== undefined) {
-      // The run is lost with its seat. The child ends, so the core ends the attempts of the child as lost; no answer
-      // that blames the body goes out first.
-      this.#endChild(message);
-      this.#finishJob(job, unhandledAnswer(message));
+    if (!wasReady) {
+      this.#finishJob(job, seatNotStartedAnswer(message));
+
+      return;
     }
+
+    switch (loss) {
+      case "THREAD_ENDED":
+        this.#endChild(message);
+        break;
+      case "SEAT_DEFECT":
+        this.#endChildAtDefect(message);
+        break;
+    }
+
+    this.#finishJob(job, unhandledAnswer(message));
   }
 
   /** Marks `slot` dead and ends its thread. A job of the slot is left to the caller. */
@@ -688,11 +716,18 @@ export interface SeatRunner {
   readonly close: () => void;
 }
 
-/** Ends this process after a seat worker was lost with a run: the parent of the child then ends the attempts of the
- * child as lost. Effects: the addon writes the cause to stderr and ends the process at once with the core's code
+/** Ends this process after the thread of a seat worker ended with a run: the parent of the child then ends the attempts
+ * of the child as lost. Effects: the addon writes the cause to stderr and ends the process at once with the core's code
  * `SEAT_LOST` (the immediate exit of a child: no exit handler of Node or Bun runs while other seats run bodies). */
 function endChildProcess(message: string): void {
   getAddon().endAtSeatLoss(message);
+}
+
+/** Ends this process after the seat protocol broke while a seat held a run: a defect of Perennial, so the parent ends the
+ * attempts of the child as lost to a seat defect and blames none. Effects: as `endChildProcess`, with the core's code
+ * `CORE_STOPPED`. */
+function endChildProcessAtDefect(message: string): void {
+  getAddon().endAtSeatDefect(message);
 }
 
 /** Takes a lost idle seat out of the count of the ready seats in the core. */
@@ -702,8 +737,12 @@ function tellIdleSeatLost(): void {
 
 /** What a seat runner takes from its caller besides the target. */
 export interface SeatRunnerParts {
-  /** Called when a seat worker cannot start or ends while it holds a run. Default: ends this process. */
+  /** Called when the thread of a ready seat worker ends or fails while it holds a run. Default: ends this process with
+   * `SEAT_LOST`. */
   readonly endChild?: (message: string) => void;
+  /** Called when the seat protocol breaks while a ready seat worker holds a run. Default: ends this process with
+   * `CORE_STOPPED`. */
+  readonly endChildAtDefect?: (message: string) => void;
   /** Starts a seat worker thread. Default: a `worker_threads` worker. */
   readonly startWorker?: SeatWorkerStarter;
   /** Called when a ready seat worker that holds no run is lost. Default: tells the core, which counts the ready seats. */
@@ -711,11 +750,13 @@ export interface SeatRunnerParts {
 }
 
 /** The seat runner of one child host: it loads the target of `targetOf` in each seat worker thread of this child. The
- * target is read when the first worker starts, so a child with no thread task needs none. A worker that cannot start or
- * ends while it holds a run calls `parts.endChild`, and the run's answer then names the cause. */
+ * target is read when the first worker starts, so a child with no thread task needs none. A worker that cannot start
+ * gives its run the answer `SEAT_NOT_STARTED`. A ready worker lost while it holds a run calls `parts.endChild` (its
+ * thread ended) or `parts.endChildAtDefect` (the seat protocol broke), and the run's answer then names the cause. */
 export function createSeatRunner(targetOf: () => SeatTarget, parts: SeatRunnerParts = {}): SeatRunner {
   const pool = new SeatPool(targetOf, {
     endChild: parts.endChild ?? endChildProcess,
+    endChildAtDefect: parts.endChildAtDefect ?? endChildProcessAtDefect,
     startWorker: parts.startWorker ?? startThreadWorker,
     idleSeatLost: parts.idleSeatLost ?? tellIdleSeatLost,
   });

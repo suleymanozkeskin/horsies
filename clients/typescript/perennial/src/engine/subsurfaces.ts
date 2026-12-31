@@ -1494,6 +1494,7 @@ function runsAloneCauseOf(cause: ReadTaskPlacementAnsStateRUNSALONECause): RunsA
     case "CRASHED_ALONE":
     case "BLOCKED_EVENT_LOOP":
     case "STUCK":
+    case "PASSED_MEMORY_LIMIT_ALONE":
       return { kind: cause.code, runId: makeTaskRunIdFromUuid(cause.taskRun) };
     case "SET_BY_OPERATOR":
       return { kind: "SET_BY_OPERATOR", reason: cause.reason };
