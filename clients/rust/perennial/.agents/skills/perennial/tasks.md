@@ -217,7 +217,7 @@ pub fn steady_policy() -> Retry<ChargeError> {
 - **By default a body does not run again when its process is lost.** With `Retry::none()`, the run ends as failed. Perennial cannot know whether the body already had its outside effect, so it repeats nothing by itself.
 - This holds for a worker that dies or is killed (a crash, a lost machine, a deploy without a drain), a body that still runs at the end of the drain, a lost child process, and a database outage that stops the worker.
 - To run again, name `PROCESS_LOSS_CODES` in the policy, and pass `attempt.operation_key()` to each outside system as its idempotency key. Without such a key the effect can happen twice: ask the user before you add the codes.
-- A deploy without a drain fails the running attempts, unless their policy names the codes. Stop a worker with `SIGTERM` or `app.ops().drain_worker(&worker_id, reason)`: it waits for its running bodies up to `shutdown_wait_limit` (300 s).
+- A deploy without a drain fails the running attempts, unless their policy names the codes. Stop a worker with `SIGTERM` or `app.ops().drain_worker(&worker_id, reason)`: it waits for its running bodies up to `shutdown_wait_limit` (300 s). systemd with `KillMode=control-group` (the default) and Heroku send `SIGTERM` to each process of the worker: the child processes go on, and the worker drains them. A process that a body started itself ends at once, unless it handles the signal. Give the supervisor the stop time of `configs.md`: 562 s with the default times, less with a smaller `shutdown_wait_limit`.
 - Each code, and when it comes: https://suleymanozkeskin.github.io/perennial/tasks/retry-policy/#when-a-worker-is-lost .
 
 ## Queues, priority, retention, run limits

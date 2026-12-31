@@ -340,7 +340,7 @@ impl DurableFunction for ParallelSizes {
 }
 ```
 
-A database step task writes your tables and the record of the step in one transaction. The tables are in the Perennial database. `tx.connection()` runs a statement in that transaction. Set the timeout below the wake-up time limit (`check` does not compare them):
+A database step task writes your tables and the record of the step in one transaction. The tables are in the Perennial database. `tx.connection()` runs a statement in that transaction. Set the timeout below the wake-up time limit (`check` does not compare them). The commit of the step takes the `synchronous_commit` of the server, also after `SET LOCAL synchronous_commit = off` in the body:
 
 ```rust
 use perennial::{CallerTransaction, DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask};
