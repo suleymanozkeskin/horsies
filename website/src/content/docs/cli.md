@@ -184,7 +184,7 @@ installation id: 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f
 
 The `[TRANSACTION]` line is a fact, not a problem or a finding: it does not change the exit code. It names the oldest open transaction of the whole PostgreSQL server, also in another database, because an old transaction makes the claims slower. See [Old Transactions on the Same Server](/perennial/operations/autovacuum-tuning/#old-transactions-on-the-same-server). It has three other forms: `no other transaction is open on the server`, `the oldest open transaction of the server is not visible` for a database role that is no member of `pg_read_all_stats`, and `the oldest open transaction of the server could not be read` with the cause.
 
-A live check that cannot read the database prints one line on stderr and no `installation id:` line: `transient error (<CODE>): <detail>` with the exit code 4, or `deploy error (<CODE>): <detail>` with the exit code 3.
+A live check that cannot read the database prints the findings of the static check, if there are some, then one line on stderr, and no `installation id:` line: `transient error (<CODE>): <detail>` with the exit code 4, or `deploy error (<CODE>): <detail>` with the exit code 3.
 
 The [exit code](#exit-codes) says the worst entry: 0 for none, 7 for findings only, 8 for at least one problem. A `Definitions` object with `--live` gives 64. An exception that stops the check gives 70, with the traceback and `CHECK_CRASHED: <type>: <text>` on stderr.
 

@@ -2275,10 +2275,18 @@ impl WebUi {
         };
         WebUi::of(self.shared, self.access, self.allow_commands, page)
     }
-    /// Adds the style sheet at `url` to the page, after its own.
+    /// Adds the style sheet at `url` to the page, after its own. `url` is a path of the own site or an `http` or
+    /// `https` URL. A URL that the content policy of the page cannot allow (a user name, an IPv6 address, another scheme)
+    /// is a defect (a panic with `PerennialDefect`).
     pub fn style_sheet_url(self, url: impl Into<String>) -> WebUi {
+        let style_sheet = match perennial_core::web::StyleSheetUrl::parse(&url.into()) {
+            Ok(style_sheet) => style_sheet,
+            Err(refused) => {
+                crate::link::defect("WebUi::style_sheet_url".to_owned(), refused.to_string())
+            }
+        };
         let page = perennial_core::web::WebUiConfig {
-            custom_css_url: Some(url.into()),
+            custom_css_url: Some(style_sheet),
             ..self.page
         };
         WebUi::of(self.shared, self.access, self.allow_commands, page)

@@ -129,3 +129,27 @@ def test_a_rule_that_cannot_be_called_is_refused_where_it_is_given(rule: Any) ->
 def test_a_text_is_no_list_of_hosts() -> None:
     with pytest.raises(perennial.PerennialDefect, match='is a list of names'):
         WebAccess.open_to_every_caller(hosts='localhost')
+
+
+@pytest.mark.parametrize('url', ['http://[::1]/x.css', 'http://user@cdn.example/x.css', ' /x.css', 'http:\\\\cdn.example/x.css'])
+def test_a_style_sheet_that_the_policy_of_the_page_cannot_allow_is_refused_where_the_mount_is_made(url: str) -> None:
+    access = WebAccess.open_to_every_caller(hosts=['localhost'])
+    with pytest.raises(perennial.PerennialDefect, match='the style sheet URL'):
+        _app().ops.web_ui(access=access, allow_commands=False, style_sheet_url=url)
+
+
+@pytest.mark.asyncio
+async def test_the_answer_to_a_body_over_the_limit_has_the_headers_of_every_answer() -> None:
+    web = _mount(WebAccess.open_to_every_caller(hosts=['localhost']))
+    sent: list[MutableMapping[str, Any]] = []  # SAFETY: the ASGI protocol types a message as a dict of any value
+
+    async def receive() -> MutableMapping[str, Any]:  # SAFETY: the ASGI protocol types a message as a dict of any value
+        return {'type': 'http.request', 'body': b'x' * (1024 * 1024 + 1), 'more_body': False}
+
+    async def send(message: MutableMapping[str, Any]) -> None:  # SAFETY: the ASGI protocol types a message as a dict of any value
+        sent.append(message)
+
+    await web({'type': 'http', 'method': 'POST', 'path': COMMAND, 'headers': (LOCALHOST,), 'root_path': ''}, receive, send)
+    assert sent[0]['status'] == 413
+    names = {name for name, _value in sent[0]['headers']}
+    assert {b'content-security-policy', b'x-frame-options', b'x-content-type-options', b'referrer-policy', b'cache-control'} <= names

@@ -100,6 +100,27 @@ describe("a rule", () => {
   });
 });
 
+describe("the headers of every answer", () => {
+  it("are on the answer to a body over the limit", async () => {
+    const web = ops().webUi({ access: WebAccess.openToEveryCaller({ hosts: ["localhost"] }), allowCommands: true });
+    const answer = await web.handle({ method: "POST", path: COMMAND, headers: new Map(), body: new Uint8Array(1024 * 1024 + 1) });
+
+    assert.equal(answer.status, 413);
+    assert.equal(answer.headers.get("cache-control"), "no-store");
+    assert.match(answer.headers.get("content-security-policy") ?? "", /frame-ancestors 'self'/);
+  });
+});
+
+describe("a style sheet that the policy of the page cannot allow", () => {
+  for (const styleSheetUrl of ["http://[::1]/x.css", "http://user@cdn.example/x.css", " /x.css", "http:\\\\cdn.example/x.css"]) {
+    it(`is refused where the mount is made: ${styleSheetUrl}`, () => {
+      const access = WebAccess.openToEveryCaller({ hosts: ["localhost"] });
+
+      assert.throws(() => ops().webUi({ access, allowCommands: false, styleSheetUrl }), /styleSheetUrl: the style sheet URL/);
+    });
+  }
+});
+
 describe("a value of a program with no type check", () => {
   for (const rule of [undefined, null, "VIEW"]) {
     it(`is refused as a rule: ${String(rule)}`, () => {

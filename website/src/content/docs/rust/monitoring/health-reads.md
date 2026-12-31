@@ -56,7 +56,8 @@ waits for both: the entry of the worker is `WorkerEntry::Reported`, and the chec
 ## Database Time and Workers
 
 - `app.ops().database_time().await` gives the database clock as a `Timestamp`. Use it to pin a run-list snapshot while
-  you page: pass the timestamp to `RunFilter::before(timestamp)`.
+  you page: pass the timestamp to `.before(timestamp)` of the list, for example
+  `RunFilter::open_task_runs().before(timestamp)`.
 - `app.ops().drain_worker(&worker_id, reason).await` asks a worker to finish its running work and claim nothing new.
   Running work finishes. An attempt is released with no failure and no retry only when its body ends with the
   `WorkerDraining` stop request (`AttemptStop::Stopped`). The command gives `CommandOutcome`.
