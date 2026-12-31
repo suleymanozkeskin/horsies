@@ -41,7 +41,7 @@ A database belongs to one client: the core refuses a database that another clien
 
 | Item | Value |
 |------|-------|
-| Crate | `perennial` |
+| Crate | `perennial-engine`, imported as `perennial` |
 | Minimum Rust version | 1.95 (`rust-version`) |
 | Default features | None |
 | Other features | `tokio-postgres` and `sqlx`: the caller transaction adapters for those drivers |
@@ -50,8 +50,8 @@ The sidebar lists every page of the Rust API.
 
 ## Where the Behaviour Is
 
-| Topic | Shared page |
-|-------|-------------|
+| Topic | Page |
+|-------|------|
 | Components and data flow | [Architecture](/perennial/concepts/architecture/) |
 | Task states and transitions | [Task Lifecycle](/perennial/concepts/task-lifecycle/) |
 | Built-in error codes and config error codes | [Errors Reference](/perennial/tasks/errors/) |

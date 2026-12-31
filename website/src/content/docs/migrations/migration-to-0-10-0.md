@@ -106,7 +106,7 @@ Run `perennial check` with 0.10.0 before the upgrade (step 1 of [Upgrade Order](
 
 ## The Live Check Reports a Server That Is Not Verified
 
-`perennial check --live` has the new finding `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`: a URL of the app names a server that is not local, with an `sslmode` below `verify-full` and without `channel_binding=require`. A database in another container is not local. Set `sslmode=verify-full` or `channel_binding=require` in the URL (see [TLS](/perennial/configuration/broker-config/#tls)), or accept the exit code 7 in the job. A worker logs the same line before it connects, and it refuses nothing. For the new member of `CheckProblemCode` and the exit code 7, see [Four New Findings of `perennial check --live`](#four-new-findings-of-perennial-check---live).
+`perennial check --live` has the new finding `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`: a URL of the app names a server that is not local, with an `sslmode` below `verify-full` and without `channel_binding=require`. A database in another container is not local. Set `sslmode=verify-full` or `channel_binding=require` in the URL (see [TLS](/perennial/configuration/database-tls-and-rights/#tls)), or accept the exit code 7 in the job. A worker logs the same line before it connects, and it refuses nothing. For the new member of `CheckProblemCode` and the exit code 7, see [Four New Findings of `perennial check --live`](#four-new-findings-of-perennial-check---live).
 
 ## Step Reads After Retention
 

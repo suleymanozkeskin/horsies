@@ -517,7 +517,8 @@ async fn advancing_beat_count_never_declared_dead_across_large_db_clock_jump() {
     let beat1 = write_worker_beat(
         &pool,
         StatementLog::Off,
-        peer.worker_id,
+        perennial_core_store::test_support::registries::registration_of(&pool, peer.worker_id)
+            .await,
         1,
         WorkDeadline::runner_beat(Duration::from_secs(5)),
     )
@@ -549,7 +550,8 @@ async fn advancing_beat_count_never_declared_dead_across_large_db_clock_jump() {
     let beat2 = write_worker_beat(
         &pool,
         StatementLog::Off,
-        peer.worker_id,
+        perennial_core_store::test_support::registries::registration_of(&pool, peer.worker_id)
+            .await,
         2,
         WorkDeadline::runner_beat(Duration::from_secs(5)),
     )
@@ -607,7 +609,8 @@ async fn stalled_worker_declared_dead_and_racing_beat_survives_cas() {
     let beat = write_worker_beat(
         &pool,
         StatementLog::Off,
-        racing.worker_id,
+        perennial_core_store::test_support::registries::registration_of(&pool, racing.worker_id)
+            .await,
         1,
         WorkDeadline::runner_beat(Duration::from_secs(5)),
     )

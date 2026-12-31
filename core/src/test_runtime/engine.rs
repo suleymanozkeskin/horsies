@@ -17,6 +17,7 @@
     clippy::unused_result_ok
 )]
 
+use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -39,8 +40,8 @@ use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::partition_maintenance::ensure_partition_coverage;
 use perennial_core_store::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
 use perennial_core_store::broker::registries::{
-    register_worker, register_worker_with_codec, RegisteredIds, RegistrationError,
-    RegistrationRequest, WorkerIdentity,
+    register_worker, register_worker_with_codec, RegisteredIds, RegisteredWorker,
+    RegistrationError, RegistrationRequest, WorkerIdentity,
 };
 use perennial_core_store::broker::terminalization::EndBatchOptions;
 use perennial_core_store::history::commands::CoverageOptions;
@@ -135,6 +136,8 @@ pub(crate) struct Worker {
     pub(crate) coordinator: Arc<WorkerCoordinator>,
     pub(crate) writer: OutcomeWriter,
     pub(crate) ids: RegisteredIds,
+    /// `perennial_workers.booted_at` of the registration of the worker.
+    pub(crate) booted_at: DateTime<Utc>,
     pub(crate) queue_names: QueueNames,
     /// The slots whose children run the bodies of the attempts.
     pub(crate) slots: InProcessSlots,
@@ -152,11 +155,10 @@ impl Worker {
         let pools = handle.pools().map_err(WorkerBootRefused::Pools)?;
         let mut direct = DirectConnection::open(inputs.plan).await?;
         let request = registration_of(inputs);
-        let ids =
+        let RegisteredWorker { booted_at, ids } =
             register_worker_with_codec(direct.client_mut(), &request, inputs.codec.as_deref())
                 .await
-                .map_err(WorkerBootRefused::Registration)?
-                .ids;
+                .map_err(WorkerBootRefused::Registration)?;
         let pool = pools.pools().main_shared();
         ensure_partition_coverage(&pool, StatementLog::Off, &CoverageOptions::default())
             .await
@@ -179,6 +181,7 @@ impl Worker {
             coordinator: Arc::new(coordinator),
             writer,
             ids,
+            booted_at,
             queue_names,
             slots: InProcessSlots::default(),
             unanswered_begins: Mutex::default(),

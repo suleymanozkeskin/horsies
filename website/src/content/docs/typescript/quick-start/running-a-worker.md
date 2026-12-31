@@ -3,11 +3,16 @@ title: Running a Worker
 summary: Describe the child processes of a worker, match them to the execution kind of each task, run the worker with the Perennial command, and stop it.
 related: [getting-started, first-graph, first-durable-function, ../cli, ../../workers/execution-modes, ../../workers/worker-architecture]
 tags: [typescript, quick start, worker, execution, serve, cli, exit codes]
+next:
+  link: /perennial/typescript/monitoring/web-ui-mount/
+  label: Web UI Mount
 ---
 
 # Running a Worker
 
 A worker is a process that claims runs from the database and executes them in child processes. A `Worker` value describes the child processes. `perennial worker <module>` runs it.
+
+Use a new folder with the setup of [Getting Started](/perennial/typescript/quick-start/getting-started/), and stop the worker of the last page with Ctrl+C: this page writes its own `tasks.ts` and `app.ts`.
 
 ## Execution Kinds and Child Processes
 
@@ -76,21 +81,18 @@ import { Duration, Perennial } from "perennial-engine";
 
 import { definitions } from "./tasks.ts";
 
-const created = Perennial.create(definitions, {
-  database: { url: process.env["DATABASE_URL"] ?? "" },
-  worker: {
-    name: "two-groups-worker",
-    sharedAsync: { count: 1, seatsPerProcess: 16, maxDrainTime: Duration.seconds(30) },
-    isolated: { count: 2 },
-  },
-});
-
-if (created.kind !== "OK") {
-  throw new Error(`invalid Perennial config: ${JSON.stringify(created.error.problems)}`);
+export function buildApp() {
+  return Perennial.create(definitions, {
+    database: { url: process.env["DATABASE_URL"] ?? "" },
+    worker: {
+      name: "two-groups-worker",
+      sharedAsync: { count: 1, seatsPerProcess: 16, maxDrainTime: Duration.seconds(30) },
+      isolated: { count: 2 },
+    },
+  });
 }
 
 export { definitions };
-export const app = created.value;
 ```
 
 This worker starts one shared child with 16 async seats and 2 isolated children. `fetch_title` runs on an async seat. `render_report` runs alone in an isolated child.
@@ -121,17 +123,17 @@ See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/) for what th
 
 ```bash
 export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
-perennial check app.ts
-perennial worker app.ts
+npx perennial check app.ts:buildApp
+npx perennial worker app.ts:buildApp
 ```
 
-`app.ts` is the module of the app. The command imports the module and reads its export `app`, or the `default` export. It takes the definitions from the app. See [What the Module Exports](/perennial/typescript/cli/#what-the-module-exports). A child process runs on the same runtime as the worker, with the same arguments.
+`app.ts:buildApp` names the module and its function that returns the result of `Perennial.create`. The command calls it with no argument, and each child process and each thread seat calls it too. A path with no export name reads the export `app`, or the `default` export. See [Name an Export of the Module](/perennial/typescript/cli/#name-an-export-of-the-module). A child process runs on the same runtime as the worker, with the same arguments.
 
 | Command | Does |
 |---------|------|
 | `perennial check <module>` | Validates the definitions. No database connection. |
 | `perennial check <module> --live` | Also reads the database and its server settings. |
-| `perennial worker <module>` | Runs `app.serve()` of the exported `app` until a stop. |
+| `perennial worker <module>` | Runs `serve()` of the app that the module gives, until a stop. |
 
 `perennial check` exits with 0 when it lists nothing, with 7 for findings only, and with 8 for at least one problem. `perennial worker` exits with 0 after a stop. Every other code names a cause: see [Exit Codes](/perennial/typescript/cli/#exit-codes).
 
@@ -155,6 +157,8 @@ Send `SIGTERM` or `SIGINT` to the process. The worker drains and the process exi
 
 ## Next Steps
 
+- [Deploy Checklist](/perennial/operations/deploy-checklist/): the settings to check before production.
+- [Web UI Mount](/perennial/typescript/monitoring/web-ui-mount/): see your runs in a browser.
 - [CLI Reference](/perennial/typescript/cli/)
 - [Choosing an Execution Mode](/perennial/workers/execution-modes/)
 - [Worker Architecture](/perennial/workers/worker-architecture/)
