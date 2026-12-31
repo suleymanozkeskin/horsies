@@ -183,6 +183,16 @@ class PlaceReuseDelay:
     def from_end(delay: timedelta) -> PlaceReuseDelay: ...
 
 @final
+class RunDeadline:
+    """The latest end of the runs of a workflow version: `RunDeadline.after(length)` or `RunDeadline.NO_DEADLINE`. A
+    definition gives it. A start takes only a length, or nothing for the deadline of the version."""
+    NO_DEADLINE: Final[RunDeadline] = ...
+    """The runs have no deadline. A workflow with a `WhenFull.WAIT` run limit cannot have it."""
+    @staticmethod
+    def after(length: timedelta) -> RunDeadline:
+        """A run ends `DeadlinePassed` at this length after its due time."""
+
+@final
 class RunLimit:
     """A bound on the open runs that name this limit (`initial_max_open` 1 to 10,000 seeds the live value). A place is
     taken until its run ends, and until its `place_reuse_delay` passed. A delayed or caller-transaction run at a full `REFUSE` limit
@@ -394,13 +404,13 @@ class DurableFunctionDecorator:
     ) -> DurableFunction[In, T, E]: ...
 
 def durable_function(
-    name: str, *, version: int, execution: Execution, deadline: timedelta | None, queue: Queue = ...,
+    name: str, *, version: int, execution: Execution, deadline: RunDeadline, queue: Queue = ...,
     retention: Retention = ..., signals: tuple[type[AnySignal], ...] = (), published: tuple[AnyPublishedValue, ...] = (),
     end_hooks: tuple[EndHook, ...] = (), run_limit: RunLimit | KeyedRunLimit | None = None, patches: tuple[Patch, ...] = (),
     max_steps_per_segment: int = 1_000, other_targets: tuple[AnyTask | AnyWorkflow, ...] = (),
 ) -> DurableFunctionDecorator:
-    """Declares a durable function (4 required arguments; `version` 1 to 32,767; `deadline=None` is a written choice;
-    a `WhenFull.WAIT` run limit needs a finite deadline, `LIMITED_WORKFLOW_WITHOUT_DEADLINE`). It has no cancel grace:
+    """Declares a durable function (4 required arguments; `version` 1 to 32,767; a `WhenFull.WAIT` run limit
+    needs a finite deadline, `LIMITED_WORKFLOW_WITHOUT_DEADLINE`). It has no cancel grace:
     cleanup time belongs on the tasks that do the work. `end_hooks` 0 to 8; `max_steps_per_segment` 1 to 10,000.
 
     `other_targets` lists the definitions that the check cannot see at a call:
@@ -415,7 +425,7 @@ class GraphDecorator[In]:
     def __call__[T](self, builder: Callable[[GraphBuilder, In], GraphEnd[T]]) -> Graph[In, T]: ...
 
 def graph[In](
-    name: str, *, version: int, execution: Execution, deadline: timedelta | None, check_inputs: tuple[In, *tuple[In, ...]],
+    name: str, *, version: int, execution: Execution, deadline: RunDeadline, check_inputs: tuple[In, *tuple[In, ...]],
     queue: Queue = ..., retention: Retention = ..., signals: tuple[type[Signal[Never]], ...] = (),
     published: tuple[AnyPublishedValue, ...] = (), end_hooks: tuple[EndHook, ...] = (),
     run_limit: RunLimit | KeyedRunLimit | None = None, other_targets: tuple[AnyTask | AnyWorkflow, ...] = (),

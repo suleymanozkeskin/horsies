@@ -36,6 +36,7 @@ use perennial_core_store::broker::terminalization::{
     end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem,
 };
 use perennial_core_store::history::enqueue::TaskSendItem;
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// The queue of the fixture with a permit limit.
@@ -61,7 +62,7 @@ async fn claim_attempts_with_permits(fx: &TaskSendFixture) {
     let queue_id = fx.ids.queues[CAPPED_QUEUE];
     let execution_mode = ExecutionMode::Isolated;
     let request = ClaimAttemptsRequest {
-        worker_id: fx.ids.worker_id,
+        registration: registration_of(&fx.core, fx.ids.worker_id).await,
         routes: vec![ClaimRouteInput {
             route_id: fx.ids.attempt_routes[&(queue_id, execution_mode)],
             queue_id,

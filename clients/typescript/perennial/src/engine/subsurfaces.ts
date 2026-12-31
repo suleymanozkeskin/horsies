@@ -109,6 +109,7 @@ import type {
   NativeNoticeInvocation,
   NativeSegmentLimit,
   NativeWebPage,
+  NativeWebResponse,
 } from "./bridge.ts";
 import type {
   DefinitionsInternal,
@@ -1949,6 +1950,19 @@ function segmentLimitsOf(definitions: Definitions): readonly NativeSegmentLimit[
   return limits;
 }
 
+/** The answer of the core as the server sends it. The values of a repeated header are joined. Pure. */
+function webResponseOf(resp: NativeWebResponse): Awaited<ReturnType<WebUi["handle"]>> {
+  const outHeaders = new Map<string, string>();
+
+  for (const h of resp.headers) {
+    const existing = outHeaders.get(h.name);
+
+    outHeaders.set(h.name, existing !== undefined ? `${existing}, ${h.value}` : h.value);
+  }
+
+  return { status: resp.status, headers: outHeaders, body: resp.body };
+}
+
 /** The base path of a web UI that the server mounts at its root: a request that gives no base path. */
 const BASE_PATH_OF_THE_ROOT = "";
 
@@ -1997,7 +2011,15 @@ export function createWebUi(
       );
 
       const headers = headersByLowerName(request.headers);
-      const verdicts = await askVerdicts(callers, access.kind, options.allowCommands, { method: request.method, path, headers });
+      const asked = await askVerdicts(callers, access.kind, options.allowCommands, { method: request.method, path, headers });
+
+      if (asked.kind === "ERR") {
+        const { cause } = asked.error;
+
+        return webResponseOf(await unwrapAsync("CoreWebHandler.answerToAFailedRule", () => handler.answerToAFailedRule(cause)));
+      }
+
+      const verdicts = asked.value;
 
       const intentHeader = headers.get("x-perennial-intent");
       const contentType = headers.get("content-type");
@@ -2019,19 +2041,7 @@ export function createWebUi(
         }),
       );
 
-      const outHeaders = new Map<string, string>();
-
-      for (const h of resp.headers) {
-        const existing = outHeaders.get(h.name);
-
-        outHeaders.set(h.name, existing !== undefined ? `${existing}, ${h.value}` : h.value);
-      }
-
-      return {
-        status: resp.status,
-        headers: outHeaders,
-        body: resp.body,
-      };
+      return webResponseOf(resp);
     },
   };
 }

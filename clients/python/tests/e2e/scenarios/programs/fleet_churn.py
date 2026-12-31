@@ -112,7 +112,7 @@ def program() -> Program:
         return perennial.Ok(StepDone(label=value.label, number=value.number))
 
     @perennial.durable_function(
-        'flt10_churn', version=1, execution=perennial.Execution.SHARED, deadline=WORKFLOW_DEADLINE,
+        'flt10_churn', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         signals=(FleetSignal,), other_targets=(step,),
     )
     async def churn(ctx: perennial.AsyncWorkflowContext, value: ChurnIn) -> perennial.WorkflowResult[ChurnOut]:

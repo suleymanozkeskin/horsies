@@ -88,7 +88,7 @@ async def sum_sizes(attempt: AsyncAttempt, input: SizesInput) -> TaskResult[int,
     'basket_totals',
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     check_inputs=(Basket(('a', 'bb')), Basket(())),
 )
 def basket_totals(g: GraphBuilder, input: Basket) -> GraphEnd[int]:
@@ -100,7 +100,7 @@ def basket_totals(g: GraphBuilder, input: Basket) -> GraphEnd[int]:
 
 Rules of a graph:
 
-- Required: `name`, `version`, `execution`, `deadline` (`None` is a written choice) and `check_inputs` (1 to 100 sample inputs).
+- Required: `name`, `version`, `execution`, `deadline` (`RunDeadline.after(timedelta)` or `RunDeadline.NO_DEADLINE`) and `check_inputs` (1 to 100 sample inputs).
   `perennial check` runs the builder on each sample and validates the graph, with no database.
 - The builder is pure. It reads no clock, randomness, environment, database or other outside state: it can run again later for the same run, so such a read can give another graph. Put such values in the input. It returns `g.end(...)`.
   `perennial check` runs the builder with no database and finds only a call of a clock function (`GRAPH_BUILDER_READS_CLOCK`): `time.time`, `time.time_ns`, `time.monotonic`, `time.monotonic_ns`, `time.perf_counter`, `time.perf_counter_ns`, `datetime.datetime.now`, `datetime.datetime.utcnow`, `datetime.datetime.today`, `datetime.date.today`. It does not find randomness, the environment or a database read: when the database is reachable from the check, the read passes with no finding.
@@ -149,7 +149,7 @@ class Approval(Signal[str]):
     'order_flow',
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(days=2),
+    deadline=perennial.RunDeadline.after(timedelta(days=2)),
     signals=(Approval,),
 )
 async def order_flow(ctx: AsyncWorkflowContext, input: Basket) -> WorkflowResult[int, Rejected]:
@@ -169,7 +169,7 @@ async def order_flow(ctx: AsyncWorkflowContext, input: Basket) -> WorkflowResult
 
 Rules of a durable function:
 
-- Required: `name`, `version` (1 to 32,767), `execution`, `deadline` (`None` is a written choice). A workflow with a `WhenFull.WAIT` run limit needs a deadline: `None` is refused (`LIMITED_WORKFLOW_WITHOUT_DEADLINE`).
+- Required: `name`, `version` (1 to 32,767), `execution`, `deadline` (`RunDeadline.after(timedelta)` or `RunDeadline.NO_DEADLINE`). A workflow with a `WhenFull.WAIT` run limit needs a deadline: `NO_DEADLINE` is refused (`LIMITED_WORKFLOW_WITHOUT_DEADLINE`).
   Options: `queue`, `retention`, `signals`, `published`, `end_hooks`, `run_limit`, `patches`, `max_steps_per_segment` (1,000), `other_targets`.
 - A body returns `Ok(value)`, `Err(declared error)`, a failed outcome of a `ctx` call (`NotCompleted`, `NotSent`, `NotRead`, ...), `EndRunCancelled` or the `NewSegment` that `ctx.new_segment` gives.
   Returning a failed outcome ends the run as failed, with that call as the cause. A declared error of a step is yours to map: say what it means for the run.
@@ -217,7 +217,7 @@ async def double(attempt: AsyncAttempt, input: Item) -> TaskResult[int]:
     return Ok(len(input.sku) * 2)
 
 
-@perennial.durable_function('parallel_sizes', version=1, execution=Execution.SHARED, deadline=timedelta(hours=1))
+@perennial.durable_function('parallel_sizes', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(hours=1)))
 async def parallel_sizes(ctx: AsyncWorkflowContext, input: Basket) -> WorkflowResult[int, Rejected]:
     first = await ctx.start_step(double, Item(input.skus[0]))
     second = await ctx.start_step(double, Item(input.skus[1]))
@@ -299,7 +299,7 @@ A graph can run a durable function as a node (`g.child(id, durable_function, inp
     'wrapped_order',
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(days=3),
+    deadline=perennial.RunDeadline.after(timedelta(days=3)),
     check_inputs=(Basket(('a',)),),
 )
 def wrapped_order(g: GraphBuilder, input: Basket) -> GraphEnd[int]:

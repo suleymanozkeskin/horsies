@@ -214,7 +214,7 @@ def program(mode: Mode) -> Program:
     execution = mode.execution
 
     @perennial.graph(
-        'wrk01_pack_order', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'wrk01_pack_order', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(
             PackIn(order_id='check', items=('a', 'b'), damaged_item=None),
             PackIn(order_id='check', items=('a', 'b'), damaged_item='b'),
@@ -244,7 +244,7 @@ def program(mode: Mode) -> Program:
     if mode.blocking:
 
         @perennial.durable_function(
-            'wrk01_fulfil_order', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Approved,),
+            'wrk01_fulfil_order', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Approved,),
         )
         def fulfil_order(ctx: perennial.WorkflowContext, value: OrderIn) -> perennial.WorkflowResult[Shipment, OrderError]:
             order_id = value.order.order_id
@@ -279,7 +279,7 @@ def program(mode: Mode) -> Program:
     else:
 
         @perennial.durable_function(
-            'wrk01_fulfil_order', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Approved,),
+            'wrk01_fulfil_order', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Approved,),
         )
         async def fulfil_order(ctx: perennial.AsyncWorkflowContext, value: OrderIn) -> perennial.WorkflowResult[Shipment, OrderError]:
             order_id = value.order.order_id
@@ -314,7 +314,7 @@ def program(mode: Mode) -> Program:
     check_batch = Batch(batch_id='check', orders=(Order(order_id='check', items=('a',), damaged_item=None),))
 
     @perennial.graph(
-        'wrk01_fulfil_batch', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'wrk01_fulfil_batch', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(check_batch,),
     )
     def fulfil_batch(g: perennial.GraphBuilder, batch: Batch) -> perennial.GraphEnd[BatchReport]:

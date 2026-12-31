@@ -170,7 +170,7 @@ async def record_payment(tx: AsyncCallerTransaction, input: In) -> DatabaseStepR
     "order",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(days=7),
+    deadline=perennial.RunDeadline.after(timedelta(days=7)),
     signals=(Approval, Ping),
     published=(PROGRESS,),
     end_hooks=(EndHook.task(on_order_end, start_within=timedelta(hours=1)),),
@@ -187,7 +187,7 @@ async def order(ctx: AsyncWorkflowContext, input: In) -> WorkflowResult[Out, Pay
             return failure
 
 
-@perennial.durable_function("order_sync", version=1, execution=Execution.SHARED, deadline=None)
+@perennial.durable_function("order_sync", version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE)
 def order_sync(ctx: WorkflowContext, input: In) -> WorkflowResult[Out]:
     return Ok(Out(id="sync"))
 
@@ -196,7 +196,7 @@ def order_sync(ctx: WorkflowContext, input: In) -> WorkflowResult[Out]:
     "batch",
     version=2,
     execution=Execution.SHARED,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     check_inputs=(In(customer="c", amount=1),),
     end_hooks=(EndHook.workflow(order),),
     other_targets=(pay,),

@@ -165,7 +165,7 @@ def test_an_attempt_that_the_core_gives_no_run_is_named_by_its_task(caplog: pyte
 
 
 def test_a_graph_builder_that_raises_gives_one_error_record(caplog: pytest.LogCaptureFixture) -> None:
-    @perennial.graph('orders', version=1, execution=perennial.Execution.SHARED, check_inputs=(1,), deadline=timedelta(hours=1), retention=perennial.Retention.days(7))
+    @perennial.graph('orders', version=1, execution=perennial.Execution.SHARED, check_inputs=(1,), deadline=perennial.RunDeadline.after(timedelta(hours=1)), retention=perennial.Retention.days(7))
     def orders(g: perennial.GraphBuilder, number: int) -> perennial.GraphEnd[int]:
         _ = g
         raise ValueError(f'no graph {number}')

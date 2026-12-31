@@ -34,7 +34,7 @@ A task with `execution: "SHARED_THREAD"` runs on a worker thread of a shared chi
 <!-- ts-check: alone -->
 
 ```ts title="thread.ts"
-import { check, defineDurableFunction, defineTask, Definitions, Duration, h, implement, ok, SUPPORTED_EXECUTION_KINDS } from "perennial-engine";
+import { check, defineDurableFunction, defineTask, Definitions, Duration, h, implement, ok, RunDeadline, SUPPORTED_EXECUTION_KINDS } from "perennial-engine";
 
 console.log("supported:", SUPPORTED_EXECUTION_KINDS.join(", "));
 
@@ -51,7 +51,7 @@ const threadFlow = defineDurableFunction({
   input: h.none(),
   output: h.none(),
   execution: "SHARED_THREAD",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
 });
 
 const taskResult = check(Definitions({ tasks: [implement(onThread, async () => ok(null))] }));
@@ -76,6 +76,7 @@ A body on a `"SHARED_ASYNC"` seat that blocks the event loop with a synchronous 
 - **Preloads on Bun:** A Bun worker thread reads neither `BUN_OPTIONS` nor the preload flags of its process, so the pool collects preload files from `--preload`, `-r`, `--require`, and `--import` in `process.execArgv` and then `BUN_OPTIONS` (deduplicated in order) and passes them to each seat worker thread via its `preload` option. A Node worker thread inherits `process.execArgv` itself.
 - **Seat setup at child boot:** Before it is ready, a child whose app has a `"SHARED_THREAD"` task checks its seat setup. If the script to load is not known, or `BUN_OPTIONS` cannot be read, it exits with code `73` (`BAD_ARGUMENTS`). A seat thread itself starts at its first run.
 - **A seat that does not start:** A run whose seat thread cannot start, or ends before it is ready, ends `ATTEMPT_LOST_SEAT_START_FAILED`. No body ran, the run is not blamed, and the child goes on.
+- **Seats at the end of the child:** When the child process ends, a run that a ready seat holds ends `ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED`: its body may have run in part. A run whose seat is not ready yet ends `ATTEMPT_LOST_BEFORE_BODY_START`: no body ran. Both codes are in `PROCESS_LOSS_CODES`, and no run is blamed.
 - **Seat loss while holding runs:** If the thread of a ready seat ends or fails while it holds a run, the child exits immediately with code `85` (`SEAT_LOST`). No Node or Bun exit handler runs while other seats execute bodies, and the worker settles the held runs as a lost child process: a run alone in a fresh child is blamed (`ATTEMPT_CRASHED_ITS_CHILD_PROCESS`).
 - **A defect of the seat protocol:** If a message between the child and a seat that holds a run does not read or breaks the protocol, the child exits with code `80` (`CORE_STOPPED`). Each held run ends `ATTEMPT_LOST_SEAT_DEFECT`, and no run is blamed.
 

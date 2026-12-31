@@ -46,7 +46,7 @@ macro_rules! impl_str_code_boilerplate {
 }
 
 // ---------------------------------------------------------------------------
-// 1. BuiltInCode (43 variants) + PROCESS_LOSS_CODES (10) + TIMEOUT_CODES (2)
+// 1. BuiltInCode (48 variants) + PROCESS_LOSS_CODES (12) + TIMEOUT_CODES (2)
 // ---------------------------------------------------------------------------
 
 /// Built-in failure codes written by Perennial for task runs, attempts, and steps.
@@ -111,6 +111,23 @@ pub enum BuiltInCode {
     AttemptLostSeatStartTimedOut,
     /// The seat of the run cannot start: no body ran.
     AttemptLostSeatStartFailed,
+    /// The client process could not begin the body: its runtime was ending, or
+    /// the run could not be handed to the body. No body ran. The attempt is not
+    /// blamed.
+    AttemptLostBeforeBodyStart,
+    /// The body began, and the child process that ran it was ending, so its
+    /// runtime stopped under the body: the body may have run in part, and no
+    /// result is there. The attempt is not blamed.
+    AttemptLostAsChildProcessEnded,
+    /// The body returned, and the runtime of the client process stopped before
+    /// its result went out: the result is lost. The attempt is not blamed. A
+    /// retry runs a body again that had returned, so a retry policy names the
+    /// code itself.
+    AttemptLostAfterBodyReturned,
+    /// A defect of the client library or its bridge ended the attempt, for
+    /// example an answer of a shape that the bridge cannot read. The attempt is
+    /// not blamed. The body can have run.
+    AttemptLostClientDefect,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -136,14 +153,17 @@ pub enum BuiltInCode {
     /// The body ran, and PostgreSQL refused a field of the attempt end
     /// (SQLSTATE class 22 or 23).
     ResultRefusedByDatabase,
+    /// The body returned, and the encode of its value raised: code of the app
+    /// that the encode runs (a method of a value of the app) raised.
+    ResultEncodeRaised,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
 }
 
-/// The 10 codes of an attempt that a process loss ended and that the attempt did
+/// The 12 codes of an attempt that a process loss ended and that the attempt did
 /// not cause.
-pub const PROCESS_LOSS_CODES: [BuiltInCode; 10] = [
+pub const PROCESS_LOSS_CODES: [BuiltInCode; 12] = [
     BuiltInCode::AttemptLostWithSharedChildProcess,
     BuiltInCode::AttemptLostWhenReusedChildProcessDied,
     BuiltInCode::AttemptLostWithWorker,
@@ -152,6 +172,8 @@ pub const PROCESS_LOSS_CODES: [BuiltInCode; 10] = [
     BuiltInCode::AttemptLostSeatDefect,
     BuiltInCode::AttemptLostSeatStartTimedOut,
     BuiltInCode::AttemptLostSeatStartFailed,
+    BuiltInCode::AttemptLostBeforeBodyStart,
+    BuiltInCode::AttemptLostAsChildProcessEnded,
     BuiltInCode::NeighbourBlockedLoop,
     BuiltInCode::NeighbourStuck,
 ];
@@ -168,7 +190,7 @@ pub const TIMEOUT_CODES: [BuiltInCode; 2] = [BuiltInCode::TaskTimeout, BuiltInCo
 pub const RETIRED_BUILT_IN_CODES: [&str; 1] = ["WORKER_SERIALIZATION_ERROR"];
 
 impl BuiltInCode {
-    pub const ALL: [Self; 43] = [
+    pub const ALL: [Self; 48] = [
         Self::UnhandledException,
         Self::ReturnTypeMismatch,
         Self::ReturnNotATaskResult,
@@ -196,6 +218,10 @@ impl BuiltInCode {
         Self::AttemptLostSeatDefect,
         Self::AttemptLostSeatStartTimedOut,
         Self::AttemptLostSeatStartFailed,
+        Self::AttemptLostBeforeBodyStart,
+        Self::AttemptLostAsChildProcessEnded,
+        Self::AttemptLostAfterBodyReturned,
+        Self::AttemptLostClientDefect,
         Self::NeighbourBlockedLoop,
         Self::NeighbourStuck,
         Self::TaskBlockedEventLoop,
@@ -209,6 +235,7 @@ impl BuiltInCode {
         Self::WorkerResolutionError,
         Self::ResultRefusedByValueCodec,
         Self::ResultRefusedByDatabase,
+        Self::ResultEncodeRaised,
         Self::TaskCancelled,
         Self::ValueTooLargeToRecord,
         Self::ValueTooLargeToPublish,
@@ -245,6 +272,10 @@ impl BuiltInCode {
             Self::AttemptLostSeatDefect => "ATTEMPT_LOST_SEAT_DEFECT",
             Self::AttemptLostSeatStartTimedOut => "ATTEMPT_LOST_SEAT_START_TIMED_OUT",
             Self::AttemptLostSeatStartFailed => "ATTEMPT_LOST_SEAT_START_FAILED",
+            Self::AttemptLostBeforeBodyStart => "ATTEMPT_LOST_BEFORE_BODY_START",
+            Self::AttemptLostAsChildProcessEnded => "ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED",
+            Self::AttemptLostAfterBodyReturned => "ATTEMPT_LOST_AFTER_BODY_RETURNED",
+            Self::AttemptLostClientDefect => "ATTEMPT_LOST_CLIENT_DEFECT",
             Self::NeighbourBlockedLoop => "NEIGHBOUR_BLOCKED_LOOP",
             Self::NeighbourStuck => "NEIGHBOUR_STUCK",
             Self::TaskBlockedEventLoop => "TASK_BLOCKED_EVENT_LOOP",
@@ -258,6 +289,7 @@ impl BuiltInCode {
             Self::WorkerResolutionError => "WORKER_RESOLUTION_ERROR",
             Self::ResultRefusedByValueCodec => "RESULT_REFUSED_BY_VALUE_CODEC",
             Self::ResultRefusedByDatabase => "RESULT_REFUSED_BY_DATABASE",
+            Self::ResultEncodeRaised => "RESULT_ENCODE_RAISED",
             Self::TaskCancelled => "TASK_CANCELLED",
             Self::ValueTooLargeToRecord => "VALUE_TOO_LARGE_TO_RECORD",
             Self::ValueTooLargeToPublish => "VALUE_TOO_LARGE_TO_PUBLISH",
@@ -301,6 +333,10 @@ impl BuiltInCode {
             "ATTEMPT_LOST_SEAT_DEFECT" => Some(Self::AttemptLostSeatDefect),
             "ATTEMPT_LOST_SEAT_START_TIMED_OUT" => Some(Self::AttemptLostSeatStartTimedOut),
             "ATTEMPT_LOST_SEAT_START_FAILED" => Some(Self::AttemptLostSeatStartFailed),
+            "ATTEMPT_LOST_BEFORE_BODY_START" => Some(Self::AttemptLostBeforeBodyStart),
+            "ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED" => Some(Self::AttemptLostAsChildProcessEnded),
+            "ATTEMPT_LOST_AFTER_BODY_RETURNED" => Some(Self::AttemptLostAfterBodyReturned),
+            "ATTEMPT_LOST_CLIENT_DEFECT" => Some(Self::AttemptLostClientDefect),
             "NEIGHBOUR_BLOCKED_LOOP" => Some(Self::NeighbourBlockedLoop),
             "NEIGHBOUR_STUCK" => Some(Self::NeighbourStuck),
             "TASK_BLOCKED_EVENT_LOOP" => Some(Self::TaskBlockedEventLoop),
@@ -314,6 +350,7 @@ impl BuiltInCode {
             "WORKER_RESOLUTION_ERROR" => Some(Self::WorkerResolutionError),
             "RESULT_REFUSED_BY_VALUE_CODEC" => Some(Self::ResultRefusedByValueCodec),
             "RESULT_REFUSED_BY_DATABASE" => Some(Self::ResultRefusedByDatabase),
+            "RESULT_ENCODE_RAISED" => Some(Self::ResultEncodeRaised),
             "TASK_CANCELLED" => Some(Self::TaskCancelled),
             "VALUE_TOO_LARGE_TO_RECORD" => Some(Self::ValueTooLargeToRecord),
             "VALUE_TOO_LARGE_TO_PUBLISH" => Some(Self::ValueTooLargeToPublish),
@@ -334,6 +371,8 @@ impl BuiltInCode {
                 | Self::AttemptLostSeatDefect
                 | Self::AttemptLostSeatStartTimedOut
                 | Self::AttemptLostSeatStartFailed
+                | Self::AttemptLostBeforeBodyStart
+                | Self::AttemptLostAsChildProcessEnded
                 | Self::NeighbourBlockedLoop
                 | Self::NeighbourStuck
         )
@@ -3792,8 +3831,8 @@ mod tests {
 
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
-        assert_eq!(BuiltInCode::ALL.len(), 43);
-        assert_eq!(PROCESS_LOSS_CODES.len(), 10);
+        assert_eq!(BuiltInCode::ALL.len(), 48);
+        assert_eq!(PROCESS_LOSS_CODES.len(), 12);
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);

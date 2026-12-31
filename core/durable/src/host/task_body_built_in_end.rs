@@ -18,7 +18,7 @@
 
 use perennial_core_model::catalog::BuiltInCode;
 use perennial_core_model::core::task::fn_trait::RawTaskResult;
-use perennial_core_model::core::task::{OperationalCode, TaskError};
+use perennial_core_model::core::task::{ClientEnd, TaskError};
 
 /// The end of a task body whose answer names the built-in code `code`.
 ///
@@ -27,9 +27,9 @@ use perennial_core_model::core::task::{OperationalCode, TaskError};
 /// `STORED_INPUT_UNREADABLE` end the attempt with that code and `message`.
 /// `RESULT_TOO_LARGE` does too: a client gives it for a result or error data
 /// over the stored value bound, which it does not send.
-/// Any other built-in code ends it `UNHANDLED_EXCEPTION`, with a message that
-/// names the refused code: a body cannot claim an end that the core gives.
-/// Pure.
+/// Any other built-in code ends it `ATTEMPT_LOST_CLIENT_DEFECT`, with a
+/// message that names the refused code: a body cannot claim an end that the
+/// core gives, and only the code of a client can send it. Pure.
 pub fn task_body_built_in_end(code: BuiltInCode, message: String) -> RawTaskResult {
     match code {
         BuiltInCode::ReturnTypeMismatch
@@ -60,6 +60,10 @@ pub fn task_body_built_in_end(code: BuiltInCode, message: String) -> RawTaskResu
         | BuiltInCode::AttemptLostSeatDefect
         | BuiltInCode::AttemptLostSeatStartTimedOut
         | BuiltInCode::AttemptLostSeatStartFailed
+        | BuiltInCode::AttemptLostBeforeBodyStart
+        | BuiltInCode::AttemptLostAsChildProcessEnded
+        | BuiltInCode::AttemptLostAfterBodyReturned
+        | BuiltInCode::AttemptLostClientDefect
         | BuiltInCode::NeighbourBlockedLoop
         | BuiltInCode::NeighbourStuck
         | BuiltInCode::TaskBlockedEventLoop
@@ -74,16 +78,18 @@ pub fn task_body_built_in_end(code: BuiltInCode, message: String) -> RawTaskResu
         | BuiltInCode::ReturnTextNotJson
         | BuiltInCode::ResultRefusedByValueCodec
         | BuiltInCode::ResultRefusedByDatabase
+        | BuiltInCode::ResultEncodeRaised
         | BuiltInCode::TaskCancelled
         | BuiltInCode::ValueTooLargeToRecord
         | BuiltInCode::ValueTooLargeToPublish => end_of_a_refused_code(code),
     }
 }
 
-/// The end of a body that claims `code`, an end that only the core gives. Pure.
+/// The end of a body that claims `code`, an end that only the core gives: a
+/// defect of the client that sent it. Pure.
 fn end_of_a_refused_code(code: BuiltInCode) -> RawTaskResult {
-    RawTaskResult::Err(TaskError::built_in(
-        OperationalCode::UnhandledException,
+    RawTaskResult::Err(TaskError::of_client_end(
+        ClientEnd::ClientDefect,
         format!("a body cannot end with the built-in code {}", code.as_str()),
     ))
 }
@@ -119,9 +125,9 @@ mod tests {
     }
 
     #[test]
-    fn every_other_built_in_code_ends_unhandled_and_names_the_refused_code() {
+    fn every_other_built_in_code_ends_as_a_client_defect_and_names_the_refused_code() {
         let end = task_body_built_in_end(BuiltInCode::TaskTimeout, "late".to_owned());
-        assert_eq!(code_of(&end), Some(BuiltInCode::UnhandledException));
+        assert_eq!(code_of(&end), Some(BuiltInCode::AttemptLostClientDefect));
         let RawTaskResult::Err(error) = end else {
             panic!("a failed end");
         };

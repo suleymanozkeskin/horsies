@@ -35,6 +35,7 @@ use perennial_core_operations::operations::wire::{WireCall, WireReply};
 use perennial_core_store::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -137,7 +138,7 @@ fn one_task_graph() -> GraphBlueprint {
 /// Claims and begins the one due wake-up, which must be of `run`.
 async fn begin_wake_up_of(harness: &GraphTestHarness, run: Uuid) -> BegunWakeUp {
     let request = ClaimWakeUpsRequest {
-        worker_id: harness.ids.worker_id,
+        registration: registration_of(&harness.pool, harness.ids.worker_id).await,
         routes: harness.all_wake_up_routes(),
         limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),

@@ -271,7 +271,7 @@ def program() -> Program:
         _ = tx
         return perennial.Ok(Done(label=value.label))
 
-    @perennial.durable_function('surface_codes_refused_send', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('surface_codes_refused_send', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def refused_send(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         refused = await ctx.send(
             echo,
@@ -286,20 +286,20 @@ def program() -> Program:
                 raise AssertionError(f'refused_send {value.label}: the send with a deadline before its due time succeeded')
         return perennial.Ok(Done(label=value.label))
 
-    @perennial.durable_function('surface_codes_record_big', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('surface_codes_record_big', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def record_big(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         perennial.ignore(await ctx.record(lambda: 'x' * OVERSIZE_BYTES))
         return perennial.Ok(Done(label=value.label))
 
     @perennial.durable_function(
-        'surface_codes_publish_big', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, published=(BULK,)
+        'surface_codes_publish_big', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), published=(BULK,)
     )
     async def publish_big(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         await ctx.publish(BULK, 'x' * OVERSIZE_BYTES)
         return perennial.Ok(Done(label=value.label))
 
     @perennial.durable_function(
-        'surface_codes_paused_sleep', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, queue=PAUSED_QUEUE
+        'surface_codes_paused_sleep', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), queue=PAUSED_QUEUE
     )
     async def paused_sleep(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         await ctx.sleep(timedelta(seconds=30))
@@ -309,7 +309,7 @@ def program() -> Program:
         'surface_codes_paused_deadline',
         version=1,
         execution=execution,
-        deadline=timedelta(seconds=2),
+        deadline=perennial.RunDeadline.after(timedelta(seconds=2)),
         queue=PAUSED_DEADLINE_QUEUE,
     )
     async def paused_deadline(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
@@ -319,7 +319,7 @@ def program() -> Program:
         'surface_codes_limited_flow',
         version=1,
         execution=execution,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         run_limit=LIMIT_A,
     )
     async def limited_flow(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
@@ -330,7 +330,7 @@ def program() -> Program:
         'surface_codes_limited_holder',
         version=1,
         execution=execution,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         run_limit=LIMIT_WAIT,
     )
     async def limited_holder(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
@@ -341,7 +341,7 @@ def program() -> Program:
         'surface_codes_limited_waiter',
         version=1,
         execution=execution,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         run_limit=LIMIT_WAIT,
     )
     async def limited_waiter(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
@@ -381,7 +381,7 @@ def program() -> Program:
         'surface_codes_limited_graph',
         version=1,
         execution=execution,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(Label(label='check'),),
         run_limit=GRAPH_LIMIT,
     )
@@ -393,7 +393,7 @@ def program() -> Program:
         'surface_codes_published_graph',
         version=1,
         execution=execution,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(Label(label='check'),),
         published=(BULK,),
     )
@@ -405,7 +405,7 @@ def program() -> Program:
         'surface_codes_end_hook_flow',
         version=1,
         execution=execution,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         end_hooks=(perennial.EndHook.task(hook_task, start_within=HOOK_DEADLINE),),
     )
     async def end_hook_flow(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
@@ -413,7 +413,7 @@ def program() -> Program:
         return perennial.Ok(Done(label=value.label))
 
     @perennial.durable_function(
-        'surface_codes_inline_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE
+        'surface_codes_inline_flow', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE)
     )
     async def inline_flow(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         match await ctx.run_inline_step(
@@ -444,14 +444,14 @@ def program() -> Program:
         return perennial.Ok(Done(label=value.label))
 
     @perennial.durable_function(
-        'surface_codes_segment_flow', version=2, execution=execution, deadline=WORKFLOW_DEADLINE
+        'surface_codes_segment_flow', version=2, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE)
     )
     async def segment_target(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         _ = ctx
         return perennial.Ok(Done(label=value.label))
 
     @perennial.durable_function(
-        'surface_codes_missing_send', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(echo,)
+        'surface_codes_missing_send', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), other_targets=(echo,)
     )
     async def missing_send_flow(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         ctx_alias = ctx
@@ -466,7 +466,7 @@ def program() -> Program:
         'surface_codes_missing_hook',
         version=1,
         execution=execution,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         other_targets=(echo,),
     )
     async def missing_hook_flow(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
@@ -478,7 +478,7 @@ def program() -> Program:
                 return failure
 
     @perennial.durable_function(
-        'surface_codes_missing_retention', version=1, execution=execution, deadline=WORKFLOW_DEADLINE
+        'surface_codes_missing_retention', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE)
     )
     async def missing_retention_flow(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         match await ctx.send(echo, value, retention=ABSENT_RETENTION):
@@ -489,7 +489,7 @@ def program() -> Program:
         raise AssertionError('unreachable')
 
     @perennial.durable_function(
-        'surface_codes_segment_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(echo,)
+        'surface_codes_segment_flow', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), other_targets=(echo,)
     )
     async def missing_segment_flow(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         ctx_alias = ctx
@@ -503,7 +503,7 @@ def program() -> Program:
         'surface_codes_cancel_task_by_run',
         version=1,
         execution=execution,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         signals=(Go,),
         other_targets=(drain_task,),
     )
@@ -539,7 +539,7 @@ def program() -> Program:
         'surface_codes_ending_step',
         version=1,
         execution=execution,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         other_targets=(drain_task,),
     )
     async def ending_step_flow(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
@@ -640,7 +640,7 @@ def alternate_limit_program() -> AlternateLimitProgram:
         'surface_codes_limited_flow',
         version=1,
         execution=execution,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         run_limit=LIMIT_B,
     )
     async def limited_flow(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:

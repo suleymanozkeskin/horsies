@@ -62,6 +62,7 @@ use perennial_core_store::history::enqueue::{
     prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendDue, TaskSendItem,
 };
 use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::test_support::{PreparedDatabase, TestDatabase, WORKERS_START_NOW_SQL};
 use perennial_core_store::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
 use perennial_core_store::workflow_engine::start::{
@@ -469,7 +470,7 @@ impl DurableFixture {
             &self.pool,
             StatementLog::Off,
             &ClaimWakeUpsRequest {
-                worker_id: self.ids.worker_id,
+                registration: registration_of(&self.pool, self.ids.worker_id).await,
                 routes: vec![WakeUpClaimRouteInput {
                     route_id,
                     workflow_version_id,
@@ -510,7 +511,7 @@ impl DurableFixture {
             &self.pool,
             StatementLog::Off,
             &ClaimAttemptsRequest {
-                worker_id: self.ids.worker_id,
+                registration: registration_of(&self.pool, self.ids.worker_id).await,
                 routes: vec![ClaimRouteInput {
                     route_id: self.task_route_id,
                     queue_id: self.queue_id,

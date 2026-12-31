@@ -102,7 +102,7 @@ def program(mode: Mode, versions: tuple[int, ...]) -> Program:
     price_runs: dict[int, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     if 1 in versions:
 
-        @perennial.durable_function('ver03_price_run', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,))
+        @perennial.durable_function('ver03_price_run', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Go,))
         async def price_run_1(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Priced]:
             match await ctx.run_step(quote, value):
                 case perennial.NotCompleted() as failure:
@@ -119,7 +119,7 @@ def program(mode: Mode, versions: tuple[int, ...]) -> Program:
         price_runs[1] = price_run_1
     if 2 in versions:
 
-        @perennial.durable_function('ver03_price_run', version=2, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,))
+        @perennial.durable_function('ver03_price_run', version=2, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Go,))
         async def price_run_2(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Priced]:
             match await ctx.run_step(quote, value):
                 case perennial.NotCompleted() as failure:
@@ -141,7 +141,7 @@ def program(mode: Mode, versions: tuple[int, ...]) -> Program:
         price_runs[2] = price_run_2
     if 3 in versions:
 
-        @perennial.durable_function('ver03_price_run', version=3, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,))
+        @perennial.durable_function('ver03_price_run', version=3, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Go,))
         async def price_run_3(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Priced]:
             match await ctx.run_step(screen, value):
                 case perennial.NotCompleted() as failure:
@@ -165,7 +165,7 @@ def program(mode: Mode, versions: tuple[int, ...]) -> Program:
     child_definition = price_runs[max(price_runs)]
 
     @perennial.durable_function(
-        'ver03_price_family', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Begin,)
+        'ver03_price_family', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Begin,)
     )
     async def price_family(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Priced]:
         match await ctx.wait(Begin.arrival(match_key=value.label), until=GO_WINDOW):

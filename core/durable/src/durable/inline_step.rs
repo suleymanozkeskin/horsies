@@ -1111,10 +1111,11 @@ fn attempt_end_of(
             },
             error_data,
         ),
-        // No stop and no timeout asked for it.
+        // No stop and no timeout asked for it: the client answered a stop that the
+        // core did not send, a defect of the client.
         BodyRunOutcome::Err(InlineStepBodyError::StopRequested) => InlineFailure::of_built_in(
             InlineFailureCause::BodyEnded,
-            BuiltInCode::UnhandledException,
+            BuiltInCode::AttemptLostClientDefect,
             "the inline step body returned StopRequested, and it got no stop request".to_owned(),
             AfterFailure::EndStep,
         ),
@@ -4952,6 +4953,32 @@ mod zero_copy_end_tests {
             }
             other => panic!("expected Failed, got {other:?}"),
         }
+    }
+
+    /// A body that answers a stop that the core did not send ends its step as a
+    /// defect of the client, not as an exception of the body.
+    #[test]
+    fn a_stop_answer_with_no_stop_request_is_a_defect_of_the_client() {
+        let req = sample_request();
+        let codec = perennial_core_model::core::value_codec::NoValueCodec;
+        let end = attempt_end_of(
+            &codec,
+            &req,
+            1,
+            BodyRunOutcome::Err(InlineStepBodyError::StopRequested),
+        )
+        .expect("an end of the attempt");
+        let InlineAttemptEnd::Failed(failure) = end else {
+            panic!("the attempt fails: {end:?}");
+        };
+        assert_eq!(
+            failure.error_code.as_str(),
+            BuiltInCode::AttemptLostClientDefect.as_str()
+        );
+        assert!(
+            matches!(failure.after, AfterFailure::EndStep),
+            "{failure:?}"
+        );
     }
 
     #[test]

@@ -400,6 +400,14 @@ export type BuiltInCode =
   | "ATTEMPT_LOST_SEAT_DEFECT"
   | "ATTEMPT_LOST_SEAT_START_TIMED_OUT"
   | "ATTEMPT_LOST_SEAT_START_FAILED"
+  /** The client process could not begin the body: its runtime was ending, or the run could not be handed to the body. No body ran. The attempt is not blamed. `PROCESS_LOSS_CODES` holds this code. */
+  | "ATTEMPT_LOST_BEFORE_BODY_START"
+  /** The body began, and the child process that ran it was ending, so its runtime stopped under the body. The body may have run in part, and no result is there. The attempt is not blamed. `PROCESS_LOSS_CODES` holds this code. */
+  | "ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED"
+  /** The body returned, and the runtime of the client process stopped before its result went out. The result is lost. The attempt is not blamed. A retry runs a body again that had returned, so `PROCESS_LOSS_CODES` does not hold this code. */
+  | "ATTEMPT_LOST_AFTER_BODY_RETURNED"
+  /** A defect of the client library or its bridge ended the attempt. The body can have run. The attempt is not blamed. */
+  | "ATTEMPT_LOST_CLIENT_DEFECT"
   | "NEIGHBOUR_BLOCKED_LOOP"
   | "NEIGHBOUR_STUCK"
   | "TASK_BLOCKED_EVENT_LOOP"
@@ -413,6 +421,8 @@ export type BuiltInCode =
   | "WORKER_RESOLUTION_ERROR"
   | "RESULT_REFUSED_BY_VALUE_CODEC"
   | "RESULT_REFUSED_BY_DATABASE"
+  /** The body returned, and the encode of its value raised: code of the app that the encode runs raised. A retry runs the body again. */
+  | "RESULT_ENCODE_RAISED"
   | "TASK_CANCELLED"
   | "VALUE_TOO_LARGE_TO_RECORD"
   | "VALUE_TOO_LARGE_TO_PUBLISH";
@@ -3515,6 +3525,18 @@ export declare const PlaceReuseDelay: {
    * above 0. */
   fromEnd(delay: Duration): PlaceReuseDelay;
 };
+/** The latest end of the runs of a workflow version: `RunDeadline.after(length)` or `RunDeadline.NO_DEADLINE`. A definition
+ * gives it. A start takes only a length, or nothing for the deadline of the version. */
+export interface RunDeadline {
+  readonly [brand]: "RunDeadline";
+}
+export declare const RunDeadline: {
+  /** The runs have no deadline. A workflow with a `WAIT` run limit cannot have it. */
+  readonly NO_DEADLINE: RunDeadline;
+  /** A run ends `DEADLINE_PASSED` at this length after its due time. */
+  after(length: Duration): RunDeadline;
+};
+
 /** A bound on the open runs that name this limit. `initialMaxOpen` (1 to 10,000) is the first value only; the live
  * value is in the database. `placeReuseDelay`: a place is free again at the end of the run, and not before this
  * delay passed (absent: at the end of the run). */
@@ -3734,7 +3756,7 @@ export declare function defineDatabaseStepTask<I, O, X extends AnyErrorDefinitio
 }): DatabaseStepTaskDefinition<I, O, ErrorOf<X>>;
 
 /** Declares a durable function. Required: `name`, `version` (1 to 32,767), `input`, `output`, `execution`, `deadline`
- * (`null`: none, a written choice; a `WAIT` run limit needs a finite one). A workflow has no cancel grace: the cleanup
+ * (a `WAIT` run limit needs a finite one). A workflow has no cancel grace: the cleanup
  * time belongs on the tasks that do the work. `maxStepsPerSegment`: 1 to 10,000 (default 1,000). `otherTargets`: the
  * definitions that the check cannot see at a call. They are the definition of each run that the body reads (`ctx.state`,
  * `ctx.published`) or waits on (`ChangeOf`), and each task or workflow that the body calls through a helper or by a
@@ -3747,7 +3769,7 @@ export declare function defineDurableFunction<I, O, X extends AnyErrorDefinition
   readonly output: Schema<O>;
   readonly errors?: readonly X[] | undefined;
   readonly execution: ExecutionKind;
-  readonly deadline: Duration | null;
+  readonly deadline: RunDeadline;
   readonly queue?: Queue | undefined;
   readonly retention?: Retention | undefined;
   readonly signals?: readonly AnySignal[] | undefined;
@@ -3771,7 +3793,7 @@ export declare function defineGraph<I, O>(declaration: {
   readonly input: Schema<I>;
   readonly output: Schema<O>;
   readonly execution: ExecutionKind;
-  readonly deadline: Duration | null;
+  readonly deadline: RunDeadline;
   readonly queue?: Queue | undefined;
   readonly retention?: Retention | undefined;
   readonly signals?: readonly SignalDefinition<string, unknown, never>[] | undefined;
@@ -5796,6 +5818,12 @@ export interface Feed {
  * with `allowCommands: true`. */
 export type WebAccessLevel = "NO_ACCESS" | "VIEW" | "VIEW_AND_COMMAND";
 
+/** The rule of `WebAccess.checkedBy` could not decide, for example because a session store is down: `err({ cause })`. The
+ * caller gets 503 `ACCESS_RULE_FAILED`. The log gets `cause` once, and the caller never. */
+export interface AccessRuleFailed {
+  readonly cause: string;
+}
+
 /** One request of the web UI, for the rule of `WebAccess.checkedBy`. */
 export interface WebAccessRequest {
   readonly method: string;
@@ -5811,10 +5839,11 @@ export interface WebAccess {
   readonly [brand]: "WebAccess";
 }
 export declare const WebAccess: {
-  /** `rule` answers for each read and each command. When it throws, the caller gets nothing. A rule that gives `VIEW` must
-   * read a credential that another site cannot send (a cookie, a token); a rule that reads none must check the header
+  /** `rule` answers for each read and each command: `ok(level)`, or `err({ cause })` when it cannot decide. The caller of a
+   * failed rule gets 503 and no fact of a run. An error that the rule throws is a defect: `handle` rejects with it, and the
+   * caller gets nothing. A rule that gives `VIEW` must read a credential that another site cannot send (a cookie, a token); a rule that reads none must check the header
    * `host`, as `openToEveryCaller` does. */
-  checkedBy(rule: (request: WebAccessRequest) => Promise<WebAccessLevel>): WebAccess;
+  checkedBy(rule: (request: WebAccessRequest) => Promise<Ok<WebAccessLevel> | Err<AccessRuleFailed>>): WebAccess;
   /** Each caller that reaches the server reads every run, and gives commands with `allowCommands: true`: for a server that
    * checks its callers itself, or that only trusted callers reach. `hosts`: the names under which the page is served, such as
    * `localhost`, with no port; a request to another host gets 421. */

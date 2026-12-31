@@ -183,7 +183,7 @@ async def _db_step_add(tx: perennial.AsyncCallerTransaction, x: int) -> perennia
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _child_flow(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[int]:
@@ -197,7 +197,7 @@ async def _child_flow(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
     signals=(_ApproveSignal,),
     published=(PROGRESS,),
@@ -227,7 +227,7 @@ async def _parent_flow(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
     check_inputs=(_SumIn(values=(1, 2)),),
 )
@@ -288,7 +288,7 @@ async def _db_step_caller_ops(
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _db_step_tx_flow(
@@ -309,7 +309,7 @@ async def _db_step_tx_flow(
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
     other_targets=(_echo_task,),
 )
@@ -331,7 +331,7 @@ async def _observer_flow(ctx: perennial.AsyncWorkflowContext, tag: str) -> peren
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
     check_inputs=(_SumIn(values=(1, 2, 3)),),
 )
@@ -945,7 +945,7 @@ async def _db_step_signal_ops(
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=perennial.Retention.days(7),
 )
 async def _db_step_signal_flow(

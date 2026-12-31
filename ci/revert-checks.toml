@@ -176,6 +176,7 @@ timeout_minutes = 45
 # ---- Revert-check gate: a helper function that its own migration drops is not stale ----
 # The mutation removes the rule, so a check on a migration helper is called stale when a later migration creates a
 # helper of the same name.
+
 [[check]]
 id = "gate-helper-dropped-in-its-own-migration-is-not-stale"
 file = ".github/scripts/group_verify.py"
@@ -195,6 +196,7 @@ expect = "fail"
 timeout_minutes = 10
 # The mutations below each remove one limit of the helper rule: the drop after the body, the name compare, the
 # live-before walk, the baseline files in that walk, and the line start of a drop statement.
+
 [[check]]
 id = "gate-helper-drop-must-follow-the-body"
 file = ".github/scripts/group_verify.py"
@@ -207,6 +209,7 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_drop_before_the_body_keeps_the_check_stale'
 expect = "fail"
 timeout_minutes = 10
+
 [[check]]
 id = "gate-helper-drop-must-name-the-function"
 file = ".github/scripts/group_verify.py"
@@ -219,6 +222,7 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_drop_of_another_name_keeps_the_check_stale'
 expect = "fail"
 timeout_minutes = 10
+
 [[check]]
 id = "gate-helper-must-not-be-live-before"
 file = ".github/scripts/group_verify.py"
@@ -234,6 +238,7 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_dropped_overload_of_a_live_function_keeps_the_check_stale'
 expect = "fail"
 timeout_minutes = 10
+
 [[check]]
 id = "gate-helper-live-walk-reads-the-baseline"
 file = ".github/scripts/group_verify.py"
@@ -246,6 +251,7 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_baseline_function_is_live_before_the_first_migration'
 expect = "fail"
 timeout_minutes = 10
+
 [[check]]
 id = "gate-chain-has-the-later-migrations"
 file = ".github/scripts/group_verify.py"
@@ -258,6 +264,7 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py -k "created_again or judged_against_the_chain"'
 expect = "fail"
 timeout_minutes = 10
+
 [[check]]
 id = "gate-helper-drop-starts-a-line"
 file = ".github/scripts/group_verify.py"
@@ -270,6 +277,7 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_drop_in_a_comment_does_not_count .github/scripts/test_group_verify.py::test_a_drop_inside_a_do_block_does_not_count'
 expect = "fail"
 timeout_minutes = 10
+
 [[check]]
 id = "gate-helper-live-walk-applies-drops"
 file = ".github/scripts/group_verify.py"
@@ -284,6 +292,7 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_helper_name_created_and_dropped_earlier_is_not_live'
 expect = "fail"
 timeout_minutes = 10
+
 [[check]]
 id = "gate-helper-live-walk-follows-renames"
 file = ".github/scripts/group_verify.py"
@@ -297,6 +306,7 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_name_renamed_into_earlier_is_live'
 expect = "fail"
 timeout_minutes = 10
+
 [[check]]
 id = "gate-rename-without-argument-list"
 file = ".github/scripts/group_verify.py"
@@ -309,6 +319,7 @@ expect = "fail"
 timeout_minutes = 10
 # ---- Contract check: a program commit checks its committed snapshot ----
 # The mutation compiles the contract tool and compares nothing.
+
 [[check]]
 id = "a-program-commit-checks-its-contract-snapshot"
 file = ".github/workflows/group-verify.yml"
@@ -2614,8 +2625,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-deadlock-of-a-held-statement-starts-the-self-stop-time-again"
 file = "core/db/src/db/failure.rs"
-find = "|| *cause.server_error().code() == SqlState::T_R_DEADLOCK_DETECTED"
-replace = "|| *cause.server_error().code() == SqlState::LOCK_NOT_AVAILABLE"
+find = "*code == SqlState::T_R_DEADLOCK_DETECTED ||"
+replace = "*code == SqlState::LOCK_NOT_AVAILABLE ||"
 command = 'cargo test -p perennial-core-db --lib -- db::failure::tests::the_same_send_can_work_after_a_wait_in_the_server_or_a_conflict --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3166,7 +3177,7 @@ timeout_minutes = 45
 [[check]]
 id = "the-stop-is-written-again-after-the-lost-ends"
 file = "core/worker/src/worker/from_manifest/serve.rs"
-find = '        _ => coordinator.write_own_stop(booted_at).await,'
+find = '        _ => coordinator.write_own_stop().await,'
 replace = '        _ => first,'
 command = 'cargo test -p perennial-core-worker --lib -- worker::claim_hold_tests::lost_end_tests::the_stop_ends_a_lost_end_and_then_writes_itself --exact'
 expect = "fail"
@@ -3211,8 +3222,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-turn-that-a-living-worker-does-not-hold-says-so"
 file = "core/worker/src/worker/worker.rs"
-find = "        self.release_unheld_wake_ups(booted_at, held_runs, LostWorkCause::NotHeldByWorker)"
-replace = "        self.release_unheld_wake_ups(booted_at, held_runs, LostWorkCause::WorkerDied)"
+find = "        self.release_unheld_wake_ups(held_runs, LostWorkCause::NotHeldByWorker)"
+replace = "        self.release_unheld_wake_ups(held_runs, LostWorkCause::WorkerDied)"
 command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::the_reconcile_adds_the_steps_of_a_wake_up_that_it_releases_to_the_metric --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3475,6 +3486,101 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "a-registration-locks-the-running-entries-before-the-task-names"
+file = "core/store/src/broker/registries.rs"
+find = '''    // Before the first lock of a task name: a new pool locks the entries that run, and every
+    // other transaction locks its entries before its task names.
+    let pools = make_pools_of_new_caps(tx, req, &ids).await?;
+    lock_task_names_of_suspicions(tx, req.cluster_settings.suspected_tasks).await?;
+    let tasks: Vec<&TaskDeclaration> = req.tasks.iter().collect();
+    write_tasks_in_tx(tx, &tasks, &mut ids).await?;
+    write_workflows_and_schedules_in_tx(tx, req, schedules, &mut ids).await?;
+'''
+replace = '''    // Before the first lock of a task name: a new pool locks the entries that run, and every
+    // other transaction locks its entries before its task names.
+    lock_task_names_of_suspicions(tx, req.cluster_settings.suspected_tasks).await?;
+    let tasks: Vec<&TaskDeclaration> = req.tasks.iter().collect();
+    write_tasks_in_tx(tx, &tasks, &mut ids).await?;
+    write_workflows_and_schedules_in_tx(tx, req, schedules, &mut ids).await?;
+    let pools = make_pools_of_new_caps(tx, req, &ids).await?;
+'''
+command = 'cargo test -p perennial-core-store --lib -- broker::task_placements::tests::a_registration_that_makes_a_pool_waits_for_no_task_name_that_an_end_needs --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-registration-locks-the-running-entries-in-the-order-of-ids"
+file = "core/store/src/broker/registries/permit_pools.rs"
+find = "         ORDER BY q.{id} \\"
+replace = "         ORDER BY q.{id} DESC \\"
+command = 'cargo test -p perennial-core-store --lib -- broker::registries::permit_pools::tests::a_registration_that_makes_two_pools_waits_for_an_end_batch_of_both_queues --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-registration-that-the-server-rolled-back-is-repeated"
+file = "core/worker/src/worker/from_manifest/boot.rs"
+find = "        if !refused.server_rolled_it_back() {"
+replace = "        if refused.server_rolled_it_back() {"
+command = 'cargo test -p perennial-core-worker --lib --features test-support -- worker::from_manifest::registry_refresh_tests::a_registration_that_the_server_rolled_back_registers_again --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-claim-of-attempts-names-its-registration"
+file = "core/store/src/broker/claims/take_sql.rs"
+find = '         WHERE worker_id = $6 AND booted_at = $18 \'
+replace = '         WHERE worker_id = $6 AND booted_at >= $18 \'
+command = 'cargo test -p perennial-core-store --lib -- broker::claims::take::order_tests::a_lost_registration_takes_no_attempt_under_its_reissued_number --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-capped-claim-of-attempts-names-its-registration"
+file = "core/store/src/broker/claims/take_sql.rs"
+find = '         WHERE worker_id = $7 AND booted_at = $19 \'
+replace = '         WHERE worker_id = $7 AND booted_at >= $19 \'
+command = 'cargo test -p perennial-core-store --lib -- broker::claims::take::order_tests::a_lost_registration_takes_no_attempt_under_its_reissued_number --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-claim-of-wake-ups-names-its-registration"
+file = "core/store/src/broker/claims/take_sql.rs"
+find = '         WHERE worker_id = $5 AND booted_at = $16 \'
+replace = '         WHERE worker_id = $5 AND booted_at >= $16 \'
+command = 'cargo test -p perennial-core-durable --lib -- durable::store_call_tests::claims_take_order::a_lost_registration_takes_no_wake_up_under_its_reissued_number --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-capped-claim-of-wake-ups-names-its-registration"
+file = "core/store/src/broker/claims/take_sql.rs"
+find = '         WHERE worker_id = $6 AND booted_at = $17 \'
+replace = '         WHERE worker_id = $6 AND booted_at >= $17 \'
+command = 'cargo test -p perennial-core-durable --lib -- durable::store_call_tests::claims_take_order::a_lost_registration_takes_no_wake_up_under_its_reissued_number --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-claim-pass-without-permits-names-its-registration"
+file = "core/store/src/broker/claims/take.rs"
+find = '       AND booted_at = $2 \'
+replace = '       AND booted_at >= $2 \'
+command = 'cargo test -p perennial-core-store --lib -- broker::claims::take::order_tests::a_lost_registration_is_not_live_when_its_number_is_reissued --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-lost-registration-has-no-registry-duty"
+file = "core/store/src/broker/registries/refresh.rs"
+find = '     WHERE me.worker_id = $1 AND me.booted_at = $4",'
+replace = '     WHERE me.worker_id = $1 AND me.booted_at >= $4",'
+command = 'cargo test -p perennial-core-store --lib -- broker::registries::refresh::tests::a_lost_registration_has_no_duty_under_its_reissued_number --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "a-cancel-of-an-absent-task-run-gives-its-reason"
 file = "core/store/src/broker/task_run_cancel.rs"
 find = "        TaskLocateOutcome::Absent(reason) => Ok(CancelTaskRunOutcome::TaskAbsent { reason }),"
@@ -3520,6 +3626,76 @@ file = "core/store/baseline/0004_task_functions.sql"
 find = "            WHEN v_end.ended_how = 32 THEN 4\n"
 replace = ""
 command = 'cargo test -p perennial-core-store --lib -- broker::task_placements::tests::a_memory_limit_alone_proves_the_task_with_its_own_cause --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-database-step-whose-connection-is-lost-loses-its-transaction"
+file = "core/durable/src/durable/database_step.rs"
+find = '''
+        StepConnection::Lost => return BodyEnd::TransactionLost(lost_with_its_connection()),
+        StepConnection::Kept => {}
+'''
+replace = '''
+        StepConnection::Lost | StepConnection::Kept => {}
+'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::database_step::pure_tests::a_lost_connection_loses_the_transaction_whatever_the_body_gave --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-cancelled-async-body-task-ends-as-its-child-process-ended"
+file = "core/worker/src/worker/executor/child_host/seats.rs"
+find = '''
+        (false, BodyTaskKind::AsyncTask) => ClientEnd::ChildProcessEnded,
+'''
+replace = '''
+        (false, BodyTaskKind::AsyncTask) => ClientEnd::BeforeBodyStart,
+'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::executor::child_host::seats::lost_body_task_tests::a_body_task_that_ends_with_no_result_ends_by_its_cause --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-python-coroutine-that-never-began-ends-before-its-body-start"
+file = "clients/python/bridge/src/app_code.rs"
+find = '''
+        CoroFailure::NotBegun(_) => Some(ClientEnd::BeforeBodyStart),
+'''
+replace = '''
+        CoroFailure::NotBegun(_) => None,
+'''
+command = 'cargo test -p perennial-python --lib -- app_code::tests::a_coroutine_that_gave_no_value_ends_by_its_cause --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-js-call-cut-by-its-closing-environment-ends-with-its-child"
+file = "clients/typescript/bridge/src/run_work.rs"
+find = '''
+            cause: NotRunCause::EnvClosing,
+        } => ClientEnd::ChildProcessEnded,
+'''
+replace = '''
+            cause: NotRunCause::EnvClosing,
+        } => ClientEnd::ClientDefect,
+'''
+command = 'cargo test -p perennial-typescript --lib -- app_code::tests::a_body_call_with_no_answer_ends_by_its_cause --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-inline-stop-answer-with-no-stop-request-is-a-client-defect"
+file = "core/durable/src/durable/inline_step.rs"
+find = '''
+            InlineFailureCause::BodyEnded,
+            BuiltInCode::AttemptLostClientDefect,
+'''
+replace = '''
+            InlineFailureCause::BodyEnded,
+            BuiltInCode::UnhandledException,
+'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::inline_step::zero_copy_end_tests::a_stop_answer_with_no_stop_request_is_a_defect_of_the_client --exact'
 expect = "fail"
 timeout_minutes = 45
 

@@ -62,7 +62,7 @@ STAGE = perennial.PublishedValue('stage', int)
 
 
 @perennial.durable_function(
-    'refusals_target', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK, signals=(Go,)
+    'refusals_target', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK, signals=(Go,)
 )
 async def target(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:
     """Waits for a signal that no test sends, so it stays open for the commands."""
@@ -95,7 +95,7 @@ def _refusal_text(outcome: perennial.sets.AnyOutcome) -> str:
 
 
 @perennial.durable_function(
-    'refusals_commands', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK, other_targets=(target,)
+    'refusals_commands', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK, other_targets=(target,)
 )
 async def commands(ctx: perennial.AsyncWorkflowContext, ask: Ask) -> perennial.WorkflowResult[str]:
     run = target.ref(ask.run)
@@ -129,7 +129,7 @@ async def commands(ctx: perennial.AsyncWorkflowContext, ask: Ask) -> perennial.W
     'refusals_commands_blocking',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=HOUR,
+    deadline=perennial.RunDeadline.after(HOUR),
     retention=WEEK,
     other_targets=(target,),
 )
@@ -201,7 +201,7 @@ async def test_a_command_of_a_durable_body_refuses_a_reason_that_utf8_cannot_enc
     'refusals_inputs',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=HOUR,
+    deadline=perennial.RunDeadline.after(HOUR),
     retention=WEEK,
     other_targets=(target,),
 )
@@ -291,7 +291,7 @@ class Question(perennial.Signal[int]):
     'refusals_wrong_values',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=HOUR,
+    deadline=perennial.RunDeadline.after(HOUR),
     retention=WEEK,
     other_targets=(ok_task, target),
     signals=(Question,),
@@ -377,7 +377,7 @@ async def test_a_returned_value_of_another_type_holds_the_run_with_the_reason_of
     'refusals_not_looked_at',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=HOUR,
+    deadline=perennial.RunDeadline.after(HOUR),
     retention=WEEK,
     other_targets=(target,),
 )
@@ -426,7 +426,7 @@ async def test_a_refusal_of_a_durable_call_that_nobody_looks_at_ends_the_run_as_
 
 
 @perennial.durable_function(
-    'refusals_two_at_once', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK
+    'refusals_two_at_once', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK
 )
 async def two_at_once(ctx: perennial.AsyncWorkflowContext, count: int) -> perennial.WorkflowResult[int]:
     """Makes two calls at the same time, catches what they raise, and ends as if both had answered."""
@@ -453,7 +453,7 @@ async def test_two_calls_of_a_body_at_the_same_time_hold_the_run_also_when_the_b
 
 
 @perennial.durable_function(
-    'refusals_hidden', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK, other_targets=(ok_task,)
+    'refusals_hidden', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK, other_targets=(ok_task,)
 )
 async def hides_a_refusal(ctx: perennial.AsyncWorkflowContext, call: str) -> perennial.WorkflowResult[str]:
     """Makes a call that the engine refuses, catches what it raises, and ends as if the call had worked."""
@@ -502,7 +502,7 @@ def _end_text(end: perennial.sets.StepOutcome[int, FlowError]) -> str:
 
 
 @perennial.durable_function(
-    'refusals_late_step', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK, other_targets=(ok_task,)
+    'refusals_late_step', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK, other_targets=(ok_task,)
 )
 async def runs_a_late_step(ctx: perennial.AsyncWorkflowContext, call: str) -> perennial.WorkflowResult[str]:
     """Makes a step whose deadline is a time in the past, reads its end, and sleeps, so that a second wake-up replays it."""
@@ -543,7 +543,7 @@ async def test_a_step_whose_deadline_passed_before_its_start_ends_with_the_deadl
     'refusals_held_version',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=HOUR,
+    deadline=perennial.RunDeadline.after(HOUR),
     retention=WEEK,
     other_targets=(target,),
 )
@@ -596,7 +596,7 @@ async def database_step_takes_texts(tx: perennial.AsyncCallerTransaction, value:
 
 
 @perennial.durable_function(
-    'refusals_large_child', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK
+    'refusals_large_child', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(HOUR), retention=WEEK
 )
 async def child_takes_texts(ctx: perennial.AsyncWorkflowContext, value: list[str]) -> perennial.WorkflowResult[int]:
     _ = ctx
@@ -622,7 +622,7 @@ class LargeAsk:
     'refusals_large_inputs',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=HOUR,
+    deadline=perennial.RunDeadline.after(HOUR),
     retention=WEEK,
     other_targets=(takes_texts, database_step_takes_texts, child_takes_texts),
 )

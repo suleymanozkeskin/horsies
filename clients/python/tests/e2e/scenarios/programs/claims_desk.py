@@ -114,7 +114,7 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
     if mode.blocking:
 
         @perennial.durable_function(
-            'ctl05_idle_wait', version=1, execution=execution, deadline=None, signals=(Evidence,),
+            'ctl05_idle_wait', version=1, execution=execution, deadline=perennial.RunDeadline.NO_DEADLINE, signals=(Evidence,),
         )
         def idle_wait(ctx: perennial.WorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
             match ctx.wait(Evidence.arrival(match_key=value.label), until=EVIDENCE_WINDOW):
@@ -124,7 +124,7 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
                     raise RuntimeError(f'{value.label}: no Evidence within the bound')
 
         @perennial.durable_function(
-            'ctl05_watch', version=1, execution=execution, deadline=None, other_targets=(watch_task,),
+            'ctl05_watch', version=1, execution=execution, deadline=perennial.RunDeadline.NO_DEADLINE, other_targets=(watch_task,),
         )
         def watch(ctx: perennial.WorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
             sent = ctx.send(watch_task, value)
@@ -143,7 +143,7 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
             'ctl05_inline_then_settle',
             version=1,
             execution=execution,
-            deadline=None,
+            deadline=perennial.RunDeadline.NO_DEADLINE,
             other_targets=(inline_assess, settle),
         )
         def inline_then_settle(ctx: perennial.WorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
@@ -158,7 +158,7 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
                 case perennial.NotCompleted() as failure:
                     return failure
 
-        @perennial.durable_function('ctl05_verify', version=1, execution=execution, deadline=None)
+        @perennial.durable_function('ctl05_verify', version=1, execution=execution, deadline=perennial.RunDeadline.NO_DEADLINE)
         def verify(ctx: perennial.WorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
             match ctx.run_step(verify_step, value):
                 case perennial.Completed(done):
@@ -167,7 +167,7 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
                     return failure
 
         @perennial.durable_function(
-            'ctl05_claim', version=1, execution=execution, deadline=None, signals=(Evidence,),
+            'ctl05_claim', version=1, execution=execution, deadline=perennial.RunDeadline.NO_DEADLINE, signals=(Evidence,),
         )
         def claim(ctx: perennial.WorkflowContext, value: ClaimIn) -> perennial.WorkflowResult[Settled, Any]:
             label = Label(label=value.label)
@@ -193,7 +193,7 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
     else:
 
         @perennial.durable_function(
-            'ctl05_idle_wait', version=1, execution=execution, deadline=None, signals=(Evidence,),
+            'ctl05_idle_wait', version=1, execution=execution, deadline=perennial.RunDeadline.NO_DEADLINE, signals=(Evidence,),
         )
         async def idle_wait(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
             match await ctx.wait(Evidence.arrival(match_key=value.label), until=EVIDENCE_WINDOW):
@@ -203,7 +203,7 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
                     raise RuntimeError(f'{value.label}: no Evidence within the bound')
 
         @perennial.durable_function(
-            'ctl05_watch', version=1, execution=execution, deadline=None, other_targets=(watch_task,),
+            'ctl05_watch', version=1, execution=execution, deadline=perennial.RunDeadline.NO_DEADLINE, other_targets=(watch_task,),
         )
         async def watch(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
             sent = await ctx.send(watch_task, value)
@@ -222,7 +222,7 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
             'ctl05_inline_then_settle',
             version=1,
             execution=execution,
-            deadline=None,
+            deadline=perennial.RunDeadline.NO_DEADLINE,
             other_targets=(inline_assess, settle),
         )
         async def inline_then_settle(
@@ -239,7 +239,7 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
                 case perennial.NotCompleted() as failure:
                     return failure
 
-        @perennial.durable_function('ctl05_verify', version=1, execution=execution, deadline=None)
+        @perennial.durable_function('ctl05_verify', version=1, execution=execution, deadline=perennial.RunDeadline.NO_DEADLINE)
         async def verify(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
             match await ctx.run_step(verify_step, value):
                 case perennial.Completed(done):
@@ -248,7 +248,7 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
                     return failure
 
         @perennial.durable_function(
-            'ctl05_claim', version=1, execution=execution, deadline=None, signals=(Evidence,),
+            'ctl05_claim', version=1, execution=execution, deadline=perennial.RunDeadline.NO_DEADLINE, signals=(Evidence,),
         )
         async def claim(ctx: perennial.AsyncWorkflowContext, value: ClaimIn) -> perennial.WorkflowResult[Settled, Any]:
             label = Label(label=value.label)

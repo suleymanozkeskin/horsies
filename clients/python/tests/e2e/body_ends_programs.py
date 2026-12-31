@@ -71,6 +71,8 @@ PROCESS_LOSS_CODES: Final[tuple[perennial.BuiltInCode, ...]] = (
     perennial.BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
     perennial.BuiltInCode.ATTEMPT_LOST_SEAT_START_TIMED_OUT,
     perennial.BuiltInCode.ATTEMPT_LOST_SEAT_START_FAILED,
+    perennial.BuiltInCode.ATTEMPT_LOST_BEFORE_BODY_START,
+    perennial.BuiltInCode.ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED,
     perennial.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
     perennial.BuiltInCode.NEIGHBOUR_STUCK,
 )
@@ -489,7 +491,7 @@ def _result_of(outcome: perennial.Completed[int] | perennial.NotCompleted) -> pe
 
 
 @perennial.durable_function(
-    'be_runs_an_inline_step', version=1, execution=perennial.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
+    'be_runs_an_inline_step', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(RUN_DEADLINE), retention=WEEK
 )
 async def runs_an_inline_step(ctx: perennial.AsyncWorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     if work.does is Does.GOES_ON_FOR_A_TIME:
@@ -504,7 +506,7 @@ async def _run_a_step_and_sleep(ctx: perennial.AsyncWorkflowContext, work: Work)
 
 
 @perennial.durable_function(
-    'be_suspends_after_an_inline_step', version=1, execution=perennial.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
+    'be_suspends_after_an_inline_step', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(RUN_DEADLINE), retention=WEEK
 )
 async def suspends_after_an_inline_step(ctx: perennial.AsyncWorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     """The inline step of the first wake-up is the first body of the case. The next wake-up is due while the work that the step
@@ -516,7 +518,7 @@ async def suspends_after_an_inline_step(ctx: perennial.AsyncWorkflowContext, wor
 
 
 @perennial.durable_function(
-    'be_runs_a_blocking_inline_step', version=1, execution=perennial.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
+    'be_runs_a_blocking_inline_step', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(RUN_DEADLINE), retention=WEEK
 )
 def runs_a_blocking_inline_step(ctx: perennial.WorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     return _result_of(ctx.run_inline_step(shared_thread_past_its_timeout, work))
@@ -546,7 +548,7 @@ def inline_on_a_thread_with_time(attempt: perennial.Attempt, work: Work) -> pere
 
 
 @perennial.durable_function(
-    'be_runs_an_inline_step_with_time', version=1, execution=perennial.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
+    'be_runs_an_inline_step_with_time', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(RUN_DEADLINE), retention=WEEK
 )
 async def runs_an_inline_step_with_time(ctx: perennial.AsyncWorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     """Only the cancel of the run stops the step."""
@@ -559,7 +561,7 @@ async def runs_an_inline_step_with_time(ctx: perennial.AsyncWorkflowContext, wor
     'be_runs_a_blocking_inline_step_with_time',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=RUN_DEADLINE,
+    deadline=perennial.RunDeadline.after(RUN_DEADLINE),
     retention=WEEK,
 )
 def runs_a_blocking_inline_step_with_time(ctx: perennial.WorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
@@ -567,7 +569,7 @@ def runs_a_blocking_inline_step_with_time(ctx: perennial.WorkflowContext, work: 
 
 
 @perennial.durable_function(
-    'be_runs_a_database_step', version=1, execution=perennial.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
+    'be_runs_a_database_step', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(RUN_DEADLINE), retention=WEEK
 )
 async def runs_a_database_step(ctx: perennial.AsyncWorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     return _result_of(await ctx.run_database_step(database_step, work))
@@ -606,7 +608,7 @@ async def _run_on_after_the_signal[T](call: Awaitable[T], lines: LineWriter, wor
 
 
 @perennial.durable_function(
-    'be_durable_body', version=1, execution=perennial.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
+    'be_durable_body', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(RUN_DEADLINE), retention=WEEK
 )
 async def durable_body(ctx: perennial.AsyncWorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     """Suspends in a sleep, or returns with work left."""
@@ -626,7 +628,7 @@ async def durable_body(ctx: perennial.AsyncWorkflowContext, work: Work) -> peren
     'be_suspends_while_a_call_runs_in_a_thread',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=RUN_DEADLINE,
+    deadline=perennial.RunDeadline.after(RUN_DEADLINE),
     retention=WEEK,
 )
 async def suspends_while_a_call_runs_in_a_thread(
@@ -645,7 +647,7 @@ async def suspends_while_a_call_runs_in_a_thread(
 
 
 @perennial.durable_function(
-    'be_awaits_a_step', version=1, execution=perennial.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
+    'be_awaits_a_step', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(RUN_DEADLINE), retention=WEEK
 )
 async def awaits_a_step(ctx: perennial.AsyncWorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     """The step ends at once on another seat. So its end is there when the first body, or the work that it left, has ended, and
@@ -662,7 +664,7 @@ async def awaits_a_step(ctx: perennial.AsyncWorkflowContext, work: Work) -> pere
     'be_leaves_work_and_starts_a_new_segment',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=RUN_DEADLINE,
+    deadline=perennial.RunDeadline.after(RUN_DEADLINE),
     retention=WEEK,
 )
 async def leaves_work_and_starts_a_new_segment(
@@ -681,7 +683,7 @@ async def leaves_work_and_starts_a_new_segment(
 
 
 @perennial.durable_function(
-    'be_durable_body_with_no_call', version=1, execution=perennial.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
+    'be_durable_body_with_no_call', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(RUN_DEADLINE), retention=WEEK
 )
 async def durable_body_with_no_call(ctx: perennial.AsyncWorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     """The first body runs in its own code, whatever comes. Only the end of its process ends it."""
@@ -696,7 +698,7 @@ default."""
 
 
 @perennial.durable_function(
-    'be_durable_body_that_makes_calls', version=1, execution=perennial.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
+    'be_durable_body_that_makes_calls', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(RUN_DEADLINE), retention=WEEK
 )
 async def durable_body_that_makes_calls(ctx: perennial.AsyncWorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     """The cancel of a run, and the drain of a worker, reach a body at its next call of the context. The first body then goes on
@@ -731,7 +733,7 @@ def _block_on_after_the_signal[T](call: Callable[[], T], lines: LineWriter, work
 
 
 @perennial.durable_function(
-    'be_blocking_durable_body', version=1, execution=perennial.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
+    'be_blocking_durable_body', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(RUN_DEADLINE), retention=WEEK
 )
 def blocking_durable_body(ctx: perennial.WorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     """Suspends in a sleep."""
@@ -759,7 +761,7 @@ async def sleeps_past_the_time_limit(attempt: perennial.AsyncAttempt, number: in
     'be_durable_body_past_its_time_limit',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=RUN_DEADLINE,
+    deadline=perennial.RunDeadline.after(RUN_DEADLINE),
     retention=WEEK,
 )
 async def durable_body_past_its_time_limit(ctx: perennial.AsyncWorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
@@ -791,7 +793,7 @@ def blocks_past_the_time_limit(attempt: perennial.Attempt, number: int) -> peren
     'be_blocking_durable_body_past_its_time_limit',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=RUN_DEADLINE,
+    deadline=perennial.RunDeadline.after(RUN_DEADLINE),
     retention=WEEK,
 )
 def blocking_durable_body_past_its_time_limit(ctx: perennial.WorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
@@ -830,7 +832,7 @@ async def _work_before_the_long_step() -> None:
     'be_runs_an_inline_step_past_the_time_limit',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=RUN_DEADLINE,
+    deadline=perennial.RunDeadline.after(RUN_DEADLINE),
     retention=WEEK,
 )
 async def runs_an_inline_step_past_the_time_limit(

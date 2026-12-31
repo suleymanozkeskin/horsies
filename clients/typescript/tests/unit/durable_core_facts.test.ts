@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { defineDurableFunction, Duration, h, PerennialDefect, Queue, Retention } from "../../perennial/src/index.ts";
+import { defineDurableFunction, Duration, h, PerennialDefect, Queue, Retention, RunDeadline } from "../../perennial/src/index.ts";
 import {
   createWorkflowContext,
   decodeStepOutcome,
@@ -66,7 +66,7 @@ describe("the facts that the core gives a durable body", () => {
       version: 1,
       input: h.object({ orderId: h.string() }), output: h.string(),
       execution: "SHARED_ASYNC", queue: queue,
-      deadline: Duration.minutes(10),
+      deadline: RunDeadline.after(Duration.minutes(10)),
       retention: Retention.days(7),
     });
 

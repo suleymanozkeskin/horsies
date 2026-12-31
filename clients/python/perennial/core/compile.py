@@ -10,6 +10,7 @@ import json
 import sys
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import timedelta
+from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal, assert_never, cast
 
 import perennial._core as _core
@@ -434,7 +435,7 @@ def compile_app_definitions(
             'execution_mode': wf_impl._execution.kind.value,
             'run_limit': _run_limit_binding(wf_impl._run_limit),
             'retention': _retention_dict(wf_impl._retention) if isinstance(wf_impl._retention, Retention) else None,
-            'run_deadline_us': None if wf_impl._deadline is None else td_us(wf_impl._deadline),
+            'run_deadline_us': None if wf_impl._deadline._length is None else td_us(wf_impl._deadline._length),
             'form': form,
             'run_hooks': [_hook_target_dict(h) for h in wf_impl._end_hooks],
             'step_definitions': [_wait_target_dict(w) for w in wf_impl._other_targets],
@@ -627,27 +628,30 @@ def wrap_task_body(
         async def _async_runner(core_attempt: _core.CoreAttempt, raw_input: bytes) -> BridgeDict:
             nonlocal in_plan, ok_plan
             ledger, token = begin_ledger()
+            step = _RunnerStep.BEFORE_BODY
             try:
                 if in_plan is None:
                     in_plan = plan_of(in_tp)
                 decoded_in = await in_turns(decode_plan_bytes_in_pieces(in_plan, raw_input), None)
                 if isinstance(decoded_in, Err):
                     return _stored_input_unreadable_end(decoded_in.error)
+                step = _RunnerStep.BODY
                 try:
                     res = await fn(AsyncAttempt(core_attempt), decoded_in.value)
                 finally:
                     # Before the coroutine ends: a wait that the body left open is then no work that the attempt waits for.
                     core_attempt.end_stop_waits()
+                step = _RunnerStep.AFTER_BODY
                 if _was_stopped_first(core_attempt, res):
                     return {'kind': 'STOP_REQUESTED'}
                 if ok_plan is None:
                     ok_plan = plan_of(ok_tp)
+                step = _RunnerStep.ENCODE
                 return await in_later_turns(
                     _task_end_in_pieces(res, ledger, ok_tp, WalkWork(limit=text_limit), ok_plan), core_attempt
                 )
             except (Exception, KeyboardInterrupt, SystemExit) as exc:
-                log_raised(task_body(core_attempt), exc)
-                return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
+                return _raised_end(step, task_body(core_attempt), exc)
             finally:
                 end_ledger(token)
 
@@ -656,6 +660,7 @@ def wrap_task_body(
     def _sync_runner(core_attempt: _core.CoreAttempt, raw_input: bytes) -> BridgeDict:
         nonlocal in_plan, ok_plan
         ledger, token = begin_ledger()
+        step = _RunnerStep.BEFORE_BODY
         try:
             if in_plan is None:
                 in_plan = plan_of(in_tp)
@@ -663,17 +668,19 @@ def wrap_task_body(
             if not ok_in:
                 # SAFETY: `TypePlan.decode_bytes` returns `(False, DecodeFailure)` on refusal.
                 return _stored_input_unreadable_end(cast('DecodeFailure', val_in))
+            step = _RunnerStep.BODY
             res = fn(Attempt(core_attempt), val_in)
+            step = _RunnerStep.AFTER_BODY
             if _was_stopped_first(core_attempt, res):
                 return {'kind': 'STOP_REQUESTED'}
             if ok_plan is None:
                 ok_plan = plan_of(ok_tp)
+            step = _RunnerStep.ENCODE
             return at_once(
                 _task_end_in_pieces(res, ledger, ok_tp, WalkWork(limit=text_limit), ok_plan), core_attempt
             )
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
-            log_raised(task_body(core_attempt), exc)
-            return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
+            return _raised_end(step, task_body(core_attempt), exc)
         finally:
             end_ledger(token)
 
@@ -701,6 +708,7 @@ def wrap_database_step_body(
         async def _async_runner(core_tx: _core.CoreStepTx, raw_input: bytes) -> BridgeDict:
             nonlocal in_plan, ok_plan
             ledger, token = begin_ledger()
+            step = _RunnerStep.BEFORE_BODY
             try:
                 if in_plan is None:
                     in_plan = plan_of(in_tp)
@@ -709,19 +717,21 @@ def wrap_database_step_body(
                     return _stored_input_unreadable_end(decoded_in.error)
                 work = StepWork(core_tx)
                 tx = AsyncCallerTransaction._for_database_step(AsyncStepConnection(work), work)
+                step = _RunnerStep.BODY
                 try:
                     res = await fn(tx, decoded_in.value)
                 finally:
                     await work.end()
+                step = _RunnerStep.AFTER_BODY
                 if ok_plan is None:
                     ok_plan = plan_of(ok_tp)
+                step = _RunnerStep.ENCODE
                 # The transaction of the step is open: this work waits for no other body.
                 return await in_turns(
                     _task_end_in_pieces(res, ledger, ok_tp, WalkWork(limit=text_limit), ok_plan), None
                 )
             except (Exception, KeyboardInterrupt, SystemExit) as exc:
-                log_raised(AppCode(f'the body of the database step task {task.name!r}'), exc)
-                return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
+                return _raised_end(step, AppCode(f'the body of the database step task {task.name!r}'), exc)
             finally:
                 end_ledger(token)
 
@@ -730,6 +740,7 @@ def wrap_database_step_body(
     def _sync_runner(core_tx: _core.CoreStepTx, raw_input: bytes) -> BridgeDict:
         nonlocal in_plan, ok_plan
         ledger, token = begin_ledger()
+        step = _RunnerStep.BEFORE_BODY
         try:
             if in_plan is None:
                 in_plan = plan_of(in_tp)
@@ -738,17 +749,45 @@ def wrap_database_step_body(
                 # SAFETY: `TypePlan.decode_bytes` returns `(False, DecodeFailure)` on refusal.
                 return _stored_input_unreadable_end(cast('DecodeFailure', val_in))
             tx = CallerTransaction._for_database_step(StepConnection(core_tx), core_tx)
+            step = _RunnerStep.BODY
             res = fn(tx, val_in)
+            step = _RunnerStep.AFTER_BODY
             if ok_plan is None:
                 ok_plan = plan_of(ok_tp)
+            step = _RunnerStep.ENCODE
             return at_once(_task_end_in_pieces(res, ledger, ok_tp, WalkWork(limit=text_limit), ok_plan), None)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
-            log_raised(AppCode(f'the body of the database step task {task.name!r}'), exc)
-            return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
+            return _raised_end(step, AppCode(f'the body of the database step task {task.name!r}'), exc)
         finally:
             end_ledger(token)
 
     return _sync_runner, True
+
+
+class _RunnerStep(Enum):
+    """The part of the wrapper of a body that runs. A raise ends the attempt by the part that raised (`_raised_end`)."""
+
+    BEFORE_BODY = 'the wrapper before the body'
+    BODY = 'the body'
+    AFTER_BODY = 'the wrapper after the body returned'
+    ENCODE = 'the encode of the returned value'
+
+
+def _raised_end(step: _RunnerStep, code: AppCode, exc: BaseException) -> BridgeDict:
+    """The end of a body whose wrapper met `exc` in `step`: the raise of the body ends it unhandled; a raise in the encode
+    of the returned value, which runs code of the app, ends it `RESULT_ENCODE_RAISED`; a raise in the wrapper itself is a
+    defect of the client. Effects: one ERROR log record that names `code`."""
+    log_raised(code, exc)
+    text = exception_end_text(exc)
+    match step:
+        case _RunnerStep.BODY:
+            return {'kind': 'UNHANDLED', 'message': text}
+        case _RunnerStep.ENCODE:
+            return {'kind': 'ENCODE_RAISED', 'message': f'{step.value} raised {text}'}
+        case _RunnerStep.BEFORE_BODY | _RunnerStep.AFTER_BODY:
+            return {'kind': 'CLIENT_DEFECT', 'message': f'{step.value} raised {text}'}
+        case _:
+            assert_never(step)
 
 
 def _built_in_failure_end(code: BuiltInCode, message: str) -> BridgeDict:

@@ -23,6 +23,7 @@ Give a definition its body with `implement`, and list the result in `Definitions
 ```ts
 import {
   AllOf, Duration, defineError, defineGraph, defineTask, err, h, implement, ok, outcomesOf,
+  RunDeadline,
 } from "perennial-engine";
 import type { TaskResult } from "perennial-engine";
 
@@ -92,7 +93,7 @@ const basketTotals = defineGraph({
   input: Basket,
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
 });
 
 const basketTotalsBody = implement(basketTotals, {
@@ -112,7 +113,7 @@ const basketTotalsBody = implement(basketTotals, {
 
 Rules of a graph:
 
-- Required: `name`, `version`, `input`, `output`, `execution`, `deadline` (`null` is a written choice; a workflow with a `WAIT` run limit takes a finite deadline: `LIMITED_WORKFLOW_WITHOUT_DEADLINE`). Give the builder and `checkInputs` (1 to 100 sample inputs) to `implement`.
+- Required: `name`, `version`, `input`, `output`, `execution`, `deadline` (`RunDeadline.after(duration)` or `RunDeadline.NO_DEADLINE`; a workflow with a `WAIT` run limit takes a finite deadline: `LIMITED_WORKFLOW_WITHOUT_DEADLINE`). Give the builder and `checkInputs` (1 to 100 sample inputs) to `implement`.
   `perennial check` runs the builder on each sample and validates the graph, with no database.
 - The builder is pure. It reads no clock, randomness or environment. `check` finds a clock read only (`GRAPH_BUILDER_READS_CLOCK`): randomness and environment are your duty. It reads no database or other outside state either: the builder can run again later for the same run, so such a read can give another graph, and `check` does not see it. It returns `g.end(...)`.
 - A node id is unique in the graph (1 to 255 bytes). A graph has at most 10,000 nodes.
@@ -144,7 +145,7 @@ Use no `Promise.all`, `Promise.race` or timer in the body (`DURABLE_BODY_CONCURR
 Do not catch and ignore what a `ctx` call throws: a swallowed suspend quarantines the run (`DURABLE_SUSPEND_SWALLOWED`).
 
 ```ts
-import { defineDurableFunction, defineSignal } from "perennial-engine";
+import { defineDurableFunction, defineSignal, RunDeadline } from "perennial-engine";
 import type { WorkflowResult } from "perennial-engine";
 
 const Rejected = defineError("REJECTED", h.object({ why: h.string() }));
@@ -164,7 +165,7 @@ const orderFlow = defineDurableFunction({
   output: h.int(),
   errors: [Rejected],
   execution: "SHARED_ASYNC",
-  deadline: Duration.days(2),
+  deadline: RunDeadline.after(Duration.days(2)),
   signals: [Approval],
 });
 
@@ -195,7 +196,7 @@ const orderFlowBody = implement(orderFlow, async (ctx, input): Promise<WorkflowR
 
 Rules of a durable function:
 
-- Required: `name`, `version` (1 to 32,767), `input`, `output`, `execution`, `deadline` (`null` is a written choice).
+- Required: `name`, `version` (1 to 32,767), `input`, `output`, `execution`, `deadline` (`RunDeadline.after(duration)` or `RunDeadline.NO_DEADLINE`).
   Options: `errors`, `queue`, `retention`, `signals`, `published`, `endHooks`, `runLimit`, `patches`, `maxStepsPerSegment` (1 to 10,000, default 1,000), `otherTargets`.
   A segment holds at most `maxStepsPerSegment` steps. A run past that limit is quarantined (`SEGMENT_FULL`). Read `ctx.segmentStepsLeft()`, and return the value of `ctx.newSegment(...)` before the limit.
   A workflow with a `WAIT` run limit takes a finite deadline (`LIMITED_WORKFLOW_WITHOUT_DEADLINE`).
@@ -260,7 +261,7 @@ const parallelSizes = defineDurableFunction({
   output: h.int(),
   errors: [Rejected],
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
 });
 
 const parallelSizesBody = implement(parallelSizes, async (ctx, input): Promise<WorkflowResult<number, Rejected>> => {
@@ -372,7 +373,7 @@ const auditedFlow = defineDurableFunction({
   output: h.int(),
   errors: [Rejected],
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   endHooks: [EndHook.task(auditOrder)],
 });
 
@@ -393,7 +394,7 @@ const wrappedOrder = defineGraph({
   input: Basket,
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.days(3),
+  deadline: RunDeadline.after(Duration.days(3)),
 });
 
 const wrappedOrderBody = implement(wrappedOrder, {

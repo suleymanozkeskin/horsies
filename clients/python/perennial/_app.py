@@ -14,6 +14,8 @@ import perennial._core as _core
 from perennial._catalog import defaults as _defaults
 from perennial._catalog import wire_ops as wo
 from perennial._definitions import (
+    _NOT_SET,
+    _NotSetType,
     AnyTask,
     AnyWorkflow,
     StartBy,
@@ -65,6 +67,7 @@ from perennial._sites import SourceSite, caller_site
 from perennial.core.outcome_map import reason_of
 from perennial.core.refusals import decode_refusal
 from perennial.core.wire_fields import required_field
+from perennial.core.wire_sends import start_deadline
 
 if TYPE_CHECKING:
     from perennial._codes import ServeDeploy, ServeInvalid, ServeTransient
@@ -886,14 +889,14 @@ class StartItem[In]:
         self,
         input: In,
         *,
-        deadline: timedelta | None = None,
+        deadline: timedelta | _NotSetType = _NOT_SET,
         delay: timedelta | datetime | None = None,
         priority: int | None = None,
         retention: Retention | None = None,
     ) -> None:
         self._input = input
         self._key = None
-        self._deadline = deadline
+        self._deadline = start_deadline('StartItem', deadline)
         self._delay = delay
         self._priority = priority
         self._retention = retention
@@ -916,14 +919,14 @@ class KeyedStartItem[In]:
         input: In,
         *,
         key: Once,
-        deadline: timedelta | None = None,
+        deadline: timedelta | _NotSetType = _NOT_SET,
         delay: timedelta | datetime | None = None,
         priority: int | None = None,
         retention: Retention | None = None,
     ) -> None:
         self._input = input
         self._key = key
-        self._deadline = deadline
+        self._deadline = start_deadline('KeyedStartItem', deadline)
         self._delay = delay
         self._priority = priority
         self._retention = retention
@@ -1120,6 +1123,15 @@ class WebAccessLevel(Enum):
 
 @final
 @dataclass(frozen=True, slots=True)
+class AccessRuleFailed:
+    """The rule of `WebAccess.checked_by` could not decide, for example because a session store is down. The caller gets
+    503 `ACCESS_RULE_FAILED`. The log gets `cause` once, and the caller never."""
+
+    cause: str
+
+
+@final
+@dataclass(frozen=True, slots=True)
 class WebAccessRequest:
     """One request of the web UI, for the rule of `WebAccess.checked_by`. `path` is the path below the mount, such as
     `/api/tasks`, percent-encoded and with no query. `headers` has each name in lower case; the values of a name that the
@@ -1133,7 +1145,7 @@ class WebAccessRequest:
 @final
 @dataclass(frozen=True, slots=True)
 class _CheckedByRule:
-    rule: Callable[[WebAccessRequest], Awaitable[WebAccessLevel]]
+    rule: Callable[[WebAccessRequest], Awaitable[Ok[WebAccessLevel] | Err[AccessRuleFailed]]]
 
 
 @final
@@ -1142,7 +1154,7 @@ class _OpenToEveryCaller:
     hosts: tuple[str, ...]
 
 
-def _rule_of(rule: Callable[[WebAccessRequest], Awaitable[WebAccessLevel]]) -> Callable[[WebAccessRequest], Awaitable[WebAccessLevel]]:
+def _rule_of(rule: Callable[[WebAccessRequest], Awaitable[Ok[WebAccessLevel] | Err[AccessRuleFailed]]]) -> Callable[[WebAccessRequest], Awaitable[Ok[WebAccessLevel] | Err[AccessRuleFailed]]]:
     """`rule`, from an app that a type checker may not have read. A value that cannot be called is a defect."""
     if not callable(rule):
         raise PerennialDefect('WebAccess.checked_by', f'rule is {rule!r}; it is an async function of one WebAccessRequest')
@@ -1168,9 +1180,10 @@ class WebAccess:
         self._callers = callers
 
     @staticmethod
-    def checked_by(rule: Callable[[WebAccessRequest], Awaitable[WebAccessLevel]]) -> WebAccess:
-        """`rule` answers for each read and each command. When it raises, the caller gets nothing. A rule that gives
-        `VIEW` must read a credential that another site cannot send (a cookie, a token); a rule that reads none must check
+    def checked_by(rule: Callable[[WebAccessRequest], Awaitable[Ok[WebAccessLevel] | Err[AccessRuleFailed]]]) -> WebAccess:
+        """`rule` answers for each read and each command: `Ok(level)`, or `Err(AccessRuleFailed(cause))` when it cannot
+        decide. The caller of a failed rule gets 503 and no fact of a run. An error that the rule raises is a defect: it goes
+        to the server, and the caller gets nothing. A rule that gives `VIEW` must read a credential that another site cannot send (a cookie, a token); a rule that reads none must check
         `headers['host']`, as `open_to_every_caller` does."""
         return WebAccess(_CheckedByRule(_rule_of(rule)))
 

@@ -268,6 +268,8 @@ A failed run carries `BuiltInFailure(code=...)`, or `FailedOutcomeReturned(cause
 | Code | Cause |
 |------|-------|
 | `UNHANDLED_EXCEPTION` | The body raised an exception that it did not catch. |
+| `RESULT_ENCODE_RAISED` | The body returned, and the encode of its value raised. |
+| `ATTEMPT_LOST_BEFORE_BODY_START`, `ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED`, `ATTEMPT_LOST_AFTER_BODY_RETURNED`, `ATTEMPT_LOST_CLIENT_DEFECT` | The client process ended the attempt, not the body: no body ran, the child process ended while the body ran, the result was lost after the return, or a defect of the client. |
 | `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT` | The body returned a value that is not a `TaskResult` of the declared types. |
 | `RESULT_DOES_NOT_READ_BACK` | The returned value reads back from its stored form as another value. |
 | `RETURN_VALUE_NOT_STORABLE` | The body returned a value of the declared type that has no stored form, such as a float that is not finite. |

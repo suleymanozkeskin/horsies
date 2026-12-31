@@ -54,6 +54,7 @@ use perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url;
 use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 use perennial_core_store::history::enqueue::DeclaredRunLimitBinding;
 use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
 use perennial_core_store::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, CommandRefusal,
@@ -565,7 +566,7 @@ impl RunWorld {
 
     async fn claim(&self, subject: &mut RunSubject) -> RunAnswer {
         let request = ClaimWakeUpsRequest {
-            worker_id: self.h.ids.worker_id,
+            registration: registration_of(&self.h.pool, self.h.ids.worker_id).await,
             routes: self.routes_of(subject.workflow),
             limit: ClaimLimit::from_constant(1),
             runs_held_by_worker: Vec::new(),

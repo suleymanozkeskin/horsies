@@ -27,6 +27,7 @@ use perennial_core_model::core::defaults::LOCK_NS_LIMIT_KEY;
 use perennial_core_store::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, ClaimedWakeUp};
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::history::identity::keys::whole_limit_key_digest;
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -388,7 +389,7 @@ async fn a_claim_that_re_reads_an_entry_a_newer_claim_took_and_released_takes_a_
         .await;
     holder.batch(ARM_STALLING_CLOCK_SQL).await;
     let request = ClaimWakeUpsRequest {
-        worker_id: h.ids.worker_id,
+        registration: registration_of(&h.pool, h.ids.worker_id).await,
         routes: h.all_wake_up_routes(),
         limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),

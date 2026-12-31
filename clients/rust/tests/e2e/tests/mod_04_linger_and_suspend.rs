@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use perennial::{
-    Client, CommandOutcome, RunDeadline, RunEndKind, WakeUpEndCode, WorkerId, WorkflowRunEvent,
+    Client, CommandOutcome, NoError, RunEndKind, WakeUpEndCode, WorkerId, WorkflowRunEvent,
 };
 use perennial_e2e::harness::{Scenario, Signal, WorkerRef, live_worker_id, producer, wait_until};
 use perennial_e2e::held_wake_up_end::{
@@ -45,12 +45,16 @@ fn run_in() -> RunIn {
     }
 }
 
-/// The deadline of the suspended run. A run with no deadline has no queue entry after its suspend; a run with a deadline
-/// has an entry that is due at the deadline. A step end must start the next wake-up from both.
-fn deadline_of(mode: Mode) -> RunDeadline {
+/// The call whose run is suspended. Its definition has no deadline, so the run has no queue entry after its suspend; in
+/// one mode the start gives a deadline, and the run has an entry that is due at it. A step end must start the next
+/// wake-up from both.
+fn suspended_run_call(
+    mode: Mode,
+) -> perennial::DurableFunctionCall<program::RunIn, program::Ran, NoError> {
+    let call = program::run_held_step_call(mode, run_in());
     match mode {
-        Mode::Isolated | Mode::SharedThread => RunDeadline::NoDeadline,
-        Mode::SharedAsync => RunDeadline::After(Duration::from_secs(15 * 60)),
+        Mode::Isolated | Mode::SharedThread => call,
+        Mode::SharedAsync => call.deadline(Duration::from_secs(15 * 60)),
     }
 }
 
@@ -106,10 +110,7 @@ async fn start_worker(
 
 /// Start a run whose one step stands at its gate: the next write of its wake-up is the suspend after the linger.
 async fn start_with_held_step(app: &Client, url: &str, mode: Mode) -> RanRef {
-    let run = mix::start_run(app, || {
-        program::run_held_step_call(mode, run_in()).deadline(deadline_of(mode))
-    })
-    .await;
+    let run = mix::start_run(app, || suspended_run_call(mode)).await;
     let _starts = mix::wait_body_starts(url, "held_step", RUN, 1).await;
     run
 }

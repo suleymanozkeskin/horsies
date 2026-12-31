@@ -14,6 +14,8 @@ pub const PROCESS_LOSS_CODES: &[BuiltInCode] = &[
     BuiltInCode::AttemptLostSeatDefect,
     BuiltInCode::AttemptLostSeatStartTimedOut,
     BuiltInCode::AttemptLostSeatStartFailed,
+    BuiltInCode::AttemptLostBeforeBodyStart,
+    BuiltInCode::AttemptLostAsChildProcessEnded,
     BuiltInCode::NeighbourBlockedLoop,
     BuiltInCode::NeighbourStuck,
 ];
@@ -1023,6 +1025,18 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> perennial_core::catal
         BuiltInCode::AttemptLostSeatStartFailed => {
             perennial_core::catalog::BuiltInCode::AttemptLostSeatStartFailed
         }
+        BuiltInCode::AttemptLostBeforeBodyStart => {
+            perennial_core::catalog::BuiltInCode::AttemptLostBeforeBodyStart
+        }
+        BuiltInCode::AttemptLostAsChildProcessEnded => {
+            perennial_core::catalog::BuiltInCode::AttemptLostAsChildProcessEnded
+        }
+        BuiltInCode::AttemptLostAfterBodyReturned => {
+            perennial_core::catalog::BuiltInCode::AttemptLostAfterBodyReturned
+        }
+        BuiltInCode::AttemptLostClientDefect => {
+            perennial_core::catalog::BuiltInCode::AttemptLostClientDefect
+        }
         BuiltInCode::NeighbourBlockedLoop => {
             perennial_core::catalog::BuiltInCode::NeighbourBlockedLoop
         }
@@ -1054,6 +1068,7 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> perennial_core::catal
         BuiltInCode::ResultRefusedByDatabase => {
             perennial_core::catalog::BuiltInCode::ResultRefusedByDatabase
         }
+        BuiltInCode::ResultEncodeRaised => perennial_core::catalog::BuiltInCode::ResultEncodeRaised,
         BuiltInCode::TaskCancelled => perennial_core::catalog::BuiltInCode::TaskCancelled,
         BuiltInCode::ValueTooLargeToRecord => {
             perennial_core::catalog::BuiltInCode::ValueTooLargeToRecord
@@ -1135,6 +1150,18 @@ pub(crate) fn built_in_code_of_core(value: perennial_core::catalog::BuiltInCode)
         perennial_core::catalog::BuiltInCode::AttemptLostSeatStartFailed => {
             BuiltInCode::AttemptLostSeatStartFailed
         }
+        perennial_core::catalog::BuiltInCode::AttemptLostBeforeBodyStart => {
+            BuiltInCode::AttemptLostBeforeBodyStart
+        }
+        perennial_core::catalog::BuiltInCode::AttemptLostAsChildProcessEnded => {
+            BuiltInCode::AttemptLostAsChildProcessEnded
+        }
+        perennial_core::catalog::BuiltInCode::AttemptLostAfterBodyReturned => {
+            BuiltInCode::AttemptLostAfterBodyReturned
+        }
+        perennial_core::catalog::BuiltInCode::AttemptLostClientDefect => {
+            BuiltInCode::AttemptLostClientDefect
+        }
         perennial_core::catalog::BuiltInCode::NeighbourBlockedLoop => {
             BuiltInCode::NeighbourBlockedLoop
         }
@@ -1166,6 +1193,7 @@ pub(crate) fn built_in_code_of_core(value: perennial_core::catalog::BuiltInCode)
         perennial_core::catalog::BuiltInCode::ResultRefusedByDatabase => {
             BuiltInCode::ResultRefusedByDatabase
         }
+        perennial_core::catalog::BuiltInCode::ResultEncodeRaised => BuiltInCode::ResultEncodeRaised,
         perennial_core::catalog::BuiltInCode::TaskCancelled => BuiltInCode::TaskCancelled,
         perennial_core::catalog::BuiltInCode::ValueTooLargeToRecord => {
             BuiltInCode::ValueTooLargeToRecord
@@ -3409,6 +3437,10 @@ pub(crate) fn reason_code_to_core(
         ReasonCode::AttemptLostSeatDefect => None,
         ReasonCode::AttemptLostSeatStartTimedOut => None,
         ReasonCode::AttemptLostSeatStartFailed => None,
+        ReasonCode::AttemptLostBeforeBodyStart => None,
+        ReasonCode::AttemptLostAsChildProcessEnded => None,
+        ReasonCode::AttemptLostAfterBodyReturned => None,
+        ReasonCode::AttemptLostClientDefect => None,
         ReasonCode::NeighbourBlockedLoop => None,
         ReasonCode::NeighbourStuck => None,
         ReasonCode::TaskBlockedEventLoop => None,
@@ -3421,6 +3453,7 @@ pub(crate) fn reason_code_to_core(
         ReasonCode::WorkerResolutionError => None,
         ReasonCode::ResultRefusedByValueCodec => None,
         ReasonCode::ResultRefusedByDatabase => None,
+        ReasonCode::ResultEncodeRaised => None,
         ReasonCode::TaskCancelled => None,
         ReasonCode::ValueTooLargeToRecord => None,
         ReasonCode::ValueTooLargeToPublish => None,

@@ -8,6 +8,7 @@ import {
   Definitions,
   Duration,
   Once,
+  RunDeadline,
   TestRuntime,
   defineDurableFunction,
   defineSignal,
@@ -28,7 +29,7 @@ const waiting = defineDurableFunction({
   input: h.object({ n: h.int() }),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   signals: [nudge],
 });
 

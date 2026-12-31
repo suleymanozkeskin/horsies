@@ -62,6 +62,7 @@ import {
   implement,
   ok,
   Retention,
+  RunDeadline,
   type WorkflowResult,
 } from "perennial-engine";
 
@@ -101,7 +102,7 @@ export const checkout = defineDurableFunction({
   output: h.object({ receiptId: h.string(), totalCents: h.int(), startedAt: h.instant(), approvedBy: h.string() }),
   errors: CHECKOUT_ERRORS,
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: Retention.days(1),
   signals: [approved],
   published: [STAGE],
@@ -231,7 +232,7 @@ receipt total: 600 approved by: ada
 declared error OUT_OF_STOCK for xylophone
 ```
 
-- `defineDurableFunction` takes `name`, `version`, `input`, `output`, `execution` and `deadline` as required fields. `deadline: null` is the written choice for no deadline.
+- `defineDurableFunction` takes `name`, `version`, `input`, `output`, `execution` and `deadline` as required fields. The deadline is `RunDeadline.after(duration)` or `RunDeadline.NO_DEADLINE`.
 - `errors` lists the declared errors of the function. The body returns one as `err(OutOfStock({ sku }))`. The caller of `app.wait` gets it as a value with `kind: "OUT_OF_STOCK"`.
 - `implement(definition, body)` gives the body. The `Definitions` of a process lists the implementations.
 - `app.wait(run, ...)` answers `COMPLETED`, a declared error of the function, `NOT_COMPLETED`, `STILL_OPEN` or `NOT_READ`. See [Retrieving Results](/perennial/typescript/tasks/retrieving-results/).
@@ -426,7 +427,7 @@ A database step writes your own tables and the record of the step in one transac
 
 <!-- ts-check: alone -->
 ```ts
-import { Duration, defineDatabaseStepTask, defineDurableFunction, defineTask, h, implement, ok } from "perennial-engine";
+import { Duration, defineDatabaseStepTask, defineDurableFunction, defineTask, h, implement, ok, RunDeadline } from "perennial-engine";
 import type { DatabaseStepResult, TaskResult, WorkflowResult } from "perennial-engine";
 
 const Payment = h.object({ orderId: h.string(), cents: h.int() });
@@ -470,7 +471,7 @@ const takePayment = defineDurableFunction({
   input: Payment,
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
 });
 
 export const takePaymentBody = implement(takePayment, async (ctx, input): Promise<WorkflowResult<string>> => {
@@ -599,7 +600,7 @@ A **patch** is a named change inside a version. `await ctx.patchApplies(PATCH)` 
 `workflow_v2.ts` declares the second version of `checkout` with a patch:
 
 ```ts title="workflow_v2.ts"
-import { defineDurableFunction, Duration, err, h, implement, ok, Patch, Retention, type WorkflowResult } from "perennial-engine";
+import { defineDurableFunction, Duration, err, h, implement, ok, Patch, Retention, RunDeadline, type WorkflowResult } from "perennial-engine";
 
 import { checkStock, priceItem } from "./tasks.ts";
 import {
@@ -624,7 +625,7 @@ export const checkoutV2 = defineDurableFunction({
   output: h.object({ receiptId: h.string(), totalCents: h.int(), startedAt: h.instant(), approvedBy: h.string() }),
   errors: [OutOfStock, NotApproved, PricingTimedOut],
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: Retention.days(1),
   signals: [approved],
   published: [STAGE],
@@ -745,7 +746,7 @@ After a move, make the typed ref from the definition of the target version: `che
 | Items of `startSteps` | 1 to 10,000 |
 | Calls in one segment | `maxStepsPerSegment`, 1 to 10,000, default 1,000 |
 | `endHooks` of a definition | 0 to 8 (see [End Hooks](/perennial/typescript/concepts/workflows/workflow-api/#end-hooks)) |
-| `deadline` | A `Duration`, or `null` as a written choice for no deadline. A definition with a `WAIT` run limit needs a finite deadline. |
+| `deadline` | `RunDeadline.after(duration)` or `RunDeadline.NO_DEADLINE`. A definition with a `WAIT` run limit needs a finite deadline. |
 
 ## Next Steps
 

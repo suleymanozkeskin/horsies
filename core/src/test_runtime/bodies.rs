@@ -43,7 +43,7 @@ use perennial_core_model::catalog::BuiltInCode;
 use perennial_core_model::core::codec::JsonText;
 use perennial_core_model::core::task::lineage::{AttemptOrigin, RerunEpoch};
 use perennial_core_model::core::task::{
-    AsyncTaskFn, AttemptPlace, BlockingTaskFn, BuiltInTaskCode, FencingToken, OperationalCode,
+    AsyncTaskFn, AttemptPlace, BlockingTaskFn, BuiltInTaskCode, ClientEnd, FencingToken,
     RawTaskResult, RegisteredTask, ResultBlocks, TaskAttempt, TaskError, TestRunPlace,
 };
 use perennial_core_model::events::AttemptNumber;
@@ -301,8 +301,9 @@ async fn on_another_thread(
     match thread.await.map_err(tokio::task::JoinError::try_into_panic) {
         Ok(result) => raw_result_of(result),
         Err(Ok(panic)) => std::panic::resume_unwind(panic),
-        Err(Err(not_run)) => RawTaskResult::Err(TaskError::built_in(
-            OperationalCode::UnhandledException,
+        // A blocking thread is never cancelled once it runs: the runtime ended before it began.
+        Err(Err(not_run)) => RawTaskResult::Err(TaskError::of_client_end(
+            ClientEnd::BeforeBodyStart,
             format!("the thread of a blocking stand-in ended with no result: {not_run}"),
         )),
     }
@@ -443,7 +444,13 @@ impl DatabaseStepBody for OverridableDatabaseStep {
                     "the app registers no body for the database step `{}`",
                     self.task_name
                 );
-                Box::pin(async move { Err(DatabaseStepBodyError::Unhandled(message)) })
+                // The worker serves only a step that the app registered: no body ran.
+                Box::pin(async move {
+                    Err(DatabaseStepBodyError::ClientEnd {
+                        end: ClientEnd::ClientDefect,
+                        message,
+                    })
+                })
             }
         }
     }

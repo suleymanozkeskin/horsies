@@ -933,6 +933,7 @@ mod tests {
         TEST_SETTLE_SPAN,
     };
     use perennial_core_store::history::commands::CoverageOptions;
+    use perennial_core_store::test_support::registries::registration_of;
     use perennial_core_store::test_support::TestDatabase;
 
     use perennial_core_model::catalog::WorkflowRunState;
@@ -1925,7 +1926,7 @@ mod tests {
             pool,
             StatementLog::Off,
             &ClaimWakeUpsRequest {
-                worker_id: wf.worker_id,
+                registration: registration_of(pool, wf.worker_id).await,
                 routes: vec![WakeUpClaimRouteInput {
                     route_id: wf.route_id,
                     workflow_version_id: wf.version_id,

@@ -166,6 +166,8 @@ async def l55_capped(attempt: perennial.AsyncAttempt, payload: dict[str, Any]) -
             perennial.BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
             perennial.BuiltInCode.ATTEMPT_LOST_SEAT_START_TIMED_OUT,
             perennial.BuiltInCode.ATTEMPT_LOST_SEAT_START_FAILED,
+            perennial.BuiltInCode.ATTEMPT_LOST_BEFORE_BODY_START,
+            perennial.BuiltInCode.ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED,
             perennial.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
             perennial.BuiltInCode.NEIGHBOUR_STUCK,
         ),
@@ -209,7 +211,7 @@ _L26_CHECK_INPUT = L26PairInput(run_id='check', wf_label='check', step_b_gate=''
     'fault_l26_pair',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=15),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=15)),
     check_inputs=(_L26_CHECK_INPUT,),
 )
 def fault_l26_pair(g: perennial.GraphBuilder, value: L26PairInput) -> perennial.GraphEnd[str]:
@@ -258,7 +260,7 @@ _L24_CHECK_INPUT = L24DiamondInput(run_id='check', wf_label='check', step_a_gate
     'fault_l24_diamond',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=15),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=15)),
     check_inputs=(_L24_CHECK_INPUT,),
 )
 def fault_l24_diamond(g: perennial.GraphBuilder, value: L24DiamondInput) -> perennial.GraphEnd[str]:
@@ -322,7 +324,7 @@ class L55StepInput:
     'fault_l55_one_step',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=15),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=15)),
     check_inputs=(L55StepInput(run_id='check', label='check', gate='check'),),
 )
 def fault_l55_one_step(g: perennial.GraphBuilder, value: L55StepInput) -> perennial.GraphEnd[str]:
@@ -335,7 +337,7 @@ def fault_l55_one_step(g: perennial.GraphBuilder, value: L55StepInput) -> perenn
     'fault_l55_inline_step',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=None,
+    deadline=perennial.RunDeadline.NO_DEADLINE,
     other_targets=(l55_inline,),
 )
 async def fault_l55_inline_step(ctx: perennial.AsyncWorkflowContext, value: L55StepInput) -> perennial.WorkflowResult[str]:
@@ -368,7 +370,7 @@ RELEASE_WINDOW: Final = timedelta(hours=1)
 
 
 @perennial.durable_function(
-    'fault_waits_for_release', version=1, execution=perennial.Execution.SHARED, deadline=None, signals=(FaultRelease,),
+    'fault_waits_for_release', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE, signals=(FaultRelease,),
 )
 async def fault_waits_for_release(
     ctx: perennial.AsyncWorkflowContext, value: WaitForReleaseInput,

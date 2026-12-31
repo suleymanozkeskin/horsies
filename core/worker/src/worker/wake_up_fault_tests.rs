@@ -56,6 +56,7 @@ use perennial_core_store::broker::pools::session_core_pool_for_test_url_with_tim
 use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 use perennial_core_store::history::identity::uuid7::mint_workflow_id;
 use perennial_core_store::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::workflow_engine::graph_runtime::GraphTimerTarget;
 use perennial_core_store::workflow_engine::signals::{
     prepare_signal, send_signal, wait_for_reply, ReplyWaitAnswer, SentSignalRef, SignalDedup,
@@ -212,7 +213,7 @@ async fn claim_one(h: &GraphTestHarness, workflow: &str) -> BeginWakeUpRequest {
         &h.pool,
         StatementLog::Off,
         &ClaimWakeUpsRequest {
-            worker_id: h.ids.worker_id,
+            registration: registration_of(&h.pool, h.ids.worker_id).await,
             routes,
             limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             runs_held_by_worker: Vec::new(),

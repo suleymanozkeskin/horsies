@@ -21,7 +21,8 @@ use crate::broker::registries::register_worker;
 use crate::broker::terminalization::{end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem};
 use crate::feed::packed::decode_group;
 use crate::history::enqueue::TaskSendItem;
-use crate::test_support::isolation::until_a_session_waits_for_a_lock;
+use crate::test_support::isolation::{until_a_session_waits_for_a_lock, until_sessions_wait};
+use crate::test_support::registries::registration_of;
 use crate::test_support::registries::{empty_request, queued_task, uncapped_queue};
 use crate::test_support::round_trip_ceilings::send_item;
 use crate::test_support::sql;
@@ -30,7 +31,7 @@ use perennial_core_db::db::{CheckoutClass, IsolationLevel};
 
 use perennial_core_model::catalog::{AttemptEndedBy, SeatEndCode};
 use perennial_core_model::core::config::bounded::ClaimLimit;
-use perennial_core_model::core::declarations::SuspectedTasks;
+use perennial_core_model::core::declarations::{QueueDeclaration, SuspectedTasks};
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::events::feed_codes::FeedEventKind;
 
@@ -164,7 +165,7 @@ impl Shared {
 
     async fn claim(&self, route: ClaimRouteInput, limit: u32) -> Vec<ClaimedAttempt> {
         let request = ClaimAttemptsRequest {
-            worker_id: self.fx.ids.worker_id,
+            registration: registration_of(&self.fx.core, self.fx.ids.worker_id).await,
             routes: vec![route],
             limit: ClaimLimit::from_constant(limit),
             lease: Duration::from_secs(60),
@@ -233,6 +234,12 @@ impl Shared {
         until_a_session_waits_for_a_lock(&observer).await;
     }
 
+    /// Waits until `count` sessions of this database wait for a lock.
+    async fn until_waiting(&self, count: i64) {
+        let observer = crate::test_support::connect(self.fx.pool.url()).await;
+        until_sessions_wait(&observer, count).await;
+    }
+
     /// One run of the task is moved to the isolated route and claimed there.
     async fn one_attempt_alone(&self) -> ClaimedAttempt {
         self.send(1).await;
@@ -253,6 +260,11 @@ impl Shared {
             claimed.task_run_id
         ))
         .await;
+        self.end_begun(claimed, end).await;
+    }
+
+    /// Ends the begun attempt `claimed` as `end` says.
+    async fn end_begun(&self, claimed: &ClaimedAttempt, end: End) {
         let facts = end.facts();
         let status: String = sql::query_scalar(
             "SELECT write_status FROM perennial.perennial_end_task_run( \
@@ -1020,4 +1032,55 @@ async fn the_ends_of_a_begin_batch_lock_the_task_names_in_the_order_of_their_ids
         .await
         .expect("the entries");
     assert_eq!(left, 0, "both ended");
+}
+
+/// A deploy adds a cap to a queue while an attempt of it that was sent alone ends. The end
+/// deletes the entry of the attempt and then locks the task name. A registration that locked
+/// the task names before the running entries would hold the name and wait for the entry: a
+/// deadlock.
+#[tokio::test]
+async fn a_registration_that_makes_a_pool_waits_for_no_task_name_that_an_end_needs() {
+    let shared = Shared::new().await;
+    shared.incident().await;
+    let alone = shared.one_attempt_alone().await;
+    let mut request = empty_request("a-new-cap");
+    request.queues.push(QueueDeclaration {
+        permit_limit: Some(4),
+        ..uncapped_queue("default", 50)
+    });
+    request.cluster_settings.suspected_tasks = SuspectedTasks::KeepShared;
+    let mut holder = crate::test_support::connect(shared.fx.pool.url()).await;
+    let holder = holder.transaction().await.expect("a transaction");
+    let _held = holder
+        .execute(
+            "SELECT 1 FROM perennial.perennial_task_names WHERE name = $1 FOR NO KEY UPDATE",
+            &[&TASK],
+        )
+        .await
+        .expect("the task name");
+    // The first statement of the end does not wait: the attempt begins.
+    shared
+        .execute(&format!(
+            "UPDATE perennial.perennial_attempt_queue SET state = 3, begun_at = claimed_at \
+             WHERE task_run_id = '{}'",
+            alone.task_run_id
+        ))
+        .await;
+
+    let registration = async {
+        let mut client = crate::test_support::connect(shared.fx.pool.url()).await;
+        register_worker(&mut client, &request).await
+    };
+    let end = async {
+        shared.until_waiting(1).await;
+        shared.end_begun(&alone, End::Body).await;
+    };
+    let release = async {
+        shared.until_waiting(2).await;
+        holder.commit().await.expect("the release");
+    };
+    let (registered, (), ()) = tokio::join!(registration, end, release);
+
+    let registered = registered.expect("the registration");
+    assert_eq!(registered.queue_permit_pools.len(), 1);
 }

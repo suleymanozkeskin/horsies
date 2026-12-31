@@ -11,6 +11,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::test_support::registries::registration_of;
 use crate::test_support::round_trip_ceilings::{counted, counted_named, send_item, within, LOG};
 
 use std::time::Duration;
@@ -27,6 +28,7 @@ use crate::broker::claims::{
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::owed_notices::PumpPool;
 
+use crate::broker::registries::WorkerRegistration;
 use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
 };
@@ -63,9 +65,9 @@ async fn route_of(fx: &TaskSendFixture, queue: &str, priority: i16) -> ClaimRout
     }
 }
 
-fn claim_one(worker_id: i32, route: ClaimRouteInput) -> ClaimAttemptsRequest {
+fn claim_one(registration: WorkerRegistration, route: ClaimRouteInput) -> ClaimAttemptsRequest {
     ClaimAttemptsRequest {
-        worker_id,
+        registration,
         routes: vec![route],
         limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         lease: Duration::from_secs(60),
@@ -75,7 +77,8 @@ fn claim_one(worker_id: i32, route: ClaimRouteInput) -> ClaimAttemptsRequest {
 }
 
 async fn claim_one_of(fx: &TaskSendFixture, route: ClaimRouteInput) -> ClaimedAttempt {
-    let claimed = claim_attempts(&fx.core, LOG, &claim_one(fx.ids.worker_id, route))
+    let registration = registration_of(&fx.core, fx.ids.worker_id).await;
+    let claimed = claim_attempts(&fx.core, LOG, &claim_one(registration, route))
         .await
         .expect("claim");
     claimed.claimed.into_iter().next().expect("one row due")
@@ -119,9 +122,10 @@ async fn an_uncapped_claim_stays_within_its_ceiling() {
     let _warm_a = send_item(&fx, &item).await;
     let _warm_b = claim_one_of(&fx, route).await;
     let _due = send_item(&fx, &item).await;
+    let registration = registration_of(&fx.core, fx.ids.worker_id).await;
     let (count, claimed) = counted(
         &fx.core,
-        claim_attempts(&fx.core, LOG, &claim_one(fx.ids.worker_id, route)),
+        claim_attempts(&fx.core, LOG, &claim_one(registration, route)),
     )
     .await;
     assert_eq!(claimed.expect("claim").claimed.len(), 1);
@@ -136,9 +140,10 @@ async fn a_claim_on_one_capped_pool_stays_within_its_ceiling() {
     let _warm_a = send_item(&fx, &item).await;
     let _warm_b = claim_one_of(&fx, route).await;
     let _due = send_item(&fx, &item).await;
+    let registration = registration_of(&fx.core, fx.ids.worker_id).await;
     let (count, claimed) = counted(
         &fx.core,
-        claim_attempts(&fx.core, LOG, &claim_one(fx.ids.worker_id, route)),
+        claim_attempts(&fx.core, LOG, &claim_one(registration, route)),
     )
     .await;
     assert_eq!(claimed.expect("claim").claimed.len(), 1);
@@ -316,9 +321,10 @@ async fn a_batch_with_no_workflow_step_runs_no_workflow_lock_and_no_workflow_sta
     let route = route_of(&fx, "default", 50).await;
     let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
     let _ = send_item(&fx, &item).await;
+    let registration = registration_of(&fx.core, fx.ids.worker_id).await;
     let (_, claim_names, claimed) = counted_named(
         &fx.core,
-        claim_attempts(&fx.core, LOG, &claim_one(fx.ids.worker_id, route)),
+        claim_attempts(&fx.core, LOG, &claim_one(registration, route)),
     )
     .await;
     let attempt = claimed
@@ -390,7 +396,8 @@ async fn an_autocommit_claim_commits_with_synchronous_commit_off() {
         vec!["on".to_owned()],
         "the control commits on"
     );
-    let claimed = claim_attempts(&fx.core, LOG, &claim_one(fx.ids.worker_id, route))
+    let registration = registration_of(&fx.core, fx.ids.worker_id).await;
+    let claimed = claim_attempts(&fx.core, LOG, &claim_one(registration, route))
         .await
         .expect("claim");
     assert_eq!(claimed.claimed.len(), 1);

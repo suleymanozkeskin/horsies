@@ -38,6 +38,7 @@ use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::NoticeDrain;
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::expiry_and_orphans::run_lease_expiry_pass;
+use perennial_core_store::test_support::registries::registration_of;
 
 /// A queue with a cap of its own.
 const CAPPED_QUEUE: &str = "capped";
@@ -131,7 +132,7 @@ pub(super) async fn locked_stripes(client: &Client) -> i64 {
 /// Claims one due attempt as the claim pass does, and does not begin it.
 pub(super) async fn claim_one_attempt(h: &GraphTestHarness) -> ClaimedAttempt {
     let request = ClaimAttemptsRequest {
-        worker_id: h.ids.worker_id,
+        registration: registration_of(&h.pool, h.ids.worker_id).await,
         routes: h.all_attempt_routes(),
         limit: ClaimLimit::from_constant(1),
         lease: Duration::from_secs(60),

@@ -8,7 +8,7 @@ tags: [migration, 0.10.0, breaking-changes, database]
 
 # Migrating to 0.10.0
 
-0.10.0 needs a new database. It does not upgrade a database that 0.9.0 installed, and the runs, results, history and operator-made schedules of 0.9.0 do not move to it. 0.10.0 can run on its new database beside 0.9.0 on the old one, so the upgrade needs no full stop: see [Upgrade Order](#upgrade-order). Your definitions keep their form, except the two limits in bytes: see [The Limit of a Stored Value](#the-limit-of-a-stored-value) and [The Names of the Limits in Bytes](#the-names-of-the-limits-in-bytes). The check of 0.10.0 also refuses some definitions that 0.9.0 took: see [Definitions That the Check Now Refuses](#definitions-that-the-check-now-refuses).
+0.10.0 needs a new database. It does not upgrade a database that 0.9.0 installed, and the runs, results, history and operator-made schedules of 0.9.0 do not move to it. 0.10.0 can run on its new database beside 0.9.0 on the old one, so the upgrade needs no full stop: see [Upgrade Order](#upgrade-order). Your definitions keep their form, except the deadline of a workflow (see [The Deadline of a Workflow](#the-deadline-of-a-workflow)) and the two limits in bytes: see [The Limit of a Stored Value](#the-limit-of-a-stored-value) and [The Names of the Limits in Bytes](#the-names-of-the-limits-in-bytes). The check of 0.10.0 also refuses some definitions that 0.9.0 took: see [Definitions That the Check Now Refuses](#definitions-that-the-check-now-refuses).
 
 To see which release installed a database, read its migration chain:
 
@@ -23,6 +23,7 @@ A database of 0.9.0 holds the version 1. A database of 0.10.0 holds the version 
 1. Change the code for 0.10.0 while 0.9.0 still runs, and check it:
    - Change the range of the package: `perennial-engine~=0.10.0` in Python, `"~0.10.0"` in TypeScript and Rust.
    - Write the two limits in bytes with their new names. See [The Limit of a Stored Value](#the-limit-of-a-stored-value) and [The Names of the Limits in Bytes](#the-names-of-the-limits-in-bytes).
+   - Write the deadline of each workflow with `RunDeadline`. See [The Deadline of a Workflow](#the-deadline-of-a-workflow).
    - Give each mount of the web UI its `access`. See [The Access of the Web UI](#the-access-of-the-web-ui).
    - Add the new codes where your code lists every built-in code, every wake-up end code, every deployment code, every call name or every check problem code, and the new event where it lists every feed event. See [The New Codes](#the-new-codes).
    - Run `perennial check` with 0.10.0 on your definitions, for example in CI. It needs no database. It refuses what `create` of 0.10.0 refuses, so a definition that 0.10.0 does not take shows before you move to 0.10.0. See [Definitions That the Check Now Refuses](#definitions-that-the-check-now-refuses).
@@ -90,6 +91,23 @@ The wake-up end code `NOT_HELD_BY_WORKER` says the same of a turn of a workflow 
 - **A match over every built-in code needs the case `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`** (Rust: `BuiltInCode::AttemptPassedChildMemoryLimit`). A match over every wake-up end code needs `MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS`, and a match over the cause of a task that runs alone needs `PASSED_MEMORY_LIMIT_ALONE` (Python: `PassedMemoryLimitAlone`; Rust: `RunsAloneCause::PassedMemoryLimitAlone` and `TaskPlacementCause::PassedMemoryLimitAlone`).
 - **`PROCESS_LOSS_CODES` does not hold the new code.** A policy that retries a run after a memory limit names it, beside `PROCESS_LOSS_CODES`; the check refuses it without them (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`). The next attempt runs alone in an isolated child.
 - **`PROCESS_LOSS_CODES` now retries the runs of a defect of Perennial**, because `ATTEMPT_LOST_SEAT_DEFECT` is in the set. In 0.9.0 they ended as a crash, which the set does not hold. A body that ran before the defect runs again: give each outside effect the operation key of the attempt.
+
+### The End of an Attempt That the Client Ends
+
+0.9.0 ended an attempt with `UNHANDLED_EXCEPTION` also when the client, and not the body, ended it. 0.10.0 gives each such cause its own code:
+
+| Cause | 0.10.0 | In `PROCESS_LOSS_CODES` |
+|-------|--------|-------------------------|
+| No body ran: the runtime of the client process was ending, or the run could not be handed to the body | `ATTEMPT_LOST_BEFORE_BODY_START` | yes |
+| The child process ended while the body ran: the body may have run in part | `ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED` | yes |
+| The body returned, and its result was lost before it went out | `ATTEMPT_LOST_AFTER_BODY_RETURNED` | no |
+| The body returned, and the encode of its value raised | `RESULT_ENCODE_RAISED` | no |
+| A defect of the client or its bridge | `ATTEMPT_LOST_CLIENT_DEFECT` | no |
+
+- **A match over every built-in code needs the new cases.**
+- **A policy with `PROCESS_LOSS_CODES` retries the first two causes.** A body that ran in part runs again: give each outside effect the operation key of the attempt.
+- **A policy with `UNHANDLED_EXCEPTION` no longer retries these causes.** Name the codes that the policy must retry.
+- **A Python or TypeScript database step whose connection is lost runs again**, as in Rust. In 0.9.0 it ended `UNHANDLED_EXCEPTION` when the body did not catch the error of the loss.
 
 ### The Deployment Code of a Database of an Older Release
 
@@ -160,6 +178,23 @@ A limit in a unit names its unit. A limit of a count, such as `Cap.at_most(n)`, 
 
 The meaning of the limit does not change.
 
+## The Deadline of a Workflow
+
+A definition names the kind of its deadline, in the same words in the three clients:
+
+| Client | 0.9.0 | 0.10.0 |
+| --- | --- | --- |
+| Python, a definition | `deadline=timedelta(hours=1)` | `deadline=RunDeadline.after(timedelta(hours=1))` |
+| Python, a definition with none | `deadline=None` | `deadline=RunDeadline.NO_DEADLINE` |
+| TypeScript, a definition | `deadline: Duration.hours(1)` | `deadline: RunDeadline.after(Duration.hours(1))` |
+| TypeScript, a definition with none | `deadline: null` | `deadline: RunDeadline.NO_DEADLINE` |
+| Rust, a definition | `RunDeadline::After(length)`, `RunDeadline::NoDeadline` | the same |
+| Rust, a start | `call.deadline(RunDeadline::After(length))` | `call.deadline(length)` |
+
+- A start takes a length, or nothing. With nothing, the run has the deadline of its version.
+- In Python, leave `deadline` out of a start where you wrote `deadline=None`. The value `None` is refused: it gave the deadline of the version, and could be read as no deadline.
+- No start can ask for no deadline. A Rust program that wrote `.deadline(RunDeadline::NoDeadline)` declares the workflow with `RunDeadline::NoDeadline` instead.
+
 ## The Access of the Web UI
 
 In 0.9.0 the web UI served every request that reached it. In 0.10.0 the mount needs the argument `access`. A mount without it does not compile in Rust and TypeScript, and fails where it is made in Python and in JavaScript.
@@ -173,7 +208,7 @@ In 0.9.0 the web UI served every request that reached it. In 0.10.0 the mount ne
 Choose the value of `access` by what stands in front of the mount today:
 
 - **Your server checks the callers before the mount, or only trusted callers reach it.** Keep that check, and open the mount under the host names of the page: `WebAccess.open_to_every_caller(hosts=["ops.example.com"])` in Python, `WebAccess.openToEveryCaller({ hosts: ["ops.example.com"] })` in TypeScript, `WebAccess::open_to_every_caller(["ops.example.com"])` in Rust. List each name that a browser, a proxy or a scraper of `/metrics` puts in `Host`, with no port. A request with another host gets 421 `HOST_NOT_SERVED`.
-- **Nothing checks the callers.** Give a rule: `WebAccess.checked_by(rule)` in Python, `WebAccess.checkedBy(rule)` in TypeScript, `WebAccess::checked_by(rule)` in Rust. It gives `NO_ACCESS`, `VIEW` or `VIEW_AND_COMMAND` from the headers of the request.
+- **Nothing checks the callers.** Give a rule: `WebAccess.checked_by(rule)` in Python, `WebAccess.checkedBy(rule)` in TypeScript, `WebAccess::checked_by(rule)` in Rust. It gives `NO_ACCESS`, `VIEW` or `VIEW_AND_COMMAND` from the headers of the request, or a failure with its cause when it cannot decide.
 
 See Web UI Mount for [Python](/perennial/monitoring/web-ui-mount/#who-reaches-the-web-ui), [TypeScript](/perennial/typescript/monitoring/web-ui-mount/#who-reaches-the-web-ui) and [Rust](/perennial/rust/monitoring/web-ui-mount/#who-reaches-the-web-ui).
 

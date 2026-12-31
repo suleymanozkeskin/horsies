@@ -15,6 +15,7 @@ import {
   defineGraph,
   defineTask,
   implement,
+  RunDeadline,
 } from "../../perennial/src/index.ts";
 import {
   QUEUE_ATTRIBUTE,
@@ -171,7 +172,7 @@ const Order = defineGraph({
   output: h.int(),
   execution: "SHARED_ASYNC",
   queue: Payments,
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
 });
 

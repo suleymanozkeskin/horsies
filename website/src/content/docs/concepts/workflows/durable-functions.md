@@ -92,7 +92,7 @@ async def check_stock(attempt: AsyncAttempt, input: str) -> TaskResult[bool]:
     "checkout",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     signals=(Approved,),
     published=(STAGE,),
 )
@@ -362,7 +362,7 @@ A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`Ch
     "settle_order",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
 )
 async def settle_order(ctx: AsyncWorkflowContext, order: Order) -> WorkflowResult[Receipt, OrderError]:
     picked = pick_card_task(order)
@@ -494,7 +494,7 @@ async def record_payment(tx: AsyncCallerTransaction, input: Payment) -> Database
     "take_payment",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
 )
 async def take_payment(ctx: AsyncWorkflowContext, input: Payment) -> WorkflowResult[str]:
     match await ctx.run_database_step(record_payment, input):
@@ -639,7 +639,7 @@ FASTER_PRICING = Patch("faster-pricing")
     "checkout",
     version=2,
     execution=Execution.SHARED,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     signals=(Approved,),
     published=(STAGE,),
     patches=(FASTER_PRICING,),
@@ -661,7 +661,7 @@ async def checkout_v2(ctx: AsyncWorkflowContext, input: CheckoutInput) -> Workfl
 | Items of `start_steps` | 1 to 10,000 |
 | Calls in one segment | `max_steps_per_segment`, 1 to 10,000, default 1,000 |
 | `end_hooks` of a definition | 0 to 8 |
-| `deadline` | A `timedelta`, or `None` as a written choice for no deadline. A definition with a `WhenFull.WAIT` run limit needs a finite deadline. |
+| `deadline` | `RunDeadline.after(timedelta)` or `RunDeadline.NO_DEADLINE`. A definition with a `WhenFull.WAIT` run limit needs a finite deadline. |
 
 ## Next Steps
 

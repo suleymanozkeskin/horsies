@@ -147,6 +147,9 @@ marked **Breaking** below.
   argument `access`; 0.9.0 served every request. `WebAccess.checked_by(rule)` asks
   an async rule of the app for each read and each command, and the rule gives
   `NO_ACCESS`, `VIEW` or `VIEW_AND_COMMAND`.
+  A rule that cannot decide gives `Err(AccessRuleFailed(cause))` (TypeScript
+  `err({ cause })`, Rust `Err(AccessRuleFailed { cause })`): the caller gets HTTP 503
+  and the new code `ACCESS_RULE_FAILED`, and only the log gets the cause.
   `WebAccess.open_to_every_caller(hosts=[...])` serves each caller under the host
   names that it lists, and answers another `Host` with HTTP 421 and the new code
   `HOST_NOT_SERVED`, so that a page of another site cannot read a web UI on
@@ -212,6 +215,16 @@ marked **Breaking** below.
   gauge above 60 s for 1 minute), and an alert or a dashboard of your own on the
   gauge, now also fire when the sequencer moves groups more slowly than they are
   written: the new meaning reports a fault that 0.9.0 hid.
+- **Breaking: the deadline of a workflow has one form in the three clients.** A
+  definition takes `RunDeadline.after(length)` or `RunDeadline.NO_DEADLINE`
+  (Python, TypeScript). `deadline=timedelta(...)`, `None`, a bare `Duration` and
+  `null` on a definition are refused. Rust keeps its enum `RunDeadline`.
+- **Breaking: no start can ask for no deadline.** A start takes a length, or
+  nothing for the deadline of its version. In Python, `deadline=None` on a start
+  is refused: it gave the deadline of the version, and could be read as no
+  deadline. In Rust, `.deadline(..)` of a call takes a `Duration`, before a
+  `RunDeadline`. So a run of a workflow with a `WAIT` run limit always has a
+  deadline.
 - **Breaking: `Cluster(stored_value_limit_bytes=n)` is now
   `Cluster(stored_value_limit=StoredValueLimit.at_most_bytes(n))`.** TypeScript:
   `storedValueLimitBytes: n` is now
@@ -333,6 +346,29 @@ marked **Breaking** below.
   record of the step and the answer of the context wire have a new form (`invalid_call`
   with `code`, `field` and `cause`), and a deferred call has the new cause
   `id_generation_failed`.
+- **Breaking: `UNHANDLED_EXCEPTION` names only an exception of the body.** The clients
+  gave it also when the client, and not the body, ended the attempt. Each such cause has
+  its own new built-in code now, a new member of `BuiltInCode` in the Python, TypeScript
+  and Rust clients:
+  - `ATTEMPT_LOST_BEFORE_BODY_START`: no body ran, because the runtime of the client
+    process was ending or the run could not be handed to the body;
+  - `ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED`: the child process ended while the body ran,
+    so the body may have run in part;
+  - `ATTEMPT_LOST_AFTER_BODY_RETURNED`: the body returned, and its result was lost;
+  - `RESULT_ENCODE_RAISED`: the body returned, and the encode of its value raised;
+  - `ATTEMPT_LOST_CLIENT_DEFECT`: a defect of the client or its bridge, for example an
+    answer of a shape that the bridge cannot read, or a body end that claims a code of
+    the core.
+
+  Two behaviour changes follow. **`PROCESS_LOSS_CODES` now holds
+  `ATTEMPT_LOST_BEFORE_BODY_START` and `ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED`**, so a
+  policy with that set retries an attempt lost before its body started and an attempt
+  lost as its child process ended. **`Retry.on(UNHANDLED_EXCEPTION)` no longer retries
+  the causes of the client and of the engine**: a policy names their codes itself. In a
+  Python or TypeScript database step, a lost connection now loses the transaction, and
+  the step runs again, as in Rust; it ended `UNHANDLED_EXCEPTION` when the body did not
+  catch the error of the loss. A match over every member of `BuiltInCode` needs the new
+  cases.
 - **Breaking: the end of a child process that ends itself is read by its exit code.** A
   run alone in a fresh child ended `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, blamed, for every
   death of the child. Now:
@@ -365,6 +401,19 @@ marked **Breaking** below.
   an inline step or a database step whose body runs gives
   `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN` with its workflow run, as for every other step;
   it gave `RUN_NOT_FOUND`. 0.9.0 has these faults.
+- **A worker start that adds a cap to a queue or to the cluster can no longer
+  deadlock with running work.** The registration locked the task names before the
+  running attempts of the queue, and the attempts queue by queue. The end of an attempt
+  takes both in the other order, and an end batch takes its attempts by their ids, so
+  PostgreSQL could end one of the two transactions (`40P01`). The registration now
+  makes its new caps first, and locks the running attempts and wake-ups of all of them
+  in the order of their ids. A cap that is stored already changes last, as before.
+- **A worker registers again when PostgreSQL rolled its registration back for a
+  deadlock (`40P01`) or a serialization failure (`40001`).** Before, the start ended
+  with the exit code 4. The repeats follow the waits of the database connect at a
+  start: at most 16, with waits from 0.5 s to 30 s. Nothing of a rolled-back
+  registration is stored, so a repeat is safe. A registration whose reply was lost is
+  not repeated.
 - **The Python encoder reads no freed value when a time zone changes the object that it
   encodes.** The `tzinfo` of a `datetime` or `time` field can run code of its own that
   replaces or removes a later attribute of the same dataclass. The process could crash or
@@ -378,6 +427,9 @@ marked **Breaking** below.
   the work of the other. The worker with the lost registration now ends with exit code
   5 at its next beat, and its supervisor starts it again under a new number. Until that
   beat its beats, its releases and its stop leave the other process alone.
+  It also claims no task and no workflow wake-up under that number, and it does not
+  write its own declaration of queues, tasks and schedules over that of the other
+  process.
   The process that has the number now ends the work that the other one left under it.
 - **A worker that stops right after a failover gives back its lost wake-ups.** When
   the new primary did not have the end of a workflow wake-up, and the worker got its

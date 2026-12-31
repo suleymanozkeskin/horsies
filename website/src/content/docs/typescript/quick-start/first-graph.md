@@ -25,6 +25,7 @@ import {
   h,
   implement,
   ok,
+  RunDeadline,
   type TaskResult,
 } from "perennial-engine";
 
@@ -58,7 +59,7 @@ export const sumOfDoubles = defineGraph({
   input: h.object({ first: h.int(), second: h.int() }),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
 });
 
 export const sumOfDoublesBody = implement(sumOfDoubles, {
@@ -83,7 +84,7 @@ export const definitions = Definitions({
 });
 ```
 
-- `defineGraph` takes six required fields: `name`, `version`, `input`, `output`, `execution` and `deadline`. `deadline: null` is a written choice for no deadline. `version` is from 1 to 32,767.
+- `defineGraph` takes six required fields: `name`, `version`, `input`, `output`, `execution` and `deadline`. The deadline is `RunDeadline.after(duration)` or `RunDeadline.NO_DEADLINE`. `version` is from 1 to 32,767.
 - `implement(graph, { checkInputs, build })` gives the graph its builder. `build(g, input)` reads the input and declares the nodes on the graph builder `g`. It returns `g.end(...)`.
 - `g.task(nodeId, task, input)` adds a node that runs a task. The node id is unique in the graph. The type of the input is the input type of the task.
 - A node with no `waitsFor` is ready at once. Both `double` nodes run at the same time.
