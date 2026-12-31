@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { checkPages, COMPILERS, problemsOf } from "./check.ts";
 import type { Page } from "./pages.ts";
 import { programFiles } from "./program.ts";
+import { main, reportVerdict } from "./run.ts";
 
 const PAGE = "docs/typescript/page.md";
 
@@ -59,5 +63,75 @@ describe("checkPages: a live compile with each compiler", () => {
     const report = checkPages([page("docs/typescript/broken.md", "<!-- ts-check: skip -->\n```ts\n```\n")], []);
 
     expect(report).toEqual({ ok: false, error: { kind: "PagesRefused", errors: [{ page: "docs/typescript/broken.md", error: { kind: "SkipWithoutKind", line: 1 } }] } });
+  });
+});
+
+describe("reportVerdict and empty checks", () => {
+  test("nothingToCompile refuses when there are no pages or no checkable blocks", () => {
+    const noPages = checkPages([], []);
+
+    expect(noPages.ok && noPages.value.state).toBe("nothingToCompile");
+
+    if (!noPages.ok) {
+      throw new Error("expected nothingToCompile report");
+    }
+
+    expect(reportVerdict(noPages.value)).toBe("refused");
+
+    const noBlocks = checkPages([page("docs/typescript/empty.md", "No code.\n")], []);
+
+    expect(noBlocks.ok && noBlocks.value.state).toBe("nothingToCompile");
+
+    if (!noBlocks.ok) {
+      throw new Error("expected nothingToCompile report");
+    }
+
+    expect(reportVerdict(noBlocks.value)).toBe("refused");
+
+    const skippedPage = page("docs/typescript/skipped.md", "<!-- ts-check: skip partial -- no context -->\n```ts\nconst x = 1;\n```\n");
+    const allSkipped = checkPages([skippedPage], []);
+
+    expect(allSkipped.ok && allSkipped.value.state).toBe("nothingToCompile");
+
+    if (!allSkipped.ok) {
+      throw new Error("expected nothingToCompile report");
+    }
+
+    expect(reportVerdict(allSkipped.value)).toBe("refused");
+  });
+
+  test("main refuses when a required docs root has no pages", () => {
+    const repository = mkdtempSync(join(tmpdir(), "perennial-docs-run-test-"));
+
+    try {
+      mkdirSync(join(repository, "website/src/content/docs/typescript"), { recursive: true });
+      mkdirSync(join(repository, "clients/typescript/perennial/.agents/skills/perennial"), { recursive: true });
+      mkdirSync(join(repository, "clients/typescript/eslint-plugin"), { recursive: true });
+      writeFileSync(join(repository, "clients/typescript/perennial/.agents/skills/perennial/SKILL.md"), "```ts\nconst a = 1;\nexport { a };\n```\n");
+      writeFileSync(join(repository, "clients/typescript/perennial/README.md"), "No code.\n");
+      writeFileSync(join(repository, "clients/typescript/eslint-plugin/README.md"), "No code.\n");
+
+      expect(main(repository)).toBe("refused");
+    } finally {
+      rmSync(repository, { recursive: true, force: true });
+    }
+  });
+
+  test("main refuses when all pages have no checkable blocks", () => {
+    const repository = mkdtempSync(join(tmpdir(), "perennial-docs-run-test-"));
+
+    try {
+      mkdirSync(join(repository, "website/src/content/docs/typescript"), { recursive: true });
+      mkdirSync(join(repository, "clients/typescript/perennial/.agents/skills/perennial"), { recursive: true });
+      mkdirSync(join(repository, "clients/typescript/eslint-plugin"), { recursive: true });
+      writeFileSync(join(repository, "website/src/content/docs/typescript/index.md"), "No code.\n");
+      writeFileSync(join(repository, "clients/typescript/perennial/.agents/skills/perennial/SKILL.md"), "No code.\n");
+      writeFileSync(join(repository, "clients/typescript/perennial/README.md"), "No code.\n");
+      writeFileSync(join(repository, "clients/typescript/eslint-plugin/README.md"), "No code.\n");
+
+      expect(main(repository)).toBe("refused");
+    } finally {
+      rmSync(repository, { recursive: true, force: true });
+    }
   });
 });

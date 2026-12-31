@@ -46,7 +46,7 @@ import sys
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Final, Generic, TypeVar, assert_never
+from typing import Final, Generic, TypeVar, assert_never, final
 
 T = TypeVar('T')
 E = TypeVar('E')
@@ -178,6 +178,34 @@ class UnreadablePage:
         return f'{self.page}: page not read ({self.cause})'
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class MissingDocRoot:
+    root: Path
+
+    def message(self) -> str:
+        return f'{self.root.as_posix()}: docs root folder is missing'
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class NoPagesFound:
+    roots: tuple[Path, ...]
+
+    def message(self) -> str:
+        joined = ', '.join(root.as_posix() for root in self.roots)
+        return f'no docs pages found under {joined}'
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class NoBlocksFound:
+    page_count: int
+
+    def message(self) -> str:
+        return f'no checkable python blocks found across {self.page_count} pages'
+
+
 ExtractError = (
     UnknownMarker
     | SkipWithoutKind
@@ -186,6 +214,9 @@ ExtractError = (
     | UnclosedFence
     | UnparsableBlock
     | UnreadablePage
+    | MissingDocRoot
+    | NoPagesFound
+    | NoBlocksFound
 )
 
 
@@ -199,6 +230,9 @@ def describe_error(error: ExtractError) -> str:
             | UnclosedFence()
             | UnparsableBlock()
             | UnreadablePage()
+            | MissingDocRoot()
+            | NoPagesFound()
+            | NoBlocksFound()
         ):
             return error.message()
         case _:
@@ -390,6 +424,11 @@ def page_folder_name(page: Path) -> str:
     return re.sub(r'\W+', '_', page.with_suffix('').as_posix()).strip('_')
 
 
+def missing_doc_roots(repo_root: Path) -> tuple[MissingDocRoot, ...]:
+    """Return an error for each configured docs root that is missing or not a directory."""
+    return tuple(MissingDocRoot(root=root) for root in DOC_ROOTS if not (repo_root / root).is_dir())
+
+
 def find_pages(repo_root: Path) -> tuple[Path, ...]:
     """Return the repo-relative paths of every docs page and skill file."""
     found: list[Path] = []
@@ -397,7 +436,7 @@ def find_pages(repo_root: Path) -> tuple[Path, ...]:
         found.extend(
             path.relative_to(repo_root)
             for path in sorted((repo_root / root).rglob('*'))
-            if path.suffix in PAGE_SUFFIXES and path.name not in HISTORY_PAGES
+            if path.is_file() and path.suffix in PAGE_SUFFIXES and path.name not in HISTORY_PAGES
         )
     return tuple(found)
 
@@ -422,13 +461,22 @@ def extract_all(repo_root: Path, output_dir: Path) -> tuple[ExtractError, ...]:
 
     Folders of an earlier run are removed first, so no file of an earlier run is
     checked again. Only folders that this module wrote (they hold a marker file) are removed.
+    Fails if any configured docs root is missing, if no pages are found, or if no checkable
+    python blocks are written across the readable pages.
     """
-    errors: list[ExtractError] = []
     output_dir.mkdir(parents=True, exist_ok=True)
     for stale in output_dir.glob('*/.docs_page'):
         for file in stale.parent.iterdir():
             file.unlink()
         stale.parent.rmdir()
+    missing = missing_doc_roots(repo_root)
+    if missing:
+        return missing
+    pages = find_pages(repo_root)
+    if not pages:
+        return (NoPagesFound(roots=DOC_ROOTS),)
+    errors: list[ExtractError] = []
+    written_files = 0
     for read in read_all_blocks(repo_root):
         match read:
             case Err(page_errors):
@@ -442,6 +490,9 @@ def extract_all(repo_root: Path, output_dir: Path) -> tuple[ExtractError, ...]:
                 (folder / '.docs_page').write_text('')
                 for name, text in files.items():
                     (folder / name).write_text(text)
+                written_files += len(files)
+    if not errors and written_files == 0:
+        return (NoBlocksFound(page_count=len(pages)),)
     return tuple(errors)
 
 

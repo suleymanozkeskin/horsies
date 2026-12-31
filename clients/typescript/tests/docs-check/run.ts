@@ -8,8 +8,8 @@
 // The folder argument reads the pages of another checkout of the repository (the client is this checkout's).
 //
 // Both roots must have a folder: a missing one stops the run with its path. Exit status: 0 when every block passes;
-// 1 when a root or a page does not read or a block fails; 2 when a tool fails. Needs `bun install --frozen-lockfile`
-// in `clients/typescript/` and in `clients/typescript/ci/typescript-floor/`.
+// 1 when a root or a page does not read, no block is compiled, or a block fails; 2 when a tool fails. Needs
+// `bun install --frozen-lockfile` in `clients/typescript/` and in `clients/typescript/ci/typescript-floor/`.
 
 import { fileURLToPath } from "node:url";
 
@@ -31,7 +31,7 @@ const DOC_ROOTS: readonly DocRoot[] = [
 const DOC_FILES: readonly string[] = ["clients/typescript/perennial/README.md", "clients/typescript/eslint-plugin/README.md"];
 
 /** The exit status of a run. */
-type Verdict = "passed" | "refused" | "toolFailed";
+export type Verdict = "passed" | "refused" | "toolFailed";
 
 const EXIT_STATUS: Readonly<Record<Verdict, number>> = { passed: 0, refused: 1, toolFailed: 2 };
 
@@ -63,6 +63,13 @@ function rootPages(repositoryDir: string): readonly Page[] | "refused" {
         break;
       case "read":
         console.log(`${root.path}: ${counted(read.value.pages.length, "page")}`);
+
+        if (root.presence === "required" && read.value.pages.length === 0) {
+          console.error(`${root.path}: no pages in required docs root`);
+
+          return "refused";
+        }
+
         pages.push(...read.value.pages);
         break;
     }
@@ -124,20 +131,20 @@ function runVerdict(run: CompilerRun, fileCount: number): Verdict {
 }
 
 /** Prints the report; its verdict. */
-function reportVerdict(report: CheckReport): Verdict {
+export function reportVerdict(report: CheckReport): Verdict {
   printBlocks(report.extracted);
 
   switch (report.state) {
     case "nothingToCompile":
-      console.log("no block to compile");
+      console.error("no block to compile");
 
-      return "passed";
+      return "refused";
     case "compiled":
       return report.runs.map((run) => runVerdict(run, report.extracted.files.length)).reduce(worse, "passed");
   }
 }
 
-function main(repositoryDir: string): Verdict {
+export function main(repositoryDir: string): Verdict {
   const pages = rootPages(repositoryDir);
 
   if (pages === "refused") {

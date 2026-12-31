@@ -7,16 +7,22 @@ file layout of a page and the page line of a finding have one each.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal, assert_never
 
 import pytest
 
-from tests.docs_examples.check import page_line_of, pyright_config
+from tests.docs_examples import check as docs_check
+from tests.docs_examples.check import PyrightNotRun, page_line_of, pyright_config
 from tests.docs_examples.extract import (
+    DOC_ROOTS,
     Block,
     BlockMode,
     Err,
     ExtractError,
     MarkerWithoutPythonFence,
+    MissingDocRoot,
+    NoBlocksFound,
+    NoPagesFound,
     Ok,
     SkipWithoutKind,
     SkipWithoutReason,
@@ -208,6 +214,71 @@ class TestExtractAll:
         (root / 'clients' / 'python' / 'perennial' / '.agents' / 'skills').mkdir(parents=True)
         errors = extract_all(root, tmp_path / 'out')
         assert sorted(type(error).__name__ for error in errors) == ['UnknownMarker', 'UnparsableBlock']
+
+    def test_missing_doc_root_is_an_error(self, tmp_path: Path) -> None:
+        root = tmp_path / 'repo'
+        docs = root / DOC_ROOTS[0]
+        docs.mkdir(parents=True)
+        (docs / 'page.md').write_text('```python\nx = 1\n```\n')
+        errors = extract_all(root, tmp_path / 'out')
+        assert errors == (MissingDocRoot(root=DOC_ROOTS[1]),)
+        assert describe_error(errors[0]) == 'clients/python/perennial/.agents/skills: docs root folder is missing'
+
+    def test_empty_doc_roots_with_no_pages_is_an_error(self, tmp_path: Path) -> None:
+        root = tmp_path / 'repo'
+        for doc_root in DOC_ROOTS:
+            (root / doc_root).mkdir(parents=True)
+        errors = extract_all(root, tmp_path / 'out')
+        assert errors == (NoPagesFound(roots=DOC_ROOTS),)
+        assert 'no docs pages found' in describe_error(errors[0])
+
+    def test_pages_with_no_python_blocks_is_an_error(self, tmp_path: Path) -> None:
+        root = tmp_path / 'repo'
+        for doc_root in DOC_ROOTS:
+            (root / doc_root).mkdir(parents=True)
+        (root / DOC_ROOTS[0] / 'page.md').write_text('text only\n\n```bash\nls\n```\n')
+        errors = extract_all(root, tmp_path / 'out')
+        assert errors == (NoBlocksFound(page_count=1),)
+        assert describe_error(errors[0]) == 'no checkable python blocks found across 1 pages'
+
+    def test_pages_with_only_skipped_python_blocks_is_an_error(self, tmp_path: Path) -> None:
+        root = tmp_path / 'repo'
+        for doc_root in DOC_ROOTS:
+            (root / doc_root).mkdir(parents=True)
+        (root / DOC_ROOTS[0] / 'page.md').write_text(
+            '<!-- check: skip partial -- no context -->\n```python\nx = 1\n```\n'
+        )
+        errors = extract_all(root, tmp_path / 'out')
+        assert errors == (NoBlocksFound(page_count=1),)
+
+    @pytest.mark.parametrize('scenario', ['missing_root', 'no_pages', 'no_blocks'])
+    def test_check_main_fails_without_running_pyright_on_empty_tree(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        scenario: Literal['missing_root', 'no_pages', 'no_blocks'],
+    ) -> None:
+        root = tmp_path / 'repo'
+        match scenario:
+            case 'missing_root':
+                pass
+            case 'no_pages':
+                for doc_root in DOC_ROOTS:
+                    (root / doc_root).mkdir(parents=True)
+            case 'no_blocks':
+                for doc_root in DOC_ROOTS:
+                    (root / doc_root).mkdir(parents=True)
+                (root / DOC_ROOTS[0] / 'page.md').write_text('no code here\n')
+            case _:
+                assert_never(scenario)
+
+        def _forbid_pyright(repo_root: Path, output_dir: Path) -> PyrightNotRun:
+            raise AssertionError(f'pyright must not run on empty extraction: {repo_root}, {output_dir}')
+
+        monkeypatch.setattr(docs_check, 'run_pyright', _forbid_pyright)
+        assert docs_check.main(['check.py', '--repository', str(root)]) == 1
+        assert capsys.readouterr().err.strip() != ''
 
 
 def test_the_check_runs_pyright_in_strict_mode() -> None:

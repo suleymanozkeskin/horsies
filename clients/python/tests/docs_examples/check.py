@@ -7,8 +7,9 @@ Run from ``clients/python`` with the interpreter of its virtual environment:
 ``.venv/bin/python -m tests.docs_examples.check [--repository ROOT] [OUTPUT_DIR]``.
 (``uv run`` without ``--no-sync`` builds the Rust extension: do not use it here.)
 ``--repository`` reads the pages and the client of another checkout of the repository.
-Exit status: 0 when every block passes; 1 when a page does not read or a block
-has a finding of severity error; 2 when pyright does not run or its output does not read.
+Exit status: 0 when every block passes; 1 when a docs root is missing, no page
+or checkable block is found, a page does not read, or a block has a finding of
+severity error; 2 when pyright does not run or its output does not read.
 The output folder defaults to a new temporary folder that is removed at the end.
 """
 
@@ -143,6 +144,8 @@ def main(argv: list[str]) -> int:
         errors = extract_all(repo_root, output_dir)
         for error in errors:
             print(describe_error(error), file=sys.stderr)
+        if errors:
+            return 1
         counts = count_modes(repo_root)
         print(', '.join(f'{mode.value}: {count}' for mode, count in counts.items()))
         for mode in (BlockMode.SKIP_DEFECT,):
@@ -161,7 +164,7 @@ def main(argv: list[str]) -> int:
     print(f'{len(failing)} errors on {len(pages)} pages; {len(findings) - len(failing)} other findings')
     for page in pages:
         print(f'FAIL {page}')
-    return 1 if errors or failing else 0
+    return 1 if failing else 0
 
 
 if __name__ == '__main__':
