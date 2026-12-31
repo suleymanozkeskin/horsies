@@ -153,7 +153,7 @@ describe("Exact counts of the work for each value byte", () => {
       data: { kind: "decoded", bytes: { offset, length: 3 } },
     });
 
-    const answer: WireJson = { kind: "chunks", attempt: 1, has_more: false, chunks: [chunk(1, 0), chunk(2, 3)] };
+    const answer: WireJson = { kind: "chunks", attempt: 1, has_more: false, attempt_ended: false, chunks: [chunk(1, 0), chunk(2, 3)] };
     const values = new Uint8Array([1, 2, 3, 4, 5, 6]);
     const app = appOver({ answered: true, meta: new TextEncoder().encode(JSON.stringify({ answer })), values });
     const outcome = await app.waitOutput(TASK_RUN, { maxWait: Duration.seconds(1) });

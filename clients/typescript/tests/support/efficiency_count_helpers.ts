@@ -13,6 +13,10 @@ export interface SpyRestore {
   readonly restore: () => void;
 }
 
+// The spies below replace `Object.defineProperty` itself; the helper installs and restores each spy with the original,
+// so a count of `Object.defineProperty` calls never counts the restore of its own spy.
+const ORIGINAL_DEFINE_PROPERTY = Object.defineProperty;
+
 /**
  * Replace `target[key]` with `replacement` and return a handle that restores the original descriptor.
  */
@@ -24,7 +28,7 @@ export function spyProperty<T extends object, K extends keyof T>(
   const descriptor = Object.getOwnPropertyDescriptor(target, key);
   const hadOwn = descriptor !== undefined;
 
-  Object.defineProperty(target, key, {
+  ORIGINAL_DEFINE_PROPERTY(target, key, {
     value: replacement,
     writable: true,
     configurable: true,
@@ -34,7 +38,7 @@ export function spyProperty<T extends object, K extends keyof T>(
   return {
     restore(): void {
       if (hadOwn && descriptor !== undefined) {
-        Object.defineProperty(target, key, descriptor);
+        ORIGINAL_DEFINE_PROPERTY(target, key, descriptor);
       } else {
         delete (target as Record<PropertyKey, unknown>)[key];
       }

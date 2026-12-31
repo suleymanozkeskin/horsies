@@ -317,7 +317,7 @@ describe("Exact counts of the work for each call, step, attempt, continuation an
     const callbacksSeen = new Set<unknown>();
 
     const sendReply = wireAnswerReply({
-      kind: "perennial",
+      kind: "engine",
       outcome: {
         kind: "written",
         outcome: {

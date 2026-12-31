@@ -839,13 +839,14 @@ function beginObject(
   }
 
   // A member that the schema does not name has no place in the stored text: it is refused before the fields are read.
+  // Only the value of such a member is read here; a named field is read once, when it is written.
   const keys = keysInTextOrder(record);
 
   for (let position = 0; position < keys.length; position += 1) {
     // SAFETY: `position` is below the number of keys.
     const key = keys[position] as string;
 
-    if (record[key] !== undefined && !Object.hasOwn(kind.fields, key)) {
+    if (!Object.hasOwn(kind.fields, key) && record[key] !== undefined) {
       return within(holder, unfit(noMemberText(kind.fields), entryPlace("", position)));
     }
   }
