@@ -15,7 +15,7 @@ describe("the web UI of a test runtime app", () => {
       assert.ok(created.kind === "OK", JSON.stringify(created));
 
       try {
-        const webUi = created.value.app.ops.webUi({ access: WebAccess.checkedBy(async () => "VIEW_AND_COMMAND"), allowCommands: false });
+        const webUi = created.value.app.ops.webUi({ access: WebAccess.checkedBy(async () => ok("VIEW_AND_COMMAND")), allowCommands: false });
 
         const response = await webUi.handle({
           method: "GET",

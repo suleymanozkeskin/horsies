@@ -1044,6 +1044,14 @@ class WebAccessLevel(Enum):
 
 @final
 @dataclass(frozen=True)
+class AccessRuleFailed:
+    """The rule of `WebAccess.checked_by` could not decide, for example because a session store is down. The caller gets
+    503 `ACCESS_RULE_FAILED`. The log gets `cause` once, and the caller never."""
+
+    cause: str
+
+@final
+@dataclass(frozen=True)
 class WebAccessRequest:
     """One request of the web UI, for the rule of `WebAccess.checked_by`. `path` is the path below the mount, such as
     `/api/tasks`, percent-encoded and with no query. `headers` has each name in lower case; the values of a name that the
@@ -1059,9 +1067,10 @@ class WebAccess:
     itself holds no fact of a run, so each caller gets it; the rule decides about every read and every command."""
 
     @staticmethod
-    def checked_by(rule: Callable[[WebAccessRequest], Awaitable[WebAccessLevel]]) -> WebAccess:
-        """`rule` answers for each read and each command. When it raises, the caller gets nothing. A rule that gives
-        `VIEW` must read a credential that another site cannot send (a cookie, a token); a rule that reads none must check
+    def checked_by(rule: Callable[[WebAccessRequest], Awaitable[Ok[WebAccessLevel] | Err[AccessRuleFailed]]]) -> WebAccess:
+        """`rule` answers for each read and each command: `Ok(level)`, or `Err(AccessRuleFailed(cause))` when it cannot
+        decide. The caller of a failed rule gets 503 and no fact of a run. An error that the rule raises is a defect: it goes
+        to the server, and the caller gets nothing. A rule that gives `VIEW` must read a credential that another site cannot send (a cookie, a token); a rule that reads none must check
         `headers['host']`, as `open_to_every_caller` does."""
 
     @staticmethod
