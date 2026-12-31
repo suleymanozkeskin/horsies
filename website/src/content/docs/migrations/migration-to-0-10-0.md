@@ -1,7 +1,7 @@
 ---
 title: Migrating to 0.10.0
 section: site
-summary: What to change to move a Python, TypeScript or Rust program from 0.9.0 to 0.10.0 - the new database, the renamed limits in bytes, the new codes, the definitions that the check now refuses, and the Rust log filters that name a module of the core.
+summary: What to change to move a Python, TypeScript or Rust program from 0.9.0 to 0.10.0 - the new database, the renamed limits in bytes, the new codes, the definitions that the check now refuses, the check and the gauge of the feed sequencer, and the Rust log filters that name a module of the core.
 related: [../changelog, migration-to-0-9-0, ../operations/upgrading-the-release-line, ../operations/deployment-topology, ../workers/heartbeats-recovery]
 tags: [migration, 0.10.0, breaking-changes, database]
 ---
@@ -149,6 +149,20 @@ The target of a log event begins with the name of its crate.
 | `perennial_core::client` | `perennial_core::client` and `perennial_core_store::broker` |
 | `perennial_core::refusal` | `perennial_core_worker::worker` |
 | `perennial_core::web` | `perennial_core::web`, no change |
+
+## The Check and the Gauge of the Feed Sequencer
+
+The health check `FEED_SEQUENCER_LAG` and the gauge `perennial.feed.sequencer.stalled_for` now count the time that an event group has waited. They also report a sequencer that moves groups more slowly than they are written, a fault that 0.9.0 hid.
+
+- In 0.9.0 the check failed only when the same group stayed the oldest for 10 seconds, and the gauge was the time since the oldest pending group last changed. A sequencer that still moved groups passed, and the gauge stayed near 0.
+- A health read of `FEED_SEQUENCER_LAG` that passed with 0.9.0 can fail now.
+- The shipped alert `PerennialFeedSequencerStalled` (the gauge above 60 s for 1 minute), and an alert or a dashboard of your own on the gauge, fire in this case too. Check what such an alert pages before the upgrade. See [Dashboards and Alerts](/perennial/observability/dashboards-and-alerts/).
+
+## Database Steps Behind a Transaction Pooler
+
+A `SET LOCAL synchronous_commit = off` in the body of a database step no longer makes the commit of that step asynchronous. The commit takes the value of the server, as it does on a direct connection. For an asynchronous commit, write in a transaction of your own, outside the step.
+
+A session-level `SET` of the body no longer holds after the step for the settings that Perennial relies on. [No Session Settings on a Shared Connection](/perennial/troubleshooting/pgbouncer/#no-session-settings-on-a-shared-connection) names them.
 
 ## Connections
 
