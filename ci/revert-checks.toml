@@ -3491,3 +3491,30 @@ replace = "        {\n            self.note_wake_up_claim_reconcile_needed();"
 command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::a_lock_of_another_session_costs_the_stop_one_wait_and_the_claim_passes_one --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "an-input-above-its-limit-is-refused-from-the-sizes"
+file = "core/durable/src/durable/graph_steps/root_dispatch.rs"
+find = "    let known = sources.known_plain_bytes(spec.bindings);"
+replace = "    let known = 0;"
+command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::values_on_demand::an_input_above_the_limit_is_refused_without_a_read_of_its_values --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-values-of-one-node-come-in-parts"
+file = "core/durable/src/durable/value_batches.rs"
+find = "        if !part.is_empty() && read > STATEMENT_VALUES_BYTES_MAXIMUM {"
+replace = "        if false {"
+command = 'cargo test -p perennial-core-durable --lib -- durable::value_batches::tests::the_first_part_of_values_reads_each_once_and_a_larger_value_alone --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-codec-input-has-a-plain-maximum"
+file = "core/store/src/workflow_engine/args_merge.rs"
+find = "            (Some(_), size) if size > self.plain_maximum => {"
+replace = "            (Some(_), size) if size > usize::MAX - 1 => {"
+command = 'cargo test -p perennial-core-store --lib -- workflow_engine::args_merge::tests::a_codec_input_above_the_plain_maximum_is_refused_at_the_source_that_passes_it --exact'
+expect = "fail"
+timeout_minutes = 45

@@ -435,6 +435,17 @@ A graph has up to 10,000 nodes. A node id is unique in the graph and has 1 to 25
 
 `end_hooks` start a task or a workflow at each end of the node. A step or a node whose start is refused (a full run limit with `WhenFull.REFUSE`, a passed deadline, the nesting depth, an input above the stored value limit) ends as failed with no run, and its end hooks run too. At a full limit with `WhenFull.WAIT`, it waits for a place. A node that is skipped starts no hook.
 
+### Large Node Inputs
+
+The input of a node holds the values that it takes from other nodes. The stored input has at most the stored value limit (8 MiB by default). A node with a larger input ends as failed with `STEP_INPUT_REFUSED`.
+
+The worker makes the input in memory. It reads the values in parts of at most 8 MiB, or one larger value alone.
+
+- **Without a value codec**, the text of one input has at most the stored value limit. The stored sizes tell the worker that an input is too large, so it does not read the rest of the values.
+- **With a value codec**, the size of the stored input is known only after the encoding. So the plain text of one input can have up to 1 GiB in memory, whatever the stored value limit is. A node with more plain text also ends as failed with `STEP_INPUT_REFUSED`.
+
+For large data, put it in an object store and give its key to the next node.
+
 ## Joins
 
 A join is a rule over nodes. It is the value of `waits_for` and of `completes_when`.

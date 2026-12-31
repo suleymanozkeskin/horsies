@@ -664,6 +664,8 @@ pub struct StepInputWriter<'a> {
     bindings: &'a [NodeInputBinding],
     encoding: StepInputEncoding<'a>,
     stored_limit: usize,
+    /// The most plain bytes that a codec encodes: [`PLAIN_INPUT_MAXIMUM`].
+    plain_maximum: usize,
     text: InputText,
     /// The binding of the next source, and the place of the source in it.
     next: (usize, usize),
@@ -703,6 +705,7 @@ impl<'a> StepInputWriter<'a> {
             bindings,
             encoding,
             stored_limit: max_stored_bytes.min(STORED_VALUE_MAXIMUM),
+            plain_maximum: PLAIN_INPUT_MAXIMUM,
             text,
             next: (0, 0),
         };
@@ -847,10 +850,10 @@ impl<'a> StepInputWriter<'a> {
             self.open_next_binding()?;
         }
         match (self.encoding.codec, self.size()) {
-            (Some(_), size) if size > PLAIN_INPUT_MAXIMUM => {
+            (Some(_), size) if size > self.plain_maximum => {
                 Err(ArgsMergeError::PlainInputTooLarge {
                     at_least: size,
-                    limit: PLAIN_INPUT_MAXIMUM,
+                    limit: self.plain_maximum,
                 })
             }
             (Some(_) | None, size) => {
@@ -2076,6 +2079,49 @@ mod tests {
             matches!(&refused, ArgsMergeError::InvalidPlainJson { reason } if reason.contains("repeats the key")),
             "unexpected error: {refused:?}"
         );
+    }
+
+    /// A codec whose stored form says nothing about the size of the plain text.
+    struct OneByteCodec;
+
+    impl ValueCodec for OneByteCodec {
+        fn encode(&self, _data: &[u8], _context: &CodecContext) -> Vec<u8> {
+            vec![1]
+        }
+
+        fn decode(&self, _data: &[u8], _context: &CodecContext) -> Vec<u8> {
+            b"\"123456789\"".to_vec()
+        }
+    }
+
+    /// Each source has 11 plain bytes and 2 stored ones. The second one passes the plain
+    /// maximum, and the third one is never asked for.
+    #[test]
+    fn a_codec_input_above_the_plain_maximum_is_refused_at_the_source_that_passes_it() {
+        let bindings = [NodeInputBinding::ValuesOf {
+            field: "all".to_owned(),
+            source_step_seqs: vec![1, 2, 3],
+        }];
+        let encoding = StepInputEncoding {
+            codec: Some(&OneByteCodec),
+            tree_root: CodecRoot::workflow_run(Uuid::nil()),
+        };
+        let mut writer =
+            StepInputWriter::new(None, &bindings, 1_024, encoding, 0).expect("the writer");
+        writer.plain_maximum = 25;
+        let value = UpstreamOutcomeRef::Succeeded {
+            stored_value: &[CODEC_HEADER_CUSTOM, 1],
+            role: CodecRole::Output,
+        };
+        writer.write(Some(value)).expect("the first value fits");
+        assert!(!writer.counts_only(), "the stored size is not known");
+        // `{"all":[` has 8 bytes; each value has 11 and its comma.
+        let refused = ArgsMergeError::PlainInputTooLarge {
+            at_least: 32,
+            limit: 25,
+        };
+        assert_eq!(writer.write(Some(value)), Err(refused));
+        assert_eq!(writer.next_source(), Some(3));
     }
 
     /// A codec that gives back other bytes than it took, as a codec with

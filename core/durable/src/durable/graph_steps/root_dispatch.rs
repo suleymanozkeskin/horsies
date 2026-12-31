@@ -784,9 +784,8 @@ impl<'a> RootInputSpec<'a> {
     }
 }
 
-/// The signal of each source of `spec` that waited for one and ended before `rank_bound`.
-///
-/// Panics: a source that succeeded is not in memory and was never read.
+/// The signal that each source of `bindings` took, by its step, for the sources that
+/// succeeded before `rank_bound`. Pure.
 fn signals_of_sources(
     steps: &BTreeMap<i32, StepRow>,
     outcomes: &StepOutcomes,
@@ -911,7 +910,7 @@ impl RootInputRefusal {
 /// [`STATEMENT_VALUES_BYTES_MAXIMUM`](crate::durable::value_batches) or one larger value.
 /// The text of the input has at most the stored value limit without a codec, and at most
 /// 1 GiB with one ([`StepInputWriter`]). Without a codec, an input whose plain values are
-/// above the limit is refused and none of them is read.
+/// above the limit is refused, and none of them is read for it.
 ///
 /// Errors: a statement failure returns `Err(BrokerError)`; an input that the
 /// root cannot start with answers `Err(RootInputRefusal)`.
