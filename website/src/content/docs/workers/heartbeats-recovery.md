@@ -36,13 +36,21 @@ An end write takes its deadline from one `beat_interval`, or the end-write span 
 
 ## The Watchdog
 
-A thread of the worker process, independent of its async runtime, watches the time since the last confirmed beat on the monotonic clock of the machine. When that time reaches `self_stop_after` (default 120 s):
+A thread of the worker process, independent of its async runtime, watches the time since the send of the last confirmed beat on the monotonic clock of the machine. When that time reaches `self_stop_after` (default 120 s):
 
 1. The worker stops claiming.
 2. It kills every child process that holds work.
 3. It ends the process with the exit code 5.
 
 The worker stops in the same way when the database gave no answer about the end of an attempt for `self_stop_after`. An end that waits for a lock, or behind the ends that wait for it, does not stop the worker: the worker keeps the end and writes it once the lock is gone.
+
+### The Outage That a Worker Rides Through
+
+The watchdog counts from the send of the last beat that committed, not from the start of an outage. After a committed beat the next beat comes `beat_interval` later. After a failed beat the next try comes at most 5 s later. So an outage of the database that starts just before a beat leaves the least time. The worker rides through an outage that is shorter than:
+
+`self_stop_after` − `beat_interval` − 5 s − the time of one beat to connect and commit
+
+With the defaults that is about 85 s (120 s − 30 s − 5 s), not 120 s. A longer outage stops the worker with the exit code 5, and its supervisor starts it again: see [Restart Settings](/perennial/workers/worker-architecture/#restart-settings).
 
 Each child process also holds a lease that each confirmed beat renews. A child that holds work and whose lease passes ends itself with exit code 83. Its runs end `ATTEMPT_LOST_SEAT_LEASE_EXPIRED`. They are never blamed. A worker that is frozen (for example by a debugger) holds its children frozen with it. When the worker resumes after the reaper declared it dead, its children resume too. They can run body code for a short window until the child's lease watch or the worker's kill ends them. Perennial refuses their writes to its own tables. A user store refuses them with the fencing token (see [Fencing Token](/perennial/concepts/fencing-token/)).
 
@@ -109,7 +117,7 @@ The Python names are in the first column. For the TypeScript and Rust forms, see
 | `liveness_margin` | 30 s | 1 s to 10 min |
 | `shutdown_wait_limit` | 300 s | 1 s to 1 h |
 
-Shorter times find a dead worker sooner and make a slow database more likely to stop a healthy worker. Set `self_stop_after` above the longest pause of the database connection that the worker must ride through.
+Shorter times find a dead worker sooner and make a slow database more likely to stop a healthy worker. Set `self_stop_after` to at least the longest outage of the database that the worker must ride through, plus `beat_interval`, plus 5 s, plus the time to connect. See [The Outage That a Worker Rides Through](#the-outage-that-a-worker-rides-through).
 
 ## What a Lost Run Does with a Retry Policy
 
