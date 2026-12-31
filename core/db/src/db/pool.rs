@@ -807,9 +807,10 @@ impl Manager for CoreManager {
         if connection.client.is_closed() {
             return Err(RecycleError::message("the connection is closed"));
         }
-        if connection.names.are_outdated() {
+        if connection.names.are_unchecked() {
             return Err(RecycleError::message(
-                "a session of the pool lost a prepared statement after the connection opened",
+                "a session of the pool lost a prepared statement, and no check has passed for this \
+                 connection",
             ));
         }
         if let ConnectionAge::ReplaceAfter(limit) = self.max_age {
@@ -1504,12 +1505,11 @@ impl CorePool {
             Ok(place) => place,
             Err(PlacesClosed) => return Err(CheckoutFailure::PoolClosed { role }),
         };
-        let remaining = wait.saturating_sub(started.elapsed());
-        let object = match self.pool.timeout_get(&checkout_timeouts(remaining)).await {
+        let object = match self.checked_connection(started, wait).await {
             Ok(object) => object,
-            Err(error) => {
+            Err(failure) => {
                 drop(place);
-                return Err(self.checkout_failure(error, started));
+                return Err(failure);
             }
         };
         let mut connection = PooledConnection {
@@ -1552,6 +1552,35 @@ impl CorePool {
             .await?;
         connection.disposition = Disposition::Reusable;
         Ok(connection)
+    }
+
+    /// A connection of the pool whose sessions were checked since the last lost name. A loss
+    /// can come while the checkout waits for its place or opens the connection: then the
+    /// connection closes, and the next one comes after a new check.
+    ///
+    /// Each round after the first one needs a new loss. The caller bounds the time of all.
+    ///
+    /// Errors: as [`CorePool::checkout_bounded`]; no connection is held.
+    async fn checked_connection(
+        &self,
+        started: Instant,
+        wait: Duration,
+    ) -> Result<Object<CoreManager>, CheckoutFailure> {
+        loop {
+            self.names
+                .settle_doubt(&self.connect, self.plan.role)
+                .await?;
+            let remaining = wait.saturating_sub(started.elapsed());
+            let object = self
+                .pool
+                .timeout_get(&checkout_timeouts(remaining))
+                .await
+                .map_err(|error| self.checkout_failure(error, started))?;
+            if !object.names.are_unchecked() {
+                return Ok(object);
+            }
+            close_out_of_pool(object);
+        }
     }
 
     /// Checks out the connection of a unit of work whose deadline is
@@ -2642,7 +2671,7 @@ impl PooledConnection {
                     cause: NotSentCause::ConnectionDiscarded,
                 })
             }
-            (Disposition::Reusable, false) if self.pooled().names.are_outdated() => {
+            (Disposition::Reusable, false) if self.pooled().names.are_unchecked() => {
                 self.discard();
                 Err(StatementFailure::NotSent {
                     statement,
