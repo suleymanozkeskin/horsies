@@ -1,4 +1,4 @@
--- Perennial 0.9.0 baseline PostgreSQL schema.
+-- Perennial baseline PostgreSQL schema.
 -- Target: PostgreSQL 16 to 18.
 --
 -- Named constants represented as literals in CHECK constraints:

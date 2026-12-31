@@ -1,4 +1,4 @@
--- Perennial 0.9.0 baseline bookkeeping helper functions that reference tables created in 0001_schema.sql.
+-- Perennial baseline bookkeeping helper functions that reference tables created in 0001_schema.sql.
 --
 -- Installed after 0001_schema.sql and 0002_row_rules.sql as part of the baseline, migration version 1.
 

@@ -1,4 +1,4 @@
--- Perennial 0.9.0 baseline bookkeeping: the migration chain, the client family, the replication wait helper and the
+-- Perennial baseline bookkeeping: the migration chain, the client family, the replication wait helper and the
 -- installation identity.
 --
 -- Part of migration version 1, the baseline: the files of core/baseline are installed in name order in one transaction

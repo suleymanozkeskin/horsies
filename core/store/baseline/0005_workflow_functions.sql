@@ -1,4 +1,4 @@
--- Perennial 0.9.0 workflow-path SQL functions.
+-- Perennial workflow-path SQL functions.
 -- Target: PostgreSQL 16 to 18.
 --
 -- Scope:
