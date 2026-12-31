@@ -22,6 +22,7 @@ The mount needs `access`. It has two forms:
 
 - **`hosts` is the list of names under which the page is served**, such as `["ops.example.com"]` or `["localhost"]`, with no port. A request with another `Host`, or with none, gets 421 `HOST_NOT_SERVED`. Without this check, a page of another site in the browser of a person near the server can point its own name at the address of the server and read the web UI (DNS rebinding). A server that listens on `localhost` only needs the check too. Behind a proxy, list the name that the proxy puts in `Host`. `X-Forwarded-Host` is not read.
 - **A rule that gives `"VIEW"` without a credential is an open door.** A credential is something that another site cannot send: a session cookie, a token. A rule that reads none, for example one that gives every caller `"VIEW"`, must check the host itself: `request.headers.get("host") === "ops.example.com"`. That example compares the whole text, so it also refuses the name with a port. The second form ignores a port, upper case and a final dot.
+- **A rule has no time limit of its own.** A rule that never answers keeps its request open. Set a request timeout in your server, because many servers have none by default, or a timeout on the call that the rule makes.
 - The page and its files hold no fact of a run, so the rule is not asked for them. A browser sends the cookies of the site with each call of the page, so a rule for people reads the session cookie of your site.
 - With `allowCommands: false` no caller gives a command, whatever `access` grants.
 

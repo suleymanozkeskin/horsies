@@ -255,7 +255,7 @@ It needs an app from `Perennial.create`: the app of a test runtime has no web UI
 - Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages take `size` and `after` in the query. The JSON writes a run id as `toText()` does (`tr_...`, `wr_...`), and a path takes that text or the UUID.
 - A command (pause, resume, cancel, unblock, queue pause) is a `POST` that carries the header `x-perennial-intent: action`. Without it the request is refused before any command runs.
 - `access` is required. `WebAccess.checkedBy(rule)`: `rule` is `async (request) => WebAccessLevel` and gives `"NO_ACCESS"`, `"VIEW"` or `"VIEW_AND_COMMAND"` for each read and command, from `request.headers` (lower-case names). `WebAccess.openToEveryCaller({ hosts })`: each caller that reaches the server, under these host names with no port; another host gets 421. Use it only for a server that checks its callers itself or that only trusted callers reach.
-- A rule must read a credential (a cookie, a token). A rule that gives `"VIEW"` without one is an open door and must check `request.headers.get("host")`.
+- A rule must read a credential (a cookie, a token). A rule that gives `"VIEW"` without one is an open door and must check `request.headers.get("host")`. A rule has no time limit of its own: set a request timeout in the server.
 - A command needs `allowCommands: true` and the level `"VIEW_AND_COMMAND"`.
 
 ## Telemetry

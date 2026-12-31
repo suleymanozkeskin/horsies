@@ -250,7 +250,7 @@ pub async fn read_web_meta(web: &WebUi) -> WebUiResponse {
 - `base_path` is the mount path, such as `/ops`. `path` may have it or not.
 - Options: `.trace_link(&link)` with `let link: TraceLink = "https://traces.example.com/{trace_id}".parse()?` (another text refuses `TextFormMalformed`) and `.style_sheet_url("/brand.css")`.
 - `access` is required. `WebAccess::checked_by(rule)`: `rule` takes a `WebAccessRequest` and gives a future of `WebAccessLevel::{NoAccess, View, ViewAndCommand}` for each read and command, from `request.headers` (lower-case names). `WebAccess::open_to_every_caller(hosts)`: each caller that reaches the server, under these host names with no port; another host gets 421. Use it only for a server that checks its callers itself or that only trusted callers reach.
-- A rule must read a credential (a cookie, a token). A rule that gives `View` without one is an open door and must check `request.headers.get("host")`.
+- A rule must read a credential (a cookie, a token). A rule that gives `View` without one is an open door and must check `request.headers.get("host")`. A rule has no time limit of its own: set a request timeout in the server.
 
 ## Telemetry
 
