@@ -1620,7 +1620,7 @@ language = "typescript"
 file = "clients/typescript/perennial/src/tools/bin.ts"
 scopes = ["run"]
 values = [2]
-reason = "The exit code 2 of the command line: refused."
+reason = "The arguments of a program start at position 2 of `process.argv`, after the runtime and the file."
 
 [[structural]]
 language = "typescript"
@@ -1831,6 +1831,13 @@ file = "clients/typescript/perennial/src/tools/worker-exit.ts"
 scopes = ["WORKER_DEFECT_EXIT_STATUS"]
 values = [70]
 reason = "The process exit code of a worker that a defect ended (`EX_SOFTWARE` of sysexits.h)."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/tools/bin.ts"
+scopes = ["CHILD_BAD_ARGUMENTS_EXIT_STATUS"]
+values = [73]
+reason = "The process exit code of a child that got arguments it cannot use (`BAD_ARGUMENTS_EXIT_CODE` of the child protocol)."
 
 [[structural]]
 language = "typescript"
