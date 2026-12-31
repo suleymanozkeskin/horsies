@@ -397,6 +397,12 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **Linux: a child whose kernel refuses its parent-death signal logs one WARN line and
+  serves.** A Rust child ended at its start with the exit code of a gone parent, so on a
+  kernel or a sandbox that refuses `PR_SET_PDEATHSIG` no Rust child served. A child that
+  the preload process of the Python client forked went on with no line. Both now log one
+  WARN line with the error and the worker pid, and go on: the check of the parent at the
+  start and the end of the socket to the worker are their guards.
 - **A begin of several attempts, and a stop that cancels steps and asks running ones, take
   their locks in one order with the other writers.** So they no longer end in a deadlock
   that the server breaks (an error in the log and a retry).
