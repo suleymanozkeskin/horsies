@@ -74,19 +74,6 @@ and there is no migration contract between pre-1.0 versions.
   less.** Its begin and its end no longer update the row of its run. A reader
   computes the open steps of the run and the rank of the next end from the last
   two steps. The answers do not change.
-<<<<<<< HEAD
-- **Breaking: an inline step in this state ends with
-  `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.**
-  0.9.0 ended it with `ATTEMPT_LOST_WITH_WORKER`. An inline step whose policy
-  has `PROCESS_LOSS_CODES` therefore no longer runs a second time by itself in
-  this state: the durable function gets the failure, unless the policy names
-  the new code.
-- **The event feed keeps up with a long backlog and a high write rate.** The
-  sequencer takes up to 100,000 writing transactions at once, before 1,000, and
-  does not read the groups that it has moved, also when no vacuum runs. With 2 million groups waiting and
-  5,000 new ones per second, the backlog is gone in under 20 seconds. Before, it
-  grew.
-=======
 - **Breaking: a task attempt or an inline step that the database shows as
   begun, while its worker lives and does not hold it, ends with
   `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.** 0.9.0 ended it with
@@ -108,10 +95,9 @@ and there is no migration contract between pre-1.0 versions.
   change. Behind a transaction pooler each statement goes by itself, as before.
 - **The event feed moves a long backlog in fewer transactions.** The sequencer
   takes up to 100,000 writing transactions and at most 32 MiB of events at once,
-  before 1,000 transactions, and does not read the groups that it has moved. On
-  PostgreSQL 18.7, a pass that moves 100,000 groups of one event takes 0.4 to
-  0.6 s.
->>>>>>> origin/0.9.1
+  before 1,000 transactions, and does not read the groups that it has moved,
+  also when no vacuum runs. On PostgreSQL 18.7, a pass that moves 100,000 groups
+  of one event takes 0.4 to 0.6 s.
 - **The health check `FEED_SEQUENCER_LAG` also fails when the sequencer is too
   slow.** It fails when an event group has waited for 10 seconds or longer. Before,
   it failed only when the same group stayed the oldest for that time, so a
