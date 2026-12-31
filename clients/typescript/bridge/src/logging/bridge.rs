@@ -20,7 +20,6 @@
 //!   core thread reach the sink.
 
 use std::fmt;
-use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -29,6 +28,7 @@ use std::time::{Duration, SystemTime};
 use chrono::{DateTime, SecondsFormat, Utc};
 use perennial_core::frame_protocol::ChildLogLevel;
 use perennial_core::host::ChildLogSetup;
+use perennial_core::telemetry::logs::write_line;
 use perennial_core::telemetry::logs::{FieldForm, IdField};
 
 use super::format::{current_format, record_line, spill_text};
@@ -293,7 +293,7 @@ impl LogSink {
             PushRoute::Channel => self.push_to_channel(record),
             PushRoute::Stderr => {
                 let _write_failure_ignored =
-                    writeln!(std::io::stderr(), "{}", record_line(&record));
+                    write_line(&mut std::io::stderr(), record_line(&record));
             }
         }
     }
@@ -443,7 +443,7 @@ impl LogSink {
             self.spilled_high.load(Ordering::Relaxed),
         );
         let text = spill_text(current_format(), record, counts);
-        let _write_failure_ignored = writeln!(std::io::stderr(), "{text}");
+        let _write_failure_ignored = write_line(&mut std::io::stderr(), text);
     }
 
     /// Count `count` records of a batch that the JavaScript sink did not
@@ -572,10 +572,12 @@ fn child_log_setup_on(levels: &'static LevelSnapshot) -> ChildLogSetup {
     ChildLogSetup::Install(Box::new(move |level: ChildLogLevel| {
         levels.store_default(child_threshold(level));
         if let Err(failure) = started_log() {
-            let _write_failure_ignored = writeln!(
-                std::io::stderr(),
-                "perennial: the log forwarder of this child could not start: {}",
-                failure.cause
+            let _write_failure_ignored = write_line(
+                &mut std::io::stderr(),
+                format!(
+                    "perennial: the log forwarder of this child could not start: {}",
+                    failure.cause
+                ),
             );
         }
     }))
