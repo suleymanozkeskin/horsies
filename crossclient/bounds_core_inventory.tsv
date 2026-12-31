@@ -120,6 +120,7 @@ core/db/src/db/failure.rs	INTERNAL_ERROR_SQLSTATE	&str	"XX000"	no
 core/db/src/db/failure.rs	IN_FAILED_SQL_TRANSACTION	&str	"25P02"	no
 core/db/src/db/failure.rs	MAX_ERROR_CHAIN_DEPTH	usize	8	no
 core/db/src/db/failure.rs	MISSING_OBJECT_SQLSTATES	[&str; 3]	["42883", "42P01", "3F000"]	no
+core/db/src/db/failure.rs	READ_ONLY_SQL_TRANSACTION	&str	"25006"	no
 core/db/src/db/failure.rs	TRANSACTION_ROLLBACK_CLASS	&str	"40"	no
 core/db/src/db/failure.rs	TRANSIENT_SQLSTATE_CLASSES	[&str; 5]	["08", "40", "53", "55", "57"]	no
 core/db/src/db/feed_tap.rs	TAP_BYTES_MAXIMUM	usize	16 * 1024 * 1024	no
