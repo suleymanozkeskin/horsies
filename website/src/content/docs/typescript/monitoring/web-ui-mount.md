@@ -164,15 +164,31 @@ export { definitions };
 export const app = created.value;
 ```
 
-`server.ts` serves the web UI with `Bun.serve`. It reads the two tokens from the environment:
+`server.ts` serves the web UI with `Bun.serve`. It reads the two tokens from the environment. It does not start when a token is missing or empty, and it refuses a request unless an explicit comparison finds its `authorization` header equal to one of the tokens:
 
 ```ts title="server.ts"
+import { timingSafeEqual } from "node:crypto";
+
 import { Perennial } from "perennial-engine";
 
 import { definitions } from "./tasks.ts";
 
-const VIEW_TOKEN = process.env["MONITOR_VIEW_TOKEN"] ?? "";
-const OPERATOR_TOKEN = process.env["MONITOR_OPERATOR_TOKEN"] ?? "";
+/** The `authorization` header of the token in the environment variable `name`. The server does not start without it. */
+function requiredHeader(name: string): Buffer {
+  const token = process.env[name];
+  if (token === undefined || token === "") throw new Error(`${name} is not set: the server does not start without it`);
+  return Buffer.from(`Bearer ${token}`);
+}
+
+const VIEW_HEADER = requiredHeader("MONITOR_VIEW_TOKEN");
+const OPERATOR_HEADER = requiredHeader("MONITOR_OPERATOR_TOKEN");
+
+/** Whether the header `given` is `expected`, compared in constant time. A missing header, or one of another length, is not. */
+function isHeader(given: string | null, expected: Buffer): boolean {
+  if (given === null) return false;
+  const bytes = Buffer.from(given);
+  return bytes.length === expected.length && timingSafeEqual(bytes, expected);
+}
 
 const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
@@ -184,9 +200,9 @@ const withCommands = app.ops.webUi({ allowCommands: true });
 
 /** The handler for a request, or the reason that the host refuses it. The host decides who may view and who may act. */
 function handlerFor(request: Request): typeof viewOnly | undefined {
-  const token = request.headers.get("authorization");
-  if (token === `Bearer ${OPERATOR_TOKEN}`) return withCommands;
-  if (token === `Bearer ${VIEW_TOKEN}`) return viewOnly;
+  const header = request.headers.get("authorization");
+  if (isHeader(header, OPERATOR_HEADER)) return withCommands;
+  if (isHeader(header, VIEW_HEADER)) return viewOnly;
   return undefined;
 }
 
