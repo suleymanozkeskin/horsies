@@ -16,7 +16,7 @@ The npm package ships one skill folder named `perennial`.
 - Architecture -- The processes of a Perennial deployment, what each one reads and writes in PostgreSQL, and how a send, a claim, an attempt, a workflow wake-up and a schedule fire move through them. -> /perennial/concepts/architecture/
 - Task Lifecycle -- The states of a task run, how a run ends, what an attempt is, which failures start another attempt, and how a run reads back. -> /perennial/concepts/task-lifecycle/
 - Queues -- Declare a queue with a priority and a cap, set the priority of one send, and read the claim order, the cap and the pause rules. -> /perennial/concepts/queue-modes/
-- Guarantees -- The guarantees of Perennial 0.9.0 that a test proves, each with its precondition and the named test that proves it, and the intended behaviour that no test run proves yet. -> /perennial/concepts/guarantees/
+- Guarantees -- The guarantees of Perennial 0.9.1 that a test proves, each with its precondition and the named test that proves it, and the intended behaviour that no test run proves yet. -> /perennial/concepts/guarantees/
 ### Tasks
 - Errors Reference -- Every code that a run can end with, every reason of a client call, the retry conditions, and the closed code sets of transient, deployment and invalid-call reasons. -> /perennial/tasks/errors/
 - Fencing Token -- The fencing token and the operation key of an attempt, how a store refuses the late writes of a stale attempt with the token, how a store drops a repeated write with the key, and the limits of both. -> /perennial/concepts/fencing-token/
