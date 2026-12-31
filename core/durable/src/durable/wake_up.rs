@@ -57,6 +57,7 @@ use perennial_core_store::broker::core_rows::{
     roll_back, StatementLog,
 };
 use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::registries::WorkerRegistration;
 use perennial_core_store::broker::terminalization::LostWorkCause;
 use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 
@@ -157,13 +158,18 @@ static PROBE_WAKE_UP_QUEUE_ROW: TypedStatement = TypedStatement::new(
     &[ParameterType::Uuid],
 );
 
+/// The claimed wake-ups of worker `$1`, while its row has the start time `$2`.
 static LIST_WORKER_CLAIMED_WAKE_UPS: TypedStatement = TypedStatement::new(
     "wake_up_list_worker_claimed",
     "SELECT workflow_run_id, retention_class_id, claim_generation \
      FROM perennial.perennial_wake_up_queue \
      WHERE worker_id = $1 \
+       AND EXISTS ( \
+           SELECT 1 FROM perennial.perennial_workers w \
+           WHERE w.worker_id = $1 AND w.booted_at = $2 \
+       ) \
      ORDER BY workflow_run_id",
-    &[ParameterType::Int4],
+    &[ParameterType::Int4, ParameterType::Timestamptz],
 );
 
 // ---------------------------------------------------------------------------
@@ -1451,9 +1457,11 @@ pub async fn read_recorded_steps(
 
 /// Scans `perennial_wake_up_queue` via `perennial_wake_up_queue_claimed_by_worker`
 /// after a worker reconnects or a wake-up claim, begin or end write errors,
-/// and releases any entries claimed by `worker_id` whose runs `locally_held`
+/// and releases any entries claimed by `registration` whose runs `locally_held`
 /// does not name (the runs whose wake-ups the worker holds, at any of its
 /// claim generations).
+///
+/// Releases nothing when the row of the worker is gone or belongs to another registration.
 ///
 /// Locally held wake-ups stay untouched; unhosted claims are released cleanly
 /// with the seat end of `cause` (recording it if begun, or
@@ -1461,22 +1469,19 @@ pub async fn read_recorded_steps(
 pub async fn release_unheld_wake_ups(
     pool: &CorePool,
     log: StatementLog,
-    worker_id: i32,
+    registration: WorkerRegistration,
     locally_held: &HashSet<Uuid>,
     cause: LostWorkCause,
 ) -> Result<ReconciledWorkerWakeUps, BrokerError> {
+    let WorkerRegistration {
+        worker_id,
+        booted_at,
+    } = registration;
+    let list = &LIST_WORKER_CLAIMED_WAKE_UPS;
+    let bound = list.bind().value(&worker_id).value(&booted_at).finish();
     let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(pool, &LIST_WORKER_CLAIMED_WAKE_UPS, deadline).await?;
-    let rows = read_on(
-        &mut conn,
-        log,
-        &LIST_WORKER_CLAIMED_WAKE_UPS
-            .bind()
-            .value(&worker_id)
-            .finish(),
-        deadline,
-    )
-    .await?;
+    let mut conn = checkout_batch(pool, list, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     drop(conn);
 
     let mut summary = ReconciledWorkerWakeUps::default();
@@ -1484,11 +1489,9 @@ pub async fn release_unheld_wake_ups(
     let mut seen = BTreeSet::new();
 
     for row in &rows {
-        let workflow_run_id: Uuid = column(row, &LIST_WORKER_CLAIMED_WAKE_UPS, "workflow_run_id")?;
-        let retention_class_id: i16 =
-            column(row, &LIST_WORKER_CLAIMED_WAKE_UPS, "retention_class_id")?;
-        let claim_generation: Option<i64> =
-            column(row, &LIST_WORKER_CLAIMED_WAKE_UPS, "claim_generation")?;
+        let workflow_run_id: Uuid = column(row, list, "workflow_run_id")?;
+        let retention_class_id: i16 = column(row, list, "retention_class_id")?;
+        let claim_generation: Option<i64> = column(row, list, "claim_generation")?;
         let Some(gen_id) = claim_generation else {
             summary.skipped += 1;
             continue;
@@ -3114,7 +3117,8 @@ mod tests {
         let recon = release_unheld_wake_ups(
             &fx.pool,
             StatementLog::Off,
-            fx.worker_a,
+            perennial_core_store::test_support::registries::registration_of(&fx.pool, fx.worker_a)
+                .await,
             &held,
             LostWorkCause::NotHeldByWorker,
         )

@@ -17,6 +17,7 @@ async fn worker_beats_never_take_the_schema_registration_lock() {
     let (database, pool) = installed_database().await;
     insert_worker(&database, 11, 1, false).await;
 
+    let own = perennial_core_store::test_support::registries::registration_of(&pool, 11).await;
     let mut locker = database.connect().await;
     let lock_tx = locker.transaction().await.expect("lock tx");
     lock_tx
@@ -29,7 +30,13 @@ async fn worker_beats_never_take_the_schema_registration_lock() {
 
     let beat = tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        write_worker_beat(&pool, StatementLog::Off, 11, 1, pool.caller_work_deadline()),
+        write_worker_beat(
+            &pool,
+            StatementLog::Off,
+            own,
+            1,
+            pool.caller_work_deadline(),
+        ),
     )
     .await
     .expect("beat must not wait on LOCK_NS_SCHEMA_REGISTRATION")

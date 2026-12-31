@@ -58,6 +58,7 @@ use perennial_core_model::process_exit::ProcessExit;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::migrations::expected_schema_version;
 use perennial_core_store::broker::pools::PoolSettingsError;
+use perennial_core_store::broker::registries::WorkerRegistration;
 use perennial_core_store::broker::schema_admission::SchemaStop;
 
 /// The time that a beat needs to open its connections again: the longest first
@@ -264,7 +265,8 @@ impl std::fmt::Display for SelfStopReason {
             ),
             Self::DeclaredDead { worker_id } => write!(
                 formatter,
-                "worker {worker_id} was declared dead by a reaper (beat matched 0 rows)",
+                "worker {worker_id} was declared dead by a reaper, or a failover lost its \
+                 registration (beat matched 0 rows)",
             ),
             Self::BeatWriterDied => {
                 formatter.write_str("dedicated worker beat writer thread exited unexpectedly")
@@ -370,7 +372,7 @@ where
 
 /// Configuration and hooks for [`WorkerBeatRuntime::start`].
 pub struct WorkerBeatRuntimeConfig {
-    pub worker_id: i32,
+    pub registration: WorkerRegistration,
     pub timing: WorkerLivenessTiming,
     /// Polling cadence of the watchdog thread (default [`DEFAULT_WATCH_INTERVAL`], 100 ms).
     pub watch_interval: Duration,
@@ -392,15 +394,15 @@ pub struct WorkerBeatRuntimeConfig {
 }
 
 impl WorkerBeatRuntimeConfig {
-    /// Production defaults for `worker_id` using [`ProcessExit::Standard`].
+    /// Production defaults for `registration` using [`ProcessExit::Standard`].
     pub fn production(
-        worker_id: i32,
+        registration: WorkerRegistration,
         timing: WorkerLivenessTiming,
         statement_log: StatementLog,
         exit: ProcessExit,
     ) -> Self {
         Self {
-            worker_id,
+            registration,
             timing,
             watch_interval: DEFAULT_WATCH_INTERVAL,
             statement_log,
@@ -530,7 +532,8 @@ impl WorkerBeatRuntime {
         let writer_watchdog_tx = watchdog_tx.clone();
         let writer_lease_sink = Arc::clone(&config.lease_sink);
         let writer_regains = config.regains.clone();
-        let worker_id = config.worker_id;
+        let registration = config.registration;
+        let worker_id = registration.worker_id;
         let timing = config.timing;
         let statement_log = config.statement_log;
 
@@ -560,6 +563,7 @@ impl WorkerBeatRuntime {
                 runtime.block_on(run_beat_writer_loop(BeatWriterArgs {
                     pool,
                     session_pool,
+                    registration,
                     worker_id,
                     timing,
                     statement_log,
@@ -685,6 +689,7 @@ struct BeatWriterArgs {
     pool: Arc<CorePool>,
     /// The pool of the session URL when it differs from the main URL.
     session_pool: Option<Arc<CorePool>>,
+    registration: WorkerRegistration,
     worker_id: i32,
     timing: WorkerLivenessTiming,
     statement_log: StatementLog,
@@ -768,7 +773,8 @@ async fn run_beat_writer_loop(args: BeatWriterArgs) {
                 tracing::error!(
                     worker_id = args.worker_id,
                     beat_count,
-                    "worker {} beat updated 0 rows: declared dead by reaper; signaling watchdog",
+                    "worker {} beat updated 0 rows: a reaper declared the worker dead, or a \
+                     failover lost its registration; signaling watchdog",
                     args.worker_id,
                 );
                 args.liveness.mark_declared_dead();
@@ -835,7 +841,7 @@ async fn write_beat_on_paths(
     let main = write_worker_beat(
         &args.pool,
         args.statement_log,
-        args.worker_id,
+        args.registration,
         beat_count,
         deadline,
     );

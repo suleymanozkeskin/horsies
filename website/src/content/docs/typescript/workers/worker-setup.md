@@ -234,7 +234,7 @@ perennial worker app.ts
 ```
 
 - The worker installs the schema if the database has none, registers the definitions, starts its child processes and claims runs.
-- Each child process runs the same command line again with a child marker. The command must name a script file. A worker started from inline code (`-e`), from standard input, from a compiled executable or from a bundle that holds the `perennial` package is refused with `WORKER_ENTRY_NOT_RERUNNABLE`. Keep the package out of the bundle.
+- Each child process runs the same command line again with a child marker. The command must name a script file. A worker started from inline code (`-e`), from standard input, from a compiled executable or from a bundle that holds the `perennial-engine` package is refused with `WORKER_ENTRY_NOT_RERUNNABLE`. Keep the package out of the bundle.
 - The first `SIGINT` or `SIGTERM` starts a stop. The worker drains its seats and ends. A later signal does not end the stop again.
 - After the drain the process ends when nothing of your module is open any more. A cleanup of the module (a listener for `SIGTERM` or `SIGINT`, or for `beforeExit`) has up to `shutdownWaitLimit` for it, after the worker stopped. Add this time to the stop time of the supervisor. Close in it what the module opened. Without a cleanup, a handle that stays open (a timer, a client that connects at import) ends the process 5 seconds after the drain. In a child process, open handles and a cleanup at `beforeExit` have 5 seconds.
 - A worker whose liveness check fails stops itself (exit code 5). Its process writes the cause to standard error and ends at once. No cleanup of the module runs.

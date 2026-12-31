@@ -32,7 +32,7 @@ Each ceiling below is the most round trips that one call of its path takes on a 
 | End of one attempt, on a session that is not at `READ COMMITTED` (a pooler in transaction mode, with another default level) | 4 | The end function, which writes nothing; `BEGIN`; the end function; `COMMIT` |
 | First read of a wait for a live task run | 1 | The probe of the attempt queue, joined with the task name |
 | First read of a wait for an ended task run | 2 | The live probe, and the end row of its leaf |
-| Start of one workflow run by an app: the start names its version, has no run limit, and has no key or a new key | 1 | One statement in autocommit: it takes the call lock and the root start lock, admits the id range, and writes the route priority, the key, the run row with its feed event, the wake-up entry and the route notice owed |
+| Start of one workflow run by an app: the start names its version, has no run limit, and has no key or a new key | 1 | One statement in autocommit: it takes the call lock and the root start lock, admits the id range, and writes the route priority, the key, the run row with its feed event and the wake-up entry. On a connection that keeps its session, a second statement in the same round trip sends the notice of the route after the commit; through a transaction pooler, the start owes the notice |
 | Every other start of one workflow run | 10 | `BEGIN`; the clock and settings; the period ranges; the workflow versions; the root start id locks; the admission of the ranges; the route priorities; the inserts; the notices owed; `COMMIT` |
 | Claim of a due wake-up with no permit pool | 1 | One statement in autocommit |
 | Begin of a claimed wake-up | 1 | One call of the begin function in autocommit |
@@ -53,7 +53,7 @@ Source: `core/store/src/broker/round_trip_ceilings.rs`.
 - A claim pass also reads the next due time of its routes, with one index probe for each route and priority. With no other work, the worker claims again at that time. No notice comes at a due time: the doorbell of a delayed send, a retry or a sleep goes out when its entry is written.
 - A worker runs a claim pass at least every 5 s with no doorbell. This bounds the delay of a due entry whose notice was lost.
 - A claim does not change `due_at`. The claim moves the entry from the claim index to the lease index. This update is not a HOT update.
-- The begin of an attempt changes only `state` and `begun_at`. No index names these columns, so the begin is a HOT update when the page has room.
+- The begin of an attempt changes `state` and `begun_at`. For attempt 1 of a run with a deadline before its first attempt, it also sets `deadline` to NULL, and the index `perennial_attempt_queue_deadline` names `deadline`, so that begin is not a HOT update. Every other begin is a HOT update when the page has room.
 
 No client sets the doorbell bound or the poll interval.
 
@@ -180,8 +180,8 @@ Source: `core/db/src/db/leaf_statements.rs`.
 
 ## Deployment Consequences
 
-- A usual send takes 1 round trip, for 1 to 1,000 items. A send takes the longer way of 11 round trips or more when its task has a run limit, when its key exists already, when more than one item has a key, or when an attempt or a wake-up makes it. Each end takes up to 5. Run workers and producers close to PostgreSQL.
+- A usual send takes 1 round trip, for 1 to 1,000 items. A send takes the longer way of 11 round trips or more when its task has a run limit, when its key exists already, when more than one item has a key, or when an attempt or a wake-up makes it. Each end takes 1 round trip, and 4 on a session that is not at READ COMMITTED. Run workers and producers close to PostgreSQL.
 - A producer process remembers what a task definition gives a send: the stored options of the task, the priority of its queue and its retention class. After a deploy that changes one of them, the first send of that task from each producer process takes 4 round trips, and each later send takes 1 again. The first send of a task from a new process finds no retention class in the cache of its pool: it takes the way of the transaction, its 11 round trips and one more that reads the class. Each later send of the task takes 1. The first start of one run of a workflow version whose retention class changed takes 4 round trips too, or the 10 of the transaction.
 - A worker listens for notices on a session URL: see [Broker Connections](/perennial/configuration/broker-connections/).
 - Each pooled connection that keeps its session costs memory in its server process: a session of a child process had about 9 MB of private memory on PostgreSQL 18, with 8 child processes and 96 open runs. The prepared statements are a part of it, and grow with the leaves that the connection ran: see [Prepared Statements of a Connection](#prepared-statements-of-a-connection). Count this memory for each connection of each pool when you size the server.
-- A capped queue takes 5 round trips for each claim and an uncapped queue takes 1. A cap costs round trips.
+- A claim on a capped queue takes 5 round trips when an entry is due and a permit is free, and 1 when nothing is due or no permit is free. A claim on an uncapped queue takes 1. A cap costs round trips.
