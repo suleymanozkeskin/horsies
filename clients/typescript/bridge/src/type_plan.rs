@@ -10,11 +10,13 @@
 
 use std::sync::Arc;
 
-use napi::bindgen_prelude::{Buffer, Either, Error, Status};
+use napi::bindgen_prelude::{Either, Error, Status};
 use napi_derive::napi;
 use perennial_core::values::{
     CheckFailureCode, CheckMode, CompiledTypePlan, HazardPathSeg, JsonParseHazard,
 };
+
+use crate::values::js_bytes::JsByteView;
 
 /// One exact place in `stored` that JS `JSON.parse` cannot preserve faithfully.
 #[napi(object)]
@@ -73,7 +75,7 @@ impl NativeTypePlan {
     #[napi]
     pub fn check_bytes(
         &self,
-        stored: Buffer,
+        #[napi(ts_arg_type = "Buffer")] stored: JsByteView<'_>,
         mode: Option<String>,
     ) -> napi::Result<NativeCheckBytesResult> {
         let check_mode = match mode.as_deref() {
@@ -86,7 +88,7 @@ impl NativeTypePlan {
                 ));
             }
         };
-        match self.plan.check_bytes(stored.as_ref(), check_mode) {
+        match self.plan.check_bytes(stored.as_slice(), check_mode) {
             Ok(ok) => {
                 let hazards = ok.hazards.into_iter().map(hazard_to_native).collect();
                 Ok(NativeCheckBytesResult {

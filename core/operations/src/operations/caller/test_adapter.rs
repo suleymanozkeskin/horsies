@@ -283,6 +283,7 @@ const EXPECTED_CALLER_STATEMENTS: &[&str] = &[
     "enqueue_load_retention_classes",
     "enqueue_load_task_registrations",
     "enqueue_resolve_period_ranges",
+    "enqueue_send_one_item_by_function",
     "outbox_held_caller_command_insert",
     "outbox_held_start_resolve_ranges",
     "signal_held_resolve_class_ranges",
@@ -302,6 +303,7 @@ const CALLER_STATEMENT_SOURCES: &[&str] = &[
     include_str!("../../../../store/src/broker/caller_transaction/clock.rs"),
     include_str!("../../../../store/src/broker/caller_transaction/held_signal.rs"),
     include_str!("../../../../store/src/broker/caller_transaction/rollback_only.rs"),
+    include_str!("../../../../store/src/broker/send_in_one_statement/by_function.rs"),
     include_str!("../../../../store/src/workflow_engine/start_statement/inline.rs"),
     include_str!("../../../../store/src/workflow_engine/start_statement/insert.rs"),
 ];
@@ -359,7 +361,7 @@ async fn every_caller_statement_declares_its_prepared_columns_in_order() {
         })
         .sum();
     assert_eq!(
-        sites, 21,
+        sites, 22,
         "each caller statement construction site of the core has a row in this test"
     );
     for statement in &statements {

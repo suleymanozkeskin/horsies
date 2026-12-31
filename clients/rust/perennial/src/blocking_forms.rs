@@ -94,7 +94,8 @@ impl BlockingRuntime {
 /// The server reads each parameter text by the type that the statement gives it. It refuses a text that does not fit the
 /// type with its SQLSTATE (`22P02` for a text that is no number), and the transaction is then aborted: it can only roll back. The
 /// adapter for `sqlx` reads the text before it sends the statement: its refusal has an empty SQLSTATE, and the
-/// transaction goes on.
+/// transaction goes on. A call of Perennial on the connection that meets a refusal with an empty SQLSTATE answers
+/// `CALLER_DRIVER_FAILED`, and the transaction can only roll back.
 pub trait CallerConnection: Send {
     /// Executes a statement and answers the number of rows affected.
     fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError>;
@@ -1027,10 +1028,10 @@ impl Client {
     /// seconds for the cancel of a statement.
     // The Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
     ///
-    /// A bound with a part below a microsecond, or above `u64::MAX` microseconds, is a defect (a panic with
-    /// `PerennialDefect`): the core holds the bound in whole microseconds, and the call has no refusal for it.
-    pub fn with_give_up_after(&self, bound: Duration) -> Client {
-        Client::of(self.inner.with_give_up_after(bound))
+    /// Refused as `Config::give_up_after` is by `create`: a bound with a part below a microsecond
+    /// (`DURATION_NOT_WHOLE_MICROSECONDS`), and a bound above `u64::MAX` microseconds (`VALUE_OUT_OF_BOUND`).
+    pub fn with_give_up_after(&self, bound: Duration) -> Result<Client, InvalidConfig> {
+        self.inner.with_give_up_after(bound).map(Client::of)
     }
     pub fn schedules(&self) -> &Schedules {
         &self.schedules

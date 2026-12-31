@@ -4095,8 +4095,8 @@ enum BatchEnd {
     AllDecided,
     /// The fire at this time is deferred: the schedule stays due at it.
     DeferredAt(DateTime<Utc>),
-    /// The transaction used its share of time before this planned fire time:
-    /// the next transaction goes on with it.
+    /// The transaction decides nothing from this planned fire time on: its share of time is
+    /// used, or nobody asked for the id range of the day. The next transaction goes on with it.
     LeftFrom(DateTime<Utc>),
 }
 
@@ -4259,8 +4259,8 @@ impl FireBatchTurn {
     }
 }
 
-/// The fire of [`fire_schedule_slot`] inside the caller's transaction, with the
-/// days that are over as they are: the state row lock, the due fire times and
+/// The fire of [`fire_schedule_slot`] inside the caller's transaction, which ends before
+/// a day that is over and takes no run: the state row lock, the due fire times and
 /// their runs. Returns the outcome, whether the caller commits, and whether it
 /// pokes the notice pump.
 #[cfg(any(test, feature = "test-support"))]
@@ -4494,11 +4494,20 @@ async fn fire_schedule_slot_in_tx_with_codec(
                 fire_time,
             },
         };
+        let run_of_slot = RunOfCall {
+            retention_class_id: def.retention_class_id,
+            run_id: fire_id,
+        };
         let fired =
             fire_targets::fire_slot_of_scheduler_in_tx(tx, log, &def, target, &slot, deadline)
-                .await?
-                .with_waiting_days(&waiting, fire_id);
-        match fired {
+                .await?;
+        match fired.with_waiting_days(&waiting, fire_id) {
+            fire_targets::SlotFired::Refused(ScheduleRefusalCause::IdRangeClosed)
+                if days.leaves_to_the_next(&run_of_slot) =>
+            {
+                batch_end = BatchEnd::LeftFrom(fire_time);
+                break;
+            }
             fire_targets::SlotFired::Fired {
                 run,
                 route_id,
@@ -4522,10 +4531,7 @@ async fn fire_schedule_slot_in_tx_with_codec(
             }
             fire_targets::SlotFired::Refused(cause) => {
                 if cause == ScheduleRefusalCause::IdRangeClosed {
-                    over_day_runs.push(RunOfCall {
-                        retention_class_id: def.retention_class_id,
-                        run_id: fire_id,
-                    });
+                    over_day_runs.push(run_of_slot);
                 }
                 let skipped_for_row = pending_skipped;
                 record_refused_fire_in_tx(
@@ -4574,7 +4580,8 @@ async fn fire_schedule_slot_in_tx_with_codec(
             plan_next_fire_at.is_some_and(|next| next <= db_now),
         ),
         BatchEnd::DeferredAt(fire_time) => (fire_time, true, false),
-        BatchEnd::LeftFrom(fire_time) => (fire_time, false, true),
+        // A deferred fire is the only one of its transaction, so it stays deferred.
+        BatchEnd::LeftFrom(fire_time) => (fire_time, deferred_fire, true),
     };
     let state_skipped = pending_skipped;
     // 5. Advance perennial_schedule_state preserving last_fire CHECK invariants.

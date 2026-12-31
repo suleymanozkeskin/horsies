@@ -1511,6 +1511,26 @@ fn finding_message(parts: &ImplParts, finding: &Finding) -> String {
     }
 }
 
+/// `tokens` with the type of the impl in place of each `Self`, which has no meaning after the impl.
+fn with_self_named(tokens: &TokenStream, self_type: &TokenStream) -> TokenStream {
+    tokens
+        .clone()
+        .into_iter()
+        .flat_map(|token| match token {
+            TokenTree::Ident(name) if name == "Self" => self_type.clone(),
+            TokenTree::Group(group) => {
+                let inner = with_self_named(&group.stream(), self_type);
+                let mut named = proc_macro2::Group::new(group.delimiter(), inner);
+                named.set_span(group.span());
+                TokenStream::from(TokenTree::Group(named))
+            }
+            other @ (TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_)) => {
+                TokenStream::from(other)
+            }
+        })
+        .collect()
+}
+
 /// The items that follow the impl: one `compile_error!` per finding, and one assertion per `new_segment` target.
 fn items_after_impl(parts: &ImplParts, scan: &BodyScan) -> TokenStream {
     let mut items = TokenStream::new();
@@ -1525,7 +1545,7 @@ fn items_after_impl(parts: &ImplParts, scan: &BodyScan) -> TokenStream {
         let Some(self_type) = &parts.self_type else {
             continue;
         };
-        let target = &segment.target;
+        let target = with_self_named(&segment.target, self_type);
         items.extend(quote::quote_spanned!(segment.span=>
             const _: () = ::perennial::BodyFacts::assert_same_workflow(
                 <#target as ::perennial::#trait_ident>::NAME,
@@ -2264,6 +2284,24 @@ mod tests {
     fn expanded(source: &str) -> String {
         let tokens = TokenStream::from_str(source).expect("the impl parses");
         expand(&TokenStream::new(), tokens).to_string()
+    }
+
+    #[test]
+    fn a_new_segment_of_self_names_the_type_of_the_impl_after_the_impl() {
+        for (target, written) in [("Self", "Pay"), ("Next<(Self, A)>", "Next<(Pay,A)>")] {
+            let text = expanded(&format!(
+                "impl DurableFunction for Pay {{ const NAME: &'static str = \"pay\"; async fn run(ctx: WorkflowContext, value: In) -> Out {{ ctx.new_segment::<{target}>(value) }} }}",
+            ));
+            let (_the_impl, after) = text
+                .split_once("assert_same_workflow")
+                .expect("the assertion");
+            let after: String = after.split_whitespace().collect();
+            assert!(
+                after.contains(&format!("<{written}as::perennial::")),
+                "{after}"
+            );
+            assert!(!after.contains("Self"), "{after}");
+        }
     }
 
     #[test]

@@ -19,6 +19,8 @@
     clippy::unused_result_ok
 )]
 
+use std::borrow::Cow;
+
 use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::dispatch::new_build_asked_where_none_follows;
 use crate::operations::operation::Tried;
@@ -26,8 +28,8 @@ use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::sends::made_ids::MadeIds;
 use crate::operations::sends::task_send::convert::repeated_answer;
 use crate::operations::sends::task_send::made_with::{
-    first_copy_statement, repeated, repeated_one, tried_of_repeat_in_call, AfterFirstStatement,
-    MadeWith, OptionsOfSend,
+    first_copy_statement, repeated, repeated_one, tried_of_repeat_in_call,
+    with_the_options_of_the_registry, AfterFirstStatement, MadeWith, OptionsOfSend,
 };
 use crate::operations::sends::task_send::refusals::{SEND_BATCH_REFUSALS, SEND_REFUSALS};
 use crate::operations::{
@@ -35,6 +37,7 @@ use crate::operations::{
     LostCallRecord, LostCallText, LostReplyRepair, NoWaitOperation, OperationFuture,
     StatementAccess,
 };
+use perennial_core_db::db::send_defaults_cache::TaskSendDefaults;
 use perennial_core_model::catalog::InvalidCallCode;
 use perennial_core_model::core::id_texts::{CheckedTextForm, TextFormError};
 use perennial_core_model::core::operation_form::sealed;
@@ -242,6 +245,24 @@ impl SendTask {
     /// The prepared request.
     pub fn prepared(&self) -> &PreparedTaskSend {
         &self.prepared
+    }
+
+    /// The defaults that the process remembered for this send, when no read of the registry
+    /// gave them to the call. The statement that writes the send compares them. Pure.
+    pub(crate) fn remembered_defaults(&self) -> Option<&TaskSendDefaults> {
+        self.options.remembered_defaults()
+    }
+
+    /// The prepared request with the options that the registry gives now, after a statement
+    /// that compared remembered ones wrote nothing ([`with_the_options_of_the_registry`]).
+    ///
+    /// Errors: the failure of the read of the registry. Nothing is written.
+    pub(crate) async fn prepared_now(
+        &self,
+        on: &Connected,
+        site: &CallSite,
+    ) -> Result<Cow<'_, PreparedTaskSend>, Failure> {
+        with_the_options_of_the_registry(on, site, &self.prepared, &self.options).await
     }
 
     /// The id of the task run that the send creates.

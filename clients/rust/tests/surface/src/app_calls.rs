@@ -119,7 +119,7 @@ pub fn config(url: &str) -> Config {
 
 pub fn create(order: Order, url: &str) -> Result<Client, InvalidConfig> {
     let app = Client::create(registry(order), config(url))?;
-    Ok(app.with_give_up_after(Duration::ZERO))
+    app.with_give_up_after(Duration::ZERO)
 }
 
 fn once(key: &str) -> Once {

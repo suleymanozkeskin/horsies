@@ -16,8 +16,10 @@
 //!   argument when it copies the bytes into Rust memory before it returns.
 //!   That call runs entirely on the JavaScript thread. No asynchronous
 //!   operation takes a `Uint8Array`, and no call keeps a reference to one.
-//!   An answer of JavaScript holds [`super::answer_bytes::AnswerBytes`],
-//!   which copies the bytes inside the settle call.
+//!   Each such argument, field and answer is a [`super::js_bytes::JsBytes`],
+//!   which copies the bytes inside the call, or a
+//!   [`super::js_bytes::JsByteView`] for a call that only reads them; both
+//!   refuse a view of a `SharedArrayBuffer`.
 //! - A UUID crosses as text in lower-case hyphenated form.
 //! - Text crosses as a string. napi-rs replaces a lone surrogate with U+FFFD
 //!   and gives no error, so the package checks `isWellFormed()` before each

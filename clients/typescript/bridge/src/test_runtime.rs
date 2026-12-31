@@ -35,6 +35,7 @@ use crate::call::operation::{resolve, spawn_operation};
 use crate::call::thrown::{Envelope, NativeThrown};
 use crate::client::CoreClient;
 use crate::parse_definitions::parse_definitions_bundle_json;
+use crate::values::js_bytes::JsBytes;
 use crate::wire::{
     native_check_problems, refusal_meta_bytes, wire_call_of, NativeCheckProblem, NativeWireReply,
 };
@@ -159,11 +160,11 @@ impl CoreTestRuntime {
     pub fn run_wire<'env>(
         &self,
         env: &'env Env,
-        meta: Uint8Array,
-        values: Uint8Array,
+        #[napi(ts_arg_type = "Uint8Array")] meta: JsBytes,
+        #[napi(ts_arg_type = "Uint8Array")] values: JsBytes,
     ) -> napi::Result<Object<'env>> {
         let slot = Arc::clone(&self.slot);
-        let call = wire_call_of(&meta, &values);
+        let call = wire_call_of(meta, values);
         // The calls of the test runtime (a step, a clock move, a fault) are no
         // operations of the client list, so their kind is not read from it:
         // each changes the state of the test database.

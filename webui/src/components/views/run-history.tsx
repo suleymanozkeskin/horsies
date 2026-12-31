@@ -12,6 +12,7 @@ import { historyRows, LANES, TONES, type HistoryRow, type Lane, type StepNames, 
 import { timePct, timeTicks, type TimeAxis } from '@/lib/run-timeline';
 import { instantMs } from '@/lib/time-text';
 import { cn } from '@/lib/utils';
+import { changesWithNoEvent } from '@/lib/run-timers';
 import { listHistory } from '@/services/api';
 import type { HistoryEvent, WorkflowDetail } from '@/types/api';
 
@@ -132,7 +133,7 @@ export function RunHistory({ detail, nowMs }: { detail: WorkflowDetail; nowMs: n
   const { run } = detail;
   const [chosen, setChosen] = useState<Lane | null>(null);
   const runId = run.workflow_run_id;
-  const pages = usePages<HistoryEvent>(['workflow-history', runId], { size: PAGE_EVENTS }, params => listHistory(runId, params), () => run.ended_at === null);
+  const pages = usePages<HistoryEvent>(['workflow-history', runId], { size: PAGE_EVENTS }, params => listHistory(runId, params), () => changesWithNoEvent(detail));
   const names = useMemo(() => stepNames(detail), [detail]);
   const rows = historyRows(pages.entries, names, instantMs);
   const lanes = LANES.filter(lane => rows.some(row => row.lane === lane));

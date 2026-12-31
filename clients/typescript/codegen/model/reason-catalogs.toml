@@ -122,6 +122,8 @@ members = [
 [catalog.CallerTransactionCode]
 members = [
   "TRANSACTION_ALREADY_ABORTED",
+  "SQLSTATE_NOT_CLASSIFIED",
+  "CALLER_DRIVER_FAILED",
 ]
 
 [catalog.InvalidCallCode]
