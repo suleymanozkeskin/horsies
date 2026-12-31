@@ -459,7 +459,7 @@ pub(super) async fn register(
 /// How [`register_until_it_stays`] ended, when no registration was refused.
 #[derive(Debug)]
 pub(super) enum RegistrationEnd {
-    Registered(RegisteredWorker),
+    Registered(Box<RegisteredWorker>),
     /// `stop` came during a wait. `last` is the cause of the last registration.
     StoppedDuringWait {
         last: RegistrationRefused,
@@ -486,7 +486,7 @@ pub(super) async fn register_until_it_stays(
     let mut attempts = NonZeroU64::MIN;
     loop {
         let refused = match register(session_work, request, codec).await {
-            Ok(registered) => return Ok(RegistrationEnd::Registered(registered)),
+            Ok(registered) => return Ok(RegistrationEnd::Registered(Box::new(registered))),
             Err(refused) => refused,
         };
         if !refused.server_rolled_it_back() {
@@ -886,24 +886,29 @@ pub(super) async fn boot_worker(
             )));
         }
     };
-    match boot_connected(&start, &plan, (&connection, schedule), stop, endpoint).await {
-        Ok(ConnectedBoot::Registered(beats, ServingStart::Serving(serving))) => {
+    let registered =
+        match boot_connected(&start, &plan, (&connection, schedule), stop, endpoint).await {
+            Ok(ConnectedBoot::Registered(registered)) => Ok(*registered),
+            Ok(ConnectedBoot::StoppedBeforeRegistration { last }) => {
+                let _closed = connection.close().await;
+                return Ok(Booted::StoppedDuringBoot(Box::new(
+                    StoppedDuringBoot::Registration { last },
+                )));
+            }
+            Err(refused) => Err(refused),
+        };
+    match registered {
+        Ok((beats, ServingStart::Serving(serving))) => {
             Ok(Booted::Serving(Box::new(BootedWorker {
                 connection,
-                beats: *beats,
+                beats,
                 serving,
             })))
         }
-        Ok(ConnectedBoot::StoppedBeforeRegistration { last }) => {
-            let _closed = connection.close().await;
-            Ok(Booted::StoppedDuringBoot(Box::new(
-                StoppedDuringBoot::Registration { last },
-            )))
-        }
-        Ok(ConnectedBoot::Registered(beats, ServingStart::StoppedDuringStart(serving))) => {
+        Ok((beats, ServingStart::StoppedDuringStart(serving))) => {
             let booted = BootedWorker {
                 connection,
-                beats: *beats,
+                beats,
                 serving,
             };
             let stopped = Box::pin(super::serve::stop_worker(booted)).await;
@@ -928,7 +933,7 @@ enum ServingStart {
 /// How the steps after the database start ended, when none refused.
 enum ConnectedBoot {
     /// The worker is registered and gives beats.
-    Registered(Box<StartedBeats>, ServingStart),
+    Registered(Box<(StartedBeats, ServingStart)>),
     /// The stop came while the start waited to register again.
     StoppedBeforeRegistration { last: RegistrationRefused },
 }
@@ -978,7 +983,7 @@ async fn boot_connected(
     .await
     .map_err(WorkerStartRefused::Registration)?;
     let RegisteredWorker { booted_at, ids } = match registered {
-        RegistrationEnd::Registered(registered) => registered,
+        RegistrationEnd::Registered(registered) => *registered,
         RegistrationEnd::StoppedDuringWait { last } => {
             return Ok(ConnectedBoot::StoppedBeforeRegistration { last });
         }
@@ -996,7 +1001,7 @@ async fn boot_connected(
         booted_at,
     };
     match boot_serving(&context, &ids, &beats, stop, booted_telemetry.handler_child).await {
-        Ok(serving) => Ok(ConnectedBoot::Registered(Box::new(beats), serving)),
+        Ok(serving) => Ok(ConnectedBoot::Registered(Box::new((beats, serving)))),
         Err(refused) => {
             beats.stop();
             Err(refused)
