@@ -54,7 +54,9 @@ pub trait LoopStep: Send {
 /// While bodies wait for a turn, one piece of the work on returned values runs in
 /// this time. Engine tuning: a piece holds the loop for about 5 ms, so all of this
 /// work together takes about a quarter of a busy loop. A smaller value ends large
-/// values sooner and makes the bodies wait longer. The results are the same.
+/// values sooner and makes the bodies wait longer. The results are the same. It has a
+/// limit: many large values together take long on a loop that is full all the time.
+/// 64 values of 100 ms take 26 s there, and a wake-up counts that wait.
 const PIECE_EACH: Duration = Duration::from_millis(20);
 
 /// How often the work that waits for its turn counts as progress. Engine tuning,

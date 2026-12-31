@@ -8,11 +8,14 @@ import { LoopTurns } from "../../perennial/src/engine/loop_turns.ts";
 import { inLaterTurns } from "../../perennial/src/engine/pieces.ts";
 import type { Pieces } from "../../perennial/src/engine/pieces.ts";
 
-function holdTheLoop(milliseconds: number): void {
-  const until = performance.now() + milliseconds;
+/** The clock of a queue. It moves only when the code of a test uses time, so each test is exact on a busy machine too. */
+class Clock {
+  ms = 0;
 
-  while (performance.now() < until) {
-    // The body holds the event loop.
+  readonly now = (): number => this.ms;
+
+  use(milliseconds: number): void {
+    this.ms += milliseconds;
   }
 }
 
@@ -39,28 +42,38 @@ function addStarts(turns: LoopTurns, first: number, last: number, seen: string[]
   }
 }
 
-/** `bodies` bodies that each hold the loop for `milliseconds`, and wait for the next turn as soon as they went on. */
-function endlessBodies(turns: LoopTurns, bodies: number, milliseconds: number): { ran: number; stop: () => void } {
+/** `bodies` bodies that each use the loop for `milliseconds`, and wait for the next turn as soon as they went on. */
+function endlessBodies(turns: LoopTurns, clock: Clock, bodies: number, milliseconds: number): { ran: number; stop: () => void } {
   const load = { ran: 0, stopped: false, stop: (): void => { load.stopped = true; } };
 
+  const goOn = (): void => {
+    turns.add(() => {
+      load.ran += 1;
+      clock.use(milliseconds);
+
+      if (!load.stopped) {
+        goOn();
+      }
+
+      return "TAKEN";
+    });
+  };
+
   for (let body = 0; body < bodies; body += 1) {
-    const goOn = (): void => {
-      turns.add(() => {
-        load.ran += 1;
-        holdTheLoop(milliseconds);
-
-        if (!load.stopped) {
-          goOn();
-        }
-
-        return "TAKEN";
-      });
-    };
-
     goOn();
   }
 
   return load;
+}
+
+/** Work of `count` pieces that each use the loop for 5 ms. */
+function* usesTheLoop(clock: Clock, count: number): Pieces<string> {
+  for (let piece = 0; piece < count; piece += 1) {
+    clock.use(5);
+    yield;
+  }
+
+  return "done";
 }
 
 describe("the work on a returned value", () => {
@@ -75,38 +88,32 @@ describe("the work on a returned value", () => {
     assert.ok(seen.indexOf("start 4") < seen.indexOf("piece 3"), seen.join(", "));
   });
 
-  test("ends in a time that does not depend on the number of the bodies that wait", async () => {
-    const turns = new LoopTurns();
-    const load = endlessBodies(turns, 1_000, 1);
-    const began = performance.now();
+  for (const bodies of [100, 1_000]) {
+    test(`ends in the same time beside ${String(bodies)} bodies that wait all the time`, async () => {
+      const clock = new Clock();
+      const turns = new LoopTurns(clock.now);
+      const load = endlessBodies(turns, clock, bodies, 1);
+      const began = clock.ms;
 
-    await inLaterTurns(work("piece", 10, []), () => turns.later());
+      await inLaterTurns(usesTheLoop(clock, 20), () => turns.later());
 
-    const took = performance.now() - began;
+      const took = clock.ms - began;
 
-    load.stop();
-    // One round of the bodies takes a second, and each piece waited for one before.
-    assert.ok(took < 1_000, `the work took ${took.toFixed(0)} ms`);
-    // The bodies had the larger part of the loop: at least 15 ms before each piece.
-    assert.ok(load.ran >= 5 * 9, `${String(load.ran)} bodies ran`);
-  });
+      load.stop();
+      // The first turn comes at once, and then one in each 20 ms; a body in its turn can make each of them 1 ms late.
+      assert.ok(took >= 5 + 19 * 20 && took <= 5 + 20 * 21, `the work took ${String(took)} ms`);
+      // The rest of the time is for the bodies.
+      assert.ok(load.ran >= took - 20 * 5, `${String(load.ran)} bodies ran in ${String(took)} ms`);
+    });
+  }
 
   test("of many bodies has one place together, so the bodies that wait are not late", async () => {
-    const turns = new LoopTurns();
+    const clock = new Clock();
+    const turns = new LoopTurns(clock.now);
+    const works = Array.from({ length: 16 }, () => inLaterTurns(usesTheLoop(clock, 4), () => turns.later()));
+    const began = clock.ms;
 
-    const pieces = function* (): Pieces<string> {
-      for (let piece = 0; piece < 4; piece += 1) {
-        holdTheLoop(5);
-        yield;
-      }
-
-      return "done";
-    };
-
-    const works = Array.from({ length: 16 }, () => inLaterTurns(pieces(), () => turns.later()));
-    const began = performance.now();
-
-    const started = Promise.all(Array.from({ length: 16 }, () => new Promise<void>((resolve) => {
+    await Promise.all(Array.from({ length: 16 }, () => new Promise<void>((resolve) => {
       turns.add(() => {
         resolve();
 
@@ -114,38 +121,39 @@ describe("the work on a returned value", () => {
       });
     })));
 
-    await started;
-
-    const waited = performance.now() - began;
+    const waited = clock.ms - began;
 
     await Promise.all(works);
-    // All works together hold the loop for 320 ms. The 16 starts wait for one or two pieces of them.
-    assert.ok(waited < 60, `the starts waited ${waited.toFixed(0)} ms`);
+    assert.equal(clock.ms, 16 * 4 * 5);
+    // The 16 bodies use no time themselves, so no second piece is due before the last of them went on.
+    assert.ok(waited <= 5, `the bodies waited ${String(waited)} ms`);
   });
 
-  test("shows progress a few times each second, not in each turn", async () => {
-    const turns = new LoopTurns();
-    const load = endlessBodies(turns, 1, 0);
-    const works = 200;
+  test("shows progress once in 250 ms while it waits, not in each turn", async () => {
+    const clock = new Clock();
+    const turns = new LoopTurns(clock.now);
+    const load = endlessBodies(turns, clock, 1, 1);
+    const works = 50;
     let shown = 0;
-
-    const began = performance.now();
+    const began = clock.ms;
 
     await Promise.all(Array.from({ length: works }, () => inLaterTurns(work("piece", 2, []), (showProgress) => turns.later(showProgress), () => {
       shown += 1;
     })));
 
-    const rounds = Math.ceil((performance.now() - began) / 250);
-
     load.stop();
-    // One count after the first piece of each work, and at most one for each work in 250 ms.
-    assert.ok(shown >= works, String(shown));
-    assert.ok(shown <= works * (1 + rounds), `${String(shown)} counts in ${String(rounds)} rounds`);
+
+    const rounds = Math.ceil((clock.ms - began) / 250);
+
+    // One count after the first piece of each work, and then one in each round for each work that still waits.
+    assert.ok(rounds >= 4, String(rounds));
+    assert.ok(shown > works && shown <= works * rounds, `${String(shown)} counts in ${String(rounds)} rounds`);
   });
 
   test("ends with the failure of its progress", async () => {
-    const turns = new LoopTurns();
-    const load = endlessBodies(turns, 1, 1);
+    const clock = new Clock();
+    const turns = new LoopTurns(clock.now);
+    const load = endlessBodies(turns, clock, 1, 1);
     let calls = 0;
 
     const works = Array.from({ length: 30 }, () => inLaterTurns(work("piece", 2, []), (showProgress) => turns.later(showProgress), () => {
@@ -159,8 +167,10 @@ describe("the work on a returned value", () => {
     const ends = await Promise.allSettled(works);
 
     load.stop();
-    assert.ok(ends.some((end) => end.status === "rejected"));
-    assert.ok(ends.some((end) => end.status === "fulfilled"));
+    // The works whose turn came before 250 ms ended; the others failed.
+    const done = ends.filter((end) => end.status === "fulfilled").length;
+
+    assert.ok(done >= 12 && done <= 14, String(done));
   });
 
   test("of one piece waits for nobody", async () => {

@@ -30,7 +30,7 @@ The worker needs the group `shared_async=SharedAsyncProcesses(count=..., seats_p
 | `count` | 1 to 1,024 | The number of shared async child processes. |
 | `seats_per_process` | 1 to 1,000 | The runs that one child serves at the same time. |
 | `max_drain_time` | required | The bound for a child with a stuck run. The child takes no new run. The worker kills it when only stuck runs remain, or this time after the first run got stuck. |
-| `database_step_connections` | default not set | The database connections of a child for database steps. Not set: as many as the pool for wake-ups of the child has, when a workflow of the mode of the group runs a database step. 0 disables database steps on this group, and a workflow that runs one is refused with `WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`. |
+| `database_step_connections` | default not set | The database connections of a child for database steps. Not set: one for each 10 seats, at least 2 and at most 40, and never more than `pool_size`, when a workflow of the mode of the group runs a database step. 0 disables database steps on this group, and a workflow that runs one is refused with `WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`. |
 | `recycle_after_count` | default none | The child retires after it served this number of runs. |
 | `recycle_above_memory_bytes` | default none | The child retires above this memory size. |
 

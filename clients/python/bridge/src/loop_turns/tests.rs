@@ -1,11 +1,13 @@
 //! The turns of a real asyncio loop.
 
+use std::collections::VecDeque;
 use std::ffi::CStr;
+use std::time::{Duration, Instant};
 
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use super::{turns_of, LoopStep, TurnUse};
+use super::{turns_of, LoopStep, Pieces, TurnUse};
 
 /// A start that calls a Python function, which says whether it started a body.
 struct CalledStart {
@@ -187,8 +189,9 @@ asyncio.run(main())
 ");
 }
 
-/// Bodies come without end: each one waits again as soon as it went on. The work
-/// still ends, and its time does not depend on their number.
+/// Bodies come without end: each one waits again as soon as it went on. Ten pieces
+/// end before the bodies had one round, and a piece at the end of the queue would
+/// wait for a round each time.
 #[test]
 fn the_work_ends_while_a_thousand_bodies_wait_all_the_time() {
     run(c"
@@ -209,19 +212,38 @@ async def main():
         return True
     for _ in range(BODIES):
         starts.add(loop, body)
-    began, pieces_at = time.perf_counter(), []
     for _ in range(PIECES):
         await starts.later(loop)
-        pieces_at.append(time.perf_counter())
-    ended, took = True, time.perf_counter() - began
-    # One round of the bodies alone takes a second, and each piece waited for one before.
-    assert took < 1.0, took
-    gaps = [after - before for before, after in zip(pieces_at, pieces_at[1:])]
-    assert min(gaps) >= 0.019, gaps
-    assert ran >= 5 * PIECES, ran
+    ended = True
+    assert ran < BODIES, ran
 
 asyncio.run(main())
 ");
+}
+
+/// The rule of the time, on a clock of the test: one piece in each 20 ms, and one
+/// count of progress in each 250 ms.
+#[test]
+fn a_piece_is_due_each_20_ms_and_its_progress_each_250_ms() {
+    Python::initialize();
+    Python::attach(|py| {
+        let begun = Instant::now();
+        let at = |millis: u64| begun + Duration::from_millis(millis);
+        let mut pieces = Pieces {
+            waiting: VecDeque::new(),
+            last_at: None,
+            progress_shown_at: begun,
+        };
+        assert!(pieces.is_due(begun), "the first piece is due at once");
+        pieces.last_at = Some(at(5));
+        assert!(!pieces.is_due(at(24)));
+        assert!(pieces.is_due(at(25)));
+
+        let _none_waits = pieces.progress_due(py, at(249));
+        assert_eq!(pieces.progress_shown_at, begun);
+        let _none_waits = pieces.progress_due(py, at(250));
+        assert_eq!(pieces.progress_shown_at, at(250));
+    });
 }
 
 #[test]
