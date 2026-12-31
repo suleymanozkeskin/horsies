@@ -25,7 +25,9 @@ use perennial_core_db::db::{
     SessionSetup, TypedStatement,
 };
 use perennial_core_store::broker::core_rows::StatementLog;
-use perennial_core_store::broker::pools::handle_for_test_url;
+use perennial_core_store::broker::pools::{
+    handle_for_test_url, transaction_mode_core_pool_for_test_url,
+};
 
 /// Each setting that the session holds with another value than its default, the two users, and the
 /// server process. A `SET LOCAL` after a `RESET ALL` in one transaction leaves the default value,
@@ -95,22 +97,31 @@ struct StepRun {
     sent: BTreeMap<&'static str, u64>,
 }
 
-/// Runs one step on a pool of one connection. Its body runs `statements` and ends as `ends` says.
+/// Runs one step on a pool of one connection that keeps its session. Its body runs `statements`
+/// and ends as `ends` says.
 async fn step_with(statements: &'static [&'static str], ends: BodyEnds) -> StepRun {
     let fx = DurableFixture::new().await;
+    let steps = handle_for_test_url(fx.db.url())
+        .database_step_pool(NonZeroU32::MIN, false)
+        .expect("the settings of a test database are accepted");
+    step_on(&fx, Arc::new(steps), statements, ends).await
+}
+
+/// As [`step_with`], on the pool `steps` of one connection.
+async fn step_on(
+    fx: &DurableFixture,
+    steps: Arc<CorePool>,
+    statements: &'static [&'static str],
+    ends: BodyEnds,
+) -> StepRun {
     let _run = fx.start_parent(b"{}").await;
-    let steps = Arc::new(
-        handle_for_test_url(fx.db.url())
-            .database_step_pool(NonZeroU32::MIN, false)
-            .expect("the settings of a test database are accepted"),
-    );
     let before = session_of(&steps).await;
     let target = DatabaseStepTarget {
         pool: Arc::clone(&steps),
-        ..database_target(&fx)
+        ..database_target(fx)
     };
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-    let options = long_wake_up(&fx);
+    let options = long_wake_up(fx);
     let sent_before = steps.sent_by_name().so_far();
     let ended = run_durable_wake_up(
         Arc::clone(&fx.pool),
@@ -167,6 +178,47 @@ async fn what_a_body_sets_for_the_session_ends_with_its_step() {
             "{ends:?}: each statement of the body ran"
         );
     }
+}
+
+/// Statements of a body that change what a later statement of the engine relies on, for the
+/// session.
+const WEAKENS_LATER_STATEMENTS: [&str; 7] = [
+    "SET synchronous_commit = off",
+    "SET client_min_messages = error",
+    "SET default_transaction_isolation = 'repeatable read'",
+    "SET default_transaction_read_only = on",
+    "SET statement_timeout = '7s'",
+    "SET lock_timeout = '6s'",
+    "SET session_replication_role = replica",
+];
+
+/// Behind PgBouncer in transaction mode the next statement on the server session can be the
+/// begin of an attempt of another worker. It has the values of the server for all that it
+/// relies on, whether the body returned or raised.
+#[tokio::test]
+async fn no_setting_of_a_body_weakens_a_later_statement_on_a_shared_session() {
+    for ends in [BodyEnds::Returns, BodyEnds::Raises] {
+        let fx = DurableFixture::new().await;
+        let shared = transaction_mode_core_pool_for_test_url(fx.db.url(), 1);
+        let run = step_on(&fx, Arc::new(shared), &WEAKENS_LATER_STATEMENTS, ends).await;
+        assert_eq!(run.sent.get("of_the_body"), Some(&7), "{ends:?}");
+        assert_eq!(run.after, run.before, "{ends:?}: the same server session");
+        for name in ["durable_db_step_restore_engine_session", "commit"] {
+            assert_eq!(run.sent.get(name), Some(&1), "{ends:?}: {name}");
+        }
+    }
+}
+
+/// The statements after a body that changed the user of a shared session, and the next
+/// client on it, run as the user of the pool.
+#[tokio::test]
+async fn a_body_that_changes_the_user_of_a_shared_session_changes_it_for_itself_only() {
+    const CHANGES_THE_USER: [&str; 1] = ["SET SESSION AUTHORIZATION pg_monitor"];
+    let fx = DurableFixture::new().await;
+    let shared = transaction_mode_core_pool_for_test_url(fx.db.url(), 1);
+    let run = step_on(&fx, Arc::new(shared), &CHANGES_THE_USER, BodyEnds::Returns).await;
+    assert_eq!(run.sent.get("of_the_body"), Some(&1));
+    assert_eq!(run.after, run.before);
 }
 
 /// A body takes an advisory lock for the session, twice, and does not give it back. The next unit
@@ -290,17 +342,28 @@ async fn the_session_comes_back_with_no_message_more() {
 }
 
 /// Behind PgBouncer in transaction mode the server session belongs to every client, so the
-/// script sets nothing for the session.
+/// script gives no setting of the core to the session. It takes back the values that a later
+/// statement relies on, and leaves those that the pooler gave the session.
 #[test]
 fn the_script_of_a_shared_server_session_sets_no_session_setting() {
     let shared = engine_session_sql(&SessionSetup::SharedSession(CoreSettings::Present));
     assert!(!shared.contains("RESET ALL"), "{shared}");
     assert!(!shared.contains("advisory"), "{shared}");
     for statement in shared.split("; ") {
-        assert!(
-            statement == "RESET ROLE" || statement.starts_with("SET LOCAL "),
-            "{statement}"
-        );
+        let is_known = statement.starts_with("RESET ")
+            || statement.starts_with("SET LOCAL ")
+            || statement.contains("set_config('session_replication_role'");
+        assert!(is_known, "{statement}");
+    }
+    for of_the_pooler in [
+        "jit",
+        "plan_cache_mode",
+        "enable_seqscan",
+        "enable_bitmapscan",
+        "search_path",
+    ] {
+        let reset = format!("RESET {of_the_pooler}");
+        assert!(!shared.contains(&reset), "{shared}");
     }
     let kept = engine_session_sql(&SessionSetup::Ran("SET jit = off".into()));
     let released = "END $reset$; SELECT pg_catalog.pg_advisory_unlock_all(); SET jit = off; ";
