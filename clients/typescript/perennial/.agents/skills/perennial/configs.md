@@ -185,15 +185,17 @@ export async function runFireTimesExample(_url: string): Promise<void> {
 ## The CLI
 
 ```bash
-perennial check  ./setup.ts          # static checks, no database; of the exported `app` (or a default export), else of `definitions`
-perennial check  ./setup.ts --live   # the static checks, then the live checks; the module exports `app`
-perennial worker ./setup.ts          # runs `app.serve()` of the exported `app` (or a default export)
+perennial check  ./setup.ts:buildApp          # static checks, no database
+perennial check  ./setup.ts:buildApp --live   # the static checks, then the live checks
+perennial worker ./setup.ts:buildApp          # runs `app.serve()` of the app that `buildApp` creates
 perennial get-docs [--output DIR]    # fetches the docs pages of this release
 perennial skills install --target DIR [--force]   # copies the skill files to DIR/perennial/
 perennial --version
 ```
 
-The argument is a path to a module (resolved from the current directory), not a `module:attr` locator.
+The argument is a path to a module (resolved from the current directory), then a colon and the name of an export.
+The export is a function that returns the result of `Perennial.create`, a created app, or a `Definitions` value (`check` with no `--live` only).
+With no colon, the command reads the export `app` (or a default export), and `check` else reads `definitions`. It then calls no function.
 The CLI has no installation reset.
 
 `perennial check` exit codes. A CI gate must fail on every code except 0:
@@ -205,7 +207,7 @@ The CLI has no installation reset.
 | 4 | A transient fault stopped the live check. Run it again. |
 | 6 | The module raised on import, or exports no app and no `definitions`. |
 | 7 | Findings only. |
-| 8 | At least one problem. |
+| 8 | At least one problem, or an app that `create` refused. |
 | 64 | The command line is wrong. |
 | 70 | An error stopped the check. The stack is on stderr. |
 
@@ -224,7 +226,7 @@ A problem with no place in the code prints `--> no source:` and its cause, for e
 | Code | Name | Meaning |
 |---|---|---|
 | 0 | `STOPPED` | The worker stopped. |
-| 1 | `CONFIG_INVALID` | `serve` refused the settings. |
+| 1 | `CONFIG_INVALID` | `create` or `serve` refused the settings. |
 | 2 | `WORKER_CONFIG_MISSING` | The module exports no `app`, or the app has no `worker`. |
 | 3 | `DEPLOYMENT_PROBLEM` | A deploy error, also child processes that cannot start or a stored schema that serves only newer builds (at start or while the worker runs). Change the deployment. |
 | 4 | `DATABASE_UNREACHABLE` | A transient error. Start it again. |
@@ -233,7 +235,7 @@ A problem with no place in the code prints `--> no source:` and its cause, for e
 | 64 | `USAGE_INVALID` | The command line is wrong. |
 | 70 | `WORKER_DEFECT` | A defect ended the worker, for example a service loop that died. Start it again. |
 
-`perennial worker ./setup.ts` and `app.serve()` in a program both start child processes that run the same command again.
+`perennial worker ./setup.ts:buildApp` and `app.serve()` in a program both start child processes that run the same command again.
 `serve()` refuses an entry that no child can run again (`WORKER_ENTRY_NOT_RERUNNABLE`).
 Call `app.ops.checkLive()` for the live checks from code.
 

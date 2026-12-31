@@ -34,7 +34,7 @@ Importing starts no thread and no connection.
 3. A task and a durable body return `ok(value)`, `err(declaredError)`, or a failed outcome of a call. A declared error comes from `defineError(code, dataSchema?)`. Write the return type of the body.
 4. A reason says what to do next. `reason.code` is a closed string union. `reason.retry` says what must change before a second try works.
 5. A body that never looks at a failed outcome ends as failed. `ignore(outcome)` is the one deliberate discard. The lint rule `perennial/no-dropped-result` finds a dropped outcome in any code.
-6. The same `Definitions` object builds the sender and the worker. `perennial check ./setup.ts` validates it with no database.
+6. The same `Definitions` object builds the sender and the worker. `perennial check ./setup.ts:buildApp` validates it with no database.
 
 ## A first program
 
@@ -67,9 +67,9 @@ import type { Err, InvalidConfig, Ok } from "perennial-engine";
 
 const DEFINITIONS = Definitions({ tasks: [greetBody] });
 
-function buildApp(databaseUrl: string): Ok<Perennial> | Err<InvalidConfig> {
+export function buildApp(): Ok<Perennial> | Err<InvalidConfig> {
   return Perennial.create(DEFINITIONS, {
-    database: { url: databaseUrl },
+    database: { url: process.env["DATABASE_URL"] ?? "" },
     worker: {
       name: "main-worker",
       sharedAsync: { count: 1, seatsPerProcess: 16, maxDrainTime: Duration.seconds(30) },
@@ -79,7 +79,11 @@ function buildApp(databaseUrl: string): Ok<Perennial> | Err<InvalidConfig> {
 ```
 
 `Perennial.create` reads the source files that declare the definitions, and no database. It gives `OK` with the app, or `ERR` with every problem at once.
-Send and wait from any process that has the app:
+The CLI takes the module path and the name of the function: `perennial check ./setup.ts:buildApp`, then `perennial worker ./setup.ts:buildApp`.
+The command calls the function with no argument, and so do each child and each thread seat of the worker. The function is not async and returns the result of `create`.
+When `create` refuses the app, the command prints each problem with its place and its fix: `check` exits with 8, `worker` with 1.
+Do not throw at the import of the module: the command then gives `APP_IMPORT_RAISED` and 6, and no problems.
+A program that sends calls `buildApp()` too, and switches on `kind`. Send and wait with the app:
 
 ```ts
 async function greetAndWait(app: Perennial): Promise<string> {
@@ -175,7 +179,7 @@ Pass a definition to a call (`app.send(greet, ...)`), and its implementation (`i
 - Use a durable function for control flow that depends on results, signals or time. Put every side effect in a task. The body **and every helper that it calls** read no clock, randomness or network: the time, ids and random values come from `ctx`, and a task does the I/O. The check reads no helper (see `workflows.md`).
 - Use a graph for a shape that the input decides. Make every node id unique. Give `checkInputs` that cover the empty case and a large case.
 - Test failure paths on `TestRuntime` before the happy path: a crash with `crashAt`, a lost worker, a lost reply (`loseNextReply`), a retry after `clock.advance`.
-- Run `perennial check ./setup.ts` in CI, and `perennial check ./setup.ts --live` before a deploy. Each problem prints its code, its place in the code (`-->`) and a suggested fix (`= fix:`).
+- Run `perennial check ./setup.ts:buildApp` in CI, and `perennial check ./setup.ts:buildApp --live` before a deploy. Each problem prints its code, its place in the code (`-->`) and a suggested fix (`= fix:`).
 - Turn on `perennial/no-dropped-result`, `perennial/implement-return-type` and `@typescript-eslint/switch-exhaustiveness-check` (`eslint-plugin-perennial`): a dropped outcome, an `implement` body with no return type and a `switch` that misses an outcome are errors. The plugin also has `perennial/no-made-up-fact`, `perennial/no-default-value-on-closed-union` and `perennial/only-defects-thrown`.
 
 ## Deployment facts

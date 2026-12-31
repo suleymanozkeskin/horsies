@@ -76,18 +76,13 @@ def build_app() -> Ok[AsyncPerennial] | Err[InvalidConfig]:
             shared_async=SharedAsyncProcesses(count=1, seats_per_process=16, max_drain_time=timedelta(seconds=30)),
         ),
     )
-
-
-match build_app():
-    case Ok(app):
-        pass
-    case Err(error):
-        raise SystemExit(f'invalid config: {error.problems}')
 ```
 
-The locator names the app object, not the function: start the worker with `perennial worker myapp.setup:app`.
-A locator that names a function or an `Ok(...)` value makes the worker exit with code 1.
-In a process that sends from outside a worker child, send and wait with the app:
+The locator names the function: `perennial check myapp.setup:build_app`, then `perennial worker myapp.setup:build_app`.
+The command calls it with no argument, and so does each child of the worker. The function is not async and returns the result of `create`.
+When `create` refuses the app, the command prints each problem with its place and its fix: `check` exits with 8, `worker` with 1.
+Do not raise at the import of the module: the command then gives `APP_IMPORT_RAISED` and 6, and no problems. A locator can also name a created app.
+A program that sends calls `build_app()` too, and matches on `Ok(app)` and `Err(refusal)`. Send and wait with the app:
 
 ```python
 from perennial import Completed, MaybeSent, NotCompleted, NotRead, NotSent, Sent, StillOpen
@@ -169,7 +164,7 @@ Pass the decorated function to a call (`app.send(greet, ...)`), and list the sam
 - Use a durable function for control flow that depends on results, signals or time. Put every side effect in a task. The body **and every helper that it calls** read no clock, randomness or network: the time, ids and random values come from `ctx`, and a task does the I/O. The check reads no helper that does not get `ctx` (see `workflows.md`).
 - Use a graph for a shape that the input decides. Make every node id unique. Give `check_inputs` that cover the empty case and a large case.
 - Test failure paths on `TestRuntime` before the happy path: a crash with `crash_at`, a lost worker, a lost reply, a retry after `clock.advance`.
-- Run `perennial check myapp.setup:DEFINITIONS` in CI, and `perennial check myapp.setup:app --live` before a deploy. Each problem prints its code, its place in the code (`-->`) and a suggested fix (`= fix:`).
+- Run `perennial check myapp.setup:DEFINITIONS` in CI, and `perennial check myapp.setup:build_app --live` before a deploy. Each problem prints its code, its place in the code (`-->`) and a suggested fix (`= fix:`).
 - A worker child runs the program again up to `serve()`. Put no side effect before `serve()`.
 
 ## Deployment facts
