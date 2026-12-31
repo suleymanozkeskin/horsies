@@ -382,6 +382,11 @@ marked **Breaking** below.
   crate `perennial` (`Client::serve`, `cli::run`) does not change.
 
 ### Fixed
+- **Linux: a kernel or a sandbox that refuses the parent-death signal no longer stops
+  every spawn of a child.** The spawn of a child failed with the refusal of
+  `PR_SET_PDEATHSIG`, so the worker got no child. The spawn now goes on, and the child
+  host of the child writes the one WARN line of the refusal; the preload process of the
+  Python client writes no second line.
 - **Breaking: a failed statement in a caller transaction is a refusal.** Before,
   a call in your transaction raised `PerennialDefect` (in Rust, a panic) when the server
   answered with a SQLSTATE that Perennial does not list, or when the driver gave none.
