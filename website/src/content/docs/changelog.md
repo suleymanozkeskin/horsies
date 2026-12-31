@@ -135,8 +135,9 @@ marked **Breaking** below.
   clients: `NeverConnected`, `AlreadyClosed`, `Closed`, or `ClosedWithWritesUnfinished` with
   the count of the calls that write and did not end within 5 seconds. Nobody knows whether
   these committed. Before, `close` returned nothing in each case. The app logs the last case
-  as a warning, also at the end of `async with`, `with` and `await using`. The union has its
-  name in `perennial.sets` and `perennial-engine/sets`.
+  as a warning, also at the end of `async with`, `with` and `await using`. A close that comes
+  while another one runs waits for it and gives the same answer; before, it returned at once.
+  The union has its name in `perennial.sets` and `perennial-engine/sets`.
 - **A wait for an ended task run reads the database twice, however many retention
   periods the app has.** It looks first in the retention class that held the last ended
   run of the same task. Before, it looked through the classes one after the other, with

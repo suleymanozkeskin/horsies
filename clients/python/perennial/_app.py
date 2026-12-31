@@ -1316,7 +1316,7 @@ class ClosedWithWritesUnfinished:
 
 
 type CloseOutcome = NeverConnected | AlreadyClosed | Closed | ClosedWithWritesUnfinished
-"""What `app.close()` found."""
+"""What `app.close()` found. A close that comes while another one runs waits for the end of that one and gives the same answer."""
 
 
 def decode_close_outcome(raw: tuple[str, int | None]) -> CloseOutcome:

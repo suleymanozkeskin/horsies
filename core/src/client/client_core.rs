@@ -65,6 +65,8 @@ pub struct ClientCore {
     /// The code of the app and its declaration.
     app: CheckedApp,
     notices: Mutex<NoticeRegistration>,
+    /// What the close of the client found. Empty until a close ended.
+    closed: tokio::sync::OnceCell<CloseOutcome>,
 }
 
 impl ClientCore {
@@ -95,6 +97,7 @@ impl ClientCore {
             calls: ClientCalls::new(settings, faults, ids),
             app,
             notices: Mutex::new(NoticeRegistration::Open(EventHandlerSet::new())),
+            closed: tokio::sync::OnceCell::new(),
         }
     }
 
@@ -416,8 +419,23 @@ impl ClientCore {
     /// the owed notices (bound `CLOSE_NOTICE_DRAIN_BOUND`) and closes its
     /// pools. A call that is still in flight then gets the defect
     /// `CLIENT_USED_AFTER_CLOSE` at its next checkout of a connection.
+    ///
+    /// A close that comes while another one runs waits for the end of that one
+    /// and gives the same outcome. A close after the end gives
+    /// [`CloseOutcome::AlreadyClosed`], and so does one that waits for a close
+    /// whose caller drops it.
     pub fn close(&self) -> EntryFuture<'_, CloseOutcome> {
-        Box::pin(self.close_connection_and_pools())
+        Box::pin(async move {
+            match self.closed.initialized() {
+                true => CloseOutcome::AlreadyClosed,
+                false => {
+                    *self
+                        .closed
+                        .get_or_init(|| self.close_connection_and_pools())
+                        .await
+                }
+            }
+        })
     }
 
     /// The body of [`Self::close`].

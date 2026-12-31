@@ -1859,7 +1859,8 @@ pub struct WorkerStopped {
     pub stopped_at: Timestamp,
 }
 
-/// What the close of a client found.
+/// What the close of a client found. A close that comes while another client of the same connections closes waits for
+/// the end of that close and gives the same outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseOutcome {
     /// The client made no call that needs the database, so there was no connection to close.

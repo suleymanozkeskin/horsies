@@ -100,7 +100,7 @@ describe("a full call queue", () => {
           ignore(assertKind(ended, "COMMITTED"));
 
           assert.deepEqual(await waiting.close(), { kind: "NEVER_CONNECTED" });
-          await ends;
+          assert.ok((await ends).every((end) => end.status === "rejected"));
           ignore(assertKind(await runtime.app.send(Work, { n: 2 }), "SENT"));
         });
       } finally {
@@ -136,7 +136,7 @@ describe("app.close", () => {
         await delay(500);
         assert.deepEqual(await writing.close(), { kind: "CLOSED_WITH_WRITES_UNFINISHED", unfinished: 1 });
         await other.query("ROLLBACK");
-        await held;
+        assert.equal((await held).length, 1);
       } finally {
         await other.end();
         await runtime.close();

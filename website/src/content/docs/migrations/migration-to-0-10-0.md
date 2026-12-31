@@ -170,6 +170,8 @@ A definition names the kind of its deadline, in the same words in the three clie
 | `Closed` | The connections are closed, and every call that writes ended before. |
 | `ClosedWithWritesUnfinished(unfinished)` | The connections are closed. `unfinished` calls that write did not end within 5 seconds, and nobody knows whether they committed. The app logs a warning. |
 
+A close that comes while another one runs waits for the end of that one and gives the same answer.
+
 TypeScript gives an object with the `kind` `"NEVER_CONNECTED"`, `"ALREADY_CLOSED"`, `"CLOSED"` or `"CLOSED_WITH_WRITES_UNFINISHED"`.
 
 ## The Access of the Web UI

@@ -1179,7 +1179,7 @@ class ClosedWithWritesUnfinished:
     unfinished: int
 
 type CloseOutcome = NeverConnected | AlreadyClosed | Closed | ClosedWithWritesUnfinished
-"""What `app.close()` found."""
+"""What `app.close()` found. A close that comes while another one runs waits for the end of that one and gives the same answer."""
 
 
 @final

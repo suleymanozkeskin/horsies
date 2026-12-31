@@ -6355,7 +6355,8 @@ export interface WorkerStopped {
   readonly cause: WorkerStopCause;
   readonly stoppedAt: Instant;
 }
-/** What `app.close()` found.
+/** What `app.close()` found. A close that comes while another one runs waits for the end of that one and gives the same
+ * answer.
  *
  * - `NEVER_CONNECTED`: the app made no call that needs the database, so there was no connection to close.
  * - `ALREADY_CLOSED`: the app was closed before.
