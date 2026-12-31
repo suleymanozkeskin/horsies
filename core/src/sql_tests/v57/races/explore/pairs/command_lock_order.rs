@@ -56,6 +56,7 @@ use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::pools::core_pool_for_test_url;
 use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
 use perennial_core_store::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, WorkflowRunCommand,
@@ -284,7 +285,7 @@ async fn boss_turn(
 ) -> BossOutcome {
     let pool = Arc::new(core_pool_for_test_url(url));
     let request = ClaimWakeUpsRequest {
-        worker_id,
+        registration: registration_of(&pool, worker_id).await,
         routes,
         limit: ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),

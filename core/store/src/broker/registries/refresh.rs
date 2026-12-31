@@ -65,7 +65,7 @@ use super::{
     ensure_retention_classes_in_tx, lock_code_schedules_in_tx, lock_registry_in_tx,
     write_code_schedules_in_tx, write_declaration_in_tx, write_tasks_in_tx, DeclarationWriter,
     RegisteredIds, RegistrationError, RegistrationRequest, SchedulesOfDeclaration,
-    REGISTRY_REFRESH_INTERVAL,
+    WorkerRegistration, REGISTRY_REFRESH_INTERVAL,
 };
 use crate::broker::core_rows::{first_row, StatementLog};
 use perennial_core_db::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
@@ -83,8 +83,8 @@ pub(crate) const REGISTRY_HANDOVER_TIME: Duration = REGISTRY_REFRESH_INTERVAL.sa
 
 /// The worker `$1`, the worker that wrote the registry last, the newest live
 /// worker, and the tasks of `$2` and the schedule set `$3` whose registrant is
-/// gone or older than `$1`. A null `$3` names no set. No row when `$1` never
-/// registered.
+/// gone or older than `$1`. A null `$3` names no set. No row when no
+/// registration has the number `$1` and the start time `$4`.
 static READ_REGISTRY_OWNER: TypedStatement = TypedStatement::new(
     "registry_read_owner",
     "SELECT \
@@ -113,11 +113,12 @@ static READ_REGISTRY_OWNER: TypedStatement = TypedStatement::new(
      FROM perennial.perennial_workers me \
      CROSS JOIN perennial.perennial_cluster_settings s \
      JOIN perennial.perennial_workers w ON w.worker_id = s.registered_by \
-     WHERE me.worker_id = $1",
+     WHERE me.worker_id = $1 AND me.booted_at = $4",
     &[
         ParameterType::Int4,
         ParameterType::TextArray,
         ParameterType::Text,
+        ParameterType::Timestamptz,
     ],
 );
 
@@ -253,15 +254,16 @@ fn schedule_set_of(request: &RegistrationRequest) -> Option<&str> {
     }
 }
 
-/// Reads what the worker `worker_id`, which registered `request`, has to write
-/// again. One statement, no lock; writes nothing.
+/// Reads what the worker of `registration`, which registered `request`, has to write
+/// again. One statement, no lock; writes nothing. A registration that the database
+/// lost has no duty: it is not registered.
 ///
 /// Errors: [`RegistrationError::WorkerNotLive`],
 /// [`RegistrationError::WorkerNotRegistered`], [`RegistrationError::Statement`].
 pub async fn read_registry_duty(
     pool: &CorePool,
     log: StatementLog,
-    worker_id: i32,
+    registration: WorkerRegistration,
     request: &RegistrationRequest,
 ) -> Result<RegistryDuty, RegistrationError> {
     let statement = &READ_REGISTRY_OWNER;
@@ -269,9 +271,10 @@ pub async fn read_registry_duty(
     let schedule_set = schedule_set_of(request);
     let bound = statement
         .bind()
-        .value(&worker_id)
+        .value(&registration.worker_id)
         .value(&names)
         .value(&schedule_set)
+        .value(&registration.booted_at)
         .finish();
     log.log(statement);
     let rows = pool
@@ -281,7 +284,7 @@ pub async fn read_registry_duty(
             pool.worker_parent_work_deadline(),
         )
         .await?;
-    duty_in(first_row(rows).as_ref(), worker_id)
+    duty_in(first_row(rows).as_ref(), registration.worker_id)
 }
 
 /// Why one transaction of a refresh did not end as a success.
@@ -336,7 +339,7 @@ pub enum RefreshDone {
     },
 }
 
-/// Does the duty of the worker `worker_id` with `request`, the declaration that
+/// Does the duty of the worker of `registration` with `request`, the declaration that
 /// the worker registered: the rows in one transaction, then the schedules of its
 /// set in a second one. Each transaction reads the duty again under the locks of
 /// a registration and ends within `bound`.
@@ -346,11 +349,11 @@ pub enum RefreshDone {
 pub async fn do_registry_duty(
     client: &mut Client,
     bound: Duration,
-    worker_id: i32,
+    registration: WorkerRegistration,
     request: &RegistrationRequest,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<RefreshDone, RefreshFailure> {
-    let duty = within(bound, write_rows(client, worker_id, request)).await?;
+    let duty = within(bound, write_rows(client, registration, request)).await?;
     let (rows, set_to_write) = match duty {
         RegistryDuty::LeftToTheNewestWorker => return Ok(RefreshDone::LeftToTheNewestWorker),
         RegistryDuty::Nothing => (WrittenRows::NoRow, None),
@@ -368,7 +371,7 @@ pub async fn do_registry_duty(
     let schedule_set = match set_to_write {
         None => ScheduleSetWrite::NotOwed,
         Some(schedule_set) => {
-            let write = write_schedule_set(client, worker_id, request, codec);
+            let write = write_schedule_set(client, registration, request, codec);
             match within(bound, write).await {
                 Ok(SetDuty::Done) => ScheduleSetWrite::Written(schedule_set),
                 Ok(SetDuty::NotOwed) => ScheduleSetWrite::NotOwed,
@@ -423,7 +426,7 @@ async fn end<T>(
 /// Takes the locks of a registration and reads the duty under them.
 async fn duty_under_the_locks(
     tx: &Transaction<'_>,
-    worker_id: i32,
+    registration: WorkerRegistration,
     request: &RegistrationRequest,
 ) -> Result<RegistryDuty, RegistrationError> {
     lock_registry_in_tx(tx).await?;
@@ -431,30 +434,35 @@ async fn duty_under_the_locks(
     let row = tx
         .query_opt(
             READ_REGISTRY_OWNER.sql(),
-            &[&worker_id, &names, &schedule_set_of(request)],
+            &[
+                &registration.worker_id,
+                &names,
+                &schedule_set_of(request),
+                &registration.booted_at,
+            ],
         )
         .await?;
-    duty_in(row.as_ref(), worker_id)
+    duty_in(row.as_ref(), registration.worker_id)
 }
 
 /// The first transaction of a refresh: writes the rows of the duty and leaves
 /// the schedules out. Gives the whole duty.
 async fn write_rows(
     client: &mut Client,
-    worker_id: i32,
+    registration: WorkerRegistration,
     request: &RegistrationRequest,
 ) -> Result<RegistryDuty, RegistrationError> {
     let tx = begin(client).await?;
-    let written = write_rows_in_tx(&tx, worker_id, request).await;
+    let written = write_rows_in_tx(&tx, registration, request).await;
     end(tx, written).await
 }
 
 async fn write_rows_in_tx(
     tx: &Transaction<'_>,
-    worker_id: i32,
+    registration: WorkerRegistration,
     request: &RegistrationRequest,
 ) -> Result<RegistryDuty, RegistrationError> {
-    let duty = duty_under_the_locks(tx, worker_id, request).await?;
+    let duty = duty_under_the_locks(tx, registration, request).await?;
     match &duty {
         RegistryDuty::Nothing
         | RegistryDuty::LeftToTheNewestWorker
@@ -462,10 +470,16 @@ async fn write_rows_in_tx(
         RegistryDuty::WholeDeclaration => {
             let schedules = SchedulesOfDeclaration::LeftOut;
             // Boxed: the state of a registration is large.
-            let _ids = Box::pin(write_declaration_in_tx(tx, request, worker_id, schedules)).await?;
+            let _ids = Box::pin(write_declaration_in_tx(
+                tx,
+                request,
+                registration.worker_id,
+                schedules,
+            ))
+            .await?;
         }
         RegistryDuty::TaskRows(tasks) | RegistryDuty::TaskRowsAndScheduleSet { tasks, .. } => {
-            write_task_rows_in_tx(tx, worker_id, request, tasks).await?;
+            write_task_rows_in_tx(tx, registration.worker_id, request, tasks).await?;
         }
     }
     Ok(duty)
@@ -482,22 +496,22 @@ enum SetDuty {
 /// set is still a duty of the worker.
 async fn write_schedule_set(
     client: &mut Client,
-    worker_id: i32,
+    registration: WorkerRegistration,
     request: &RegistrationRequest,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<SetDuty, RegistrationError> {
     let tx = begin(client).await?;
-    let written = write_schedule_set_in_tx(&tx, worker_id, request, codec).await;
+    let written = write_schedule_set_in_tx(&tx, registration, request, codec).await;
     end(tx, written).await
 }
 
 async fn write_schedule_set_in_tx(
     tx: &Transaction<'_>,
-    worker_id: i32,
+    registration: WorkerRegistration,
     request: &RegistrationRequest,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<SetDuty, RegistrationError> {
-    match duty_under_the_locks(tx, worker_id, request).await? {
+    match duty_under_the_locks(tx, registration, request).await? {
         // A whole declaration is a duty of the next refresh, with its schedules.
         RegistryDuty::Nothing
         | RegistryDuty::LeftToTheNewestWorker
@@ -506,7 +520,7 @@ async fn write_schedule_set_in_tx(
         RegistryDuty::ScheduleSet(_) | RegistryDuty::TaskRowsAndScheduleSet { .. } => {}
     }
     lock_code_schedules_in_tx(tx, &request.code_schedules).await?;
-    let mut ids = RegisteredIds::of_worker(worker_id);
+    let mut ids = RegisteredIds::of_worker(registration.worker_id);
     let writer = DeclarationWriter::LiveWorker;
     // Boxed: the state of a registration is large.
     Box::pin(write_code_schedules_in_tx(

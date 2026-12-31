@@ -367,6 +367,9 @@ marked **Breaking** below.
   the work of the other. The worker with the lost registration now ends with exit code
   5 at its next beat, and its supervisor starts it again under a new number. Until that
   beat its beats, its releases and its stop leave the other process alone.
+  It also claims no task and no workflow wake-up under that number, and it does not
+  write its own declaration of queues, tasks and schedules over that of the other
+  process.
   The process that has the number now ends the work that the other one left under it.
 - **A worker that stops right after a failover gives back its lost wake-ups.** When
   the new primary did not have the end of a workflow wake-up, and the worker got its
