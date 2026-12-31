@@ -17,7 +17,10 @@ use uuid::Uuid;
 
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{ParameterType, Row, SqlScript, StatementFailure, Transaction, WorkDeadline};
+use perennial_core_model::catalog::{WakeUpEndCode, WorkflowRunState};
 use perennial_core_model::compiled_once::compiled_once;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::workflow::{WorkflowStepKind, WorkflowStepState};
 use perennial_core_telemetry::telemetry::hierarchy::id_attribute;
 use perennial_core_telemetry::telemetry::hierarchy::{SpanEvent, SpanRecord, SPAN_EVENT_MAXIMUM};
 use perennial_core_telemetry::telemetry::logs::{FieldForm, IdField};
@@ -292,93 +295,214 @@ fn run_attribute(key: &'static str, run_id: Uuid) -> KeyValue {
     )
 }
 
-fn run_text(state: i16) -> &'static str {
-    match state {
-        7 => "completed",
-        8 => "failed",
-        9 => "cancelled",
-        10 => "expired",
-        _ => "open",
+fn unknown_stored_code(field: &'static str, raw: i16) -> CommitSpanFailure {
+    CommitSpanFailure::RowDecode(RowDecodeError::Shape {
+        statement: "hierarchy_commit_spans",
+        reason: format!("unknown {field} code {raw}"),
+    })
+}
+
+fn decode_run_state(raw: i16) -> Result<WorkflowRunState, CommitSpanFailure> {
+    WorkflowRunState::from_db_code(raw)
+        .ok_or_else(|| unknown_stored_code("workflow run state", raw))
+}
+
+fn decode_workflow_form(raw: i16) -> Result<WorkflowForm, CommitSpanFailure> {
+    WorkflowForm::from_i16(raw).map_err(|_| unknown_stored_code("workflow form", raw))
+}
+
+fn decode_step_state(raw: i16) -> Result<WorkflowStepState, CommitSpanFailure> {
+    WorkflowStepState::from_db_code(raw)
+        .ok_or_else(|| unknown_stored_code("workflow step state", raw))
+}
+
+fn decode_step_kind(raw: i16) -> Result<WorkflowStepKind, CommitSpanFailure> {
+    WorkflowStepKind::from_db_code(raw)
+        .ok_or_else(|| unknown_stored_code("workflow step kind", raw))
+}
+
+fn decode_wake_up_end(raw: i16) -> Result<WakeUpEndCode, CommitSpanFailure> {
+    WakeUpEndCode::from_db_code(raw).ok_or_else(|| unknown_stored_code("wake-up end", raw))
+}
+
+fn signal_delivery_text(raw: i16) -> Result<&'static str, CommitSpanFailure> {
+    match raw {
+        1 => Ok("delivered"),
+        2 => Ok("buffered"),
+        other => Err(unknown_stored_code("signal accept_answer", other)),
     }
 }
 
-fn step_text(state: i16) -> &'static str {
+fn run_text(state: WorkflowRunState) -> &'static str {
     match state {
-        1 => "pending",
-        2 => "ready",
-        3 => "started",
-        4 => "succeeded",
-        5 => "failed",
-        6 => "skipped",
-        7 => "cancelled",
-        8 => "kept_running",
-        _ => "unknown",
+        WorkflowRunState::Completed => "completed",
+        WorkflowRunState::Failed => "failed",
+        WorkflowRunState::Cancelled => "cancelled",
+        WorkflowRunState::Expired => "expired",
+        WorkflowRunState::Active
+        | WorkflowRunState::Paused
+        | WorkflowRunState::Quarantined
+        | WorkflowRunState::Ending
+        | WorkflowRunState::QuarantinedWhileEnding
+        | WorkflowRunState::QuarantinedWhilePaused => "open",
     }
 }
 
-fn step_kind_text(kind: i16) -> &'static str {
+fn run_is_error(state: WorkflowRunState) -> bool {
+    match state {
+        WorkflowRunState::Completed => false,
+        WorkflowRunState::Failed
+        | WorkflowRunState::Cancelled
+        | WorkflowRunState::Expired
+        | WorkflowRunState::Active
+        | WorkflowRunState::Paused
+        | WorkflowRunState::Quarantined
+        | WorkflowRunState::Ending
+        | WorkflowRunState::QuarantinedWhileEnding
+        | WorkflowRunState::QuarantinedWhilePaused => true,
+    }
+}
+
+fn workflow_form_text(form: WorkflowForm) -> &'static str {
+    match form {
+        WorkflowForm::Graph => "graph",
+        WorkflowForm::DurableFunction => "durable",
+    }
+}
+
+fn step_text(state: WorkflowStepState) -> &'static str {
+    match state {
+        WorkflowStepState::Pending => "pending",
+        WorkflowStepState::Ready => "ready",
+        WorkflowStepState::Started => "started",
+        WorkflowStepState::Succeeded => "succeeded",
+        WorkflowStepState::Failed => "failed",
+        WorkflowStepState::Skipped => "skipped",
+        WorkflowStepState::Cancelled => "cancelled",
+        WorkflowStepState::KeptRunning => "kept_running",
+    }
+}
+
+fn step_is_error(state: WorkflowStepState) -> bool {
+    match state {
+        WorkflowStepState::Failed | WorkflowStepState::Cancelled => true,
+        WorkflowStepState::Pending
+        | WorkflowStepState::Ready
+        | WorkflowStepState::Started
+        | WorkflowStepState::Succeeded
+        | WorkflowStepState::Skipped
+        | WorkflowStepState::KeptRunning => false,
+    }
+}
+
+fn step_kind_text(kind: WorkflowStepKind) -> &'static str {
     match kind {
-        1 => "queued_task",
-        2 => "inline_task",
-        3 => "database_task",
-        4 => "child_workflow",
-        5 => "sleep",
-        6 => "signal_wait",
-        7 => "command",
-        8 => "publish",
-        9 => "record",
-        10 => "reply",
-        11 => "read",
-        12 => "signal_or_start",
-        13 => "wait_first",
-        14 => "wait_all",
-        15 => "stop_steps",
-        16 => "signal",
-        17 => "join_node",
-        18 => "send",
-        19 => "start",
-        _ => "unknown",
+        WorkflowStepKind::QueuedTask => "queued_task",
+        WorkflowStepKind::InlineTask => "inline_task",
+        WorkflowStepKind::DatabaseTask => "database_task",
+        WorkflowStepKind::ChildWorkflow => "child_workflow",
+        WorkflowStepKind::Sleep => "sleep",
+        WorkflowStepKind::SignalWait => "signal_wait",
+        WorkflowStepKind::RecordedCommand => "command",
+        WorkflowStepKind::PublishedValue => "publish",
+        WorkflowStepKind::RecordedValue => "record",
+        WorkflowStepKind::SignalReply => "reply",
+        WorkflowStepKind::RecordedRead => "read",
+        WorkflowStepKind::SignalOrStart => "signal_or_start",
+        WorkflowStepKind::WaitForFirst => "wait_first",
+        WorkflowStepKind::WaitForAll => "wait_all",
+        WorkflowStepKind::StopSteps => "stop_steps",
+        WorkflowStepKind::Signal => "signal",
+        WorkflowStepKind::Join => "join_node",
+        WorkflowStepKind::Send => "send",
+        WorkflowStepKind::Start => "start",
     }
 }
 
-fn is_wait_kind(kind: i16) -> bool {
-    matches!(kind, 5 | 6 | 13 | 14 | 15)
+fn is_wait_kind(kind: WorkflowStepKind) -> bool {
+    match kind {
+        WorkflowStepKind::Sleep
+        | WorkflowStepKind::SignalWait
+        | WorkflowStepKind::WaitForFirst
+        | WorkflowStepKind::WaitForAll
+        | WorkflowStepKind::StopSteps => true,
+        WorkflowStepKind::QueuedTask
+        | WorkflowStepKind::InlineTask
+        | WorkflowStepKind::DatabaseTask
+        | WorkflowStepKind::ChildWorkflow
+        | WorkflowStepKind::RecordedCommand
+        | WorkflowStepKind::PublishedValue
+        | WorkflowStepKind::RecordedValue
+        | WorkflowStepKind::SignalReply
+        | WorkflowStepKind::RecordedRead
+        | WorkflowStepKind::SignalOrStart
+        | WorkflowStepKind::Signal
+        | WorkflowStepKind::Join
+        | WorkflowStepKind::Send
+        | WorkflowStepKind::Start => false,
+    }
 }
 
-fn wake_up_end_text(ended_how: i16) -> &'static str {
+fn wake_up_end_text(ended_how: WakeUpEndCode) -> &'static str {
     match ended_how {
-        1 => "suspended",
-        2 => "re_armed",
-        3 => "yielded",
-        4 => "run_ended",
-        5 => "quarantined",
-        6 => "new_segment",
-        7 => "stopped_at_drain",
-        8 => "crashed_alone",
-        9 => "time_limit_alone",
-        10 => "worker_lost",
-        11 => "lost_with_shared_child",
-        12 => "neighbour_blocked_loop",
-        13 => "held_event_loop",
-        14 => "stuck",
-        15 => "end_not_recorded",
-        16 => "lost_in_reused_child",
-        17 => "time_limit_shared",
-        18 => "time_limit_database_call",
-        21 => "neighbour_stuck",
-        24 => "seat_lease_expired",
-        25 => "seat_defect",
-        26 => "database_call_failed",
-        28 => "database_statement_refused",
-        29 => "record_unreadable",
-        30 => "result_refused_by_value_codec",
-        31 => "not_held_by_worker",
-        _ => "unknown",
+        WakeUpEndCode::Suspended => "suspended",
+        WakeUpEndCode::ReArmed => "re_armed",
+        WakeUpEndCode::Yielded => "yielded",
+        WakeUpEndCode::WorkflowRunEnded => "run_ended",
+        WakeUpEndCode::QuarantinedWorkflowRun => "quarantined",
+        WakeUpEndCode::NewSegment => "new_segment",
+        WakeUpEndCode::WorkerShutdownDrainBound => "stopped_at_drain",
+        WakeUpEndCode::CrashedAloneInFreshChildProcess => "crashed_alone",
+        WakeUpEndCode::TimeLimitAloneInOwnCode => "time_limit_alone",
+        WakeUpEndCode::WorkerLost => "worker_lost",
+        WakeUpEndCode::LostWithSharedChildProcess => "lost_with_shared_child",
+        WakeUpEndCode::KilledAsNeighbourOfBlockedLoop => "neighbour_blocked_loop",
+        WakeUpEndCode::BlockedSharedEventLoop => "held_event_loop",
+        WakeUpEndCode::StuckChildKilled => "stuck",
+        WakeUpEndCode::EndNotRecorded => "end_not_recorded",
+        WakeUpEndCode::LostInReusedChildProcess => "lost_in_reused_child",
+        WakeUpEndCode::TimeLimitOnSharedSeat => "time_limit_shared",
+        WakeUpEndCode::TimeLimitInDatabaseCall => "time_limit_database_call",
+        WakeUpEndCode::KilledAsNeighbourOfStuckOccupant => "neighbour_stuck",
+        WakeUpEndCode::SeatOccupantLeaseExpired => "seat_lease_expired",
+        WakeUpEndCode::SeatDefect => "seat_defect",
+        WakeUpEndCode::DatabaseCallFailed => "database_call_failed",
+        WakeUpEndCode::DatabaseStatementRefused => "database_statement_refused",
+        WakeUpEndCode::RecordUnreadable => "record_unreadable",
+        WakeUpEndCode::ResultRefusedByValueCodec => "result_refused_by_value_codec",
+        WakeUpEndCode::NotHeldByWorker => "not_held_by_worker",
     }
 }
 
-fn wake_up_is_error(ended_how: i16) -> bool {
-    !matches!(ended_how, 1 | 2 | 3 | 4 | 6)
+fn wake_up_is_error(ended_how: WakeUpEndCode) -> bool {
+    match ended_how {
+        WakeUpEndCode::Suspended
+        | WakeUpEndCode::ReArmed
+        | WakeUpEndCode::Yielded
+        | WakeUpEndCode::WorkflowRunEnded
+        | WakeUpEndCode::NewSegment => false,
+        WakeUpEndCode::QuarantinedWorkflowRun
+        | WakeUpEndCode::WorkerShutdownDrainBound
+        | WakeUpEndCode::CrashedAloneInFreshChildProcess
+        | WakeUpEndCode::TimeLimitAloneInOwnCode
+        | WakeUpEndCode::WorkerLost
+        | WakeUpEndCode::LostWithSharedChildProcess
+        | WakeUpEndCode::KilledAsNeighbourOfBlockedLoop
+        | WakeUpEndCode::BlockedSharedEventLoop
+        | WakeUpEndCode::StuckChildKilled
+        | WakeUpEndCode::EndNotRecorded
+        | WakeUpEndCode::LostInReusedChildProcess
+        | WakeUpEndCode::TimeLimitOnSharedSeat
+        | WakeUpEndCode::TimeLimitInDatabaseCall
+        | WakeUpEndCode::KilledAsNeighbourOfStuckOccupant
+        | WakeUpEndCode::SeatOccupantLeaseExpired
+        | WakeUpEndCode::SeatDefect
+        | WakeUpEndCode::DatabaseCallFailed
+        | WakeUpEndCode::DatabaseStatementRefused
+        | WakeUpEndCode::RecordUnreadable
+        | WakeUpEndCode::ResultRefusedByValueCodec
+        | WakeUpEndCode::NotHeldByWorker => true,
+    }
 }
 
 fn build_run_span(run_row: &Row, signal_rows: &[Row]) -> Result<SpanRecord, CommitSpanFailure> {
@@ -389,8 +513,8 @@ fn build_run_span(run_row: &Row, signal_rows: &[Row]) -> Result<SpanRecord, Comm
     let run_span_id: i64 = get(run_row, "run_span_id")?;
     let started_at: DateTime<Utc> = get(run_row, "started_at")?;
     let ended_at: DateTime<Utc> = get(run_row, "ended_at")?;
-    let state: i16 = get(run_row, "state")?;
-    let form: i16 = get(run_row, "form")?;
+    let state = decode_run_state(get(run_row, "state")?)?;
+    let form = decode_workflow_form(get(run_row, "form")?)?;
     let depth: i16 = get(run_row, "depth")?;
     let origin: i16 = get(run_row, "origin")?;
     let version_id: i32 = get(run_row, "workflow_version_id")?;
@@ -402,7 +526,7 @@ fn build_run_span(run_row: &Row, signal_rows: &[Row]) -> Result<SpanRecord, Comm
     for row in signal_rows.iter().take(SPAN_EVENT_MAXIMUM) {
         let signal_seq: i64 = get(row, "signal_seq")?;
         let signal_name: String = get(row, "name")?;
-        let accept_answer: i16 = get(row, "accept_answer")?;
+        let delivery = signal_delivery_text(get(row, "accept_answer")?)?;
         let consumed_by: Option<i32> = get(row, "consumed_by_step_seq")?;
         let arrived_at: DateTime<Utc> = get(row, "arrived_at")?;
         let consumed_step_ended_at: Option<DateTime<Utc>> = get(row, "consumed_step_ended_at")?;
@@ -414,11 +538,6 @@ fn build_run_span(run_row: &Row, signal_rows: &[Row]) -> Result<SpanRecord, Comm
                 run_events.push(event);
                 true
             }
-        };
-        let delivery = if accept_answer == 1 {
-            "delivered"
-        } else {
-            "buffered"
         };
         let _accepted = add(SpanEvent {
             name: "perennial.signal.accepted".to_owned(),
@@ -468,7 +587,7 @@ fn build_run_span(run_row: &Row, signal_rows: &[Row]) -> Result<SpanRecord, Comm
         KeyValue::new("perennial.workflow.name", workflow_name.clone()),
         KeyValue::new(
             "perennial.workflow.form",
-            if form == 1 { "graph" } else { "durable" }.to_owned(),
+            workflow_form_text(form).to_owned(),
         ),
         KeyValue::new("perennial.workflow.version", i64::from(version_id)),
         run_attribute("perennial.workflow.root_id", root_id),
@@ -476,12 +595,11 @@ fn build_run_span(run_row: &Row, signal_rows: &[Row]) -> Result<SpanRecord, Comm
         KeyValue::new("perennial.workflow.origin", i64::from(origin)),
         KeyValue::new("perennial.workflow.end", run_end.to_owned()),
     ];
-    let run_status = match state {
-        7 => Status::Unset,
-        _ => {
-            run_attrs.push(KeyValue::new("error.type", run_end.to_owned()));
-            Status::error(run_end.to_owned())
-        }
+    let run_status = if run_is_error(state) {
+        run_attrs.push(KeyValue::new("error.type", run_end.to_owned()));
+        Status::error(run_end.to_owned())
+    } else {
+        Status::Unset
     };
     Ok(SpanRecord {
         trace_id,
@@ -509,7 +627,7 @@ fn build_wake_up_span(row: &Row) -> Result<SpanRecord, CommitSpanFailure> {
     let ended: DateTime<Utc> = get(row, "ended_at")?;
     let worker_id: i32 = get(row, "worker_id")?;
     let steps_recorded: i32 = get(row, "steps_recorded")?;
-    let ended_how: i16 = get(row, "ended_how")?;
+    let ended_how = decode_wake_up_end(get(row, "ended_how")?)?;
     let end_text = wake_up_end_text(ended_how);
     let mut attributes = vec![
         run_attribute("perennial.workflow.id", run_id),
@@ -553,14 +671,14 @@ fn build_step_span(row: &Row, signal_rows: &[&Row]) -> Result<SpanRecord, Commit
     let span_id: i64 = get(row, "span_id")?;
     let wake_up_span_id: i64 = get(row, "wake_up_span_id")?;
     let step_seq: i32 = get(row, "step_seq")?;
-    let kind_code: i16 = get(row, "kind")?;
-    let state: i16 = get(row, "state")?;
+    let kind = decode_step_kind(get(row, "kind")?)?;
+    let state = decode_step_state(get(row, "state")?)?;
     let started: Option<DateTime<Utc>> = get(row, "started_at")?;
     let end: DateTime<Utc> = get(row, "ended_at")?;
     let start = started.unwrap_or(end);
-    let kind_text = step_kind_text(kind_code);
+    let kind_text = step_kind_text(kind);
     let end_text = step_text(state);
-    let is_wait = is_wait_kind(kind_code);
+    let is_wait = is_wait_kind(kind);
     let name = if is_wait {
         format!("perennial.wait.{kind_text}")
     } else {
@@ -578,7 +696,7 @@ fn build_step_span(row: &Row, signal_rows: &[&Row]) -> Result<SpanRecord, Commit
         attrs.push(KeyValue::new("perennial.step.kind", kind_text.to_owned()));
         attrs.push(KeyValue::new("perennial.step.end", end_text.to_owned()));
     }
-    let status = if matches!(state, 5 | 7) {
+    let status = if step_is_error(state) {
         attrs.push(KeyValue::new("error.type", end_text.to_owned()));
         Status::error(end_text.to_owned())
     } else {
@@ -685,9 +803,33 @@ pub(crate) fn submit_commit_spans(rows: &CommitSpanRows) {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{wake_up_end_text, wake_up_is_error};
+    use super::{
+        decode_run_state, decode_step_kind, decode_step_state, decode_wake_up_end,
+        decode_workflow_form, is_wait_kind, run_is_error, run_text, signal_delivery_text,
+        step_is_error, step_kind_text, step_text, wake_up_end_text, wake_up_is_error,
+        workflow_form_text, CommitSpanFailure,
+    };
+    use crate::db::row_decode::RowDecodeError;
     use crate::db_test_support::databases::TestDatabase;
-    use perennial_core_model::catalog::WakeUpEndCode;
+    use perennial_core_model::catalog::{WakeUpEndCode, WorkflowRunState};
+    use perennial_core_model::core::declarations::WorkflowForm;
+    use perennial_core_model::core::workflow::{WorkflowStepKind, WorkflowStepState};
+
+    fn assert_unknown_code_refused<T: std::fmt::Debug>(
+        result: Result<T, CommitSpanFailure>,
+        raw: i16,
+    ) {
+        match result {
+            Err(CommitSpanFailure::RowDecode(RowDecodeError::Shape { statement, reason })) => {
+                assert_eq!(statement, "hierarchy_commit_spans");
+                assert!(
+                    reason.contains(&raw.to_string()),
+                    "reason `{reason}` did not name stored value {raw}"
+                );
+            }
+            other => panic!("expected RowDecodeError::Shape for {raw}, got {other:?}"),
+        }
+    }
 
     /// Every row of a catalog table, with the id of its writer as a server gives
     /// it in the first three epochs of 2^32 transactions, and with the next id.
@@ -722,21 +864,183 @@ mod tests {
         database.drop().await;
     }
 
+    #[test]
+    fn run_state_texts_errors_and_unknown_codes() {
+        let expected = [
+            (WorkflowRunState::Active, "open", true),
+            (WorkflowRunState::Paused, "open", true),
+            (WorkflowRunState::Quarantined, "open", true),
+            (WorkflowRunState::Ending, "open", true),
+            (WorkflowRunState::QuarantinedWhileEnding, "open", true),
+            (WorkflowRunState::QuarantinedWhilePaused, "open", true),
+            (WorkflowRunState::Completed, "completed", false),
+            (WorkflowRunState::Failed, "failed", true),
+            (WorkflowRunState::Cancelled, "cancelled", true),
+            (WorkflowRunState::Expired, "expired", true),
+        ];
+        assert_eq!(expected.len(), WorkflowRunState::ALL.len());
+        let seen: HashSet<WorkflowRunState> = expected.iter().map(|(state, _, _)| *state).collect();
+        assert_eq!(seen.len(), WorkflowRunState::ALL.len());
+        for (state, text, is_error) in expected {
+            assert_eq!(decode_run_state(state.to_db_code()).expect("known"), state);
+            assert_eq!(run_text(state), text, "{state:?}");
+            assert_eq!(run_is_error(state), is_error, "{state:?}");
+        }
+        for raw in [-1, 0, 11, 99] {
+            assert_unknown_code_refused(decode_run_state(raw), raw);
+        }
+    }
+
+    #[test]
+    fn workflow_form_texts_and_unknown_codes() {
+        let expected = [
+            (WorkflowForm::Graph, "graph"),
+            (WorkflowForm::DurableFunction, "durable"),
+        ];
+        assert_eq!(expected.len(), WorkflowForm::ALL.len());
+        let seen: HashSet<WorkflowForm> = expected.iter().map(|(form, _)| *form).collect();
+        assert_eq!(seen.len(), WorkflowForm::ALL.len());
+        for (form, text) in expected {
+            assert_eq!(decode_workflow_form(form.as_i16()).expect("known"), form);
+            assert_eq!(workflow_form_text(form), text, "{form:?}");
+        }
+        for raw in [-1, 0, 3, 99] {
+            assert_unknown_code_refused(decode_workflow_form(raw), raw);
+        }
+    }
+
+    #[test]
+    fn step_state_texts_errors_and_unknown_codes() {
+        let expected = [
+            (WorkflowStepState::Pending, "pending", false),
+            (WorkflowStepState::Ready, "ready", false),
+            (WorkflowStepState::Started, "started", false),
+            (WorkflowStepState::Succeeded, "succeeded", false),
+            (WorkflowStepState::Failed, "failed", true),
+            (WorkflowStepState::Skipped, "skipped", false),
+            (WorkflowStepState::Cancelled, "cancelled", true),
+            (WorkflowStepState::KeptRunning, "kept_running", false),
+        ];
+        assert_eq!(expected.len(), WorkflowStepState::ALL.len());
+        let seen: HashSet<WorkflowStepState> =
+            expected.iter().map(|(state, _, _)| *state).collect();
+        assert_eq!(seen.len(), WorkflowStepState::ALL.len());
+        let mut texts = HashSet::new();
+        for (state, text, is_error) in expected {
+            assert_eq!(decode_step_state(state.to_db_code()).expect("known"), state);
+            let actual = step_text(state);
+            assert_eq!(actual, text, "{state:?}");
+            assert_ne!(actual, "unknown", "{state:?}");
+            assert!(texts.insert(actual), "{state:?} has the text {actual} of another");
+            assert_eq!(step_is_error(state), is_error, "{state:?}");
+        }
+        for raw in [-1, 0, 9, 99] {
+            assert_unknown_code_refused(decode_step_state(raw), raw);
+        }
+    }
+
+    #[test]
+    fn step_kind_texts_wait_flags_and_unknown_codes() {
+        let expected = [
+            (WorkflowStepKind::QueuedTask, "queued_task", false),
+            (WorkflowStepKind::InlineTask, "inline_task", false),
+            (WorkflowStepKind::DatabaseTask, "database_task", false),
+            (WorkflowStepKind::ChildWorkflow, "child_workflow", false),
+            (WorkflowStepKind::Sleep, "sleep", true),
+            (WorkflowStepKind::SignalWait, "signal_wait", true),
+            (WorkflowStepKind::RecordedCommand, "command", false),
+            (WorkflowStepKind::PublishedValue, "publish", false),
+            (WorkflowStepKind::RecordedValue, "record", false),
+            (WorkflowStepKind::SignalReply, "reply", false),
+            (WorkflowStepKind::RecordedRead, "read", false),
+            (WorkflowStepKind::SignalOrStart, "signal_or_start", false),
+            (WorkflowStepKind::WaitForFirst, "wait_first", true),
+            (WorkflowStepKind::WaitForAll, "wait_all", true),
+            (WorkflowStepKind::StopSteps, "stop_steps", true),
+            (WorkflowStepKind::Signal, "signal", false),
+            (WorkflowStepKind::Join, "join_node", false),
+            (WorkflowStepKind::Send, "send", false),
+            (WorkflowStepKind::Start, "start", false),
+        ];
+        assert_eq!(expected.len(), WorkflowStepKind::ALL.len());
+        let seen: HashSet<WorkflowStepKind> = expected.iter().map(|(kind, _, _)| *kind).collect();
+        assert_eq!(seen.len(), WorkflowStepKind::ALL.len());
+        let mut texts = HashSet::new();
+        for (kind, text, is_wait) in expected {
+            assert_eq!(decode_step_kind(kind.to_db_code()).expect("known"), kind);
+            let actual = step_kind_text(kind);
+            assert_eq!(actual, text, "{kind:?}");
+            assert_ne!(actual, "unknown", "{kind:?}");
+            assert!(texts.insert(actual), "{kind:?} has the text {actual} of another");
+            assert_eq!(is_wait_kind(kind), is_wait, "{kind:?}");
+        }
+        for raw in [-1, 0, 20, 99] {
+            assert_unknown_code_refused(decode_step_kind(raw), raw);
+        }
+    }
+
+    #[test]
+    fn signal_delivery_texts_and_unknown_codes() {
+        assert_eq!(signal_delivery_text(1).expect("delivered"), "delivered");
+        assert_eq!(signal_delivery_text(2).expect("buffered"), "buffered");
+        for raw in [-1, 0, 3, 99] {
+            assert_unknown_code_refused(signal_delivery_text(raw), raw);
+        }
+    }
+
     /// The span of a wake-up names each end code of the catalog with a text of
-    /// its own.
+    /// its own, and refuses stored codes that name no wake-up end.
     #[test]
     fn the_span_of_a_wake_up_names_each_end_code_of_the_catalog() {
+        let expected = [
+            (WakeUpEndCode::Suspended, "suspended", false),
+            (WakeUpEndCode::ReArmed, "re_armed", false),
+            (WakeUpEndCode::Yielded, "yielded", false),
+            (WakeUpEndCode::WorkflowRunEnded, "run_ended", false),
+            (WakeUpEndCode::QuarantinedWorkflowRun, "quarantined", true),
+            (WakeUpEndCode::NewSegment, "new_segment", false),
+            (WakeUpEndCode::WorkerShutdownDrainBound, "stopped_at_drain", true),
+            (WakeUpEndCode::CrashedAloneInFreshChildProcess, "crashed_alone", true),
+            (WakeUpEndCode::TimeLimitAloneInOwnCode, "time_limit_alone", true),
+            (WakeUpEndCode::WorkerLost, "worker_lost", true),
+            (WakeUpEndCode::LostWithSharedChildProcess, "lost_with_shared_child", true),
+            (WakeUpEndCode::KilledAsNeighbourOfBlockedLoop, "neighbour_blocked_loop", true),
+            (WakeUpEndCode::BlockedSharedEventLoop, "held_event_loop", true),
+            (WakeUpEndCode::StuckChildKilled, "stuck", true),
+            (WakeUpEndCode::EndNotRecorded, "end_not_recorded", true),
+            (WakeUpEndCode::LostInReusedChildProcess, "lost_in_reused_child", true),
+            (WakeUpEndCode::TimeLimitOnSharedSeat, "time_limit_shared", true),
+            (WakeUpEndCode::TimeLimitInDatabaseCall, "time_limit_database_call", true),
+            (WakeUpEndCode::KilledAsNeighbourOfStuckOccupant, "neighbour_stuck", true),
+            (WakeUpEndCode::SeatOccupantLeaseExpired, "seat_lease_expired", true),
+            (WakeUpEndCode::SeatDefect, "seat_defect", true),
+            (WakeUpEndCode::DatabaseCallFailed, "database_call_failed", true),
+            (WakeUpEndCode::DatabaseStatementRefused, "database_statement_refused", true),
+            (WakeUpEndCode::RecordUnreadable, "record_unreadable", true),
+            (WakeUpEndCode::ResultRefusedByValueCodec, "result_refused_by_value_codec", true),
+            (WakeUpEndCode::NotHeldByWorker, "not_held_by_worker", true),
+        ];
+        assert_eq!(expected.len(), WakeUpEndCode::ALL.len());
+        let seen: HashSet<WakeUpEndCode> = expected.iter().map(|(code, _, _)| *code).collect();
+        assert_eq!(seen.len(), WakeUpEndCode::ALL.len());
         let mut texts = HashSet::new();
-        for code in WakeUpEndCode::ALL {
-            let text = wake_up_end_text(code.to_db_code());
-            assert_ne!(text, "unknown", "{code}");
-            assert!(texts.insert(text), "{code} has the text {text} of another");
+        for (code, text, is_error) in expected {
+            assert_eq!(decode_wake_up_end(code.to_db_code()).expect("known"), code);
+            let actual = wake_up_end_text(code);
+            assert_eq!(actual, text, "{code}");
+            assert_ne!(actual, "unknown", "{code}");
+            assert!(texts.insert(actual), "{code} has the text {actual} of another");
+            assert_eq!(wake_up_is_error(code), is_error, "{code}");
+        }
+        for raw in [-1, 0, 19, 20, 22, 23, 27, 32, 99] {
+            assert_unknown_code_refused(decode_wake_up_end(raw), raw);
         }
     }
 
     #[test]
     fn the_span_of_a_wake_up_that_a_failed_database_call_ended_is_an_error() {
-        let failed = WakeUpEndCode::DatabaseCallFailed.to_db_code();
+        let failed =
+            decode_wake_up_end(WakeUpEndCode::DatabaseCallFailed.to_db_code()).expect("known code");
         assert_eq!(wake_up_end_text(failed), "database_call_failed");
         assert!(wake_up_is_error(failed));
     }

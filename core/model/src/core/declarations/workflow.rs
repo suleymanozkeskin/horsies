@@ -24,6 +24,8 @@ pub enum WorkflowForm {
 }
 
 impl WorkflowForm {
+    pub const ALL: [Self; 2] = [Self::Graph, Self::DurableFunction];
+
     pub const fn as_i16(self) -> i16 {
         self as i16
     }
