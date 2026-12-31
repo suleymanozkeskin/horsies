@@ -83,6 +83,7 @@ pub enum TransientCode {
     IdRangeNotOpen,
     KeyMovedDuringCall,
     AppDatabaseUnreachable,
+    TestDatabaseInUse,
     DatabaseServerInternalError,
     DatabaseConnectionException,
     DatabaseConnectionRejected,
@@ -189,7 +190,6 @@ pub enum DeployCode {
     /// A child process slot used all its boot attempts and no child came up. `detail` names the last failure.
     ChildBootAttemptsExhausted,
     /// A child process slot met a defect again and again, with no finished task between them.
-    ChildSlotDefectsRepeated,
     /// The settled memory of a ready child process is at or above the memory limit of its kind.
     ChildBaselineOverLimit,
     /// The preload process of the children did not load the app that they would share. Only a Python worker with
@@ -254,7 +254,6 @@ pub enum InvalidCallCode {
     NotAFireTimeOfPattern,
     WorkerConfigMissing,
     TestDatabaseIsProduction,
-    TestDatabaseInUse,
     DurationOverMaximum,
     StepOfAnotherDefinition,
     NodeIdOnDurableFunctionRun,
@@ -666,7 +665,7 @@ domain_reasons! {
     /// The built graph of this run has no node with this id.
     StepNotInGraph {} => Never;
     /// The position is below a dropped range; go on from `lowest_position`.
-    FeedGap { lowest_position: FeedPosition } => Never;
+    FeedGap { lowest_position: FeedPosition } => AfterCallChange;
     /// (`fire`) The time-bounded id range of that fire time is closed for new writes.
     IdRangeClosed {} => Never;
     /// No worker has this id.

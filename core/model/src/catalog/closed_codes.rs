@@ -886,6 +886,7 @@ pub enum TransientCode {
     IdRangeNotOpen,
     KeyMovedDuringCall,
     AppDatabaseUnreachable,
+    TestDatabaseInUse,
     DatabaseServerInternalError,
     DatabaseConnectionException,
     DatabaseConnectionRejected,
@@ -904,7 +905,7 @@ pub enum TransientCode {
 }
 
 impl TransientCode {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 31] = [
         Self::DatabaseUnreachable,
         Self::DatabaseConnectionLost,
         Self::DatabasePoolWaitTimedOut,
@@ -920,6 +921,7 @@ impl TransientCode {
         Self::IdRangeNotOpen,
         Self::KeyMovedDuringCall,
         Self::AppDatabaseUnreachable,
+        Self::TestDatabaseInUse,
         Self::DatabaseServerInternalError,
         Self::DatabaseConnectionException,
         Self::DatabaseConnectionRejected,
@@ -954,6 +956,7 @@ impl TransientCode {
             Self::IdRangeNotOpen => "ID_RANGE_NOT_OPEN",
             Self::KeyMovedDuringCall => "KEY_MOVED_DURING_CALL",
             Self::AppDatabaseUnreachable => "APP_DATABASE_UNREACHABLE",
+            Self::TestDatabaseInUse => "TEST_DATABASE_IN_USE",
             Self::DatabaseServerInternalError => "DATABASE_SERVER_INTERNAL_ERROR",
             Self::DatabaseConnectionException => "DATABASE_CONNECTION_EXCEPTION",
             Self::DatabaseConnectionRejected => "DATABASE_CONNECTION_REJECTED",
@@ -997,6 +1000,7 @@ impl TransientCode {
             "ID_RANGE_NOT_OPEN" => Some(Self::IdRangeNotOpen),
             "KEY_MOVED_DURING_CALL" => Some(Self::KeyMovedDuringCall),
             "APP_DATABASE_UNREACHABLE" => Some(Self::AppDatabaseUnreachable),
+            "TEST_DATABASE_IN_USE" => Some(Self::TestDatabaseInUse),
             "DATABASE_SERVER_INTERNAL_ERROR" => Some(Self::DatabaseServerInternalError),
             "DATABASE_CONNECTION_EXCEPTION" => Some(Self::DatabaseConnectionException),
             "DATABASE_CONNECTION_REJECTED" => Some(Self::DatabaseConnectionRejected),
@@ -1092,7 +1096,6 @@ pub enum DeployCode {
     WorkerThreadCpusRefused,
     ChildStartHookFailed,
     ChildBootAttemptsExhausted,
-    ChildSlotDefectsRepeated,
     ChildBaselineOverLimit,
     /// The preload process of the children did not load the app that they would
     /// share: its import failed, or it left a thread or a socket behind. The
@@ -1122,7 +1125,7 @@ pub enum DeployCode {
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 79] = [
+    pub const ALL: [Self; 78] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -1178,7 +1181,6 @@ impl DeployCode {
         Self::WorkerThreadCpusRefused,
         Self::ChildStartHookFailed,
         Self::ChildBootAttemptsExhausted,
-        Self::ChildSlotDefectsRepeated,
         Self::ChildBaselineOverLimit,
         Self::AppPreloadRefused,
         Self::SessionUrlKeepsNoSessionState,
@@ -1265,7 +1267,6 @@ impl DeployCode {
             Self::WorkerThreadCpusRefused => "WORKER_THREAD_CPUS_REFUSED",
             Self::ChildStartHookFailed => "CHILD_START_HOOK_FAILED",
             Self::ChildBootAttemptsExhausted => "CHILD_BOOT_ATTEMPTS_EXHAUSTED",
-            Self::ChildSlotDefectsRepeated => "CHILD_SLOT_DEFECTS_REPEATED",
             Self::ChildBaselineOverLimit => "CHILD_BASELINE_OVER_LIMIT",
             Self::AppPreloadRefused => "APP_PRELOAD_REFUSED",
             Self::SessionUrlKeepsNoSessionState => "SESSION_URL_KEEPS_NO_SESSION_STATE",
@@ -1363,7 +1364,6 @@ impl DeployCode {
             "WORKER_THREAD_CPUS_REFUSED" => Some(Self::WorkerThreadCpusRefused),
             "CHILD_START_HOOK_FAILED" => Some(Self::ChildStartHookFailed),
             "CHILD_BOOT_ATTEMPTS_EXHAUSTED" => Some(Self::ChildBootAttemptsExhausted),
-            "CHILD_SLOT_DEFECTS_REPEATED" => Some(Self::ChildSlotDefectsRepeated),
             "CHILD_BASELINE_OVER_LIMIT" => Some(Self::ChildBaselineOverLimit),
             "APP_PRELOAD_REFUSED" => Some(Self::AppPreloadRefused),
             "SESSION_URL_KEEPS_NO_SESSION_STATE" => Some(Self::SessionUrlKeepsNoSessionState),
@@ -1420,8 +1420,7 @@ impl DeployCode {
             | Self::DatabaseReadOnly
             | Self::RunLimitWaitCycleWithAnotherBuild
             | Self::ChildStartHookFailed
-            | Self::ChildBootAttemptsExhausted
-            | Self::ChildSlotDefectsRepeated => DeployCausePasses::WithNoChange,
+            | Self::ChildBootAttemptsExhausted => DeployCausePasses::WithNoChange,
             Self::DatabaseAuthenticationRefused
             | Self::DatabasePermissionDenied
             | Self::DatabaseSchemaObjectMissing
@@ -1501,7 +1500,7 @@ impl DeployCode {
 impl_str_code_boilerplate!(DeployCode, "DeployCode");
 
 // ---------------------------------------------------------------------------
-// 8. InvalidCallCode (52 variants)
+// 8. InvalidCallCode
 // ---------------------------------------------------------------------------
 
 /// Causes of an invalid call rejected at the client boundary.
@@ -1528,7 +1527,6 @@ pub enum InvalidCallCode {
     NotAFireTimeOfPattern,
     WorkerConfigMissing,
     TestDatabaseIsProduction,
-    TestDatabaseInUse,
     DurationOverMaximum,
     StepOfAnotherDefinition,
     NodeIdOnDurableFunctionRun,
@@ -1563,7 +1561,7 @@ pub enum InvalidCallCode {
 }
 
 impl InvalidCallCode {
-    pub const ALL: [Self; 52] = [
+    pub const ALL: [Self; 51] = [
         Self::InputRefused,
         Self::PayloadRefused,
         Self::ValueTooLarge,
@@ -1584,7 +1582,6 @@ impl InvalidCallCode {
         Self::NotAFireTimeOfPattern,
         Self::WorkerConfigMissing,
         Self::TestDatabaseIsProduction,
-        Self::TestDatabaseInUse,
         Self::DurationOverMaximum,
         Self::StepOfAnotherDefinition,
         Self::NodeIdOnDurableFunctionRun,
@@ -1640,7 +1637,6 @@ impl InvalidCallCode {
             Self::NotAFireTimeOfPattern => "NOT_A_FIRE_TIME_OF_PATTERN",
             Self::WorkerConfigMissing => "WORKER_CONFIG_MISSING",
             Self::TestDatabaseIsProduction => "TEST_DATABASE_IS_PRODUCTION",
-            Self::TestDatabaseInUse => "TEST_DATABASE_IN_USE",
             Self::DurationOverMaximum => "DURATION_OVER_MAXIMUM",
             Self::StepOfAnotherDefinition => "STEP_OF_ANOTHER_DEFINITION",
             Self::NodeIdOnDurableFunctionRun => "NODE_ID_ON_DURABLE_FUNCTION_RUN",
@@ -1697,7 +1693,6 @@ impl InvalidCallCode {
             "NOT_A_FIRE_TIME_OF_PATTERN" => Some(Self::NotAFireTimeOfPattern),
             "WORKER_CONFIG_MISSING" => Some(Self::WorkerConfigMissing),
             "TEST_DATABASE_IS_PRODUCTION" => Some(Self::TestDatabaseIsProduction),
-            "TEST_DATABASE_IN_USE" => Some(Self::TestDatabaseInUse),
             "DURATION_OVER_MAXIMUM" => Some(Self::DurationOverMaximum),
             "STEP_OF_ANOTHER_DEFINITION" => Some(Self::StepOfAnotherDefinition),
             "NODE_ID_ON_DURABLE_FUNCTION_RUN" => Some(Self::NodeIdOnDurableFunctionRun),
@@ -3822,7 +3817,7 @@ mod tests {
     /// refused (`REFUSED_BY_RUN_LIMIT`) and the stored code 23. The former
     /// name is not a code.
     #[test]
-    fn the_deploy_causes_that_pass_with_no_change_are_these_seven() {
+    fn the_deploy_causes_that_pass_with_no_change_are_these_six() {
         let passing: Vec<DeployCode> = DeployCode::ALL
             .into_iter()
             .filter(|code| code.cause_passes() == DeployCausePasses::WithNoChange)
@@ -3836,7 +3831,6 @@ mod tests {
                 DeployCode::RunLimitWaitCycleWithAnotherBuild,
                 DeployCode::ChildStartHookFailed,
                 DeployCode::ChildBootAttemptsExhausted,
-                DeployCode::ChildSlotDefectsRepeated,
             ]
         );
     }
@@ -3950,9 +3944,9 @@ mod tests {
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);
-        assert_eq!(TransientCode::ALL.len(), 30);
-        assert_eq!(DeployCode::ALL.len(), 79);
-        assert_eq!(InvalidCallCode::ALL.len(), 52);
+        assert_eq!(TransientCode::ALL.len(), 31);
+        assert_eq!(DeployCode::ALL.len(), 78);
+        assert_eq!(InvalidCallCode::ALL.len(), 51);
         assert_eq!(RetryCondition::ALL.len(), 10);
         assert_eq!(RunEndKind::ALL.len(), 4);
         assert_eq!(TaskRunStateCode::ALL.len(), 6);

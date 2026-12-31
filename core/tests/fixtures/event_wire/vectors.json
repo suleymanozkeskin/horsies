@@ -4015,36 +4015,6 @@
       ]
     },
     {
-      "name": "code_DeployCode_CHILD_SLOT_DEFECTS_REPEATED",
-      "wire": [
-        "FeedNotice",
-        [
-          "HeldCallRefused",
-          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-          "SEND",
-          [
-            "Run",
-            [
-              "Task",
-              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
-            ]
-          ],
-          [
-            "Task",
-            "a text"
-          ],
-          [
-            "Absent"
-          ],
-          [
-            "Deploy",
-            "CHILD_SLOT_DEFECTS_REPEATED"
-          ],
-          1700000000123456789
-        ]
-      ]
-    },
-    {
       "name": "code_DeployCode_CHILD_START_HOOK_FAILED",
       "wire": [
         "FeedNotice",
@@ -7099,36 +7069,6 @@
           [
             "InvalidCall",
             "STEP_OF_ANOTHER_DEFINITION"
-          ],
-          1700000000123456789
-        ]
-      ]
-    },
-    {
-      "name": "code_InvalidCallCode_TEST_DATABASE_IN_USE",
-      "wire": [
-        "FeedNotice",
-        [
-          "HeldCallRefused",
-          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-          "SEND",
-          [
-            "Run",
-            [
-              "Task",
-              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
-            ]
-          ],
-          [
-            "Task",
-            "a text"
-          ],
-          [
-            "Absent"
-          ],
-          [
-            "InvalidCall",
-            "TEST_DATABASE_IN_USE"
           ],
           1700000000123456789
         ]

@@ -79,6 +79,8 @@ from perennial._reasons import (
     ChildStepKeptRunning,
     CommandNotAllowedInState,
     CommandOnOwnRun,
+    DeployCode,
+    DeployError,
     PerennialDefect,
     InvalidCall,
     InvalidCallCode,
@@ -2868,7 +2870,7 @@ def _decode_ctx_cmd_wf_refusal(
     ref: wc.CtxCommandWorkflowRunAnsRefusedRefusal,
     subj: ReasonSubject,
     target_run: WorkflowRunId | None = None,
-) -> CommandNotAllowedInState | RunAlreadyEnded | NotQuarantined | QuarantineNotCurrent | CommandOnOwnRun | RunDroppedByRetention | RunOfAnotherDefinition | InvalidCall | VersionMoveChangesRunLimit | VersionMoveDropsBufferedSignal:
+) -> CommandNotAllowedInState | RunAlreadyEnded | NotQuarantined | QuarantineNotCurrent | CommandOnOwnRun | RunDroppedByRetention | RunOfAnotherDefinition | DeployError[DeployCode] | VersionMoveChangesRunLimit | VersionMoveDropsBufferedSignal:
     """The reason of a workflow command that the core refused in a durable body."""
     match ref:
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalNotAllowedInState(state=st):
@@ -2890,7 +2892,7 @@ def _decode_ctx_cmd_wf_refusal(
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition(found=found):
             return RunOfAnotherDefinition(found=NamedTarget(kind=NameKind.WORKFLOW, name=found), subject=subj, detail='another definition')
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered(version=v):
-            return _make_invalid(subj.call, InvalidCallCode.COUNT_OUT_OF_RANGE.value, 'version', f'version {v} is not registered: start a worker that has it, then make the same call')
+            return DeployError(code=DeployCode.WORKFLOW_VERSION_NOT_REGISTERED, subject=subj, detail=f'version {v} is not registered: start a worker that has it, then make the same call')
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveChangesRunLimit():
             return VersionMoveChangesRunLimit(subject=subj, detail='version move changes run limit')
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal(signal=sig):

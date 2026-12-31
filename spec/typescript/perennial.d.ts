@@ -189,6 +189,7 @@ export type TransientCode =
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN"
   | "ID_RANGE_NOT_OPEN"
   | "KEY_MOVED_DURING_CALL"
+  | "TEST_DATABASE_IN_USE"
   | "APP_DATABASE_UNREACHABLE" | "DATABASE_SERVER_INTERNAL_ERROR"
   | "DATABASE_CONNECTION_EXCEPTION"
   | "DATABASE_CONNECTION_REJECTED"
@@ -271,7 +272,6 @@ export type DeployCode =
   | "WORKER_THREAD_CPUS_REFUSED"
   | "CHILD_START_HOOK_FAILED"
   | "CHILD_BOOT_ATTEMPTS_EXHAUSTED"
-  | "CHILD_SLOT_DEFECTS_REPEATED"
   | "CHILD_BASELINE_OVER_LIMIT"
   | "APP_PRELOAD_REFUSED"
   | "SESSION_URL_KEEPS_NO_SESSION_STATE"
@@ -320,7 +320,6 @@ export type InvalidCallCode =
   | "WORKER_CONFIG_MISSING"
   | "WORKER_ENTRY_NOT_RERUNNABLE"
   | "TEST_DATABASE_IS_PRODUCTION"
-  | "TEST_DATABASE_IN_USE"
   | "DURATION_OVER_MAXIMUM"
   | "STEP_OF_ANOTHER_DEFINITION"
   | "NODE_ID_ON_DURABLE_FUNCTION_RUN"
@@ -958,7 +957,7 @@ export interface StepNotRecordedYet extends FlatReason<"STEP_NOT_RECORDED_YET", 
 /** The graph waits for its first wake-up to build its nodes. */
 export interface GraphNotBuiltYet extends FlatReason<"GRAPH_NOT_BUILT_YET", "AFTER_TARGET_STATE_CHANGE"> {}
 /** (`feed.acknowledgeAndRead`) Retention dropped unread events; resume from `lowestPosition`. */
-export interface FeedGap extends FlatReason<"FEED_GAP", "NEVER"> {
+export interface FeedGap extends FlatReason<"FEED_GAP", "AFTER_CALL_CHANGE"> {
   readonly lowestPosition: FeedPosition;
 }
 /** No feed reader has this name. */

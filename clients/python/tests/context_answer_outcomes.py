@@ -598,7 +598,7 @@ IN_ANOTHER_REPLY: Final = 'a reply with no answer holds it'
 """The cause of an outcome that only a refusal of the call gives."""
 
 _NOT_GIVEN: Final[Mapping[str, str]] = {
-    r'workflow_context\.(cancel\S*|pause|resume|unblock|fail|request_end|state\S*|published|record) \w+ INVALID_CALL': (
+    r'workflow_context\.(cancel\S*|pause|resume|unblock|fail|request_end|move_to_version|state\S*|published|record) \w+ INVALID_CALL': (
         IN_ANOTHER_REPLY
     ),
     r'workflow_context\.new_segment ERR (NEW_SEGMENT_WITH_OPEN_STEPS|INVALID_CALL)': IN_ANOTHER_REPLY,

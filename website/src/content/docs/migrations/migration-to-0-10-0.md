@@ -191,7 +191,7 @@ The meaning of the limit does not change.
 - The number stays 4. Change nothing for it in the settings of a supervisor.
 - The transient code `DATABASE_UNREACHABLE` (`TransientCode`) is another thing and keeps its name.
 
-The new exit code 9, `DEPLOYMENT_PROBLEM_MAY_CLEAR` (Rust: `WorkerExitCode::DeploymentProblemMayClear`), takes seven causes out of the exit code 3. They can pass with no change of the deployment: `CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `CHILD_SLOT_DEFECTS_REPEATED`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and `DATABASE_SERVER_DISK_FULL`. `perennial check --live` gives 9 for `DATABASE_SERVER_DISK_FULL`, the only one of them that it can meet. `perennial installation reset` gives 9 for the ones that it meets.
+The new exit code 9, `DEPLOYMENT_PROBLEM_MAY_CLEAR` (Rust: `WorkerExitCode::DeploymentProblemMayClear`), takes six causes out of the exit code 3. They can pass with no change of the deployment: `CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and `DATABASE_SERVER_DISK_FULL`. `perennial check --live` gives 9 for `DATABASE_SERVER_DISK_FULL`, the only one of them that it can meet. `perennial installation reset` gives 9 for the ones that it meets.
 
 - Start the worker again after 4, 5, 9 and 70. In systemd, `RestartPreventExitStatus=1 2 3 6 64` stays right.
 - A supervisor that lists the codes after which it starts the worker again needs 9 in its list.

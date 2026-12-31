@@ -173,6 +173,7 @@ import type {
   CommandOptions,
   CommandOutcomeOf,
   CommandReasonOf,
+  DeployError,
   DurableChildOutcome,
   DurableRunRef,
   Err,
@@ -2001,7 +2002,7 @@ function decodeCtxWorkflowCommandRefusal(
   | RunOfAnotherDefinition
   | VersionMoveChangesRunLimit
   | VersionMoveDropsBufferedSignal
-  | InvalidCall {
+  | DeployError<"WORKFLOW_VERSION_NOT_REGISTERED"> {
   const subject = makeSubject(call);
 
   switch (ref.kind) {
@@ -2060,7 +2061,13 @@ function decodeCtxWorkflowCommandRefusal(
     case "run_of_another_definition":
       return makeRunOfAnotherDefinition(call, "RUN_OF_ANOTHER_DEFINITION", true, ref.found);
     case "version_not_registered":
-      return makeInvalidCall("COUNT_OUT_OF_RANGE", call, `version ${ref.version} is not registered: start a worker that has it, then make the same call`, "version");
+      return {
+        kind: "DEPLOY_ERROR",
+        code: "WORKFLOW_VERSION_NOT_REGISTERED",
+        retry: "AFTER_DEPLOYMENT_CHANGE",
+        subject,
+        detail: `version ${ref.version} is not registered: start a worker that has it, then make the same call`,
+      };
     case "version_move_changes_run_limit":
       return {
         kind: "VERSION_MOVE_CHANGES_RUN_LIMIT",

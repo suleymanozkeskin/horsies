@@ -291,6 +291,8 @@ class RefusalCode(Enum):
     APP_DATABASE_UNREACHABLE = 'APP_DATABASE_UNREACHABLE'
     """The code of a `TransientError` refusal: the database could not serve the call."""
 
+    TEST_DATABASE_IN_USE = 'TEST_DATABASE_IN_USE'
+
     DATABASE_SERVER_INTERNAL_ERROR = 'DATABASE_SERVER_INTERNAL_ERROR'
 
     DATABASE_CONNECTION_EXCEPTION = 'DATABASE_CONNECTION_EXCEPTION'
@@ -516,11 +518,10 @@ class RefusalCode(Enum):
     CHILD_BOOT_ATTEMPTS_EXHAUSTED = 'CHILD_BOOT_ATTEMPTS_EXHAUSTED'
     """A child process slot used all its boot attempts and no child came up. `detail` names the last failure."""
 
-    CHILD_SLOT_DEFECTS_REPEATED = 'CHILD_SLOT_DEFECTS_REPEATED'
-    """A child process slot met a defect again and again, with no finished task between them. `detail` names the last one."""
-
     CHILD_BASELINE_OVER_LIMIT = 'CHILD_BASELINE_OVER_LIMIT'
-    """The settled memory of a ready child process is at or above the memory limit of its kind. The app does not fit the per-child budget."""
+    """A child process slot met a defect again and again, with no finished task between them. `detail` names the last one.
+    The settled memory of a ready child process is at or above the memory limit of its kind. The app does not fit the per-child budget.
+    """
 
     APP_PRELOAD_REFUSED = 'APP_PRELOAD_REFUSED'
 
@@ -648,11 +649,10 @@ class RefusalCode(Enum):
     TEST_DATABASE_IS_PRODUCTION = 'TEST_DATABASE_IS_PRODUCTION'
     """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
 
-    TEST_DATABASE_IN_USE = 'TEST_DATABASE_IN_USE'
-    """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
-
     FEED_START_POSITION_OUT_OF_RANGE = 'FEED_START_POSITION_OUT_OF_RANGE'
-    """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
+    """The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    """
 
     DURATION_OVER_MAXIMUM = 'DURATION_OVER_MAXIMUM'
     """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
@@ -1871,8 +1871,6 @@ class DeployCode(Enum):
 
     CHILD_BOOT_ATTEMPTS_EXHAUSTED = 'CHILD_BOOT_ATTEMPTS_EXHAUSTED'
 
-    CHILD_SLOT_DEFECTS_REPEATED = 'CHILD_SLOT_DEFECTS_REPEATED'
-
     CHILD_BASELINE_OVER_LIMIT = 'CHILD_BASELINE_OVER_LIMIT'
 
     APP_PRELOAD_REFUSED = 'APP_PRELOAD_REFUSED'
@@ -1962,8 +1960,6 @@ class InvalidCallCode(Enum):
     WORKER_CONFIG_MISSING = 'WORKER_CONFIG_MISSING'
 
     TEST_DATABASE_IS_PRODUCTION = 'TEST_DATABASE_IS_PRODUCTION'
-
-    TEST_DATABASE_IN_USE = 'TEST_DATABASE_IN_USE'
 
     DURATION_OVER_MAXIMUM = 'DURATION_OVER_MAXIMUM'
 
@@ -2523,7 +2519,6 @@ DEPLOY_CODES_THAT_MAY_CLEAR: Final[tuple[DeployCode, ...]] = (
     DeployCode.RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD,
     DeployCode.CHILD_START_HOOK_FAILED,
     DeployCode.CHILD_BOOT_ATTEMPTS_EXHAUSTED,
-    DeployCode.CHILD_SLOT_DEFECTS_REPEATED,
 )
 
 

@@ -71,7 +71,7 @@ A number has one meaning, whichever command gives it. A supervisor or a CI job c
 | 5 | The worker stopped itself by its liveness watchdog. | `worker` |
 | 7 | The check listed findings only. | `check` |
 | 8 | The check listed at least one problem. | `check` |
-| 9 | The deployment refused the command for a cause that can pass with no change of the deployment (`DeploymentProblemMayClear`): `CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `CHILD_SLOT_DEFECTS_REPEATED`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and `DATABASE_SERVER_DISK_FULL`. The same command again can succeed. | `worker`, `check --live` |
+| 9 | The deployment refused the command for a cause that can pass with no change of the deployment (`DeploymentProblemMayClear`): `CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and `DATABASE_SERVER_DISK_FULL`. The same command again can succeed. | `worker`, `check --live` |
 | 64 | The command line is wrong. | all |
 | 70 | A panic stopped the check (`CHECK_CRASHED: <cause>` on stderr). | `check` |
 
