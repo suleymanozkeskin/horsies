@@ -217,6 +217,13 @@ and there is no migration contract between pre-1.0 versions.
   `default_transaction_isolation`, `default_transaction_read_only`,
   `statement_timeout`, `lock_timeout` and `session_replication_role`. It sends no
   message more.
+- **A graph run with large inputs no longer stops for ever.** The inputs of the
+  steps that one wake-up starts, and those of a graph build, went to the database in
+  one message. PostgreSQL refuses a message above 1 GiB, for example 64 inputs of
+  17 MiB, and each next wake-up met the same steps again. The inputs now go in parts
+  of at most 8 MiB, or one larger input alone. With the default limit of
+  a stored value, 8 MiB, only the build of a graph with 128 or more inputs of that
+  size met this.
 - **Many short bodies that start together are no longer one block of the event
   loop.** A shared async child started all waiting bodies in one turn of its loop.
   When their times together passed 5 seconds, the worker counted the loop as
