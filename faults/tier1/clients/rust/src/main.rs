@@ -127,7 +127,10 @@ fn run_web_mount(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let ui = Arc::new(app.ops().web_ui(WebAccess::open_to_every_caller(SERVED_HOSTS), true));
+    let ui = Arc::new(
+        app.ops()
+            .web_ui(WebAccess::open_to_every_caller(SERVED_HOSTS), true),
+    );
     let bind_addr = format!("{host}:{port}");
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
