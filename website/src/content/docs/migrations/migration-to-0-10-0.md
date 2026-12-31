@@ -174,6 +174,11 @@ A session-level `SET` of the body no longer holds after the step for the setting
 - **Idle connections close.** A connection pool closes a connection that waited for a call longer than `close_idle_after` (TypeScript: `closeIdleAfter`). The default is 10 minutes. To keep every connection open, as 0.9.0 does, set `IdleClose.NEVER` (Rust: `IdleClose::Never`) in the database settings.
 - **Perennial sets `statement_timeout` on its sessions.** A pool that keeps its session sets `statement_timeout` to the bound of an idle transaction, 40 s with the default settings, when the server has no limit or a longer one. Behind PgBouncer in transaction mode the session is not its own, and the pool sets nothing: `perennial check --live` reports `STATEMENT_TIMEOUT_OFF` when `statement_timeout` is 0 there.
 
+## The Web UI and Its API
+
+- **A page of `GET /api/tasks` with `task_name` or `origin` can be short.** Such a page looks at 10,000 runs at most. It can hold fewer entries than `size`, or none, and still have a next page. A script of your own must read on with `after=<next_cursor>` until `has_more` is `false`. A script that stops at the first short page misses runs.
+- **A base path that is no path of the site is refused with status 400.** This concerns a site that gives the web UI a base path from a request header. The rule is on [Web UI Mount](/perennial/monitoring/web-ui-mount/#paths).
+
 ## Next Steps
 
 - [Changelog](/perennial/changelog/)

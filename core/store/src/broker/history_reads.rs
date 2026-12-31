@@ -131,10 +131,10 @@ static PROBE_COVERING_RANGES: TypedStatement = TypedStatement::new(
     ],
 );
 
-static LIST_TASK_RUNS_ALL: TypedStatement = TypedStatement::new(
-    "history_reads_list_task_runs_all",
-    "SELECT \
-         t.id, t.retention_class_id, t.task_name_id, tn.name AS task_name, \
+/// The columns of a list row for the task run `t`, and the joins that give them.
+macro_rules! listed_run_columns {
+    () => {
+        "t.id, t.retention_class_id, t.task_name_id, tn.name AS task_name, \
          t.origin, t.priority, t.max_attempts, t.sent_at, t.due_at, t.deadline, \
          t.rerun_of_task_run_id, t.rerun_root_task_run_id, t.invocation, \
          qu.name AS queue_name, \
@@ -145,22 +145,82 @@ static LIST_TASK_RUNS_ALL: TypedStatement = TypedStatement::new(
          ec.code AS error_code, \
          q.state AS live_state, \
          e.outcome AS end_outcome, \
-         e.ended_at AS ended_at \
-     FROM perennial.perennial_task_runs t \
-     JOIN perennial.perennial_task_names tn ON tn.task_name_id = t.task_name_id \
+         e.ended_at AS ended_at"
+    };
+}
+macro_rules! listed_run_joins {
+    () => {
+        "JOIN perennial.perennial_task_names tn ON tn.task_name_id = t.task_name_id \
      LEFT JOIN perennial.perennial_attempt_queue q ON q.task_run_id = t.id \
      LEFT JOIN perennial.perennial_task_run_ends e \
        ON e.task_run_id = t.id \
       AND e.retention_class_id = t.retention_class_id \
      LEFT JOIN perennial.perennial_claim_routes cr ON cr.route_id = t.route_id \
      LEFT JOIN perennial.perennial_queues qu ON qu.queue_id = cr.queue_id \
-     LEFT JOIN perennial.perennial_error_codes ec ON ec.error_code_id = e.error_code_id \
-     WHERE ($1::text IS NULL OR tn.name = $1) \
-       AND ($2::smallint IS NULL OR t.retention_class_id = $2) \
-       AND ($3::smallint IS NULL OR t.origin = $3) \
-       AND ($4::uuid IS NULL OR (t.id, t.retention_class_id) < ($4, $5)) \
-     ORDER BY t.id DESC, t.retention_class_id DESC \
-     LIMIT $6",
+     LEFT JOIN perennial.perennial_error_codes ec ON ec.error_code_id = e.error_code_id"
+    };
+}
+
+/// The task runs with no filter, newest first. `$1` and `$2` the run and the class below
+/// which the page starts, `$3` rows. The start is always given, because a generic plan takes
+/// no index range from a parameter that can be NULL.
+static LIST_TASK_RUNS_ALL: TypedStatement = TypedStatement::new(
+    "history_reads_list_task_runs_all",
+    concat!(
+        "SELECT ",
+        listed_run_columns!(),
+        " FROM perennial.perennial_task_runs t ",
+        listed_run_joins!(),
+        " WHERE (t.id, t.retention_class_id) < ($1::uuid, $2::smallint) \
+          ORDER BY t.id DESC, t.retention_class_id DESC \
+          LIMIT $3::bigint"
+    ),
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int8,
+    ],
+);
+
+/// The task runs that a filter takes, newest first. `$1` name, `$2` class, `$3` origin (NULL:
+/// every one), `$4` and `$5` the start as in [`LIST_TASK_RUNS_ALL`], `$6` rows, `$7` the most
+/// runs that the page looks at. No index holds the runs of one task, so without `$7` the list
+/// of a rare name reads the whole history.
+///
+/// `scan_end_id` and `scan_end_class` are the last run of that range, or NULL when the
+/// history ends before it. They are in every row, and a page with no run has one row with
+/// `id` NULL, so one snapshot gives the page and the place where the next one starts.
+static LIST_TASK_RUNS_FILTERED: TypedStatement = TypedStatement::new(
+    "history_reads_list_task_runs_filtered",
+    concat!(
+        "WITH scan_end AS MATERIALIZED ( \
+             SELECT r.id AS scan_end_id, r.retention_class_id AS scan_end_class \
+             FROM perennial.perennial_task_runs r \
+             WHERE (r.id, r.retention_class_id) < ($4::uuid, $5::smallint) \
+             ORDER BY r.id DESC, r.retention_class_id DESC \
+             OFFSET $7::bigint - 1 LIMIT 1 \
+         ), page AS ( \
+             SELECT ",
+        listed_run_columns!(),
+        " FROM ( \
+                 SELECT r.* FROM perennial.perennial_task_runs r \
+                 WHERE (r.id, r.retention_class_id) < ($4::uuid, $5::smallint) \
+                 ORDER BY r.id DESC, r.retention_class_id DESC \
+                 LIMIT $7::bigint \
+             ) t ",
+        listed_run_joins!(),
+        " WHERE ($1::text IS NULL OR tn.name = $1) \
+               AND ($2::smallint IS NULL OR t.retention_class_id = $2) \
+               AND ($3::smallint IS NULL OR t.origin = $3) \
+             ORDER BY t.id DESC, t.retention_class_id DESC \
+             LIMIT $6::bigint \
+         ) \
+         SELECT scan_end.scan_end_id, scan_end.scan_end_class, page.* \
+         FROM (VALUES (1)) AS always(one) \
+         LEFT JOIN scan_end ON true \
+         LEFT JOIN page ON true \
+         ORDER BY page.id DESC, page.retention_class_id DESC"
+    ),
     &[
         ParameterType::Text,
         ParameterType::Int2,
@@ -168,41 +228,57 @@ static LIST_TASK_RUNS_ALL: TypedStatement = TypedStatement::new(
         ParameterType::Uuid,
         ParameterType::Int2,
         ParameterType::Int8,
+        ParameterType::Int8,
     ],
 );
 
+/// The task runs with an open entry, newest first. Parameters, order and the two `scan_end`
+/// columns as in [`LIST_TASK_RUNS_FILTERED`]; `$7` is the most open entries that the page
+/// looks at.
 static LIST_TASK_RUNS_LIVE_ONLY: TypedStatement = TypedStatement::new(
     "history_reads_list_task_runs_live_only",
-    "WITH bounded_live AS ( \
-         SELECT q.task_run_id, q.retention_class_id, q.state AS live_state, \
-                q.attempt, q.worker_id, q.claimed_at, q.begun_at \
-         FROM perennial.perennial_attempt_queue q \
-         WHERE ($2::smallint IS NULL OR q.retention_class_id = $2) \
-           AND ($3::smallint IS NULL OR q.origin = $3) \
-           AND ($4::uuid IS NULL OR (q.task_run_id, q.retention_class_id) < ($4, $5)) \
-         ORDER BY q.task_run_id DESC, q.retention_class_id DESC \
-         LIMIT $7 \
+    "WITH scan_end AS MATERIALIZED ( \
+         SELECT o.task_run_id AS scan_end_id, o.retention_class_id AS scan_end_class \
+         FROM perennial.perennial_attempt_queue o \
+         WHERE (o.task_run_id, o.retention_class_id) < ($4::uuid, $5::smallint) \
+         ORDER BY o.task_run_id DESC, o.retention_class_id DESC \
+         OFFSET $7::bigint - 1 LIMIT 1 \
+     ), page AS ( \
+         SELECT \
+             t.id, t.retention_class_id, t.task_name_id, tn.name AS task_name, \
+             t.origin, t.priority, t.max_attempts, t.sent_at, t.due_at, t.deadline, \
+             t.rerun_of_task_run_id, t.rerun_root_task_run_id, t.invocation, \
+             qu.name AS queue_name, \
+             bl.attempt, bl.worker_id, bl.claimed_at, bl.begun_at AS began_at, \
+             NULL::text AS error_code, \
+             bl.live_state, \
+             NULL::smallint AS end_outcome, \
+             NULL::timestamptz AS ended_at \
+         FROM ( \
+             SELECT q.task_run_id, q.retention_class_id, q.origin, q.state AS live_state, \
+                    q.attempt, q.worker_id, q.claimed_at, q.begun_at \
+             FROM perennial.perennial_attempt_queue q \
+             WHERE (q.task_run_id, q.retention_class_id) < ($4::uuid, $5::smallint) \
+             ORDER BY q.task_run_id DESC, q.retention_class_id DESC \
+             LIMIT $7::bigint \
+         ) bl \
+         JOIN perennial.perennial_task_runs t \
+           ON t.id = bl.task_run_id \
+          AND t.retention_class_id = bl.retention_class_id \
+         JOIN perennial.perennial_task_names tn ON tn.task_name_id = t.task_name_id \
+         LEFT JOIN perennial.perennial_claim_routes cr ON cr.route_id = t.route_id \
+         LEFT JOIN perennial.perennial_queues qu ON qu.queue_id = cr.queue_id \
+         WHERE ($1::text IS NULL OR tn.name = $1) \
+           AND ($2::smallint IS NULL OR bl.retention_class_id = $2) \
+           AND ($3::smallint IS NULL OR bl.origin = $3) \
+         ORDER BY t.id DESC, t.retention_class_id DESC \
+         LIMIT $6::bigint \
      ) \
-     SELECT \
-         t.id, t.retention_class_id, t.task_name_id, tn.name AS task_name, \
-         t.origin, t.priority, t.max_attempts, t.sent_at, t.due_at, t.deadline, \
-         t.rerun_of_task_run_id, t.rerun_root_task_run_id, t.invocation, \
-         qu.name AS queue_name, \
-         bl.attempt, bl.worker_id, bl.claimed_at, bl.begun_at AS began_at, \
-         NULL::text AS error_code, \
-         bl.live_state, \
-         NULL::smallint AS end_outcome, \
-         NULL::timestamptz AS ended_at \
-     FROM bounded_live bl \
-     JOIN perennial.perennial_task_runs t \
-       ON t.id = bl.task_run_id \
-      AND t.retention_class_id = bl.retention_class_id \
-     JOIN perennial.perennial_task_names tn ON tn.task_name_id = t.task_name_id \
-     LEFT JOIN perennial.perennial_claim_routes cr ON cr.route_id = t.route_id \
-     LEFT JOIN perennial.perennial_queues qu ON qu.queue_id = cr.queue_id \
-     WHERE ($1::text IS NULL OR tn.name = $1) \
-     ORDER BY t.id DESC, t.retention_class_id DESC \
-     LIMIT $6",
+     SELECT scan_end.scan_end_id, scan_end.scan_end_class, page.* \
+     FROM (VALUES (1)) AS always(one) \
+     LEFT JOIN scan_end ON true \
+     LEFT JOIN page ON true \
+     ORDER BY page.id DESC, page.retention_class_id DESC",
     &[
         ParameterType::Text,
         ParameterType::Int2,
@@ -2367,85 +2443,138 @@ pub async fn read_recent_task_runs(
 
 /// Lists task runs using bounded keyset pagination (`1..=PAGE_MAXIMUM = 1,000`),
 /// ordered descending by `(task_run_id DESC, retention_class_id DESC)`.
+///
+/// A page of a list with a filter looks at [`LIVE_SCAN_MAXIMUM`] entries at most. It can hold
+/// fewer runs than its size, or none, and still have a next page: `has_more` tells that, not
+/// the count of its entries.
 pub async fn list_task_runs(
     pool: &CorePool,
     log: StatementLog,
     request: &TaskListPageRequest,
 ) -> Result<TaskListPage, TaskReadError> {
+    list_task_runs_within(pool, log, request, LIVE_SCAN_MAXIMUM).await
+}
+
+/// [`list_task_runs`], with `scan_maximum` as the most entries that a page of a live or a
+/// filtered list looks at.
+async fn list_task_runs_within(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &TaskListPageRequest,
+    scan_maximum: usize,
+) -> Result<TaskListPage, TaskReadError> {
     request.validate()?;
     let fetch_limit = i64::try_from(request.size.saturating_add(1)).unwrap_or(1_001);
     let origin_code = request.origin.map(TaskRunOrigin::to_db_code);
-    let cursor_id = request.after.map(|c| c.task_run_id);
-    let cursor_class = request.after.map(|c| c.retention_class_id);
+    let (start_id, start_class) = request.after.map_or((Uuid::max(), i16::MAX), |cursor| {
+        (cursor.task_run_id, cursor.retention_class_id)
+    });
+    let has_filter = request.task_name.is_some()
+        || request.retention_class_id.is_some()
+        || origin_code.is_some();
+    // With no filter the first entries are the page, so the scan needs no more of them.
+    let scan_limit = match has_filter {
+        true => i64::try_from(scan_maximum).unwrap_or(10_000),
+        false => fetch_limit,
+    };
 
     let deadline = pool.caller_work_deadline();
-    let stmt = if request.live_only {
-        &LIST_TASK_RUNS_LIVE_ONLY
-    } else {
-        &LIST_TASK_RUNS_ALL
+    if !request.live_only && !has_filter {
+        let stmt = &LIST_TASK_RUNS_ALL;
+        let mut conn = checkout_batch(pool, stmt, deadline).await?;
+        let bound = stmt
+            .bind()
+            .value(&start_id)
+            .value(&start_class)
+            .value(&fetch_limit)
+            .finish();
+        let rows = read_on(&mut conn, log, &bound, deadline)
+            .await
+            .map_err(BrokerError::from)?;
+        return page_of_runs(rows.iter(), stmt, request.size);
+    }
+    let stmt = match request.live_only {
+        true => &LIST_TASK_RUNS_LIVE_ONLY,
+        false => &LIST_TASK_RUNS_FILTERED,
     };
     let mut conn = checkout_batch(pool, stmt, deadline).await?;
-
-    let rows = if request.live_only {
-        let live_cap = i64::try_from(LIVE_SCAN_MAXIMUM).unwrap_or(10_000);
-        read_on(
-            &mut conn,
-            log,
-            &LIST_TASK_RUNS_LIVE_ONLY
-                .bind()
-                .value(&request.task_name)
-                .value(&request.retention_class_id)
-                .value(&origin_code)
-                .value(&cursor_id)
-                .value(&cursor_class)
-                .value(&fetch_limit)
-                .value(&live_cap)
-                .finish(),
-            deadline,
-        )
+    let bound = stmt
+        .bind()
+        .value(&request.task_name)
+        .value(&request.retention_class_id)
+        .value(&origin_code)
+        .value(&start_id)
+        .value(&start_class)
+        .value(&fetch_limit)
+        .value(&scan_limit)
+        .finish();
+    let rows = read_on(&mut conn, log, &bound, deadline)
         .await
-        .map_err(BrokerError::from)?
-    } else {
-        read_on(
-            &mut conn,
-            log,
-            &LIST_TASK_RUNS_ALL
-                .bind()
-                .value(&request.task_name)
-                .value(&request.retention_class_id)
-                .value(&origin_code)
-                .value(&cursor_id)
-                .value(&cursor_class)
-                .value(&fetch_limit)
-                .finish(),
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)?
-    };
+        .map_err(BrokerError::from)?;
+    page_within_a_scan(&rows, stmt, request.size)
+}
 
-    let has_more = rows.len() > request.size;
-    let take_count = rows.len().min(request.size);
-    let mut entries = Vec::with_capacity(take_count);
-
-    for row in rows.iter().take(take_count) {
-        entries.push(listed_run(row, stmt)?);
-    }
-
-    let next_cursor = if has_more {
-        entries.last().map(|last| TaskListCursor {
+/// The page of `rows`, which hold one run more than `size` when there is a next page.
+fn page_of_runs<'a>(
+    rows: impl ExactSizeIterator<Item = &'a Row>,
+    stmt: &'static TypedStatement,
+    size: usize,
+) -> Result<TaskListPage, TaskReadError> {
+    let has_more = rows.len() > size;
+    let entries = rows
+        .take(size)
+        .map(|row| listed_run(row, stmt))
+        .collect::<Result<Vec<_>, _>>()?;
+    let next_cursor = entries
+        .last()
+        .filter(|_| has_more)
+        .map(|last| TaskListCursor {
             task_run_id: last.task_run_id,
             retention_class_id: last.retention_class_id,
-        })
-    } else {
-        None
-    };
-
+        });
     Ok(TaskListPage {
         entries,
         next_cursor,
         has_more,
     })
+}
+
+/// The page of the rows of [`LIST_TASK_RUNS_FILTERED`] or [`LIST_TASK_RUNS_LIVE_ONLY`]. A page
+/// that stops at its bound, and not at the end of the list, goes on below the last entry that
+/// it looked at.
+fn page_within_a_scan(
+    rows: &[Row],
+    stmt: &'static TypedStatement,
+    size: usize,
+) -> Result<TaskListPage, TaskReadError> {
+    let Some(first) = rows.first() else {
+        return Err(BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: stmt.name(),
+            reason: "the page has no row, and an empty page has one".to_owned(),
+        })
+        .into());
+    };
+    let scan_end_id: Option<Uuid> =
+        column(first, stmt, "scan_end_id").map_err(BrokerError::from)?;
+    let scan_end_class: Option<i16> =
+        column(first, stmt, "scan_end_class").map_err(BrokerError::from)?;
+    let first_run: Option<Uuid> = column(first, stmt, "id").map_err(BrokerError::from)?;
+    let runs = match first_run {
+        Some(_) => rows,
+        None => &[],
+    };
+    let page = page_of_runs(runs.iter(), stmt, size)?;
+    match (page.has_more, scan_end_id, scan_end_class) {
+        (false, Some(task_run_id), Some(retention_class_id)) => Ok(TaskListPage {
+            next_cursor: Some(TaskListCursor {
+                task_run_id,
+                retention_class_id,
+            }),
+            has_more: true,
+            ..page
+        }),
+        (true, _, _) | (false, None, _) | (false, Some(_), None) => Ok(page),
+    }
 }
 
 /// Looks up the active task run recorded for `(task_name, key)` directly from
@@ -3379,6 +3508,285 @@ mod tests {
             .entries
             .iter()
             .all(|e| e.state_code == TaskRunStateCode::Waiting && e.end_outcome.is_none()));
+    }
+
+    /// The columns of `perennial.<table>` but for `changed`, as a list for a copy of a row.
+    async fn columns_but(client: &tokio_postgres::Client, table: &str, changed: &[&str]) -> String {
+        client
+            .query_one(
+                "SELECT string_agg(quote_ident(attname), ', ' ORDER BY attnum) FROM pg_attribute \
+                 WHERE attrelid = ('perennial.' || $1::text)::regclass AND attnum > 0 \
+                   AND NOT attisdropped AND attname <> ALL ($2::text[])",
+                &[&table, &changed],
+            )
+            .await
+            .expect("the columns of a table")
+            .get(0)
+    }
+
+    /// Copies the first run `count` times, with newer ids, as runs of the task `task_name_id`.
+    async fn copy_runs(client: &tokio_postgres::Client, count: i64, task_name_id: i32) {
+        let columns = columns_but(client, "perennial_task_runs", &["id", "task_name_id"]).await;
+        let sql = format!(
+            "INSERT INTO perennial.perennial_task_runs (id, task_name_id, {columns}) \
+             SELECT (left(first.id::text, 18) || '-bfff-' || lpad(to_hex(n), 12, '0'))::uuid, $2, \
+                    {columns} \
+             FROM (SELECT * FROM perennial.perennial_task_runs ORDER BY id LIMIT 1) first, \
+                  generate_series(1, $1::bigint) n"
+        );
+        let copied = client
+            .execute(&sql, &[&count, &task_name_id])
+            .await
+            .expect("copy the run");
+        assert_eq!(i64::try_from(copied).ok(), Some(count));
+    }
+
+    /// Registers the task `name` with the options of `plain_task`, and gives its id.
+    async fn copy_task_name(client: &tokio_postgres::Client, name: &str) -> i32 {
+        let columns = columns_but(client, "perennial_task_names", &["task_name_id", "name"]).await;
+        let sql = format!(
+            "INSERT INTO perennial.perennial_task_names (task_name_id, name, {columns}) \
+             SELECT (SELECT max(task_name_id) + 1 FROM perennial.perennial_task_names), $1, {columns} \
+             FROM perennial.perennial_task_names WHERE name = 'plain_task' RETURNING task_name_id"
+        );
+        client
+            .query_one(&sql, &[&name])
+            .await
+            .expect("a second name")
+            .get(0)
+    }
+
+    /// The rows that the scans of `table` read in one run of `statement`: what they gave and
+    /// what their filters left out, over all loops.
+    async fn rows_read(
+        client: &tokio_postgres::Client,
+        statement: &TypedStatement,
+        values: &str,
+    ) -> i64 {
+        let types: Vec<&str> = statement
+            .parameter_types()
+            .iter()
+            .map(|parameter| ParameterType::sql_name(*parameter))
+            .collect();
+        client
+            .batch_execute(&format!(
+                "SET plan_cache_mode = force_generic_plan; DEALLOCATE ALL; \
+                 PREPARE list_page ({}) AS {}",
+                types.join(", "),
+                statement.sql()
+            ))
+            .await
+            .expect("prepare the list");
+        let plan: serde_json::Value = client
+            .query_one(
+                &format!("EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE list_page ({values})"),
+                &[],
+            )
+            .await
+            .expect("the plan of the list")
+            .get(0);
+        let mut nodes = vec![&plan[0]["Plan"]];
+        let mut read = 0.0;
+        while let Some(node) = nodes.pop() {
+            nodes.extend(node["Plans"].as_array().into_iter().flatten());
+            let relation = node["Relation Name"].as_str().unwrap_or_default();
+            if relation.starts_with("perennial_task_runs") {
+                let of = |key: &str| node[key].as_f64().unwrap_or(0.0);
+                read += (of("Actual Rows") + of("Rows Removed by Filter")) * of("Actual Loops");
+            }
+        }
+        read.round() as i64
+    }
+
+    /// A filtered page looks at its bound of runs, whatever the size of the history. It goes on
+    /// where it stopped, so the walk finds every run of a rare name.
+    #[tokio::test]
+    async fn a_filtered_page_reads_its_bound_of_runs_and_the_walk_finds_each_match() {
+        let fx = TaskSendFixture::new().await;
+        let rare = send_plain(
+            &fx,
+            fx.period_14d_class,
+            b"{}",
+            &PrepareSendConfig::default(),
+        )
+        .await;
+        let client = crate::test_support::connect(fx.pool.url()).await;
+        let other = copy_task_name(&client, "another_task").await;
+        copy_runs(&client, 500, other).await;
+        client
+            .batch_execute("ANALYZE perennial.perennial_task_runs")
+            .await
+            .expect("analyze the runs");
+
+        let top = "'ffffffff-ffff-ffff-ffff-ffffffffffff', 32767::int2";
+        for name in ["plain_task", "no_such_task"] {
+            let values = format!("'{name}', NULL, NULL, {top}, 11, 50");
+            let read = rows_read(&client, &LIST_TASK_RUNS_FILTERED, &values).await;
+            assert!(read <= 2 * 50, "{name}: {read} runs read for a bound of 50");
+        }
+
+        for (name, found) in [("plain_task", vec![rare]), ("no_such_task", Vec::new())] {
+            let mut request = TaskListPageRequest::first(10).unwrap().with_task_name(name);
+            let mut seen = Vec::new();
+            let mut pages = 0;
+            loop {
+                let page = list_task_runs_within(&fx.core, StatementLog::Off, &request, 50)
+                    .await
+                    .unwrap();
+                pages += 1;
+                seen.extend(page.entries.iter().map(|entry| entry.task_run_id));
+                assert_eq!(page.has_more, page.next_cursor.is_some());
+                let Some(cursor) = page.next_cursor else {
+                    break;
+                };
+                assert!(pages < 20, "{name}: the walk ends");
+                request = TaskListPageRequest::after(cursor, 10)
+                    .unwrap()
+                    .with_task_name(name);
+            }
+            // 501 runs: ten full ranges of 50, and the last run.
+            assert_eq!((seen, pages), (found, 11), "{name}");
+        }
+    }
+
+    /// A live list with more open runs than its bound goes on, so no open run is left out. Each
+    /// filter stands behind the bound.
+    #[tokio::test]
+    async fn a_filtered_live_page_goes_on_past_its_bound_and_leaves_no_open_run_out() {
+        let fx = TaskSendFixture::new().await;
+        let rare = send_plain(
+            &fx,
+            fx.period_14d_class,
+            b"{}",
+            &PrepareSendConfig::default(),
+        )
+        .await;
+        let client = crate::test_support::connect(fx.pool.url()).await;
+        let other = copy_task_name(&client, "another_task").await;
+        copy_runs(&client, 200, other).await;
+        let entries = columns_but(
+            &client,
+            "perennial_attempt_queue",
+            &["task_run_id", "task_name_id"],
+        )
+        .await;
+        client
+            .batch_execute(&format!(
+                "INSERT INTO perennial.perennial_attempt_queue (task_run_id, task_name_id, {entries}) \
+                 SELECT t.id, t.task_name_id, {} \
+                 FROM perennial.perennial_attempt_queue q, perennial.perennial_task_runs t \
+                 WHERE q.task_run_id = '{rare}' AND t.id <> '{rare}'; \
+                 ANALYZE perennial.perennial_attempt_queue",
+                entries
+                    .split(", ")
+                    .map(|column| format!("q.{column}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
+            .await
+            .expect("an open entry for each run");
+
+        let first = || TaskListPageRequest::first(10).unwrap().with_live_only(true);
+        let page = list_task_runs_within(
+            &fx.core,
+            StatementLog::Off,
+            &first().with_task_name("plain_task"),
+            50,
+        )
+        .await
+        .unwrap();
+        assert_eq!((page.entries.len(), page.has_more), (0, true));
+
+        let mut request = first().with_task_name("plain_task");
+        let mut seen = Vec::new();
+        for _page in 0..20 {
+            let page = list_task_runs_within(&fx.core, StatementLog::Off, &request, 50)
+                .await
+                .unwrap();
+            seen.extend(page.entries.iter().map(|entry| entry.task_run_id));
+            assert_eq!(page.has_more, page.next_cursor.is_some());
+            let Some(cursor) = page.next_cursor else {
+                break;
+            };
+            request = TaskListPageRequest::after(cursor, 10)
+                .unwrap()
+                .with_live_only(true)
+                .with_task_name("plain_task");
+        }
+        assert_eq!(seen, vec![rare]);
+
+        // With no filter the walk holds every open run once.
+        let mut request = first();
+        let mut every = 0;
+        loop {
+            let page = list_task_runs_within(&fx.core, StatementLog::Off, &request, 50)
+                .await
+                .unwrap();
+            every += page.entries.len();
+            let Some(cursor) = page.next_cursor else {
+                break;
+            };
+            request = TaskListPageRequest::after(cursor, 10)
+                .unwrap()
+                .with_live_only(true);
+        }
+        assert_eq!(every, 201);
+    }
+
+    /// A page deep in the history starts at its cursor and does not read the newer runs again.
+    #[tokio::test]
+    async fn a_page_after_a_cursor_does_not_read_the_runs_above_it() {
+        let fx = TaskSendFixture::new().await;
+        let oldest = send_plain(
+            &fx,
+            fx.period_14d_class,
+            b"{}",
+            &PrepareSendConfig::default(),
+        )
+        .await;
+        let client = crate::test_support::connect(fx.pool.url()).await;
+        let name: i32 = client
+            .query_one(
+                "SELECT task_name_id FROM perennial.perennial_task_runs",
+                &[],
+            )
+            .await
+            .expect("the name of the run")
+            .get(0);
+        copy_runs(&client, 500, name).await;
+        client
+            .batch_execute("ANALYZE perennial.perennial_task_runs")
+            .await
+            .expect("analyze the runs");
+        let near_the_end: Uuid = client
+            .query_one(
+                "SELECT id FROM perennial.perennial_task_runs ORDER BY id OFFSET 5 LIMIT 1",
+                &[],
+            )
+            .await
+            .expect("a run near the end")
+            .get(0);
+
+        let start = format!("'{near_the_end}', {}::int2", fx.period_14d_class);
+        let read = rows_read(&client, &LIST_TASK_RUNS_ALL, &format!("{start}, 11")).await;
+        assert!(read <= 11, "{read} runs read for the last 5");
+
+        let cursor = TaskListCursor {
+            task_run_id: near_the_end,
+            retention_class_id: fx.period_14d_class,
+        };
+        let page = list_task_runs(
+            &fx.core,
+            StatementLog::Off,
+            &TaskListPageRequest::after(cursor, 10).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!((page.entries.len(), page.has_more), (5, false));
+        assert_eq!(
+            page.entries.last().map(|entry| entry.task_run_id),
+            Some(oldest)
+        );
     }
 
     /// One end row as the history read statement answers it, with each
