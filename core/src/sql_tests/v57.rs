@@ -63,16 +63,16 @@ const EXPECTED_ALTERNATIVES_CHECKS: usize = 52;
 /// The CHECKs of `0001_schema.sql`, and its tables that have a CHECK. Each of
 /// these tables holds its CHECKs as the rules of one row rule function
 /// (`0002_row_rules.sql`).
-const EXPECTED_TOTAL_CHECKS: usize = 301;
-const EXPECTED_ROW_RULE_TABLES: usize = 57;
+const EXPECTED_TOTAL_CHECKS: usize = 304;
+const EXPECTED_ROW_RULE_TABLES: usize = 59;
 /// Objects of the schema `perennial` after the baseline files `0001` and `0002`,
 /// counted from the catalog by `v57_baseline_object_counts`: the foreign keys,
 /// the tables with the partitioned parents, the indexes with the partitioned
 /// ones, and every relation (the tables, the indexes and the sequences).
 const EXPECTED_FOREIGN_KEYS: i64 = 33;
-const EXPECTED_TABLES: i64 = 66;
-const EXPECTED_INDEXES: i64 = 126;
-const EXPECTED_RELATIONS: i64 = 203;
+const EXPECTED_TABLES: i64 = 68;
+const EXPECTED_INDEXES: i64 = 128;
+const EXPECTED_RELATIONS: i64 = 207;
 
 /// Compatibility `uuidv7()` polyfill installed only on PostgreSQL < 18
 /// (PostgreSQL 18 provides built-in `uuidv7()`).
