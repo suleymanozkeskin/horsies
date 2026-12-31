@@ -3711,3 +3711,30 @@ replace = 'Self::Open { .. } => false,'
 command = 'cargo test -p perennial-core-store --lib -- broker::schedules::day_storage_tests::a_day_that_another_scheduler_moved_on_to_is_left_and_not_refused --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "an-unlisted-sqlstate-of-a-caller-statement-is-a-refusal"
+file = "core/operations/src/operations/caller/failure.rs"
+find = "        SqlStateClassification::Unrecognized => CallerStatementCause::SqlstateNotClassified,"
+replace = "        SqlStateClassification::Unrecognized => CallerStatementCause::CallerDriverFailed,"
+command = 'cargo test -p perennial-core-operations --lib -- operations::caller::failure::tests::a_sqlstate_that_perennial_does_not_classify_is_a_refusal_with_the_sqlstate --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-new-segment-of-self-names-the-type-of-the-impl"
+file = "clients/rust/macros/src/workflow.rs"
+find = "        let target = with_self_named(&segment.target, self_type);"
+replace = "        let target = segment.target.clone();"
+command = 'cargo test -p perennial-derive --lib -- workflow::tests::a_new_segment_of_self_names_the_type_of_the_impl_after_the_impl --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-give-up-after-that-is-refused-has-the-code-of-its-cause"
+file = "clients/rust/perennial/src/config_data.rs"
+find = "            GiveUpAfterRefused::AboveMaximum => CheckProblemCode::ValueOutOfBound,"
+replace = "            GiveUpAfterRefused::AboveMaximum => CheckProblemCode::DurationNotWholeMicroseconds,"
+command = 'cargo test -p perennial-engine --lib -- config_data::tests::the_give_up_after_of_the_config_reaches_the_data_of_the_core_in_whole_microseconds --exact'
+expect = "fail"
+timeout_minutes = 45

@@ -358,6 +358,25 @@ marked **Breaking** below.
   crate `perennial` (`Client::serve`, `cli::run`) does not change.
 
 ### Fixed
+- **Breaking: a failed statement in a caller transaction is a refusal.** Before,
+  a call in your transaction raised `PerennialDefect` (in Rust, a panic) when the server
+  answered with a SQLSTATE that Perennial does not list, or when the driver gave none.
+  Examples are `26000` behind a pooler that keeps no prepared statements, and `0A000` of
+  a server without a feature. The call now answers `CallerTransactionFailed`, with one of
+  two new members of `CallerTransactionCode` in the Python, TypeScript and Rust clients:
+  `SQLSTATE_NOT_CLASSIFIED` (`detail` has the SQLSTATE and the text of the server) and
+  `CALLER_DRIVER_FAILED` (`detail` has the text of the driver). The transaction can only
+  roll back. A match over every cause needs the two new cases. `PerennialDefect` stays for
+  one case: the driver also fails the statement that ends the transaction and gives no
+  answer of the server, so a commit of yours could still succeed. Its text has the text of
+  the driver.
+- **Breaking (Rust): `Client::with_give_up_after` returns `Result<Client,
+  InvalidConfig>`.** It panicked for a bound with a part below a microsecond or above
+  the maximum. It now gives the same problem as `Config::give_up_after`. Add `?` to the
+  call. A bound with a part below a microsecond has the code
+  `DURATION_NOT_WHOLE_MICROSECONDS` in both; the config gave `VALUE_OUT_OF_BOUND`.
+- **`ctx.new_segment::<Self>(input)` compiles** in a Rust workflow. The macro wrote
+  `Self` after the impl, where it has no meaning.
 - **The page of the web UI says why it cannot show or do something.**
   - Under a host that is not in the `hosts` of `open_to_every_caller`, the browser gets
     a page that names the cause and the setting, with the status 421. The API routes
