@@ -57,7 +57,7 @@ def build_app() -> Ok[AsyncPerennial] | Err[InvalidConfig]:
 
 - `create` reads the source files that declare the definitions, and no database. It checks the settings and the definitions and gives `Ok(app)` or `Err(InvalidConfig)` with every problem at once (`error.problems`), each with its place in the code.
 - An app with no `worker` only sends, reads and commands. An app with a `worker` can also `await app.serve()`.
-  `perennial worker module:attr` needs `attr` to be the app object. Unwrap the `Ok(app)` of `create` at module level (see `SKILL.md`).
+  `perennial worker module:attr` takes a function that returns the result of `create`, or the app object (see `SKILL.md`).
   Start a serving program as a script file or with `python -m`. Every child runs the program again up to `serve()`, so put no side effect before `serve()`.
   An interactive interpreter, `-c` or a script from standard input is refused (`WORKER_ENTRY_NOT_RERUNNABLE`).
 - `Database(url=..., pool_size=15, acquire_timeout=30 s, recycle_after=30 min, close_idle_after=IdleClose.after(10 min), tcp_user_timeout=30 s, pooler_session_url=None, log_statements=False)`.
@@ -185,16 +185,16 @@ async def run_fire_times_example(url: str) -> None:
 ## The CLI
 
 ```bash
-perennial worker  myapp.setup:app            # serve the worker profile of the app; blocks until a stop signal
+perennial worker  myapp.setup:build_app      # serve the worker profile of the app; blocks until a stop signal
 perennial check   myapp.setup:DEFINITIONS    # static checks, no database
-perennial check   myapp.setup:app --live     # static checks plus the live checks against the database
-perennial installation reset myapp.setup:app --current <uuid>   # a new installation id for a copy: a restored dump, or CREATE DATABASE ... TEMPLATE
+perennial check   myapp.setup:build_app --live   # static checks plus the live checks against the database
+perennial installation reset myapp.setup:build_app --current <uuid>   # a new installation id for a copy: a restored dump, or CREATE DATABASE ... TEMPLATE
 perennial skills install --target DIR        # copy these skill files to <DIR>/perennial/ (--force replaces a changed copy)
 perennial get-docs                           # download the docs of the installed version (--output DIR sets the folder, --ref main takes the main branch)
 ```
 
-`module:attr` is a Python locator. `attr` is a `Definitions`, an `AsyncPerennial` or a `Perennial` (`--live` and `worker` need an app).
-Exit codes of `check`: 0 passed, 3 the deployment refused the live check, 4 transient fault, 6 the import of the locator raised, 7 findings only, 8 a problem, 64 usage invalid, 70 an exception stopped the check.
+`module:attr` is a Python locator. `attr` is a function that returns the result of `create`, an `AsyncPerennial`, a `Perennial` or a `Definitions` (`--live` and `worker` need the function or an app).
+Exit codes of `check`: 0 passed, 3 the deployment refused the live check, 4 transient fault, 6 the import of the locator raised, 7 findings only, 8 a problem or an app that `create` refused, 64 usage invalid, 70 an exception stopped the check.
 Each problem and finding is three lines on stderr. The third line is the suggested fix:
 
 ```text
@@ -204,7 +204,7 @@ Each problem and finding is three lines on stderr. The third line is the suggest
 ```
 
 A problem with no place in the code prints `--> no source:` and its cause, for example `a setting of the database server`.
-Exit codes of `worker`: 0 stopped, 1 config invalid or the locator names an object that is not an app, 2 no worker profile (`WORKER_CONFIG_MISSING`), 3 deployment problem, 4 database unreachable,
+Exit codes of `worker`: 0 stopped, 1 config invalid (the problems are on stderr) or the locator gives no app, 2 no worker profile (`WORKER_CONFIG_MISSING`), 3 deployment problem, 4 database unreachable,
 5 the worker stopped itself by liveness, 6 the import of the locator raised or the module has no such attribute, 64 usage invalid, 70 a defect ended the worker (start it again; when it ends the same way again, a restart does not repair it: read the log).
 
 ## Checks

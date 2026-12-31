@@ -64,7 +64,6 @@ from faults.tier1.harness.invariants import (
     ExitExpectation,
     check_client_db_invariants,
 )
-from faults.tier1.harness.metrics import WorkerMetricsClient, parse_unstarted_released
 from faults.tier1.harness.report import RowRecord
 from faults.tier1.harness.verdicts import (
     L2Observation,
@@ -77,6 +76,7 @@ from faults.tier1.harness.verdicts import (
     client_execution_mode_matches_marker,
     decide_l02_verdict,
     decide_l03_verdict,
+    count_lost_begin_answers,
     decide_l3_start_reply_verdict,
     decide_l05_verdict,
 )
@@ -575,6 +575,17 @@ def _verify_reset_toxic_active(env: FaultEnv, *, toxic_name: str) -> bool:
         t.get('name') == toxic_name and t.get('type') == 'reset_peer'
         for t in proxy.get('toxics', [])
     )
+
+
+def _begin_and_body_times(env: Any, run_id: str, details: list[dict[str, Any]]) -> list[tuple[float, float]]:
+    """The begin time in the database and the start time that the body wrote, of each task whose body ran."""
+    times: list[tuple[float, float]] = []
+    for detail in details:
+        begun_at = detail.get('started_at')
+        bodies = env.read_jsonl(run_id, f'body_{detail["task_id"]}.jsonl')
+        if begun_at is not None and bodies:
+            times.append((datetime.fromisoformat(begun_at).timestamp(), float(bodies[0]['ts_wall'])))
+    return times
 
 
 def _extract_reclaim_stats_json(
@@ -1161,15 +1172,12 @@ async def _execute_client_l3_start_row(env: FaultEnv, client: L37Client, *, row_
         )
         await asyncio.sleep(L3_IDLE_POOL_SETTLE_S)
 
-        metrics_scraped = False
-        before_unstarted = {'claimed': 0, 'running': 0}
-        after_unstarted = {'claimed': 0, 'running': 0}
-
         all_task_ids: list[str] = []
         all_terminal_details: list[dict[str, Any]] = []
         reset_toxic_proven = False
         dropped_backend_pids: set[int] = set()
         inject_attempts = 0
+        lost_begin_answers = 0
         t_clear = time.monotonic()
 
         wait_bound_s = max(
@@ -1274,30 +1282,14 @@ async def _execute_client_l3_start_row(env: FaultEnv, client: L37Client, *, row_
             )
             all_terminal_details.extend(batch_terminal)
 
-            running_delta = 0
-            batch_multi_claim = sum(
-                1
-                for d in batch_terminal
-                if _extract_reclaim_stats_json(d)[0] >= 2
-            )
-            batch_unstarted_crashed = sum(
-                1
-                for d in batch_terminal
-                if d.get('status') == 'FAILED'
-                and d.get('error_code') == 'ATTEMPT_LOST_WITH_WORKER'
-                and _extract_reclaim_stats_json(d)[2]
-                and not env.read_jsonl(run_id, f'body_{d["task_id"]}.jsonl')
-            )
-            if dropped_backend_pids and (batch_multi_claim > 0 or batch_unstarted_crashed > 0):
+            lost_begin_answers = count_lost_begin_answers(_begin_and_body_times(env, run_id, all_terminal_details))
+            if lost_begin_answers:
                 break
             if attempt_idx + 1 < L3_START_INJECT_MAX_ATTEMPTS:
                 await asyncio.sleep(L3_IDLE_POOL_SETTLE_S)
 
         t_done = time.monotonic()
         worker_state = env.docker.inspect(spec.worker_service)
-
-        running_delta = 0
-        claimed_delta = 0
 
         completed = 0
         single_attempt_completed = 0
@@ -1348,9 +1340,7 @@ async def _execute_client_l3_start_row(env: FaultEnv, client: L37Client, *, row_
                 worker_running=worker_state.running,
                 reset_toxic_proven=reset_toxic_proven,
                 dropped_backend_count=len(dropped_backend_pids),
-                metrics_scraped=metrics_scraped,
-                unstarted_released_from_running_delta=running_delta,
-                unstarted_released_from_claimed_delta=claimed_delta,
+                lost_begin_answers=lost_begin_answers,
                 multi_claim_completed_count=multi_claim_completed,
                 extra_claims_on_completed_tasks=extra_claims_on_completed,
                 single_attempt_completed_count=single_attempt_completed,
@@ -1369,8 +1359,7 @@ async def _execute_client_l3_start_row(env: FaultEnv, client: L37Client, *, row_
             summary=(
                 f'{completed}/{len(all_task_ids)} COMPLETED in {round(t_done - t_clear, 2)}s '
                 f'after toxic clear (dropped_backends={len(dropped_backend_pids)}, '
-                f'unstarted_released_running_delta={running_delta}, '
-                f'unstarted_released_claimed_delta={claimed_delta}, '
+                f'lost_begin_answers={lost_begin_answers}, '
                 f'multi_claim_completed={multi_claim_completed}, '
                 f'extra_claims={extra_claims_on_completed}, '
                 f'single_attempt={single_attempt_completed}/{len(all_task_ids)}, '
@@ -1393,11 +1382,8 @@ async def _execute_client_l3_start_row(env: FaultEnv, client: L37Client, *, row_
                 'inject_attempts': inject_attempts,
                 'reset_toxic_proven': reset_toxic_proven,
                 'dropped_backend_count': len(dropped_backend_pids),
-                'metrics_scraped': metrics_scraped,
-                'unstarted_released_before': before_unstarted,
-                'unstarted_released_after': after_unstarted,
-                'unstarted_released_running_delta': running_delta,
-                'unstarted_released_claimed_delta': claimed_delta,
+                'lost_begin_answers': lost_begin_answers,
+                'begin_to_body_s': sorted(round(body - begun, 3) for begun, body in _begin_and_body_times(env, run_id, all_terminal_details)),
                 'unstarted_crashed_count': unstarted_crashed_count,
                 'double_body_run_count': double_body_run_count,
                 'drain_after_clear_s': round(t_done - t_clear, 2),

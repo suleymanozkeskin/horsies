@@ -104,9 +104,12 @@ export function endAtHostDefect(child: ChildProcessState, error: ThrownValue): n
   process.exit(exitCode ?? HOST_DEFECT_EXIT_CODE);
 }
 
+/** Why the module of a child has no app to serve. `InvalidConfig`: its function gave the refusal of `Perennial.create`. */
+export type RefusedAtBoot = "ProgramEnded" | "MissingExport" | "NoCreateResult" | "InvalidConfig";
+
 /** Reports that `child` cannot serve because of `detail`, which no error names: its program ended, or its module exports
  * too little. See `report` for the answer. */
-export function reportRefusedAtBoot(child: ChildProcessState, errorName: "ProgramEnded" | "MissingExport", detail: string): number | undefined {
+export function reportRefusedAtBoot(child: ChildProcessState, errorName: RefusedAtBoot, detail: string): number | undefined {
   return report(child, { errorName, detail, errno: null }, detail);
 }
 

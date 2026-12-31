@@ -31,6 +31,37 @@ Each command takes the locator of an app: `module:attribute`. The attribute is a
 - The variable is an `AsyncPerennial` or a `Perennial`. `check` also takes a `Definitions`, with no database check.
 - A module that raises on import, or a missing module or variable, writes the line `APP_IMPORT_RAISED: <cause>` on stderr. When the module raises, its traceback stands before that line. The exit code is 6 for each command.
 
+The locator can also name a function of the module. The command calls it with no argument, and the function returns the result of `AsyncPerennial.create` or `Perennial.create`:
+
+```python
+import os
+from datetime import timedelta
+
+from perennial import AsyncPerennial, Database, Err, InvalidConfig, Ok, SharedAsyncProcesses, Worker
+
+from tasks import DEFINITIONS
+
+
+def build_app() -> Ok[AsyncPerennial] | Err[InvalidConfig]:
+    return AsyncPerennial.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=Worker(
+            "docs-worker",
+            shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
+        ),
+    )
+```
+
+```bash
+perennial check app:build_app
+perennial worker app:build_app
+```
+
+- Use this form when the configuration can be refused. The module does not raise, so `check` and `worker` print each problem with its place and its fix. `check` and `installation reset` then exit with 8, and `worker` exits with 1.
+- Each child process of the worker calls the function too. One process calls it once.
+- A function that returns another value, or a coroutine, is refused: 64 for `check` and `installation reset`, 1 for `worker`. An exception of the function is an exception of the import.
+
 ## `perennial worker`
 
 ```bash
@@ -54,7 +85,7 @@ The cause is `STOP_SIGNAL` or `DRAIN_REQUEST`.
 | Exit code | Name | Meaning |
 |-----------|------|---------|
 | 0 | `STOPPED` | The worker stopped by a stop signal or a drain request. The line above is on stdout. |
-| 1 | `CONFIG_INVALID` | The settings are invalid, or the object of the locator is not an app. `worker refused (<CODE>): <detail>` or the reason is on stderr. |
+| 1 | `CONFIG_INVALID` | The settings are invalid, or the object of the locator is not an app. The problems, `worker refused (<CODE>): <detail>` or the reason are on stderr. |
 | 2 | `WORKER_CONFIG_MISSING` | The app has no `Worker`. |
 | 3 | `DEPLOYMENT_PROBLEM` | The deployment refused the worker, for example a code schedule that conflicts with a data schedule, child processes that cannot start, or a stored schema that serves only newer builds, at start or while the worker runs. `worker refused (<CODE>): <detail>` is on stderr. |
 | 4 | `DATABASE_UNREACHABLE` | A transient cause stopped the start or the serve. The same command again can succeed. `worker transient error (<CODE>): <detail>` is on stderr. |
