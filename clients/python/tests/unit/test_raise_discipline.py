@@ -167,6 +167,18 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
         '_move_back',
         'raises the `OSError` of the failed move with the place of the old copy; `get_docs_command` prints it.',
     ),
+    Boundary(
+        'core/docs_fetcher.py',
+        '_refuse_link',
+        'raises `DocsFetchError`: the downloaded docs hold a symbolic link; `fetch_docs` catches it to fall back from '
+        'git to the tarball and `get_docs_command` prints it. OPEN: the fetcher returns no result yet.',
+    ),
+    Boundary(
+        'core/docs_fetcher.py',
+        '_raise',
+        'raises the `OSError` of a folder that `os.walk` cannot read, which it would leave out; '
+        '`get_docs_command` prints it.',
+    ),
 )
 
 

@@ -9,8 +9,8 @@ use perennial_core::operations::commands::types::CommandApplied as CoreCommandAp
 use perennial_core::operations::commands::{
     CancelTaskRun, CancelWorkflowRun, EndRequestRecorded as CoreEndRequestRecorded,
     FailWorkflowRun, ListLimitRuns, MoveWorkflowToVersion, PauseQueue, PauseWorkflowRun,
-    QueueClaiming, ReadLimitState, ReadQueueState, ReadTaskState, RequestWorkflowEnd, ResumeQueue,
-    ResumeWorkflowRun, RunTaskAlone, RunsAloneCause as CoreRunsAloneCause, SetMaxOpen,
+    QueueClaiming, ReadLimitState, ReadQueueState, ReadTaskPlacement, RequestWorkflowEnd,
+    ResumeQueue, ResumeWorkflowRun, RunTaskAlone, RunsAloneCause as CoreRunsAloneCause, SetMaxOpen,
     ShareTaskAgain, TaskSharing, UnblockWorkflowRun,
     VersionMoveRecorded as CoreVersionMoveRecorded,
 };
@@ -212,7 +212,11 @@ pub(crate) async fn task_state(
 ) -> Result<TaskState, TaskStateReadReason> {
     let name = wire::registered_name(CallName::TaskState, "name", name)
         .map_err(reason_of_invalid::<TaskStateReadReason>)?;
-    match shared.link.run::<ReadTaskState>(NameArgs { name }).await {
+    match shared
+        .link
+        .run::<ReadTaskPlacement>(NameArgs { name })
+        .await
+    {
         Ok(state) => Ok(match state.sharing {
             TaskSharing::SharesProcess => TaskState::SharesProcess,
             TaskSharing::OnTest { runs_left, since } => TaskState::OnTest { runs_left, since },

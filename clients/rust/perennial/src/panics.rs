@@ -8,13 +8,13 @@
 
 use std::any::Any;
 use std::future::Future;
-use std::io::Write;
 use std::panic::{AssertUnwindSafe, PanicHookInfo, catch_unwind};
 use std::pin::Pin;
 use std::sync::Once;
 use std::task::{Context, Poll};
 
 use perennial_core::host::UnreadableRecord;
+use perennial_core::telemetry::logs::write_line;
 
 static HOOK: Once = Once::new();
 
@@ -31,8 +31,10 @@ pub(crate) fn install_defect_panic_hook() {
                 return;
             }
             if let Some(defect) = info.payload().downcast_ref::<UnreadableRecordDefect>() {
-                let _write_refused =
-                    writeln!(std::io::stderr(), "perennial defect at {}", defect.text());
+                let _write_refused = write_line(
+                    &mut std::io::stderr(),
+                    format!("perennial defect at {}", defect.text()),
+                );
                 return;
             }
             previous(info);
@@ -66,7 +68,7 @@ pub(crate) fn print_defect(defect: &crate::PerennialDefect) {
 }
 
 fn print_defect_text(text: &str) {
-    let _write_refused = writeln!(std::io::stderr(), "{text}");
+    let _write_refused = write_line(&mut std::io::stderr(), text.to_owned());
 }
 
 /// The type name and message of a defect payload.

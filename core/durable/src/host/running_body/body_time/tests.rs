@@ -73,28 +73,56 @@ async fn a_body_with_little_time_left_is_reported_once_for_each_interval() {
             (LimitStep::Moves { left }, HOST_WAIT_REPORT_INTERVAL)
         );
     }
-    advance(SECOND / 10).await;
     drop(wait);
-    assert_eq!(next(&mut limit).await, (LimitStep::Passed, left));
+    // The end of the wait wakes nobody: the limit passes at its next look.
+    let (last, after) = next(&mut limit).await;
+    assert_eq!(last, LimitStep::Passed);
+    assert!(after <= HOST_WAIT_REPORT_INTERVAL, "{after:?}");
 }
 
+/// A body that had not begun has its whole timeout from the end of its wait, not
+/// more, at whatever moment between two looks the wait ends.
 #[tokio::test(start_paused = true)]
-async fn the_end_of_a_wait_wakes_the_limit() {
-    let signal = RunCancelSignal::new();
-    let mut limit = limit_of(&signal);
-    let left = Duration::from_millis(5);
-    advance(LIMIT - left).await;
-    let wait = signal.waits_for_its_host();
-    let _first = next(&mut limit).await;
-    let ends = tokio::spawn(async move {
-        tokio::time::sleep(SECOND / 10).await;
-        drop(wait);
+async fn the_limit_of_a_body_that_waited_for_its_begin_passes_on_time() {
+    for tenths in [1_u32, 9, 10, 11, 25] {
+        let signal = RunCancelSignal::new();
+        let begun = Instant::now();
+        let mut limit = limit_of(&signal);
+        let wait = signal.waits_for_its_host();
+        let waited = LIMIT * tenths / 10;
+        let ends = tokio::spawn(async move {
+            tokio::time::sleep(waited).await;
+            drop(wait);
+        });
+        while let LimitStep::Moves { left } = limit.next().await {
+            assert!(left <= LIMIT, "{left:?}");
+        }
+        assert_eq!(begun.elapsed(), waited + LIMIT, "{tenths} tenths");
+        ends.await.expect("the wait ends");
+    }
+}
+
+/// The wait of a Rust body ends on the thread that then polls the body. The body
+/// holds that thread, and its limit passes all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_body_that_holds_the_thread_on_which_its_wait_ended_meets_its_timeout() {
+    const TIMEOUT: Duration = Duration::from_millis(100);
+    let seat = tokio::spawn(async {
+        let signal = RunCancelSignal::new();
+        let begun = Instant::now();
+        let mut limit = BodyTimeLimit::new(signal.clone(), TIMEOUT, begun);
+        let wait = signal.waits_for_its_host();
+        let body = tokio::spawn(async move {
+            drop(wait);
+            std::thread::sleep(TIMEOUT * 10);
+        });
+        while limit.next().await != LimitStep::Passed {}
+        let passed_after = begun.elapsed();
+        body.await.expect("the body ends");
+        passed_after
     });
-    assert_eq!(
-        next(&mut limit).await,
-        (LimitStep::Passed, SECOND / 10 + left)
-    );
-    ends.await.expect("the wait ends");
+    let passed_after = seat.await.expect("the seat ends");
+    assert!(passed_after < TIMEOUT * 8, "{passed_after:?}");
 }
 
 #[tokio::test(start_paused = true)]

@@ -28,7 +28,7 @@ This page lists the 73 metrics of the metric catalog of the core, in catalog ord
 
 ## Series Bounds
 
-A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. Any other series exists from its first sample. The 44 worker metrics whose labels are all closed sets hold at most 788 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
+A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. Any other series exists from its first sample. The 44 worker metrics whose labels are all closed sets hold at most 789 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
 
 - [`perennial.task.attempts`](#perennialtaskattempts): `task`, `error_code`
 - [`perennial.task.attempts.end_not_known`](#perennialtaskattemptsend_not_known): `task`, `queue`
@@ -664,11 +664,11 @@ Feed events that the sequencer of this worker moved into the feed, by kind. Only
 | Prometheus name | `perennial_feed_events_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
-| Series | At most 10 |
+| Series | At most 11 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `kind` / `perennial.feed.kind` | `TASK_RUN_SENT`, `TASK_RUN_ENDED`, `ATTEMPT_SUPERSEDED`, `WORKFLOW_RUN_STARTED`, `SIGNAL_RECEIVED`, `WAKE_UP_ENDED`, `WORKFLOW_RUN_EVENT`, `CHILD_PROCESS_INCIDENT`, `SCHEDULE_FIRE_REFUSED`, `HELD_CALL_REFUSED` |
+| `kind` / `perennial.feed.kind` | `TASK_RUN_SENT`, `TASK_RUN_ENDED`, `ATTEMPT_SUPERSEDED`, `WORKFLOW_RUN_STARTED`, `SIGNAL_RECEIVED`, `WAKE_UP_ENDED`, `WORKFLOW_RUN_EVENT`, `CHILD_PROCESS_INCIDENT`, `SCHEDULE_FIRE_REFUSED`, `HELD_CALL_REFUSED`, `TASK_PLACEMENT_CHANGED` |
 
 ### perennial.feed.sequencer.groups
 
