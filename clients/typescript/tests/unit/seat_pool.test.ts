@@ -1,5 +1,6 @@
-// The seat pool of a child, with seat workers that the test plays itself: a seat worker that cannot serve its run ends
-// the child instead of answering as a body that threw; a call of an ended job never reaches the next job; the end of
+// The seat pool of a child, with seat workers that the test plays itself: a seat worker that does not start answers that
+// its seat did not start, and a ready one that is lost ends the child (as a lost seat, or as a defect of the seat
+// protocol) instead of answering as a body that threw; a call of an ended job never reaches the next job; the end of
 // the host ends the runs and the stop polls; the seat target is read when the first worker starts.
 
 import assert from "node:assert/strict";

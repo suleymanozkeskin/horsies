@@ -281,7 +281,12 @@ pub enum BuiltInCode {
     /// The body of a database step went on after a refused call or a failed statement of its transaction, so its writes
     /// could only roll back.
     StepTransactionAborted,
+    /// The attempt was alone in a fresh child process, and the child died for no cause that the protocol names: a
+    /// signal, or an exit code outside the protocol. The attempt is blamed.
     AttemptCrashedItsChildProcess,
+    /// The attempt was alone in a fresh child process, and the child went above its memory limit and ended itself. The
+    /// body ran. The attempt is blamed, so its next attempt runs alone.
+    AttemptPassedChildMemoryLimit,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
     AttemptLostWithWorker,

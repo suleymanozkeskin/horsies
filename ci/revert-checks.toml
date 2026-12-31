@@ -3184,8 +3184,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-superseded-attempt-can-be-not-held-by-its-worker"
 file = "core/store/baseline/0002_row_rules.sql"
-find = "       AND (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25, 27, 31)) IS NOT FALSE"
-replace = "       AND (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25, 27)) IS NOT FALSE"
+find = "       AND (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25, 27, 31, 32)) IS NOT FALSE"
+replace = "       AND (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25, 27, 32)) IS NOT FALSE"
 command = 'cargo test -p perennial-core-worker --lib -- worker::claim_hold_tests::lost_end_tests::only_a_policy_that_names_the_code_retries_a_lost_end --exact'
 expect = "fail"
 timeout_minutes = 45
