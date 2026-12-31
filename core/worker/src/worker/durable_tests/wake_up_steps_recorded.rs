@@ -111,6 +111,7 @@ async fn reconcile(h: &GraphTestHarness) -> usize {
     release_unheld_wake_ups(&h.pool, StatementLog::Off, own, &held, cause)
         .await
         .expect("the reconcile")
+        .reconciled
         .released_unhosted
 }
 
@@ -195,7 +196,7 @@ async fn a_wake_up_released_for_a_dead_worker_ends_as_lost_with_it() {
     let released = release_unheld_wake_ups(&h.pool, StatementLog::Off, own, &held, died)
         .await
         .expect("the release");
-    assert_eq!(released.released_unhosted, 1);
+    assert_eq!(released.reconciled.released_unhosted, 1);
     assert_eq!(
         records_of(&h, lost).await,
         vec![two_steps(SeatEndCode::WorkerLost)]
