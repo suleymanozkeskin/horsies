@@ -334,6 +334,13 @@ marked **Breaking** below.
   in place of `CheckedClient`. `CheckLive::of_client` takes `&CheckedSettings`
   and `&CheckedApp` in place of `CheckedClient`. The field
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
+- **Breaking (Rust, the crate `perennial-core`): `host::run_child_host` and
+  `process_exit::run_at_exit` are `unsafe fn`.** `run_child_host` takes over the
+  descriptor that its arguments name and closes it when it returns, so the caller
+  must make sure that the number is the socket that the supervisor passed and that
+  no other code owns it. `run_at_exit` gives a function to the C library: it must
+  stay in memory until the process ends and must call no `exit`. A program of the
+  crate `perennial` (`Client::serve`, `cli::run`) does not change.
 
 ### Fixed
 - **The page of the web UI says why it cannot show or do something.**
@@ -389,6 +396,13 @@ marked **Breaking** below.
   and the standard library allows that only for an open descriptor. The child now asks
   the OS for the duplicate (`F_DUPFD_CLOEXEC`), which refuses a number with no
   descriptor.
+- **TypeScript: a child whose program fails before its child host tells the worker
+  within 2 seconds, or not at all.** The report of the cause waited with no bound
+  when the socket to the worker took no byte, so the process did not end. It now
+  has the bound of the Rust client and the core (`EXIT_DRAIN_BOUND`). The core
+  and the TypeScript bridge write the report with plain system calls on the
+  descriptor number: they make no `UnixStream` of a number that they do not own,
+  and a number with no open descriptor gives `EBADF`.
 - **A worker start that adds a cap to a queue or to the cluster can no longer
   deadlock with running work.** The registration locked the task names before the
   running attempts of the queue, and the attempts queue by queue. The end of an attempt
