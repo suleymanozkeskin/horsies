@@ -87,7 +87,6 @@ async def read_ack(app: perennial.AsyncPerennial, handle: perennial.SignalAwaiti
     replied = await app.wait_reply(handle, max_wait=STEP_BOUND)
     # guarantee: D21p
     assert isinstance(replied, perennial.Replied), f'order {order_id}: reply read {replied}'
-    # guarantee: D22p
     assert isinstance(replied.value, PaymentAck), replied
     return replied.value
 

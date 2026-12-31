@@ -23,7 +23,7 @@ The mount needs `access`. It has two forms:
 
 | `access` | Who gets in |
 |----------|-------------|
-| `WebAccess.checked_by(rule)` | Your async rule answers for each read and each command: `WebAccessLevel.NO_ACCESS` (the answer is 403), `VIEW`, or `VIEW_AND_COMMAND`. It gets the method, the path below the mount, and the headers with lower-case names. When the rule raises, the caller gets nothing: the error goes to your ASGI server, which answers 500. |
+| `WebAccess.checked_by(rule)` | Your async rule answers for each read and each command with `Ok(level)`: `WebAccessLevel.NO_ACCESS` (the answer is 403), `VIEW`, or `VIEW_AND_COMMAND`. It gets the method, the path below the mount, and the headers with lower-case names. When the rule cannot decide, for example because a session store is down, it gives `Err(AccessRuleFailed(cause))`: the answer is 503 `ACCESS_RULE_FAILED`, the log gets the cause once, and the caller does not. An error that the rule raises is a defect of the rule, and the caller gets nothing: the error goes to your ASGI server, which answers 500. |
 | `WebAccess.open_to_every_caller(hosts=[...])` | Each caller that reaches the server. Use it for a server that checks its callers before the mount, or that only trusted callers reach. |
 
 - **`hosts` is the list of names under which the page is served**, such as `["ops.example.com"]` or `["localhost"]`, with no port. A request with another `Host`, or with none, gets 421 `HOST_NOT_SERVED`. Without this check, a page of another site in the browser of a person near the server can point its own name at the address of the server and read the web UI (DNS rebinding). A server that listens on `localhost` only needs the check too. Behind a proxy, list the name that the proxy puts in `Host`. `X-Forwarded-Host` is not read.
@@ -131,12 +131,12 @@ def build_ops_app() -> AsyncPerennial:
 ops_app = build_ops_app()
 
 
-async def level_of(request: WebAccessRequest) -> WebAccessLevel:
+async def level_of(request: WebAccessRequest) -> Ok[WebAccessLevel]:
     """A caller with the token reads and gives commands. Another caller gets nothing."""
     given = request.headers.get("authorization", "").encode()
     if hmac.compare_digest(given, f"Bearer {OPS_TOKEN}".encode()):
-        return WebAccessLevel.VIEW_AND_COMMAND
-    return WebAccessLevel.NO_ACCESS
+        return Ok(WebAccessLevel.VIEW_AND_COMMAND)
+    return Ok(WebAccessLevel.NO_ACCESS)
 
 
 @asynccontextmanager
@@ -150,7 +150,7 @@ web_ui = ops_app.ops.web_ui(access=WebAccess.checked_by(level_of), allow_command
 site.mount("/ops", cast(ASGIApp, web_ui))
 ```
 
-- `level_of` is the rule. A caller without the token gets 403 `NOT_AUTHORIZED`, before the request reaches the database. A rule can also ask a session store: it is async.
+- `level_of` is the rule. A caller without the token gets 403 `NOT_AUTHORIZED`, before the request reaches the database. A rule can also ask a session store: it is async, and it gives `Err(AccessRuleFailed(cause))` when the store does not answer.
 - The UI has no WebSocket route. It closes each WebSocket request, and the rule is not asked.
 - `hmac.compare_digest` compares the token in constant time.
 - The `lifespan` opens the app at the start of the site and closes it at the end.
