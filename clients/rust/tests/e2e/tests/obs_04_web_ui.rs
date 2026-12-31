@@ -320,7 +320,10 @@ async fn obs_04_published_values_read_with_no_worker_through_app_sql_and_the_tas
     // guarantee: E07p
     assert!(task_rows[0].get::<_, i64>(2) > 0, "{task_rows:?}");
 
-    let web = app.ops().web_ui(perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }), false);
+    let web = app.ops().web_ui(
+        perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }),
+        false,
+    );
     // guarantee: E07p
     assert_eq!(
         shown_values(&web, &format!("/api/tasks/{feed_uuid}")).await,
@@ -362,7 +365,10 @@ async fn obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records()
     let worker_pid = scenario.workers.pid(worker);
     let app = producer(obs::definitions(), &url).expect("the app");
     let _worker = live_worker_id(&app, worker_pid).await;
-    let web = app.ops().web_ui(perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }), false);
+    let web = app.ops().web_ui(
+        perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }),
+        false,
+    );
     assert_worker_load(&app, &web, worker_pid).await;
     let label = "obs04-order-1";
     let started = when_range_open(async || app.start(obs::graph_call(label)).await).await;

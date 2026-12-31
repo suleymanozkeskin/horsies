@@ -118,7 +118,10 @@ async fn obs_04_durable_detail_warns_near_the_segment_fill_level() {
         }),
         "the segment run did not complete"
     );
-    let web = app.ops().web_ui(perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }), false);
+    let web = app.ops().web_ui(
+        perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }),
+        false,
+    );
     let detail = get_json(&web, &format!("/api/workflows/{}", uuid_of(run.id()))).await;
     let warning = &detail["run"]["segment_fill_warning"];
     assert!(
@@ -152,7 +155,10 @@ async fn obs_04_workflow_detail_shows_the_run_key() {
         )
         .expect("the worker starts");
     let _worker_id = live_worker_id(&app, scenario.workers.pid(worker)).await;
-    let web = app.ops().web_ui(perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }), false);
+    let web = app.ops().web_ui(
+        perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }),
+        false,
+    );
     let key = Once::keep("obs04-run-key", Duration::from_secs(60 * 60));
     let started = app
         .start_keyed(
@@ -329,7 +335,10 @@ async fn obs_04_durable_detail_shows_recorded_steps_wake_up_turns_and_mismatch_d
     );
     let held = wait_quarantined(&app, &run, "R7 quarantined by the reordered build").await;
     assert_eq!(held.reason, QuarantineReason::JournalMismatch, "{held:?}");
-    let web = app.ops().web_ui(perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }), false);
+    let web = app.ops().web_ui(
+        perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }),
+        false,
+    );
     let detail = get_json(&web, &format!("/api/workflows/{}", uuid_of(run.id()))).await;
     let steps = detail["steps"].as_array().expect("steps list");
     let seqs: Vec<i64> = steps
@@ -420,7 +429,10 @@ async fn obs_04_a_parent_waiting_on_a_quarantined_child_names_that_wait() {
         )
         .expect("the worker starts");
     let _worker_id = live_worker_id(&app, scenario.workers.pid(worker)).await;
-    let web = app.ops().web_ui(perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }), false);
+    let web = app.ops().web_ui(
+        perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }),
+        false,
+    );
     let started = when_range_open(async || {
         app.start(web_ui::wait_bad_call(WorkIn {
             label: "wait-bad".to_owned(),
@@ -509,7 +521,10 @@ async fn obs_04_durable_detail_warns_at_the_fill_level_and_not_below_it() {
         )
         .expect("the worker starts");
     let _worker_id = live_worker_id(&app, scenario.workers.pid(worker)).await;
-    let web = app.ops().web_ui(perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }), false);
+    let web = app.ops().web_ui(
+        perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }),
+        false,
+    );
     let mut warnings = Vec::new();
     for (name, call) in [
         ("below", web_ui::segment_below_call as fn(WorkIn) -> _),
@@ -571,7 +586,10 @@ async fn obs_04_durable_view_names_the_wake_up_state() {
         .expect("the worker starts");
     let pid = scenario.workers.pid(worker);
     let _worker_id = live_worker_id(&app, pid).await;
-    let web = app.ops().web_ui(perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }), false);
+    let web = app.ops().web_ui(
+        perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }),
+        false,
+    );
     let wake_up_of = async |run: &web_ui::ChildRef| -> serde_json::Value {
         get_json(&web, &format!("/api/workflows/{}", uuid_of(run.id()))).await["run"]["wake_up"]
             .clone()

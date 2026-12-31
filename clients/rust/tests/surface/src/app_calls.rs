@@ -1673,7 +1673,12 @@ pub async fn serve_and_close(app: Client, link: &TraceLink) -> u16 {
     app.ops().on_notice(|event| read(feed_event(event)));
     let ui = app
         .ops()
-        .web_ui(perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }), false)
+        .web_ui(
+            perennial::WebAccess::checked_by(|_| async {
+                perennial::WebAccessLevel::ViewAndCommand
+            }),
+            false,
+        )
         .trace_link(link)
         .style_sheet_url("/brand.css");
     let request = WebUiRequest {
