@@ -91,7 +91,6 @@ function lostAttemptIsRecovered(
   worker: H.WorkerId,
   subject: string,
 ): void {
-  // guarantee: D22p
   assert.equal(facts.length, 1, `${subject}: ${String(facts.length)} attempts, expected one: ${JSON.stringify(facts)}`);
 
   const attempt = facts[0];
