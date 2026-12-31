@@ -229,10 +229,10 @@ fn hold_socket(socket_fd: RawFd) -> io::Result<OwnedFd> {
     // gives EBADF, so the number from Python needs no other check.
     let duplicate =
         unsafe { libc::fcntl(socket_fd, libc::F_DUPFD_CLOEXEC, FIRST_DUPLICATE_DESCRIPTOR) };
-    if duplicate == -1 {
+    if duplicate < 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: fcntl gave a new descriptor that nothing else owns.
+    // SAFETY: fcntl gave a new descriptor (not negative, checked above) that nothing else owns.
     Ok(unsafe { OwnedFd::from_raw_fd(duplicate) })
 }
 

@@ -286,8 +286,7 @@ fn watch_parent(worker_pid: ProcessId) -> Result<(), ChildHostExit> {
             return Err(ChildHostExit::ParentGone);
         }
     }
-    // SAFETY: getppid takes no argument.
-    match unsafe { libc::getppid() } == worker_pid.as_pid_t() {
+    match std::os::unix::process::parent_id() == worker_pid.get() {
         true => Ok(()),
         false => Err(ChildHostExit::ParentGone),
     }
@@ -306,7 +305,9 @@ fn open_socket(fd: RawFd) -> io::Result<UnixStream> {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: the supervisor passed this descriptor to this process as its
-    // socket, and nothing else in the process owns it.
+    // socket, and nothing else in the process owns it: the Python and the
+    // TypeScript bridge pass the number of their argv unchanged and keep no
+    // object of it. F_GETFD above proved it open.
     Ok(unsafe { UnixStream::from_raw_fd(fd) })
 }
 

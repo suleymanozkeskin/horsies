@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Checks the format of each Rust crate that is a workspace of its own, and runs `cargo check` on it.
+# Checks the format of each Rust crate that is a workspace of its own, and runs `cargo clippy` on it. With no `-D warnings`:
+# a warning stays a warning, and a lint that the manifest of a crate denies (`undocumented_unsafe_blocks`) fails the check.
 #
 # The commands on the root workspace do not reach these crates: the examples, the test crates of the Rust client, the
 # worker of the fault suite. The list comes from the repository, so a new crate is checked from its first commit.
@@ -48,15 +49,15 @@ fi
 compile() {
   local folder failed=()
   for folder in "$@"; do
-    echo "::group::cargo check $folder"
+    echo "::group::cargo clippy $folder"
     # --workspace: the workspaces of the programs have more than one member.
-    if ! cargo check --locked --workspace --all-targets --manifest-path "$folder/Cargo.toml"; then
+    if ! cargo clippy --locked --workspace --all-targets --manifest-path "$folder/Cargo.toml"; then
       failed+=("$folder")
     fi
     echo "::endgroup::"
   done
   if [ "${#failed[@]}" -gt 0 ]; then
-    echo "::error::these crates do not compile, or their Cargo.lock is not complete: ${failed[*]}"
+    echo "::error::these crates do not compile, break a lint that their manifest denies, or their Cargo.lock is not complete: ${failed[*]}"
     return 1
   fi
   echo "$# crates outside the root workspace compile"
