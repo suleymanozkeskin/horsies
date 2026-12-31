@@ -268,6 +268,7 @@ Add `clippy::unused_result_ok` to the clippy lints of CI: it finds `.ok()` on a 
 ## Rules for code that you write
 
 - Give each task one job and a typed input. Pass an outside system `attempt.operation_key()` as its idempotency key: it is the same in every attempt of the run and in every rerun of it.
+- A lost worker ends its running attempts as failed: by default no body runs again. A retry policy opts in with `PROCESS_LOSS_CODES`. See `tasks.md`, `When a Worker Is Lost`.
 - Write a declared error variant for every failure that the caller must branch on. Return it with `.into()`. Do not panic for it.
 - Use `app.send_keyed(call, Once::keep(..))` when a caller can repeat a request. The key makes the second call return the first run.
 - Never call `send` again after a `MaybeSent`. Call `app.repeat(maybe)`.
