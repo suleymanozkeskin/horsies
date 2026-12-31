@@ -155,6 +155,9 @@ and there is no migration contract between pre-1.0 versions.
   blocked, killed the child, and each run in it lost its attempt. For example, 1,000
   bodies of 6 ms each were enough. A body now starts in a turn of its own, in Python
   and in TypeScript. A body that comes alone starts at once, as before.
+- **The timeout of a body in a shared async child counts from its begin.** Before,
+  the time in which the body waited for the event loop counted too, so a run could
+  end `TASK_TIMEOUT` although its body never ran.
 - **An app never uses named statements on a URL that it could not check.** With one
   URL, the first call checks that the URL keeps a session. When the check could not
   finish, for example behind a busy transaction pooler, the app went on. Such a

@@ -36,10 +36,10 @@ use perennial_core::host::{
     DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult, DurableContextHandle,
     EndAboveStoredMaximum, EndRunCancelled, EventHandlerRefused, EventHandlerSet,
     GraphBuildContext, GraphBuildUserError, GraphInputUnreadable, GraphTextBuilder,
-    GraphTextFailure, GraphTextFuture, HandlerError, HostBodyEnd, HostWork, HostWorkRefused,
-    NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks,
-    ReturnedFailedOutcome, RunHandleRefused, StoredValueOwner, StoredValueTypeCheck, TaskError,
-    TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
+    GraphTextFailure, GraphTextFuture, HandlerError, HostBodyEnd, HostWait, HostWork,
+    HostWorkRefused, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask,
+    ResultBlocks, ReturnedFailedOutcome, RunHandleRefused, StoredValueOwner, StoredValueTypeCheck,
+    TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
     TextGraphBuilder, TypeMismatch, UnhandledFailedOutcome, UnhandledMaybeOutcome,
     UnreadableRecord, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
 };
@@ -1112,6 +1112,9 @@ impl PyCoroArrival {
 struct PyCoroStart {
     event_loop: Py<PyAny>,
     make_coro: Mutex<Option<CoroFactory>>,
+    /// The wait of the run for its host: from the call of the core until the body
+    /// begins, or until the start is dropped.
+    host_wait: Mutex<Option<HostWait>>,
     /// Whose code the coroutine is, when the core can name it.
     occupant: Option<Py<LoopOccupant>>,
     place: SharedPlace,
@@ -1196,7 +1199,12 @@ impl PyCoroStart {
             Some(occupant) => {
                 let occupant = occupant.bind(py);
                 mark_context(&fresh_ctx, occupant)?;
-                occupant.get().steps_of(coro)?
+                let host_wait = self
+                    .host_wait
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                occupant.get().steps_of_body(coro, host_wait)?
             }
             None => coro,
         };
@@ -1348,6 +1356,13 @@ async fn run_on_loop(
         piece: Arc::downgrade(piece),
     });
     let starter_place = Arc::clone(&place);
+    // Only the code of a run has a time limit.
+    let host_wait = match &body {
+        None => None,
+        Some(_) => run_cancel_signal()
+            .ok()
+            .map(|signal| signal.waits_for_its_host()),
+    };
     // The starter holds the only sender: when it, or the done callback, ends
     // without an answer, the sender is dropped and the wait ends.
     let scheduled = Python::try_attach(|py| -> Result<Option<Py<PyAny>>, String> {
@@ -1361,6 +1376,7 @@ async fn run_on_loop(
         let starter = PyCoroStart {
             event_loop: ev_loop.clone_ref(py),
             make_coro: Mutex::new(Some(make_coro)),
+            host_wait: Mutex::new(host_wait),
             occupant,
             place: starter_place,
             reply: Arc::new(Mutex::new(Some(tx))),

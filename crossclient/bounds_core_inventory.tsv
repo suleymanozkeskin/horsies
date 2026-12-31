@@ -201,6 +201,7 @@ core/durable/src/durable/wire_context/mod.rs	STEP_ROW_COLUMNS_MAXIMUM	usize	1_66
 core/durable/src/durable/wire_context/mod.rs	STEP_STATEMENT_PARAMS_MAXIMUM	usize	65_535	no
 core/durable/src/durable/wire_context/scalars.rs	FLOAT_TEXT_MAXIMUM	usize	32	no
 core/durable/src/host/callback_bound.rs	HOST_CALLBACK_BOUND	Duration	Duration::from_secs(15)	no
+core/durable/src/host/running_body/body_time.rs	HOST_WAIT_REPORT_INTERVAL	Duration	Duration::from_secs(1)	no
 core/durable/src/host/running_body/end_path.rs	END_WORK_BOUND	u64	END_WORK_PER_BYTE * (MAX_BODY_BYTES + 1)	no
 core/durable/src/host/running_body/end_path.rs	END_WORK_PER_BYTE	u64	16	no
 core/durable/src/host/running_body/host_seat.rs	HOST_SEAT_START_BOUND	Duration	Duration::from_secs(30)	no
@@ -1161,7 +1162,7 @@ core/worker/src/worker/executor/protocol/header.rs	HEADER_BYTES	usize	12	no
 core/worker/src/worker/executor/protocol/header.rs	MIN_META_BYTES	u32	2	no
 core/worker/src/worker/executor/protocol/lineage_frame.rs	SCHEDULE_NAME_CHARS	usize	255	no
 core/worker/src/worker/executor/protocol/metadata.rs	MAX_KIND_ECHO_CHARS	usize	64	no
-core/worker/src/worker/executor/protocol/mod.rs	PROTOCOL_VERSION	u32	26	no
+core/worker/src/worker/executor/protocol/mod.rs	PROTOCOL_VERSION	u32	27	no
 core/worker/src/worker/executor/protocol/reader.rs	DIRECT_BODY_BYTES	usize	1 << 16	no
 core/worker/src/worker/executor/protocol/reader.rs	FRAME_READ_BUFFER_BYTES	usize	1 << 16	no
 core/worker/src/worker/executor/protocol/timing.rs	END_PROGRESS_INTERVAL	Duration	Duration::from_secs(1)	no

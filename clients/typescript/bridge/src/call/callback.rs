@@ -59,6 +59,7 @@ use napi::bindgen_prelude::{sys, BigInt, FnArgs, FromNapiValue, Function, ToNapi
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi::{JsValue, Status, Unknown};
 use napi_derive::napi;
+use perennial_core::host::HostWait;
 use tokio::sync::oneshot;
 
 use crate::call::guard::sync_call;
@@ -180,6 +181,17 @@ where
     /// Failure exits: the `CallbackFailure` of a call that is not admitted
     /// or not queued (`NotRun`, `OnJavaScriptThread`, `NodeApiRefused`).
     pub fn start_call(&self, argument: Argument) -> Result<AnswerWait<Answer>, CallbackFailure> {
+        self.start_call_of(argument, None)
+    }
+
+    /// [`Self::start_call`] for the body of a run: `host_wait`, the wait of the run
+    /// for its host, ends when the JavaScript thread takes the call, or with the
+    /// call.
+    pub fn start_call_of(
+        &self,
+        argument: Argument,
+        host_wait: Option<HostWait>,
+    ) -> Result<AnswerWait<Answer>, CallbackFailure> {
         admit(self.javascript_thread, std::thread::current().id())?;
         let call_id = NEXT_CALL_ID.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = oneshot::channel();
@@ -187,6 +199,7 @@ where
             call_id,
             self.javascript_thread,
             settler::<Answer>(call_id, sender),
+            host_wait,
         )?;
         queued(self.function.call(
             FnArgs::from((bigint_of_u64(call_id), argument)),
@@ -384,6 +397,9 @@ struct WaitingCall {
     javascript_thread: ThreadId,
     place: CallPlace,
     settler: Settler,
+    /// The wait of the run for its host, when the call is the body of a run; until
+    /// the call is taken.
+    host_wait: Option<HostWait>,
 }
 
 static PENDING: LazyLock<Mutex<HashMap<u64, WaitingCall>>> =
@@ -414,6 +430,7 @@ impl PendingCall {
         call_id: u64,
         javascript_thread: ThreadId,
         settler: Settler,
+        host_wait: Option<HostWait>,
     ) -> Result<Self, CallbackFailure> {
         let mut table = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
         if table.len() >= MAX_PENDING_CALLBACKS {
@@ -425,6 +442,7 @@ impl PendingCall {
             javascript_thread,
             place: CallPlace::Queued,
             settler,
+            host_wait,
         };
         let _no_earlier_entry = table.insert(call_id, waiting);
         Ok(Self { call_id })
@@ -564,13 +582,17 @@ pub fn take_callback(call_id: BigInt) -> Envelope<SettleOutcome> {
 /// before.
 fn take(call_id: u64) -> SettleOutcome {
     let mut table = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
-    match table.get_mut(&call_id) {
+    let (outcome, host_wait) = match table.get_mut(&call_id) {
         Some(waiting) if waiting.place == CallPlace::Queued => {
             waiting.place = CallPlace::Taken;
-            SettleOutcome::Settled
+            (SettleOutcome::Settled, waiting.host_wait.take())
         }
-        Some(_) | None => SettleOutcome::UnknownCall,
-    }
+        Some(_) | None => (SettleOutcome::UnknownCall, None),
+    };
+    drop(table);
+    // The body begins now.
+    drop(host_wait);
+    outcome
 }
 
 /// The function of the call `callId` threw, or its Promise rejected. The
@@ -629,6 +651,7 @@ mod tests {
             call_id,
             std::thread::current().id(),
             settler::<String>(call_id, sender),
+            None,
         )
         .expect("the table has room");
         (pending, receiver)
@@ -866,6 +889,7 @@ mod tests {
             other_call,
             other_thread,
             settler::<String>(other_call, other_sender),
+            None,
         )
         .expect("the table has room");
         crate::process_core::environment::environment_closed(ended_thread);
@@ -917,7 +941,8 @@ mod tests {
             PendingCall::insert(
                 call_id,
                 std::thread::current().id(),
-                settler::<String>(call_id, sender)
+                settler::<String>(call_id, sender),
+                None,
             )
             .err(),
             Some(CallbackFailure::NotRun {
@@ -944,6 +969,7 @@ mod tests {
             call_id,
             std::thread::current().id(),
             settler::<String>(call_id, sender),
+            None,
         )
         .expect("the table has room");
         assert_eq!(
@@ -975,6 +1001,7 @@ mod tests {
             call_id,
             std::thread::current().id(),
             settler::<String>(call_id, sender),
+            None,
         )
         .expect("the table has room");
         drop(pending);
