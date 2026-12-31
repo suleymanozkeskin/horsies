@@ -23,7 +23,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 
-use super::prepare_child;
+use super::{above_standard_streams, prepare_child};
 
 /// The `oom_score_adj` that every child of the worker gives itself. To pick
 /// the process that an out-of-memory kill ends, the kernel adds
@@ -214,27 +214,29 @@ impl OomScoreRaises {
 
 /// The pipe on which one forked child reports its raise. Both ends are
 /// close-on-exec and non-blocking: the child's copies close at its `exec`,
-/// and the read after the spawn never waits.
+/// and the read after the spawn never waits. The write end is numbered above
+/// the standard streams, so the stdio of the child does not take its place
+/// before the hook writes to it; the read end is used only in the worker.
 struct ReportPipe {
     read: OwnedFd,
     write: OwnedFd,
 }
 
 impl ReportPipe {
+    /// Errors: the `io::Error` of `pipe2`, or of the duplicate of the write
+    /// end (for example `EMFILE`). No descriptor of the call stays open then.
     fn open() -> io::Result<Self> {
         let mut fds: [libc::c_int; 2] = [-1, -1];
         // SAFETY: `fds` has room for the two descriptors pipe2 writes.
-        match unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } {
-            -1 => Err(io::Error::last_os_error()),
-            // SAFETY: pipe2 returned two new descriptors that nothing else
-            // owns.
-            _ => Ok(unsafe {
-                Self {
-                    read: OwnedFd::from_raw_fd(fds[0]),
-                    write: OwnedFd::from_raw_fd(fds[1]),
-                }
-            }),
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } == -1 {
+            return Err(io::Error::last_os_error());
         }
+        // SAFETY: pipe2 returned two new descriptors that nothing else owns.
+        let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        Ok(Self {
+            read,
+            write: above_standard_streams(write)?,
+        })
     }
 
     /// The record of the child, after the spawn returned: the child has

@@ -277,11 +277,7 @@ pub fn run_child_host(app: ChildApp, args: ChildArgs) -> ChildHostExit {
 fn watch_parent(worker_pid: ProcessId) -> Result<(), ChildHostExit> {
     #[cfg(target_os = "linux")]
     {
-        // SAFETY: prctl with integer arguments; the signal is passed as the
-        // unsigned long the kernel reads.
-        let set = unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) };
-        if set == -1 {
-            let error = io::Error::last_os_error();
+        if let Err(error) = crate::worker::executor::process_control::die_with_parent() {
             tracing::error!(%error, "the parent-death signal could not be set: {error}");
             return Err(ChildHostExit::ParentGone);
         }

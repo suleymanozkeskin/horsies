@@ -27,7 +27,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 #[cfg(not(target_os = "linux"))]
 use std::os::unix::process::CommandExt;
@@ -930,14 +930,24 @@ fn spawn_error(error: &io::Error) -> SpawnError {
     }
 }
 
-/// The child end of a socket, numbered above the standard streams. A worker
-/// that closed fd 0, 1 or 2 can get an end on that number, and the spawn
-/// sets fds 0 to 2 of the child before `exec`. A duplicate above them takes
-/// the place of such an end, which closes.
-fn above_standard_streams(end: UnixStream) -> io::Result<UnixStream> {
-    match end.as_raw_fd() {
-        libc::STDIN_FILENO..=libc::STDERR_FILENO => end.try_clone(),
-        _ => Ok(end),
+/// A descriptor that the forked child uses, numbered above the standard
+/// streams: the child end of its socket, or the write end of its OOM report
+/// pipe. A worker that closed fd 0, 1 or 2 can get such a descriptor on that
+/// number, and the spawn sets fds 0 to 2 of the child before its hook runs
+/// and before `exec`. A close-on-exec duplicate above them (`std` duplicates
+/// from fd 3 up) takes the place of such a descriptor, which closes.
+///
+/// Errors: the `io::Error` of a duplicate that the OS refuses (for example
+/// `EMFILE`); `descriptor` is closed then.
+fn above_standard_streams<Descriptor: AsFd + From<OwnedFd>>(
+    descriptor: Descriptor,
+) -> io::Result<Descriptor> {
+    match descriptor.as_fd().as_raw_fd() {
+        libc::STDIN_FILENO..=libc::STDERR_FILENO => descriptor
+            .as_fd()
+            .try_clone_to_owned()
+            .map(Descriptor::from),
+        _ => Ok(descriptor),
     }
 }
 
@@ -1013,12 +1023,7 @@ fn prepare_child(child_fd: RawFd, parent_pid: libc::pid_t) -> io::Result<()> {
 #[cfg(target_os = "linux")]
 fn set_parent_death_signal(parent_pid: libc::pid_t) -> io::Result<()> {
     use crate::worker::executor::protocol::PARENT_GONE_EXIT_CODE;
-    // SAFETY: prctl with integer arguments; the signal is passed as the
-    // unsigned long the kernel reads.
-    let set = unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) };
-    if set == -1 {
-        return Err(io::Error::last_os_error());
-    }
+    crate::worker::executor::process_control::die_with_parent()?;
     // SAFETY: getppid takes no argument.
     if unsafe { libc::getppid() } != parent_pid {
         // SAFETY: _exit ends the forked child without running destructors.
