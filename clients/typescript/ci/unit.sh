@@ -139,7 +139,18 @@ print_step_title "Run the unit, typing, and package tool tests on Node"
 # The loader tests (tests/loader) check a fresh process that has loaded no addon: node runs them without the dev addon
 # preload, and bun never runs them (its bunfig preload loads the addon first).
 node --test tests/loader/*.test.ts
-node --import ./tests/support/dev_addon_preload.ts --test tests/unit/*.test.ts tests/typing/*.test.ts tests/packages/*.test.ts
+node_test_files_output="$(find tests/unit tests/typing tests/packages -type f -name '*.test.ts' | LC_ALL=C sort)"
+node_test_files=()
+while IFS= read -r test_file; do
+  if [[ -n "$test_file" ]]; then
+    node_test_files+=("$test_file")
+  fi
+done <<<"$node_test_files_output"
+if ((${#node_test_files[@]} == 0)); then
+  printf 'error: no Node test files found under tests/unit, tests/typing, or tests/packages\n' >&2
+  exit 1
+fi
+node --import ./tests/support/dev_addon_preload.ts --test "${node_test_files[@]}"
 
 # The lint rule package (eslint-plugin/) runs in ESLint, on Node: its
 # RuleTester cases, and ESLint and tsc of TypeScript 7 on its fixture project.

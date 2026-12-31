@@ -263,6 +263,7 @@ jobs:
           .github/scripts/test_musl_rows.py
           .github/scripts/test_move_core_module.py
           .github/scripts/test_generated_files_map.py
+          .github/scripts/test_typescript_unit_script.py
           ci/test_select_tests.py
 
       - name: Cancel the run, because this job is red
