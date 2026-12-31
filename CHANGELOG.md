@@ -127,6 +127,18 @@ and there is no migration contract between pre-1.0 versions.
   highest limit of the cluster settings; the default stays 8 MiB. `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea`
   as hex. A run whose input and result both had 256 MiB made a database that
   `pg_dump` refused.
+- **Breaking: a code schedule whose stored input is above the stored value
+  limit is refused.** Definitions that 0.9.0 accepted can be refused by the check
+  or at the start of the worker. Make the input smaller, or raise the limit. The
+  stored form of an input has one header byte before the JSON text.
+  `perennial check` now counts that byte, so an input of exactly the limit is
+  `SCHEDULE_INPUT_TOO_LARGE`. Before, it passed, and each fire of the schedule was
+  refused. When a value codec makes the stored input larger than the limit, the
+  worker does not start and gives `VALUE_OVER_REGISTERED_LIMIT`. So the deployment
+  codes of `serve` and of the creation of a test runtime (`ServeDeploy` and
+  `TestCreateDeploy` of `perennial.sets` in Python and `perennial::sets` in Rust)
+  have the new member `VALUE_OVER_REGISTERED_LIMIT`: a match over every member
+  needs the case.
 - **The value of a workflow step is stored once, in one of two places.** A step
   with a task run of its own (a task, an inline step or a database step) has its
   result or its error on the end row of that task run,
@@ -200,6 +212,16 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **Rust and TypeScript: a stop signal to every process of a worker no longer ends
+  its running tasks.** systemd sends `SIGTERM` to every process of a unit by
+  default (`KillMode=control-group`), and Heroku does it too. The child processes
+  ended at once, and a task in a fresh child failed with
+  `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, which `PROCESS_LOSS_CODES` does not hold.
+  The children now go on, and the worker drains them, as with Python.
+- An error answer of the web API could show the host, the user and the name of the
+  database, and the error text of the server. The `detail` of such an answer is a
+  fixed text for its code now. The log of the web host has the cause, with the
+  password masked.
 - A connection error or a log line could show a part of a database password that
   held an `@` or a `/` without its percent-encoding. The masked text now hides
   the whole password in every form of a connection text. Such a URL is still

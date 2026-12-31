@@ -9,7 +9,7 @@ use crate::core::ByteSize;
 // Storage, values & identifier limits
 // ---------------------------------------------------------------------------
 
-/// Minimum cluster `stored_value_limit_bytes` (1 KiB): the bound of the
+/// Minimum cluster `stored_value_limit` (1 KiB): the bound of the
 /// registry, in this unsigned form.
 pub const STORED_VALUE_MIN_BYTES: u64 =
     crate::core::declarations::STORED_VALUE_MIN_BYTES.unsigned_abs();
@@ -30,7 +30,7 @@ pub const STORED_VALUE_MAXIMUM: usize = 267_386_880;
 pub const GIVE_UP_AFTER_MAXIMUM_MICROSECONDS: u64 = u64::MAX;
 
 /// Extra byte margin reserved for engine wrapper envelopes around stored values (1 MiB).
-pub const STORED_VALUE_WRAPPER_MARGIN: u64 = 1_048_576;
+pub const STORED_VALUE_WRAPPER_MARGIN: usize = 1_048_576;
 
 /// A run row fits one line of `pg_dump`. `COPY ... TO stdout` builds the whole row as
 /// text in one buffer of at most 1 GiB - 1 bytes (`MaxAllocSize` of PostgreSQL), and
@@ -40,7 +40,7 @@ pub const STORED_VALUE_WRAPPER_MARGIN: u64 = 1_048_576;
 /// stored value in the row, fails the build here and not the backup of a user.
 const _: () = {
     let line_maximum: u64 = (1 << 30) - 1;
-    let two_values = 2 * (2 * STORED_VALUE_MAXIMUM as u64 + STORED_VALUE_WRAPPER_MARGIN);
+    let two_values = 2 * (2 * STORED_VALUE_MAXIMUM + STORED_VALUE_WRAPPER_MARGIN) as u64;
     // The CHECKs of `perennial_workflow_runs` bound its other long columns.
     let quarantine_detail = 2 * 65_536;
     let key_text = 2 * 1_024;
@@ -57,7 +57,7 @@ const _: () = {
 /// of the step, and its result or error with its wrapper.
 const _: () = {
     let line_maximum: u64 = (1 << 30) - 1;
-    let two_values = 2 * (2 * STORED_VALUE_MAXIMUM as u64 + STORED_VALUE_WRAPPER_MARGIN);
+    let two_values = 2 * (2 * STORED_VALUE_MAXIMUM + STORED_VALUE_WRAPPER_MARGIN) as u64;
     // The lists of a wait have one entry for each member. The largest entry is the one of
     // another run: its id (a UUID), its fact (a small number) and its value name (a number
     // of at most 10 digits), each with its comma.
@@ -90,7 +90,7 @@ pub const PAYLOAD_LIMIT: ByteSize = ByteSize::from_mebibytes(8);
 pub const DEFAULT_STORED_VALUE_LIMIT_BYTES: u64 = PAYLOAD_LIMIT.size_bytes();
 
 /// Maximum encoded size of a single recorded step value (1 MiB).
-pub const RECORDED_VALUE_MAXIMUM: u64 = 1_048_576;
+pub const RECORDED_VALUE_MAXIMUM: usize = 1_048_576;
 
 /// Maximum encoded byte length of `perennial_workflow_runs.quarantine_detail` (64 KiB).
 pub const QUARANTINE_DETAIL_MAXIMUM: usize = 65_536;
@@ -597,9 +597,9 @@ mod tests {
     fn storage_and_text_form_bounds_are_consistent() {
         const _: () = assert!(STORED_VALUE_MIN_BYTES <= DEFAULT_STORED_VALUE_LIMIT_BYTES);
         const _: () = assert!(DEFAULT_STORED_VALUE_LIMIT_BYTES <= STORED_VALUE_MAXIMUM as u64);
-        const _: () = assert!(RECORDED_VALUE_MAXIMUM <= STORED_VALUE_MAXIMUM as u64);
+        const _: () = assert!(RECORDED_VALUE_MAXIMUM <= STORED_VALUE_MAXIMUM);
         // Base64url expansion of (STORED_VALUE_MAXIMUM + STORED_VALUE_WRAPPER_MARGIN) fits under 344 MiB.
-        let raw_envelope_max = STORED_VALUE_MAXIMUM as u64 + STORED_VALUE_WRAPPER_MARGIN;
+        let raw_envelope_max = (STORED_VALUE_MAXIMUM + STORED_VALUE_WRAPPER_MARGIN) as u64;
         let base64_max = raw_envelope_max.div_ceil(3) * 4;
         assert!(base64_max + 64 < TEXT_FORM_MAX_OUTCOME_UNKNOWN as u64);
         assert_eq!(FEED_LEAF_POSITIONS, 1_u64 << 26);
