@@ -436,7 +436,7 @@ async fn aligned_leaf_creation_storage_profiles_and_non_blocking_attach() {
     assert!(wf_steps_opts.iter().any(|o| o == "fillfactor=63"));
     let wf_signals_opts = reloptions_of(
         &pool,
-        period_leaf_name(WORKFLOW_FACT_TABLES[3].table_name, 5, wf_lower)
+        period_leaf_name(WORKFLOW_FACT_TABLES[2].table_name, 5, wf_lower)
             .unwrap()
             .as_str(),
     )

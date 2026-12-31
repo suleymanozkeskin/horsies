@@ -32,7 +32,7 @@ pub struct CoveredTaskRange {
 }
 
 /// Proof returned by [`covered_workflow_range`] that all 13 fact tables (the
-/// 8 workflow fact tables plus the 6 task fact tables for workflow-owned step
+/// 7 workflow fact tables plus the 6 task fact tables for workflow-owned step
 /// and hook task runs) have an attached leaf covering `[lower_id, upper_id)`
 /// for `retention_class_id`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
