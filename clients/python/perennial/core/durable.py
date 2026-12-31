@@ -2698,6 +2698,9 @@ class _SentReceiverMeta(Protocol):
     @property
     def retention(self) -> object: ...
 
+    @property
+    def retention_class_id(self) -> int: ...
+
 
 class _SentMeta(Protocol):
     """The `sent` metadata that each signal answer of the core carries."""
@@ -2720,11 +2723,12 @@ def _signal_sent_of(
 ) -> SignalSent | SignalAwaitingReply[Any]:
     """The `SignalSent` of a signal, or its `SignalAwaitingReply` when the signal declares a reply type."""
     retention = decode_ctx_retention(sent_meta.receiver.retention)
+    class_id = sent_meta.receiver.retention_class_id
     dedup = sent_meta.dedup_digest
     buffered = buffered_count_of(delivery, waiting_in_buffer)
     if is_never_type(reply_tp):
-        return SignalSent(run, delivery, buffered, signal_seq, 1, dedup, retention=retention)
-    return SignalAwaitingReply[Any](run, delivery, buffered, signal_seq, reply_tp, 1, dedup, retention=retention)
+        return SignalSent(run, delivery, buffered, signal_seq, class_id, dedup, retention=retention)
+    return SignalAwaitingReply[Any](run, delivery, buffered, signal_seq, reply_tp, class_id, dedup, retention=retention)
 
 
 def _name_kind_of_run(run: TaskRunRef[object, object, object] | AnyWorkflowRunRef) -> NameKind:

@@ -154,13 +154,14 @@ FROM A WORKFLOW
 | `workflows` | The policy for workflow wake-ups. Required when the definitions hold a graph or a durable function. |
 | `prefetchBuffer` | Attempts claimed ahead of free seats. Absent: no prefetch. Not allowed with a `clusterCap`. |
 | `childProcessStart` | `{ run, maxDuration }`. `run` runs once in each new child process before any work. A `run` that rejects, or that runs longer than `maxDuration`, fails the child start (`CHILD_START_HOOK_FAILED`): the worker refuses to start, and a running worker stops. |
-| `cluster` | The cluster settings. See [App Config](/perennial/typescript/configuration/app-config/#cluster-settings). |
 | `claimLease` | How long a claimed attempt belongs to this worker before recovery (1 second to 1 hour, default 60 seconds). |
 | `beatInterval` | How often the worker sends a heartbeat (1 second to 2 minutes, default 30 seconds). |
-| `selfStopAfter` | How long the worker goes without a confirmed heartbeat before it stops itself (2 seconds to 1 hour, default 120 seconds). It must be longer than `beatInterval`. |
+| `selfStopAfter` | How long after the send of the last confirmed heartbeat the worker stops itself (2 seconds to 1 hour, default 120 seconds). It must be longer than `beatInterval`. |
 | `livenessMargin` | A part of the time that other workers wait before they declare this worker dead: `selfStopAfter + beatInterval + 5 seconds + livenessMargin` (1 second to 10 minutes, default 30 seconds). |
 | `shutdownWaitLimit` | The longest wait for running work at a stop or a drain (1 second to 1 hour, default 300 seconds). |
 | `parentCpu` | `"SHARED"` (default) or `"OWN_CORE"`. `"OWN_CORE"` gives the parent process a CPU core of its own on Linux. |
+
+The cluster settings are not part of `Worker`. Give them in `Definitions({ cluster })`. See [App Config](/perennial/typescript/configuration/app-config/#cluster-settings).
 
 A worker needs at least one group. `Perennial.create` refuses a worker with none: `WORKER_HAS_NO_CHILD_PROCESSES`.
 
@@ -174,11 +175,11 @@ A worker needs at least one group. `Perennial.create` refuses a worker with none
 
 - `count`, `seatsPerProcess` and `maxDrainTime` are required for a shared group. The capacity of a worker is always explicit.
 - `maxDrainTime` bounds a child with a stuck run (a body that did not stop after its timeout). The child takes no new run, and the worker kills it this time later at the latest. The stuck run ends `TASK_STUCK`, and the other runs of the child end `NEIGHBOUR_STUCK`. At a stop of the worker, `shutdownWaitLimit` counts, not this time.
-- The retry of a stuck attempt, and of an attempt that was lost with its shared child process, runs in an isolated child process. A worker with shared groups only starts one isolated child for it, in the place of one shared seat. A worker with no `isolated` group logs one warning at its start when a task that it serves has such a retry policy.
+- The retry of a stuck attempt, and of an attempt that was lost with its shared child process, runs in an isolated child process. With the default `suspectedTasks`, the test attempts of a suspected task and each attempt of a task that runs alone go there too. A worker with shared groups only starts one isolated child for it, in the place of one shared seat. A worker with no `isolated` group logs one warning at its start when a task that it serves has such a retry policy.
 - `databaseStepConnections` gives each child that many pooled connections for database steps. Not set, when a workflow of the kind of the group runs a database step: a shared async child has one for each 10 seats, at least 2 and at most 40, and never more than `poolSize`; a shared thread child has as many as its pool for wake-ups. 0 disables database steps, and `Perennial.create` refuses a workflow that runs one on the group with `WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`.
 - `recycleAfterCount` and `recycleAboveMemoryBytes` retire a child after that many attempts, or above that resident memory. Absent: no recycle for that reason.
 
-The seats of a worker are `count * seatsPerProcess` for a shared group, and `count` for the isolated group. A worker with no isolated group can start one isolated child for work that must run alone (the retry of an attempt, or the next wake-up of a workflow run, that killed its child process). That child takes the place of one shared seat.
+The seats of a worker are `count * seatsPerProcess` for a shared group, and `count` for the isolated group. A worker with no isolated group can start one isolated child for work that must run alone: the retry of an attempt, or the next wake-up of a workflow run, that killed its child process; the test attempts of a suspected task; and each attempt of a task that runs alone (see `app.tasks.state` and `TASK_RUNS_ALONE`). That child takes the place of one shared seat.
 
 ## `workflows`
 
@@ -235,7 +236,7 @@ perennial worker app.ts
 - The worker installs the schema if the database has none, registers the definitions, starts its child processes and claims runs.
 - Each child process runs the same command line again with a child marker. The command must name a script file. A worker started from inline code (`-e`), from standard input, from a compiled executable or from a bundle that holds the `perennial` package is refused with `WORKER_ENTRY_NOT_RERUNNABLE`. Keep the package out of the bundle.
 - The first `SIGINT` or `SIGTERM` starts a stop. The worker drains its seats and ends. A later signal does not end the stop again.
-- After the drain the process ends when nothing of your module is open any more. A cleanup of the module (a listener for `SIGTERM` or `SIGINT`, or for `beforeExit`) has up to `shutdownWaitLimit` for it. Close in it what the module opened. Without a cleanup, a handle that stays open (a timer, a client that connects at import) ends the process 5 seconds after the drain. In a child process, open handles and a cleanup at `beforeExit` have 5 seconds.
+- After the drain the process ends when nothing of your module is open any more. A cleanup of the module (a listener for `SIGTERM` or `SIGINT`, or for `beforeExit`) has up to `shutdownWaitLimit` for it, after the worker stopped. Add this time to the stop time of the supervisor. Close in it what the module opened. Without a cleanup, a handle that stays open (a timer, a client that connects at import) ends the process 5 seconds after the drain. In a child process, open handles and a cleanup at `beforeExit` have 5 seconds.
 - A worker whose liveness check fails stops itself (exit code 5). Its process writes the cause to standard error and ends at once. No cleanup of the module runs.
 
 The exit code of `perennial worker` names the cause of its end. All codes of all commands are in one table: [Exit Codes](/perennial/typescript/cli/#exit-codes). Start the worker again after 4 (the database could not be reached), 5 (it stopped itself) and 70 (a defect).
@@ -248,7 +249,7 @@ After the exit code 3, look at the code in the output. A schema, a registration 
 
 ## Liveness
 
-The worker sends a heartbeat every `beatInterval`. A heartbeat that the database confirms renews the claims of the worker. A worker that gets no confirmation for `selfStopAfter` stops itself and ends. Another worker declares it dead when no heartbeat came for `selfStopAfter + beatInterval + 5 seconds + livenessMargin` (185 seconds with the defaults). Its running work is recovered `beatInterval + 5 seconds` after that. `livenessMargin` is the time that a worker that is alive but slow has to recover before another worker takes its runs. See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/).
+The worker sends a heartbeat every `beatInterval`. A heartbeat that the database confirms renews the claims of the worker. A worker that gets no confirmation for `selfStopAfter` stops itself and ends. The watchdog counts from the send of the last confirmed beat, so a database outage that starts just before a beat stops the worker after `selfStopAfter − beatInterval − 5 s −` the time of one beat: about 85 s with the defaults, not 120 s. See [The Outage That a Worker Rides Through](/perennial/workers/heartbeats-recovery/#the-outage-that-a-worker-rides-through). Another worker declares it dead when no heartbeat came for `selfStopAfter + beatInterval + 5 seconds + livenessMargin` (185 seconds with the defaults). Its running work is recovered `beatInterval + 5 seconds` after that. `livenessMargin` is the time that a worker that is alive but slow has to recover before another worker takes its runs. See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/).
 
 ## Things to Avoid
 

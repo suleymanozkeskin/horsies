@@ -377,6 +377,8 @@ core/model/src/core/declarations/cluster.rs	STORED_VALUE_MIN_BYTES	i64	1_024	no
 core/model/src/core/declarations/deadline.rs	DEADLINE_LENGTH_MAXIMUM	Duration	Duration::from_secs(100_000 * 31_557_600)	no
 core/model/src/core/declarations/queue.rs	MAX_PRIORITY	i16	100	yes
 core/model/src/core/declarations/queue.rs	MIN_PRIORITY	i16	1	no
+core/model/src/core/declarations/retention.rs	FIRST_ID_OF_LONG_PERIODS	i16	2 * LONGEST_PERIOD_WITH_ITS_OWN_ID + 3	no
+core/model/src/core/declarations/retention.rs	LONGEST_PERIOD_WITH_ITS_OWN_ID	i16	16_000	no
 core/model/src/core/declarations/retention.rs	RETENTION_LEAVES_PER_PERIOD	i16	16	no
 core/model/src/core/declarations/retention.rs	RETENTION_PERIOD_MAXIMUM	i16	18_250	no
 core/model/src/core/declarations/run_limit.rs	RUN_LIMIT_MAXIMUM	i32	10_000	no

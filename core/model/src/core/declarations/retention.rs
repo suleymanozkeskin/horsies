@@ -8,6 +8,14 @@ pub const RETENTION_PERIOD_MAXIMUM: i16 = 18_250;
 /// Target leaf count per retention period (`leaf_days = max(1, ceil(days / 16))`).
 pub const RETENTION_LEAVES_PER_PERIOD: i16 = 16;
 
+/// The longest period whose class has an id of its own. Reason: the ids are positive
+/// `smallint` values, and two families with every period up to
+/// [`RETENTION_PERIOD_MAXIMUM`] do not fit in them.
+const LONGEST_PERIOD_WITH_ITS_OWN_ID: i16 = 16_000;
+
+/// The first id of the classes with a longer period, which take the next free id.
+pub const FIRST_ID_OF_LONG_PERIODS: i16 = 2 * LONGEST_PERIOD_WITH_ITS_OWN_ID + 3;
+
 /// Fact-table family of a retention class (`perennial_retention_classes.family`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(i16)]
@@ -87,9 +95,79 @@ pub struct RetentionClassDeclaration {
     pub kind: RetentionKind,
 }
 
+/// The id (`perennial_retention_classes.retention_class_id`) that a new class takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetentionClassId {
+    /// The class alone gives the id, so it means this class in every database and at
+    /// every time. A process or a lost call can hold an id longer than its row lives:
+    /// a failover can lose the row, and then no other class can take the id.
+    OfTheClass(i16),
+    /// The next free id from [`FIRST_ID_OF_LONG_PERIODS`] on: a period of more than
+    /// 16,000 days (43 years). After a failover such an id can mean another period of
+    /// that length.
+    NextOfLongPeriods,
+}
+
+impl RetentionClassDeclaration {
+    /// The id that a registration gives this class when it has no row yet: 1 and 2 for
+    /// the forever class of the tasks and of the workflows, then two ids for each day of
+    /// a period. Pure.
+    ///
+    /// Errors: [`RetentionPeriodOutOfRange`] for a period outside
+    /// `1..=RETENTION_PERIOD_MAXIMUM`.
+    pub fn id_of_a_new_class(self) -> Result<RetentionClassId, RetentionPeriodOutOfRange> {
+        let family = self.family.as_i16();
+        match self.kind {
+            RetentionKind::Forever => Ok(RetentionClassId::OfTheClass(family)),
+            RetentionKind::Period { days } => match days {
+                1..=LONGEST_PERIOD_WITH_ITS_OWN_ID => {
+                    Ok(RetentionClassId::OfTheClass(2 * days + family))
+                }
+                days if (1..=RETENTION_PERIOD_MAXIMUM).contains(&days) => {
+                    Ok(RetentionClassId::NextOfLongPeriods)
+                }
+                _ => Err(RetentionPeriodOutOfRange { days }),
+            },
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{RetentionKind, RetentionPeriodOutOfRange};
+    use std::collections::HashSet;
+
+    use super::{
+        RetentionClassDeclaration, RetentionClassId, RetentionFamily, RetentionKind,
+        RetentionPeriodOutOfRange, FIRST_ID_OF_LONG_PERIODS,
+    };
+
+    #[test]
+    fn two_classes_never_have_one_id_and_a_period_of_43_years_takes_the_next_free_one() {
+        let mut taken = HashSet::new();
+        for family in [RetentionFamily::Task, RetentionFamily::Workflow] {
+            let id = |kind| RetentionClassDeclaration { family, kind }.id_of_a_new_class();
+            let periods = (1..=16_000).map(|days| RetentionKind::Period { days });
+            for kind in periods.chain([RetentionKind::Forever]) {
+                let Ok(RetentionClassId::OfTheClass(id)) = id(kind) else {
+                    panic!("{kind:?} has no id of its own");
+                };
+                assert!(
+                    (1..FIRST_ID_OF_LONG_PERIODS).contains(&id),
+                    "{kind:?}: {id}"
+                );
+                assert!(taken.insert(id), "{family:?} {kind:?} shares the id {id}");
+            }
+            for days in [16_001, 18_250] {
+                let long = id(RetentionKind::Period { days });
+                assert_eq!(long, Ok(RetentionClassId::NextOfLongPeriods), "{days}");
+            }
+            for days in [-1, 0, 18_251] {
+                let refused = Err(RetentionPeriodOutOfRange { days });
+                assert_eq!(id(RetentionKind::Period { days }), refused);
+            }
+        }
+        assert_eq!(taken.len(), 32_002);
+    }
 
     #[test]
     fn retention_kind_leaf_days_bounds_and_formula() {

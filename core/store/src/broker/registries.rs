@@ -51,15 +51,15 @@ use perennial_core_model::core::declarations::{test_durable_body, TEST_DURABLE_S
 use perennial_core_model::core::declarations::{
     ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration, CodeSchedules,
     EndHookDeadline, HookTargetSpec, PlaceReuse, PlaceReuseStart, QueueDeclaration,
-    RetentionClassDeclaration, RetentionFamily, RetentionKind, RetentionPeriodOutOfRange,
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleSetDeclaration,
-    ScheduleTargetSpec, SignalDeclaration, StoredDeadlineError, SuspectedTasks, TaskDeclaration,
-    TaskKind, TaskOptionsSpec, TaskPlacement, UnknownStoredCode, WaitEdgeSpec, WaitTarget,
-    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
-    WorkflowVersionDeclaration, BATCHES_AT_ONCE_MAXIMUM, DEADLINE_LENGTH_MAXIMUM,
-    MAX_CLUSTER_WINDOW_DAYS, MAX_PRIORITY, MAX_SIGNAL_BUFFER_LIMIT, MIN_PRIORITY,
-    RESERVED_END_REQUEST_SIGNAL, RETENTION_PERIOD_MAXIMUM, RUN_LIMIT_MAXIMUM,
-    STORED_VALUE_MIN_BYTES,
+    RetentionClassDeclaration, RetentionClassId, RetentionFamily, RetentionKind,
+    RetentionPeriodOutOfRange, RunLimitBinding, RunLimitDeclaration, RunLimitScope,
+    RunLimitWhenFull, ScheduleSetDeclaration, ScheduleTargetSpec, SignalDeclaration,
+    StoredDeadlineError, SuspectedTasks, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
+    UnknownStoredCode, WaitEdgeSpec, WaitTarget, WorkflowDeclaration, WorkflowForm,
+    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration, BATCHES_AT_ONCE_MAXIMUM,
+    DEADLINE_LENGTH_MAXIMUM, FIRST_ID_OF_LONG_PERIODS, MAX_CLUSTER_WINDOW_DAYS, MAX_PRIORITY,
+    MAX_SIGNAL_BUFFER_LIMIT, MIN_PRIORITY, RESERVED_END_REQUEST_SIGNAL, RETENTION_PERIOD_MAXIMUM,
+    RUN_LIMIT_MAXIMUM, STORED_VALUE_MIN_BYTES,
 };
 
 mod batched_rows;
@@ -1143,6 +1143,16 @@ async fn next_int_id(
     })
 }
 
+/// The next free id of the retention classes with a long period.
+///
+/// Errors: [`RegistrationError::RegistryIdRangeExhausted`] when none is left;
+/// [`RegistrationError::Statement`].
+async fn next_id_of_long_periods(tx: &Transaction<'_>) -> Result<i16, RegistrationError> {
+    let (table, column) = ("perennial_retention_classes", "retention_class_id");
+    let next = next_smallint_id(tx, table, column).await?;
+    Ok(next.max(FIRST_ID_OF_LONG_PERIODS))
+}
+
 async fn ensure_retention_class(
     tx: &Transaction<'_>,
     decl: RetentionClassDeclaration,
@@ -1175,8 +1185,10 @@ async fn ensure_retention_class(
     let id = match existing {
         Some(row) => row.get(0),
         None => {
-            let new_id =
-                next_smallint_id(tx, "perennial_retention_classes", "retention_class_id").await?;
+            let new_id = match decl.id_of_a_new_class()? {
+                RetentionClassId::OfTheClass(id) => id,
+                RetentionClassId::NextOfLongPeriods => next_id_of_long_periods(tx).await?,
+            };
             let kind_code = decl.kind.code();
             let period_days = decl.kind.period_days();
             let leaf_days = decl.kind.leaf_days()?;
