@@ -40,6 +40,8 @@ A durable function writes your rows in a [database step](/perennial/concepts/wor
 
 Drivers: psycopg 3, asyncpg and SQLAlchemy 2 connections. See [Database Connections](/perennial/configuration/broker-connections/).
 
+Perennial asks these drivers whether a transaction is open or in autocommit, and it runs no statement for the check. It does not check a connection of another driver or an ORM session of SQLAlchemy: there, a call in autocommit commits at once. Pass the connection of the session: `session.connection()`, or `await session.connection()` of an `AsyncSession`.
+
 ## The Calls
 
 | Object | Its calls |

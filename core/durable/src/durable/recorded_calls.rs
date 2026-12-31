@@ -248,8 +248,8 @@ pub(crate) async fn locate_task_target_in(
             )
             .await?
             {
-                perennial_core_store::broker::history_reads::TaskLocateOutcome::Found(loc) => {
-                    Ok(LocatedTaskTarget::Located(loc))
+                perennial_core_store::broker::history_reads::TaskLocateOutcome::Found(found) => {
+                    Ok(LocatedTaskTarget::Located(found.location))
                 }
                 perennial_core_store::broker::history_reads::TaskLocateOutcome::Absent(reason) => {
                     Ok(LocatedTaskTarget::NotFoundAnywhere(reason))

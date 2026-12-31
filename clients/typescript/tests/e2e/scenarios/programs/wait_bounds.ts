@@ -30,6 +30,7 @@ import {
   ok,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
   type Worker,
 } from "../../../../perennial/src/index.ts";
@@ -146,7 +147,7 @@ export function program(mode: Mode): Program {
     input: h.object({ awaited: h.enumOf(AWAITED) }),
     output: h.object({ awaited: h.enumOf(AWAITED), firstWait: h.string(), secondWait: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Call],
     otherTargets: [courier],

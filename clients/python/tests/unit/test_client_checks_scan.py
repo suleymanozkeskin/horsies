@@ -57,7 +57,7 @@ def _load(tmp_path: Path, name: str, source: str) -> ModuleType:
 def _module_with_body(tmp_path: Path, name: str, body: str, imports: str = '') -> ModuleType:
     source = _HEADER + f'{imports}\n\n' + textwrap.dedent(
         f'''
-        @perennial.durable_function('{name}', version=1, execution=Execution.SHARED, queue=Q, deadline=None,
+        @perennial.durable_function('{name}', version=1, execution=Execution.SHARED, queue=Q, deadline=perennial.RunDeadline.NO_DEADLINE,
                                   retention=perennial.Retention.days(1))
         async def wf(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[int]:
         '''
@@ -646,7 +646,7 @@ def _graph(builder_name: str, builder: Callable[[GraphBuilder, int], GraphEnd[in
         version=1,
         execution=Execution.SHARED,
         queue=_Q,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=perennial.Retention.days(1),
         check_inputs=(1,),
     )(builder)

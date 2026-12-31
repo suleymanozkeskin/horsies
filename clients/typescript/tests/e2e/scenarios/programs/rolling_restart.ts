@@ -11,6 +11,7 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
   type TaskImplementation,
   type WorkflowImplementation,
@@ -136,7 +137,7 @@ export function program(mode: Mode): Program {
     input: h.object({ batchId: h.string() }),
     output: h.object({ batchId: h.string(), keys: h.array(h.string()) }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

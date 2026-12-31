@@ -59,7 +59,7 @@ def _async_workflow(name: str, *, version: int = 1, max_steps_per_segment: int =
         name,
         version=version,
         execution=Execution.SHARED,
-        deadline=None,
+        deadline=perennial.RunDeadline.NO_DEADLINE,
         retention=RET,
         max_steps_per_segment=max_steps_per_segment,
     )
@@ -188,7 +188,7 @@ def test_a_durable_function_that_runs_itself_as_a_child_has_no_child_nesting_pro
         'py6_self_child',
         version=1,
         execution=Execution.SHARED,
-        deadline=None,
+        deadline=perennial.RunDeadline.NO_DEADLINE,
         retention=RET,
     )
     async def self_child(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:
@@ -209,7 +209,7 @@ def test_a_durable_function_that_runs_itself_as_a_child_with_a_computed_input_ha
         'py6_countdown_child',
         version=1,
         execution=Execution.SHARED,
-        deadline=None,
+        deadline=perennial.RunDeadline.NO_DEADLINE,
         retention=RET,
     )
     async def countdown(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:
@@ -228,7 +228,7 @@ def test_open_in_a_durable_body_gives_durable_body_reads_file() -> None:
         'py6_open_body',
         version=1,
         execution=Execution.SHARED,
-        deadline=None,
+        deadline=perennial.RunDeadline.NO_DEADLINE,
         retention=RET,
     )
     async def open_body(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:
@@ -246,7 +246,7 @@ def test_path_read_text_in_a_durable_body_gives_durable_body_reads_file() -> Non
         'py6_path_body',
         version=1,
         execution=Execution.SHARED,
-        deadline=None,
+        deadline=perennial.RunDeadline.NO_DEADLINE,
         retention=RET,
     )
     async def path_body(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:
@@ -280,7 +280,7 @@ def test_a_def_body_on_an_isolated_workflow_is_allowed_by_the_core_body_kind_rul
         'py6_isolated_def',
         version=1,
         execution=Execution.ISOLATED,
-        deadline=None,
+        deadline=perennial.RunDeadline.NO_DEADLINE,
         retention=RET,
     )
     def isolated_def(ctx: perennial.WorkflowContext, value: int) -> perennial.WorkflowResult[int]:

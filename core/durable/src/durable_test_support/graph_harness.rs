@@ -52,6 +52,7 @@ use perennial_core_store::history::commands::CoverageOptions;
 use perennial_core_store::test_support::classes_database::{
     database_with_classes, TASK_CLASS, WORKFLOW_CLASS,
 };
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::test_support::TestDatabase;
 use perennial_core_store::workflow_engine::engine_clock::READ_ENGINE_CLOCK;
 use perennial_core_store::workflow_engine::graph_runtime::{
@@ -1030,7 +1031,7 @@ impl GraphTestHarness {
             .filter(|route| versions.contains(&route.workflow_version_id))
             .collect();
         let claim_req = ClaimWakeUpsRequest {
-            worker_id: self.ids.worker_id,
+            registration: registration_of(&self.pool, self.ids.worker_id).await,
             routes,
             limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             runs_held_by_worker: Vec::new(),
@@ -1124,7 +1125,7 @@ impl GraphTestHarness {
         crash_limit: Option<i16>,
     ) -> Option<BeginWakeUpOutcome> {
         let claim_req = ClaimWakeUpsRequest {
-            worker_id: self.ids.worker_id,
+            registration: registration_of(&self.pool, self.ids.worker_id).await,
             routes: self.all_wake_up_routes(),
             limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             runs_held_by_worker: Vec::new(),
@@ -1163,7 +1164,7 @@ impl GraphTestHarness {
         crash_limit: Option<i16>,
     ) -> Option<(Uuid, GraphWakeUpOutcome)> {
         let claim_req = ClaimWakeUpsRequest {
-            worker_id: self.ids.worker_id,
+            registration: registration_of(&self.pool, self.ids.worker_id).await,
             routes: self.all_wake_up_routes(),
             limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             runs_held_by_worker: Vec::new(),
@@ -1212,7 +1213,7 @@ impl GraphTestHarness {
 
     pub(crate) async fn claim_and_begin_one_task_unboxed(&self) -> Option<RunningTestAttempt> {
         let req = ClaimAttemptsRequest {
-            worker_id: self.ids.worker_id,
+            registration: registration_of(&self.pool, self.ids.worker_id).await,
             routes: self.all_attempt_routes(),
             limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),

@@ -19,6 +19,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunDeadline,
 } from "../../perennial/src/index.ts";
 import type { JsonValue } from "../../perennial/src/index.ts";
 
@@ -48,7 +49,7 @@ const WORK_QUEUE = Queue("value_kinds_work", { priority: 50 });
 const WORKFLOW_QUEUE = Queue("value_kinds_workflow", { priority: 20 });
 
 const TASK_OPTIONS = { timeout: Duration.seconds(30), retry: Retry.none(), retention: Retention.days(1), queue: WORK_QUEUE } as const;
-const WORKFLOW_OPTIONS = { queue: WORKFLOW_QUEUE, deadline: Duration.minutes(5), retention: Retention.days(1) } as const;
+const WORKFLOW_OPTIONS = { queue: WORKFLOW_QUEUE, deadline: RunDeadline.after(Duration.minutes(5)), retention: Retention.days(1) } as const;
 
 export const ECHO_ASYNC = defineTask({
   name: "kinds_echo_async",

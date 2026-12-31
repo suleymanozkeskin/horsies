@@ -18,6 +18,7 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type Pending,
+  RunDeadline,
   type TaskDefinition,
 } from "../../../../perennial/src/index.ts";
 import type { StepOutcome } from "../../../../perennial/src/sets.ts";
@@ -94,7 +95,7 @@ export function program(): Program {
     input: stepCount,
     output: stepCount,
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [StopThem],
   });

@@ -25,7 +25,7 @@ class _Nudge(perennial.Signal[Never]):
     'rsos_waiting',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     signals=(_Nudge,),
 )
 async def _waiting(ctx: perennial.AsyncWorkflowContext, data: Num) -> perennial.WorkflowResult[int]:

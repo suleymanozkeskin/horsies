@@ -166,6 +166,20 @@ groups:
           summary: "The scheduler refused a fire time of schedule {{ $labels.schedule }} (cause {{ $labels.cause }})."
           description: "The schedule moves on and never fires the refused slot again. The cause tells what to fix."
 
+      # A tick that defers a fire time counts, and so does each later tick that
+      # defers it again. A worker that starts after an outage tries the database for
+      # 331.5 s, with a last wait of up to 38 s, and a fire can wait for its first id
+      # ranges then. That is normal and ends within 10 minutes, so 10 minutes give no
+      # alert for it. No measurement sets the number.
+      - alert: PerennialScheduleFireDeferred
+        expr: sum by (schedule, cause) (increase(perennial_schedule_fires_deferred_total[5m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A fire time of schedule {{ $labels.schedule }} waits for more than 10 minutes (cause {{ $labels.cause }})."
+          description: "The schedule fires nothing newer until this fire time fires. The log of the worker has the cause: repair it, and the next tick fires."
+
       # A held call is refused at its apply, after the caller committed. The
       # codes in the matcher are the results of a normal race. Each other code,
       # also one that a later version adds, is a mistake of a call or a deploy.

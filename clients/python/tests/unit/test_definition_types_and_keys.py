@@ -59,7 +59,7 @@ class AsksForAText(perennial.Signal[str]):
 
 
 def _flow_with(signal: type[perennial.AnySignal]) -> perennial.DurableFunction[int, int, Any]:
-    @perennial.durable_function('replies', version=1, execution=Execution.SHARED, deadline=None, signals=(signal,))
+    @perennial.durable_function('replies', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE, signals=(signal,))
     async def replies(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:
         _ = ctx
         return perennial.Ok(value)
@@ -242,14 +242,14 @@ async def takes_the_end_of_a_step(attempt: perennial.AsyncAttempt, value: StepEn
     return perennial.Ok(None)
 
 
-@perennial.graph('leaf', version=1, execution=Execution.SHARED, deadline=None, check_inputs=(1,))
+@perennial.graph('leaf', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE, check_inputs=(1,))
 def leaf(g: GraphBuilder, value: int) -> GraphEnd[int]:
     only = g.task('only', takes_a_number, value)
     return g.end(output=only, completes_when=AllOf(only))
 
 
 def _graph_with(node: str, hook: perennial.Task[Any, Any, Any]) -> perennial.Graph[int, int]:
-    @perennial.graph('hooks_of_nodes', version=1, execution=Execution.SHARED, deadline=None, check_inputs=(1, 2))
+    @perennial.graph('hooks_of_nodes', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE, check_inputs=(1, 2))
     def hooks_of_nodes(g: GraphBuilder, value: int) -> GraphEnd[int]:
         hooks = (EndHook.task(hook),)
         only = g.task('step', takes_a_number, value, end_hooks=hooks) if node == 'step' else g.child('child', leaf, value, end_hooks=hooks)

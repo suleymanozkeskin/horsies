@@ -16,10 +16,14 @@ async fn a_run_that_begins_to_wait_during_the_end_gets_its_notice_at_every_level
     let route = default_isolated_route(&fx, &client).await;
     for level in LEVELS_WITH_ONE_SNAPSHOT {
         let task = send_plain(&fx, "plain_task", br#"{"n":1}"#).await;
-        let claimed = claim_attempts(&fx.core, StatementLog::Off, &claim_request(&fx, route, 1))
-            .await
-            .expect("claim")
-            .claimed;
+        let claimed = claim_attempts(
+            &fx.core,
+            StatementLog::Off,
+            &claim_request(&fx, route, 1).await,
+        )
+        .await
+        .expect("claim")
+        .claimed;
         let waiter = crate::test_support::connect(fx.pool.url()).await;
         let entry_lock = format!(
             "SELECT 1 FROM perennial.perennial_attempt_queue \

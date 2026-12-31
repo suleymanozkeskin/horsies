@@ -103,7 +103,7 @@ def program(mode: Mode) -> Program:
         input_type=perennial.StepEndHookInput[Label, Done, Any], ok_type=HookDone,
     )
 
-    @perennial.durable_function('cmp06_send_wave', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('cmp06_send_wave', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def send_wave(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         match await ctx.run_step(wave_step, value):
             case perennial.Completed(done):
@@ -111,7 +111,7 @@ def program(mode: Mode) -> Program:
             case perennial.NotCompleted() as failure:
                 return failure
 
-    @perennial.durable_function('cmp06_audit_wave', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('cmp06_audit_wave', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def audit_wave(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         match await ctx.run_step(wave_step, value):
             case perennial.Completed(done):
@@ -120,20 +120,20 @@ def program(mode: Mode) -> Program:
                 return failure
 
     @perennial.graph(
-        'cmp06_wave_report', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=(Label(label='check'),)
+        'cmp06_wave_report', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=(Label(label='check'),)
     )
     def wave_report(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[Done]:
         wave = g.task('wave', wave_node, value)
         return g.end(output=wave, completes_when=perennial.AllOf(wave))
 
     @perennial.graph(
-        'cmp06_audit_report', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=(Label(label='check'),)
+        'cmp06_audit_report', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=(Label(label='check'),)
     )
     def audit_report(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[Done]:
         wave = g.task('wave', wave_node, value)
         return g.end(output=wave, completes_when=perennial.AllOf(wave))
 
-    @perennial.durable_function('cmp06_launch_campaign', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('cmp06_launch_campaign', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def launch_campaign(ctx: perennial.AsyncWorkflowContext, value: Campaign) -> perennial.WorkflowResult[Launched]:
         keep = perennial.ChildAtParentEnd.KEEP_RUNNING
         cancel = perennial.ChildAtParentEnd.CANCEL
@@ -149,7 +149,7 @@ def program(mode: Mode) -> Program:
             case perennial.NotCompleted() as failure:
                 return failure
 
-    @perennial.durable_function('cmp06_race_return', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('cmp06_race_return', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def race_return(ctx: perennial.AsyncWorkflowContext, value: Campaign) -> perennial.WorkflowResult[Launched]:
         first = await ctx.start_step(race_a, Label(label=value.campaign_id))
         second = await ctx.start_step(race_b, Label(label=value.campaign_id))

@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use perennial::{
-    AttemptEnd, AttemptEnded, BuiltInCode, Client, CommandOutcome, Origin, ReasonCode, RunDeadline,
-    RunEndKind, RunId, RunningSteps, SignalDelivery, SignalOutcome, StepKind, WaitAnswer,
-    WaitError, WakeUpEndCode,
+    AttemptEnd, AttemptEnded, BuiltInCode, Client, CommandOutcome, Origin, ReasonCode, RunEndKind,
+    RunId, RunningSteps, SignalDelivery, SignalOutcome, StepKind, WaitAnswer, WaitError,
+    WakeUpEndCode,
 };
 use perennial_e2e::harness::{Scenario, live_worker_id, producer};
 use perennial_e2e::invariants::{
@@ -78,7 +78,7 @@ async fn dispatch_at_the_quote(
     let root = match deadline {
         Some(deadline) => {
             mix::start_run(app, || {
-                program::dispatch_call(input.clone()).deadline(RunDeadline::After(deadline))
+                program::dispatch_call(input.clone()).deadline(deadline)
             })
             .await
         }

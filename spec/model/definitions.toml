@@ -42,7 +42,7 @@ required = ["name", "version", "execution", "deadline"]
 inputs = [
   { name = "name", type = "text" }, { name = "version", type = "version number", bound = "1..32,767" },
   { name = "execution", type = "Execution", bound = "SHARED or ISOLATED; no cancel grace (cleanup time belongs on the tasks)" },
-  { name = "deadline", type = "duration or none", bound = "none is a written choice; finite with a WAIT run limit" },
+  { name = "deadline", type = "RunDeadline", bound = "RunDeadline.after(> 0) or RunDeadline.NO_DEADLINE; finite with a WAIT run limit" },
   { name = "queue", type = "Queue", default = "Queue.DEFAULT" },
   { name = "retention", type = "Retention", default = "the default_retention of Definitions" },
   { name = "signals", type = "list of Signal classes", default = "none" },
@@ -60,7 +60,7 @@ capability = ["DEF-31", "GRA-10"]
 required = ["name", "version", "execution", "deadline", "check_inputs"]
 inputs = [
   { name = "name", type = "text" }, { name = "version", type = "version number", bound = "1..32,767" },
-  { name = "execution", type = "Execution" }, { name = "deadline", type = "duration or none" },
+  { name = "execution", type = "Execution" }, { name = "deadline", type = "RunDeadline" },
   { name = "check_inputs", type = "non-empty list of In", bound = "1..100; perennial check validates the graphs of the check inputs" },
   { name = "queue", type = "Queue", default = "Queue.DEFAULT" },
   { name = "retention", type = "Retention", default = "the default_retention of Definitions" },

@@ -56,6 +56,7 @@ use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 use perennial_core_store::history::commands::CoverageOptions;
 use perennial_core_store::history::enqueue::TaskSendItem;
 use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::test_support::{CapturedEvent, LogCapture};
 use perennial_core_store::workflow_engine::graph_runtime::GraphTimerTarget;
 use perennial_core_store::workflow_engine::signals::{
@@ -179,7 +180,7 @@ async fn begin(h: &GraphTestHarness, workflow: &str) -> BegunWakeUp {
         .filter(|route| versions.contains(&route.workflow_version_id))
         .collect();
     let claim = ClaimWakeUpsRequest {
-        worker_id: h.ids.worker_id,
+        registration: registration_of(&h.pool, h.ids.worker_id).await,
         routes,
         limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),

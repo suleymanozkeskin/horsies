@@ -25,6 +25,7 @@ import {
   type Attempt,
   type DurableFunctionDefinition,
   type Definitions as DefinitionsType,
+  RunDeadline,
   type TaskDefinition,
   type WorkflowContext,
 } from "../../../../perennial/src/index.ts";
@@ -262,7 +263,7 @@ export function program(): Program {
     input,
     output,
     execution: "SHARED_ASYNC",
-    deadline: GATED_BODY_TIMEOUT,
+    deadline: RunDeadline.after(GATED_BODY_TIMEOUT),
     retention: RETENTION,
   });
 

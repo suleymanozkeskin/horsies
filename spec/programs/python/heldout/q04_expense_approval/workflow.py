@@ -186,7 +186,7 @@ async def pay_approved_expense(
     "expense_approval",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(days=8),
+    deadline=perennial.RunDeadline.after(timedelta(days=8)),
     queue=EXPENSE_QUEUE,
     retention=Retention.days(90),
     signals=(ManagerDecision,),

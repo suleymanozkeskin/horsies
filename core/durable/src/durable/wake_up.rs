@@ -35,7 +35,6 @@ use perennial_core_model::core::defaults::{
     DEFAULT_WAKE_UP_LINGER_MICROS, DEFAULT_WAKE_UP_TIME_LIMIT_MICROS,
     DEFAULT_WAKE_UP_TIME_SLICE_MICROS,
 };
-#[cfg(any(test, feature = "test-support"))]
 use perennial_core_store::broker::claims::{
     claim_wake_ups, ClaimWakeUpsRequest, WakeUpClaimRouteInput,
 };
@@ -43,6 +42,8 @@ use perennial_core_store::broker::claims::{
 use perennial_core_store::broker::expiry_and_orphans::run_wake_up_deadline_pass;
 #[cfg(any(test, feature = "test-support"))]
 use perennial_core_store::broker::run_limits::run_workflow_arrival_pass;
+#[cfg(any(test, feature = "test-support"))]
+use perennial_core_store::test_support::registries::registration_of;
 
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{CorePool, IsolationLevel, ParameterType, Row, TypedStatement};
@@ -2037,7 +2038,7 @@ mod tests {
             &fx.pool,
             StatementLog::Off,
             &ClaimWakeUpsRequest {
-                worker_id: fx.worker_a,
+                registration: registration_of(&fx.pool, fx.worker_a).await,
                 routes: all_routes.clone(),
                 limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(3),
                 runs_held_by_worker: Vec::new(),
@@ -2084,7 +2085,7 @@ mod tests {
             &fx.pool,
             StatementLog::Off,
             &ClaimWakeUpsRequest {
-                worker_id: fx.worker_a,
+                registration: registration_of(&fx.pool, fx.worker_a).await,
                 routes: vec![all_routes[1]],
                 limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(2),
                 runs_held_by_worker: Vec::new(),
@@ -2109,7 +2110,7 @@ mod tests {
             &fx.pool,
             StatementLog::Off,
             &ClaimWakeUpsRequest {
-                worker_id: fx.worker_a,
+                registration: registration_of(&fx.pool, fx.worker_a).await,
                 routes: all_routes,
                 limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(2),
                 runs_held_by_worker: Vec::new(),
@@ -2189,13 +2190,13 @@ mod tests {
         };
 
         let req_a = ClaimWakeUpsRequest {
-            worker_id: fx.worker_a,
+            registration: registration_of(&fx.pool, fx.worker_a).await,
             routes: vec![route],
             limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
             runs_held_by_worker: Vec::new(),
         };
         let req_b = ClaimWakeUpsRequest {
-            worker_id: fx.worker_b,
+            registration: registration_of(&fx.pool, fx.worker_b).await,
             routes: vec![route],
             limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
             runs_held_by_worker: Vec::new(),
@@ -2250,8 +2251,9 @@ mod tests {
         ] {
             let held = start_run(&fx, name, WorkflowForm::DurableFunction, None, None, None).await;
             let other = start_run(&fx, name, WorkflowForm::DurableFunction, None, None, None).await;
+            let registration = registration_of(&fx.pool, fx.worker_a).await;
             let claim = |runs_held_by_worker: Vec<Uuid>| ClaimWakeUpsRequest {
-                worker_id: fx.worker_a,
+                registration,
                 routes: vec![route],
                 limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
                 runs_held_by_worker,
@@ -2312,7 +2314,7 @@ mod tests {
             &fx.pool,
             StatementLog::Off,
             &ClaimWakeUpsRequest {
-                worker_id: fx.worker_a,
+                registration: registration_of(&fx.pool, fx.worker_a).await,
                 routes: vec![capped_route],
                 limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 runs_held_by_worker: Vec::new(),
@@ -2348,7 +2350,7 @@ mod tests {
             &fx.pool,
             StatementLog::Off,
             &ClaimWakeUpsRequest {
-                worker_id: fx.worker_a,
+                registration: registration_of(&fx.pool, fx.worker_a).await,
                 routes: vec![capped_route],
                 limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 runs_held_by_worker: Vec::new(),
@@ -2387,7 +2389,7 @@ mod tests {
             &fx.pool,
             StatementLog::Off,
             &ClaimWakeUpsRequest {
-                worker_id: fx.worker_a,
+                registration: registration_of(&fx.pool, fx.worker_a).await,
                 routes: vec![capped_route],
                 limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 runs_held_by_worker: Vec::new(),
@@ -2465,7 +2467,7 @@ mod tests {
             &fx.pool,
             StatementLog::Off,
             &ClaimWakeUpsRequest {
-                worker_id: fx.worker_a,
+                registration: registration_of(&fx.pool, fx.worker_a).await,
                 routes: vec![capped_route],
                 limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 runs_held_by_worker: Vec::new(),
@@ -2510,7 +2512,7 @@ mod tests {
             &fx.pool,
             StatementLog::Off,
             &ClaimWakeUpsRequest {
-                worker_id: fx.worker_a,
+                registration: registration_of(&fx.pool, fx.worker_a).await,
                 routes: vec![capped_route],
                 limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 runs_held_by_worker: Vec::new(),
@@ -2557,7 +2559,7 @@ mod tests {
             &fx.pool,
             StatementLog::Off,
             &ClaimWakeUpsRequest {
-                worker_id: fx.worker_a,
+                registration: registration_of(&fx.pool, fx.worker_a).await,
                 routes: vec![capped_route],
                 limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 runs_held_by_worker: Vec::new(),
@@ -2740,7 +2742,7 @@ mod tests {
                 &fx.pool,
                 StatementLog::Off,
                 &ClaimWakeUpsRequest {
-                    worker_id: fx.worker_a,
+                    registration: registration_of(&fx.pool, fx.worker_a).await,
                     routes: vec![shared_route],
                     limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(
                         1,
@@ -2817,7 +2819,7 @@ mod tests {
             &fx.pool,
             StatementLog::Off,
             &ClaimWakeUpsRequest {
-                worker_id: fx.worker_a,
+                registration: registration_of(&fx.pool, fx.worker_a).await,
                 routes: vec![shared_route],
                 limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 runs_held_by_worker: Vec::new(),
@@ -2883,7 +2885,7 @@ mod tests {
             &fx.pool,
             StatementLog::Off,
             &ClaimWakeUpsRequest {
-                worker_id: fx.worker_a,
+                registration: registration_of(&fx.pool, fx.worker_a).await,
                 routes: vec![isolated_route],
                 limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 runs_held_by_worker: Vec::new(),
@@ -3013,7 +3015,7 @@ mod tests {
             &fx.pool,
             StatementLog::Off,
             &ClaimWakeUpsRequest {
-                worker_id: fx.worker_a,
+                registration: registration_of(&fx.pool, fx.worker_a).await,
                 routes: vec![route],
                 limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(3),
                 runs_held_by_worker: Vec::new(),
@@ -3117,8 +3119,7 @@ mod tests {
         let recon = release_unheld_wake_ups(
             &fx.pool,
             StatementLog::Off,
-            perennial_core_store::test_support::registries::registration_of(&fx.pool, fx.worker_a)
-                .await,
+            registration_of(&fx.pool, fx.worker_a).await,
             &held,
             LostWorkCause::NotHeldByWorker,
         )
@@ -3477,7 +3478,7 @@ mod tests {
             &fx.pool,
             StatementLog::Off,
             &ClaimWakeUpsRequest {
-                worker_id: fx.worker_a,
+                registration: registration_of(&fx.pool, fx.worker_a).await,
                 routes: vec![route],
                 limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 runs_held_by_worker: Vec::new(),

@@ -68,13 +68,13 @@ def program(mode: Mode) -> Program:
         await ledger.apply_effect_async('guard_step', value.label, facts_of(attempt))
         return perennial.Ok(GuardDone(label=value.label))
 
-    @perennial.durable_function('ver02_guard_concurrent', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('ver02_guard_concurrent', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def concurrent(ctx: perennial.AsyncWorkflowContext, value: GuardIn) -> perennial.WorkflowResult[GuardDone]:
         gather = asyncio.gather
         await gather(ctx.now(), ctx.new_id())
         return perennial.Ok(GuardDone(label=value.label))
 
-    @perennial.durable_function('ver02_guard_swallow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('ver02_guard_swallow', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def swallow(ctx: perennial.AsyncWorkflowContext, value: GuardIn) -> perennial.WorkflowResult[GuardDone]:
         suppress = contextlib.suppress
         with suppress(BaseException):
@@ -82,7 +82,7 @@ def program(mode: Mode) -> Program:
         return perennial.Ok(GuardDone(label=value.label))
 
     @perennial.durable_function(
-        'ver02_guard_undeclared', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(concurrent,)
+        'ver02_guard_undeclared', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), other_targets=(concurrent,)
     )
     async def undeclared(ctx: perennial.AsyncWorkflowContext, value: GuardIn) -> perennial.WorkflowResult[GuardDone]:
         ctx_alias = ctx

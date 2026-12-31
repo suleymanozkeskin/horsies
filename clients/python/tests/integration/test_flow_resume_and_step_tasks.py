@@ -15,7 +15,7 @@ from tests.flow_support import FLOW_TASKS, Num, ok_task, open_runtime, run_idle,
     'rs_two_steps',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=30),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=30)),
     retention=perennial.Retention.days(7),
     check_inputs=(Num(n=1),),
 )

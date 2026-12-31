@@ -17,6 +17,7 @@ import {
   ok,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
 } from "../../../../perennial/src/index.ts";
 
 import { program as cmp01Program, uniform, workerProfile, type Program } from "./fulfilment.ts";
@@ -92,7 +93,7 @@ export function receiverProgram(): ReceiverProgram {
     input: receiverIn,
     output: receiverOut,
     execution: "ISOLATED",
-    deadline: Duration.minutes(10),
+    deadline: RunDeadline.after(Duration.minutes(10)),
     retention: RETENTION,
     signals: [Letter],
     endHooks: [EndHook.task(receiverEnded)],

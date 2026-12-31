@@ -174,13 +174,13 @@ def program(mode: Mode) -> Program:
     async def persist(attempt: perennial.AsyncAttempt, value: PersistIn) -> perennial.TaskResult[Persisted]:
         return await asyncio.to_thread(_persist, facts_of(attempt), value)
 
-    @perennial.durable_function('dur04_peer', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('dur04_peer', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def peer(ctx: perennial.AsyncWorkflowContext, value: PeerIn) -> perennial.WorkflowResult[PeerOut]:
         await ctx.sleep(PEER_SLEEP)
         return perennial.Ok(PeerOut(sku=value.sku))
 
     @perennial.durable_function(
-        'dur04_price_watch', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'dur04_price_watch', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         published=(WATCH, BULK), other_targets=(quote_feed, peer),
     )
     async def price_watch(ctx: perennial.AsyncWorkflowContext, value: WatchIn) -> perennial.WorkflowResult[Watch]:

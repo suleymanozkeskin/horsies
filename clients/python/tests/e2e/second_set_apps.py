@@ -34,7 +34,7 @@ def double_task(attempt: perennial.Attempt, value: Num) -> perennial.TaskResult[
     'ss6_double_graph',
     version=1,
     execution=perennial.Execution.ISOLATED,
-    deadline=timedelta(minutes=10),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=10)),
     retention=perennial.Retention.days(7),
     check_inputs=(Num(n=1),),
 )
