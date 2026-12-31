@@ -2,6 +2,7 @@
 // Perennial CLI entry point (`perennial check <module>`, `perennial worker <module>`,
 // plus automatic child-process bootstrap when spawned by the native worker host).
 
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
@@ -9,19 +10,20 @@ import { PerennialDefect } from "../defect.ts";
 import { endProcess, LIMITS_OF_CHECK, LIMITS_WITHOUT_STOP, limitsOfWorker, moduleListensToStopSignals } from "../engine/process_end.ts";
 import type { EndLimits } from "../engine/process_end.ts";
 import type { NativeCheckProblem, NativeCoreClient } from "../engine/bridge.ts";
+import type { RefusedAtBoot } from "../engine/child_boot_failure.ts";
 import type { ThrownValue } from "../engine/detached_failures.ts";
 import { nativeProblemOf } from "../engine/native_problems.ts";
 import { Duration, MICROS_PER_MILLISECOND } from "../engine/units.ts";
 import { thrownText } from "../thrown-facts.ts";
-import { importErrorText, stoppedWorkerLine } from "./command-texts.ts";
-import { appExportOf, definitionsExportOf } from "./module-exports.ts";
+import { importErrorText, noCreateResultText, stoppedWorkerLine } from "./command-texts.ts";
+import { definitionsExportOf, loadedModuleOf, moduleLocatorOf } from "./module-exports.ts";
 import { processToolDeps, runTool } from "./run.ts";
-import { WORKER_CONFIG_MISSING_EXIT_STATUS, WORKER_DEFECT_EXIT_STATUS, workerExitStatusOf } from "./worker-exit.ts";
+import { CONFIG_INVALID_EXIT_STATUS, WORKER_CONFIG_MISSING_EXIT_STATUS, WORKER_DEFECT_EXIT_STATUS, workerExitStatusOf } from "./worker-exit.ts";
 import type { serveChildProcess } from "../engine/child_host.ts";
 import type { CheckExits, RenderedCheckReport, ReportDefault } from "./check-exit.ts";
-import type { DefinitionDefaults } from "../api/types.ts";
-import type { AppExport } from "./module-exports.ts";
-import type { FeedEvent, Perennial, LogFormat, ValueCodec } from "../engine/types.ts";
+import type { DefinitionDefaults, InvalidConfig } from "../api/types.ts";
+import type { AppExport, DefinitionsExport, LoadedModule, ModuleLocator } from "./module-exports.ts";
+import type { Definitions, FeedEvent, Perennial, LogFormat, ValueCodec } from "../engine/types.ts";
 
 type ChildPartsOfApp = Pick<Parameters<typeof serveChildProcess>[0], "client" | "noticeHandlers" | "valueCodec" | "childProcessStart" | "logs">;
 
@@ -72,8 +74,10 @@ function printUsage(): void {
   process.stderr.write(
     [
       "Usage:",
-      "  perennial check <module-path> [--live]  Check the definitions of <module-path>; --live also checks the database",
-      "  perennial worker <module-path>  Run app.serve() on the Perennial app exported by <module-path>",
+      "  perennial check <module> [--live]  Check the definitions of <module>; --live also checks the database",
+      "  perennial worker <module>       Run app.serve() on the app of <module>",
+      "    <module> is a module path (app.ts), or a module path with an export: app.ts:buildApp. The export is an app,",
+      "    or a function that returns the result of Perennial.create.",
       "  perennial get-docs [--output DIR] [--ref main]  Fetch the docs of this release",
       "  perennial skills install --target DIR [--force]  Copy the agent skill folder to DIR/perennial/",
       "  perennial --version             Print the package version",
@@ -88,6 +92,21 @@ async function importUserModule(specifier: string): Promise<Record<string, unkno
 
   // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
   return (await import(url)) as Record<string, unknown>;
+}
+
+/** A module that was imported, with what the command reads of it. */
+interface ImportedModule {
+  readonly exports: Record<string, unknown>;
+  readonly locator: ModuleLocator;
+  readonly loaded: LoadedModule;
+}
+
+/** Imports the module of `text`, and calls the function that `text` names. An error of either leaves this function. */
+async function importModuleOf(text: string): Promise<ImportedModule> {
+  const locator = moduleLocatorOf(text, existsSync);
+  const exports = await importUserModule(locator.modulePath);
+
+  return { exports, locator, loaded: loadedModuleOf(exports, locator) };
 }
 
 /** The exit status of a command line called wrong (`EX_USAGE` of sysexits.h), used before loading the addon. */
@@ -298,25 +317,31 @@ async function run(): Promise<number | CommandEnd> {
 
     const { reportRefusedAtBoot, reportThrownAtBoot } = await import("../engine/child_boot_failure.ts");
     const child = { socketFd: childMode.socketFd, workerPid: childMode.workerPid };
-    let served: AppExport | undefined;
+    let imported: ImportedModule;
 
     try {
       // The look at the export reads the definitions, and code of the user can throw there too.
-      served = appExportOf(await importUserModule(modulePath));
+      imported = await importModuleOf(modulePath);
     } catch (error) {
       return reportThrownAtBoot(child, error instanceof Error ? error : String(error)) ?? CHILD_NOT_SERVED_EXIT_STATUS;
     }
 
-    if (served === undefined) {
-      return reportRefusedAtBoot(child, "MissingExport", `no 'app' export found in ${modulePath}`) ?? CHILD_NOT_SERVED_EXIT_STATUS;
+    const { loaded, locator } = imported;
+
+    if (loaded.kind !== "APP") {
+      const [name, detail] = refusalOfTheChild(loaded, modulePath);
+
+      return reportRefusedAtBoot(child, name, detail) ?? CHILD_NOT_SERVED_EXIT_STATUS;
     }
+
+    const { served } = loaded;
 
     try {
       return await serveChildProcess({
         ...child,
         definitions: served.definitions,
         ...childPartsOfApp(served.app),
-        seatTarget: { kind: "MODULE_APP", modulePath: path.resolve(modulePath), appName: served.name },
+        seatTarget: { kind: "MODULE_APP", modulePath: path.resolve(locator.modulePath), appName: served.name },
       });
     } catch (error) {
       const exitStatus = reportThrownAtBoot(child, error instanceof Error ? error : String(error));
@@ -354,10 +379,10 @@ async function run(): Promise<number | CommandEnd> {
     await abortProcessAtCorePanic();
   }
 
-  let mod: Record<string, unknown>;
+  let imported: ImportedModule;
 
   try {
-    mod = await importUserModule(modulePath);
+    imported = await importModuleOf(modulePath);
   } catch (error) {
     // SAFETY: a module can throw any value.
     process.stderr.write(importErrorText(error as ThrownValue, import.meta.url));
@@ -365,22 +390,71 @@ async function run(): Promise<number | CommandEnd> {
     return command === "worker" ? MODULE_IMPORT_FAILED_EXIT_STATUS : exits.appImportRaised;
   }
 
-  return command === "check" ? runCheck(mod, modulePath, live, exits) : runWorker(mod, modulePath);
+  return command === "check" ? runCheck(imported, modulePath, live, exits) : runWorker(imported.loaded, modulePath);
+}
+
+/** Why a child has no app to serve: a name for the worker, and a text. Pure. */
+function refusalOfTheChild(loaded: Exclude<LoadedModule, { readonly kind: "APP" }>, modulePath: string): readonly [name: RefusedAtBoot, detail: string] {
+  switch (loaded.kind) {
+    case "REFUSED":
+      return ["InvalidConfig", loaded.refusal.detail];
+    case "NO_CREATE_RESULT":
+      return ["NoCreateResult", noCreateResultText(loaded.returned)];
+    case "DEFINITIONS":
+    case "NONE":
+      return ["MissingExport", `no 'app' export found in ${modulePath}`];
+    default:
+      return loaded satisfies never;
+  }
+}
+
+/** Writes the problems of a refused app as the check writes them. Gives the exit status of a check with problems. */
+async function reportRefusedApp(refusal: InvalidConfig): Promise<number> {
+  const { renderStaticCheckReport } = await import("./check-exit.ts");
+
+  return writeReport(renderStaticCheckReport(false, 0, 0, refusal.problems.map((problem) => nativeProblemOf(problem)), [], null));
 }
 
 /** Runs the check of the app or the definitions of the module and writes its report. Gives its exit status. */
-async function runCheck(mod: Record<string, unknown>, modulePath: string, live: boolean, exits: CheckExits): Promise<number> {
-  const { configFindingsOf, lostWorkerLineOf, oldestTransactionLineOf, renderLiveCheckReport, renderStaticCheckReport } = await import("./check-exit.ts");
-  const served = appExportOf(mod);
-  const { check } = await import("../engine/app.ts");
-  const exported = definitionsExportOf(mod);
-  const definitions = served?.definitions ?? exported?.definitions;
+async function runCheck(imported: ImportedModule, modulePath: string, live: boolean, exits: CheckExits): Promise<number> {
+  const { exports, locator, loaded } = imported;
 
-  if (definitions === undefined) {
-    process.stderr.write(`perennial check: no 'definitions' export found in ${modulePath}\n`);
+  switch (loaded.kind) {
+    case "REFUSED":
+      return reportRefusedApp(loaded.refusal);
+    case "NO_CREATE_RESULT":
+      process.stderr.write(`perennial check: ${noCreateResultText(loaded.returned)}\n`);
 
-    return exits.appImportRaised;
+      return exits.usageInvalid;
+    case "NONE":
+      process.stderr.write(`perennial check: no 'definitions' export found in ${modulePath}\n`);
+
+      return exits.appImportRaised;
+    case "APP": {
+      const beside = locator.kind === "KNOWN_EXPORTS" ? definitionsExportOf(exports) : undefined;
+
+      return checkDefinitions(loaded.served.definitions, loaded.served, beside, modulePath, live, exits);
+    }
+
+    case "DEFINITIONS":
+      return checkDefinitions(loaded.exported.definitions, undefined, undefined, modulePath, live, exits);
+    default:
+      return loaded satisfies never;
   }
+}
+
+/** Checks `definitions`, and with `live` the database of `served`. `exported`: the definitions that the module exports beside
+ * its app. */
+async function checkDefinitions(
+  definitions: Definitions,
+  served: AppExport | undefined,
+  exported: DefinitionsExport | undefined,
+  modulePath: string,
+  live: boolean,
+  exits: CheckExits,
+): Promise<number> {
+  const { configFindingsOf, lostWorkerLineOf, oldestTransactionLineOf, renderLiveCheckReport, renderStaticCheckReport } = await import("./check-exit.ts");
+  const { check } = await import("../engine/app.ts");
 
   if (exported !== undefined && exported.definitions !== definitions) {
     process.stderr.write(
@@ -424,16 +498,29 @@ async function runCheck(mod: Record<string, unknown>, modulePath: string, live: 
 }
 
 /** Serves the app of the module to the end of its worker. Gives its exit status, or its whole end after a stop. */
-async function runWorker(mod: Record<string, unknown>, modulePath: string): Promise<number | CommandEnd> {
-  const served = appExportOf(mod);
+async function runWorker(loaded: LoadedModule, modulePath: string): Promise<number | CommandEnd> {
+  switch (loaded.kind) {
+    case "APP":
+      return serveApp(loaded.served.app);
+    case "REFUSED":
+      await reportRefusedApp(loaded.refusal);
 
-  if (served === undefined) {
-    process.stderr.write(`perennial worker: no Perennial 'app' export found in ${modulePath}\n`);
+      return CONFIG_INVALID_EXIT_STATUS;
+    case "NO_CREATE_RESULT":
+      process.stderr.write(`perennial worker: ${noCreateResultText(loaded.returned)}\n`);
 
-    return WORKER_CONFIG_MISSING_EXIT_STATUS;
+      return CONFIG_INVALID_EXIT_STATUS;
+    case "DEFINITIONS":
+    case "NONE":
+      process.stderr.write(`perennial worker: no Perennial 'app' export found in ${modulePath}\n`);
+
+      return WORKER_CONFIG_MISSING_EXIT_STATUS;
+    default:
+      return loaded satisfies never;
   }
+}
 
-  const { app } = served;
+async function serveApp(app: Perennial): Promise<number | CommandEnd> {
   const listenedBefore = moduleListensToStopSignals();
   const result = await app.serve();
 
