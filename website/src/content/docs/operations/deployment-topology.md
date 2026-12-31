@@ -46,7 +46,7 @@ With no caller transaction, the send comes after the commit. If the process dies
 
 The core of Perennial opens the connections of a process. The settings are on [Database Config](/perennial/configuration/broker-config/). For a transaction pooler, `Database(pooler_session_url=...)` names the direct URL for the work that needs a session. See [PgBouncer](/perennial/troubleshooting/pgbouncer/). For the rights that the role of a worker needs, see [Rights of the Database Role](/perennial/configuration/broker-config/#rights-of-the-database-role).
 
-Each connection that keeps its session holds prepared statements in its server process: up to 8 MB for one connection. Count this memory for each connection of each pool when you size the server. See [Prepared Statements of a Connection](/perennial/internals/performance/#prepared-statements-of-a-connection).
+Each connection that keeps its session costs memory in its server process: a session of a child process had about 9 MB of private memory on PostgreSQL 18, with 8 child processes and 96 open runs. Its prepared statements are a part of it. Count this memory for each connection of each pool when you size the server. See [Prepared Statements of a Connection](/perennial/internals/performance/#prepared-statements-of-a-connection).
 
 ## Dedicated Instance and Durability
 
