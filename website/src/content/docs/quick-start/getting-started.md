@@ -19,7 +19,7 @@ This page builds a program with one task. The program has three files. `tasks.py
 ## Install
 
 ```bash
-uv add "perennial-engine~=0.9.0"
+uv add "perennial-engine~=0.10.0"
 ```
 
 The range takes each patch release of 0.9 and no other minor release. A minor release can break your code. See [Versions and Breaking Changes](/perennial/operations/versions-and-breaking-changes/).

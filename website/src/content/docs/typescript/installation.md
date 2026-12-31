@@ -29,7 +29,7 @@ bun add perennial-engine
 npm install perennial-engine
 ```
 
-Then pin the minor line in `package.json`: `"perennial-engine": "~0.9.0"`. A minor release can break your code. See [Versions and Breaking Changes](/perennial/operations/versions-and-breaking-changes/).
+Then pin the minor line in `package.json`: `"perennial-engine": "~0.10.0"`. A minor release can break your code. See [Versions and Breaking Changes](/perennial/operations/versions-and-breaking-changes/).
 
 The package is ES modules only. Its one entry point is `perennial`. The `exports` map allows no other import path. The package declares its `bin`: `perennial`, the command of [CLI Reference](/perennial/typescript/cli/).
 

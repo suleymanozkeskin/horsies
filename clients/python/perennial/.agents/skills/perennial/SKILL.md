@@ -161,6 +161,7 @@ Pass the decorated function to a call (`app.send(greet, ...)`), and list the sam
 ## Rules for code that you write
 
 - Give each task one job and a typed input. Pass an outside system the `attempt.operation_key` as its idempotency key: it is the same in every attempt of the run and in every rerun of it.
+- A lost worker ends its running attempts as failed: by default no body runs again. A retry policy opts in with `PROCESS_LOSS_CODES`. See `tasks.md`, `When a Worker Is Lost`.
 - Write a declared error for every failure that the caller must branch on. Do not raise it.
 - Use `send_keyed(..., key=Once(...))` when a caller can repeat a request. The key makes the second call return the first run.
 - Never call `send` again after a `MaybeSent`. Call `app.repeat(maybe)`.
@@ -179,6 +180,7 @@ Pass the decorated function to a call (`app.send(greet, ...)`), and list the sam
 - A stored value is read strictly. Add a field with a default. Never rename a stored field, a task name, a signal name or a declared error code.
 - Set `idle_in_transaction_session_timeout` above 0 and below the wake-up time limit. PostgreSQL has 0 by default. The live check reports 0 as a problem and `perennial check --live` exits 8.
 - Start a worker with the same `Definitions` before any sender. The worker installs the schema and registers the definitions. Its database role needs `CREATE` on the database, and every worker uses that same role. A send before that gives `NotSent(DeployError)` with `DATABASE_SCHEMA_OBJECT_MISSING`, `TASK_NOT_REGISTERED` or `RETENTION_CLASS_NOT_REGISTERED`. A send while the first worker still makes its id ranges gives `NotSent(TransientError)` with `ID_RANGE_NOT_OPEN`: repeat it later.
+- 0.10.0 needs a new database. A worker or an app refuses a database that 0.9.0 installed (`DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`), and nothing changes in it.
 - One database serves one client family (`DATABASE_OF_OTHER_CLIENT_FAMILY`). A client whose clock differs from the database clock by more than 5 minutes is refused (`CLIENT_CLOCK_SKEW_TOO_LARGE`).
 - A transaction pooler is not usable for listeners. Give `Database(pooler_session_url=...)` a direct session URL.
 - The full reference is at https://suleymanozkeskin.github.io/perennial/. Run `perennial get-docs` to download the docs of the installed version. Run `perennial skills install --target DIR` to copy these skill files to the skills folder of your agent tool.

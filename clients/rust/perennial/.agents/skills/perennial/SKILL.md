@@ -94,6 +94,7 @@ pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
 
 `Client::create` does no I/O. It gives `Ok(client)`, or `Err(InvalidConfig)` with every problem at once.
 A worker installs the schema and registers the definitions when it starts. Its database role needs `CREATE` on the database, and every worker uses that same role. Start a worker with the same `Definitions` before the first send. A send before that gives `NotSent` with a `DeployError`: `DATABASE_SCHEMA_OBJECT_MISSING`, `TASK_NOT_REGISTERED` or `RETENTION_CLASS_NOT_REGISTERED`. A send while the first worker still makes its id ranges gives a `TransientError` with `ID_RANGE_NOT_OPEN`: repeat it later.
+0.10.0 needs a new database. A worker or an app refuses a database that 0.9.0 installed (`DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`), and nothing changes in it.
 The app is ready for sends when `app.ops().health()` has the worker with its snapshot (`WorkerEntry::Reported`) and its check `FutureIdRanges` passes. Before a worker has registered its definitions, that check passes too, with 0 classes.
 
 A Rust program is its own binary. Its `main` builds the app and starts it.
@@ -248,7 +249,7 @@ Make a call from the definition type (`app.send(Greet::call(input))`), and list 
 
 ```toml
 [dependencies]
-perennial-engine = { version = "0.9", features = ["tokio-postgres"] }
+perennial-engine = { version = "~0.10.0", features = ["tokio-postgres"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 serde = { version = "1", features = ["derive"] }
 # A schedule names a time zone and a time. Neither crate is re-exported. Use the same minor as perennial.
@@ -267,6 +268,7 @@ Add `clippy::unused_result_ok` to the clippy lints of CI: it finds `.ok()` on a 
 ## Rules for code that you write
 
 - Give each task one job and a typed input. Pass an outside system `attempt.operation_key()` as its idempotency key: it is the same in every attempt of the run and in every rerun of it.
+- A lost worker ends its running attempts as failed: by default no body runs again. A retry policy opts in with `PROCESS_LOSS_CODES`. See `tasks.md`, `When a Worker Is Lost`.
 - Write a declared error variant for every failure that the caller must branch on. Return it with `.into()`. Do not panic for it.
 - Use `app.send_keyed(call, Once::keep(..))` when a caller can repeat a request. The key makes the second call return the first run.
 - Never call `send` again after a `MaybeSent`. Call `app.repeat(maybe)`.

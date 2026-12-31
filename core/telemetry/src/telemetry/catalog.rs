@@ -956,7 +956,7 @@ static FEED_SEQUENCER_STALLED_FOR: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Seconds,
     recorder: Recorder::Worker,
-    help: "Time since the oldest pending feed group last changed while groups wait to be sequenced; 0 when none waits or the oldest one moved at the last read.",
+    help: "Time that a feed group has waited to be sequenced at least, as the reads of this worker saw it; 0 when none waits.",
     labels: &[],
 };
 

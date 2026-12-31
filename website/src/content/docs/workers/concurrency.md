@@ -1,7 +1,7 @@
 ---
 title: Concurrency
 section: shared
-summary: The four limits on how much work runs at once in Perennial 0.9.0 (seats, a queue cap, a cluster cap and a run limit), how each is declared, how they combine, and the operator calls that change them.
+summary: The four limits on how much work runs at once in Perennial (seats, a queue cap, a cluster cap and a run limit), how each is declared, how they combine, and the operator calls that change them.
 related: [worker-architecture, execution-modes, ../concepts/queue-modes, ../quick-start/running-a-worker]
 tags: [workers, concurrency, queues, cap, run limit, seats, priority]
 ---

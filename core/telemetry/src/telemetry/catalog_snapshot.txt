@@ -291,7 +291,7 @@ perennial.feed.sequencer.stalled_for
   kind: gauge
   unit: s
   recorder: worker
-  help: Time since the oldest pending feed group last changed while groups wait to be sequenced; 0 when none waits or the oldest one moved at the last read.
+  help: Time that a feed group has waited to be sequenced at least, as the reads of this worker saw it; 0 when none waits.
 perennial.feed.pending.groups
   prometheus: perennial_feed_pending_groups
   kind: gauge

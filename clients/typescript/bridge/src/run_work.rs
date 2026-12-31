@@ -43,7 +43,9 @@ use napi::bindgen_prelude::{BigInt, FnArgs, FromNapiValue, Function, ToNapiValue
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi::Status;
 use napi_derive::napi;
-use perennial_core::host::{current_run, HostWork, HostWorkRefused, RunHandle, MAX_RUN_WORK};
+use perennial_core::host::{
+    current_run, run_cancel_signal, HostWork, HostWorkRefused, RunHandle, MAX_RUN_WORK,
+};
 use tokio::sync::oneshot;
 
 use crate::call::callback::{AnswerWait, CallbackFailure, JsCallback, LeftCall};
@@ -302,8 +304,12 @@ where
 {
     let work = BodyWork::of_current_run(name).map_err(NoBodyAnswer::NotStarted)?;
     let token = work.as_ref().map(BodyWork::token);
+    // Outside a run (a stand-in of a test) no time limit runs.
+    let host_wait = run_cancel_signal()
+        .ok()
+        .map(|signal| signal.waits_for_its_host());
     let call = dispatcher
-        .start_call(invocation(token))
+        .start_call_of(invocation(token), host_wait)
         .map_err(NoBodyAnswer::CallFailed)?;
     BodyCall {
         open: Some((call, work)),

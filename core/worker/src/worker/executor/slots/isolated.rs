@@ -2006,6 +2006,7 @@ async fn end_after_stop(
                     | ChildFrame::EndProgress(_)
                     | ChildFrame::IsolatedEndPath(_)
                     | ChildFrame::HostSeat(_)
+                    | ChildFrame::DeadlineMoved(_)
                     | ChildFrame::LoopBlocked(_)
                     | ChildFrame::HandlerStats(_)
                     | ChildFrame::NoticeEvents(_)

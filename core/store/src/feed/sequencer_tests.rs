@@ -5,9 +5,11 @@
 use chrono::Utc;
 use uuid::Uuid;
 
+use super::health::read_pending;
 use super::sequencer::{
-    sequence_once, sequence_until_idle, GroupsLeft, IdleStop, SequenceBatch, SequenceScope,
-    SequencerAnswer, SequencerAnswerOutsideCatalog, SequencerError, SequencerOutcome,
+    claim_whole_look, sequence_once, sequence_until_idle, summarise_pages, GroupsLeft, IdleStop,
+    PageSummary, SequenceBatch, SequenceScope, SequencerAnswer, SequencerAnswerOutsideCatalog,
+    SequencerError, SequencerOutcome, WholeLookClaim,
 };
 use super::support::{
     counter_next_position, event_of, feed_fixture, pending_groups, sequenced_groups, write_group,
@@ -17,6 +19,7 @@ use crate::history::ddl::runtime_names::feed_leaf_name;
 use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::queue_plans::PLANNERS;
 use perennial_core_db::db::KEPT_SESSION_SETUP_SQL;
+use perennial_core_model::core::defaults::FEED_WHOLE_TABLE_INTERVAL_SECS;
 use perennial_core_model::events::feed_codes::FeedEventKind;
 
 async fn write_n_groups(client: &tokio_postgres::Client, count: usize) {
@@ -57,36 +60,36 @@ fn a_batch_halves_to_one_and_doubles_to_the_design_maximum() {
 #[test]
 fn every_answer_of_the_sequence_function_is_one_closed_outcome() {
     assert_eq!(
-        SequencerAnswer::from_stored(-2, false),
+        SequencerAnswer::from_stored(-2, 0),
         Ok(SequencerAnswer::CounterRowMissing)
     );
     assert_eq!(
-        SequencerAnswer::from_stored(-1, false),
+        SequencerAnswer::from_stored(-1, 0),
         Ok(SequencerAnswer::AnotherSequencerRuns)
     );
     assert_eq!(
-        SequencerAnswer::from_stored(0, false),
+        SequencerAnswer::from_stored(0, 0),
         Ok(SequencerAnswer::NothingPending)
     );
     assert_eq!(
-        SequencerAnswer::from_stored(0, true),
+        SequencerAnswer::from_stored(0, 1),
         Err(SequencerAnswerOutsideCatalog {
             answer: 0,
-            rows_left: true
+            groups_left: 1
         })
     );
     assert_eq!(
-        SequencerAnswer::from_stored(7, true),
+        SequencerAnswer::from_stored(7, 1),
         Ok(SequencerAnswer::Moved {
             groups: 7,
-            left: GroupsLeft::Possible
+            left: GroupsLeft::AfterItsPlace
         })
     );
     assert_eq!(
-        SequencerAnswer::from_stored(-3, false),
+        SequencerAnswer::from_stored(-3, 0),
         Err(SequencerAnswerOutsideCatalog {
             answer: -3,
-            rows_left: false
+            groups_left: 0
         })
     );
 }
@@ -196,7 +199,7 @@ async fn with_no_counter_row_every_pending_group_stays_pending_and_the_row_makes
     assert!(sequenced_groups(&observer).await.is_empty());
     observer
         .batch_execute(
-            "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below, pending_from, open_xact_ids) VALUES (1, 1, 0, '{}')",
+            "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below, pending_from, open_xact_ids, whole_look_at) VALUES (1, 1, 0, '{}', '-infinity')",
         )
         .await
         .expect("seed the counter row");
@@ -375,7 +378,7 @@ async fn a_batch_takes_whole_writing_transactions_oldest_first_and_their_groups_
         SequencerOutcome::Moved {
             groups: 4,
             last_position: 4,
-            left: GroupsLeft::Possible
+            left: GroupsLeft::AfterItsPlace
         },
         "2 transactions, 2 groups each"
     );
@@ -485,7 +488,7 @@ async fn pages_read(session: &tokio_postgres::Client) -> i64 {
 }
 
 /// A pass and a look begin after the moved groups: the pages that hold only their dead rows
-/// are not read, whatever scans the session allows.
+/// are not read after a summary, with no vacuum, whatever scans the session allows.
 #[tokio::test]
 async fn a_pass_and_a_look_skip_the_pages_of_the_moved_groups() {
     let fx = feed_fixture().await;
@@ -493,9 +496,10 @@ async fn a_pass_and_a_look_skip_the_pages_of_the_moved_groups() {
     writer
         .batch_execute(&format!(
             "ALTER TABLE perennial.perennial_feed_pending SET (autovacuum_enabled = off); \
+             UPDATE perennial.perennial_feed_counter SET pending_from = pending_from - 60000; \
              INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
-             SELECT pg_current_xact_id()::text::bigint, g, 1, decode(repeat('00', 58), 'hex') \
-             FROM generate_series(1, {MOVED_GROUPS}) g"
+             SELECT pending_from + g, g, 1, decode(repeat('00', 58), 'hex') \
+             FROM generate_series(1, {MOVED_GROUPS}) g, perennial.perennial_feed_counter"
         ))
         .await
         .expect("write many groups");
@@ -512,10 +516,8 @@ async fn a_pass_and_a_look_skip_the_pages_of_the_moved_groups() {
         matches!(moved, SequencerOutcome::Moved { groups: 20_000, .. }),
         "{moved:?}"
     );
-    writer
-        .batch_execute("SELECT brin_summarize_new_values('perennial.perennial_feed_pending_pages')")
-        .await
-        .expect("summarise the pages, as vacuum does");
+    let summary = summarise_pages(&fx.core, StatementLog::Off).await;
+    assert_eq!(summary.expect("summarise the pages"), PageSummary::Made);
     write_n_groups(&writer, 3).await;
     let pages: i64 = writer
         .query_one(
@@ -543,7 +545,7 @@ async fn a_pass_and_a_look_skip_the_pages_of_the_moved_groups() {
             .expect("begin in a session of the core");
         let look = session
             .query_one(
-                "SELECT groups FROM perennial.perennial_feed_waiting(100000)",
+                "SELECT groups FROM perennial.perennial_feed_waiting(100000, 60)",
                 &[],
             )
             .await
@@ -551,7 +553,7 @@ async fn a_pass_and_a_look_skip_the_pages_of_the_moved_groups() {
         let by_the_look = pages_read(&session).await;
         let pass = session
             .query_one(
-                "SELECT moved, rows_left FROM perennial.perennial_feed_sequence(100000, 1000000, false)",
+                "SELECT moved, groups_left FROM perennial.perennial_feed_sequence(100000, 1000000, false)",
                 &[],
             )
             .await
@@ -559,7 +561,11 @@ async fn a_pass_and_a_look_skip_the_pages_of_the_moved_groups() {
         let by_the_pass = pages_read(&session).await - by_the_look;
         session.batch_execute("ROLLBACK").await.expect("roll back");
         assert_eq!(look.get::<_, i64>(0), 3, "{planner}");
-        assert_eq!((pass.get(0), pass.get(1)), (3, false), "{planner}");
+        assert_eq!(
+            (pass.get::<_, i32>(0), pass.get::<_, i16>(1)),
+            (3, 0),
+            "{planner}"
+        );
         // A summary stands for 8 pages, and the look reads the table three times at most.
         assert!(
             by_the_look <= 40 && by_the_pass <= 60,
@@ -637,6 +643,249 @@ async fn an_open_transaction_does_not_hold_back_groups_far_above_its_id() {
     assert_eq!(late.groups_moved, 1);
 }
 
+/// The positions and the transactions of the feed, in the order of the positions.
+async fn moved_transactions(client: &tokio_postgres::Client) -> Vec<i64> {
+    let groups = sequenced_groups(client).await;
+    let positions: Vec<i64> = groups.iter().map(|(position, _, _)| *position).collect();
+    let dense: Vec<i64> = (1..).take(groups.len()).collect();
+    assert_eq!(positions, dense, "each group has one position");
+    groups.iter().map(|(_, xact_id, _)| *xact_id).collect()
+}
+
+/// A bound that cuts between two transactions that were open at the last pass: the second one
+/// stays remembered, and moves with the next pass.
+#[tokio::test]
+async fn a_batch_that_ends_among_the_open_transactions_leaves_the_others_for_the_next_pass() {
+    let fx = feed_fixture().await;
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let mut first = crate::test_support::connect(fx.pool.url()).await;
+    let mut second = crate::test_support::connect(fx.pool.url()).await;
+    let first_open = first.transaction().await.expect("begin");
+    let event = || event_of(FeedEventKind::TaskRunSent, Uuid::new_v4(), Utc::now());
+    write_group(&first_open, &[event()]).await;
+    let second_open = second.transaction().await.expect("begin");
+    write_group(&second_open, &[event()]).await;
+    write_n_groups(&observer, 1).await;
+    let all = SequenceBatch::DESIGN;
+    let one = SequenceBatch::new(1).expect("a batch of 1");
+    let mut moved = Vec::new();
+    let mut pass = async |batch| {
+        let scope = SequenceScope::FromTheLastPass;
+        let outcome = sequence_once(&fx.core, StatementLog::Off, batch, scope, None)
+            .await
+            .expect("the sequencer");
+        match outcome {
+            SequencerOutcome::Moved { groups, .. } => moved.push(groups),
+            SequencerOutcome::NothingPending
+            | SequencerOutcome::AnotherSequencerRuns
+            | SequencerOutcome::CounterRowMissing => panic!("a pass moved nothing: {outcome:?}"),
+        }
+    };
+    pass(all).await;
+    first_open.commit().await.expect("commit");
+    second_open.commit().await.expect("commit");
+    write_n_groups(&observer, 1).await;
+    for _ in 0..3 {
+        pass(one).await;
+    }
+    assert_eq!(moved, [1, 1, 1, 1]);
+    assert_eq!(pending_groups(&observer).await, 0);
+    let order = moved_transactions(&observer).await;
+    assert!(
+        order[1] < order[2] && order[2] < order[0] && order[0] < order[3],
+        "{order:?}"
+    );
+}
+
+/// The number of workers does not change how often the whole table is read: of the claims at one
+/// moment, one is given, and none while a sequencer runs.
+#[tokio::test]
+async fn one_claim_of_the_cluster_gets_the_whole_look_of_an_interval() {
+    let fx = feed_fixture().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let claim = || claim_whole_look(&fx.core, StatementLog::Off);
+    client
+        .batch_execute("BEGIN; SELECT pg_advisory_xact_lock(1213354831, 0)")
+        .await
+        .expect("hold the lock of the sequencer");
+    assert_eq!(claim().await.expect("claim"), WholeLookClaim::NotGiven);
+    client.batch_execute("ROLLBACK").await.expect("release");
+    let due = async || {
+        let pending = read_pending(&fx.core, StatementLog::Off).await;
+        pending.expect("look").whole_look_due
+    };
+    assert!(due().await, "no look was made yet");
+    let mut given = 0;
+    for _ in 0..5 {
+        match claim().await.expect("claim") {
+            WholeLookClaim::Given => given += 1,
+            WholeLookClaim::NotGiven => {}
+        }
+    }
+    assert_eq!((given, due().await), (1, false));
+    client
+        .batch_execute(&format!(
+            "UPDATE perennial.perennial_feed_counter \
+             SET whole_look_at = whole_look_at - interval '{FEED_WHOLE_TABLE_INTERVAL_SECS} s'"
+        ))
+        .await
+        .expect("let the interval pass");
+    assert!(due().await);
+    assert_eq!(claim().await.expect("claim"), WholeLookClaim::Given);
+}
+
+/// The dump of a server with higher transaction ids holds more groups than a pass takes: each
+/// pass over the whole table asks for the next one, until all have moved.
+#[tokio::test]
+async fn the_groups_of_a_dump_move_with_passes_over_the_whole_table_one_after_the_other() {
+    let fx = feed_fixture().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    client
+        .batch_execute(
+            "INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
+             SELECT 5000000000 + g, g, 1, decode(repeat('00', 58), 'hex') FROM generate_series(1, 5) g; \
+             UPDATE perennial.perennial_feed_counter SET pending_from = 5000000001",
+        )
+        .await
+        .expect("the rows of the dump");
+    let batch = SequenceBatch::new(2).expect("a batch of 2");
+    let mut answers = Vec::new();
+    for _ in 0..3 {
+        let scope = SequenceScope::WholeTable;
+        match sequence_once(&fx.core, StatementLog::Off, batch, scope, None)
+            .await
+            .expect("the sequencer")
+        {
+            SequencerOutcome::Moved { groups, left, .. } => answers.push((groups, left)),
+            other @ (SequencerOutcome::NothingPending
+            | SequencerOutcome::AnotherSequencerRuns
+            | SequencerOutcome::CounterRowMissing) => panic!("a pass moved nothing: {other:?}"),
+        }
+    }
+    let more = GroupsLeft::WithIdsOfAnotherServer;
+    assert_eq!(answers, [(2, more), (2, more), (1, GroupsLeft::None)]);
+    write_n_groups(&client, 1).await;
+    let new = sequence_until_idle(&fx.core, StatementLog::Off, batch, None)
+        .await
+        .expect("sequence a group of this server");
+    assert_eq!(new.groups_moved, 1);
+}
+
+/// The index holds the transaction id in steps of 8,192. A pass that begins or ends beside the
+/// border of a step takes exactly the groups from its place on, also on pages with a summary.
+#[tokio::test]
+async fn a_pass_takes_the_groups_beside_a_border_of_the_index_exactly() {
+    const STEP: i64 = 8_192;
+    let fx = feed_fixture().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let beside_borders: Vec<i64> = (1..=3)
+        .flat_map(|step| [step * STEP - 1, step * STEP, step * STEP + 1])
+        .collect();
+    for place in &beside_borders {
+        client
+            .batch_execute(
+                "TRUNCATE perennial.perennial_feed_pending; \
+                 TRUNCATE perennial.perennial_feed_events",
+            )
+            .await
+            .expect("begin with no group");
+        client
+            .execute(
+                "INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
+                 SELECT id, id, 1, decode(repeat('00', 58), 'hex') FROM unnest($1::bigint[]) id",
+                &[&beside_borders],
+            )
+            .await
+            .expect("write the groups");
+        client
+            .execute(
+                "SELECT brin_summarize_new_values('perennial.perennial_feed_pending_pages')",
+                &[],
+            )
+            .await
+            .expect("summarise the pages");
+        // The first group was open at the last pass.
+        let open = vec![beside_borders[0]];
+        client
+            .execute(
+                "UPDATE perennial.perennial_feed_counter \
+                 SET next_position = 1, pending_from = $1, open_xact_ids = $2",
+                &[place, &open],
+            )
+            .await
+            .expect("set the place");
+        let _moved = client
+            .query_one(
+                "SELECT moved FROM perennial.perennial_feed_sequence(100000, 1000000, false)",
+                &[],
+            )
+            .await
+            .expect("sequence");
+        let expected: Vec<i64> = beside_borders
+            .iter()
+            .copied()
+            .filter(|id| id >= place || open.contains(id))
+            .collect();
+        assert_eq!(
+            moved_transactions(&client).await,
+            expected,
+            "from the place {place}"
+        );
+    }
+}
+
+/// A vacuum holds this lock on its table. The summary gives up at once and does not wait: a
+/// session that waits for an autovacuum makes PostgreSQL cancel it.
+#[tokio::test]
+async fn a_summary_gives_up_while_a_vacuum_holds_its_lock_and_is_made_after_it() {
+    let fx = feed_fixture().await;
+    let vacuum = crate::test_support::connect(fx.pool.url()).await;
+    vacuum
+        .batch_execute(
+            "BEGIN; LOCK TABLE perennial.perennial_feed_pending IN SHARE UPDATE EXCLUSIVE MODE",
+        )
+        .await
+        .expect("take the lock of a vacuum");
+    // The lock is never released while the call runs, so an answer proves that it did not wait.
+    let beside = summarise_pages(&fx.core, StatementLog::Off).await;
+    assert_eq!(beside.expect("an answer"), PageSummary::LockHeld);
+    vacuum.batch_execute("ROLLBACK").await.expect("end it");
+    let after = summarise_pages(&fx.core, StatementLog::Off).await;
+    assert_eq!(after.expect("an answer"), PageSummary::Made);
+}
+
+/// The summary has the rights of its caller, and only the owner of the index has the right for it.
+/// The workers connect as that owner. A change of the function that gives it to others fails here.
+#[tokio::test]
+async fn a_role_that_does_not_own_the_schema_cannot_summarise_its_pages() {
+    let fx = feed_fixture().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    // A role belongs to the whole server: each one has a name of its own, and goes with the
+    // rollback.
+    let role = format!("feed_outsider_{}", Uuid::new_v4().simple());
+    let may_enter = format!("GRANT USAGE ON SCHEMA perennial TO {role}");
+    let may_read = format!("{may_enter}; GRANT SELECT ON ALL TABLES IN SCHEMA perennial TO {role}");
+    let may_write = format!("{may_enter}; GRANT ALL ON ALL TABLES IN SCHEMA perennial TO {role}");
+    for grants in [String::new(), may_read, may_write] {
+        client
+            .batch_execute(&format!(
+                "BEGIN; CREATE ROLE {role}; {grants}; SET LOCAL ROLE {role}"
+            ))
+            .await
+            .expect("take the role");
+        let refused = client
+            .query_one("SELECT perennial.perennial_feed_summarise_pages()", &[])
+            .await
+            .expect_err("only the owner may summarise");
+        assert_eq!(
+            refused.code().map(tokio_postgres::error::SqlState::code),
+            Some("42501"),
+            "{grants}: {refused:?}"
+        );
+        client.batch_execute("ROLLBACK").await.expect("end it");
+    }
+}
+
 /// The bytes end a pass between two transactions, and one transaction moves with any bound.
 #[tokio::test]
 async fn a_pass_ends_after_the_transaction_that_reaches_its_bytes() {
@@ -655,14 +904,14 @@ async fn a_pass_ends_after_the_transaction_that_reaches_its_bytes() {
     for bound in [bytes / 4 + 1, 1, bytes] {
         let row = client
             .query_one(
-                "SELECT moved, rows_left FROM perennial.perennial_feed_sequence(100, $1, false)",
+                "SELECT moved, groups_left FROM perennial.perennial_feed_sequence(100, $1, false)",
                 &[&bound],
             )
             .await
             .expect("sequence");
-        answers.push((row.get::<_, i32>(0), row.get::<_, bool>(1)));
+        answers.push((row.get::<_, i32>(0), row.get::<_, i16>(1)));
     }
-    assert_eq!(answers, [(2, true), (1, true), (1, false)]);
+    assert_eq!(answers, [(2, 1), (1, 1), (1, 0)]);
 }
 
 /// A database that was restored on a server with lower transaction ids: a new group stands

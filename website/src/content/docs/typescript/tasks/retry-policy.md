@@ -255,7 +255,7 @@ no_retry: ended on the first error | attempts: 1
 |-------|---------|
 | A value of `defineError(...)` | The declared error that the body returns with `err(...)`. The task must list it in `errors`. |
 | A code text such as `"UNHANDLED_EXCEPTION"` or `"TASK_TIMEOUT"` | An attempt that ends with that Perennial code. |
-| `...PROCESS_LOSS_CODES` | An attempt that was lost with its process and that did not cause the loss. The [failure codes](/perennial/typescript/tasks/errors/#failure-codes-builtincode) name each code of the set. |
+| `...PROCESS_LOSS_CODES` | An attempt that was lost with its process and that did not cause the loss. See [When a Worker Is Lost](#when-a-worker-is-lost). |
 | `...TIMEOUT_CODES` | An attempt that ran longer than its `timeout`: `TASK_TIMEOUT` and `TASK_STUCK`. |
 
 A body on a shared seat that does not stop after its timeout ends with `TASK_STUCK`, not with `TASK_TIMEOUT`. So a policy with `on: ["TASK_TIMEOUT"]` alone does not retry it. Write `on: [...TIMEOUT_CODES]` to retry after every timeout. The retry of a stuck attempt runs in an isolated child process. A worker with no `isolated` group starts one for it, in the place of one shared seat.
@@ -268,6 +268,40 @@ A body that returned does not run again after a timeout code. When the work of P
 
 - A policy that names `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `TASK_RUN_BEGIN_REFUSED`, `RESULT_TOO_LARGE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` or `SIGNAL_WAIT_TIMED_OUT` (`RETRY_CODE_NOT_DECLARED_BY_TASK`). A task retry policy never retries these ends. The type of `on`, `RetryableBuiltInCode`, leaves these codes out, so the type check refuses such a policy first.
 - A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` without every code of `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
+
+## When a Worker Is Lost
+
+By default, a body does not run again when its worker or its child process is lost, for example in a deploy without a drain: the attempt fails, and the run ends as failed. Perennial cannot know whether the body already had its outside effect. [When a Worker Is Lost](/perennial/tasks/retry-policy/#when-a-worker-is-lost) says why, names each code with the time when it comes, and says how to deploy without failed attempts.
+
+To run the body again, name `PROCESS_LOSS_CODES`, and give each outside effect the [operation key](/perennial/concepts/fencing-token/#the-operation-key) of the attempt:
+
+```ts title="charge_order.ts"
+import { defineTask, Duration, h, implement, ok, PROCESS_LOSS_CODES, Retry, type TaskResult } from "perennial-engine";
+
+export const chargeOrder = defineTask({
+  name: "charge_order",
+  input: h.object({ orderId: h.string() }),
+  output: h.string(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(30),
+  retry: Retry.exponential({
+    maxAttempts: 5,
+    base: Duration.seconds(2),
+    maxDelay: Duration.minutes(1),
+    jitterPct: 20,
+    on: [...PROCESS_LOSS_CODES],
+  }),
+});
+
+export const chargeOrderBody = implement(chargeOrder, async (attempt, input): Promise<TaskResult<string>> => {
+  const answer = await fetch(process.env["PAYMENT_URL"] ?? "http://localhost:8080/charges", {
+    method: "POST",
+    headers: { "content-type": "application/json", "idempotency-key": attempt.operationKey },
+    body: JSON.stringify({ orderId: input.orderId }),
+  });
+  return ok(await answer.text());
+});
+```
 
 ## A Retried Body Must Be Safe to Run Again
 
