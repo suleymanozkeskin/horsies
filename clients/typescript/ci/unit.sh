@@ -123,8 +123,36 @@ bun check
 print_step_title "Lint with Oxlint"
 bun run lint
 
+# Runs each Bun test file in its own process and verifies that it passed at
+# least one test (`bun test` exits 0 when a file registers no test).
+run_bun_test_files() {
+  local test_files test_file output_file status
+  test_files="$(find ./tests/unit ./tests/typing ./tests/lint ./tests/packages ./tests/docs-check -type f -name '*.test.ts' | LC_ALL=C sort)"
+  if [[ -z "$test_files" ]]; then
+    printf 'error: no test file found under tests/{unit,typing,lint,packages,docs-check}\n' >&2
+    return 1
+  fi
+  output_file="$(mktemp)"
+  while IFS= read -r test_file; do
+    status=0
+    bun test --tsconfig-override ./tests/tsconfig.json "$test_file" >"$output_file" 2>&1 || status=$?
+    cat "$output_file"
+    if ((status != 0)); then
+      rm -f "$output_file"
+      return "$status"
+    fi
+    # `bun test` writes ` 3 pass` when tests pass (see ci/native_tests.sh).
+    if ! grep -qE '^ [1-9][0-9]* pass$' "$output_file"; then
+      printf 'error: %s passed no test\n' "$test_file" >&2
+      rm -f "$output_file"
+      return 1
+    fi
+  done <<<"$test_files"
+  rm -f "$output_file"
+}
+
 print_step_title "Run the unit, typing, lint, package tool, and docs check tests with bun test"
-bun test --tsconfig-override ./tests/tsconfig.json tests/unit tests/typing tests/lint tests/packages tests/docs-check
+run_bun_test_files
 
 # Every TypeScript block of the docs pages and the skill files compiles against the
 # client's source with tsc of TypeScript 7 and tsc of TypeScript 6.0. A block that

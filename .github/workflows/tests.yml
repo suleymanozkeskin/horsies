@@ -257,6 +257,7 @@ jobs:
           .github/scripts/test_landing_plan.py
           .github/scripts/test_core_crates.py
           .github/scripts/test_core_layout.py
+          .github/scripts/test_bun_zero_tests_guard.py
           .github/scripts/test_steps_fail_through_a_pipe.py
           .github/scripts/test_rust_test_names.py
           .github/scripts/test_sync_model_scripts.py
