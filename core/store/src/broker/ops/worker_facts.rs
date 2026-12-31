@@ -229,9 +229,9 @@ static READ_WORKER_FACTS: TypedStatement = TypedStatement::new(
          s.child_pids, s.child_modes, s.child_states, s.child_occupants, s.child_stuck, \
          s.child_drain_started_at, s.child_drain_deadline, s.hostname, s.profile_name, \
          s.app_databases_without_listen, s.app_databases_without_listen_since, \
-         coalesce((SELECT array_agg(q.name ORDER BY q.name) FROM perennial.perennial_queues q \
+         coalesce((SELECT pg_catalog.array_agg(q.name ORDER BY q.name) FROM perennial.perennial_queues q \
                    WHERE q.queue_id = ANY (s.queue_ids)), ARRAY[]::text[]) AS queue_names, \
-         coalesce((SELECT array_agg(t.name ORDER BY t.name) FROM perennial.perennial_task_names t \
+         coalesce((SELECT pg_catalog.array_agg(t.name ORDER BY t.name) FROM perennial.perennial_task_names t \
                    WHERE t.task_name_id = ANY (s.tasks_without_body)), ARRAY[]::text[]) \
              AS task_names_without_body \
      FROM perennial.perennial_workers w \

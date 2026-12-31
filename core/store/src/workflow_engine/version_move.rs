@@ -504,7 +504,7 @@ async fn swap_pending_version_in(
         "UPDATE perennial.{} SET pending_version_id = $4 \
          WHERE id = $1 AND retention_class_id = $2 AND state = $3 \
            AND pending_version_id IS NOT DISTINCT FROM $5 \
-         RETURNING nextval('perennial.perennial_workflow_run_event_seq') AS event_seq",
+         RETURNING pg_catalog.nextval('perennial.perennial_workflow_run_event_seq'::regclass) AS event_seq",
         target.leaves.run
     );
     let state = target.standing.state().to_db_code();
@@ -700,12 +700,12 @@ pub async fn insert_version_move_event_in(
         "WITH ev AS ( \
              INSERT INTO perennial.{events_leaf} ( \
                  workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data \
-             ) VALUES ($1, nextval('perennial.perennial_workflow_run_event_seq'), $6, NULL, \
+             ) VALUES ($1, pg_catalog.nextval('perennial.perennial_workflow_run_event_seq'::regclass), $6, NULL, \
                        $2, $3, $4, $5) \
              RETURNING workflow_run_id, seq, at, step_seq, kind, code, data \
          ) \
          INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
-         SELECT pg_current_xact_id()::text::bigint, nextval('perennial.perennial_feed_pending_seq'), \
+         SELECT pg_current_xact_id()::text::bigint, pg_catalog.nextval('perennial.perennial_feed_pending_seq'::regclass), \
                 1::smallint, \
                 perennial.perennial_feed_event(8::smallint, ev.workflow_run_id, NULL::uuid, ev.kind, ev.code, \
                                    ev.seq, ev.at, \

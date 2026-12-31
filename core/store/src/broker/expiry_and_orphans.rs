@@ -86,7 +86,7 @@ static ACQUIRE_WORKFLOW_SHARED_LOCKS: TypedStatement = TypedStatement::new(
     "expiry_acquire_workflow_shared_locks",
     "WITH sorted AS MATERIALIZED ( \
          SELECT DISTINCT k \
-         FROM unnest($2::integer[]) AS u(k) \
+         FROM pg_catalog.unnest($2::integer[]) AS u(k) \
          ORDER BY k \
      ) \
      SELECT pg_advisory_xact_lock_shared($1, k) FROM sorted",

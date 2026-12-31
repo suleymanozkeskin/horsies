@@ -122,7 +122,7 @@ macro_rules! workflow_version_select {
                  l.key_field AS run_limit_key_field, \
                  r.route_id, \
                  wv.run_deadline_kind, \
-                 (EXTRACT(EPOCH FROM wv.run_deadline_length) * 1000000)::int8 AS run_deadline_micros \
+                 (EXTRACT(EPOCH FROM wv.run_deadline_length) * 1000000::numeric)::int8 AS run_deadline_micros \
              FROM perennial.perennial_workflows w \
              JOIN perennial.perennial_workflow_versions wv ON wv.workflow_id = w.workflow_id \
              LEFT JOIN perennial.perennial_run_limits l ON l.run_limit_id = wv.run_limit_id \
@@ -154,7 +154,7 @@ static ACQUIRE_ROOT_START_ID_LOCKS: TypedStatement = TypedStatement::new(
     "wf_start_acquire_root_start_id_locks",
     "WITH sorted AS MATERIALIZED ( \
          SELECT DISTINCT perennial.perennial_workflow_run_lock_key(u.id) AS k \
-         FROM unnest($2::uuid[]) AS u(id) \
+         FROM pg_catalog.unnest($2::uuid[]) AS u(id) \
          ORDER BY k \
      ) \
      SELECT pg_advisory_xact_lock($1, k) FROM sorted",
@@ -207,7 +207,7 @@ static INSERT_IDEMPOTENCY_KEYS: TypedStatement = TypedStatement::new(
          u.subject_id, \
          u.request_digest, \
          NULL, \
-         u.keep_micros * interval '1 microsecond', \
+         u.keep_micros::float8 * interval '1 microsecond', \
          2::smallint, \
          1::smallint, \
          NULL \
@@ -252,7 +252,7 @@ static MOVE_EXPIRED_KEYS: TypedStatement = TypedStatement::new(
      SET subject_id = u.subject_id, \
          request_digest = u.request_digest, \
          expires_at = NULL, \
-         keep = u.keep_micros * interval '1 microsecond', \
+         keep = u.keep_micros::float8 * interval '1 microsecond', \
          state = 1::smallint, \
          end_kind = NULL \
      FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::bigint[]) \

@@ -54,7 +54,7 @@ pub enum LeafAttachState {
 
 static CURRENT_UTC_DATE: TypedStatement = TypedStatement::new(
     "partition_current_utc_date",
-    "SELECT to_char((perennial.perennial_now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') AS today",
+    "SELECT pg_catalog.to_char((perennial.perennial_now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') AS today",
     &[],
 );
 

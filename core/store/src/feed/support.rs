@@ -92,7 +92,7 @@ pub fn event_of(kind: FeedEventKind, subject: Uuid, at: DateTime<Utc>) -> Packed
 }
 
 static WRITE_GROUP_SQL: &str = "INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
-     VALUES (pg_current_xact_id()::text::bigint, nextval('perennial.perennial_feed_pending_seq'), $1, $2)";
+     VALUES (pg_current_xact_id()::text::bigint, pg_catalog.nextval('perennial.perennial_feed_pending_seq'::regclass), $1, $2)";
 
 /// Writes one group row for `events`, as a writing statement does: the
 /// transaction id of the session's transaction, the next place in it, and the
