@@ -381,6 +381,8 @@ marked **Breaking** below.
   the quarantined runs. Before, only a list with a live run was read again. After a
   position that the feed no longer holds (409), the page reads them once, because the
   events between the two positions do not come.
+  A workflow run that waits for an operator (quarantined or paused, with no open task
+  run) is read when the feed says that it changed. Before, its page read it every 2 seconds.
 - **A step of the server clock deletes no record early.** Retention compared
   the end of a run with the clock of the database server, so a clock that
   stepped ahead by days dropped and purged records before their retention
