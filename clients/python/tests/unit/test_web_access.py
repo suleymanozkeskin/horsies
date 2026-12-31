@@ -29,7 +29,7 @@ def _mount(access: WebAccess, *, allow_commands: bool = True) -> perennial.AsgiA
 
 
 async def _call(web: perennial.AsgiApp, method: str, path: str, *headers: tuple[bytes, bytes]) -> tuple[int, str]:
-    """The status and the code of the answer; the code of an answer that is no refusal is empty."""
+    """The status and the code of the answer: no text for a 200, and `a page` for a refusal that a person reads."""
     sent: list[MutableMapping[str, Any]] = []  # SAFETY: the ASGI protocol types a message as a dict of any value
 
     async def receive() -> MutableMapping[str, Any]:  # SAFETY: the ASGI protocol types a message as a dict of any value
@@ -40,7 +40,12 @@ async def _call(web: perennial.AsgiApp, method: str, path: str, *headers: tuple[
 
     await web({'type': 'http', 'method': method, 'path': path, 'headers': headers, 'root_path': ''}, receive, send)
     status = int(sent[0]['status'])
-    return status, '' if status == 200 else str(json.loads(sent[1]['body'])['code'])
+    if status == 200:
+        return status, ''
+    headers_sent = dict(sent[0]['headers'])
+    if headers_sent[b'content-type'].startswith(b'text/html'):
+        return status, 'a page'
+    return status, str(json.loads(sent[1]['body'])['code'])
 
 
 @pytest.mark.asyncio
@@ -49,8 +54,8 @@ async def test_an_open_mount_serves_its_hosts_and_refuses_another_host_and_none(
     assert await _call(web, 'GET', '/', LOCALHOST) == (200, '')
     assert await _call(web, 'POST', COMMAND, LOCALHOST) == (403, 'INTENT_HEADER_MISSING')
     for foreign in ([(b'host', b'rebind.attacker.example:8000')], [LOCALHOST, (b'host', b'rebind.attacker.example')], []):
-        for method, path in (('GET', '/'), ('GET', '/api/tasks'), ('POST', COMMAND)):
-            assert await _call(web, method, path, *foreign) == (421, 'HOST_NOT_SERVED'), (foreign, path)
+        for method, path, code in (('GET', '/', 'a page'), ('GET', '/api/tasks', 'HOST_NOT_SERVED'), ('POST', COMMAND, 'HOST_NOT_SERVED')):
+            assert await _call(web, method, path, *foreign) == (421, code), (foreign, path)
 
 
 @pytest.mark.asyncio
