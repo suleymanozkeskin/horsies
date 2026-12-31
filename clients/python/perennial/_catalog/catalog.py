@@ -334,6 +334,8 @@ class RefusalCode(Enum):
     DATABASE_STORAGE_FAILED = 'DATABASE_STORAGE_FAILED'
     """The code of a `TransientError` refusal: the database could not serve the call."""
 
+    CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED = 'CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED'
+
     DATABASE_SERVER_DISK_FULL = 'DATABASE_SERVER_DISK_FULL'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 

@@ -67,7 +67,6 @@ use OutboxSchema
 use OutboxSchemaRefused
 use ParentCpu
 use PoolProfile
-use PoolsCloseOutcome
 use PostgresConfigError
 use PreloadImports
 use PreloadSettings
@@ -122,5 +121,6 @@ use defaults
 use faults
 use give_up
 use guards
+use refuse_app_call
 use run_creation_of
 use worker_settings
