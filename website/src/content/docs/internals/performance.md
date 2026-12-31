@@ -170,7 +170,7 @@ With PostgreSQL 18, 28 texts of one leaf took 2.6 MB together. A connection hold
 
 The value at the bound is scaled from the measurement of 28 texts (2.6 MB), not measured.
 
-After a change of the period, a connection holds the statements of the new leaf beside those of the old one. The pool replaces a connection after `recycle_after` (30 minutes with no setting), and the new connection holds none.
+After a change of the period, a connection holds the statements of the new leaf beside those of the old one. The pool replaces a connection after `recycle_after` (30 minutes with no setting); the pool of a child process replaces it after 5 minutes. The new connection holds none.
 
 This memory is private to the server process of the connection: it is not part of `shared_buffers`. The plans of the statements inside the PL/pgSQL functions of Perennial come on top: 5.8 MB for a connection that ran inline steps, measured in a new database.
 
@@ -181,7 +181,7 @@ Source: `core/db/src/db/leaf_statements.rs`.
 ## Deployment Consequences
 
 - A usual send takes 1 round trip, for 1 to 1,000 items. A send takes the longer way of 11 round trips or more when its task has a run limit, when its key exists already, when more than one item has a key, or when an attempt or a wake-up makes it. Each end takes up to 5. Run workers and producers close to PostgreSQL.
-- A producer process remembers what a task definition gives a send: the stored options of the task, the priority of its queue and its retention class. After a deploy that changes one of them, the first send of that task from each producer process takes 4 round trips, and each later send takes 1 again. The first start of one run of a workflow version whose retention class changed takes 4 round trips too, or the 10 of the transaction.
+- A producer process remembers what a task definition gives a send: the stored options of the task, the priority of its queue and its retention class. After a deploy that changes one of them, the first send of that task from each producer process takes 4 round trips, and each later send takes 1 again. The first send of a task from a new process finds no retention class in the cache of its pool: it takes the way of the transaction, its 11 round trips and one more that reads the class. Each later send of the task takes 1. The first start of one run of a workflow version whose retention class changed takes 4 round trips too, or the 10 of the transaction.
 - A worker listens for notices on a session URL: see [Broker Connections](/perennial/configuration/broker-connections/).
 - Each pooled connection that keeps its session can hold up to 8 MB of prepared statements in its server process. For the memory of the server, count 8 MB for each connection of each pool, beside the usual memory of a PostgreSQL connection.
 - A capped queue takes 5 round trips for each claim and an uncapped queue takes 1. A cap costs round trips.

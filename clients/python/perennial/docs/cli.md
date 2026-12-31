@@ -29,7 +29,7 @@ Each command takes the locator of an app: `module:attribute`. The attribute is a
 
 - The current directory is put first in the import path.
 - The variable is an `AsyncPerennial` or a `Perennial`. `check` also takes a `Definitions`, with no database check.
-- A module that raises on import, or a missing module or variable, writes the line `APP_IMPORT_RAISED: <cause>` on stderr. When the module raises, its traceback stands before that line. The exit code is 5 for `check` and `installation reset`, and 6 for `worker`.
+- A module that raises on import, or a missing module or variable, writes the line `APP_IMPORT_RAISED: <cause>` on stderr. When the module raises, its traceback stands before that line. The exit code is 6 for each command.
 
 ## `perennial worker`
 
@@ -69,7 +69,7 @@ An example of exit 3:
 worker refused (SCHEDULE_NAME_OWNED_BY_DATA): code schedule `digest_every_2s` conflicts with a data-owned schedule of the same name
 ```
 
-Run `perennial worker` under a supervisor that starts it again after the exit codes 4 and 5. The codes 1, 2, 3, 6 and 64 need a change of the program or the deployment first. See the Worker Architecture page of the docs.
+Run `perennial worker` under a supervisor that starts it again after the exit codes 4, 5 and 70, and after a crash. After 1, 2, 3, 6 and 64, a new start gives the same exit until you change the program or the deployment. One case is different: after 3, a new start can help when the output names a cause of the child processes, such as `CHILD_START_HOOK_FAILED`. See the Worker Architecture page of the docs.
 
 ### Exit Codes of a Child Process
 
