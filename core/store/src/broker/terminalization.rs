@@ -1385,7 +1385,7 @@ async fn end_prepared_on<'item>(
 /// the task names whose attempts among them were sent alone, in the order of their ids. A
 /// transaction that ends or parks them with several statements calls it before the first one.
 /// An id with no entry is skipped.
-pub(crate) async fn lock_entries_of_several_ends(
+pub async fn lock_entries_of_several_ends(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     task_run_ids: &[Uuid],
