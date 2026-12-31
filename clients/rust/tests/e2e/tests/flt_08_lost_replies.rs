@@ -235,6 +235,9 @@ async fn flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_on
                 other => panic!("a repaired keyed start: {other:?}"),
             };
             // The same keyed start made later is another call: it names the run of the earlier one.
+            // Every call of a name has an arm of its own, so a call that lost no reply leaves an arm, and the end of
+            // the runtime reports it.
+            rt.lose_next_reply(CallName::Start);
             match start_keyed().await {
                 KeyedStartOutcome::AlreadyStarted(later) => {
                     assert_eq!(later.run, started_keyed.run)
@@ -291,6 +294,7 @@ async fn flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_on
                 other => panic!("second signal: {other:?}"),
             };
             assert_eq!(&second_signal.run_id, collector.id());
+            rt.lose_next_reply(CallName::Signal);
             let repeated = match app
                 .signal(
                     &collector,

@@ -205,6 +205,13 @@ marked **Breaking** below.
   before 1,000 transactions, and does not read the groups that it has moved,
   also when no vacuum runs. On PostgreSQL 18.7, a pass that moves 100,000 groups
   of one event takes 0.4 to 0.6 s.
+- **Breaking: each armed lost reply of the test runtime stands for one call**, in the
+  Python, TypeScript and Rust clients. The same lost reply armed twice was one: a call
+  that lost no reply left its arm to the next call of that name, and the test passed.
+  Now the next two calls of that name lose a reply, and the end of the runtime reports
+  each arm that no call used. A test that arms the same lost reply twice and makes one
+  call fails: arm it once for each call. An armed lost reply also stays when another
+  call is armed after it. `crash_at` is as before: a second point replaces the first.
 - **Breaking: the health check `FEED_SEQUENCER_LAG` also fails when the
   sequencer is too slow.** It fails when an event group has waited for 10
   seconds or longer. Before, it failed only when the same group stayed the oldest

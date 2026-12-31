@@ -3610,3 +3610,13 @@ replace = "            .remember_class_of_task(name, 0);"
 command = 'cargo test -p perennial-core-operations --lib -- operations::store_tests::round_trip_ceilings::a_typed_wait_on_an_ended_run_stays_within_its_ceiling_in_every_class --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "each-armed-lost-reply-is-one-call"
+file = "core/src/test_runtime/faults.rs"
+find = "        self.lock().armed.push(ArmedReply {"
+replace = """        self.lock().armed.retain(|arm| arm.call != call);
+        self.lock().armed.push(ArmedReply {"""
+command = 'cargo test -p perennial-core --lib -- test_runtime::faults::tests::two_arms_of_one_name_are_the_lost_replies_of_two_calls --exact'
+expect = "fail"
+timeout_minutes = 45
