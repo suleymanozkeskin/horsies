@@ -14,8 +14,8 @@
 //! retry rule of a lost attempt.
 //!
 //! A wake-up can lose its end in the same way. The look after a reconnect of the listener
-//! releases it. A stop that comes before that look releases it itself
-//! ([`WorkerCoordinator::release_lost_wake_ups_at_the_stop`]).
+//! releases it ([`WorkerCoordinator::reconcile_claimed_wake_ups`]), and so does a stop that
+//! comes before that look.
 //!
 //! The worker looks at three moments: after its listener reconnected, once in
 //! each [`LostEndRule::look_every`], and at its stop, when an entry that it does
@@ -34,7 +34,7 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -42,7 +42,6 @@ use chrono::{DateTime, Utc};
 use super::{WorkerCoordinator, WorkerCoordinatorError};
 use crate::worker::held_claims::ClaimKey;
 use crate::worker::recovery::{read_begun_attempts_of_registration, DeadWorkerBegunAttempt};
-use perennial_core_durable::durable::wake_up::release_unheld_wake_ups_of_registration;
 use perennial_core_model::core::logged_step::LoggedStep;
 use perennial_core_model::core::worker_liveness::WorkerLivenessTiming;
 use perennial_core_store::broker::terminalization::LostWorkCause;
@@ -171,31 +170,6 @@ impl WorkerCoordinator {
     ) -> Result<u64, WorkerCoordinatorError> {
         let found = self.begun_without_claim(booted_at).await?;
         self.end_as_lost(&found).await
-    }
-
-    /// Releases every wake-up that the database shows claimed by the registration
-    /// `booted_at` of this worker, at its stop, and gives how many it released. The
-    /// worker holds none any more: the end of such a wake-up was lost by a failover. Its
-    /// run is due at once for any worker. A wake-up that a killed child may still run
-    /// stays.
-    ///
-    /// Errors: the read or a release failed ([`WorkerCoordinatorError::Broker`]); the
-    /// reaper releases the rest once the worker is declared dead.
-    pub(crate) async fn release_lost_wake_ups_at_the_stop(
-        &self,
-        booted_at: DateTime<Utc>,
-    ) -> Result<usize, WorkerCoordinatorError> {
-        let kept = self.wake_up_reconcile.kept_runs(&HashSet::new());
-        let released = release_unheld_wake_ups_of_registration(
-            &self.main_pool,
-            self.log,
-            (self.worker_id, booted_at),
-            &kept,
-            LostWorkCause::NotHeldByWorker,
-        )
-        .await?;
-        self.count_recorded_steps(&released.released).await;
-        Ok(released.released_unhosted)
     }
 
     /// The begun attempts of the registration `booted_at` of this worker that

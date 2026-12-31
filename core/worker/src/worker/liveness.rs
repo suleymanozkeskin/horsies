@@ -8,7 +8,7 @@
 //! ```sql
 //! UPDATE perennial_workers
 //! SET beat_count = $2, alive_at = perennial_now()
-//! WHERE worker_id = $1 AND dead_at IS NULL AND stopped_at IS NULL
+//! WHERE worker_id = $1 AND booted_at = $3 AND dead_at IS NULL AND stopped_at IS NULL
 //! RETURNING drain_requested_at
 //! ```
 //!
@@ -53,6 +53,7 @@ use perennial_core_model::core::worker_liveness::{
 };
 use perennial_core_store::broker::core_rows::{column, first_row, StatementLog};
 use perennial_core_store::broker::error::is_retryable_statement_failure;
+use perennial_core_store::broker::registries::WorkerRegistration;
 use perennial_core_store::broker::schema_admission::{SchemaRead, SchemaStop};
 
 /// Public worker exit code when the liveness watchdog triggers a self-stop
@@ -72,11 +73,15 @@ static WRITE_WORKER_BEAT: TypedStatement = TypedStatement::new(
     "write_worker_beat",
     "UPDATE perennial.perennial_workers \
      SET beat_count = $2, alive_at = perennial.perennial_now() \
-     WHERE worker_id = $1 AND dead_at IS NULL AND stopped_at IS NULL \
+     WHERE worker_id = $1 AND booted_at = $3 AND dead_at IS NULL AND stopped_at IS NULL \
      RETURNING drain_requested_at, \
          (SELECT max(version) FROM perennial.perennial_migrations) AS newest_version, \
          (SELECT max(min_compatible_version) FROM perennial.perennial_migrations) AS newest_minimum",
-    &[ParameterType::Int4, ParameterType::Int8],
+    &[
+        ParameterType::Int4,
+        ParameterType::Int8,
+        ParameterType::Timestamptz,
+    ],
 );
 
 /// Why the end path of the worker asks the worker to stop by the liveness
@@ -164,7 +169,8 @@ pub enum BeatOutcome {
         drain_requested_at: Option<DateTime<Utc>>,
         schema: SchemaRead,
     },
-    /// Zero rows matched: a reaper already set `dead_at` on this worker row.
+    /// Zero rows matched: a reaper already set `dead_at` on this worker row, or a failover
+    /// lost the registration, and its number belongs to no process or to another one.
     DeclaredDead,
 }
 
@@ -189,7 +195,7 @@ impl BeatError {
     }
 }
 
-/// Executes one HOT beat update on `perennial_workers` for `worker_id` with
+/// Executes one HOT beat update on `perennial_workers` for `registration` with
 /// strictly monotonic `beat_count`.
 ///
 /// Returns [`BeatOutcome::Alive`] when the worker row is live (`dead_at IS
@@ -198,7 +204,7 @@ impl BeatError {
 pub async fn write_worker_beat(
     pool: &CorePool,
     log: StatementLog,
-    worker_id: i32,
+    registration: WorkerRegistration,
     beat_count: i64,
     deadline: WorkDeadline,
 ) -> Result<BeatOutcome, BeatError> {
@@ -208,8 +214,9 @@ pub async fn write_worker_beat(
     let statement = &WRITE_WORKER_BEAT;
     let bound = statement
         .bind()
-        .value(&worker_id)
+        .value(&registration.worker_id)
         .value(&beat_count)
+        .value(&registration.booted_at)
         .finish();
     log.log(statement);
     // Not a write that is cancelled at its deadline, although its pool has one connection
@@ -237,7 +244,10 @@ pub async fn write_worker_beat(
         }
         other => Err(BeatError::RowDecode(RowDecodeError::Shape {
             statement: statement.name(),
-            reason: format!("expected 0 or 1 rows for worker_id {worker_id}, got {other}"),
+            reason: format!(
+                "expected 0 or 1 rows for worker_id {}, got {other}",
+                registration.worker_id
+            ),
         })),
     }
 }

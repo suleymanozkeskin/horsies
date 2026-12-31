@@ -294,7 +294,8 @@ async fn a_give_back_that_waited_in_the_server_ends_the_tries_of_its_claim_step(
         .await
         .expect("the holder commits");
     kept.worker.kept_claims.forget(other);
-    let at_the_stop = reconcile_claimed_wake_ups_at_the_stop(&kept.worker);
+    let booted_at = kept.worker.booted_at_now().await;
+    let at_the_stop = reconcile_claimed_wake_ups_at_the_stop(&kept.worker, booted_at);
     tokio::time::timeout(STEP_WITHIN, at_the_stop)
         .await
         .expect("the reconcile ends within its bound");
@@ -314,7 +315,8 @@ async fn the_stop_of_a_worker_releases_a_claim_whose_give_back_failed() {
     assert_eq!(entry_of(&kept.reader, kept.run).await.state, CLAIMED);
     assert!(kept.worker.keeps_a_wake_up_claim());
 
-    let at_the_stop = reconcile_claimed_wake_ups_at_the_stop(&kept.worker);
+    let booted_at = kept.worker.booted_at_now().await;
+    let at_the_stop = reconcile_claimed_wake_ups_at_the_stop(&kept.worker, booted_at);
     tokio::time::timeout(STEP_WITHIN, at_the_stop)
         .await
         .expect("the reconcile ends within its bound");

@@ -57,6 +57,7 @@ use perennial_core_store::broker::core_rows::{
     roll_back, StatementLog,
 };
 use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::registries::WorkerRegistration;
 use perennial_core_store::broker::terminalization::LostWorkCause;
 use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 
@@ -157,18 +158,9 @@ static PROBE_WAKE_UP_QUEUE_ROW: TypedStatement = TypedStatement::new(
     &[ParameterType::Uuid],
 );
 
+/// The claimed wake-ups of worker `$1`, while its row has the start time `$2`.
 static LIST_WORKER_CLAIMED_WAKE_UPS: TypedStatement = TypedStatement::new(
     "wake_up_list_worker_claimed",
-    "SELECT workflow_run_id, retention_class_id, claim_generation \
-     FROM perennial.perennial_wake_up_queue \
-     WHERE worker_id = $1 \
-     ORDER BY workflow_run_id",
-    &[ParameterType::Int4],
-);
-
-/// As [`LIST_WORKER_CLAIMED_WAKE_UPS`], while the row of the worker has the start time `$2`.
-static LIST_CLAIMED_WAKE_UPS_OF_REGISTRATION: TypedStatement = TypedStatement::new(
-    "wake_up_list_claimed_of_registration",
     "SELECT workflow_run_id, retention_class_id, claim_generation \
      FROM perennial.perennial_wake_up_queue \
      WHERE worker_id = $1 \
@@ -1465,9 +1457,11 @@ pub async fn read_recorded_steps(
 
 /// Scans `perennial_wake_up_queue` via `perennial_wake_up_queue_claimed_by_worker`
 /// after a worker reconnects or a wake-up claim, begin or end write errors,
-/// and releases any entries claimed by `worker_id` whose runs `locally_held`
+/// and releases any entries claimed by `registration` whose runs `locally_held`
 /// does not name (the runs whose wake-ups the worker holds, at any of its
 /// claim generations).
+///
+/// Releases nothing when the row of the worker is gone or belongs to another registration.
 ///
 /// Locally held wake-ups stay untouched; unhosted claims are released cleanly
 /// with the seat end of `cause` (recording it if begun, or
@@ -1475,59 +1469,26 @@ pub async fn read_recorded_steps(
 pub async fn release_unheld_wake_ups(
     pool: &CorePool,
     log: StatementLog,
-    worker_id: i32,
+    registration: WorkerRegistration,
     locally_held: &HashSet<Uuid>,
     cause: LostWorkCause,
 ) -> Result<ReconciledWorkerWakeUps, BrokerError> {
+    let WorkerRegistration {
+        worker_id,
+        booted_at,
+    } = registration;
     let list = &LIST_WORKER_CLAIMED_WAKE_UPS;
-    let bound = list.bind().value(&worker_id).finish();
-    let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(pool, list, deadline).await?;
-    let rows = read_on(&mut conn, log, &bound, deadline).await?;
-    drop(conn);
-    release_listed_wake_ups(pool, log, worker_id, (list, &rows), locally_held, cause).await
-}
-
-/// As [`release_unheld_wake_ups`], for the registration `booted_at` of the worker
-/// `worker_id` only: it releases nothing when the row of the worker is gone or belongs to
-/// another registration. A failover can lose a registration, and the new primary can then
-/// give its number to another process.
-///
-/// Errors: as [`release_unheld_wake_ups`].
-pub async fn release_unheld_wake_ups_of_registration(
-    pool: &CorePool,
-    log: StatementLog,
-    (worker_id, booted_at): (i32, DateTime<Utc>),
-    locally_held: &HashSet<Uuid>,
-    cause: LostWorkCause,
-) -> Result<ReconciledWorkerWakeUps, BrokerError> {
-    let list = &LIST_CLAIMED_WAKE_UPS_OF_REGISTRATION;
     let bound = list.bind().value(&worker_id).value(&booted_at).finish();
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, list, deadline).await?;
     let rows = read_on(&mut conn, log, &bound, deadline).await?;
     drop(conn);
-    release_listed_wake_ups(pool, log, worker_id, (list, &rows), locally_held, cause).await
-}
 
-/// Releases each wake-up in `rows` of the statement `list`, claimed by `worker_id`, whose
-/// run `locally_held` does not name.
-///
-/// Errors: a row does not decode, or a release failed. A release that waited for the lock
-/// of its run lets the others go on, and gives its error at the end.
-async fn release_listed_wake_ups(
-    pool: &CorePool,
-    log: StatementLog,
-    worker_id: i32,
-    (list, rows): (&TypedStatement, &[Row]),
-    locally_held: &HashSet<Uuid>,
-    cause: LostWorkCause,
-) -> Result<ReconciledWorkerWakeUps, BrokerError> {
     let mut summary = ReconciledWorkerWakeUps::default();
     let mut to_release = Vec::new();
     let mut seen = BTreeSet::new();
 
-    for row in rows {
+    for row in &rows {
         let workflow_run_id: Uuid = column(row, list, "workflow_run_id")?;
         let retention_class_id: i16 = column(row, list, "retention_class_id")?;
         let claim_generation: Option<i64> = column(row, list, "claim_generation")?;

@@ -3392,18 +3392,36 @@ timeout_minutes = 45
 
 [[check]]
 id = "the-stop-of-a-worker-releases-its-lost-wake-ups"
-file = "core/durable/src/durable/wake_up.rs"
-find = 'WHERE w.worker_id = $1 AND w.booted_at = $2 \'
-replace = 'WHERE w.worker_id = $1 AND w.booted_at <> $2 \'
+file = "core/worker/src/worker/from_manifest/serve.rs"
+find = "        .map(|reconciled| reconciled.released_unhosted)"
+replace = "        .map(|_reconciled| 0)"
 command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::the_stop_releases_a_wake_up_whose_end_a_failover_lost_and_then_writes_itself --exact'
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "the-stop-releases-no-wake-up-of-another-registration"
+id = "a-reconcile-releases-no-wake-up-of-another-registration"
 file = "core/durable/src/durable/wake_up.rs"
 find = 'WHERE w.worker_id = $1 AND w.booted_at = $2 \'
 replace = 'WHERE w.worker_id = $1 AND w.booted_at >= $2 \'
-command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::the_stop_releases_no_wake_up_of_another_registration_of_its_number --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::no_reconcile_releases_a_wake_up_of_another_registration_of_the_number --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-worker-stops-no-other-registration-of-its-number"
+file = "core/worker/src/worker/own_stop.rs"
+find = '           AND booted_at = $2 \'
+replace = '           AND booted_at >= $2 \'
+command = 'cargo test -p perennial-core-worker --lib -- worker::own_stop::tests::a_worker_writes_no_stop_into_the_row_of_another_registration_of_its_number --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-beat-writes-no-row-of-another-registration"
+file = "core/worker/src/worker/liveness.rs"
+find = '     WHERE worker_id = $1 AND booted_at = $3 AND dead_at IS NULL AND stopped_at IS NULL \'
+replace = '     WHERE worker_id = $1 AND booted_at >= $3 AND dead_at IS NULL AND stopped_at IS NULL \'
+command = 'cargo test -p perennial-core-worker --lib -- worker::liveness::tests::the_beat_of_a_lost_registration_stops_its_worker_and_leaves_the_other_one_alive --exact'
 expect = "fail"
 timeout_minutes = 45

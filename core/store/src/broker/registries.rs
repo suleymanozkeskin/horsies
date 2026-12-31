@@ -225,13 +225,13 @@ pub enum RegistrationFinding {
     },
 }
 
-/// The row of a worker process as its registration wrote it.
+/// One registration of a worker process. The number alone does not name it: a failover can
+/// lose a registration, and the new primary then gives its number to another process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct WorkerRow {
-    pub(crate) worker_id: i32,
-    /// When the worker registered. With `worker_id` it names one registration,
-    /// also when a failover lost a registration and its number was given again.
-    pub(crate) booted_at: DateTime<Utc>,
+pub struct WorkerRegistration {
+    pub worker_id: i32,
+    /// `perennial_workers.booted_at`: when the worker registered.
+    pub booted_at: DateTime<Utc>,
 }
 
 /// What a registration gives the process that registered.
@@ -1799,7 +1799,7 @@ async fn register_worker_in_tx(
     lock_registry_in_tx(tx).await?;
     lock_code_schedules_in_tx(tx, &req.code_schedules).await?;
     seed_registry_singletons_in_tx(tx).await?;
-    let WorkerRow {
+    let WorkerRegistration {
         worker_id,
         booted_at,
     } = insert_worker_row_in_tx(tx, &req.worker).await?;
@@ -1892,7 +1892,7 @@ async fn seed_registry_singletons_in_tx(tx: &Transaction<'_>) -> Result<(), Regi
 pub(crate) async fn insert_worker_row_in_tx(
     tx: &Transaction<'_>,
     worker: &WorkerIdentity,
-) -> Result<WorkerRow, RegistrationError> {
+) -> Result<WorkerRegistration, RegistrationError> {
     // 4. Allocate worker_id and insert the worker process row. The row records the schema version of
     // this build: an installer refuses a migration that this version cannot serve while the worker lives.
     let schema_version: i64 = crate::broker::migrations::expected_schema_version();
@@ -1940,7 +1940,7 @@ pub(crate) async fn insert_worker_row_in_tx(
             &values,
         )
         .await?;
-    Ok(WorkerRow {
+    Ok(WorkerRegistration {
         worker_id: row.try_get("worker_id")?,
         booted_at: row.try_get("booted_at")?,
     })

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant as StdInstant};
 
+use chrono::{DateTime, Utc};
 use tokio::time::Instant as TokioInstant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -74,6 +75,7 @@ use perennial_core_store::broker::enqueue_task::NoticeDrain;
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::owed_notices::NoticePump;
 use perennial_core_store::broker::pools::OpenPools;
+use perennial_core_store::broker::registries::WorkerRegistration;
 use perennial_core_store::broker::terminalization::{
     EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry, LostWorkCause,
 };
@@ -1469,7 +1471,8 @@ impl WorkerCoordinator {
         .await
     }
 
-    /// Reconciles the wake-up entries that this worker claimed: each entry
+    /// Reconciles the wake-up entries that this worker claimed under its
+    /// registration at `booted_at`: each entry
     /// of a run that `held_runs` does not name (no seat, no wait for a seat
     /// and no keep for a fresh confirmation of this worker holds it) is
     /// released, due again at once; the entries of the held runs stay
@@ -1486,9 +1489,10 @@ impl WorkerCoordinator {
     /// the entries not yet released stay claimed by this worker.
     pub async fn reconcile_claimed_wake_ups(
         &self,
+        booted_at: DateTime<Utc>,
         held_runs: &HashSet<Uuid>,
     ) -> Result<ReconciledWorkerWakeUps, WorkerCoordinatorError> {
-        self.release_unheld_wake_ups(held_runs, LostWorkCause::NotHeldByWorker)
+        self.release_unheld_wake_ups(booted_at, held_runs, LostWorkCause::NotHeldByWorker)
             .await
     }
 
@@ -1496,14 +1500,16 @@ impl WorkerCoordinator {
     /// `cause`.
     pub async fn release_unheld_wake_ups(
         &self,
+        booted_at: DateTime<Utc>,
         held_runs: &HashSet<Uuid>,
         cause: LostWorkCause,
     ) -> Result<ReconciledWorkerWakeUps, WorkerCoordinatorError> {
         let kept = self.wake_up_reconcile.kept_runs(held_runs);
         let (pool, log) = (&self.main_pool, self.log);
-        let reconciled = release_unheld_wake_ups(pool, log, self.worker_id, &kept, cause)
-            .await
-            .map_err(WorkerCoordinatorError::from)?;
+        let reconciled =
+            release_unheld_wake_ups(pool, log, self.registered_at(booted_at), &kept, cause)
+                .await
+                .map_err(WorkerCoordinatorError::from)?;
         self.count_recorded_steps(&reconciled.released).await;
         Ok(reconciled)
     }
@@ -1511,8 +1517,28 @@ impl WorkerCoordinator {
     /// Writes the stop of this worker about itself ([`write_own_stop`]): the
     /// last write of a clean stop, after its beats ended. Writes
     /// `stopped_at` only when the worker holds no claimed or begun entry.
-    pub async fn write_own_stop(&self) -> OwnStopWrite {
-        write_own_stop(&self.main_pool, self.log, self.worker_id).await
+    pub async fn write_own_stop(&self, booted_at: DateTime<Utc>) -> OwnStopWrite {
+        write_own_stop(&self.main_pool, self.log, self.registered_at(booted_at)).await
+    }
+
+    /// The registration of this worker that `perennial_workers.booted_at` dates.
+    /// Pure.
+    const fn registered_at(&self, booted_at: DateTime<Utc>) -> WorkerRegistration {
+        WorkerRegistration {
+            worker_id: self.worker_id,
+            booted_at,
+        }
+    }
+
+    /// The start time in the present row of this worker.
+    #[cfg(test)]
+    pub(crate) async fn booted_at_now(&self) -> DateTime<Utc> {
+        perennial_core_store::test_support::registries::registration_of(
+            &self.main_pool,
+            self.worker_id,
+        )
+        .await
+        .booted_at
     }
 
     /// The id of this worker in `perennial_workers`.
@@ -2676,7 +2702,7 @@ mod tests {
         // Reconnect reconciliation keeps run 0 (named held, as the serve loop names the runs
         // of its dispatched wake-ups) and releases nothing else.
         let recon = coord
-            .reconcile_claimed_wake_ups(&HashSet::from([run_ids[0]]))
+            .reconcile_claimed_wake_ups(coord.booted_at_now().await, &HashSet::from([run_ids[0]]))
             .await
             .unwrap();
         assert_eq!(recon.kept_hosted, 1);
@@ -2685,7 +2711,7 @@ mod tests {
         // Run 0 is no longer held -> reconnect reconciliation now releases run 0!
         drop(held_0);
         let recon2 = coord
-            .reconcile_claimed_wake_ups(&HashSet::new())
+            .reconcile_claimed_wake_ups(coord.booted_at_now().await, &HashSet::new())
             .await
             .unwrap();
         assert_eq!(recon2.kept_hosted, 0);
@@ -2777,7 +2803,7 @@ mod tests {
         coord.note_wake_up_may_still_run(run);
 
         let reconciled = coord
-            .reconcile_claimed_wake_ups(&HashSet::new())
+            .reconcile_claimed_wake_ups(coord.booted_at_now().await, &HashSet::new())
             .await
             .expect("the reconcile");
 
