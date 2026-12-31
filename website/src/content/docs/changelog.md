@@ -24,6 +24,14 @@ and there is no migration contract between pre-1.0 versions.
   has the steps.
 
 ### Added
+- **`perennial check` and `perennial worker` take a function that creates the app**, in
+  Python and TypeScript: `perennial check app:build_app` and
+  `perennial check app.ts:buildApp`. The function returns the result of `create`. A
+  refused app then prints each problem with its place and its fix: `check` exits with 8
+  and `worker` with 1. Before, the documented module raised at its import, so the
+  commands gave `APP_IMPORT_RAISED` and 6, and never the problems. The Python command
+  `perennial installation reset` takes the function too. A locator to a created app
+  works as before. In TypeScript, a colon after the module path can name any export.
 - **A task that crashes shared child processes is found by its name and runs
   alone.** After a crash with no known cause, the next attempt of each task in the
   process runs alone in a new child process. A task that crashes there is the cause,
