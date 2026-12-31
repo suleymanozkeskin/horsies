@@ -1,6 +1,8 @@
 .github/workflows/tests.yml
+CHANGELOG.md
 faults/evidence/results.json
 website/public/llms.txt
 website/public/rust/llms.txt
 website/public/typescript/llms.txt
+website/src/content/docs/changelog.md
 website/src/content/docs/concepts/guarantees.md

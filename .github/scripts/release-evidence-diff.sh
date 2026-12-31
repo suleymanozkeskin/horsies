@@ -5,13 +5,15 @@
 #
 # The guarantees page and its results are committed after the test run, so the tag comes after the release commit. Between
 # the two, only the files of release-evidence-files.txt may differ, in the whole tree. The list is the one of the release
-# commit. The CI workflow may only gain lines, and the commit that results.json names must lie between the two.
+# commit. The CI workflow may only gain lines. In CHANGELOG.md and its page, only the date of the newest release may change:
+# it is set at the publish. The commit that results.json names must lie between the two.
 #
 # Reads git only. Exit 0: yes. 1: no, with each cause. 2: a wrong call.
 set -uo pipefail
 list=.github/scripts/release-evidence-files.txt
 workflow=.github/workflows/tests.yml
 results=faults/evidence/results.json
+changelogs=(CHANGELOG.md website/src/content/docs/changelog.md)
 
 [ $# -eq 2 ] || { echo "usage: $0 <release commit> <commit to tag>" >&2; exit 2; }
 release=$(git rev-parse --verify --quiet "$1^{commit}") || { echo "not a commit: $1" >&2; exit 2; }
@@ -29,6 +31,16 @@ if [ -n "$others" ]; then
 fi
 removed=$(git diff --numstat "$release" "$tagged" -- "$workflow" | cut -f2)
 [ "${removed:-0}" = 0 ] || fail "$workflow lost or changed $removed line(s); it may only gain lines"
+newest=$(git show "$release:CHANGELOG.md" 2>/dev/null | grep -m1 '^## \[[0-9]')
+for file in "${changelogs[@]}"; do
+  lines=$(git diff --no-ext-diff --no-color -U0 "$release" "$tagged" -- "$file" | sed -n '/^@@/,$p')
+  [ -n "$lines" ] || continue
+  # One hunk of two lines: the heading of the newest release, and the same heading with another date.
+  { read -r hunk; IFS= read -r before; IFS= read -r after; IFS= read -r more; } <<<"$lines"
+  date=${after#"+${newest%% - *} - "}
+  [[ $hunk == @@* && $before == "-$newest" && -z ${more:-} && $date =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] ||
+    fail "$file differs in more than the date of '$newest'"
+done
 tested=$(git show "$tagged:$results" 2>/dev/null | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["commit"])' 2>/dev/null)
 if [ -z "$tested" ]; then
   fail "the commit to tag has no readable $results"
