@@ -136,7 +136,7 @@ pub fn branded_web_ui(
 ```
 
 - `trace_link` links the trace id in a task detail. The template is an `http` or `https` URL with one `{trace_id}`, such as `https://traces.example.com/trace/{trace_id}`. Another text refuses `InvalidCall` with the code `TextFormMalformed` and the rule that does not hold. With no link the page shows the trace id as text.
-- `style_sheet_url` adds a style sheet to the page, after its own.
+- `style_sheet_url` adds a style sheet to the page, after its own. The URL is a path of your site, or an `http` or `https` URL whose host is a name or an IPv4 address. Another URL is a `PerennialDefect` where the mount is made, because the browser would block it.
 
 The shared [Web UI Overview](/perennial/monitoring/web-ui-overview/) describes the pages. The commands of the client and
 the states that allow them are on [Monitoring and Operations](/perennial/rust/monitoring/monitoring-queries/).
