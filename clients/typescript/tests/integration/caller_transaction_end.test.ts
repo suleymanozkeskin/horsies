@@ -180,10 +180,22 @@ function withNoStatus(inner: Client, seen: string[]): CallerConnection {
   };
 }
 
+/** The connection as a driver that prepares each statement and reports no transaction status. */
+function withExtendedProtocol(inner: Client): CallerConnection {
+  return {
+    query(text: string, params?: readonly unknown[]): Promise<unknown> {
+      const statement = { text, values: params === undefined ? [] : [...params], queryMode: "extended" };
+
+      return inner.query(statement);
+    },
+  };
+}
+
 describe("a connection that already has an open transaction", () => {
   for (const [driver, connectionOf] of [
     ["a driver that reports its status", (pg: Client): CallerConnection => pg],
     ["a driver that reports no status", (pg: Client): CallerConnection => withNoStatus(pg, [])],
+    ["a driver with the extended query protocol", withExtendedProtocol],
   ] as const) {
     test(`is a defect with ${driver}: the body does not run, and the outer transaction stays with the caller`, async () => {
       await withRuntime(async (rt, pg) => {
@@ -213,6 +225,17 @@ describe("a connection that already has an open transaction", () => {
     });
   }
 
+  test("is not seen on an idle connection of a driver with the extended query protocol", async () => {
+    await withRuntime(async (rt, pg) => {
+      const ended = await rt.app.inTransaction(withExtendedProtocol(pg), async (tx) => {
+        await tx.connection.query("INSERT INTO app_orders (id) VALUES ('extended')");
+      });
+
+      assert.equal(ended.kind, "COMMITTED");
+      assert.equal(await countOf(pg, "app_orders"), 1);
+    });
+  });
+
   test("is asked of the server only when the driver reports no status", async () => {
     await withRuntime(async (rt, pg) => {
       const seen: string[] = [];
@@ -227,7 +250,16 @@ describe("a connection that already has an open transaction", () => {
         assert.equal(ended.kind, "COMMITTED");
       }
 
-      assert.deepEqual(seen, ["SAVEPOINT perennial_open_transaction", "BEGIN", "SELECT 1", "COMMIT"]);
+      assert.deepEqual(
+        seen.map((text) => text.replace(/'[0-9a-f-]{36}'/u, "TOKEN")),
+        [
+          "SELECT set_config('perennial.open_transaction', TOKEN, true)",
+          "SELECT 1 AS open WHERE current_setting('perennial.open_transaction', true) = TOKEN",
+          "BEGIN",
+          "SELECT 1",
+          "COMMIT",
+        ],
+      );
       assert.deepEqual(reported, ["BEGIN", "SELECT 1", "COMMIT"]);
     });
   });

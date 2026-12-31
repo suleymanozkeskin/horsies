@@ -135,7 +135,7 @@ export const app = created.value;
 
 `app.inTransaction` takes one connection of your driver, for example a client of `await pool.connect()`. It does not take a `Pool`: a pool runs each statement on a connection of its choice, so the statements would not be in one transaction. A `Pool` of `pg` is a `PerennialDefect`.
 
-The connection must have no open transaction. Do not send `BEGIN` before the call: put those statements in the body. A connection with an open transaction is a `PerennialDefect`, the body does not run, and your transaction stays open. A `pg` client reports its transaction status. For a driver that reports none, each call first sends a `SAVEPOINT`: that is one more round trip, and PostgreSQL writes an error with the SQLSTATE `25P01` to its log.
+The connection must have no open transaction. Do not send `BEGIN` before the call: put those statements in the body. A connection with an open transaction is a `PerennialDefect`, the body does not run, and your transaction stays open. A `pg` client reports its transaction status. For a driver that reports none, each call first asks the server, which is two more round trips.
 
 ## The Outcome of the Transaction
 

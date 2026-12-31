@@ -1,6 +1,8 @@
 // Caller transactions (`CallerTransaction`, `OutboxTransaction`) and
 // database-step caller transaction adapter (`inDatabaseStep`).
 
+import { randomUUID } from "node:crypto";
+
 import type { WireCall } from "../_catalog/wire_common.ts";
 import {
   decodeRerunTaskRunInCallerAnswer,
@@ -2226,9 +2228,6 @@ async function commitTransaction<T>(
   }
 }
 
-/** SQLSTATE `no_active_sql_transaction`: a `SAVEPOINT` came with no open transaction. */
-const NO_ACTIVE_SQL_TRANSACTION = "25P01";
-
 /** SQLSTATE `in_failed_sql_transaction`: the open transaction is aborted. */
 const IN_FAILED_SQL_TRANSACTION = "25P02";
 
@@ -2258,29 +2257,43 @@ function openTransactionOfDriver(connection: CallerConnection): OpenTransaction 
   }
 }
 
-/** Asks the server with a savepoint, which only an open transaction takes. One round trip with no open transaction, and
- * the server then writes the refused `SAVEPOINT` to its log. An open transaction stays as it was. */
-async function probeOpenTransaction(connection: CallerConnection): Promise<OpenTransaction> {
-  try {
-    await connection.query("SAVEPOINT perennial_open_transaction");
-    await connection.query("RELEASE SAVEPOINT perennial_open_transaction");
-
-    return { kind: "OPEN" };
-  } catch (err) {
-    switch (extractPgDriverError(err).sqlstate) {
-      case NO_ACTIVE_SQL_TRANSACTION:
-        return { kind: "NONE" };
-      case IN_FAILED_SQL_TRANSACTION:
-        return { kind: "OPEN" };
-      default:
-        return { kind: "NOT_READ", thrown: err };
-    }
+/** The rows of a driver result: the result itself, or its `rows`. */
+function driverRowsOf(raw: unknown): readonly unknown[] {
+  if (Array.isArray(raw)) {
+    return raw;
   }
+
+  if (raw !== null && typeof raw === "object" && "rows" in raw && Array.isArray(raw.rows)) {
+    return raw.rows;
+  }
+
+  throw new PerennialDefect("app.inTransaction", "driver fact missing: a query result is no rows array and has no rows array");
+}
+
+/** Asks the server with a setting that is local to the transaction: the second statement sees the token of the first one
+ * only when both run in one open transaction. Two round trips. It raises no error, so the server logs nothing, and it
+ * leaves nothing behind. The times of the statement and of the transaction are no such test: with the extended query
+ * protocol they differ on an idle connection too. */
+async function probeOpenTransaction(connection: CallerConnection): Promise<OpenTransaction> {
+  // A token of hexadecimal digits and hyphens needs no quoting, and a pooler can give the two statements to two sessions.
+  const token = randomUUID();
+
+  let answer: unknown;
+
+  try {
+    await connection.query(`SELECT set_config('perennial.open_transaction', '${token}', true)`);
+    answer = await connection.query(`SELECT 1 AS open WHERE current_setting('perennial.open_transaction', true) = '${token}'`);
+  } catch (err) {
+    // The open transaction of the caller is aborted: it takes no statement.
+    return extractPgDriverError(err).sqlstate === IN_FAILED_SQL_TRANSACTION ? { kind: "OPEN" } : { kind: "NOT_READ", thrown: err };
+  }
+
+  return driverRowsOf(answer).length === 0 ? { kind: "NONE" } : { kind: "OPEN" };
 }
 
 /** The outcome of a transaction that did not begin, because `statement` failed with `err`. A failure that is no passing fault of the
  * database is thrown as it is. */
-function notBegun(statement: "SAVEPOINT" | "BEGIN", err: unknown): NotCommitted {
+function notBegun(statement: "the check for an open transaction" | "BEGIN", err: unknown): NotCommitted {
   const failure = extractPgDriverError(err);
   const code = transientCodeOf(failure);
 
@@ -2325,7 +2338,7 @@ async function runInTransaction<Tx, T>(
         "the connection already has an open transaction, and the COMMIT of this call would end it; remove your BEGIN and put its statements in the body, or give another connection",
       );
     case "NOT_READ":
-      return notBegun("SAVEPOINT", open.thrown);
+      return notBegun("the check for an open transaction", open.thrown);
   }
 
   let begun: unknown;
