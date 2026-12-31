@@ -118,7 +118,7 @@ def build_app() -> Ok[AsyncPerennial] | Err[InvalidConfig]:
     )
 ```
 
-`WorkflowPolicy(wake_up_crash_limit=3)` sets the count of failed wake-ups that quarantines one run (1 to 1,000). See [What Counts Toward the Crash Limit](/perennial/workers/worker-architecture/#what-counts-toward-the-crash-limit). A worker that serves workflows sets a `WorkflowPolicy`.
+`WorkflowPolicy(wake_up_crash_limit=3)` sets the count of failed wake-ups that quarantines one run (1 to 1,000). A wake-up is one turn in which a worker moves a workflow run forward. A quarantined run runs no wake-up until `app.unblock` after a fix of the cause. See [What Counts Toward the Crash Limit](/perennial/workers/worker-architecture/#what-counts-toward-the-crash-limit). A worker that serves workflows sets a `WorkflowPolicy`.
 
 Check the graph, then run the worker:
 

@@ -8,7 +8,7 @@ tags: [quickstart, durable function, signal, workflow, tutorial]
 
 # First Durable Function
 
-A durable function is a workflow that you write as an `async def` function. The body runs tasks, waits and branches with ordinary code. The run suspends at a wait and resumes at a later wake-up. Every call on the context is recorded and replayed.
+A durable function is a workflow that you write as an `async def` function. The body runs tasks, waits and branches with ordinary code. The run suspends at a wait and resumes at a later wake-up: a turn in which a worker moves the run forward. Every call on the context is recorded and replayed.
 
 This page builds a signup. The function creates an account, waits at most two days for a confirmation signal, and sends a welcome message. The page assumes the setup of [Getting Started](/perennial/quick-start/getting-started/). Use a new folder with the setup of Getting Started, and stop the worker of the last page with Ctrl+C: this page writes its own `workflow.py`, `app.py` and `producer.py`.
 

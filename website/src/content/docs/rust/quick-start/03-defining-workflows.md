@@ -76,7 +76,7 @@ impl Graph for FulfilOrder {
 }
 ```
 
-- Required: `NAME`, `VERSION`, the execution word, the deadline (`RunDeadline::After(..)` or `RunDeadline::NoDeadline`) and one check input in `GraphSpec::new(execution, deadline, check_input)`. `.check_input(input)` adds more check inputs, up to 100 in all.
+- Required: `NAME`, `VERSION`, the execution word, the deadline (`RunDeadline::After(..)` or `RunDeadline::NoDeadline`) and one check input in `GraphSpec::new(execution, deadline, check_input)`. `check` and `Client::create` build the graph with each check input, so that they can check its nodes before any run. `.check_input(input)` adds more check inputs, up to 100 in all.
 - `GraphBuilder` makes nodes with `g.task(id, call)`, `g.task_after(id, call, join)`, `g.child(id, call)`, `g.child_after(id, call, join)`, `g.sleep(id, until)`, `g.signal_wait(id, signal.arrival(), until)`, `g.join(id, join)` and `g.publish_as(&node, VALUE)`.
 - Joins are `AllOf::new()`, `AnyOf::new()` and `QuorumOf::new(min)`. Add members with `.completed(&node)`, `.ended(&node)`, `.all_completed(&nodes)`, `.all_ended(&nodes)` and `.join(other)`. `g.end(&node, join)` ends the graph; every sink node must be in the join.
 - `#[perennial::workflow]` scans the `build` body at compile time and refuses a clock read (`GRAPH_BUILDER_READS_CLOCK`). The builder is pure.

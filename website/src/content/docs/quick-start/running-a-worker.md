@@ -120,7 +120,7 @@ These parameters of `Worker` have defaults. Change them only for a reason that y
 
 | Parameter | Default | Bounds | Meaning |
 |-----------|---------|--------|---------|
-| `claim_lease` | 60 s | 1 s to 1 h | The claim expiry. |
+| `claim_lease` | 60 s | 1 s to 1 h | How long a claim of a run holds when its worker does not renew it. A reaper, a loop that each worker runs, then gives the run back to the queue. |
 | `beat_interval` | 30 s | 1 s to 2 min | The heartbeat cadence. |
 | `self_stop_after` | 120 s | 2 s to 1 h | The time after the send of the last confirmed beat at which the worker stops itself and kills its children, before other workers can declare it dead. |
 | `liveness_margin` | 30 s | 1 s to 10 min | The last part of the death span (`self_stop_after + beat_interval + 5 s + liveness_margin`), after the self-stop and the kill of the children. |
