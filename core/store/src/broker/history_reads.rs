@@ -3532,7 +3532,7 @@ mod tests {
              SELECT (left(first.id::text, 18) || '-bfff-' || lpad(to_hex(n), 12, '0'))::uuid, $2, \
                     {columns} \
              FROM (SELECT * FROM perennial.perennial_task_runs ORDER BY id LIMIT 1) first, \
-                  generate_series(1, $1) n"
+                  generate_series(1, $1::bigint) n"
         );
         let copied = client
             .execute(&sql, &[&count, &task_name_id])

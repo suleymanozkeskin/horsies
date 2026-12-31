@@ -261,6 +261,7 @@ describe("get-docs and what is already at the output path", () => {
 
 describe("a download that holds a symbolic link", () => {
   const PAGES = "website/src/content/docs";
+
   const cases = [
     { name: "a page", link: `${PAGES}/typescript/key.md`, to: "secret/key" },
     { name: "a folder of the docs", link: `${PAGES}/typescript/keys`, to: "secret" },
@@ -282,6 +283,7 @@ describe("a download that holds a symbolic link", () => {
       ]);
 
       const before = entriesOf(root);
+
       const refused = assembleOutput({
         checkout: join(root, "checkout"),
         docs: PAGES,
