@@ -3960,19 +3960,13 @@ ALTER TABLE perennial_partition_ranges
 COMMENT ON CONSTRAINT perennial_partition_ranges_row_rules ON perennial_partition_ranges IS
     'the 3 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- perennial_retention_clock: 2 rules
+-- perennial_retention_clock: 1 rule
 CREATE FUNCTION perennial_retention_clock_refuse_row(
-    "trusted_for" interval,
-    "last_gap" interval
+    "trusted_for" interval
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF NOT (last_gap >= interval '0') THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_retention_clock',
-            CONSTRAINT = 'perennial_retention_clock_last_gap_range',
-            MESSAGE = 'new row for relation "perennial_retention_clock" violates check constraint "perennial_retention_clock_last_gap_range"';
-    END IF;
     IF NOT (trusted_for > interval '0') THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_retention_clock',
             CONSTRAINT = 'perennial_retention_clock_trusted_for_above_zero',
@@ -3983,26 +3977,23 @@ BEGIN
 END
 $rules$;
 CREATE FUNCTION perennial_retention_clock_row_rules(
-    "trusted_for" interval,
-    "last_gap" interval
+    "trusted_for" interval
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF (last_gap >= interval '0') IS NOT FALSE
-       AND (trusted_for > interval '0') IS NOT FALSE
+    IF (trusted_for > interval '0') IS NOT FALSE
     THEN
         RETURN true;
     END IF;
-    RETURN perennial.perennial_retention_clock_refuse_row("trusted_for", "last_gap");
+    RETURN perennial.perennial_retention_clock_refuse_row("trusted_for");
 END
 $rules$;
 ALTER TABLE perennial_retention_clock
-    DROP CONSTRAINT perennial_retention_clock_last_gap_range,
     DROP CONSTRAINT perennial_retention_clock_trusted_for_above_zero,
-    ADD CONSTRAINT perennial_retention_clock_row_rules CHECK (perennial_retention_clock_row_rules(trusted_for, last_gap));
+    ADD CONSTRAINT perennial_retention_clock_row_rules CHECK (perennial_retention_clock_row_rules(trusted_for));
 COMMENT ON CONSTRAINT perennial_retention_clock_row_rules ON perennial_retention_clock IS
-    'the 2 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
+    'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
 -- perennial_retention_clock_gaps: 1 rule
 CREATE FUNCTION perennial_retention_clock_gaps_refuse_row(

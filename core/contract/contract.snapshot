@@ -172,7 +172,6 @@ column perennial_retention_classes.period_days smallint NULL NO DEFAULT
 column perennial_retention_classes.retention_class_id smallint NOT NULL NO DEFAULT
 column perennial_retention_clock.last_gap interval NOT NULL NO DEFAULT
 column perennial_retention_clock.seen_at timestamp with time zone NOT NULL NO DEFAULT
-column perennial_retention_clock.stepped_back_at timestamp with time zone NULL NO DEFAULT
 column perennial_retention_clock.trusted_for interval NOT NULL NO DEFAULT
 column perennial_retention_clock_gaps.ended_at timestamp with time zone NOT NULL NO DEFAULT
 column perennial_retention_clock_gaps.length interval NOT NULL NO DEFAULT
@@ -816,8 +815,7 @@ constraint perennial_retention_classes.perennial_retention_classes_identity UNIQ
 constraint perennial_retention_classes.perennial_retention_classes_pkey PRIMARY KEY (retention_class_id)
 constraint perennial_retention_classes.perennial_retention_classes_row_rules CHECK (perennial_retention_classes_row_rules(family, kind, period_days, leaf_days))
 constraint perennial_retention_classes.perennial_retention_classes_shape_by_kind CHECK ((kind = 1 AND period_days IS NOT NULL AND period_days BETWEEN 1 AND 18250 AND leaf_days IS NOT NULL AND leaf_days = greatest(1, pg_catalog.ceil(period_days::numeric / 16.0))::smallint) OR (kind = 2 AND period_days IS NULL AND leaf_days IS NULL))
-constraint perennial_retention_clock.perennial_retention_clock_last_gap_range CHECK (last_gap >= interval '0')
-constraint perennial_retention_clock.perennial_retention_clock_row_rules CHECK (perennial_retention_clock_row_rules(trusted_for, last_gap))
+constraint perennial_retention_clock.perennial_retention_clock_row_rules CHECK (perennial_retention_clock_row_rules(trusted_for))
 constraint perennial_retention_clock.perennial_retention_clock_trusted_for_above_zero CHECK (trusted_for > interval '0')
 constraint perennial_retention_clock_gaps.perennial_retention_clock_gaps_length_above_zero CHECK (length > interval '0')
 constraint perennial_retention_clock_gaps.perennial_retention_clock_gaps_pkey PRIMARY KEY (ended_at)
@@ -1263,8 +1261,8 @@ function perennial_retention_classes_refuse_row(family smallint, kind smallint, 
 function perennial_retention_classes_row_rules(family smallint, kind smallint, period_days smallint, leaf_days smallint) -> boolean
 function perennial_retention_clock_gaps_refuse_row(length interval) -> boolean
 function perennial_retention_clock_gaps_row_rules(length interval) -> boolean
-function perennial_retention_clock_refuse_row(trusted_for interval, last_gap interval) -> boolean
-function perennial_retention_clock_row_rules(trusted_for interval, last_gap interval) -> boolean
+function perennial_retention_clock_refuse_row(trusted_for interval) -> boolean
+function perennial_retention_clock_row_rules(trusted_for interval) -> boolean
 function perennial_retention_cutoff(p_period interval) -> timestamp with time zone
 function perennial_return_attempt_permits(p_route_id integer, p_queue_stripe smallint, p_cluster_stripe smallint) -> void
 function perennial_return_owed_permits() -> boolean
