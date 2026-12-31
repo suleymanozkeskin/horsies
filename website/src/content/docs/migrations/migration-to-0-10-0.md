@@ -166,6 +166,10 @@ The web UI of 0.10.0 sends headers that restrict the browser. See [Headers of th
 
 On `tokio-postgres`, the server and not the adapter refuses a parameter text that does not fit its type. The error has the SQLSTATE of the server (`22P02`), and the transaction is then aborted. Roll the transaction back after such an error. The `sqlx` adapter does not change.
 
+## TypeScript: A Refused Call That a Durable Body Catches
+
+A `ctx` call with no `InvalidCall` outcome can be refused by the client before the call reaches the core: an option that the call does not take, a length with a part below one microsecond, an `until` that is no time, a member list that the wait does not take. In 0.9.0 a `catch` around the call hid the refusal, the step or the sleep did not run, and the run could end `COMPLETED`. Such a run is now quarantined with `WORKFLOW_CODE_RAISED`, and the detail names the call and the cause. Correct the call.
+
 ## TypeScript: A Connection with an Open Transaction
 
 `app.inTransaction` refuses a connection that already has an open transaction, with a `PerennialDefect` before its `BEGIN`. In 0.9.0 the call gave `COMMITTED`, and its `COMMIT` also committed what your program wrote before the call. Remove the `BEGIN` of your program and put its statements in the body. See [Send in Your Transaction](/perennial/typescript/operations/send-in-your-transaction/).

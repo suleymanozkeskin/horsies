@@ -116,6 +116,11 @@ marked **Breaking** below.
   crate awaits, so that its body is compiled in one crate only.
 
 ### Changed
+- **Breaking: TypeScript: a durable body cannot hide a call that the client refuses.** A `ctx`
+  call with an unknown option, with a length that has a part below one microsecond, or with
+  another argument that it does not take quarantines the run with `WORKFLOW_CODE_RAISED`,
+  also when the body catches the error. Before, the step or the sleep did not run, and the
+  run could end `COMPLETED`.
 - **Breaking: TypeScript: `app.inTransaction` refuses a connection that already has an open
   transaction**, with a `PerennialDefect` before `BEGIN`. Before, the call gave `COMMITTED`,
   and its `COMMIT` also committed what the program wrote on the connection before the call.
