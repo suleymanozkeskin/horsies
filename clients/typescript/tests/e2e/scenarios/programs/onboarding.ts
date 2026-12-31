@@ -21,6 +21,7 @@ import {
   h,
   implement,
   ok,
+  RunDeadline,
   valuesOf,
   type Attempt,
   type Definitions as DefinitionsType,
@@ -277,7 +278,7 @@ export function program(mode: Mode): Program {
     input: h.object({ tenantId: h.string(), name: h.string() }),
     output: h.object({ tenantId: h.string(), name: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -291,7 +292,7 @@ export function program(mode: Mode): Program {
     }),
     output: h.object({ tenantId: h.string(), name: h.string(), host: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -301,7 +302,7 @@ export function program(mode: Mode): Program {
     input: h.object({ tenantId: h.string(), services: h.array(h.string()) }),
     output: h.object({ tenantId: h.string(), services: h.array(h.string()) }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -311,7 +312,7 @@ export function program(mode: Mode): Program {
     input: h.object({ tenantId: h.string(), services: h.array(h.string()) }),
     output: h.object({ tenantId: h.string(), services: h.array(h.string()) }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     published: [PHASE],
   });

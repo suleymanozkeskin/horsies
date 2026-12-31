@@ -13,6 +13,7 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type ExecutionKind,
+  RunDeadline,
   type Schema,
   type TaskDefinition,
   type TaskImplementation,
@@ -156,7 +157,7 @@ export function program(build: number): Program {
       input: permitSchema,
       output: stampedSchema,
       execution: shared,
-      deadline: WORKFLOW_DEADLINE,
+      deadline: RunDeadline.after(WORKFLOW_DEADLINE),
       retention: RETENTION,
     });
 
@@ -223,7 +224,7 @@ export function program(build: number): Program {
     input: permitSchema,
     output: h.object({ permitId: h.string(), officer: h.string() }),
     execution: shared,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Verdict],
   });
@@ -301,7 +302,7 @@ export function otherServiceDefinitions(): DefinitionsType {
     input: h.object({ permitId: h.string() }),
     output: h.string(),
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [VerdictWithNoKey],
   });

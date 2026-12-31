@@ -17,6 +17,7 @@ import {
   ok,
   Retention,
   Retry,
+  RunDeadline,
 } from "../../perennial/src/index.ts";
 
 /** The worker ends the process long before. */
@@ -33,7 +34,7 @@ const NO_MARKER = { marker: "" } as const;
 
 const KEPT = { retention: Retention.days(1) } as const;
 const STEP = { input: MARKER, output: h.none(), timeout: Duration.seconds(20), retry: Retry.none() } as const;
-const WORKFLOW = { ...KEPT, version: 1, input: MARKER, output: h.none(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) } as const;
+const WORKFLOW = { ...KEPT, version: 1, input: MARKER, output: h.none(), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(5)) } as const;
 
 /** A run on the seat beside the wake-up. It writes a line to its file when it starts. */
 export const NEIGHBOUR = defineTask({ ...KEPT, name: "beside_a_blocked_loop", input: h.string(), output: h.none(), execution: "SHARED_ASYNC", timeout: Duration.seconds(60), retry: Retry.none() });

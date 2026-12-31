@@ -99,6 +99,17 @@ impl StartRetrySchedule {
         }
     }
 
+    /// The wait before the retry `retry` (1 for the first one), with the jitter `fraction`;
+    /// `None` when the schedule has no more retry. Pure.
+    pub(crate) fn wait_before(
+        &self,
+        retry: NonZeroU64,
+        fraction: JitterFraction,
+    ) -> Option<Duration> {
+        self.allows(retry)
+            .then(|| jittered_wait(doubled_wait(self, retry), fraction))
+    }
+
     /// Whether the rule allows retry number `retry`. Pure.
     fn allows(&self, retry: NonZeroU64) -> bool {
         retry.get() <= u64::from(self.retries.get())
@@ -223,14 +234,12 @@ where
                 cause,
             });
         }
-        let retry = attempts;
-        if !schedule.allows(retry) {
+        let Some(wait) = schedule.wait_before(attempts, draw()) else {
             return Err(DatabaseStartFailed::RetriesUsed {
                 attempts,
                 last: cause,
             });
-        }
-        let wait = jittered_wait(doubled_wait(schedule, retry), draw());
+        };
         tracing::warn!(
             attempt = attempts.get(),
             wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),

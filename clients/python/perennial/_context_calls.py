@@ -19,6 +19,7 @@ from uuid import UUID
 
 import perennial._core as _core
 from perennial._catalog import wire_context as wc
+from perennial._definitions import _NOT_SET, _NotSetType
 from perennial._outcome_support import track_if_failed
 from perennial._outcomes import Err, NotApplied, NotRead, NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, Ok
 from perennial._unfinished import Unfinished
@@ -46,6 +47,7 @@ from perennial.core.events_conv import decode_origin_dict
 from perennial.core.exception_text import exception_message
 from perennial.core.refusals import WireRefusal
 from perennial.core.wire_sends import (
+    start_deadline,
     build_attempt_publish_call,
     build_attempt_read_published_call,
     build_write_output_call,
@@ -678,7 +680,7 @@ class AsyncWorkflowContext:
         )
 
     @overload
-    async def run_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildOutcome[T, E]:
+    async def run_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta=..., priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildOutcome[T, E]:
         """Starts a child run and waits for its end (nesting depth at most 32).
 
         `among`: the workflows that this call can start, for a `workflow` that the code picks at run time. A pick outside
@@ -686,14 +688,14 @@ class AsyncWorkflowContext:
         """
 
     @overload
-    async def run_child[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> GraphChildOutcome[T]: ...
+    async def run_child[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta=..., priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> GraphChildOutcome[T]: ...
 
     async def run_child(
         self,
         workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
         input: Any,
         *,
-        deadline: timedelta | None = None,
+        deadline: timedelta | _NotSetType = _NOT_SET,
         priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
@@ -703,7 +705,7 @@ class AsyncWorkflowContext:
         `among`: the workflows that this call can start, for a `workflow` that the code picks at run time. A pick outside
         the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`.
         """
-        meta, values = self._eng.encode_run_child(workflow, input, deadline, priority, end_hooks, among)
+        meta, values = self._eng.encode_run_child(workflow, input, start_deadline('ctx.run_child', deadline), priority, end_hooks, among)
         return await self._eng._call_async(
             meta,
             values,
@@ -715,10 +717,10 @@ class AsyncWorkflowContext:
         )
 
     @overload
-    async def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
+    async def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta=..., priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def start_child[In, T](self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
+    async def start_child[In, T](self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta=..., priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
 
     async def start_child(
         self,
@@ -726,14 +728,16 @@ class AsyncWorkflowContext:
         input: Any,
         *,
         when_parent_ends: ChildAtParentEnd,
-        deadline: timedelta | None = None,
+        deadline: timedelta | _NotSetType = _NOT_SET,
         priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
     ) -> Any:
         from perennial._context import ChildPending
 
-        meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, priority, end_hooks, among)
+        meta, values = self._eng.encode_start_child(
+            workflow, input, when_parent_ends, start_deadline('ctx.start_child', deadline), priority, end_hooks, among
+        )
 
         def decode(m: bytes, v: bytes) -> ChildPending[Any, Any]:
             ans = wc.decode_ctx_start_child_answer(m, v)
@@ -787,22 +791,22 @@ class AsyncWorkflowContext:
         )
 
     @overload
-    async def start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedStartOutcome[DurableRunRef[In, T, E]]: ...
+    async def start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def start[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedStartOutcome[GraphRunRef[In, T]]: ...
+    async def start[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedStartOutcome[GraphRunRef[In, T]]: ...
 
     async def start(
         self,
         workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
         input: Any,
         *,
-        deadline: timedelta | None = None,
+        deadline: timedelta | _NotSetType = _NOT_SET,
         delay: timedelta | datetime | None = None,
         priority: int | None = None,
         retention: Retention | None = None,
     ) -> Any:
-        encoded = self._eng.encode_start(workflow, input, None, deadline, delay, priority, retention)
+        encoded = self._eng.encode_start(workflow, input, None, start_deadline('ctx.start', deadline), delay, priority, retention)
         if isinstance(encoded, InvalidCall):
             return track_if_failed(NotStarted(encoded), CallName.START.value)
         meta, values = encoded
@@ -815,22 +819,22 @@ class AsyncWorkflowContext:
         )
 
     @overload
-    async def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
+    async def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedKeyedStartOutcome[GraphRunRef[In, T]]: ...
+    async def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedKeyedStartOutcome[GraphRunRef[In, T]]: ...
 
     async def start_keyed(
         self,
         workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
         input: Any,
         *,
-        key: Once, deadline: timedelta | None = None,
+        key: Once, deadline: timedelta | _NotSetType = _NOT_SET,
         delay: timedelta | datetime | None = None,
         priority: int | None = None,
         retention: Retention | None = None,
     ) -> Any:
-        encoded = self._eng.encode_start(workflow, input, key, deadline, delay, priority, retention)
+        encoded = self._eng.encode_start(workflow, input, key, start_deadline('ctx.start', deadline), delay, priority, retention)
         if isinstance(encoded, InvalidCall):
             return track_if_failed(NotStarted(encoded), CallName.START.value)
         meta, values = encoded
@@ -1651,7 +1655,7 @@ class WorkflowContext:
         )
 
     @overload
-    def run_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildOutcome[T, E]:
+    def run_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta=..., priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildOutcome[T, E]:
         """Starts a child run and waits for its end (nesting depth at most 32).
 
         `among`: the workflows that this call can start, for a `workflow` that the code picks at run time. A pick outside
@@ -1659,14 +1663,14 @@ class WorkflowContext:
         """
 
     @overload
-    def run_child[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> GraphChildOutcome[T]: ...
+    def run_child[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta=..., priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> GraphChildOutcome[T]: ...
 
     def run_child(
         self,
         workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
         input: Any,
         *,
-        deadline: timedelta | None = None,
+        deadline: timedelta | _NotSetType = _NOT_SET,
         priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
@@ -1676,7 +1680,7 @@ class WorkflowContext:
         `among`: the workflows that this call can start, for a `workflow` that the code picks at run time. A pick outside
         the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`.
         """
-        meta, values = self._eng.encode_run_child(workflow, input, deadline, priority, end_hooks, among)
+        meta, values = self._eng.encode_run_child(workflow, input, start_deadline('ctx.run_child', deadline), priority, end_hooks, among)
         return self._eng._call_blocking(
             meta,
             values,
@@ -1688,10 +1692,10 @@ class WorkflowContext:
         )
 
     @overload
-    def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
+    def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta=..., priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
 
     @overload
-    def start_child[In, T](self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
+    def start_child[In, T](self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta=..., priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
 
     def start_child(
         self,
@@ -1699,14 +1703,16 @@ class WorkflowContext:
         input: Any,
         *,
         when_parent_ends: ChildAtParentEnd,
-        deadline: timedelta | None = None,
+        deadline: timedelta | _NotSetType = _NOT_SET,
         priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
     ) -> Any:
         from perennial._context import ChildPending
 
-        meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, priority, end_hooks, among)
+        meta, values = self._eng.encode_start_child(
+            workflow, input, when_parent_ends, start_deadline('ctx.start_child', deadline), priority, end_hooks, among
+        )
 
         def decode(m: bytes, v: bytes) -> ChildPending[Any, Any]:
             ans = wc.decode_ctx_start_child_answer(m, v)
@@ -1760,22 +1766,22 @@ class WorkflowContext:
         )
 
     @overload
-    def start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedStartOutcome[DurableRunRef[In, T, E]]: ...
+    def start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    def start[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedStartOutcome[GraphRunRef[In, T]]: ...
+    def start[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedStartOutcome[GraphRunRef[In, T]]: ...
 
     def start(
         self,
         workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
         input: Any,
         *,
-        deadline: timedelta | None = None,
+        deadline: timedelta | _NotSetType = _NOT_SET,
         delay: timedelta | datetime | None = None,
         priority: int | None = None,
         retention: Retention | None = None,
     ) -> Any:
-        encoded = self._eng.encode_start(workflow, input, None, deadline, delay, priority, retention)
+        encoded = self._eng.encode_start(workflow, input, None, start_deadline('ctx.start', deadline), delay, priority, retention)
         if isinstance(encoded, InvalidCall):
             return track_if_failed(NotStarted(encoded), CallName.START.value)
         meta, values = encoded
@@ -1788,22 +1794,22 @@ class WorkflowContext:
         )
 
     @overload
-    def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
+    def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
-    def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedKeyedStartOutcome[GraphRunRef[In, T]]: ...
+    def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedKeyedStartOutcome[GraphRunRef[In, T]]: ...
 
     def start_keyed(
         self,
         workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
         input: Any,
         *,
-        key: Once, deadline: timedelta | None = None,
+        key: Once, deadline: timedelta | _NotSetType = _NOT_SET,
         delay: timedelta | datetime | None = None,
         priority: int | None = None,
         retention: Retention | None = None,
     ) -> Any:
-        encoded = self._eng.encode_start(workflow, input, key, deadline, delay, priority, retention)
+        encoded = self._eng.encode_start(workflow, input, key, start_deadline('ctx.start', deadline), delay, priority, retention)
         if isinstance(encoded, InvalidCall):
             return track_if_failed(NotStarted(encoded), CallName.START.value)
         meta, values = encoded

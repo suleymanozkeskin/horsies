@@ -14,6 +14,7 @@ perennial._build_check.refuse_another_build(_core, perennial._build_text.BUILD_T
 
 import perennial._outcomes
 from perennial._app import (
+    AccessRuleFailed as AccessRuleFailed,
     AppDatabase as AppDatabase,
     AsgiApp as AsgiApp,
     AsyncCallerTransaction as AsyncCallerTransaction,
@@ -186,6 +187,7 @@ from perennial._definitions import (
     Queue as Queue,
     Retention as Retention,
     Retry as Retry,
+    RunDeadline as RunDeadline,
     RunLimit as RunLimit,
     SUPPORTED_EXECUTION_KINDS as SUPPORTED_EXECUTION_KINDS,
     Schedule as Schedule,
@@ -641,6 +643,7 @@ _core.set_defect_class(PerennialDefect)
 
 __all__ = [
     '__version__',
+    'AccessRuleFailed',
     'AllOf',
     'AlreadyFired',
     'AlreadyInTargetState',
@@ -1037,6 +1040,7 @@ __all__ = [
     'RetryCondition',
     'ReturnedDeclaredError',
     'RunAlreadyEnded',
+    'RunDeadline',
     'RunDroppedByRetention',
     'RunDroppedOutsideRetention',
     'RunEndHookInput',

@@ -134,7 +134,7 @@ export const deployBody = implement(deploy, async (_attempt, input): Promise<Tas
 `graphs.ts`:
 
 ```ts title="graphs.ts"
-import { AllOf, defineGraph, defineSignal, Duration, h, implement, outcomesOf, QuorumOf, Retention } from "perennial-engine";
+import { AllOf, defineGraph, defineSignal, Duration, h, implement, outcomesOf, QuorumOf, Retention, RunDeadline } from "perennial-engine";
 
 import { deploy, processFile, publishRelease, runCheck, summarize } from "./tasks.ts";
 
@@ -145,7 +145,7 @@ export const processBatch = defineGraph({
   input: h.object({ fileNames: h.array(h.string()) }),
   output: h.object({ good: h.int(), corrupt: h.int(), unfinished: h.int(), totalBytes: h.int() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: Retention.days(1),
 });
 
@@ -175,7 +175,7 @@ export const release = defineGraph({
   input: h.object({ version: h.string() }),
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: Retention.days(1),
   signals: [releaseApproved],
 });
@@ -202,7 +202,7 @@ export const gate = defineGraph({
   input: h.object({ failing: h.array(h.string()) }),
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(10),
+  deadline: RunDeadline.after(Duration.minutes(10)),
   retention: Retention.days(1),
 });
 
@@ -348,7 +348,7 @@ failing [lint, unit]: END_JOIN_NOT_MET
 | `name`, `version` | The stored name and the version (1 to 32,767). |
 | `input`, `output` | The schemas of the input and the output of the run. |
 | `execution` | `"SHARED_ASYNC"` or `"ISOLATED"`: the kind of seat that runs the wake-ups of the run, and the builder with them. `"SHARED_THREAD"` is refused with `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`. The tasks of the nodes have their own `execution`. |
-| `deadline` | A `Duration`, or `null` as a written choice for no deadline. A run that is open at its deadline ends `DEADLINE_PASSED`. |
+| `deadline` | `RunDeadline.after(duration)` or `RunDeadline.NO_DEADLINE`. A run that is open at its deadline ends `DEADLINE_PASSED`. |
 | `signals` | The signals that the graph receives. A graph takes only signals with no reply. |
 | `queue`, `retention`, `published`, `endHooks`, `runLimit`, `otherTargets` | As for a durable function. `perennial check` reads the source of `build` and names the target of each `g.task` and `g.child` call, on each branch, as it does for the calls of a durable body. A call that picks its target lists the candidates: `g.task("work", picked, input, { among: [small, large] })`. Without that list it is refused with `WAIT_TARGETS_NOT_DECLARED`. `otherTargets` is for a builder object that goes to another function, and for a name that the check does not follow. A run whose builder makes a node outside the list of the version, or outside the `among` of its call (`NODE_DEFINITION_NOT_IN_CANDIDATES`), is quarantined with `GRAPH_BUILD_REFUSED`. See [Declare Wait Targets](/perennial/typescript/concepts/workflows/durable-functions/#declare-wait-targets). |
 

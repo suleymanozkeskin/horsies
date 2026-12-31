@@ -11,7 +11,7 @@ import { durableBodyAnswer, encodeDurableResultToNativeAnswer } from "../../pere
 import type { NativeDurableAnswer } from "../../perennial/src/engine/bridge.ts";
 import { ChangeOf, decodeStepOutcome, DurableLedger, PerennialSuspendSignal, UnreadableRecordSignal } from "../../perennial/src/engine/context.ts";
 import type { WorkflowContextWithLedger } from "../../perennial/src/engine/context.ts";
-import { defineDurableFunction, defineError, definePublishedValue, defineTask } from "../../perennial/src/engine/definitions.ts";
+import { defineDurableFunction, defineError, definePublishedValue, defineTask, RunDeadline } from "../../perennial/src/engine/definitions.ts";
 import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../perennial/src/engine/ids.ts";
 import { ok } from "../../perennial/src/engine/results.ts";
 import { h } from "../../perennial/src/engine/schema.ts";
@@ -44,7 +44,7 @@ const settle = defineDurableFunction({
   output: h.int(),
   errors: [DECLINED],
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(10),
+  deadline: RunDeadline.after(Duration.minutes(10)),
   published: [STAGE],
 });
 

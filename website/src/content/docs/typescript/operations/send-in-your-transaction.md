@@ -15,7 +15,7 @@ Two questions choose the form:
 | Yes | A call with a key, or a signal | `tx.afterCommit` | Perennial applies the call after your commit. The apply can refuse it: read the answer of the call. |
 | No, in a separate app database | Any call | `tx.afterCommit`, through the outbox table of that database | The same as in the row above, while the app database keeps each commit that a worker has read. See [Failover of an App Database](/perennial/operations/send-in-your-transaction/#failover-of-an-app-database). |
 
-`app.inTransaction(connection, body)` runs your application SQL and Perennial calls in one PostgreSQL transaction. The object of the call says when the call takes effect. A new run with no key is written in your transaction; every other call is held. A call of `tx.now` is written: its runs exist if and only if the transaction commits, and a refusal comes before the commit. A call of `tx.afterCommit` is held: it commits one row. Perennial applies it after the commit, and the apply can refuse it: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT`. Read the result with `app.heldAnswer`. Perennial sends `BEGIN` and `COMMIT` for you.
+`app.inTransaction(connection, body)` runs your application SQL and Perennial calls in one PostgreSQL transaction. The object of the call says when the call takes effect. A new run with no key is written in your transaction; every other call is held. A call of `tx.now` is written: its runs exist if and only if the transaction commits, and a refusal comes before the commit. A call of `tx.afterCommit` is held: it commits one row. Perennial applies it after the commit, and the apply can refuse it: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED`, `VALUE_ERASED` or `APPLY_REFUSED`, or `KEY_CONFLICT`. Read the result with `app.heldAnswer`. Perennial sends `BEGIN` and `COMMIT` for you.
 
 ## The Call
 
@@ -205,7 +205,7 @@ if (placed.kind === "COMMITTED" && placed.value.kind === "STARTED_ON_COMMIT") {
 | `CALL_NOT_COMMITTED_YET` | No record yet. Your transaction may still be open. Read again later. |
 | `CALL_NOT_YET_APPLIED` | The transaction committed. Perennial has not applied the call yet. |
 | `CALL_NOT_COMMITTED` | The transaction rolled back, or a failover lost it before it reached the new primary. The call never applies. |
-| The answer of the verb | For example `SENT` for a keyed send, or `ALREADY_SENT` when the key named the run of an earlier, equal send. The apply can refuse the call: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT` for a keyed call. `MAYBE_SENT` with `OUTCOME_UNKNOWABLE`: retention removed the record of the call, so reconcile by the run ids. |
+| The answer of the verb | For example `SENT` for a keyed send, or `ALREADY_SENT` when the key named the run of an earlier, equal send. The apply can refuse the call: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED`, `VALUE_ERASED` or `APPLY_REFUSED`, or `KEY_CONFLICT` for a keyed call. `MAYBE_SENT` (`MAYBE_KEYED_SENT` for a keyed call) with `OUTCOME_UNKNOWABLE`: retention removed the record of the call, so reconcile by the run ids. |
 | `NOT_READ` | The read failed. `reason` says why. |
 
 A held call waits in `CALL_NOT_YET_APPLIED` until a worker applies it. The wait can take days, for example when no worker runs, or when the value codec throws for a value of the call. A later apply still makes the run, with the id that the call gave you.
@@ -248,7 +248,7 @@ Keep the wait shorter than the retention of the run. After that time retention c
 
 ### Name the Type of an Outcome
 
-A `switch` on a call needs no type name. To give the outcome to a function of your own, import the type from `perennial-engine/sets`. The entry `perennial` does not export these names.
+A `switch` on a call needs no type name. To give the outcome to a function of your own, import the type from `perennial-engine/sets`. The entry `perennial-engine` does not export these names.
 
 <!-- ts-check: skip partial -- shows the imports of a larger program -->
 ```ts

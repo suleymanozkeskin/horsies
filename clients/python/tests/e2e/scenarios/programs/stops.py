@@ -221,7 +221,7 @@ def program() -> Program:
         return perennial.Ok(Blocked(order_id=value.order_id))
 
     @perennial.graph(
-        'mix03_pack_order', version=1, execution=perennial.Execution.SHARED, deadline=WORKFLOW_DEADLINE,
+        'mix03_pack_order', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(PackIn(order_id='check', items=('a', 'b'), hold_seal=False),),
     )
     def pack_order(g: perennial.GraphBuilder, value: PackIn) -> perennial.GraphEnd[Packed]:
@@ -235,7 +235,7 @@ def program() -> Program:
         return g.end(output=seal, completes_when=perennial.AllOf(seal))
 
     @perennial.durable_function(
-        'mix03_fulfil', version=1, execution=perennial.Execution.SHARED, deadline=WORKFLOW_DEADLINE, signals=(Approved,),
+        'mix03_fulfil', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Approved,),
     )
     def fulfil(ctx: perennial.WorkflowContext, value: OrderIn) -> perennial.WorkflowResult[Shipment, ApprovalExpired]:
         match ctx.run_inline_step(hold_quote, QuoteIn(order_id=value.order_id)):
@@ -260,7 +260,7 @@ def program() -> Program:
                 return failure
 
     @perennial.graph(
-        'mix03_dispatch', version=1, execution=perennial.Execution.ISOLATED, deadline=WORKFLOW_DEADLINE,
+        'mix03_dispatch', version=1, execution=perennial.Execution.ISOLATED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(Dispatch(dispatch_id='check', items=('a',), hold_seal=False),),
     )
     def dispatch(g: perennial.GraphBuilder, value: Dispatch) -> perennial.GraphEnd[Report]:

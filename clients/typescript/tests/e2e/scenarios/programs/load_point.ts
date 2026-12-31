@@ -25,6 +25,7 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type Pending,
+  RunDeadline,
   type TaskDefinition,
   type WorkflowContext,
 } from "../../../../perennial/src/index.ts";
@@ -206,7 +207,7 @@ export function program(mode: Mode): Program {
     input: h.object({ members: h.int(), finish: h.bool() }),
     output: h.object({ count: h.int(), members: h.array(h.int()) }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     maxStepsPerSegment: SEGMENT_STEPS,
     retention: RETENTION,
   });

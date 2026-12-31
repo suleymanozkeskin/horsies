@@ -14,6 +14,7 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
 } from "../../../../perennial/src/index.ts";
 
@@ -72,7 +73,7 @@ export function program(): Program {
       input: h.object({ label: h.string() }),
       output: h.object({ label: h.string() }),
       execution: "SHARED_ASYNC",
-      deadline: WORKFLOW_DEADLINE,
+      deadline: RunDeadline.after(WORKFLOW_DEADLINE),
       retention: RETENTION,
       signals: [MoveGo],
     });

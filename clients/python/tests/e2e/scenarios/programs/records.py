@@ -350,7 +350,7 @@ def program() -> Program:
         verify_contact, age_customer, reject_customer, report, relay_blob,
     )
 
-    @perennial.durable_function('dat01_echo_all', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=steps)
+    @perennial.durable_function('dat01_echo_all', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), other_targets=steps)
     async def echo_all(ctx: perennial.AsyncWorkflowContext, value: EchoIn) -> perennial.WorkflowResult[EchoOut]:
         calls: tuple[tuple[Any, object], ...] = (
             (double_int, value.number), (halve_float, value.ratio), (exclaim_text, value.text),
@@ -383,7 +383,7 @@ def program() -> Program:
             )
         )
 
-    @perennial.durable_function('dat01_reject_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=steps)
+    @perennial.durable_function('dat01_reject_flow', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), other_targets=steps)
     async def reject_flow(ctx: perennial.AsyncWorkflowContext, value: RejectIn) -> perennial.WorkflowResult[Cleared, DataRejected]:
         match await ctx.run_step(reject_customer, value.customer):
             case perennial.Completed(cleared):
@@ -393,7 +393,7 @@ def program() -> Program:
             case perennial.NotCompleted() as failure:
                 return failure
 
-    @perennial.durable_function('dat01_blob_session', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=steps)
+    @perennial.durable_function('dat01_blob_session', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), other_targets=steps)
     async def blob_session(ctx: perennial.AsyncWorkflowContext, value: BlobIn) -> perennial.WorkflowResult[BlobOut]:
         match await ctx.run_step(relay_blob, value):
             case perennial.Completed(out):
@@ -402,7 +402,7 @@ def program() -> Program:
                 return failure
 
     @perennial.graph(
-        'dat01_customer_import', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'dat01_customer_import', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(_check_import(),),
     )
     def customer_import(g: perennial.GraphBuilder, value: ImportIn) -> perennial.GraphEnd[ReportOut]:
@@ -415,7 +415,7 @@ def program() -> Program:
         return g.end(output=done, completes_when=perennial.AllOf(done))
 
     @perennial.graph(
-        'dat01_blob_relay', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'dat01_blob_relay', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(BlobIn(blob='check'),),
     )
     def blob_relay(g: perennial.GraphBuilder, value: BlobIn) -> perennial.GraphEnd[BlobOut]:

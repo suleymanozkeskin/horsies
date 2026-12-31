@@ -26,6 +26,7 @@ import {
   type ChangeToken,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
   StoredValueLimit,
 } from "../../../../perennial/src/index.ts";
@@ -188,7 +189,7 @@ export function program(mode: Mode): Program {
     input: h.object({ sku: h.string() }),
     output: h.object({ sku: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -205,7 +206,7 @@ export function program(mode: Mode): Program {
       peer: h.object({ sku: h.string() }),
     }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     published: [WATCH, BULK],
     otherTargets: [quoteFeed, peer],

@@ -20,6 +20,7 @@ import {
   implement,
   ok,
   Once,
+  RunDeadline,
   TestRuntime,
   WorkflowRunId,
 } from "perennial-engine";
@@ -39,7 +40,7 @@ const target = defineDurableFunction({
   input: h.string(),
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   signals: [Plain, Keyed],
 });
 
@@ -52,7 +53,7 @@ const sender = defineDurableFunction({
   input: SENDER_INPUT,
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   otherTargets: [target],
 });
 
@@ -64,7 +65,7 @@ const waiter = defineDurableFunction({
   input: h.enumOf(WAITS),
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   signals: [Plain, Keyed],
 });
 
@@ -291,7 +292,7 @@ describe("a signal whose match key does not have the declared form", () => {
         input: h.int(),
         output: h.int(),
         execution: "SHARED_ASYNC",
-        deadline: Duration.hours(1),
+        deadline: RunDeadline.after(Duration.hours(1)),
         signals: [Plain, Keyed],
       });
 

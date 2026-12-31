@@ -56,7 +56,7 @@ def test_a_graph_that_an_end_hook_starts_is_built_on_its_check_input() -> None:
         'after_run',
         version=1,
         execution=Execution.SHARED,
-        deadline=_DEADLINE,
+        deadline=perennial.RunDeadline.after(_DEADLINE),
         retention=_RETENTION,
         check_inputs=(_ENDED_RUN,),
     )
@@ -68,7 +68,7 @@ def test_a_graph_that_an_end_hook_starts_is_built_on_its_check_input() -> None:
         'after_step',
         version=1,
         execution=Execution.SHARED,
-        deadline=_DEADLINE,
+        deadline=perennial.RunDeadline.after(_DEADLINE),
         retention=_RETENTION,
         check_inputs=(_ENDED_STEP,),
     )
@@ -80,7 +80,7 @@ def test_a_graph_that_an_end_hook_starts_is_built_on_its_check_input() -> None:
         'hooked_flow',
         version=1,
         execution=Execution.SHARED,
-        deadline=_DEADLINE,
+        deadline=perennial.RunDeadline.after(_DEADLINE),
         retention=_RETENTION,
         end_hooks=(EndHook.workflow(after_run),),
     )
@@ -92,7 +92,7 @@ def test_a_graph_that_an_end_hook_starts_is_built_on_its_check_input() -> None:
         'hooked_steps',
         version=1,
         execution=Execution.SHARED,
-        deadline=_DEADLINE,
+        deadline=perennial.RunDeadline.after(_DEADLINE),
         retention=_RETENTION,
         check_inputs=(_Order(id='o1'),),
     )
@@ -112,7 +112,7 @@ def test_the_check_follows_a_graph_that_an_end_hook_starts_to_its_child_graphs()
         'left',
         version=1,
         execution=Execution.SHARED,
-        deadline=_DEADLINE,
+        deadline=perennial.RunDeadline.after(_DEADLINE),
         retention=_RETENTION,
         check_inputs=(_Order(id='ends'),),
     )
@@ -124,7 +124,7 @@ def test_the_check_follows_a_graph_that_an_end_hook_starts_to_its_child_graphs()
         'right',
         version=1,
         execution=Execution.SHARED,
-        deadline=_DEADLINE,
+        deadline=perennial.RunDeadline.after(_DEADLINE),
         retention=_RETENTION,
         check_inputs=(_Order(id='ends'),),
     )
@@ -136,7 +136,7 @@ def test_the_check_follows_a_graph_that_an_end_hook_starts_to_its_child_graphs()
         'after_run',
         version=1,
         execution=Execution.SHARED,
-        deadline=_DEADLINE,
+        deadline=perennial.RunDeadline.after(_DEADLINE),
         retention=_RETENTION,
         check_inputs=(_ENDED_RUN,),
     )

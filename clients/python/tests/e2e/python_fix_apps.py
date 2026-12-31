@@ -211,7 +211,7 @@ FLOW_QUEUE = perennial.Queue('fix_flow', priority=2)
     version=1,
     execution=perennial.Execution.SHARED,
     queue=FLOW_QUEUE,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(1),
 )
 async def interrupt_flow(ctx: perennial.AsyncWorkflowContext, text: str) -> perennial.WorkflowResult[str]:
@@ -223,7 +223,7 @@ async def interrupt_flow(ctx: perennial.AsyncWorkflowContext, text: str) -> pere
     version=1,
     execution=perennial.Execution.SHARED,
     queue=FLOW_QUEUE,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(1),
 )
 async def plain_flow(ctx: perennial.AsyncWorkflowContext, text: str) -> perennial.WorkflowResult[str]:

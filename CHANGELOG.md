@@ -145,6 +145,9 @@ marked **Breaking** below.
   argument `access`; 0.9.0 served every request. `WebAccess.checked_by(rule)` asks
   an async rule of the app for each read and each command, and the rule gives
   `NO_ACCESS`, `VIEW` or `VIEW_AND_COMMAND`.
+  A rule that cannot decide gives `Err(AccessRuleFailed(cause))` (TypeScript
+  `err({ cause })`, Rust `Err(AccessRuleFailed { cause })`): the caller gets HTTP 503
+  and the new code `ACCESS_RULE_FAILED`, and only the log gets the cause.
   `WebAccess.open_to_every_caller(hosts=[...])` serves each caller under the host
   names that it lists, and answers another `Host` with HTTP 421 and the new code
   `HOST_NOT_SERVED`, so that a page of another site cannot read a web UI on
@@ -210,6 +213,16 @@ marked **Breaking** below.
   gauge above 60 s for 1 minute), and an alert or a dashboard of your own on the
   gauge, now also fire when the sequencer moves groups more slowly than they are
   written: the new meaning reports a fault that 0.9.0 hid.
+- **Breaking: the deadline of a workflow has one form in the three clients.** A
+  definition takes `RunDeadline.after(length)` or `RunDeadline.NO_DEADLINE`
+  (Python, TypeScript). `deadline=timedelta(...)`, `None`, a bare `Duration` and
+  `null` on a definition are refused. Rust keeps its enum `RunDeadline`.
+- **Breaking: no start can ask for no deadline.** A start takes a length, or
+  nothing for the deadline of its version. In Python, `deadline=None` on a start
+  is refused: it gave the deadline of the version, and could be read as no
+  deadline. In Rust, `.deadline(..)` of a call takes a `Duration`, before a
+  `RunDeadline`. So a run of a workflow with a `WAIT` run limit always has a
+  deadline.
 - **Breaking: `Cluster(stored_value_limit_bytes=n)` is now
   `Cluster(stored_value_limit=StoredValueLimit.at_most_bytes(n))`.** TypeScript:
   `storedValueLimitBytes: n` is now
@@ -317,6 +330,26 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **A worker start that adds a cap to a queue or to the cluster can no longer
+  deadlock with running work.** The registration locked the task names before the
+  running attempts of the queue, and the attempts queue by queue. The end of an attempt
+  takes both in the other order, and an end batch takes its attempts by their ids, so
+  PostgreSQL could end one of the two transactions (`40P01`). The registration now
+  makes its new caps first, and locks the running attempts and wake-ups of all of them
+  in the order of their ids. A cap that is stored already changes last, as before.
+- **A worker registers again when PostgreSQL rolled its registration back for a
+  deadlock (`40P01`) or a serialization failure (`40001`).** Before, the start ended
+  with the exit code 4. The repeats follow the waits of the database connect at a
+  start: at most 16, with waits from 0.5 s to 30 s. Nothing of a rolled-back
+  registration is stored, so a repeat is safe. A registration whose reply was lost is
+  not repeated.
+- **The Python encoder reads no freed value when a time zone changes the object that it
+  encodes.** The `tzinfo` of a `datetime` or `time` field can run code of its own that
+  replaces or removes a later attribute of the same dataclass. The process could crash or
+  store wrong bytes. The encode now writes the values that it read before the first field.
+- **The native module of the Python client declares that it needs the GIL.** A build from
+  source for a free-threaded interpreter said the opposite. Such an interpreter now turns
+  the GIL on when it imports the module, and it gives a `RuntimeWarning`.
 - **A worker whose registration a failover lost stops itself at its next beat.** The
   new primary can give the number of that worker to another process. Both then wrote
   their beats into one row and went on under one number, and each could release or stop
