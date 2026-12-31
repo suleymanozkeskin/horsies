@@ -64,7 +64,7 @@ pub const REASON_CODES: [(HeldCallReasonNotice, &str); 21] = [
 ];
 
 /// The deploy codes of `ApplyRefused`.
-pub const DEPLOY_CODES: [DeployCode; 30] = [
+pub const DEPLOY_CODES: [DeployCode; 31] = [
     DeployCode::DatabaseAuthenticationRefused,
     DeployCode::DatabaseSchemaNewerThanClient,
     DeployCode::DatabaseSchemaOlderThanClient,
