@@ -104,23 +104,31 @@ rust.not_covered = "A parent that is paused instead of killed. That the child ex
 [[claim]]
 id = "drain-on-stop"
 area = "Task Execution"
-promises = ["L12", "R13"]
-guarantee = "After `SIGTERM` to every process of the worker, a running task finishes. A task that still runs at the drain deadline ends with the system failure `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`, and the worker records it within 8 s of the stop (drain limit 2 s in the test). A task that holds the GIL past the claim lease is not failed as stale."
+promises = ["L12", "R13", "D01p"]
+guarantee = "After `SIGTERM` to every process of the worker, a running task finishes. A task that still runs at the drain deadline ends with the system failure `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`, and the worker records it within 8 s of the stop (drain limit 2 s in the test). A drain, by `SIGTERM` or by `drain_worker`, loses no step and no effect of a durable function: a running step finishes, or it ends with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN` at the drain deadline and runs on another worker when its retry policy names that code. A task that holds the GIL past the claim lease is not failed as stale."
 precondition = "None."
+core.tests = [
+  "perennial-core-worker --exact worker::from_manifest::loss_tests::a_durable_body_that_holds_its_thread_at_a_worker_stop_is_lost_at_the_shutdown",
+  "perennial-core-durable --exact durable::inline_end_rules_tests::an_inline_body_that_stops_at_a_worker_stop_runs_again_in_the_next_wake_up",
+]
+core.not_covered = "A signal to a real worker process: the tests stop the worker inside their own process."
 python.tests = [
   "clients/python/tests/e2e/test_task_process_lifecycle_live.py::test_sigterm_to_every_process_of_the_worker_still_lets_the_running_task_finish",
   "clients/python/tests/e2e/test_task_process_lifecycle_live.py::test_a_task_still_running_at_the_drain_deadline_fails_as_a_crash_that_the_worker_records_at_once",
   "clients/python/tests/e2e/test_task_process_lifecycle_live.py::test_a_task_that_holds_the_gil_past_the_claim_lease_is_not_failed_as_stale",
+  "clients/python/tests/e2e/scenarios/test_flt_05_rolling_restart.py::test_flt_05_a_remote_drain_and_a_sigterm_drain_lose_no_step_and_no_effect",
 ]
 python.not_covered = ""
 typescript.tests = [
   "clients/typescript/tests/e2e/worker_drain_deadline_live.test.ts::a running task finishes after SIGTERM to every process of its worker",
   "clients/typescript/tests/e2e/worker_drain_deadline_live.test.ts::a task still running at the drain deadline fails as a crash that the worker records at once",
+  "clients/typescript/tests/e2e/scenarios/test_flt_05_rolling_restart.test.ts::flt_05_a_remote_drain_and_a_sigterm_drain_lose_no_step_and_no_effect",
 ]
 typescript.not_covered = "A body that blocks past its claim lease."
 rust.tests = [
   "perennial-test-worker --exact a_running_task_finishes_after_sigterm_to_every_process_of_its_worker",
   "perennial-test-worker --exact a_drain_past_its_timeout_ends_the_task_and_the_worker",
+  "perennial-e2e --exact flt_05_isolated",
 ]
 rust.not_covered = "The time in which the end is recorded. A body that blocks past its claim lease."
 
@@ -661,23 +669,119 @@ rust.not_covered = ""
 id = "worker-kill-during-a-turn"
 area = "Durable Functions"
 promises = ["D01p", "G19", "D60p"]
-guarantee = "A worker kill during a turn of a durable function retries the turn; a run that crashes its turns up to the limit is quarantined."
+guarantee = "When the worker is killed while it holds a wake-up of a durable function, another worker runs the function on from its record. A run whose body kills its child process in each wake-up is quarantined at the crash limit, and the other runs of the child go on."
 precondition = "The crash limit of the worker policy bounds the turns."
 python.tests = [
-  "clients/python/tests/e2e/scenarios/test_composition.py::test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_survives_a_worker_kill",
+  "clients/python/tests/e2e/scenarios/test_ctl_06_fleet.py::test_ctl_06_a_supervisor_commands_other_runs_through_recorded_calls_across_a_worker_kill",
   "clients/python/tests/e2e/scenarios/test_flt_06_poison_wake_up.py::test_flt_06_a_wake_up_that_kills_its_child_is_quarantined_at_the_crash_limit_and_spares_its_neighbour",
 ]
 python.not_covered = ""
 typescript.tests = [
-  "clients/typescript/tests/e2e/scenarios/test_cmp_01_composition.test.ts::cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_survives_a_worker_kill",
+  "clients/typescript/tests/e2e/scenarios/test_ctl_06_fleet.test.ts::ctl_06_a_supervisor_commands_other_runs_through_recorded_calls_across_a_worker_kill",
   "clients/typescript/tests/e2e/scenarios/test_flt_06_poison_wake_up.test.ts::flt_06_a_wake_up_that_kills_its_child_is_quarantined_at_the_crash_limit_and_spares_its_neighbour",
 ]
 typescript.not_covered = ""
 rust.tests = [
-  "perennial-e2e --exact cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_survives_a_worker_kill_isolated",
+  "perennial-e2e --exact ctl_06_a_supervisor_commands_other_runs_through_recorded_calls_across_a_worker_kill_isolated",
   "perennial-e2e --exact flt_06_isolated",
 ]
 rust.not_covered = ""
+
+[[claim]]
+id = "steps-survive-a-worker-loss"
+area = "Durable Functions"
+promises = ["D07p", "D11p", "D09p", "O13p"]
+guarantee = "When a worker is killed or frozen while a durable function runs an inline step or holds the open transaction of a database step, another worker runs the function on from its record. The lost inline step runs again when its retry policy names the loss, and else the function reads the failure. The rows of the database step commit once. The late end writes of a frozen worker change nothing."
+precondition = "Another worker, or the same one started again, runs after the loss. For a frozen worker: `idle_in_transaction_session_timeout` of the server is on, so that the server ends its open transaction. An effect in another system can happen again: use the operation key of the step."
+python.tests = [
+  "clients/python/tests/e2e/scenarios/test_dur_02_ledger.py::test_dur_02_inline_steps_follow_their_retry_policies_through_two_worker_kills",
+  "clients/python/tests/e2e/scenarios/test_dur_02_ledger.py::test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transaction",
+  "clients/python/tests/e2e/scenarios/test_ctl_06_fleet.py::test_ctl_06_bug_the_worker_dies_while_the_checkpoint_is_an_inline_step",
+  "clients/python/tests/e2e/scenarios/test_flt_04_frozen_worker.py::test_flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_writes_are_fenced",
+  "clients/python/tests/e2e/scenarios/test_flt_04_frozen_worker.py::test_flt_04_frozen_worker_holding_database_step_transaction_recovers_after_server_ends_its_session",
+]
+python.not_covered = "A network partition while a step runs. A failover."
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_dur_02_ledger.test.ts::dur_02_inline_steps_follow_their_retry_policies_through_two_worker_kills",
+  "clients/typescript/tests/e2e/scenarios/test_dur_02_ledger.test.ts::dur_02_database_steps_survive_a_worker_kill_in_the_open_transaction",
+  "clients/typescript/tests/e2e/scenarios/test_ctl_06_fleet.test.ts::ctl_06_bug_the_worker_dies_while_the_checkpoint_is_an_inline_step",
+  "clients/typescript/tests/e2e/scenarios/test_flt_04_frozen_worker.test.ts::flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_writes_are_fenced",
+  "clients/typescript/tests/e2e/scenarios/test_flt_04_frozen_worker.test.ts::flt_04_frozen_worker_holding_database_step_transaction_recovers_after_server_ends_its_session",
+]
+typescript.not_covered = "A network partition while a step runs. A failover."
+rust.tests = [
+  "perennial-e2e --exact dur_02_ledger_posting_through_inline_and_database_steps_survives_three_kills_isolated",
+  "perennial-e2e --exact ctl_06_the_worker_dies_while_the_checkpoint_is_an_inline_step_isolated",
+  "perennial-e2e --exact flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_writes_are_fenced",
+  "perennial-e2e --exact flt_04_frozen_worker_holding_database_step_transaction_recovers_after_server_ends_its_session",
+]
+rust.not_covered = "A network partition while a step runs. A failover."
+
+[[claim]]
+id = "step-connection-lost"
+area = "Durable Functions"
+promises = ["D07p", "O06p", "O11p"]
+guarantee = "When the connection is lost at the begin of an inline step, the begin is sent again and the body runs once. When it is lost at the end write, the end is recorded once. A database step whose connection breaks before its commit commits nothing, and the next wake-up runs it again. When only the answer to the commit is lost, the outcome stands and the body does not run again. A lost connection does not count as a crash of the run."
+precondition = "The worker reaches the database again before it stops itself. When a connection goes silent at the end write of an inline step, the step can run again."
+core.tests = [
+  "perennial-core-worker --exact worker::durable_tests::step_attempt::an_inline_begin_that_lost_its_connection_is_sent_again_and_its_body_runs_once",
+  "perennial-core --exact sql_tests::v57::races::inline_begin::an_inline_attempt_whose_begin_lost_its_reply_runs_once_when_a_command_comes_before_the_next_try",
+  "perennial-core-worker --exact worker::durable_tests::step_attempt::an_inline_end_that_lost_its_connection_is_written_again_and_recorded_once",
+  "perennial-core-worker --exact worker::durable_tests::database_step_fault::a_lost_commit_reply_keeps_the_committed_step_outcome_and_the_next_wake_up_does_not_run_the_body",
+  "perennial-core-worker --exact worker::durable_tests::database_step_fault::a_database_step_whose_connection_is_cut_in_its_body_commits_nothing_and_runs_again_in_the_next_wake_up",
+]
+core.not_covered = "A live worker process."
+python.tests = [
+  "clients/python/tests/e2e/scenarios/test_mod_07_silent_end_write.py::test_mod_07_an_end_write_on_a_dead_connection_blames_nobody_and_the_step_runs_again",
+  "clients/python/tests/e2e/scenarios/test_dur_02_ledger.py::test_dur_02_a_database_step_whose_connection_breaks_runs_again_in_the_next_wake_up_of_the_same_worker",
+  "clients/python/tests/e2e/scenarios/test_dur_02_ledger.py::test_dur_02_a_connection_that_breaks_while_a_step_end_is_written_costs_only_that_wake_up",
+]
+python.not_covered = ""
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_dur_02_ledger.test.ts::dur_02_a_database_step_whose_connection_breaks_runs_again_in_the_next_wake_up_of_the_same_worker",
+  "clients/typescript/tests/e2e/scenarios/test_dur_02_ledger.test.ts::dur_02_a_connection_that_breaks_while_a_step_end_is_written_costs_only_that_wake_up",
+]
+typescript.not_covered = "An inline step whose connection is lost: core tests only."
+rust.tests = [
+  "perennial-e2e --exact dur_02_a_database_step_whose_connection_breaks_runs_again_in_the_next_wake_up_of_the_same_worker_isolated",
+  "perennial-e2e --exact dur_02_a_connection_that_breaks_while_a_step_end_is_written_costs_only_that_wake_up_one_lost",
+  "perennial-e2e --exact dur_02_a_connection_that_breaks_while_a_step_end_is_written_costs_only_that_wake_up_as_many_as_the_crash_limit",
+]
+rust.not_covered = "An inline step whose connection is lost: core tests only."
+
+[[claim]]
+id = "signal-wait-survives-a-crash"
+area = "Durable Functions"
+promises = ["D26p", "R14p"]
+guarantee = "When the child process or the worker of a durable function dies while the function waits for a signal, no signal is lost, and the run takes each signal once."
+precondition = "No lost commit."
+core.tests = [
+  "perennial-core-worker --exact worker::from_manifest::lingering_wait_tests::a_crash_during_a_lingering_signal_wait_loses_no_signal",
+]
+core.not_covered = "A kill of the whole worker."
+python.tests = [
+  "clients/python/tests/e2e/scenarios/test_flt_10_fleet_churn.py::test_flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan_out_two_hundred_steps",
+]
+python.not_covered = "The test does not assert that a killed worker held the wait: it holds steps of the runs at the kill."
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_flt_10_fleet_churn.test.ts::flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan_out_two_hundred_steps",
+]
+typescript.not_covered = "The test does not assert that a killed worker held the wait: it holds steps of the runs at the kill."
+rust.tests = [
+  "perennial-e2e --exact flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan_out_two_hundred_steps",
+]
+rust.not_covered = "The test does not assert that a killed worker held the wait: it holds steps of the runs at the kill."
+
+[[claim]]
+id = "child-start-once"
+area = "Durable Functions"
+promises = ["D19p"]
+guarantee = "When the answer to the start of a child workflow is lost, the next wake-up finds the child that was started. It starts no second one."
+precondition = "No lost commit."
+core.tests = [
+  "perennial-core-worker --exact worker::reply_fault_tests::a_child_start_whose_commit_reply_is_lost_finds_the_same_minted_child_on_its_repeat",
+]
+core.not_covered = "A live worker process."
 
 [[claim]]
 id = "send-and-rerun-in-caller-transaction"
@@ -705,9 +809,14 @@ rust.not_covered = "A connection lost before the commit, on a real database fail
 [[claim]]
 id = "outbox-relay"
 area = "Caller Transaction and Outbox"
-promises = ["O18p", "O16p", "O17p", "O21p", "O19p"]
-guarantee = "A call in a transaction on another database is written into `perennial_app_outbox` of that database, and a relay applies it after the commit. `held_answer` answers `CallNotCommittedYet`, `CallNotYetApplied`, `CallNotCommitted`, `OutcomeUnknowable`, or the answer of the verb of the call."
+promises = ["O18p", "O16p", "O17p", "O21p", "O19p", "O14p"]
+guarantee = "A call in a transaction on another database is written into `perennial_app_outbox` of that database, and a relay applies it after the commit. `held_answer` answers `CallNotCommittedYet`, `CallNotYetApplied`, `CallNotCommitted`, `OutcomeUnknowable`, or the answer of the verb of the call. It answers `CallNotCommitted` for a call whose commit a failover of the app database lost. A relay does not wait for the lock of another relay, and the calls are applied after the holder is gone."
 precondition = "The app declares the separate database as an app database. That database loses no commit that a worker has read."
+core.tests = [
+  "perennial-core-store --exact broker::outbox::tests::a_held_call_whose_commit_a_failover_lost_reads_not_committed",
+  "perennial-core-worker --exact worker::relay::relay_lock_tests::a_relay_skips_a_held_relay_lock_without_waiting_and_a_crashed_holder_releases_it",
+]
+core.not_covered = "A real failover: the test makes the state after it by hand. A lost connection while the relay deletes an applied row."
 python.tests = [
   "clients/python/tests/e2e/scenarios/test_transactions.py::test_txn_02_storefront_on_its_own_database",
   "clients/python/tests/e2e/scenarios/test_ctl_payouts.py::test_ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_operator_or_ended_by_the_deadline",
@@ -768,22 +877,29 @@ typescript.not_covered = "A keyed send in two transactions that both commit."
 [[claim]]
 id = "schedule-fires-survive-restart"
 area = "Schedules"
-promises = ["SC11"]
-guarantee = "A scheduler that starts again keeps the fires that it made and fires on with later times. A paused schedule makes no run while a running schedule of the same scheduler does."
+promises = ["SC11", "SC1", "SC14"]
+guarantee = "A scheduler that starts again keeps the fires that it made and fires on with later times. A worker that is killed in the middle of a fire leaves no part of it, and no fire time is made twice. A scheduler that gets no free connection writes nothing, and the schedule stays due. A paused schedule makes no run while a running schedule of the same scheduler does."
 precondition = "One scheduler row set. The database clock does not step back."
+core.tests = [
+  "perennial-core-worker --exact worker::store_tests::task_contract::scheduler_tick_with_no_free_db_connection_fails_cleanly_and_writes_nothing",
+]
+core.not_covered = "A live worker whose pool is full."
 python.tests = [
   "clients/python/tests/e2e/test_flow_live.py::test_a_scheduler_that_starts_again_keeps_the_fires_it_made_and_fires_on_with_later_times",
   "clients/python/tests/e2e/test_flow_live.py::test_a_paused_schedule_makes_no_run_while_a_running_schedule_of_the_same_scheduler_does",
+  "clients/python/tests/e2e/scenarios/test_sch_02_fire_atomicity_and_clock.py::test_sch_02_a_worker_killed_mid_fire_leaves_no_partial_fire_write",
 ]
-python.not_covered = "Two schedulers under a kill or a network fault. A lost fire reply. A clock step."
+python.not_covered = "Two schedulers under a network fault. A lost fire reply. A clock step."
 typescript.tests = [
   "clients/typescript/tests/e2e/scenarios/test_sch_02_operations.test.ts::sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_through_its_life",
+  "clients/typescript/tests/e2e/scenarios/test_sch_02_fire_atomicity_and_clock.test.ts::sch_02_a_worker_killed_mid_fire_leaves_no_partial_fire_write",
 ]
-typescript.not_covered = "Two schedulers under a kill or a network fault. A lost fire reply. A clock step."
+typescript.not_covered = "Two schedulers under a network fault. A lost fire reply. A clock step."
 rust.tests = [
   "perennial-e2e --exact sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_through_its_life",
+  "perennial-e2e --exact sch_02_a_worker_killed_mid_fire_leaves_no_partial_fire_write",
 ]
-rust.not_covered = "Two schedulers under a kill or a network fault. A lost fire reply. A clock step."
+rust.not_covered = "Two schedulers under a network fault. A lost fire reply. A clock step."
 
 [[claim]]
 id = "key-replay-window"
@@ -860,7 +976,7 @@ core.tests = [
   "perennial-core-worker --exact worker::from_manifest::loss_tests::an_inline_step_that_holds_its_thread_at_a_worker_stop_is_lost_at_the_shutdown",
   "perennial-core-worker --exact worker::from_manifest::loss_tests::an_inline_step_that_holds_its_thread_on_a_shared_child_is_lost_at_the_shutdown",
 ]
-core.not_covered = "A kill of the whole worker, or a network cut, while an inline step runs."
+core.not_covered = "A kill of the whole worker while an inline step runs: see `steps-survive-a-worker-loss`. A lost connection: see `step-connection-lost`."
 
 [[claim]]
 id = "late-write-refused"

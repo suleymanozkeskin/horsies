@@ -24,6 +24,7 @@ guarantees = [
   "O04p", "O06p", "O07p", "O16p", "O17p", "O19p", "P8-1", "P8-10", "P8-7", "R07p",
   "R44p", "SC11", "W13", "W2", "W8",
   "D07p", "D11p", "E1",
+  "O11p", "D09p", "O13p", "D19p", "SC1", "SC14", "O14p", "O21p",
 ]
 
 [[entry]]
@@ -6381,3 +6382,507 @@ id = "perennial-core --exact client::operation_tests::wire_sends::a_rerun_takes_
 requires = ["postgres-createdb"]
 kind = "LINK"
 cargo_target = "lib"
+
+[[entry]]
+cell = "D07p/worker-kill-in-an-inline-step"
+guarantee = "D07p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_dur_02_ledger.py::test_dur_02_inline_steps_follow_their_retry_policies_through_two_worker_kills"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The worker is killed while the body of an inline step stands at its gate; the killed worker loses that wake-up, and the step follows its retry policy"
+
+[[entry]]
+cell = "D07p/worker-kill-in-an-inline-step"
+guarantee = "D07p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_dur_02_ledger.test.ts::dur_02_inline_steps_follow_their_retry_policies_through_two_worker_kills"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The worker is killed while the body of an inline step stands at its gate; the killed worker loses that wake-up, and the step follows its retry policy"
+
+[[entry]]
+cell = "D07p/worker-kill-in-an-inline-step"
+guarantee = "D07p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact dur_02_ledger_posting_through_inline_and_database_steps_survives_three_kills_isolated"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "dur_02_ledger"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+note = "The worker is killed while the body of an inline step stands at its gate; the killed worker loses that wake-up, and the step follows its retry policy"
+
+[[entry]]
+cell = "D07p/worker-kill-in-an-inline-step"
+guarantee = "D07p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_ctl_06_fleet.py::test_ctl_06_bug_the_worker_dies_while_the_checkpoint_is_an_inline_step"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The worker is killed while the body of an inline step stands at its gate; the killed worker loses that wake-up, and the step follows its retry policy"
+
+[[entry]]
+cell = "D07p/worker-kill-in-an-inline-step"
+guarantee = "D07p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_ctl_06_fleet.test.ts::ctl_06_bug_the_worker_dies_while_the_checkpoint_is_an_inline_step"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The worker is killed while the body of an inline step stands at its gate; the killed worker loses that wake-up, and the step follows its retry policy"
+
+[[entry]]
+cell = "D07p/worker-kill-in-an-inline-step"
+guarantee = "D07p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact ctl_06_the_worker_dies_while_the_checkpoint_is_an_inline_step_isolated"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "ctl_06_fleet"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+note = "The worker is killed while the body of an inline step stands at its gate; the killed worker loses that wake-up, and the step follows its retry policy"
+
+[[entry]]
+cell = "D01p/worker-kill"
+guarantee = "D01p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_ctl_06_fleet.py::test_ctl_06_a_supervisor_commands_other_runs_through_recorded_calls_across_a_worker_kill"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The worker is killed while it holds a wake-up of the run; the lost wake-up of that worker is asserted"
+
+[[entry]]
+cell = "D01p/worker-kill"
+guarantee = "D01p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_ctl_06_fleet.test.ts::ctl_06_a_supervisor_commands_other_runs_through_recorded_calls_across_a_worker_kill"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The worker is killed while it holds a wake-up of the run; the lost wake-up of that worker is asserted"
+
+[[entry]]
+cell = "D01p/worker-kill"
+guarantee = "D01p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact ctl_06_a_supervisor_commands_other_runs_through_recorded_calls_across_a_worker_kill_isolated"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "ctl_06_fleet"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+note = "The worker is killed while it holds a wake-up of the run; the lost wake-up of that worker is asserted"
+
+[[entry]]
+cell = "D07p/lost-begin"
+guarantee = "D07p"
+client = "core"
+runner = "cargo"
+id = "perennial-core-worker --exact worker::durable_tests::step_attempt::an_inline_begin_that_lost_its_connection_is_sent_again_and_its_body_runs_once"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+note = "The commit of the begin of an inline attempt loses its connection, before the server got it or after; the proxy counts the fault. The body runs once"
+
+[[entry]]
+cell = "D07p/lost-begin"
+guarantee = "D07p"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact sql_tests::v57::races::inline_begin::an_inline_attempt_whose_begin_lost_its_reply_runs_once_when_a_command_comes_before_the_next_try"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+note = "The commit of the begin of an inline attempt loses its connection, before the server got it or after; the proxy counts the fault. The body runs once"
+
+[[entry]]
+cell = "D07p/lost-end"
+guarantee = "D07p"
+client = "core"
+runner = "cargo"
+id = "perennial-core-worker --exact worker::durable_tests::step_attempt::an_inline_end_that_lost_its_connection_is_written_again_and_recorded_once"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+note = "The first write of the end of an inline attempt loses its connection, before the commit or after; the proxy counts the fault. The end is recorded once"
+
+[[entry]]
+cell = "D07p/silent-end-write"
+guarantee = "D07p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_mod_07_silent_end_write.py::test_mod_07_an_end_write_on_a_dead_connection_blames_nobody_and_the_step_runs_again"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The connection goes silent at the write of the end of an inline step. The wake-up ends by its time limit in the database call, no run is blamed, and the step runs again"
+
+[[entry]]
+cell = "O06p/lost-commit-reply"
+guarantee = "O06p"
+client = "core"
+runner = "cargo"
+id = "perennial-core-worker --exact worker::durable_tests::database_step_fault::a_lost_commit_reply_keeps_the_committed_step_outcome_and_the_next_wake_up_does_not_run_the_body"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+note = "The reply to the COMMIT of a database step is lost; the proxy counts the fault. The next wake-up reads the recorded outcome and does not run the body"
+
+[[entry]]
+cell = "O11p/connection-lost-in-the-body"
+guarantee = "O11p"
+client = "core"
+runner = "cargo"
+id = "perennial-core-worker --exact worker::durable_tests::database_step_fault::a_database_step_whose_connection_is_cut_in_its_body_commits_nothing_and_runs_again_in_the_next_wake_up"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+note = "The session of an open database step ends while its body runs, or after the body returned. Nothing commits, and the next wake-up runs the step again"
+
+[[entry]]
+cell = "O11p/connection-lost-in-the-body"
+guarantee = "O11p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_dur_02_ledger.py::test_dur_02_a_database_step_whose_connection_breaks_runs_again_in_the_next_wake_up_of_the_same_worker"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The session of an open database step ends while its body runs, or after the body returned. Nothing commits, and the next wake-up runs the step again"
+
+[[entry]]
+cell = "O11p/connection-lost-in-the-body"
+guarantee = "O11p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_dur_02_ledger.test.ts::dur_02_a_database_step_whose_connection_breaks_runs_again_in_the_next_wake_up_of_the_same_worker"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The session of an open database step ends while its body runs, or after the body returned. Nothing commits, and the next wake-up runs the step again"
+
+[[entry]]
+cell = "O11p/connection-lost-in-the-body"
+guarantee = "O11p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact dur_02_a_database_step_whose_connection_breaks_runs_again_in_the_next_wake_up_of_the_same_worker_isolated"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "dur_02_ledger"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+note = "The session of an open database step ends while its body runs, or after the body returned. Nothing commits, and the next wake-up runs the step again"
+
+[[entry]]
+cell = "O11p/connection-lost-at-the-end-write"
+guarantee = "O11p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_dur_02_ledger.py::test_dur_02_a_connection_that_breaks_while_a_step_end_is_written_costs_only_that_wake_up"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The session ends while the write of the step end waits for a lock. The step runs again, and no lost connection counts as a crash of the run"
+
+[[entry]]
+cell = "O11p/connection-lost-at-the-end-write"
+guarantee = "O11p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_dur_02_ledger.test.ts::dur_02_a_connection_that_breaks_while_a_step_end_is_written_costs_only_that_wake_up"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The session ends while the write of the step end waits for a lock. The step runs again, and no lost connection counts as a crash of the run"
+
+[[entry]]
+cell = "O11p/connection-lost-at-the-end-write"
+guarantee = "O11p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact dur_02_a_connection_that_breaks_while_a_step_end_is_written_costs_only_that_wake_up_one_lost"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "dur_02_ledger"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+note = "The session ends while the write of the step end waits for a lock. The step runs again, and no lost connection counts as a crash of the run"
+
+[[entry]]
+cell = "O11p/connection-lost-at-the-end-write"
+guarantee = "O11p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact dur_02_a_connection_that_breaks_while_a_step_end_is_written_costs_only_that_wake_up_as_many_as_the_crash_limit"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "dur_02_ledger"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+note = "The session ends while the write of the step end waits for a lock. The step runs again, and no lost connection counts as a crash of the run"
+
+[[entry]]
+cell = "D09p/frozen-worker"
+guarantee = "D09p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_flt_04_frozen_worker.py::test_flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_writes_are_fenced"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The worker is frozen inside an inline step. Another worker runs the step again, and the end writes of the frozen wake-up are refused"
+
+[[entry]]
+cell = "D09p/frozen-worker"
+guarantee = "D09p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_flt_04_frozen_worker.test.ts::flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_writes_are_fenced"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The worker is frozen inside an inline step. Another worker runs the step again, and the end writes of the frozen wake-up are refused"
+
+[[entry]]
+cell = "D09p/frozen-worker"
+guarantee = "D09p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_writes_are_fenced"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "flt_04_frozen_worker"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+note = "The worker is frozen inside an inline step. Another worker runs the step again, and the end writes of the frozen wake-up are refused"
+
+[[entry]]
+cell = "O13p/worker-kill"
+guarantee = "O13p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_dur_02_ledger.py::test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transaction"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The worker is killed with the transaction of a database step open. Another worker runs the step again, and its rows commit once"
+
+[[entry]]
+cell = "O13p/worker-kill"
+guarantee = "O13p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_dur_02_ledger.test.ts::dur_02_database_steps_survive_a_worker_kill_in_the_open_transaction"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The worker is killed with the transaction of a database step open. Another worker runs the step again, and its rows commit once"
+
+[[entry]]
+cell = "O13p/frozen-worker"
+guarantee = "O13p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_flt_04_frozen_worker.py::test_flt_04_frozen_worker_holding_database_step_transaction_recovers_after_server_ends_its_session"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The worker is frozen with the transaction of a database step open. The server ends the session, and another worker commits the rows once"
+
+[[entry]]
+cell = "O13p/frozen-worker"
+guarantee = "O13p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_flt_04_frozen_worker.test.ts::flt_04_frozen_worker_holding_database_step_transaction_recovers_after_server_ends_its_session"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The worker is frozen with the transaction of a database step open. The server ends the session, and another worker commits the rows once"
+
+[[entry]]
+cell = "O13p/frozen-worker"
+guarantee = "O13p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact flt_04_frozen_worker_holding_database_step_transaction_recovers_after_server_ends_its_session"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "flt_04_frozen_worker"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+note = "The worker is frozen with the transaction of a database step open. The server ends the session, and another worker commits the rows once"
+
+[[entry]]
+cell = "E1/frozen-in-release"
+guarantee = "E1"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_flt_04_frozen_worker.py::test_flt_04_frozen_worker_inside_release_wake_up_recovers_after_server_ends_idle_transaction"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The worker is frozen inside the write that ends its wake-up. The server ends the session, and another worker recovers the run"
+
+[[entry]]
+cell = "L12/durable-drain"
+guarantee = "L12"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_flt_05_rolling_restart.py::test_flt_05_a_remote_drain_and_a_sigterm_drain_lose_no_step_and_no_effect"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A remote drain and a SIGTERM drain while a durable run has steps. No wake-up is lost; the step past the drain limit ends as lost at the shutdown and runs on the next worker"
+
+[[entry]]
+cell = "L12/durable-drain"
+guarantee = "L12"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_flt_05_rolling_restart.test.ts::flt_05_a_remote_drain_and_a_sigterm_drain_lose_no_step_and_no_effect"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A remote drain and a SIGTERM drain while a durable run has steps. No wake-up is lost; the step past the drain limit ends as lost at the shutdown and runs on the next worker"
+
+[[entry]]
+cell = "L12/durable-drain"
+guarantee = "L12"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact flt_05_isolated"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "flt_05_rolling_restart"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+note = "A remote drain and a SIGTERM drain while a durable run has steps. No wake-up is lost; the step past the drain limit ends as lost at the shutdown and runs on the next worker"
+
+[[entry]]
+cell = "D01p/worker-stop"
+guarantee = "D01p"
+client = "core"
+runner = "cargo"
+id = "perennial-core-worker --exact worker::from_manifest::loss_tests::a_durable_body_that_holds_its_thread_at_a_worker_stop_is_lost_at_the_shutdown"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+note = "A worker stops while the body of a durable function holds its thread, or while an inline step answers the stop. The run goes on in its next wake-up"
+
+[[entry]]
+cell = "D01p/worker-stop"
+guarantee = "D01p"
+client = "core"
+runner = "cargo"
+id = "perennial-core-durable --exact durable::inline_end_rules_tests::an_inline_body_that_stops_at_a_worker_stop_runs_again_in_the_next_wake_up"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+note = "A worker stops while the body of a durable function holds its thread, or while an inline step answers the stop. The run goes on in its next wake-up"
+
+[[entry]]
+cell = "D19p/lost-start-reply"
+guarantee = "D19p"
+client = "core"
+runner = "cargo"
+id = "perennial-core-worker --exact worker::reply_fault_tests::a_child_start_whose_commit_reply_is_lost_finds_the_same_minted_child_on_its_repeat"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+note = "The reply to the commit of a child start is lost; the proxy counts the fault. The repeated wake-up finds the same child"
+
+[[entry]]
+cell = "D26p/crash-while-waiting"
+guarantee = "D26p"
+client = "core"
+runner = "cargo"
+id = "perennial-core-worker --exact worker::from_manifest::lingering_wait_tests::a_crash_during_a_lingering_signal_wait_loses_no_signal"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+note = "The child process dies while its wake-up lingers for a signal. The signal that comes after it is taken once"
+
+[[entry]]
+cell = "R14p/worker-kill"
+guarantee = "R14p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_flt_10_fleet_churn.py::test_flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan_out_two_hundred_steps"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Three workers of a fleet are killed while ten runs fan out steps and wait for signals. Each run takes each of its signals once"
+
+[[entry]]
+cell = "R14p/worker-kill"
+guarantee = "R14p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_flt_10_fleet_churn.test.ts::flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan_out_two_hundred_steps"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Three workers of a fleet are killed while ten runs fan out steps and wait for signals. Each run takes each of its signals once"
+
+[[entry]]
+cell = "R14p/worker-kill"
+guarantee = "R14p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan_out_two_hundred_steps"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "flt_10_fleet_churn"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+note = "Three workers of a fleet are killed while ten runs fan out steps and wait for signals. Each run takes each of its signals once"
+
+[[entry]]
+cell = "SC1/worker-kill"
+guarantee = "SC1"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_sch_02_fire_atomicity_and_clock.py::test_sch_02_a_worker_killed_mid_fire_leaves_no_partial_fire_write"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The worker is killed while the last write of a fire waits for a lock. No part of the fire is left, and no fire time is made twice"
+
+[[entry]]
+cell = "SC1/worker-kill"
+guarantee = "SC1"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_sch_02_fire_atomicity_and_clock.test.ts::sch_02_a_worker_killed_mid_fire_leaves_no_partial_fire_write"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The worker is killed while the last write of a fire waits for a lock. No part of the fire is left, and no fire time is made twice"
+
+[[entry]]
+cell = "SC1/worker-kill"
+guarantee = "SC1"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact sch_02_a_worker_killed_mid_fire_leaves_no_partial_fire_write"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "sch_02_fire_atomicity_and_clock"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+note = "The worker is killed while the last write of a fire waits for a lock. No part of the fire is left, and no fire time is made twice"
+
+[[entry]]
+cell = "SC14/no-free-connection"
+guarantee = "SC14"
+client = "core"
+runner = "cargo"
+id = "perennial-core-worker --exact worker::store_tests::task_contract::scheduler_tick_with_no_free_db_connection_fails_cleanly_and_writes_nothing"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+note = "The only connection of the pool is in use. The tick fails at its read of the due schedules and writes nothing"
+
+[[entry]]
+cell = "O14p/commit-lost-by-a-failover"
+guarantee = "O14p"
+client = "core"
+runner = "cargo"
+id = "perennial-core-store --exact broker::outbox::tests::a_held_call_whose_commit_a_failover_lost_reads_not_committed"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+note = "A held call whose commit the promoted server does not have. The state after the failover is made by hand: no server is promoted"
+
+[[entry]]
+cell = "O21p/lock-of-another-relay"
+guarantee = "O21p"
+client = "core"
+runner = "cargo"
+id = "perennial-core-worker --exact worker::relay::relay_lock_tests::a_relay_skips_a_held_relay_lock_without_waiting_and_a_crashed_holder_releases_it"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+note = "A relay meets the lock of another relay and does not wait. When the session of the holder ends, the next pass applies the calls"
