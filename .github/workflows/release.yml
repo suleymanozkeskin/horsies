@@ -317,9 +317,8 @@ jobs:
 
   # The contract check (tools/contract-check) at the release commit: the
   # committed snapshot is the one of this build, and a patch release keeps the
-  # contract of the previous release tag. build-crates needs it, as it needs
-  # the tests, and every publish job needs build-crates, so a failed check stops
-  # every registry.
+  # contract of the previous release tag. Every publish job names it and the
+  # tests in its own `needs`, so a failed check stops every registry.
   contract-check:
     needs: metadata
     runs-on: ubuntu-latest
@@ -365,10 +364,9 @@ jobs:
   # and their index.json as the artifact typescript-npm-packages of this
   # run; publish-npm publishes those files.
   #
-  # Each publish job needs the builds of every registry: publish (PyPI)
-  # needs build-wheels, build-crates and typescript-packages;
-  # publish-crates needs the same three; publish-npm needs all three too.
-  # So one failed or skipped build or check stops every registry.
+  # Each publish job needs the tests, the contract check and the builds of every
+  # registry: build-wheels, build-crates and typescript-packages. So one failed
+  # or skipped test, build or check stops every registry.
   typescript-packages:
     needs: metadata
     permissions:
@@ -679,7 +677,7 @@ jobs:
   # dist/ folder.
   publish:
     if: ${{ inputs.publish_pypi }}
-    needs: [metadata, build-sdist, build-wheels, build-crates, typescript-packages]
+    needs: [metadata, tests, contract-check, build-sdist, build-wheels, build-crates, typescript-packages]
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -696,8 +694,10 @@ jobs:
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
+  # It does not wait for the tests and the contract check, so a run with a red
+  # test still checks the packages. The publish jobs wait for both.
   build-crates:
-    needs: [metadata, tests, contract-check]
+    needs: metadata
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -795,7 +795,7 @@ jobs:
   # CARGO_REGISTRY_TOKEN by name.
   publish-crates:
     if: ${{ inputs.publish_crates }}
-    needs: [metadata, build-crates, build-wheels, typescript-packages]
+    needs: [metadata, tests, contract-check, build-crates, build-wheels, typescript-packages]
     permissions:
       contents: read
       id-token: write
@@ -823,7 +823,7 @@ jobs:
   # again.
   publish-npm:
     if: ${{ inputs.publish_npm }}
-    needs: [metadata, typescript-packages, tests, build-wheels, build-crates]
+    needs: [metadata, typescript-packages, tests, contract-check, build-wheels, build-crates]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment:
