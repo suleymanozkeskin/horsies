@@ -359,6 +359,12 @@ marked **Breaking** below.
   than one hour between two passes does not count, and records live longer by
   it: also after a stop of all workers. The worker warns, and the gauge
   `perennial.retention.clock.not_counted` shows the time.
+- **The Python encode of a record with plain fields no longer ends in a
+  `PanicException`.** The fast path for a dataclass checked its fields by one rule and
+  wrote them by another. A `str` subclass, a combination of an `IntFlag`, and an `Enum`
+  member whose JSON is an array or an object at the depth bound passed the check, the
+  write refused them, and the encode ended in an internal panic. One rule now decides
+  both, and such a field takes the full encode.
 - **Python: a SQLAlchemy 2 connection in autocommit is refused in a caller transaction.**
   A call on `tx.now` or `tx.after_commit` answers `CALLER_TRANSACTION_NOT_OPEN` and writes
   nothing. Before, it committed at once, and a rollback of your transaction could not take
