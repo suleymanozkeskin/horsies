@@ -1,4 +1,4 @@
-//! 0.9.0 task read models, monotonic retention-loss absence classification,
+//! Task read models, monotonic retention-loss absence classification,
 //! and keyset pagination types.
 
 pub mod detail;

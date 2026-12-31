@@ -1,4 +1,4 @@
-//! The child model of a live v0.9 Rust worker: shared async concurrent seats
+//! The child model of a live Rust worker: shared async concurrent seats
 //! with timeout isolation, shared thread seats, isolated child recycling, and
 //! mid-body crash isolation.
 

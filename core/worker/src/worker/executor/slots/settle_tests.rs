@@ -1,6 +1,6 @@
 //! The worker side of shared tasks: the route of a shared row, the capacity
 //! of a worker with shared children, and the write of each end of a run
-//! (`OutcomeWriter::settle`) on the 0.9.0 rows: one test per outcome of the
+//! (`OutcomeWriter::settle`) on the rows: one test per outcome of the
 //! settle (completed, retried at the placement of its end, failed with its
 //! code, released, refused by the fence).
 

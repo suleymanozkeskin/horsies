@@ -144,7 +144,7 @@ struct PartitionedTable {
     key: &'static str,
 }
 
-/// All 14 partitioned tables in the 0.9.0 schema: 6 task fact tables,
+/// All 14 partitioned tables in the schema: 6 task fact tables,
 /// 7 workflow fact tables, and 1 event feed table.
 const PARTITIONED_TABLES: [PartitionedTable; 14] = [
     // Task family (6 tables)
