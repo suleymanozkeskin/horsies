@@ -144,6 +144,7 @@ describe("the return of a task body", () => {
   // Before, this end was UNHANDLED_EXCEPTION, as if the body had thrown: the body had returned.
   test("ends the attempt with RESULT_ENCODE_RAISED when the encode of the returned value throws", async () => {
     const written = { number: 0 };
+
     const throwing: Output = {
       get number(): number {
         written.number += 1;
@@ -151,6 +152,7 @@ describe("the return of a task body", () => {
         throw new Error("a getter of the app");
       },
     };
+
     const { answer } = await played(gives("ENTERED"), async () => ok(throwing));
 
     assert.equal(answer.kind, "ENCODE_RAISED");
