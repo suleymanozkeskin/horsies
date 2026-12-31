@@ -1,8 +1,11 @@
 //! Helpers of the tests of `broker::registries`.
 
+use crate::broker::core_rows::column;
 use crate::broker::registries::{
-    RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+    RegistrationRequest, WorkerIdentity, WorkerRegistration, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    TEST_SETTLE_SPAN,
 };
+use perennial_core_db::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
 use perennial_core_model::core::declarations::{
     test_durable_body, ClusterCapDeclaration, ClusterSettingsDeclaration, QueueDeclaration,
     RetentionClassDeclaration, RetentionFamily, RetentionKind, TaskDeclaration, TaskOptionsSpec,
@@ -10,6 +13,45 @@ use perennial_core_model::core::declarations::{
     WorkflowVersionDeclaration,
 };
 use perennial_core_model::core::task::ExecutionMode;
+use tokio_postgres::Client;
+
+static READ_REGISTRATION: TypedStatement = TypedStatement::new(
+    "test_support_read_registration",
+    "SELECT booted_at FROM perennial.perennial_workers WHERE worker_id = $1",
+    &[ParameterType::Int4],
+);
+
+/// As [`registration_of`], over the connection `client`.
+pub async fn registration_on(client: &Client, worker_id: i32) -> WorkerRegistration {
+    let row = client
+        .query_one(READ_REGISTRATION.sql(), &[&worker_id])
+        .await
+        .expect("the worker has a row");
+    WorkerRegistration {
+        worker_id,
+        booted_at: row.get(0),
+    }
+}
+
+/// The registration that the row of worker `worker_id` shows now.
+///
+/// Panics: the row is not there or cannot be read.
+pub async fn registration_of(pool: &CorePool, worker_id: i32) -> WorkerRegistration {
+    let bound = READ_REGISTRATION.bind().value(&worker_id).finish();
+    let rows = pool
+        .query(
+            CheckoutClass::Reserved,
+            &bound,
+            pool.worker_parent_work_deadline(),
+        )
+        .await
+        .expect("read the row of the worker");
+    let row = rows.first().expect("the worker has a row");
+    WorkerRegistration {
+        worker_id,
+        booted_at: column(row, &READ_REGISTRATION, "booted_at").expect("a start time"),
+    }
+}
 
 pub(crate) fn default_worker(name: &str) -> WorkerIdentity {
     WorkerIdentity {

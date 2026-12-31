@@ -75,6 +75,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use tokio::time::Instant as TokioInstant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -189,6 +190,9 @@ pub(super) struct Serving {
     /// probes the claim loop feeds, and where the facts of the spans of the
     /// attempts that the worker ended go.
     telemetry: WorkerTelemetryParts,
+    /// `perennial_workers.booted_at` of the registration of this process: a reconcile
+    /// releases the wake-ups of this registration only.
+    booted_at: DateTime<Utc>,
 }
 
 /// How the services beside the claim loop ended.
@@ -332,6 +336,7 @@ fn serving_of(
         live_wake_ups: live_wake_ups.clone(),
         deaths: Arc::clone(shared.deaths),
         telemetry: parts.telemetry.clone(),
+        booted_at: parts.recovery.lost_ends.booted_at,
     }
 }
 
@@ -682,7 +687,10 @@ async fn try_reconcile_claimed_wake_ups(
     serving: &Serving,
 ) -> Result<(usize, usize, usize), crate::worker::worker::WorkerCoordinatorError> {
     let held = serving.dispatched.wake_ups.held_runs();
-    let reconciled = serving.coordinator.reconcile_claimed_wake_ups(&held).await;
+    let reconciled = serving
+        .coordinator
+        .reconcile_claimed_wake_ups_while_serving(serving.booted_at, held)
+        .await;
     // Also after an error: some of the releases can have committed.
     serving.coordinator.poke_owed_notices();
     let reconciled = reconciled?;
@@ -716,10 +724,13 @@ async fn reconcile_claimed_wake_ups_after_reconnect(serving: &Serving) {
 }
 
 /// Reconciles the claimed-but-unheld wake-ups at the start of a claim pass
-/// after an error that followed a committed wake-up claim. A failed
-/// reconcile keeps the flag set so the next claim pass tries again.
+/// after an error that followed a committed wake-up claim, and once for each look for lost
+/// ends ([`look_for_lost_ends`]). A failed
+/// reconcile keeps the flag set so the next claim pass tries again, but for one that waited
+/// for a lock: the claim pass waited with it, so the next look asks again.
 async fn reconcile_claimed_wake_ups_after_failed_claim(serving: &Serving) {
     match try_reconcile_claimed_wake_ups(serving).await {
+        Ok((_, 0, 0)) => {}
         Ok((kept, released, skipped)) => tracing::info!(
             kept,
             released,
@@ -727,11 +738,13 @@ async fn reconcile_claimed_wake_ups_after_failed_claim(serving: &Serving) {
             "the claimed wake-ups of the worker were reconciled at the start of a claim pass"
         ),
         Err(error) => {
-            serving.coordinator.note_wake_up_claim_reconcile_needed();
+            if !error.waited_in_the_server() {
+                serving.coordinator.note_wake_up_claim_reconcile_needed();
+            }
             tracing::warn!(
                 %error,
                 "the claimed wake-ups of the worker were not reconciled at the start of a claim \
-                 pass ({error}); the next claim pass reconciles them"
+                 pass ({error}); a later claim pass reconciles them"
             );
         }
     }
@@ -2098,12 +2111,17 @@ async fn recovery_loop(
 
 /// One look for the lost ends of the worker
 /// ([`WorkerCoordinator::look_for_lost_ends`]), on a task of its own; gives
-/// `watch` back. A failed look is logged; the next one tries again.
+/// `watch` back. A failed look is logged; the next one tries again. It also asks the next
+/// claim pass for a reconcile of the claimed wake-ups: a claim pass sends no claim beside
+/// it, so one reading is enough there. Without this look a wake-up that the database
+/// shows claimed by this worker, and that the worker never held, would stay until the
+/// worker stops: its beats keep the claim of it alive.
 async fn look_for_lost_ends(
     coordinator: &Arc<WorkerCoordinator>,
     mut watch: LostEndWatch,
 ) -> LostEndWatch {
     let coordinator = Arc::clone(coordinator);
+    coordinator.note_wake_up_claim_reconcile_needed();
     on_own_task(async move {
         match coordinator
             .look_for_lost_ends(&mut watch, Instant::now())
@@ -2242,7 +2260,7 @@ async fn stop_serving(
     notice_pipeline.stop().await;
     let handler_child = handler_child.stop().await;
     settle_tasks.finish().await;
-    reconcile_claimed_wake_ups_at_the_stop(&coordinator).await;
+    reconcile_claimed_wake_ups_at_the_stop(&coordinator, recovery.lost_ends.booted_at).await;
     let wake_ups = wake_ups.unhosted();
     beats.stop();
     let spawner = spawner.stop(SPAWNER_STOP_BOUND);
@@ -2273,35 +2291,50 @@ async fn stop_serving(
 }
 
 /// Writes the stop of the worker. When an entry of the worker keeps the stop
-/// from its row, ends the lost ends of the worker and writes the stop once more:
-/// a begun attempt whose end a failover lost then ends here, and not a death
-/// span later. A failed end is logged; the reaper ends those attempts.
+/// from its row, ends the lost ends of the worker, releases its lost wake-ups, and
+/// writes the stop once more: a begun attempt or a wake-up whose end a failover lost is
+/// then over here, and not a death span later. A failed end or release is logged; the
+/// reaper does that work.
 pub(in crate::worker) async fn write_own_stop_past_lost_ends(
     coordinator: &WorkerCoordinator,
     lost_ends: LostEndRule,
 ) -> OwnStopWrite {
-    let first = coordinator.write_own_stop().await;
+    let booted_at = lost_ends.booted_at;
+    let first = coordinator.write_own_stop(booted_at).await;
     match first {
         OwnStopWrite::NotMatched => {}
         OwnStopWrite::NotAttempted | OwnStopWrite::Written { .. } | OwnStopWrite::Failed(_) => {
             return first;
         }
     }
-    match coordinator
-        .end_lost_ends_at_the_stop(lost_ends.booted_at)
+    let ended = coordinator
+        .end_lost_ends_at_the_stop(booted_at)
         .await
-    {
-        Ok(0) => first,
-        Ok(_ended) => coordinator.write_own_stop().await,
-        Err(error) => {
+        .unwrap_or_else(|error| {
             tracing::warn!(
                 worker_id = coordinator.worker_id(),
                 %error,
                 "the lost ends of the worker were not ended at its stop ({error}); the reaper \
                  ends the attempts once the worker is declared dead"
             );
-            first
-        }
+            0
+        });
+    let released = coordinator
+        .reconcile_claimed_wake_ups(booted_at, &HashSet::new())
+        .await
+        .map(|reconciled| reconciled.released_unhosted)
+        .unwrap_or_else(|error| {
+            tracing::warn!(
+                worker_id = coordinator.worker_id(),
+                %error,
+                "the lost wake-ups of the worker were not released at its stop ({error}); the \
+                 reaper releases them once the worker is declared dead"
+            );
+            0
+        });
+    match (ended, released) {
+        (0, 0) => first,
+        _ => coordinator.write_own_stop(booted_at).await,
     }
 }
 
@@ -2312,13 +2345,14 @@ pub(in crate::worker) async fn write_own_stop_past_lost_ends(
 /// reaper releases them once the worker is declared dead.
 pub(in crate::worker) async fn reconcile_claimed_wake_ups_at_the_stop(
     coordinator: &WorkerCoordinator,
+    booted_at: DateTime<Utc>,
 ) {
     let reconcile_needed = coordinator.take_wake_up_claim_reconcile_needed();
     if !(reconcile_needed || coordinator.keeps_a_wake_up_claim()) {
         return;
     }
     match coordinator
-        .reconcile_claimed_wake_ups(&HashSet::new())
+        .reconcile_claimed_wake_ups(booted_at, &HashSet::new())
         .await
     {
         Ok(reconciled) => tracing::info!(

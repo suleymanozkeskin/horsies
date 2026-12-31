@@ -3166,8 +3166,8 @@ timeout_minutes = 45
 [[check]]
 id = "the-stop-is-written-again-after-the-lost-ends"
 file = "core/worker/src/worker/from_manifest/serve.rs"
-find = '        Ok(_ended) => coordinator.write_own_stop().await,'
-replace = '        Ok(_ended) => first,'
+find = '        _ => coordinator.write_own_stop(booted_at).await,'
+replace = '        _ => first,'
 command = 'cargo test -p perennial-core-worker --lib -- worker::claim_hold_tests::lost_end_tests::the_stop_ends_a_lost_end_and_then_writes_itself --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3211,8 +3211,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-turn-that-a-living-worker-does-not-hold-says-so"
 file = "core/worker/src/worker/worker.rs"
-find = "        self.release_unheld_wake_ups(held_runs, LostWorkCause::NotHeldByWorker)"
-replace = "        self.release_unheld_wake_ups(held_runs, LostWorkCause::WorkerDied)"
+find = "        self.release_unheld_wake_ups(booted_at, held_runs, LostWorkCause::NotHeldByWorker)"
+replace = "        self.release_unheld_wake_ups(booted_at, held_runs, LostWorkCause::WorkerDied)"
 command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::the_reconcile_adds_the_steps_of_a_wake_up_that_it_releases_to_the_metric --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3414,5 +3414,62 @@ file = "core/durable/src/durable/frontier.rs"
 find = "        hook_targets: Arc::new(HookTargetCache::new()),"
 replace = "        hook_targets: { static KEPT: std::sync::LazyLock<Arc<HookTargetCache>> = std::sync::LazyLock::new(|| Arc::new(HookTargetCache::new())); Arc::clone(&KEPT) },"
 command = 'cargo test -p perennial-core-durable --lib -- durable::hook_tests::main_paths::a_step_hook_is_found_again_when_its_target_was_lost_and_its_id_is_of_another_task --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-stop-of-a-worker-releases-its-lost-wake-ups"
+file = "core/worker/src/worker/from_manifest/serve.rs"
+find = "        .map(|reconciled| reconciled.released_unhosted)"
+replace = "        .map(|_reconciled| 0)"
+command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::the_stop_releases_a_wake_up_whose_end_a_failover_lost_and_then_writes_itself --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-reconcile-releases-no-wake-up-of-another-registration"
+file = "core/durable/src/durable/wake_up.rs"
+find = 'WHERE w.worker_id = $1 AND w.booted_at = $2 \'
+replace = 'WHERE w.worker_id = $1 AND w.booted_at >= $2 \'
+command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::no_reconcile_releases_a_wake_up_of_another_registration_of_the_number --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-worker-stops-no-other-registration-of-its-number"
+file = "core/worker/src/worker/own_stop.rs"
+find = '           AND booted_at = $2 \'
+replace = '           AND booted_at >= $2 \'
+command = 'cargo test -p perennial-core-worker --lib -- worker::own_stop::tests::a_worker_writes_no_stop_into_the_row_of_another_registration_of_its_number --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-beat-writes-no-row-of-another-registration"
+file = "core/worker/src/worker/liveness.rs"
+find = '     WHERE worker_id = $1 AND booted_at = $3 AND dead_at IS NULL AND stopped_at IS NULL \'
+replace = '     WHERE worker_id = $1 AND booted_at >= $3 AND dead_at IS NULL AND stopped_at IS NULL \'
+command = 'cargo test -p perennial-core-worker --lib -- worker::liveness::tests::the_beat_of_a_lost_registration_stops_its_worker_and_leaves_the_other_one_alive --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-regular-look-asks-for-the-lost-wake-ups"
+file = "core/worker/src/worker/from_manifest/serve.rs"
+find = """    let coordinator = Arc::clone(coordinator);
+    coordinator.note_wake_up_claim_reconcile_needed();
+"""
+replace = """    let coordinator = Arc::clone(coordinator);
+"""
+command = 'cargo test -p perennial-core-worker --lib -- worker::from_manifest::loss_tests::the_regular_look_releases_the_wake_ups_that_another_process_left_under_the_number --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-serving-worker-waits-for-no-kept-claim"
+file = "core/worker/src/worker/worker.rs"
+find = "        held_runs.extend(self.kept_claims.runs());"
+replace = "        held_runs.extend(std::iter::empty::<Uuid>());"
+command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::kept_claim_tests::a_reconcile_of_a_serving_worker_does_not_wait_for_the_run_of_a_kept_claim --exact'
 expect = "fail"
 timeout_minutes = 45

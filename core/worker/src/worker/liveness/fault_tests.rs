@@ -44,6 +44,7 @@ use perennial_core_store::broker::registries::{
     register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
     TEST_SETTLE_SPAN,
 };
+use perennial_core_store::test_support::registries::registration_on;
 use perennial_core_store::test_support::TestDatabase;
 
 /// The self-stop time of the workers of these tests. A machine that stands still
@@ -657,7 +658,7 @@ async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
         beat_pool,
         liveness.clone(),
         WorkerBeatRuntimeConfig {
-            worker_id: ids.worker_id,
+            registration: registration_on(&client, ids.worker_id).await,
             timing,
             watch_interval: Duration::from_millis(25),
             statement_log: StatementLog::Off,
@@ -920,7 +921,7 @@ async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span
         beat_pool,
         liveness.clone(),
         WorkerBeatRuntimeConfig {
-            worker_id: ids.worker_id,
+            registration: registration_on(&client, ids.worker_id).await,
             timing,
             watch_interval: Duration::from_millis(25),
             statement_log: StatementLog::Off,
@@ -1173,7 +1174,7 @@ async fn fault_claim_gate_stays_closed_when_main_pool_healthy_and_beats_blackhol
         beat_pool,
         liveness.clone(),
         WorkerBeatRuntimeConfig {
-            worker_id: ids.worker_id,
+            registration: registration_on(&client, ids.worker_id).await,
             timing,
             watch_interval: Duration::from_millis(25),
             statement_log: StatementLog::Off,
@@ -1293,7 +1294,7 @@ async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
         beat_pool,
         liveness.clone(),
         WorkerBeatRuntimeConfig {
-            worker_id: ids.worker_id,
+            registration: registration_on(&client, ids.worker_id).await,
             timing,
             watch_interval: Duration::from_millis(25),
             statement_log: StatementLog::Off,
@@ -1488,7 +1489,7 @@ async fn fault_short_beat_outage_below_self_stop_recovers_without_false_stop() {
         beat_pool,
         liveness.clone(),
         WorkerBeatRuntimeConfig {
-            worker_id: ids.worker_id,
+            registration: registration_on(&client, ids.worker_id).await,
             timing,
             watch_interval: Duration::from_millis(25),
             statement_log: StatementLog::Off,
@@ -1573,7 +1574,7 @@ async fn fault_a_beat_that_commits_after_a_failed_one_notes_a_regain() {
             self_stop_hook: Arc::new(FnSelfStopHook(|_| {})),
             regains: regains.clone(),
             ..WorkerBeatRuntimeConfig::production(
-                ids.worker_id,
+                registration_on(&client, ids.worker_id).await,
                 timing,
                 StatementLog::Off,
                 perennial_core_model::process_exit::ProcessExit::Standard,
@@ -1669,7 +1670,7 @@ async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
         beat_pool,
         liveness.clone(),
         WorkerBeatRuntimeConfig {
-            worker_id: ids.worker_id,
+            registration: registration_on(&client, ids.worker_id).await,
             timing,
             watch_interval: Duration::from_millis(25),
             statement_log: StatementLog::Off,
@@ -1807,7 +1808,7 @@ async fn fault_a_beat_reaches_the_second_host_of_both_paths_in_one_connect_time(
         Some(Arc::new(session_pool)),
         LivenessState::new(CancellationToken::new()),
         WorkerBeatRuntimeConfig {
-            worker_id: ids.worker_id,
+            registration: registration_on(&client, ids.worker_id).await,
             timing,
             watch_interval: Duration::from_millis(25),
             statement_log: StatementLog::Off,
@@ -1882,7 +1883,7 @@ async fn fault_a_beat_commits_only_when_the_main_and_session_paths_answer() {
         Some(session_pool),
         liveness.clone(),
         WorkerBeatRuntimeConfig {
-            worker_id: ids.worker_id,
+            registration: registration_on(&client, ids.worker_id).await,
             timing,
             watch_interval: Duration::from_millis(25),
             statement_log: StatementLog::Off,

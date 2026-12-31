@@ -25,7 +25,7 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -135,6 +135,11 @@ impl KeptClaims {
         self.lock().retain(|&run, next| {
             run != claim.run || next.claim_generation != claim.claim_generation
         });
+    }
+
+    /// The run of each kept claim.
+    pub(super) fn runs(&self) -> HashSet<Uuid> {
+        self.lock().keys().copied().collect()
     }
 
     /// Whether no claim is kept.
