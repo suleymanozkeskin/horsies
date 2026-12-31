@@ -35,15 +35,23 @@ class Go(perennial.Signal[Never]):
     note: str
 
 
-# SAFETY: each value is an argument that the type of the call refuses, as a program with no type check gives it.
+# SAFETY: the test gives a value of another type, as a program with no type check does.
 WRONG_TIME: Final = cast('timedelta', 5)
+# SAFETY: the test gives a value of another type, as a program with no type check does.
 WRONG_MEMBER: Final = cast('perennial.Pending[int]', 5)
+# SAFETY: the test gives a value of another type, as a program with no type check does.
 WRONG_START_BY: Final = cast('perennial.StartBy', 5)
+# SAFETY: the test gives a value of another type, as a program with no type check does.
 WRONG_HOOKS: Final = cast('tuple[perennial.EndHook, ...]', 5)
+# SAFETY: the test gives a value of another type, as a program with no type check does.
 WRONG_VALUE_NAME: Final = cast('perennial.PublishedValue[int]', 5)
+# SAFETY: the test gives a value of another type, as a program with no type check does.
 WRONG_SIGNAL: Final = cast('perennial.SignalReceived[perennial.Signal[str]]', 5)
+# SAFETY: the test gives a value of another type, as a program with no type check does.
 WRONG_SCOPE: Final = cast('perennial.CancelScope', 'STOP')
+# SAFETY: the test gives a value of another type, as a program with no type check does.
 WRONG_RUNNING_STEPS: Final = cast('perennial.RunningSteps', 'STOP')
+# SAFETY: the test gives a value of another type, as a program with no type check does.
 WRONG_PATCH: Final = cast('perennial.Patch', 5)
 KEY: Final = perennial.Once.forever('refused')
 ONE_MEMBER: Final = perennial.Named('only', perennial.EndRequest.arrival())
@@ -57,64 +65,73 @@ def flow_ref() -> perennial.AnyDurableRunRef:
     return hides_async.ref(perennial.WorkflowRunId(uuid4()))
 
 
-def call_async(method: object, *args: object, **kwargs: object) -> Awaitable[object]:
-    """Calls `method` with arguments that its type does not take."""
-    # SAFETY: the test gives the async methods of the context.
-    return cast('Callable[..., Awaitable[object]]', method)(*args, **kwargs)
+def untyped[Answer](method: Callable[..., Answer]) -> Callable[..., Answer]:
+    """`method` as a program with no type check sees it: it takes every argument."""
+    return method
 
 
-def call_blocking(method: object, *args: object, **kwargs: object) -> object:
-    """Calls `method` with arguments that its type does not take."""
-    # SAFETY: the test gives the blocking methods of the context.
-    return cast('Callable[..., object]', method)(*args, **kwargs)
+@dataclass(frozen=True)
+class AsyncCase:
+    """A refused call of an async body. `name` begins with the name of the method."""
+
+    name: str
+    call: Callable[[perennial.AsyncWorkflowContext], Awaitable[object]]
 
 
-ASYNC_CALLS: Final[dict[str, Callable[[perennial.AsyncWorkflowContext], Awaitable[object]]]] = {
-    'sleep, no time zone': lambda ctx: ctx.sleep(NO_ZONE),
-    'sleep, a number': lambda ctx: ctx.sleep(WRONG_TIME),
-    'wait, no time zone': lambda ctx: ctx.wait(perennial.EndRequest.arrival(), until=NO_ZONE),
-    'wait, an undeclared signal': lambda ctx: ctx.wait(Undeclared.arrival(), until=MINUTE),
-    'wait_first, one member': lambda ctx: call_async(ctx.wait_first, ONE_MEMBER, until=MINUTE),
-    'wait_first_list, a number as a member': lambda ctx: ctx.wait_first_list([WRONG_MEMBER], until=MINUTE),
-    'wait_all, a number as a member': lambda ctx: ctx.wait_all(WRONG_MEMBER),
-    'stop_steps, no step': lambda ctx: ctx.stop_steps(WRONG_MEMBER),
-    'run_step, start_by of another type': lambda ctx: ctx.run_step(ok_task, Num(n=1), start_by=WRONG_START_BY),
-    'start_step, end_hooks of another type': lambda ctx: ctx.start_step(ok_task, Num(n=1), end_hooks=WRONG_HOOKS),
-    'publish, a value of another type': lambda ctx: ctx.publish(WRONG_VALUE_NAME, 1),
-    'reply, no signal': lambda ctx: ctx.reply(WRONG_SIGNAL, 'text'),
-    'cancel, no scope': lambda ctx: call_async(ctx.cancel, ok_task_ref(), reason='test'),
-    'cancel, a scope of another type': lambda ctx: ctx.cancel(ok_task_ref(), scope=WRONG_SCOPE, reason='test'),
-    'cancel, running_steps of another type': lambda ctx: ctx.cancel(flow_ref(), running_steps=WRONG_RUNNING_STEPS, reason='test'),
-    'fail, running_steps of another type': lambda ctx: ctx.fail(flow_ref(), running_steps=WRONG_RUNNING_STEPS, reason='test'),
-    'pause, no run': lambda ctx: call_async(ctx.pause, 5, reason='test'),
-    'request_end, a window of another type': lambda ctx: ctx.request_end(flow_ref(), window=WRONG_TIME, reason='test'),
-    'run_child, a deadline of another type': lambda ctx: ctx.run_child(hides_blocking, 'none', deadline=WRONG_TIME),
-    'start_child, a deadline of another type': lambda ctx: ctx.start_child(
+@dataclass(frozen=True)
+class BlockingCase:
+    """A refused call of a blocking body. `name` begins with the name of the method."""
+
+    name: str
+    call: Callable[[perennial.WorkflowContext], object]
+
+
+ASYNC_CALLS: Final[tuple[AsyncCase, ...]] = (
+    AsyncCase('sleep, no time zone', lambda ctx: ctx.sleep(NO_ZONE)),
+    AsyncCase('sleep, a number', lambda ctx: ctx.sleep(WRONG_TIME)),
+    AsyncCase('wait, no time zone', lambda ctx: ctx.wait(perennial.EndRequest.arrival(), until=NO_ZONE)),
+    AsyncCase('wait, an undeclared signal', lambda ctx: ctx.wait(Undeclared.arrival(), until=MINUTE)),
+    AsyncCase('wait_first, one member', lambda ctx: untyped(ctx.wait_first)(ONE_MEMBER, until=MINUTE)),
+    AsyncCase('wait_first_list, a number as a member', lambda ctx: ctx.wait_first_list([WRONG_MEMBER], until=MINUTE)),
+    AsyncCase('wait_all, a number as a member', lambda ctx: ctx.wait_all(WRONG_MEMBER)),
+    AsyncCase('stop_steps, no step', lambda ctx: ctx.stop_steps(WRONG_MEMBER)),
+    AsyncCase('run_step, start_by of another type', lambda ctx: ctx.run_step(ok_task, Num(n=1), start_by=WRONG_START_BY)),
+    AsyncCase('start_step, end_hooks of another type', lambda ctx: ctx.start_step(ok_task, Num(n=1), end_hooks=WRONG_HOOKS)),
+    AsyncCase('publish, a value of another type', lambda ctx: ctx.publish(WRONG_VALUE_NAME, 1)),
+    AsyncCase('reply, no signal', lambda ctx: ctx.reply(WRONG_SIGNAL, 'text')),
+    AsyncCase('cancel, no scope', lambda ctx: untyped(ctx.cancel)(ok_task_ref(), reason='test')),
+    AsyncCase('cancel, a scope of another type', lambda ctx: ctx.cancel(ok_task_ref(), scope=WRONG_SCOPE, reason='test')),
+    AsyncCase('cancel, running_steps of another type', lambda ctx: ctx.cancel(flow_ref(), running_steps=WRONG_RUNNING_STEPS, reason='test')),
+    AsyncCase('fail, running_steps of another type', lambda ctx: ctx.fail(flow_ref(), running_steps=WRONG_RUNNING_STEPS, reason='test')),
+    AsyncCase('pause, no run', lambda ctx: untyped(ctx.pause)(5, reason='test')),
+    AsyncCase('request_end, a window of another type', lambda ctx: ctx.request_end(flow_ref(), window=WRONG_TIME, reason='test')),
+    AsyncCase('run_child, a deadline of another type', lambda ctx: ctx.run_child(hides_blocking, 'none', deadline=WRONG_TIME)),
+    AsyncCase('start_child, a deadline of another type', lambda ctx: ctx.start_child(
         hides_blocking, 'none', when_parent_ends=perennial.ChildAtParentEnd.CANCEL, deadline=WRONG_TIME
-    ),
-    'start, a deadline of another type': lambda ctx: ctx.start(hides_blocking, 'none', deadline=WRONG_TIME),
-    'start_keyed, a deadline of another type': lambda ctx: ctx.start_keyed(hides_blocking, 'none', key=KEY, deadline=WRONG_TIME),
-    'send_keyed, a start_by of another type': lambda ctx: ctx.send_keyed(ok_task, Num(n=1), key=KEY, start_by=WRONG_START_BY),
-    'signal, no run': lambda ctx: call_async(ctx.signal, 5, Go(note='text')),
-    'signal_or_start, no workflow': lambda ctx: call_async(ctx.signal_or_start, 5, 'none', Go(note='text'), key=KEY),
-    'wait_all_list, a number as a member': lambda ctx: ctx.wait_all_list([WRONG_MEMBER]),
-    'patch_applies, no patch': lambda ctx: ctx.patch_applies(WRONG_PATCH),
-    'state, no run': lambda ctx: call_async(ctx.state, 5),
-    'published, no run': lambda ctx: call_async(ctx.published, 5, WRONG_VALUE_NAME),
-}
+    )),
+    AsyncCase('start, a deadline of another type', lambda ctx: ctx.start(hides_blocking, 'none', deadline=WRONG_TIME)),
+    AsyncCase('start_keyed, a deadline of another type', lambda ctx: ctx.start_keyed(hides_blocking, 'none', key=KEY, deadline=WRONG_TIME)),
+    AsyncCase('send_keyed, a start_by of another type', lambda ctx: ctx.send_keyed(ok_task, Num(n=1), key=KEY, start_by=WRONG_START_BY)),
+    AsyncCase('signal, no run', lambda ctx: untyped(ctx.signal)(5, Go(note='text'))),
+    AsyncCase('signal_or_start, no workflow', lambda ctx: untyped(ctx.signal_or_start)(5, 'none', Go(note='text'), key=KEY)),
+    AsyncCase('wait_all_list, a number as a member', lambda ctx: ctx.wait_all_list([WRONG_MEMBER])),
+    AsyncCase('patch_applies, no patch', lambda ctx: ctx.patch_applies(WRONG_PATCH)),
+    AsyncCase('state, no run', lambda ctx: untyped(ctx.state)(5)),
+    AsyncCase('published, no run', lambda ctx: untyped(ctx.published)(5, WRONG_VALUE_NAME)),
+)
 
-BLOCKING_CALLS: Final[dict[str, Callable[[perennial.WorkflowContext], object]]] = {
-    'sleep, no time zone': lambda ctx: ctx.sleep(NO_ZONE),
-    'wait_first, one member': lambda ctx: call_blocking(ctx.wait_first, ONE_MEMBER, until=MINUTE),
-    'wait_all, a number as a member': lambda ctx: ctx.wait_all(WRONG_MEMBER),
-    'run_step, start_by of another type': lambda ctx: ctx.run_step(ok_task, Num(n=1), start_by=WRONG_START_BY),
-    'cancel, no scope': lambda ctx: call_blocking(ctx.cancel, ok_task_ref(), reason='test'),
-    'fail, running_steps of another type': lambda ctx: ctx.fail(flow_ref(), running_steps=WRONG_RUNNING_STEPS, reason='test'),
-    'start_keyed, a deadline of another type': lambda ctx: ctx.start_keyed(hides_blocking, 'none', key=KEY, deadline=WRONG_TIME),
-    'signal, no run': lambda ctx: call_blocking(ctx.signal, 5, Go(note='text')),
-    'wait_all_list, a number as a member': lambda ctx: ctx.wait_all_list([WRONG_MEMBER]),
-    'patch_applies, no patch': lambda ctx: ctx.patch_applies(WRONG_PATCH),
-}
+BLOCKING_CALLS: Final[tuple[BlockingCase, ...]] = (
+    BlockingCase('sleep, no time zone', lambda ctx: ctx.sleep(NO_ZONE)),
+    BlockingCase('wait_first, one member', lambda ctx: untyped(ctx.wait_first)(ONE_MEMBER, until=MINUTE)),
+    BlockingCase('wait_all, a number as a member', lambda ctx: ctx.wait_all(WRONG_MEMBER)),
+    BlockingCase('run_step, start_by of another type', lambda ctx: ctx.run_step(ok_task, Num(n=1), start_by=WRONG_START_BY)),
+    BlockingCase('cancel, no scope', lambda ctx: untyped(ctx.cancel)(ok_task_ref(), reason='test')),
+    BlockingCase('fail, running_steps of another type', lambda ctx: ctx.fail(flow_ref(), running_steps=WRONG_RUNNING_STEPS, reason='test')),
+    BlockingCase('start_keyed, a deadline of another type', lambda ctx: ctx.start_keyed(hides_blocking, 'none', key=KEY, deadline=WRONG_TIME)),
+    BlockingCase('signal, no run', lambda ctx: untyped(ctx.signal)(5, Go(note='text'))),
+    BlockingCase('wait_all_list, a number as a member', lambda ctx: ctx.wait_all_list([WRONG_MEMBER])),
+    BlockingCase('patch_applies, no patch', lambda ctx: ctx.patch_applies(WRONG_PATCH)),
+)
 
 
 @perennial.durable_function(
@@ -122,7 +139,7 @@ BLOCKING_CALLS: Final[dict[str, Callable[[perennial.WorkflowContext], object]]] 
 )
 async def hides_async(ctx: perennial.AsyncWorkflowContext, call: str) -> perennial.WorkflowResult[str]:
     try:
-        _ = await ASYNC_CALLS[call](ctx)
+        _ = await next(case for case in ASYNC_CALLS if case.name == call).call(ctx)
     except Exception:  # kein-slop: ignore[no-swallowed-failure] -- the test reads what the run makes of an error that its body hides
         return perennial.Ok('hidden')
     return perennial.Ok('answered')
@@ -133,7 +150,7 @@ async def hides_async(ctx: perennial.AsyncWorkflowContext, call: str) -> perenni
 )
 def hides_blocking(ctx: perennial.WorkflowContext, call: str) -> perennial.WorkflowResult[str]:
     try:
-        _ = BLOCKING_CALLS[call](ctx)
+        _ = next(case for case in BLOCKING_CALLS if case.name == call).call(ctx)
     except Exception:  # kein-slop: ignore[no-swallowed-failure] -- the test reads what the run makes of an error that its body hides
         return perennial.Ok('hidden')
     return perennial.Ok('answered')
@@ -141,8 +158,8 @@ def hides_blocking(ctx: perennial.WorkflowContext, call: str) -> perennial.Workf
 
 @pytest.mark.parametrize(
     ('body', 'call'),
-    [pytest.param(hides_async, call, id=f'async: {call}') for call in ASYNC_CALLS]
-    + [pytest.param(hides_blocking, call, id=f'blocking: {call}') for call in BLOCKING_CALLS],
+    [pytest.param(hides_async, case.name, id=f'async: {case.name}') for case in ASYNC_CALLS]
+    + [pytest.param(hides_blocking, case.name, id=f'blocking: {case.name}') for case in BLOCKING_CALLS],
 )
 async def test_a_refused_call_that_the_body_catches_quarantines_the_run_and_the_detail_names_the_call(
     db_url: str, body: perennial.DurableFunction[str, str, Never], call: str
