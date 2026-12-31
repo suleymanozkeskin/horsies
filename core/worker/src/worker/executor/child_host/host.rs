@@ -26,6 +26,7 @@ use super::seats::{
     serve_isolated, serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd,
     SEAT_THREAD_NAME,
 };
+use super::stop_signals::keep_running_at_stop_signals;
 use super::wake_up_seat::{open_wake_up_database, StepConnections, WakeUpDatabase};
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
@@ -238,9 +239,16 @@ pub fn child_command() -> io::Result<ChildCommand> {
 /// Code that the binary runs before this call runs in each child too, as a
 /// Python child imports the app again. The init frame names the kind: a
 /// task child runs task bodies; a handler child runs the app's event
-/// handlers (`handler_host`).
+/// handlers (`handler_host`). From here on the process does not end at a stop
+/// signal (`stop_signals`): its worker decides when it ends.
 pub fn run_child_host(app: ChildApp, args: ChildArgs) -> ChildHostExit {
     install_panic_hook();
+    if let Err(error) = keep_running_at_stop_signals() {
+        tracing::warn!(
+            %error,
+            "a stop signal that goes to every process of the worker can end this child ({error})"
+        );
+    }
     if let Err(exit) = watch_parent(args.worker_pid) {
         return exit;
     }

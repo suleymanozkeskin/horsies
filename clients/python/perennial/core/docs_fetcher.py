@@ -325,6 +325,7 @@ def _fetch_via_sparse_checkout(output_dir: Path, ref: DocsRef) -> int:
             cwd=clone_dir,
         )
 
+        _refuse_links(clone_dir)
         docs_src = clone_dir / DOCS_REPO_PATH
         llms_src = clone_dir / LLMS_REPO_PATH
         return _assemble_output(docs_src, llms_src, output_dir, ref)
@@ -372,9 +373,41 @@ def _fetch_via_tarball(output_dir: Path, ref: DocsRef) -> int:
         except tarfile.TarError as exc:
             raise DocsFetchError(f'corrupt tarball: {exc}') from exc
 
+        _refuse_links(tmp / prefix)
         docs_src = tmp / prefix / DOCS_REPO_PATH
         llms_src = tmp / prefix / LLMS_REPO_PATH
         return _assemble_output(docs_src, llms_src, output_dir, ref)
+
+
+def _refuse_links(checkout: Path) -> None:
+    """Refuse a symbolic link in the docs of ``checkout``: the docs folder with everything in it, ``llms.txt``, and each
+    folder on the way to them. A copy would read the target of a link, which can be any file of this computer. Reads
+    the names and follows no link.
+
+    Raises:
+        DocsFetchError: a link is there. The message names it.
+        OSError: a folder cannot be read.
+    """
+    for repo_path in (DOCS_REPO_PATH, LLMS_REPO_PATH):
+        parts = repo_path.split('/')
+        for depth in range(len(parts)):
+            _refuse_link(checkout, checkout.joinpath(*parts[: depth + 1]))
+    # `os.walk` lists a link to a folder with the folders, and does not walk into it.
+    for folder, folders, files in os.walk(checkout / DOCS_REPO_PATH, followlinks=False, onerror=_raise):
+        for name in (*folders, *files):
+            _refuse_link(checkout, Path(folder, name))
+
+
+def _refuse_link(checkout: Path, entry: Path) -> None:
+    if entry.is_symlink():
+        raise DocsFetchError(
+            f'the downloaded docs hold a symbolic link, {entry.relative_to(checkout).as_posix()}. '
+            'get-docs copies no link, because its target can be a file of this computer'
+        )
+
+
+def _raise(error: OSError) -> None:
+    raise error
 
 
 def _refuse_entries_of_others(output: Path) -> None:

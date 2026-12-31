@@ -64,6 +64,10 @@ and there is no migration contract between pre-1.0 versions.
   its body is compiled in one crate only.
 
 ### Changed
+- **Breaking: a page of `GET /api/tasks` with `task_name` or `origin` can be short.** Such a
+  page looks at 10,000 runs at most, because a rare name read the whole history. It can
+  hold fewer entries than `size`, or none, and still have a next page. A client must read
+  on with `next_cursor` until `has_more` is `false`, and not until a page is short.
 - **A PostgreSQL session of a worker uses less memory.** The rules of the rows of
   each table with a CHECK are now in two functions, and a session loads the second,
   `<table>_refuse_row`, only when a row breaks a rule. On PostgreSQL 18, with 8
@@ -139,8 +143,8 @@ and there is no migration contract between pre-1.0 versions.
   refused. When a value codec makes the stored input larger than the limit, the
   worker does not start and gives `VALUE_OVER_REGISTERED_LIMIT`. So the deployment
   codes of `serve` and of the creation of a test runtime (`ServeDeploy` and
-  `TestCreateDeploy` of `perennial.sets` in Python and `perennial::sets` in Rust)
-  have the new member `VALUE_OVER_REGISTERED_LIMIT`: a match over every member
+  `TestCreateDeploy` of `perennial.sets` in Python, `perennial-engine/sets` in
+  TypeScript and `perennial::sets` in Rust) have the new member `VALUE_OVER_REGISTERED_LIMIT`: a match over every member
   needs the case.
 - **The value of a workflow step is stored once, in one of two places.** A step
   with a task run of its own (a task, an inline step or a database step) has its
@@ -215,6 +219,12 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **Rust and TypeScript: a stop signal to every process of a worker no longer ends
+  its running tasks.** systemd sends `SIGTERM` to every process of a unit by
+  default (`KillMode=control-group`), and Heroku does it too. The child processes
+  ended at once, and a task in a fresh child failed with
+  `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, which `PROCESS_LOSS_CODES` does not hold.
+  The children now go on, and the worker drains them, as with Python.
 - An error answer of the web API could show the host, the user and the name of the
   database, and the error text of the server. The `detail` of such an answer is a
   fixed text for its code now. The log of the web host has the cause, with the
@@ -223,6 +233,18 @@ and there is no migration contract between pre-1.0 versions.
   held an `@` or a `/` without its percent-encoding. The masked text now hides
   the whole password in every form of a connection text. Such a URL is still
   wrong: write `%40` and `%2F`.
+- **Web API: `GET /api/tasks?live_only=true` with `task_name` or `origin` leaves no open run
+  out.** With more than 10,000 open runs it stopped there and said `has_more: false`.
+- **Web API: a page of `GET /api/tasks` after a cursor does not read the newer runs again.**
+- **`perennial get-docs` copies no symbolic link.** A download that holds a link is
+  refused, and the output folder stays as it was. Before, the copy read the target of
+  the link, which can be any file of the computer. Python and TypeScript.
+- **Web UI: a base path that is no path of the site is refused with 400.** It begins
+  with exactly one `/`, and it has no `//`, `\`, `?`, `#`, control character, `.` or
+  `..` segment. This matters for a host that takes the base path from a request
+  header: `//other.example` made the page load its script from there.
+- **Python web UI: a WebSocket request is closed with code 1008.** It raised
+  `PerennialDefect`.
 - **Behind a transaction pooler, a session setting of a database step no longer
   reaches a later statement of Perennial.** A body that ran
   `SET synchronous_commit = off` left the value on the shared server session. The
