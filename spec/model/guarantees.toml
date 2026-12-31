@@ -978,7 +978,7 @@ rows = ["L27-task-end"]
 [[fault]]
 section = "Replication and Failover"
 fault = "The synchronous standby stops while a task ends and a program waits for the result. Then the primary is killed and the standby is promoted"
-result = "In 95 s the program got no result, because no standby had it. After the failover the worker stored the result once"
+result = "In 90 s the program got no result, because no standby had it. After the failover the worker stored the result once"
 rows = ["B21"]
 
 [[fault]]
