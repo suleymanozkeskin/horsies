@@ -52,7 +52,7 @@ fn a_skipped_member_names_the_failure_that_skipped_it_and_the_first_one_wins() {
     let mut steps = built_run_of(&shape);
     run_step(&mut steps, 3, StepEnd::Failed);
     run_step(&mut steps, 2, StepEnd::Failed);
-    steps.propagate(&shape, test_time());
+    steps.propagate(&shape, test_time()).expect("every node has a row");
     assert_eq!(failed_step_of(&shape, &steps), Some(2));
     run_step(&mut steps, 1, StepEnd::Failed);
     assert_eq!(failed_step_of(&shape, &steps), Some(1));

@@ -29,7 +29,7 @@ fn the_ends_of_a_wide_graph_propagate_inside_the_time_of_one_poll() {
         run_step(&mut steps, step, StepEnd::Succeeded);
     }
     let started = Instant::now();
-    steps.propagate(&shape, test_time());
+    steps.propagate(&shape, test_time()).expect("every node has a row");
     let elapsed = started.elapsed();
     let second_side: BTreeSet<i32> = (WIDE_GRAPH_SIDE + 1..=2 * WIDE_GRAPH_SIDE).collect();
     assert_eq!(steps.ready, second_side);

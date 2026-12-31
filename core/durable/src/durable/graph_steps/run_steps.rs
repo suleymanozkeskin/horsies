@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use chrono::{DateTime, Utc};
 
 use super::{skip_all_unstarted_steps, StepRow, StepRowValue, WorkflowRunLeafRow};
+use perennial_core_store::broker::contract_breach::ContractBreach;
 use perennial_core_store::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
 use perennial_core_store::workflow_engine::graph_runtime::{DecodedGraphShape, GraphNodeKind};
 use perennial_core_store::workflow_engine::join_tree::{JoinEval, JoinProgress};
@@ -208,7 +209,13 @@ impl RunSteps {
     /// whose join holds is ready, and a `Join` node ends at once. A node whose
     /// join can hold no more is skipped. The ends that this makes are propagated
     /// too.
-    pub fn propagate(&mut self, shape: &DecodedGraphShape, at: DateTime<Utc>) {
+    ///
+    /// Errors: an end reaches a node that has no row in the steps of the run.
+    pub fn propagate(
+        &mut self,
+        shape: &DecodedGraphShape,
+        at: DateTime<Utc>,
+    ) -> Result<(), ContractBreach> {
         while let Some(ended) = self.to_propagate.pop_front() {
             let Some(end_state) = self.rows.get(&ended).map(|step| step.state) else {
                 continue;
@@ -218,7 +225,7 @@ impl RunSteps {
             };
             for (node, allow_failure) in nodes_after {
                 let holds = *allow_failure || end_state == STEP_SUCCEEDED;
-                let counted = self.count_end_in(*node, holds);
+                let counted = self.count_end_in(*node, ended, holds)?;
                 if counted == EndCounted::InADecidedNode {
                     continue;
                 }
@@ -229,13 +236,25 @@ impl RunSteps {
                 }
             }
         }
+        Ok(())
     }
 
     /// Counts one end in the dependency counters of `node`; `holds` says whether
     /// its edge holds with that end.
-    fn count_end_in(&mut self, node: i32, holds: bool) -> EndCounted {
+    ///
+    /// Errors: the run has no row for `node` in its steps.
+    fn count_end_in(
+        &mut self,
+        node: i32,
+        ended: i32,
+        holds: bool,
+    ) -> Result<EndCounted, ContractBreach> {
         let Some(step) = self.rows.get_mut(&node) else {
-            return EndCounted::InADecidedNode;
+            let step = format!(
+                "step {node} of graph run {}, which the end of step {ended} reaches,",
+                self.run.id
+            );
+            return Err(ContractBreach::row_missing(step, "the steps of the run"));
         };
         step.remaining_dependencies = (step.remaining_dependencies - 1).max(0);
         match holds {
@@ -244,8 +263,8 @@ impl RunSteps {
         }
         step.dirty = true;
         match step.state == STEP_PENDING {
-            true => EndCounted::InAPendingNode,
-            false => EndCounted::InADecidedNode,
+            true => Ok(EndCounted::InAPendingNode),
+            false => Ok(EndCounted::InADecidedNode),
         }
     }
 
@@ -293,7 +312,7 @@ impl RunSteps {
 enum EndCounted {
     /// The node waits for its join: the end can decide it.
     InAPendingNode,
-    /// The node is ready, started or ended, or the run has no such step.
+    /// The node is ready, started or ended.
     InADecidedNode,
 }
 

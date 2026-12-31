@@ -362,7 +362,7 @@ pub(super) async fn execute_slice_in(
 
     let decided = match Box::pin(take_inbox_in(tx, &ctx, &mut state, &inbox)).await? {
         LeafAnswer::Answered(InboxRest::Items) => {
-            state.steps.propagate(ctx.start.shape, ctx.start.db_now);
+            state.steps.propagate(ctx.start.shape, ctx.start.db_now)?;
             LeafAnswer::Answered(SliceDecision::GoOn)
         }
         LeafAnswer::Answered(InboxRest::Nothing) => {
@@ -555,7 +555,7 @@ async fn advance_in(
 ) -> Result<LeafAnswer<SliceDecision>, BrokerError> {
     let mut starts = StartPhase::of(ctx.start.deadline);
     loop {
-        state.steps.propagate(ctx.start.shape, ctx.start.db_now);
+        state.steps.propagate(ctx.start.shape, ctx.start.db_now)?;
         let end_rule_fails = state.steps.run.state == RUN_ACTIVE
             && evaluate_end_join(ctx.start.shape, &state.steps.rows) == JoinEval::Impossible;
         if end_rule_fails {
