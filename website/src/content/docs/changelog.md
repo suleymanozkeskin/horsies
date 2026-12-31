@@ -291,6 +291,15 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **After a failover that lost commits, a process that keeps running no longer uses the
+  retry options, the end hook target or the retention of another row.** The new primary
+  can give the id of a lost registration to another one. A worker now compares the text
+  of the retry options, and a workflow turn finds its end hook targets again. A retention
+  class has an id that only this class can have, so a run never goes into the class of
+  another period (two periods above 16,000 days can still share an id). A send that names
+  a lost class is refused with `ID_RANGE_NOT_OPEN` until a worker registers it again.
+  The ids of `perennial_retention_classes`, which the names of the partitions hold, are
+  no longer 1, 2, 3: the 14 day class of the tasks is 29.
 - **Two log lines of a worker and its children no longer stand in one line.** Each line
   went to stderr in two writes, the text and then the line break, and a line of another
   process could come between. A JSON line was then no JSON. Each line and its line break
