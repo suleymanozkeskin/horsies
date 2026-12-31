@@ -1457,6 +1457,7 @@ def compile_client_inputs(
     value_codec: ValueCodec | None,
     refuse_sends_and_starts: bool,
     give_up_after: timedelta | None,
+    # SAFETY: the compiled client config of `ClientSettings.config`; `None` when the caller did not compile it.
     compiled_config: Mapping[str, object] | None = None,
 ) -> BridgeDict:
     app_defs = compile_app_definitions(definitions)

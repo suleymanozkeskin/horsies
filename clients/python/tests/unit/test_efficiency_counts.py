@@ -837,7 +837,9 @@ def test_parse_lost_call_makes_one_ffi_call(monkeypatch: pytest.MonkeyPatch) -> 
     res = lost_calls._read_text('lc_fake')
     assert isinstance(res, lost_calls._LostCallFacts)
     assert ffi_calls == 1, f'lost_calls._read_text made {ffi_calls} FFI calls for one text'
-    assert [name for name in ('lost_call_subtag', 'lost_call_key', 'lost_call_runs') if hasattr(_core, name)] == []
+    assert not hasattr(_core, 'lost_call_subtag')
+    assert not hasattr(_core, 'lost_call_key')
+    assert not hasattr(_core, 'lost_call_runs')
 
 
 def test_held_calls_uses_no_regex_per_call(monkeypatch: pytest.MonkeyPatch) -> None:

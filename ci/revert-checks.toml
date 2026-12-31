@@ -1232,10 +1232,10 @@ timeout_minutes = 45
 [[check]]
 id = "no-code-of-a-future-runs-under-the-lock-of-the-stop-waits"
 file = "clients/python/bridge/src/stop_waits.rs"
-find = '''        let ended: Vec<&Py<PyAny>> = known.iter().filter(|one| is_done(one.bind(py))).collect();
+find = '''        known.retain(|one| is_done(one.bind(py)));
 '''
 replace = '''        let held = self.lock();
-        let ended: Vec<&Py<PyAny>> = known.iter().filter(|one| is_done(one.bind(py))).collect();
+        known.retain(|one| is_done(one.bind(py)));
         drop(held);
 '''
 command = 'cargo test -p perennial-python --lib -- stop_waits::tests::no_code_of_a_future_runs_while_the_list_is_locked --exact'

@@ -380,6 +380,18 @@ uses = [
 # ---------------------------------------------------------------------------------------------------------------------
 
 [[bound]]
+name = "PYTHON_SQL_TEXTS_KEPT"
+value = 256
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "How many SQL texts of caller transactions keep their driver form (the psycopg placeholders, the sqlalchemy clause) in the Python client. A text past it is translated again for each call; the driver form depends only on the text, so the value changes only the work of a call; chosen, no constraint, change freely."
+reason_source = "the caches of _psycopg_sql and _sqlalchemy_text in clients/python/perennial/core/caller_tx.py (the value changes only the work of a call)"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/caller_tx.py", name = "_SQL_CACHE_LIMIT", expr = "256" },
+]
+
+[[bound]]
 name = "STORED_STEP_OPTIONS_KEPT"
 value = 256
 unit = "count"

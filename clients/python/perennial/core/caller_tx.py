@@ -20,8 +20,11 @@ from perennial._reasons import CallName, PerennialDefect, InvalidCall, InvalidCa
 from perennial.core.wire_fields import required_field
 
 _DOLLAR_PARAM_RE: Final[re.Pattern[str]] = re.compile(r'\$(\d+)')
+# Engine tuning: the number of SQL texts whose driver form stays kept. A text past it is translated again for each call;
+# no answer changes, because the driver form depends only on the text.
 _SQL_CACHE_LIMIT: Final[int] = 256
 _PSYCOPG_SQL_CACHE: Final[dict[str, str]] = {}
+# SAFETY: each value is the `sqlalchemy.text` clause of its key; sqlalchemy is an optional dependency, so its type is not imported here.
 _SA_TEXT_CACHE: Final[dict[str, object]] = {}
 _sa_text_fn: Callable[[str], object] | None = None
 
@@ -49,6 +52,7 @@ def _sqlalchemy_text(named_sql: str) -> object:
         return cached
     if _sa_text_fn is None:
         sa_mod: Any = importlib.import_module('sqlalchemy')
+        # SAFETY: `sqlalchemy.text` takes one SQL text and returns its clause.
         _sa_text_fn = cast('Callable[[str], object]', sa_mod.text)
     clause = _sa_text_fn(named_sql)
     if len(_SA_TEXT_CACHE) < _SQL_CACHE_LIMIT:
@@ -56,6 +60,7 @@ def _sqlalchemy_text(named_sql: str) -> object:
     return clause
 
 
+# SAFETY: a database cell has the type that the driver gives; only the types that `isinstance` checks below are looked at.
 def _cell_needs_normalize(val: object) -> bool:
     if isinstance(val, datetime) and val.tzinfo is not None:
         return True
@@ -806,6 +811,7 @@ def _decode_step_cell(cell: object) -> object:
     return cell
 
 
+# SAFETY: a database step cell has the type that the driver gives; only a tuple is looked at.
 def _is_json_step_cell(cell: object) -> bool:
     if isinstance(cell, tuple):
         # SAFETY: `isinstance(cell, tuple)` above; elements are only compared and type-checked.
