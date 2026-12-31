@@ -1451,6 +1451,78 @@ mod tests {
         );
     }
 
+    /// The option bytes of a send, written here from their framing: the mark of each option,
+    /// then its value, big-endian. They go into the request digest, so another byte turns the
+    /// repeat of a stored keyed send into a conflict after a deploy.
+    #[test]
+    fn each_option_of_a_send_keeps_its_bytes() {
+        /// 1_800_000_000_123_456 microseconds.
+        const AT: [u8; 8] = [0x00, 0x06, 0x65, 0x17, 0x28, 0x9a, 0x62, 0x40];
+        /// 30_000_000 microseconds.
+        const HALF_A_MINUTE: [u8; 16] =
+            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0xc9, 0xc3, 0x80];
+        /// 60_000_000 microseconds.
+        const A_MINUTE: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x03, 0x93, 0x87, 0x00];
+        let at = DateTime::<Utc>::from_timestamp_micros(1_800_000_000_123_456).expect("a time");
+        // Longer than the place on the stack, so its bytes are on the heap.
+        let long_queue = "q".repeat(100);
+        let bytes_of = |change: &dyn Fn(&mut TaskSendItem)| {
+            let mut item = TaskSendItem::new("orders.charge", 1, br#"{"id":1}"#.to_vec());
+            change(&mut item);
+            encode_send_options_fingerprint(&item).to_vec()
+        };
+
+        assert_eq!(bytes_of(&|_none_given| {}), [0, 0, 0, 0, 0]);
+        assert_eq!(
+            bytes_of(&|item| item.queue_override = Some("pay".to_owned())),
+            [1, 0, 0, 0, 3, b'p', b'a', b'y', 0, 0, 0, 0]
+        );
+        assert_eq!(
+            bytes_of(&|item| item.queue_override = Some(long_queue.clone())),
+            [&[1, 0, 0, 0, 100][..], &[b'q'; 100], &[0, 0, 0, 0]].concat()
+        );
+        assert_eq!(
+            bytes_of(&|item| {
+                item.priority = 300;
+                item.priority_source = OptionSource::Caller;
+            }),
+            [0, 1, 0x01, 0x2c, 0, 0, 0]
+        );
+        assert_eq!(
+            bytes_of(&|item| {
+                item.retention_class_id = 7;
+                item.retention_source = OptionSource::Caller;
+            }),
+            [0, 0, 1, 0, 7, 0, 0]
+        );
+        assert_eq!(
+            bytes_of(&|item| item.due = TaskSendDue::At(at)),
+            [&[0, 0, 0, 1][..], &AT, &[0]].concat()
+        );
+        assert_eq!(
+            bytes_of(&|item| item.due = TaskSendDue::AfterDelay(Duration::from_secs(30))),
+            [&[0, 0, 0, 2][..], &HALF_A_MINUTE, &[0]].concat()
+        );
+        assert_eq!(
+            bytes_of(&|item| {
+                item.deadline = Some(TaskSendDeadline::At {
+                    instant: at,
+                    scope: DeadlineScope::BeforeFirstAttempt,
+                });
+            }),
+            [&[0, 0, 0, 0, 1, 0, 1][..], &AT].concat()
+        );
+        assert_eq!(
+            bytes_of(&|item| {
+                item.deadline = Some(TaskSendDeadline::AfterDue {
+                    duration: Duration::from_secs(60),
+                    scope: DeadlineScope::BeforeEveryAttempt,
+                });
+            }),
+            [&[0, 0, 0, 0, 2, 0, 2][..], &A_MINUTE].concat()
+        );
+    }
+
     #[test]
     fn send_options_fingerprint_makes_zero_heap_allocs_for_normal_queue_names() {
         use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;

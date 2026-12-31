@@ -24,12 +24,14 @@ use std::future::Future;
 use uuid::Uuid;
 
 /// The rows of `table`, and the entries of its indexes: each index holds one entry for each
-/// row that its condition takes.
+/// row that its condition takes. A BRIN index holds none: it has one summary for a range of
+/// pages, and a write adds no entry for its row.
 pub async fn rows_and_entries(client: &tokio_postgres::Client, table: &'static str) -> (i64, i64) {
     let conditions: Vec<String> = client
         .query(
             "SELECT coalesce(pg_get_expr(i.indpred, i.indrelid), 'true') FROM pg_index i \
-             WHERE i.indrelid = ('perennial.' || $1)::regclass",
+             JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am a ON a.oid = c.relam \
+             WHERE i.indrelid = ('perennial.' || $1)::regclass AND a.amname <> 'brin'",
             &[&table],
         )
         .await
