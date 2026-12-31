@@ -59,6 +59,8 @@ clone_on_ref_ptr = "warn"
 manual_let_else = "warn"
 semicolon_if_nothing_returned = "warn"
 needless_pass_by_value = "warn"
+# Every `unsafe` block and `unsafe impl` states why it is sound in a `// SAFETY:` comment.
+undocumented_unsafe_blocks = "deny"
 # Exhaustive `match` with explicit arms is the house rule: a new variant then
 # fails to compile instead of falling into an `else`.
 single_match = "allow"

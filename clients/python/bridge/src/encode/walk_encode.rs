@@ -853,7 +853,7 @@ impl EncodeState {
                             },
                         )));
                     }
-                    let ty_ptr = unsafe { ffi::Py_TYPE(val.as_ptr()) };
+                    let ty_ptr = val.get_type_ptr();
                     let is_exact_list = ty_ptr == py.get_type::<PyList>().as_type_ptr();
                     let is_exact_tuple = ty_ptr == py.get_type::<PyTuple>().as_type_ptr();
                     self.out.push_byte(b'[').map_err(|_| self.over_bound())?;
@@ -968,8 +968,8 @@ impl EncodeState {
                 self.encode_cross_representation(py, helpers, node_id, val)
             }
             PlanNode::Dataclass(spec) => {
-                let exact_match = unsafe { ffi::Py_TYPE(val.as_ptr()) }
-                    == spec.cls.as_ptr().cast::<ffi::PyTypeObject>();
+                let exact_match =
+                    val.get_type_ptr() == spec.cls.as_ptr().cast::<ffi::PyTypeObject>();
                 if exact_match && !spec.has_custom_validation {
                     if depth >= MAX_VALUE_JSON_DEPTH {
                         return Err(WalkError::Failure(WalkFailure::encode(
@@ -1064,8 +1064,8 @@ impl EncodeState {
                 self.encode_cross_representation(py, helpers, node_id, val)
             }
             PlanNode::PydanticModel(spec) => {
-                let exact_match = unsafe { ffi::Py_TYPE(val.as_ptr()) }
-                    == spec.cls.as_ptr().cast::<ffi::PyTypeObject>();
+                let exact_match =
+                    val.get_type_ptr() == spec.cls.as_ptr().cast::<ffi::PyTypeObject>();
                 if exact_match
                     && !spec.has_custom_validation
                     && !spec.has_aliases
@@ -1098,7 +1098,7 @@ impl EncodeState {
                     return self.out.push(b"null").map_err(|_| self.over_bound());
                 }
                 // Fast O(1) runtime-class dispatch for record unions!
-                let val_type = unsafe { ffi::Py_TYPE(val.as_ptr()) };
+                let val_type = val.get_type_ptr();
                 for m in &spec.members {
                     if let Some(cls) = &m.exact_cls {
                         if val_type == cls.as_ptr().cast::<ffi::PyTypeObject>() {
@@ -1528,7 +1528,7 @@ impl EncodeState {
                     },
                 )));
             }
-            let ty_ptr = unsafe { ffi::Py_TYPE(val.as_ptr()) };
+            let ty_ptr = val.get_type_ptr();
             let is_exact_list = ty_ptr == py.get_type::<PyList>().as_type_ptr();
             let is_exact_tuple = ty_ptr == py.get_type::<PyTuple>().as_type_ptr();
             self.out.push_byte(b'[').map_err(|_| self.over_bound())?;
@@ -1971,14 +1971,16 @@ fn try_encode_flat_dataclass(
                 Err(err) => return Err(WalkError::Py(err)),
             }
         }
-        let sole_name = (n == 1).then(|| spec.fields[0].py_name.as_ptr());
+        let sole_field = (n == 1).then(|| {
+            let value = vals[0].as_ref().expect("the loop read the field");
+            (value, spec.fields[0].py_name.bind(py))
+        });
         if verify_inline_dataclass_no_extra(
-            py,
             val,
             spec.cls.as_ptr(),
             tp_traverse,
             &ptrs[..n],
-            sole_name,
+            sole_field,
             spec.sole_field_has_cls_default,
         )? {
             return write_flat_fields(py, helpers, nodes, spec, &vals[..n], out, child_depth);
@@ -2477,7 +2479,7 @@ fn is_exact_opaque_id(helpers: &CodecHelpers, kind: OpaqueIdKind, val: &Bound<'_
         OpaqueIdKind::ChangeToken => helpers.py_change_token.as_ptr(),
         OpaqueIdKind::PageCursor => helpers.py_page_cursor.as_ptr(),
     };
-    unsafe { ffi::Py_TYPE(val.as_ptr()) == cls_ptr.cast::<ffi::PyTypeObject>() }
+    val.get_type_ptr() == cls_ptr.cast::<ffi::PyTypeObject>()
 }
 
 fn encode_opaque_id(
@@ -2580,21 +2582,23 @@ fn encode_workflow_run_ref(
 
 // --- Undeclared member checks (zero-`__dict__`-materialization via `tp_traverse`) ---
 
-struct InlineFieldVisitor {
+struct InlineFieldVisitor<'a> {
     cls_ptr: *mut ffi::PyObject,
-    expected: *const *mut ffi::PyObject,
-    len: usize,
+    expected: &'a [*mut ffi::PyObject],
     matched: usize,
     saw_type: bool,
     failed: bool,
 }
 
+/// The `visitproc` of [`verify_inline_dataclass_no_extra`]. `arg` is its `InlineFieldVisitor`.
 unsafe extern "C" fn visit_inline_fields(
     obj: *mut ffi::PyObject,
     arg: *mut std::os::raw::c_void,
 ) -> std::os::raw::c_int {
-    let st = unsafe { &mut *arg.cast::<InlineFieldVisitor>() };
-    if st.matched < st.len && obj == unsafe { *st.expected.add(st.matched) } {
+    // SAFETY: `tp_traverse` passes back the `arg` of its call: a pointer to the visitor on the
+    // stack of `verify_inline_dataclass_no_extra`, which uses no other reference to it meanwhile.
+    let st = unsafe { &mut *arg.cast::<InlineFieldVisitor<'_>>() };
+    if st.expected.get(st.matched) == Some(&obj) {
         st.matched += 1;
         return 0;
     }
@@ -2614,48 +2618,57 @@ unsafe extern "C" fn visit_inline_fields(
 /// materialized `__dict__`), or `Ok(false)` when the caller must fall back to
 /// inspecting `val.__dict__` (undeclared member, already-materialized `__dict__`,
 /// non-declaration insertion order, deleted field, or cyclic self-dict guard).
+///
+/// Preconditions: `tp_traverse` is the traverse function of the class `cls_ptr`, `val` is an exact
+/// instance of that class (asserted), and the caller holds a reference to the object of each
+/// pointer in `field_ptrs`. `sole_field` is the value and the name of the field of a record with
+/// one field, and `None` for any other record.
 #[inline]
 fn verify_inline_dataclass_no_extra(
-    py: Python<'_>,
     val: &Bound<'_, PyAny>,
     cls_ptr: *mut ffi::PyObject,
     tp_traverse: ffi::traverseproc,
     field_ptrs: &[*mut ffi::PyObject],
-    sole_field_py_name: Option<*mut ffi::PyObject>,
+    sole_field: Option<(&Bound<'_, PyAny>, &Bound<'_, PyString>)>,
     sole_field_has_cls_default: bool,
 ) -> Result<bool, WalkError> {
+    // A traverse function reads the layout of its own class: another object is a defect of the
+    // caller.
+    assert_eq!(
+        val.get_type_ptr(),
+        cls_ptr.cast::<ffi::PyTypeObject>(),
+        "the traverse function is of the class of the value"
+    );
     // Guard for 1-field dataclasses whose sole field value is an exact `dict`:
     // prevent a materialized self-referential `val.__dict__` (`obj.d = obj.__dict__`)
-    // from matching `field_ptrs[0]`.
-    if field_ptrs.len() == 1 && unsafe { ffi::PyDict_CheckExact(field_ptrs[0]) != 0 } {
-        if sole_field_has_cls_default {
-            return Ok(false);
-        }
-        let Some(f0_name) = sole_field_py_name else {
-            return Ok(false);
-        };
-        let self_val = unsafe { ffi::PyDict_GetItemWithError(field_ptrs[0], f0_name) };
-        if !self_val.is_null() {
-            if self_val == field_ptrs[0] {
+    // from matching `field_ptrs[0]`. The lookup can run Python code (`__eq__` of a key); it gives
+    // an owned value.
+    if let Some((field0, f0_name)) = sole_field {
+        if let Ok(dict) = field0.cast_exact::<PyDict>() {
+            if sole_field_has_cls_default {
                 return Ok(false);
             }
-        } else if unsafe { !ffi::PyErr_Occurred().is_null() } {
-            return Err(WalkError::Py(PyErr::fetch(py)));
+            if let Some(self_val) = dict.get_item(f0_name)? {
+                if self_val.is(field0) {
+                    return Ok(false);
+                }
+            }
         }
     }
     let mut visitor = InlineFieldVisitor {
         cls_ptr,
-        expected: field_ptrs.as_ptr(),
-        len: field_ptrs.len(),
+        expected: field_ptrs,
         matched: 0,
         saw_type: false,
         failed: false,
     };
+    // SAFETY: `tp_traverse` is of the class of `val` (asserted above), and `val` is live. The
+    // visitor and `field_ptrs` live on the stack for the call, and the visit runs no Python code.
     let rc = unsafe {
         tp_traverse(
             val.as_ptr(),
             visit_inline_fields,
-            (&mut visitor as *mut InlineFieldVisitor).cast::<std::os::raw::c_void>(),
+            (&mut visitor as *mut InlineFieldVisitor<'_>).cast::<std::os::raw::c_void>(),
         )
     };
     Ok(rc == 0 && !visitor.failed && visitor.matched == field_ptrs.len() && visitor.saw_type)
@@ -2744,6 +2757,7 @@ fn extract_untyped_dataclass_fields(
     }
 
     let mut prefetched: Option<Vec<(String, Py<PyAny>)>> = None;
+    // SAFETY: `cls` is the live type of `val`; the slot is only compared as a number.
     let plain_getattro = unsafe { ffi::PyType_GetSlot(cls_ptr, ffi::Py_tp_getattro) as usize }
         == helpers.obj_tp_getattro;
     let inline_tp_traverse = if !has_any_slots && !has_field_descriptor && plain_getattro {
@@ -2785,14 +2799,13 @@ fn extract_untyped_dataclass_fields(
             } else {
                 &ptrs_heap[..]
             };
-            let sole_name = (n == 1).then(|| names[0].1.as_ptr());
+            let sole_field = (n == 1).then(|| (vals[0].1.bind(py), names[0].1.bind(py)));
             if verify_inline_dataclass_no_extra(
-                py,
                 val,
                 cls.as_ptr(),
                 tp_traverse,
                 ptrs_slice,
-                sole_name,
+                sole_field,
                 sole_field_has_cls_default,
             )? {
                 return Ok(vals);
@@ -2837,7 +2850,6 @@ fn check_dataclass_undeclared(
     }
     if let Some(tp_traverse) = spec.tp_traverse {
         let n = spec.fields.len();
-        let sole_name = (n == 1).then(|| spec.fields[0].py_name.as_ptr());
         if n <= 16 {
             let mut vals: [Option<Bound<'_, PyAny>>; 16] = std::array::from_fn(|_| None);
             let mut ptrs = [std::ptr::null_mut::<ffi::PyObject>(); 16];
@@ -2856,13 +2868,16 @@ fn check_dataclass_undeclared(
                 }
             }
             if all_got {
+                let sole_field = (n == 1).then(|| {
+                    let value = vals[0].as_ref().expect("the loop read the field");
+                    (value, spec.fields[0].py_name.bind(py))
+                });
                 let is_clean = verify_inline_dataclass_no_extra(
-                    py,
                     val,
                     spec.cls.as_ptr(),
                     tp_traverse,
                     &ptrs[..n],
-                    sole_name,
+                    sole_field,
                     spec.sole_field_has_cls_default,
                 )?;
                 drop(vals);
@@ -2888,13 +2903,13 @@ fn check_dataclass_undeclared(
                 }
             }
             if all_got {
+                // More than 16 fields: never the one field of a record.
                 let is_clean = verify_inline_dataclass_no_extra(
-                    py,
                     val,
                     spec.cls.as_ptr(),
                     tp_traverse,
                     &ptrs,
-                    sole_name,
+                    None,
                     spec.sole_field_has_cls_default,
                 )?;
                 drop(vals);
@@ -2984,9 +2999,7 @@ fn check_not_placeholder(
     helpers: &CodecHelpers,
     val: &Bound<'_, PyAny>,
 ) -> Result<(), WalkError> {
-    if unsafe {
-        ffi::Py_TYPE(val.as_ptr()) == helpers.py_placeholder.as_ptr().cast::<ffi::PyTypeObject>()
-    } {
+    if val.get_type_ptr() == helpers.py_placeholder.as_ptr().cast::<ffi::PyTypeObject>() {
         let _ = val.call_method1("_reject_direct_use", ("serialization",))?;
     }
     Ok(())
@@ -3008,7 +3021,7 @@ fn try_encode_any_scalar(
         out.push(b"null").map_err(|_| over())?;
         return Ok(true);
     }
-    let ty_ptr = unsafe { ffi::Py_TYPE(val.as_ptr()) };
+    let ty_ptr = val.get_type_ptr();
     if ty_ptr == py.get_type::<PyString>().as_type_ptr() {
         write_py_str(val.cast::<PyString>()?, out)?;
         return Ok(true);

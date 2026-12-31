@@ -18,6 +18,9 @@
 //!   `attempt`, `durable_context`, `test_runtime`).
 //! - Child processes serve through `serve_child_blocking` (`child`) and Linux
 //!   preload parents speak the preload frame protocol (`frames`).
+//! - Every `unsafe` block states why it is sound in a `// SAFETY:` note; the
+//!   lint `clippy::undocumented_unsafe_blocks` of the workspace (`Cargo.toml`
+//!   at the root) refuses one without it.
 
 #![cfg_attr(not(test), deny(clippy::large_futures))]
 // The futures of `serve` nest deeply: the trait solver needs the same limit as the core to prove `Send` for them.
