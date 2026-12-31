@@ -36,6 +36,8 @@ and there is no migration contract between pre-1.0 versions.
   - **Breaking: the feed event `TaskPlacementChangedEvent`** (Rust:
     `FeedEvent::TaskPlacementChanged`), a new member of `FeedEvent` in the Python,
     TypeScript and Rust clients. A match over every feed event needs the new case.
+    The metric `perennial.feed.events` counts it as the kind
+    `TASK_PLACEMENT_CHANGED`.
   - **Breaking: the call names `TASK_STATE`, `RUN_TASK_ALONE` and
     `SHARE_TASK_AGAIN`**, new members of `CallName` in the three clients. A match
     over every member of `CallName` needs the new cases.

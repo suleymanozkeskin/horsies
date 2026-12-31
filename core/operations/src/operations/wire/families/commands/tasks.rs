@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 
 use super::values::{named, new_command_id, NameArgs, NamedCommandArgs};
 use crate::operations::commands::{
-    ReadTaskState, RunTaskAlone, RunsAloneCause, ShareTaskAgain, TaskSharing, TaskState,
+    ReadTaskPlacement, RunTaskAlone, RunsAloneCause, ShareTaskAgain, TaskSharing, TaskState,
 };
 use crate::operations::wire::operation::{
     built, BuildContext, BuildFuture, ReachedFrom, WireCallKind, WireOperation,
@@ -27,7 +27,7 @@ use perennial_core_model::wire::forms::shared::INT8_MAXIMUM;
 use perennial_core_model::wire::scalars::{Decimal, Text};
 use perennial_core_model::{wire_answer_rw, wire_union_rw};
 
-impl WireOperation for ReadTaskState {
+impl WireOperation for ReadTaskPlacement {
     const NAME: &'static str = "read_task_placement";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = NameArgs;
@@ -38,7 +38,7 @@ impl WireOperation for ReadTaskState {
     }
 
     fn build<'a>(request: NameArgs, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
-        built(ReadTaskState { task: request.name })
+        built(ReadTaskPlacement { task: request.name })
     }
 }
 
