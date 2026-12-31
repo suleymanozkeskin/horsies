@@ -3882,6 +3882,51 @@ def test_classify_proc_state_sample(rc: int, stdout: str, expected: str) -> None
     assert classify_proc_state_sample(rc, stdout) is ChildProcState[expected]
 
 
+@pytest.mark.parametrize(
+    ('rc', 'stdout', 'expected'),
+    [
+        (0, 'R\n', True),
+        (0, 'S\n', True),
+        (0, 'D\n', True),
+        (0, 'Z\n', False),
+        (0, 'T\n', False),
+        (0, 't\n', False),
+        (0, 'X\n', False),
+        (0, 'x\n', False),
+        (0, 'GONE\n', False),
+        (0, '', False),
+        (1, 'R\n', False),
+    ],
+    ids=[
+        'running_R',
+        'sleeping_S',
+        'disk_sleep_D',
+        'zombie_Z',
+        'stopped_T',
+        'tracing_stop_t',
+        'dead_X',
+        'dead_x',
+        'gone',
+        'empty',
+        'probe_failed',
+    ],
+)
+def test_is_child_running_from_proc_state_sample(
+    rc: int,
+    stdout: str,
+    expected: bool,
+) -> None:
+    from faults.tier1.harness.docker_ctl import (
+        ChildProcState,
+        classify_proc_state_sample,
+        is_child_running,
+    )
+
+    state = classify_proc_state_sample(rc, stdout)
+    assert is_child_running(state) is expected
+    assert is_child_running(ChildProcState.NOT_SAMPLED) is False
+
+
 def test_l44_keepalive_client_config_and_proof_helpers() -> None:
     from faults.tier1.harness.db import (
         ServerTcpKeepaliveSettings,
