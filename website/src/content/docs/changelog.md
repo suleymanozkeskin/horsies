@@ -123,6 +123,11 @@ marked **Breaking** below.
   crate awaits, so that its body is compiled in one crate only.
 
 ### Changed
+- **Breaking: TypeScript: `app.inTransaction` refuses a connection that already has an open
+  transaction**, with a `PerennialDefect` before `BEGIN`. Before, the call gave `COMMITTED`,
+  and its `COMMIT` also committed what the program wrote on the connection before the call.
+  Put those statements in the body. A driver that does not report its transaction status
+  gets one more round trip for each call.
 - **Breaking: the web UI refuses a frame on another origin and scripts that are not
   its own.** Each answer has a content security policy, `X-Frame-Options:
   SAMEORIGIN`, `X-Content-Type-Options: nosniff` and `Referrer-Policy:

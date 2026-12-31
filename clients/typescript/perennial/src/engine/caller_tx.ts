@@ -2226,6 +2226,71 @@ async function commitTransaction<T>(
   }
 }
 
+/** SQLSTATE `no_active_sql_transaction`: a `SAVEPOINT` came with no open transaction. */
+const NO_ACTIVE_SQL_TRANSACTION = "25P01";
+
+/** SQLSTATE `in_failed_sql_transaction`: the open transaction is aborted. */
+const IN_FAILED_SQL_TRANSACTION = "25P02";
+
+/** Whether a transaction is open on a connection, before Perennial begins its own. */
+type OpenTransaction =
+  | { readonly kind: "NONE" }
+  | { readonly kind: "OPEN" }
+  | { readonly kind: "NOT_READ"; readonly thrown: unknown };
+
+/** The transaction status that the driver keeps from the last answer of the server: node-postgres has it. `undefined` for
+ * a driver, or a wrapper of one, that reports none. */
+function openTransactionOfDriver(connection: CallerConnection): OpenTransaction | undefined {
+  if (!("getTransactionStatus" in connection) || typeof connection.getTransactionStatus !== "function") {
+    return undefined;
+  }
+
+  const status: unknown = connection.getTransactionStatus();
+
+  switch (status) {
+    case "I":
+      return { kind: "NONE" };
+    case "T":
+    case "E":
+      return { kind: "OPEN" };
+    default:
+      return undefined;
+  }
+}
+
+/** Asks the server with a savepoint, which only an open transaction takes. One round trip with no open transaction, and
+ * the server then writes the refused `SAVEPOINT` to its log. An open transaction stays as it was. */
+async function probeOpenTransaction(connection: CallerConnection): Promise<OpenTransaction> {
+  try {
+    await connection.query("SAVEPOINT perennial_open_transaction");
+    await connection.query("RELEASE SAVEPOINT perennial_open_transaction");
+
+    return { kind: "OPEN" };
+  } catch (err) {
+    switch (extractPgDriverError(err).sqlstate) {
+      case NO_ACTIVE_SQL_TRANSACTION:
+        return { kind: "NONE" };
+      case IN_FAILED_SQL_TRANSACTION:
+        return { kind: "OPEN" };
+      default:
+        return { kind: "NOT_READ", thrown: err };
+    }
+  }
+}
+
+/** The outcome of a transaction that did not begin, because `statement` failed with `err`. A failure that is no passing fault of the
+ * database is thrown as it is. */
+function notBegun(statement: "SAVEPOINT" | "BEGIN", err: unknown): NotCommitted {
+  const failure = extractPgDriverError(err);
+  const code = transientCodeOf(failure);
+
+  if (code === undefined) {
+    throw err;
+  }
+
+  return notCommitted(code, `${statement} failed: ${failure.message}`, undefined);
+}
+
 /**
  * Runs `body` in a transaction on `connection`: sends `BEGIN`, runs the body, then `COMMIT`, or `ROLLBACK` when a call
  * of the body failed. A call that the body left running ends first.
@@ -2240,25 +2305,35 @@ async function commitTransaction<T>(
  * An exception of the body rolls the transaction back and is thrown again. A driver failure that is no passing fault
  * of the database (a permission or syntax failure of `BEGIN`) is thrown as it is: it is not a Perennial failure.
  * It does not close the connection.
+ *
+ * A connection that already has an open transaction is a defect, before `BEGIN`: PostgreSQL has no transaction in a
+ * transaction, so the `COMMIT` would also commit what the caller wrote before the call.
  */
 async function runInTransaction<Tx, T>(
   connection: CallerConnection,
   transactionOf: (state: TransactionState) => Tx,
   body: (tx: Tx) => Promise<T>,
 ): Promise<TransactionOutcome<T>> {
+  const open = openTransactionOfDriver(connection) ?? (await probeOpenTransaction(connection));
+
+  switch (open.kind) {
+    case "NONE":
+      break;
+    case "OPEN":
+      throw new PerennialDefect(
+        "app.inTransaction",
+        "the connection already has an open transaction, and the COMMIT of this call would end it; remove your BEGIN and put its statements in the body, or give another connection",
+      );
+    case "NOT_READ":
+      return notBegun("SAVEPOINT", open.thrown);
+  }
+
   let begun: unknown;
 
   try {
     begun = await connection.query("BEGIN");
   } catch (err) {
-    const failure = extractPgDriverError(err);
-    const code = transientCodeOf(failure);
-
-    if (code === undefined) {
-      throw err;
-    }
-
-    return notCommitted(code, `BEGIN failed: ${failure.message}`, undefined);
+    return notBegun("BEGIN", err);
   }
 
   const state = newTransactionState();

@@ -166,6 +166,10 @@ The web UI of 0.10.0 sends headers that restrict the browser. See [Headers of th
 
 On `tokio-postgres`, the server and not the adapter refuses a parameter text that does not fit its type. The error has the SQLSTATE of the server (`22P02`), and the transaction is then aborted. Roll the transaction back after such an error. The `sqlx` adapter does not change.
 
+## TypeScript: A Connection with an Open Transaction
+
+`app.inTransaction` refuses a connection that already has an open transaction, with a `PerennialDefect` before its `BEGIN`. In 0.9.0 the call gave `COMMITTED`, and its `COMMIT` also committed what your program wrote before the call. Remove the `BEGIN` of your program and put its statements in the body. See [Send in Your Transaction](/perennial/typescript/operations/send-in-your-transaction/).
+
 ## Rust: The Core Is Divided into Crates
 
 `perennial-core` depends on seven internal crates: `perennial-core-model`, `perennial-core-telemetry`, `perennial-core-db`, `perennial-core-store`, `perennial-core-operations`, `perennial-core-durable` and `perennial-core-worker`.
