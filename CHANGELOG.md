@@ -325,6 +325,22 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **The page of the web UI says why it cannot show or do something.**
+  - Under a host that is not in the `hosts` of `open_to_every_caller`, the browser gets
+    a page that names the cause and the setting, with the status 421. The API routes
+    still answer with JSON.
+  - When the first read is refused, the title names the refusal: the host is not
+    served, the access could not be checked, or the web API refused the read. "Could not
+    reach the web API" now means that no answer came.
+  - A command that the viewer or the deployment may not send has a button that says
+    why. Before, it had no button.
+  - A repeated command whose record retention deleted (`OUTCOME_UNKNOWABLE`) reads "not
+    known whether", because the first command can have been done. Before, it read "not".
+- **The lists of the web UI stay current while the event feed does not answer.** Each
+  list and count that the feed drives is read every 10 seconds then, also the count of
+  the quarantined runs. Before, only a list with a live run was read again. After a
+  position that the feed no longer holds (409), the page reads them once, because the
+  events between the two positions do not come.
 - **A worker start that adds a cap to a queue or to the cluster can no longer
   deadlock with running work.** The registration locked the task names before the
   running attempts of the queue, and the attempts queue by queue. The end of an attempt
