@@ -31,10 +31,12 @@ use tokio::time::Instant;
 
 use super::run_work::RunCancelSignal;
 
-/// The shortest time between two reports of a body that still waits for its host.
-/// Engine tuning: the worker gives each report its margin
-/// (`SHARED_BACKSTOP_MARGIN`), which is longer. A larger value finds the end of a
-/// wait no later, because the end wakes the limit.
+/// The shortest time between two looks at a body that waits for its host, and so
+/// between two reports of it. Engine tuning: the worker gives each report its margin
+/// (`SHARED_BACKSTOP_MARGIN`), which is longer. The end of a wait wakes nobody, so a
+/// limit with less than this time left can pass this much late. A body that had not
+/// begun has its whole timeout left, and the shortest timeout of a task is as long, so
+/// its limit passes on time.
 pub const HOST_WAIT_REPORT_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The waits of one run for its host.
@@ -98,6 +100,11 @@ impl HostWaits {
         };
     }
 
+    /// The time of all waits so far.
+    pub(super) fn so_far(&self) -> Duration {
+        self.until(Instant::now()).time
+    }
+
     fn until(&self, now: Instant) -> Waited {
         let waits = self.waits.lock().unwrap_or_else(PoisonError::into_inner);
         match waits.open {
@@ -129,7 +136,47 @@ impl HostWait {
 impl Drop for HostWait {
     fn drop(&mut self) {
         self.signal.host_waits().end(Instant::now());
-        self.signal.woken().notify_waiters();
+        // Wakes nobody. A wait can end on a thread of the runtime that polls the body
+        // next, and a task that is woken there runs on that thread only. A body that
+        // then holds the thread would hold the limit of itself too.
+    }
+}
+
+/// The waits of the body of one attempt of a database step for its host. The step
+/// runs in the scope of its wake-up, and its timeout is its own: so the record of
+/// the wake-up and the ones of other steps do not count for it.
+#[derive(Debug, Clone)]
+pub(crate) struct StepBodyTime {
+    record: RunCancelSignal,
+}
+
+impl StepBodyTime {
+    pub(crate) fn new() -> Self {
+        Self {
+            record: RunCancelSignal::new(),
+        }
+    }
+
+    pub(crate) fn waits_for_its_host(&self) -> HostWait {
+        self.record.waits_for_its_host()
+    }
+
+    /// The time that the body waited so far.
+    pub(crate) fn waited(&self) -> Duration {
+        self.record.host_waits().so_far()
+    }
+
+    /// Completes when the body, which the core hands over at `begun_at`, had its
+    /// whole `timeout`.
+    pub(crate) async fn passes(self, timeout: Duration, begun_at: Instant) {
+        let mut limit = BodyTimeLimit::new(self.record, timeout, begun_at);
+        loop {
+            match limit.next().await {
+                LimitStep::Passed => return,
+                // The watchdog of the step is the only clock of it.
+                LimitStep::Moves { left: _ } => {}
+            }
+        }
     }
 }
 

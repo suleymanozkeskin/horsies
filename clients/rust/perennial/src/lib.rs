@@ -394,6 +394,7 @@ below_large_error!(
 mod panics;
 mod producer_metrics;
 mod trace_context;
+mod web_access;
 
 /// The panic payload of a programmer defect or a catastrophic failure. It is never returned. Examples: a second
 /// `ctx.reply` to one signal, a call of the outer client inside a worker child process, a node value used outside a

@@ -2713,7 +2713,7 @@ impl Task for RefusedRetry {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn surface_02_call_name_enum_and_live_subject_calls() {
-    assert_eq!(CALL_NAMES.iter().copied().collect::<HashSet<_>>().len(), 65);
+    assert_eq!(CALL_NAMES.iter().copied().collect::<HashSet<_>>().len(), 68);
     assert!(CALL_NAMES.iter().copied().all(listed));
 
     let (mut scenario, worker, app) = begin("surface02_call_names", Program::SurfaceReasons).await;

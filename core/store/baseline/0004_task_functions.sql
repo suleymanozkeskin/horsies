@@ -1,4 +1,4 @@
--- Perennial 0.9.0 task-path SQL functions.
+-- Perennial task-path SQL functions.
 -- Target: PostgreSQL 16 to 18.
 --
 -- Scope:

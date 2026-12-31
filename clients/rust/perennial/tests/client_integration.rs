@@ -59,6 +59,7 @@ mod wait_edges_e2e;
 mod wait_first_other_members_e2e;
 mod wait_members_e2e;
 mod watched_run_ends_e2e;
+mod web_access;
 mod web_ui_segment_fill_warning;
 
 #[path = "support/psql.rs"]

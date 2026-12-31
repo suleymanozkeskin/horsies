@@ -305,40 +305,11 @@ def test_web_asgi_strip_root_path(path: str, root_path: str, expected: str) -> N
     assert web_mod._strip_root_path(path, root_path) == expected  # pyright: ignore[reportPrivateUsage]
 
 
-def test_web_asgi_extract_header_case_insensitive_and_missing() -> None:
-    """`_extract_header` matches header keys case-insensitively and returns `None` when absent."""
-    headers = [(b'Host', b'example.test'), (b'X-Perennial-Intent', b'pause-queue'), (b'Content-Type', b'application/json')]
-    # SAFETY: the test pins the private `_extract_header`; no public name reaches it
-    assert web_mod._extract_header(headers, web_mod._INTENT_HEADER_LOWER) == 'pause-queue'  # pyright: ignore[reportPrivateUsage]
-    # SAFETY: the test pins the private `_extract_header`; no public name reaches it
-    assert web_mod._extract_header(headers, web_mod._CONTENT_TYPE_LOWER) == 'application/json'  # pyright: ignore[reportPrivateUsage]
-    # SAFETY: the test pins the private `_extract_header`; no public name reaches it
-    assert web_mod._extract_header(headers, b'x-missing') is None  # pyright: ignore[reportPrivateUsage]
-
-
-@pytest.mark.parametrize(
-    ('allow_commands', 'need', 'exp_view', 'exp_act'),
-    [
-        pytest.param(False, 'PUBLIC', 'NOT_ASKED', 'NOT_ASKED', id='public_readonly'),
-        pytest.param(True, 'PUBLIC', 'NOT_ASKED', 'NOT_ASKED', id='public_writable'),
-        pytest.param(False, 'VIEW', 'ALLOWED', 'NOT_ASKED', id='view_readonly'),
-        pytest.param(False, 'VIEW_AND_ACT', 'ALLOWED', 'REFUSED', id='act_refused_when_readonly'),
-        pytest.param(True, 'VIEW_AND_ACT', 'ALLOWED', 'ALLOWED', id='act_allowed_when_enabled'),
-        pytest.param(False, 'VIEW_REPORT_ACT', 'ALLOWED', 'REFUSED', id='report_act_refused_when_readonly'),
-        pytest.param(True, 'VIEW_REPORT_ACT', 'ALLOWED', 'ALLOWED', id='report_act_allowed_when_enabled'),
-    ],
-)
-def test_web_asgi_build_grant_matrix(
-    allow_commands: bool, need: str, exp_view: str, exp_act: str
-) -> None:
-    """`AsgiWebUi._build_grant` maps route access need and `allow_commands` to exact `AccessGrant` values."""
-    ui = object.__new__(web_mod.AsgiWebUi)
-    # SAFETY: the test pins the private `_allow_commands`; no public name reaches it of the web shell, set to select the grant matrix row
-    ui._allow_commands = allow_commands  # pyright: ignore[reportPrivateUsage]
-    # SAFETY: the test pins the private `_build_grant`; no public name reaches it
-    grant = ui._build_grant(need)  # pyright: ignore[reportPrivateUsage]
-    assert grant.view == exp_view
-    assert grant.act == exp_act
+def test_web_asgi_joins_the_values_of_a_repeated_header_under_its_lower_case_name() -> None:
+    headers = [(b'Host', b'localhost'), (b'Cookie', b'a=1'), (b'cookie', b'b=2'), (b'HOST', b'other.example')]
+    # SAFETY: the test pins the private `_headers_by_name`; no public name reaches it
+    found = web_mod._headers_by_name(headers)  # pyright: ignore[reportPrivateUsage]
+    assert found == {'host': 'localhost, other.example', 'cookie': 'a=1; b=2'}
 
 
 @pytest.mark.asyncio
@@ -361,6 +332,8 @@ async def test_web_asgi_lifespan_unsupported_scope_and_413_body_limit() -> None:
     ui._handler = _FakeHandler()  # type: ignore[assignment]
     # SAFETY: the test pins the private `_allow_commands`; no public name reaches it of the web shell, set to select the grant matrix row
     ui._allow_commands = False  # pyright: ignore[reportPrivateUsage]
+    # SAFETY: the test pins the private `_access`; the web shell is made with no core handler
+    ui._access = perennial.WebAccess.open_to_every_caller(hosts=['localhost'])  # pyright: ignore[reportPrivateUsage]
 
     # 1. Lifespan handshake.
     life_in: Iterator[_AsgiMessage] = iter([{'type': 'lifespan.startup'}, {'type': 'lifespan.shutdown'}])

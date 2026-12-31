@@ -19,8 +19,8 @@ use std::sync::Arc;
 use perennial_core::catalog::InvalidCallCode;
 use perennial_core::web::{
     AccessGrant as CoreGrant, AccessNeed, Bytes, Method, RequestParts, ResponseParts,
-    RouteAccess as CoreRouteAccess, TraceLink, TraceLinkRefusal, TraceLinkTemplate, Verdict,
-    WebHandler as CoreWebHandler, WebUiConfig, MAX_REQUEST_BODY_BYTES,
+    RouteAccess as CoreRouteAccess, ServedHosts, TraceLink, TraceLinkRefusal, TraceLinkTemplate,
+    Verdict, WebHandler as CoreWebHandler, WebUiConfig, MAX_REQUEST_BODY_BYTES,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -119,7 +119,7 @@ pub struct WebRequest {
 impl WebRequest {
     #[new]
     #[pyo3(signature = (
-        *, method, path, raw_query, intent_header, content_type, body, base_path, grant
+        *, method, path, raw_query, intent_header, content_type, host, body, base_path, grant
     ))]
     fn new(
         method: &str,
@@ -127,6 +127,7 @@ impl WebRequest {
         raw_query: Option<String>,
         intent_header: Option<String>,
         content_type: Option<String>,
+        host: Option<String>,
         body: &Bound<'_, PyBytes>,
         base_path: String,
         grant: &Bound<'_, AccessGrant>,
@@ -138,6 +139,7 @@ impl WebRequest {
                 raw_query,
                 intent_header,
                 content_type,
+                host,
                 body: Bytes::copy_from_slice(body.as_bytes()),
                 base_path,
             },
@@ -228,17 +230,25 @@ pub struct WebHandler {
 
 #[pymethods]
 impl WebHandler {
+    /// `hosts`: the host names that the web UI serves; `None` serves every host. A `ValueError`
+    /// names an empty list or the text that is no host name.
     #[new]
     #[pyo3(signature = (
-        client, *, allow_commands, trace_link=None, style_sheet_url=None, segment_limits=None
+        client, *, hosts, allow_commands, trace_link=None, style_sheet_url=None, segment_limits=None
     ))]
     fn new(
         client: &Bound<'_, CoreClient>,
+        hosts: Option<Vec<String>>,
         allow_commands: bool,
         trace_link: Option<&str>,
         style_sheet_url: Option<String>,
         segment_limits: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
+        let hosts = match hosts {
+            None => ServedHosts::Every,
+            Some(names) => ServedHosts::only(&names)
+                .map_err(|refused| PyValueError::new_err(refused.to_string()))?,
+        };
         let limits = match segment_limits {
             None => BTreeMap::new(),
             Some(value) => parse_segment_limits(value)?,
@@ -253,6 +263,7 @@ impl WebHandler {
         Ok(Self {
             inner: Arc::new(CoreWebHandler::from_client_with_options(
                 client.get().client(),
+                hosts,
                 allow_commands,
                 page,
                 limits,

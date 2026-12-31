@@ -645,13 +645,13 @@ async def _cleanup_worker_oom(
     for app_name in L6_WORKER_APP_NAMES:
         try:
             if list_app_backend_pids(fault_env.direct_db_url, application_name=app_name):
-                drained = terminate_app_backends_and_wait(
+                still_active = terminate_app_backends_and_wait(
                     fault_env.direct_db_url,
-                    application_name=app_name,
+                    application_names=(app_name,),
                     timeout_s=L6_BACKEND_DRAIN_WAIT_S,
                 )
-                if not drained:
-                    cleanup_errors.append(f'backends still active for {app_name}')
+                if still_active:
+                    cleanup_errors.append(f'backends still active for {app_name}: {sorted(still_active)}')
         except _L6_OPERATIONAL_ERRORS as exc:
             cleanup_errors.append(f'drain {app_name}: {type(exc).__name__}: {exc}')
 

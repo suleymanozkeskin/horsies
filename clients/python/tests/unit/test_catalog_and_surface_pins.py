@@ -272,7 +272,7 @@ def test_core_public_constants_and_process_loss_codes() -> None:
     assert perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER in perennial.PROCESS_LOSS_CODES
     assert perennial.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP in perennial.PROCESS_LOSS_CODES
     assert perennial.BuiltInCode.NEIGHBOUR_STUCK in perennial.PROCESS_LOSS_CODES
-    assert len(list(perennial.CallName)) == 65
+    assert len(list(perennial.CallName)) == 68
     assert len(perennial.SUPPORTED_EXECUTION_KINDS) == 3
     assert perennial.StateChangeCause.REFUSED_BY_RUN_LIMIT.value == 'REFUSED_BY_RUN_LIMIT'
 

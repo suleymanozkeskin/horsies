@@ -2201,7 +2201,6 @@ pub struct QueueState {
 
 /// Why each attempt of a task runs alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum RunsAloneCause {
     /// This run was alone in a new child process, and the process died.
     CrashedAlone { run_id: TaskRunId },
@@ -2215,7 +2214,6 @@ pub enum RunsAloneCause {
 
 /// Where the attempts of a task run (`tasks().state`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum TaskState {
     /// On the seats of its declared execution.
     SharesProcess,
@@ -2233,7 +2231,6 @@ pub enum TaskState {
 
 /// Where the attempts of a task run since a [`FeedEvent::TaskPlacementChanged`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum TaskPlacementCode {
     /// Each attempt runs alone.
     RunsAlone,
@@ -2243,7 +2240,6 @@ pub enum TaskPlacementCode {
 
 /// Why the placement of a task changed ([`FeedEvent::TaskPlacementChanged`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum TaskPlacementCause {
     /// This run was alone in a new child process, and the process died.
     CrashedAlone { run_id: TaskRunId },

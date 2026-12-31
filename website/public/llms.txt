@@ -104,7 +104,7 @@ Each client ships one skill folder named `perennial`.
 ### Monitoring
 - Health Reads -- Read the state of a run, a page of runs, the health report of the cluster and the database time, with the outcome of each read. -> /perennial/monitoring/health-reads/
 - Queues, Run Limits and the Event Feed -- Read and command queues and run limits, and read the sequenced event feed with a registered reader that resumes after a crash. -> /perennial/monitoring/broker-methods/
-- Web UI Mount -- Mount the monitoring web UI as an ASGI app in a FastAPI or Starlette site, guard it with your own authentication, and check the guard. -> /perennial/monitoring/web-ui-mount/
+- Web UI Mount -- Mount the monitoring web UI as an ASGI app in a FastAPI or Starlette site, name who reaches it, and check the access rule. -> /perennial/monitoring/web-ui-mount/
 ### Observability
 - Tracing Setup -- Set Telemetry(otlp_trace_endpoint=...) to export spans, start the handler child, and check the setting. -> /perennial/observability/tracing-setup/
 - Log Setup -- Write the records of the core and of your task bodies as JSON lines with Python logging, and put the task run and the attempt on the records of a task body. -> /perennial/observability/log-setup/
@@ -145,7 +145,7 @@ Each client ships one skill folder named `perennial`.
 ### Monitoring
 - Health Reads -- Read the health report, database time and registered workflows, drain a worker, run the live check and replay open durable runs with the Rust client. -> /perennial/rust/monitoring/health-reads/
 - Monitoring Queries -- Read and list runs, drain the event feed, control queues and run limits, cancel, rerun, pause, resume, unblock and change workflows and quarantine runs. -> /perennial/rust/monitoring/monitoring-queries/
-- Web UI Mount -- Serve the monitoring web UI from a Rust process - make one WebUi with ops().web_ui, give each HTTP request to handle as a WebUiRequest, send its WebUiResponse, and put the authentication in your own server. -> /perennial/rust/monitoring/web-ui-mount/
+- Web UI Mount -- Serve the monitoring web UI from a Rust process - make one WebUi with ops().web_ui, give each HTTP request to handle as a WebUiRequest, send its WebUiResponse, and name who reaches it. -> /perennial/rust/monitoring/web-ui-mount/
 - Event Handlers -- Register local best-effort notice handlers before serve with ops().on_notice, and use the durable event feed for events that must not be missed. -> /perennial/rust/monitoring/event-handlers/
 ### Observability
 - Tracing Setup -- Configure logs, the Prometheus metrics endpoint and OTLP traces with Telemetry on Config, and run the worker from your binary with serve. -> /perennial/rust/observability/tracing-setup/
@@ -191,7 +191,7 @@ Each client ships one skill folder named `perennial`.
 ### Monitoring
 - Health Reads -- Read the state of a run, a page of runs, a queue, the workers and the health checks of the cluster, the database time and the live check, and handle the Found and NOT_READ outcome of each read. -> /perennial/typescript/monitoring/health-reads/
 - Monitoring Queries -- Read runs, workflow state, published values, queues, run limits and the event feed with the reads of the app, and change a run or a queue with the operator commands cancel, pause, resume, unblock, fail, requestEnd and moveToVersion. -> /perennial/typescript/monitoring/monitoring-queries/
-- Web UI Mount -- Serve the monitoring web UI of an app from your own HTTP server with app.ops.webUi, decide in the host who may view and who may act, and call a command route. -> /perennial/typescript/monitoring/web-ui-mount/
+- Web UI Mount -- Serve the monitoring web UI of an app from your own HTTP server with app.ops.webUi, name who may view and who may command, and call a command route. -> /perennial/typescript/monitoring/web-ui-mount/
 - Event Handlers -- React to the lifecycle events of runs, workflows, child processes and schedules with a feed reader - register a durable reader, read events in order, save the position, and match each event kind. -> /perennial/typescript/monitoring/event-handlers/
 ### Observability
 - Telemetry Setup -- Turn on the Prometheus metrics endpoint, JSON logs and OTLP trace export of a TypeScript worker with the telemetry field of Perennial.create, scrape the endpoint, and read the refusal of a port that is not a TCP port. -> /perennial/typescript/observability/tracing-setup/
@@ -210,7 +210,7 @@ Each client ships one skill folder named `perennial`.
 - Migrating to 0.8.0 -- What to change to upgrade from 0.7.x to 0.8.0, in upgrade order - the database URL without a driver, the connection settings that the core reads, the native extension, a new database in place of the 0.7 database, task ids as uuid.UUID, the class of a database failure, the errors after a fork or a... -> /perennial/migrations/migration-to-0-8-0/
 - Migrating to 0.8.2 -- What to change to upgrade from 0.8.1 to 0.8.2 - the upgrade order (stop every process, drain tasks and workflows, three database migrations), then the renamed names by area - errors and codes, results and reads, tasks and sends, retry policy, workflows, config, health reads, monitoring and the web... -> /perennial/migrations/migration-to-0-8-2/
 - Migrating to 0.9.0 -- What to change to move a Python, TypeScript or Rust program from 0.8.2 to 0.9.0 - the new model of definitions, outcomes and workers, the renamed settings, metrics and codes, the commands that are gone, and what happens to the database. -> /perennial/migrations/migration-to-0-9-0/
-- Migrating to 0.10.0 -- What to change to move a Python, TypeScript or Rust program from 0.9.0 to 0.10.0 - the new database, the renamed limits in bytes, the new codes, the definitions that the check now refuses, the check and the gauge of the feed sequencer, and the Rust log filters that name a module of the core. -> /perennial/migrations/migration-to-0-10-0/
+- Migrating to 0.10.0 -- What to change to move a Python, TypeScript or Rust program from 0.9.0 to 0.10.0 - the new database, the renamed limits in bytes, the access of the web UI, the new codes, the definitions that the check now refuses, the check and the gauge of the feed sequencer, and the Rust log filters that name a... -> /perennial/migrations/migration-to-0-10-0/
 
 ## Changelog
 - Changelog -- Notable changes per release. 0.9.0 runs graphs and durable functions on one engine in the Python, TypeScript and Rust clients, returns every outcome as a value, starts on a new schema with no upgrade from 0.8, and is breaking in all three clients. -> /perennial/changelog/

@@ -62,6 +62,7 @@ pub mod retention_class_cache;
 pub mod row_decode;
 mod schema;
 pub mod send_defaults_cache;
+mod server_identity;
 mod server_writes;
 mod session_lock;
 mod session_settings;
@@ -138,6 +139,7 @@ pub use pool::{Followed, FollowerEnd, Growth, IntervalShare, NeedRule};
 pub use pool::{ReadOnlyProof, PING_SQL};
 pub use pool::{SESSION_CAPABILITY_TIMEOUT, SESSION_CHECK_CHANNEL_PREFIX};
 pub use pooling_check::STATEMENT_POOLING_CHECK_BOUND;
+pub use server_identity::{ServerIdentity, UnverifiedSslMode};
 pub use session_lock::{
     LockSession, LockStatement, SessionEnd, SessionLockFailure, SESSION_LOCK_RECONNECT_FIRST,
     SESSION_LOCK_RECONNECT_LIMIT, SESSION_LOCK_STATEMENT_BOUND,

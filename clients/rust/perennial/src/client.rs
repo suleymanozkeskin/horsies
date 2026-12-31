@@ -6,6 +6,7 @@
 //! `Not…` (no try can have written) or `Maybe…` (one may have). A call that only works or fails gives `Ok(value)` or
 //! `Err(reason)`: `Client::create`, `serve`, `perennial::check`. The blocking client is [`crate::blocking::Client`].
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -916,6 +917,7 @@ pub enum CheckProblemCode {
     SynchronousReplicationOff,
     StatementTimeoutOff,
     PooledSessionLacksPlannerSettings,
+    DatabaseServerIdentityNotVerified,
     ServerDefaultIsolationNotReadCommitted,
     ValueCompressionWithoutLz4,
     IdleTransactionTimeoutOff,
@@ -2134,6 +2136,63 @@ impl Feed {
     }
 }
 
+/// What one caller of the web UI may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WebAccessLevel {
+    /// The answer is 403, and it tells nothing about the database.
+    NoAccess,
+    /// The caller reads the runs and their values, and gives no command.
+    View,
+    /// The caller also gives commands, when the web UI was made with `allow_commands` true.
+    ViewAndCommand,
+}
+
+/// One request of the web UI, for the rule of [`WebAccess::checked_by`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebAccessRequest {
+    pub method: String,
+    /// The path below the mount, such as `/api/tasks`, percent-encoded and with no query.
+    pub path: String,
+    /// Each name is in lower case. The values of a name that the request gives more than once are joined.
+    pub headers: BTreeMap<String, String>,
+}
+
+/// Who reaches the web UI: [`WebAccess::checked_by`] or [`WebAccess::open_to_every_caller`]. The page itself holds no
+/// fact of a run, so each caller gets it; the rule decides about every read and every command.
+#[derive(Clone)]
+pub struct WebAccess {
+    pub(crate) callers: crate::web_access::Callers,
+}
+
+impl std::fmt::Debug for WebAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.callers.fmt(f)
+    }
+}
+
+impl WebAccess {
+    /// `rule` answers for each read and each command. A rule that gives `View` must read a credential that another site
+    /// cannot send (a cookie, a token); a rule that reads none must check the header `host`, as `open_to_every_caller`
+    /// does.
+    pub fn checked_by<F, Answer>(rule: F) -> WebAccess
+    where
+        F: Fn(WebAccessRequest) -> Answer + Send + Sync + 'static,
+        Answer: Future<Output = WebAccessLevel> + Send + 'static,
+    {
+        let callers = crate::web_access::Callers::checked_by(rule);
+        WebAccess { callers }
+    }
+    /// Each caller that reaches the server reads every run, and gives commands with `allow_commands` true: for a server
+    /// that checks its callers itself, or that only trusted callers reach. `hosts`: the names under which the page is
+    /// served, such as `localhost`, with no port; a request to another host gets 421. An empty list, or a text that is no
+    /// host name, is a defect of `web_ui` (a panic with `PerennialDefect`).
+    pub fn open_to_every_caller(hosts: impl IntoIterator<Item = impl Into<String>>) -> WebAccess {
+        let hosts = hosts.into_iter().map(Into::into).collect();
+        let callers = crate::web_access::Callers::Every { hosts };
+        WebAccess { callers }
+    }
+}
+
 /// One HTTP request for a [`WebUi`]: `WebUiRequest::get(path)`, with its public fields for the rest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebUiRequest {
@@ -2168,11 +2227,12 @@ pub struct WebUiResponse {
     pub body: Vec<u8>,
 }
 
-/// A mountable web UI: live state and history, and the commands when `allow_commands` is true. The server in front of it
-/// does the login.
+/// A mountable web UI: live state and history, and the commands when `allow_commands` is true. Its [`WebAccess`] says who
+/// reaches it.
 #[must_use]
 pub struct WebUi {
     shared: Arc<ClientShared>,
+    access: WebAccess,
     allow_commands: bool,
     page: perennial_core::web::WebUiConfig,
     handler: perennial_core::web::WebHandler,
@@ -2181,6 +2241,7 @@ pub struct WebUi {
 impl std::fmt::Debug for WebUi {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WebUi")
+            .field("access", &self.access)
             .field("allow_commands", &self.allow_commands)
             .field("page", &self.page)
             .finish_non_exhaustive()
@@ -2190,12 +2251,15 @@ impl std::fmt::Debug for WebUi {
 impl WebUi {
     fn of(
         shared: Arc<ClientShared>,
+        access: WebAccess,
         allow_commands: bool,
         page: perennial_core::web::WebUiConfig,
     ) -> WebUi {
-        let handler = crate::surfaces::web_ui_handler(&shared, allow_commands, page.clone());
+        let handler =
+            crate::web_access::handler(&shared, &access.callers, allow_commands, page.clone());
         WebUi {
             shared,
+            access,
             allow_commands,
             page,
             handler,
@@ -2209,7 +2273,7 @@ impl WebUi {
             trace_link,
             ..self.page
         };
-        WebUi::of(self.shared, self.allow_commands, page)
+        WebUi::of(self.shared, self.access, self.allow_commands, page)
     }
     /// Adds the style sheet at `url` to the page, after its own.
     pub fn style_sheet_url(self, url: impl Into<String>) -> WebUi {
@@ -2217,11 +2281,17 @@ impl WebUi {
             custom_css_url: Some(url.into()),
             ..self.page
         };
-        WebUi::of(self.shared, self.allow_commands, page)
+        WebUi::of(self.shared, self.access, self.allow_commands, page)
     }
     /// Handles one HTTP request.
     pub async fn handle(&self, request: WebUiRequest) -> WebUiResponse {
-        crate::surfaces::web_ui_handle(&self.handler, self.allow_commands, request).await
+        crate::web_access::handle(
+            &self.handler,
+            &self.access.callers,
+            self.allow_commands,
+            request,
+        )
+        .await
     }
 }
 
@@ -2284,10 +2354,12 @@ impl Ops {
     pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
         crate::surfaces::on_notice(&self.shared, handler);
     }
-    /// The monitoring web UI (`allow_commands` false: read only). Its options are builders of [`WebUi`].
-    pub fn web_ui(&self, allow_commands: bool) -> WebUi {
+    /// The monitoring web UI. `access` says who reaches it. `allow_commands` false: read only, whatever `access` grants. Its
+    /// other options are builders of [`WebUi`].
+    pub fn web_ui(&self, access: WebAccess, allow_commands: bool) -> WebUi {
         WebUi::of(
             Arc::clone(&self.shared),
+            access,
             allow_commands,
             perennial_core::web::WebUiConfig::default(),
         )

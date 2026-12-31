@@ -143,7 +143,7 @@ async def test_obs_04_published_values_read_with_no_worker_through_app_sql_and_t
         # guarantee: E07p
         assert task_rows[0][2] > 0, task_rows
 
-        web = app.ops.web_ui(allow_commands=False)
+        web = app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False)
         # guarantee: E07p
         assert await shown_values(web, f'/api/tasks/{uuid_of(feed)}') == [
             {'name': 'dur04_quote', 'publish_count': QUOTE_COUNT, 'value': {'kind': 'shown', 'json': str(QUOTE_COUNT)}}
@@ -165,7 +165,7 @@ async def test_obs_04_web_routes_read_live_graph_durable_task_and_quarantine_rec
     worker = scenario.workers.start(WEB_UI_LOCATOR, name='w1')
     async with open_app(prog.definitions, url) as app:
         await live_worker_id(app, worker.pid)
-        web = app.ops.web_ui(allow_commands=False)
+        web = app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False)
         await assert_worker_load(app, web, worker.pid)
         started = await when_range_open(lambda: app.start(prog.graph, obs.WorkIn(label=label)))
         assert isinstance(started, perennial.Started), started
@@ -331,7 +331,7 @@ async def test_obs_04_the_task_route_names_the_last_stored_chunk_of_a_cut_output
     worker = scenario.workers.start(WEB_UI_LOCATOR, name='w1')
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
-        web = app.ops.web_ui(allow_commands=False)
+        web = app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False)
         outputs: JsonObject = {}
         for task in (prog.step, prog.cut_output):
             sent = await when_range_open(lambda: app.send(task, obs.WorkIn(label='obs04-cut')))

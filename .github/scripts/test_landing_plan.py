@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -153,6 +154,74 @@ def test_a_change_of_each_crate_outside_the_workspace_and_of_what_it_is_built_fr
         for path in ('.', *needed):
             changed = os.path.relpath((REPOSITORY / folder / path / 'src/lib.rs').resolve(), REPOSITORY)
             assert 'outside_crates' in landing_plan.checks_of([changed]), f'{folder} is built from {changed}'
+
+
+def outside_crates_run(arguments: list[str], broken: str, folder: Path) -> tuple[int, list[str], str]:
+    """Runs check-outside-crates.sh with a cargo that compiles nothing and fails for the crate `broken`.
+
+    Gives the exit status, the `cargo check` calls and the output.
+    """
+    calls = folder / 'calls'
+    calls.write_text('', encoding='utf-8')
+    cargo = folder / 'cargo'
+    cargo.write_text(
+        '#!/usr/bin/env bash\n'
+        'case "$1" in\n'
+        '  metadata) echo \'{"packages": [{"name": "one"}]}\' ;;\n'
+        f'  check) echo "$*" >> "{calls}"; case "$*" in *" {broken}/Cargo.toml") exit 101 ;; esac ;;\n'
+        'esac\n',
+        encoding='utf-8',
+    )
+    cargo.chmod(0o755)
+    done = subprocess.run(
+        ['bash', '.github/scripts/check-outside-crates.sh', *arguments],
+        cwd=REPOSITORY,
+        capture_output=True,
+        text=True,
+        env={**os.environ, 'PATH': f'{folder}{os.pathsep}{os.environ["PATH"]}'},
+    )
+    return done.returncode, calls.read_text(encoding='utf-8').splitlines(), done.stdout + done.stderr
+
+
+def test_the_crates_outside_the_workspace_compile_by_the_same_command_in_groups_as_in_one_run(tmp_path: Path) -> None:
+    status, whole, _output = outside_crates_run([], 'none', tmp_path)
+    assert status == 0
+    listed = [call.rsplit(' ', 1)[1].removesuffix('/Cargo.toml') for call in whole]
+    assert len(listed) > 2
+
+    grouped: list[str] = []
+    for group in (listed[:2], listed[2:]):
+        status, calls, _output = outside_crates_run(['--compile', *group], 'none', tmp_path)
+        assert status == 0
+        grouped += calls
+    assert grouped == whole
+
+
+def test_one_broken_crate_fails_the_run_and_the_others_are_checked_too(tmp_path: Path) -> None:
+    listed = outside_crates_run(['--list'], 'none', tmp_path)[2].splitlines()
+    group = [folder for folder in listed if not folder.startswith('not compiled')][:3]
+    for arguments, count in ((['--compile', *group], len(group)), ([], None)):
+        status, calls, output = outside_crates_run(arguments, group[0], tmp_path)
+        assert status == 1
+        assert f'Cargo.lock is not complete: {group[0]}\n' in output
+        assert len(calls) == count or (count is None and len(calls) > len(group))
+
+
+@pytest.mark.parametrize(
+    ('folders', 'cause'),
+    [
+        ([], '--compile needs the folder of at least one crate'),
+        (['no/such/crate'], 'no/such/crate is no folder that --list prints'),
+        (['core/fuzz'], 'core/fuzz is no folder that --list prints'),
+    ],
+)
+def test_a_group_with_no_crate_or_a_foreign_one_is_refused_before_a_compile(
+    folders: list[str], cause: str, tmp_path: Path,
+) -> None:
+    status, calls, output = outside_crates_run(['--compile', *folders], 'none', tmp_path)
+    assert status == 1
+    assert cause in output
+    assert calls == []
 
 
 def test_the_page_job_runs_for_the_page_and_its_committed_build_only() -> None:
@@ -385,3 +454,41 @@ def test_the_plan_names_each_filter_that_the_source_does_not_decide(tmp_path: Pa
     planned = run_plan(tmp_path, 'walks::a_walk')
     assert planned.returncode == 0, planned.stderr
     assert '- note: the source does not decide whether a test has `walks::a_walk` in its name' in planned.stdout
+
+
+@pytest.mark.parametrize(
+    ('path', 'words'),
+    [
+        ('core/model/src/events/feed_codes.rs', ['metric labels']),
+        ('core/telemetry/src/telemetry/catalog_snapshot.txt', ['metric labels', 'alerts']),
+        ('deploy/prometheus/perennial-alerts.yaml', ['alerts']),
+        ('clients/python/perennial/core/docs_fetcher.py', ['may raise']),
+        ('spec/rust/perennial/src/runs.rs', ['exhaustive']),
+        ('core/store/baseline/0001_schema.sql', ['row rules']),
+        ('README.md', []),
+    ],
+)
+def test_a_changed_file_asks_for_the_guards_that_read_it(path: str, words: list[str]) -> None:
+    found = landing_plan.guards_of([path])
+    assert len(found) == len(words)
+    assert all(word in guard.name and because == path for word, (guard, because) in zip(words, found, strict=True))
+
+
+def test_each_guard_reads_files_and_starts_a_test_that_exist() -> None:
+    listed = subprocess.run(['git', 'ls-files'], cwd=REPOSITORY, capture_output=True, text=True, check=True).stdout.split('\n')
+    for guard in landing_plan.GUARDS_OF_FILES:
+        for pattern in guard.reads:
+            assert any(landing_plan.covers(pattern, path) for path in listed), (guard.name, pattern)
+        for word in guard.command:
+            if word.startswith('clients/') and word.endswith(('.py', '.toml')):
+                assert word in listed, (guard.name, word)
+        filters = [word for word in guard.command if '::' in word]
+        assert all(landing_plan.read_crate(REPOSITORY / 'core/src/lib.rs').match(name) is landing_plan.Match.RUNS for name in filters), guard.name
+
+
+def test_the_program_prints_each_guard_as_json_and_nothing_else(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(landing_plan, 'changed_paths', lambda base: ('deploy/README.md',))
+    monkeypatch.setattr(sys, 'argv', ['landing_plan.py', '--base', 'x', '--guards'])
+    assert landing_plan.main() == 0
+    (line,) = capsys.readouterr().out.splitlines()
+    assert json.loads(line)['command'][-1] == 'clients/python/tests/unit/test_deploy_files_against_catalog.py'

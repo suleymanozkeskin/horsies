@@ -139,12 +139,12 @@ A connection that keeps its session holds the statements of the hot paths prepar
 
 | Bound | Value |
 |-------|-------|
-| Statement texts for the leaves of one period of one retention class | 28 |
+| Statement texts for the leaves of one period of one retention class | 29 |
 | Leaves of one class that take work at one time | 2 |
 | Retention classes whose statements one connection holds | 2 |
-| Leaf statements that one connection holds | 112 |
+| Leaf statements that one connection holds | 116 |
 
-When a connection holds 112 leaf statements and needs one more, it closes the one that it used longest ago. A statement that is not held is prepared again at its next use: one more round trip and one more plan. No answer changes.
+When a connection holds 116 leaf statements and needs one more, it closes the one that it used longest ago. A statement that is not held is prepared again at its next use: one more round trip and one more plan. No answer changes.
 
 Memory of one prepared statement in its server process, measured with PostgreSQL 18:
 
@@ -160,13 +160,15 @@ Memory of one prepared statement in its server process, measured with PostgreSQL
 | The input read of a step attempt | 323 kB |
 | The end of a successful inline step attempt | 327 kB |
 
-The 28 texts of one leaf take 2.6 MB together. A connection holds only the statements that it ran:
+With PostgreSQL 18, 28 texts of one leaf took 2.6 MB together. A connection holds only the statements that it ran:
 
 | A worker connection that ran every statement | Memory |
 |-----------|--------|
 | For one leaf of a retention class of plain tasks: 1 text | 0.2 MB |
 | For one leaf of a retention class of workflows: 26 texts | 2.3 MB |
-| At the bound | 10.4 MB |
+| At the bound of 116 statements | about 11 MB |
+
+The value at the bound is scaled from the measurement of 28 texts (2.6 MB), not measured.
 
 After a change of the period, a connection holds the statements of the new leaf beside those of the old one. The pool replaces a connection after `recycle_after` (30 minutes with no setting), and the new connection holds none.
 

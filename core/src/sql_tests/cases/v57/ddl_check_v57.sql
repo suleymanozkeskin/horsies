@@ -454,6 +454,12 @@ SELECT ddl_case('C', 'null: an attempt entry without its attempt number', 'REFUS
     $q$INSERT INTO perennial_attempt_queue (task_run_id, workflow_run_id, due_at, lease_until, claimed_at, parked_at, claim_generation, begun_at, deadline, route_id, worker_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, retention_class_id, queue_stripe, cluster_stripe, stop_requested_at, stop_cause, limit_key_digest, limit_wait_seq, run_limit_id) VALUES (uuidv7(), NULL, now(), NULL, NULL, NULL, NULL, NULL, NULL, 1, NULL, 1, 50, 1, NULL, 0, 1, 0, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL)$q$);
 SELECT ddl_case('C', 'null: an attempt entry without its origin', 'REFUSE not_null:origin',
     $q$INSERT INTO perennial_attempt_queue (task_run_id, workflow_run_id, due_at, lease_until, claimed_at, parked_at, claim_generation, begun_at, deadline, route_id, worker_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, retention_class_id, queue_stripe, cluster_stripe, stop_requested_at, stop_cause, limit_key_digest, limit_wait_seq, run_limit_id) VALUES (uuidv7(), NULL, now(), NULL, NULL, NULL, NULL, NULL, NULL, 1, NULL, 1, 50, 1, 1, 0, NULL, 0, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL)$q$);
+SELECT ddl_case('C', 'attempt entry: sent alone, for the test of its task', 'ACCEPT',
+    $q$INSERT INTO perennial_attempt_queue (task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, retention_class_id, sent_alone) VALUES (uuidv7(), now(), 1, 1, 50, 1, 1, 0, 1, 0, 1, 1)$q$);
+SELECT ddl_case('C', 'attempt entry: sent alone, because its task runs alone', 'ACCEPT',
+    $q$INSERT INTO perennial_attempt_queue (task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, retention_class_id, sent_alone) VALUES (uuidv7(), now(), 1, 1, 50, 1, 1, 0, 1, 0, 1, 2)$q$);
+SELECT ddl_case('C', 'attempt entry: sent alone for a cause that no build knows', 'REFUSE perennial_attempt_queue_sent_alone_known',
+    $q$INSERT INTO perennial_attempt_queue (task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, retention_class_id, sent_alone) VALUES (uuidv7(), now(), 1, 1, 50, 1, 1, 0, 1, 0, 1, 3)$q$);
 SELECT ddl_case('C', 'null: an inbox step end without its outcome kind', 'REFUSE perennial_workflow_run_inbox_shape_by_kind',
     $q$INSERT INTO perennial_workflow_run_inbox VALUES (uuidv7(), 1, NULL, NULL, 4, 1, NULL, NULL, NULL, NULL)$q$);
 SELECT ddl_case('C', 'null: a key with keep NULL (Once.forever(key))', 'ACCEPT',
@@ -1108,6 +1114,12 @@ SELECT ddl_case('G', 'cluster settings: a request record window of 0 days', 'REF
     $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 1, NULL, 30, 30, 0, 30)$q$);
 SELECT ddl_case('G', 'cluster settings: a request record window of 1,826 days', 'REFUSE perennial_cluster_settings_windows_range',
     $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 1, NULL, 30, 30, 1826, 30)$q$);
+SELECT ddl_case('G', 'cluster settings: a rule for suspected tasks that no build knows', 'REFUSE perennial_cluster_settings_suspected_tasks_known',
+    $q$UPDATE perennial_cluster_settings SET suspected_tasks = 3$q$);
+SELECT ddl_case('G', 'cluster settings: suspected tasks keep their process', 'ACCEPT',
+    $q$UPDATE perennial_cluster_settings SET suspected_tasks = 2$q$);
+SELECT ddl_case('G', 'cluster settings: suspected tasks run alone', 'ACCEPT',
+    $q$UPDATE perennial_cluster_settings SET suspected_tasks = 1$q$);
 SELECT ddl_case('G', 'cluster settings: no registrant', 'REFUSE not_null:registered_by',
     $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, NULL, NULL, 30, 30, 30, 30)$q$);
 
@@ -1149,6 +1161,45 @@ SELECT ddl_case('G', 'task name: a queued task with no retention class', 'REFUSE
     $q$INSERT INTO perennial_task_names VALUES (508, 1, 7, NULL, 1, 1, 2, NULL, 'g.task.bad6', NULL)$q$);
 SELECT ddl_case('G', 'task name: a database step task with a retention class', 'REFUSE perennial_task_names_shape_by_kind',
     $q$INSERT INTO perennial_task_names VALUES (509, 1, 7, NULL, NULL, 2, NULL, NULL, 'g.task.bad7', 1)$q$);
+-- where the attempts of a shared task run: the facts of each placement, and the counts that go with it
+SELECT ddl_case('G', 'task name: on test, with the attempts that it owes', 'ACCEPT',
+    $q$INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, run_limit_scope, retention_class_id, name, placement, placed_at, tests_owed, tests_open, incident_streak) VALUES (9401, 1, 7, 1, 1, 2, NULL, 1, 'g.task.place9401', 2, now(), 32, 2, 6)$q$);
+SELECT ddl_case('G', 'task name: found as a culprit, with its run', 'ACCEPT',
+    $q$INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, run_limit_scope, retention_class_id, name, placement, placed_at, found_by, found_in_task_run_id, runs_without_crash) VALUES (9402, 1, 7, 1, 1, 2, NULL, 1, 'g.task.place9402', 3, now(), 1, uuidv7(), 5)$q$);
+SELECT ddl_case('G', 'task name: alone by an operator, with a reason', 'ACCEPT',
+    $q$INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, run_limit_scope, retention_class_id, name, placement, placed_at, placed_reason) VALUES (9403, 1, 7, 1, 1, 2, NULL, 1, 'g.task.place9403', 4, now(), repeat('r', 1024))$q$);
+SELECT ddl_case('G', 'task name: a placement that no build knows', 'REFUSE perennial_task_names_placement_facts',
+    $q$INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, run_limit_scope, retention_class_id, name, placement, placed_at) VALUES (9404, 1, 7, 1, 1, 2, NULL, 1, 'g.task.place9404', 5, now())$q$);
+SELECT ddl_case('G', 'task name: a database step task on test', 'REFUSE perennial_task_names_placement_facts',
+    $q$INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, run_limit_scope, retention_class_id, name, placement, placed_at) VALUES (9405, 1, 7, NULL, 2, NULL, NULL, NULL, 'g.task.place9405', 2, now())$q$);
+SELECT ddl_case('G', 'task name: shares a process, with a time of placement', 'REFUSE perennial_task_names_placement_facts',
+    $q$INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, run_limit_scope, retention_class_id, name, placement, placed_at) VALUES (9406, 1, 7, 1, 1, 2, NULL, 1, 'g.task.place9406', 1, now())$q$);
+SELECT ddl_case('G', 'task name: on test, with no time of placement', 'REFUSE perennial_task_names_placement_facts',
+    $q$INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, run_limit_scope, retention_class_id, name, placement) VALUES (9407, 1, 7, 1, 1, 2, NULL, 1, 'g.task.place9407', 2)$q$);
+SELECT ddl_case('G', 'task name: found as a culprit, with no cause', 'REFUSE perennial_task_names_placement_facts',
+    $q$INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, run_limit_scope, retention_class_id, name, placement, placed_at, found_in_task_run_id) VALUES (9408, 1, 7, 1, 1, 2, NULL, 1, 'g.task.place9408', 3, now(), uuidv7())$q$);
+SELECT ddl_case('G', 'task name: found as a culprit, with no run', 'REFUSE perennial_task_names_placement_facts',
+    $q$INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, run_limit_scope, retention_class_id, name, placement, placed_at, found_by) VALUES (9409, 1, 7, 1, 1, 2, NULL, 1, 'g.task.place9409', 3, now(), 1)$q$);
+SELECT ddl_case('G', 'task name: found as a culprit by a cause that no build knows', 'REFUSE perennial_task_names_placement_facts',
+    $q$INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, run_limit_scope, retention_class_id, name, placement, placed_at, found_by, found_in_task_run_id) VALUES (9410, 1, 7, 1, 1, 2, NULL, 1, 'g.task.place9410', 3, now(), 4, uuidv7())$q$);
+SELECT ddl_case('G', 'task name: alone by an operator, with no reason', 'REFUSE perennial_task_names_placement_facts',
+    $q$INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, run_limit_scope, retention_class_id, name, placement, placed_at) VALUES (9411, 1, 7, 1, 1, 2, NULL, 1, 'g.task.place9411', 4, now())$q$);
+SELECT ddl_case('G', 'task name: alone by an operator, with an empty reason', 'REFUSE perennial_task_names_placement_facts',
+    $q$INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, run_limit_scope, retention_class_id, name, placement, placed_at, placed_reason) VALUES (9412, 1, 7, 1, 1, 2, NULL, 1, 'g.task.place9412', 4, now(), '')$q$);
+SELECT ddl_case('G', 'task name: alone by an operator, with a reason of 1,025 bytes', 'REFUSE perennial_task_names_placement_facts',
+    $q$INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, run_limit_scope, retention_class_id, name, placement, placed_at, placed_reason) VALUES (9413, 1, 7, 1, 1, 2, NULL, 1, 'g.task.place9413', 4, now(), repeat('r', 1025))$q$);
+SELECT ddl_case('G', 'task name: on test, and owes 33 attempts', 'REFUSE perennial_task_names_placement_counts',
+    $q$INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, run_limit_scope, retention_class_id, name, placement, placed_at, tests_owed) VALUES (9414, 1, 7, 1, 1, 2, NULL, 1, 'g.task.place9414', 2, now(), 33)$q$);
+SELECT ddl_case('G', 'task name: shares a process, and owes an attempt', 'REFUSE perennial_task_names_placement_counts',
+    $q$INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, run_limit_scope, retention_class_id, name, tests_owed) VALUES (9415, 1, 7, 1, 1, 2, NULL, 1, 'g.task.place9415', 1)$q$);
+SELECT ddl_case('G', 'task name: fewer than no open attempts alone', 'REFUSE perennial_task_names_placement_counts',
+    $q$INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, run_limit_scope, retention_class_id, name, tests_open) VALUES (9416, 1, 7, 1, 1, 2, NULL, 1, 'g.task.place9416', -1)$q$);
+SELECT ddl_case('G', 'task name: a streak of 7 incidents', 'REFUSE perennial_task_names_placement_counts',
+    $q$INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, run_limit_scope, retention_class_id, name, incident_streak) VALUES (9417, 1, 7, 1, 1, 2, NULL, 1, 'g.task.place9417', 7)$q$);
+SELECT ddl_case('G', 'task name: on test, with a count of runs without a crash', 'REFUSE perennial_task_names_placement_counts',
+    $q$INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, run_limit_scope, retention_class_id, name, placement, placed_at, runs_without_crash) VALUES (9418, 1, 7, 1, 1, 2, NULL, 1, 'g.task.place9418', 2, now(), 1)$q$);
+SELECT ddl_case('G', 'task name: found as a culprit, with fewer than no runs without a crash', 'REFUSE perennial_task_names_placement_counts',
+    $q$INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, run_limit_scope, retention_class_id, name, placement, placed_at, found_by, found_in_task_run_id, runs_without_crash) VALUES (9419, 1, 7, 1, 1, 2, NULL, 1, 'g.task.place9419', 3, now(), 1, uuidv7(), -1)$q$);
 SELECT ddl_case('G', 'workflow version: no retention class', 'REFUSE not_null:retention_class_id',
     $q$INSERT INTO perennial_workflow_versions VALUES (508, 1, NULL, NULL, 1, 50, 101, 2, NULL, 2, NULL, NULL, perennial_now(), NULL)$q$);
 
@@ -1359,7 +1410,9 @@ LANGUAGE sql AS $$
 SELECT format($f$INSERT INTO perennial_workflow_run_steps (workflow_run_id, span_id, wake_up_span_id, task_run_id, child_workflow_run_id, input_digest, target_workflow_run_id, due_at, started_at, ended_at, inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, step_seq, ended_rank, input_rank_bound, segment, remaining_members, remaining_dependencies, succeeded_dependencies, failed_dependencies, kind, state, retention_class_id, static_input, signal_name_ids, wait_member_step_seqs, hook_target_ids%s)
     VALUES (%s)$f$,
     CASE WHEN coalesce(p_bounded_by, 'NULL') <> 'NULL' THEN ', bounded_start_step_seq' ELSE '' END || CASE WHEN coalesce(p_member_count, 'NULL') <> 'NULL' THEN ', member_count' ELSE '' END || CASE WHEN coalesce(p_open_at_most, 'NULL') <> 'NULL' THEN ', open_at_most' ELSE '' END || CASE WHEN coalesce(p_members_started, 'NULL') <> 'NULL' THEN ', members_started' ELSE '' END || CASE WHEN coalesce(p_deadlines, 'NULL') <> 'NULL' THEN ', hook_deadlines' ELSE '' END
-        || CASE WHEN p_state = 5 AND NOT (p_kind IN (1, 2, 3) AND p_task) THEN ', outcome_error_code_id, envelope' ELSE '' END,
+        || CASE WHEN p_state = 5 AND NOT (p_kind IN (1, 2, 3) AND p_task) THEN ', outcome_error_code_id, envelope'
+                WHEN p_state = 4 AND NOT (p_kind IN (1, 2, 3) AND p_task) AND NOT p_kind IN (15, 17)
+                     AND NOT (p_kind = 5 AND p_segment <> 'NULL') THEN ', envelope' ELSE '' END,
     concat_ws(', ',
     'uuidv7()',
     'perennial_mint_span_id()',
@@ -1383,7 +1436,9 @@ SELECT format($f$INSERT INTO perennial_workflow_run_steps (workflow_run_id, span
     CASE WHEN p_names_end = 'true' THEN CASE WHEN p_signals = 'NULL' THEN 'ARRAY[901]'
                                              ELSE p_signals || '::integer[] || 901' END
          ELSE p_signals END, p_members, p_hooks) || CASE WHEN coalesce(p_bounded_by, 'NULL') <> 'NULL' THEN ', ' || p_bounded_by ELSE '' END || CASE WHEN coalesce(p_member_count, 'NULL') <> 'NULL' THEN ', ' || p_member_count ELSE '' END || CASE WHEN coalesce(p_open_at_most, 'NULL') <> 'NULL' THEN ', ' || p_open_at_most ELSE '' END || CASE WHEN coalesce(p_members_started, 'NULL') <> 'NULL' THEN ', ' || p_members_started ELSE '' END || CASE WHEN coalesce(p_deadlines, 'NULL') <> 'NULL' THEN ', ' || p_deadlines ELSE '' END
-        || CASE WHEN p_state = 5 AND NOT (p_kind IN (1, 2, 3) AND p_task) THEN $x$, 19, '\x03'::bytea$x$ ELSE '' END)
+        || CASE WHEN p_state = 5 AND NOT (p_kind IN (1, 2, 3) AND p_task) THEN $x$, 19, '\x03'::bytea$x$
+                WHEN p_state = 4 AND NOT (p_kind IN (1, 2, 3) AND p_task) AND NOT p_kind IN (15, 17)
+                     AND NOT (p_kind = 5 AND p_segment <> 'NULL') THEN $x$, '\x03'::bytea$x$ ELSE '' END)
 $$;
 
 -- A task run with the columns as parameters (class 1, invocation 1, route 1). Origins 4, 5 and 6 name their
@@ -2790,10 +2845,14 @@ LANGUAGE sql AS $$
 SELECT format($f$INSERT INTO perennial_workflow_run_steps (workflow_run_id, span_id, wake_up_span_id, step_seq, kind, state, retention_class_id, segment,
     started_at, ended_at, ended_rank%s) VALUES (uuidv7(), perennial_mint_span_id(), perennial_mint_span_id(), 60, %s, %s, 3, 1, %s, %s, %s%s)$f$,
     CASE WHEN p_cols = '' THEN '' ELSE ', ' || p_cols END
-        || CASE WHEN p_state = 5 THEN ', outcome_error_code_id, envelope' ELSE '' END, p_kind, p_state,
+        || CASE WHEN p_state = 5 THEN ', outcome_error_code_id, envelope'
+                WHEN p_state = 4 AND NOT p_kind IN (5, 15, 17) AND p_cols !~ 'envelope|outcome_signal_seq'
+                     AND NOT (p_kind IN (1, 2, 3) AND p_cols ~ 'task_run_id') THEN ', envelope' ELSE '' END, p_kind, p_state,
     CASE WHEN p_state >= 3 THEN 'now()' ELSE 'NULL' END, CASE WHEN p_state >= 4 THEN 'now()' ELSE 'NULL' END,
     CASE WHEN p_state >= 4 THEN '1' ELSE 'NULL' END, CASE WHEN p_vals = '' THEN '' ELSE ', ' || p_vals END
-        || CASE WHEN p_state = 5 THEN $x$, 19, '\x03'::bytea$x$ ELSE '' END)
+        || CASE WHEN p_state = 5 THEN $x$, 19, '\x03'::bytea$x$
+                WHEN p_state = 4 AND NOT p_kind IN (5, 15, 17) AND p_cols !~ 'envelope|outcome_signal_seq'
+                     AND NOT (p_kind IN (1, 2, 3) AND p_cols ~ 'task_run_id') THEN $x$, '\x03'::bytea$x$ ELSE '' END)
 $$;
 
 -- A plain task run (origin 1, queued), with extra columns and values.
@@ -3451,6 +3510,16 @@ SELECT ddl_case('L', 'L13 step: kind 7, a recorded command of a task run', 'ACCE
 SELECT ddl_case('L', 'L13 step: kind 7 with two targets', 'REFUSE perennial_workflow_run_steps_reach_record_shape', k_step(7, 4, 'task_run_id, target_workflow_run_id', 'uuidv7(), uuidv7()'));
 SELECT ddl_case('L', 'L13 step: kind 10, a reply, started', 'REFUSE perennial_workflow_run_steps_read_reply_shape', k_step(10, 3));
 SELECT ddl_case('L', 'L13 step: kind 11, a recorded read, completed', 'ACCEPT', k_step(11, 4));
+SELECT ddl_case('L', 'step: a published value, completed with no value', 'REFUSE perennial_workflow_run_steps_succeeded_has_value',
+    replace(replace(k_step(8, 4), ', envelope)', ')'), $x$, '\x03'::bytea)$x$, ')'));
+SELECT ddl_case('L', 'step: a sleep of a graph, completed with no value', 'REFUSE perennial_workflow_run_steps_succeeded_has_value',
+    replace(k_step(5, 4), ' 60, 5, 4, 3, 1,', ' 60, 5, 4, 3, NULL,'));
+SELECT ddl_case('L', 'step: a sleep of a durable function, completed: it has no value', 'ACCEPT', k_step(5, 4));
+SELECT ddl_case('L', 'step: a task step with a task run, completed: its end row has the value', 'ACCEPT', k_step(1, 4, 'task_run_id', 'uuidv7()'));
+SELECT ddl_case('L', 'step: a cancelled sleep with an error', 'REFUSE perennial_workflow_run_steps_cancelled_error_of_child',
+    k_step(5, 7, 'outcome_error_code_id, envelope', $x$19, '\x03'::bytea$x$));
+SELECT ddl_case('L', 'step: a cancelled child step with the error of its child', 'ACCEPT',
+    k_step(4, 7, 'outcome_error_code_id, envelope', $x$19, '\x03'::bytea$x$));
 SELECT ddl_case('L', 'L13 step: kind 12, a signal or start, completed with its run', 'ACCEPT', k_step(12, 4, 'target_workflow_run_id', 'uuidv7()'));
 SELECT ddl_case('L', 'L13 step: kind 16, a signal, with no target', 'REFUSE perennial_workflow_run_steps_reach_record_shape', k_step(16, 4));
 SELECT ddl_case('L', 'L13 step: kind 19, a start, completed with its run', 'ACCEPT', k_step(19, 4, 'target_workflow_run_id', 'uuidv7()'));
@@ -3465,7 +3534,11 @@ SELECT ddl_case('L', 'L13 operator command: kind 7, a schedule change, by its sc
 SELECT ddl_case('L', 'L13 operator command: kind 8, a schedule remove, by its schedule name id', 'ACCEPT', k_command('NULL', 'NULL', '9001', 'NULL', 8, 1));
 SELECT ddl_case('L', 'L13 operator command: kind 7 by a run (a command from a run names a run)', 'REFUSE perennial_operator_commands_issuer', k_command('NULL', 'uuidv7()', '9001', 'NULL', 7, 1));
 SELECT ddl_case('L', 'L13 operator command: kind 8 with a uuid subject', 'REFUSE perennial_operator_commands_subject_by_kind', k_command('uuidv7()', 'NULL', 'NULL', 'NULL', 8, 1));
-SELECT ddl_case('L', 'L13 operator command: kind 21 (no such kind in )', 'REFUSE perennial_operator_commands_answer_by_kind', k_command('NULL', 'NULL', '9001', 'NULL', 21, 1));
+SELECT ddl_case('L', 'L13 operator command: kind 21, a task runs alone, by its task name id', 'ACCEPT', k_command('NULL', 'NULL', '9001', 'NULL', 21, 1));
+SELECT ddl_case('L', 'L13 operator command: kind 22, a task shares a process again, by its task name id', 'ACCEPT', k_command('NULL', 'NULL', '9001', 'NULL', 22, 1));
+SELECT ddl_case('L', 'L13 operator command: kind 21 by a run (a command from a run names a run)', 'REFUSE perennial_operator_commands_issuer', k_command('NULL', 'uuidv7()', '9001', 'NULL', 21, 1));
+SELECT ddl_case('L', 'L13 operator command: kind 22 with a uuid subject', 'REFUSE perennial_operator_commands_subject_by_kind', k_command('uuidv7()', 'NULL', 'NULL', 'NULL', 22, 1));
+SELECT ddl_case('L', 'L13 operator command: kind 23 (no such kind in )', 'REFUSE perennial_operator_commands_answer_by_kind', k_command('NULL', 'NULL', '9001', 'NULL', 23, 1));
 SELECT ddl_case('L', 'L13 event: kind 8, a version move refused', 'ACCEPT', ddl_event53_sql(8, 'NULL'));
 SELECT ddl_case('L', 'L13 event: kind 10, an end hook not started at the depth limit', 'ACCEPT', ddl_event53_sql(10, '1'));
 SELECT ddl_case('L', 'L13 event: kind 10, an end hook not started: its REFUSE limit was full (code 2, RUN_LIMIT_FULL)', 'ACCEPT', ddl_event53_sql(10, '2'));

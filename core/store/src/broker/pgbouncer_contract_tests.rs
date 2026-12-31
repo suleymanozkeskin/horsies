@@ -153,6 +153,13 @@ impl TransactionEntries {
     }
 }
 
+/// The URL of the database `name` through the transaction pooler of the fixture with no `connect_query`.
+///
+/// Panics: `PERENNIAL_TEST_DATABASE_URL_TRANSACTION` is not set.
+pub fn transaction_url_of_database(name: &str) -> String {
+    with_database(&required_url(TRANSACTION_URL_VARIABLE), name)
+}
+
 /// Resolves a required PgBouncer endpoint URL from `lookup`. Never falls back
 /// to `PERENNIAL_TEST_DATABASE_URL_DIRECT`, `DATABASE_URL`, `DB_PASSWORD`, or
 /// `localhost`. A driver suffix in the scheme (`postgresql+psycopg://`) is

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use super::db_tests::{get, send_plain_task};
-use super::{Actions, StatusCode, WebHandler, WebHandlerConfig, WebUiConfig};
+use super::{Actions, ServedHosts, StatusCode, WebHandler, WebHandlerConfig, WebUiConfig};
 use crate::client::operation_tests::wire_sends_test_support::client_on;
 use crate::client::{CallForm, ClientCore, ConnectWait};
 use perennial_core_durable::durable::DurableContext;
@@ -51,6 +51,7 @@ impl CountedWeb {
         let handler = WebHandler::without_due_counts(
             client,
             WebHandlerConfig {
+                hosts: ServedHosts::Every,
                 actions: Actions::Enabled,
                 ui: WebUiConfig::default(),
                 client_version: "test".to_owned(),
