@@ -93,7 +93,7 @@ rule_files:
 
 **`PerennialRunsWaitForPartition`**: a partition of these runs is missing in the database, for example after a `DROP TABLE`, and partition maintenance did not make it again. The runs do not end before it is there; other runs go on. The log of the worker names the partition: restore it.
 
-**`PerennialFeedSequencerStalled`**: no worker moves the pending feed groups into the feed, so every reader of the feed waits. Check that a worker runs and that the database answers.
+**`PerennialFeedSequencerStalled`**: no worker moves the pending feed groups into the feed, or the sequencer moves them more slowly than they are written, so the readers of the feed fall behind. Check that a worker runs and that the database answers.
 
 **`PerennialSeriesDropped`**: a worker drops the samples of new series. Aggregate over the `task` label or declare fewer names.
 

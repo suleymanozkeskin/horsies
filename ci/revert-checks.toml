@@ -3026,6 +3026,15 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "a-shared-session-loses-the-commit-setting-of-a-body"
+file = "core/durable/src/durable/database_step.rs"
+find = "     RESET synchronous_commit; RESET client_min_messages; RESET default_transaction_isolation; \\"
+replace = "     RESET client_min_messages; RESET default_transaction_isolation; \\"
+command = 'cargo test -p perennial-core-durable --lib -- durable::step_session_tests::no_setting_of_a_body_weakens_a_later_statement_on_a_shared_session --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "a-connection-that-opens-in-the-doubt-waits-for-a-check"
 file = "core/db/src/db/pool/session_names.rs"
 find = "        self.names.checked.load(Ordering::Acquire) != self.epoch"
