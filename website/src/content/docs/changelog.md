@@ -301,6 +301,16 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **Breaking: a cancel of a task run that it does not find gives the reason of the
+  absence.** `app.cancel` gave `RUN_NOT_FOUND`, whose retry is `NEVER`, also when the
+  id window of the run was still open. A transaction of a caller could then commit the
+  run after the caller stopped, and the run ran with no cancel. The cancel now reads the
+  reason, as every read does: `RUN_NOT_FOUND_MAY_STILL_COMMIT` for an open window,
+  `RUN_NOT_FOUND` for a closed one, and `RUN_DROPPED_BY_RETENTION` or
+  `RUN_DROPPED_OUTSIDE_RETENTION` for a run that is gone. A cancel of the task run of
+  an inline step or a database step whose body runs gives
+  `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN` with its workflow run, as for every other step;
+  it gave `RUN_NOT_FOUND`. 0.9.0 has these faults.
 - **`app.wait_reply` finds the receiver of a signal that a workflow sent**, in Python and
   TypeScript. The answer of `ctx.signal` and `ctx.signal_or_start` now has the retention
   class of the receiver. Before, a wait outside the workflow with that signal gave
