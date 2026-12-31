@@ -855,14 +855,17 @@ SELECT bench_check('17g past its deadline, no claim takes it (the claim states t
 SELECT bench_check('17g the deadline pass reads it (waiting, deadline passed: the deadline index)',
     (SELECT count(*) = 1 FROM perennial_attempt_queue
      WHERE deadline IS NOT NULL AND claimed_at IS NULL AND deadline <= perennial_now() AND task_run_id = :'nb3'));
--- 17h: the release is not HOT (it puts the entry back into the claim index; the rare path, as )
-CREATE TEMP TABLE hot17 AS SELECT * FROM bench_hot();
+-- 17h: the release is not HOT (it puts the entry back into the claim index). Both reads of the counts stand in one
+-- transaction: PostgreSQL moves the counts of a session to the shared statistics between two transactions, when the last
+-- move is a second old, and then they start at zero again.
 SELECT bench_send_named('00000000-0000-7000-8000-00000000a184', 3, perennial_now() - interval '1 second');
 SELECT subject_id AS c5, gen AS g5 FROM bench_claim_skip(16, 1, '{}') \gset
-CREATE TEMP TABLE hot17b AS SELECT * FROM bench_hot();
+BEGIN;
+SELECT upd AS u17, hot AS h17 FROM bench_hot() \gset
 SELECT bench_release_no_body(16, :'c5', :g5, interval '5 seconds');
 SELECT bench_check('17h the release with no body is one update, not HOT',
-    (SELECT b.upd - a.upd = 1 AND b.hot - a.hot = 0 FROM hot17b a, bench_hot() b));
+    (SELECT hot - :h17 = 0 AND upd - :u17 = 1 FROM bench_hot()));
+COMMIT;
 DELETE FROM perennial_attempt_queue ;
 
 \echo '== 18 queue entry state 6, waits for a limit place'

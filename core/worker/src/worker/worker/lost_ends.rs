@@ -122,6 +122,16 @@ fn claim_key(entry: &DeadWorkerBegunAttempt) -> ClaimKey {
     (entry.task_run_id, entry.claim_generation)
 }
 
+/// Why the worker looks for its lost ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LookCause {
+    /// The time of the next look came.
+    Due,
+    /// The listener reconnected. The claim loop reconciles the claimed wake-ups at the
+    /// same time.
+    AfterReconnect,
+}
+
 impl WorkerCoordinator {
     /// Asks for a look now: the listener reconnected, so the database can be
     /// another server. Asks that no look answered yet count as one.
@@ -139,6 +149,13 @@ impl WorkerCoordinator {
     /// [`LostEndRule::confirm_after`] when this one found a candidate or
     /// failed, else after [`LostEndRule::look_every`].
     ///
+    /// A look that was due also asks the next claim pass for a reconcile of the claimed
+    /// wake-ups: a claim pass sends no claim beside it, so one reading is enough there.
+    /// Without it a wake-up that the database shows claimed by this worker, and that the
+    /// worker never held, would stay until the worker stops: its beats keep the claim of it
+    /// alive. After a reconnect the claim loop reconciles by itself, and a second one would
+    /// wait again for the same lock.
+    ///
     /// Errors: the read or the end batch failed
     /// ([`WorkerCoordinatorError::Broker`]); the candidates stay, and the next
     /// look tries again. Some of the ends can have committed.
@@ -146,7 +163,12 @@ impl WorkerCoordinator {
         &self,
         watch: &mut LostEndWatch,
         now: Instant,
+        cause: LookCause,
     ) -> Result<u64, WorkerCoordinatorError> {
+        match cause {
+            LookCause::Due => self.note_wake_up_claim_reconcile_needed(),
+            LookCause::AfterReconnect => {}
+        }
         watch.next_look_at = now + watch.rule.confirm_after;
         let found = self.begun_without_claim(watch.rule.booted_at).await?;
         if found.is_empty() {

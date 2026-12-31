@@ -1529,7 +1529,11 @@ async fn a_refused_call_whose_abort_statement_gets_no_server_answer_raises_the_n
     assert_eq!(
         defect.cause,
         perennial_core_model::refusal::DefectCause::CallerTransactionNotAborted {
-            cause: perennial_core_model::refusal::AbortNotConfirmed::NoServerAnswer
+            cause: perennial_core_model::refusal::AbortNotConfirmed::NoServerAnswer {
+                driver: perennial_core_model::refusal::BoundedText::new(
+                    "no statement runs on this transaction"
+                )
+            }
         }
     );
 }

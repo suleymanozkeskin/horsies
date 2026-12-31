@@ -50,7 +50,8 @@ use perennial_core_model::core::worker_bounds::UNHOSTED_OR_CODEC_RELEASE_DELAY;
 use perennial_core_store::broker::core_rows::{column, execute_in, query_in};
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::terminalization::{
-    end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunKind,
+    end_task_runs_in_tx, lock_entries_of_several_ends, EndBatchOptions, EndTaskRunItem,
+    EndTaskRunItemOutcome, EndTaskRunKind,
 };
 use perennial_core_store::workflow_engine::graph_runtime::ChildAtParentEnd;
 use perennial_core_store::workflow_engine::leaf_answer::LeafAnswer;
@@ -248,6 +249,21 @@ async fn stop_open_task_runs_in(
         }
         to_cancel.extend_from_slice(batch);
     }
+    let to_ask = match task_policy {
+        EndingTaskPolicy::IncludeRunning => open.running,
+        EndingTaskPolicy::WaitingOrClaimedOnly => Vec::new(),
+    };
+    if !to_cancel.is_empty() && !to_ask.is_empty() {
+        // The ends lock the names of tasks, and a registration locks entries that run before
+        // names. So the entries of the ends and of the requests come first.
+        let entries: Vec<Uuid> = to_cancel
+            .iter()
+            .map(|(_, task_run)| *task_run)
+            .chain(to_ask.iter().copied())
+            .collect();
+        let (log, deadline) = (ctx.start.log, ctx.start.deadline);
+        Box::pin(lock_entries_of_several_ends(tx, log, &entries, deadline)).await?;
+    }
     let cancelled = match Box::pin(cancel_task_runs_in(tx, ctx, state, &to_cancel)).await? {
         LeafAnswer::Answered(rest) => rest,
         LeafAnswer::LeafGone => return Ok(LeafAnswer::LeafGone),
@@ -257,12 +273,7 @@ async fn stop_open_task_runs_in(
         (true, CancelTaskRunsRest::WaitForLeaf) => DrainRest::WaitForLeaf,
         (true, CancelTaskRunsRest::Done) => DrainRest::Nothing,
     };
-    match task_policy {
-        EndingTaskPolicy::IncludeRunning => {
-            Box::pin(ask_to_stop_in(tx, ctx, state, &open.running)).await?;
-        }
-        EndingTaskPolicy::WaitingOrClaimedOnly => {}
-    }
+    Box::pin(ask_to_stop_in(tx, ctx, state, &to_ask)).await?;
     Ok(LeafAnswer::Answered(rest))
 }
 

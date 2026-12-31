@@ -955,7 +955,7 @@ fn held_descriptors(pid: ProcessId) -> Vec<HeldDescriptor> {
     held
 }
 
-/// The waker pipe of the spawner is close-on-exec, so a child does not
+/// The waker socket pair of the spawner is close-on-exec, so a child does not
 /// hold it. The child keeps its socket end across `exec` on purpose; that
 /// end in the listing shows that the listing has the descriptors a child
 /// kept.
@@ -993,7 +993,7 @@ async fn a_child_does_not_hold_the_waker_pipe_of_the_spawner() {
         .collect();
     assert!(
         waker_held.is_empty(),
-        "the child holds the waker pipe {waker:?}: {waker_held:?}"
+        "the child holds the waker socket pair {waker:?}: {waker_held:?}"
     );
     let SpawnedChild {
         socket, mut exit, ..

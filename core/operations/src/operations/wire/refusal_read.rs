@@ -364,10 +364,16 @@ fn apply_cause_of(from: &Reader<'_>) -> Result<ApplyRefusedCause, ReadFailure> {
     }
 }
 
-/// `Some` when `text` is the code of the cause "the transaction was aborted
-/// before the call".
-fn transaction_already_aborted_of(text: &str) -> Option<()> {
-    (text == RefusalCode::TransactionAlreadyAborted.wire_value()).then_some(())
+/// The cause of the class `CallerTransaction` whose code is `text`; `None` for another
+/// code. Pure.
+fn caller_transaction_cause_of(text: &str) -> Option<CallerStatementCause> {
+    [
+        CallerStatementCause::TransactionAlreadyAborted,
+        CallerStatementCause::SqlstateNotClassified,
+        CallerStatementCause::CallerDriverFailed,
+    ]
+    .into_iter()
+    .find(|cause| cause.code().wire_value() == text)
 }
 
 fn caller_cause_of(from: &Reader<'_>) -> Result<CallerStatementCause, ReadFailure> {
@@ -379,8 +385,7 @@ fn caller_cause_of(from: &Reader<'_>) -> Result<CallerStatementCause, ReadFailur
         "Deploy" => {
             code_of(from, "code", DeployCode::from_str_code).map(CallerStatementCause::Deploy)
         }
-        "CallerTransaction" => code_of(from, "code", transaction_already_aborted_of)
-            .map(|()| CallerStatementCause::TransactionAlreadyAborted),
+        "CallerTransaction" => code_of(from, "code", caller_transaction_cause_of),
         _ => Err(class.shape(ShapeCause::VariantUnknown)),
     }
 }

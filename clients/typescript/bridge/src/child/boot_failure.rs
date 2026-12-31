@@ -8,17 +8,11 @@
 //! cause that can clear. Without the report the worker knows only that the
 //! child ended before it was ready.
 
-use std::io;
-use std::mem::ManuallyDrop;
-use std::os::fd::{FromRawFd, RawFd};
-use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use napi_derive::napi;
-use perennial_core::frame_protocol::{
-    encode_child_frame, BootDetail, BootErrorName, BootFailedFrame, ChildFrame, ReportedBootCause,
-    ShortageErrno, BOOT_FAILED_EXIT_CODE,
-};
+use perennial_core::frame_protocol::{ReportedBootCause, ShortageErrno, BOOT_FAILED_EXIT_CODE};
+use perennial_core::host::report_boot_failure_on;
 
 use crate::call::guard::sync_call;
 use crate::call::thrown::Envelope;
@@ -50,12 +44,14 @@ pub struct NativeBootFailureReport {
 }
 
 /// Tell the worker why this child cannot serve: the `boot_failed` frame on the
-/// socket `socket_fd`, in the place of the ready frame. `errno` is the code of
-/// the system error, when the failure has one.
+/// socket `socket_fd`, in the place of the ready frame
+/// ([`report_boot_failure_on`] of the core). `errno` is the code of the system
+/// error, when the failure has one.
 ///
 /// Call it only while [`child_host_started`] is false, and end the process
 /// after it: the worker kills the process group of the child when it has the
-/// frame. Effects: one frame on the socket, which stays open.
+/// frame. Effects: one frame on the socket, which stays open. A socket that
+/// takes no byte for `EXIT_DRAIN_BOUND` of the core ends the write.
 #[napi(ts_return_type = "NativeEnvelope<NativeBootFailureReport>")]
 #[allow(
     clippy::needless_pass_by_value,
@@ -68,12 +64,9 @@ pub fn report_boot_failure(
     detail: String,
 ) -> Envelope<NativeBootFailureReport> {
     sync_call("report_boot_failure", || {
-        let frame = ChildFrame::BootFailed(BootFailedFrame {
-            cause: cause_of(errno.as_deref()),
-            error_name: BootErrorName::cut(&error_name),
-            detail: BootDetail::cut(&detail),
-        });
-        let not_sent = match write_on_socket(socket_fd, &frame) {
+        let written =
+            report_boot_failure_on(socket_fd, cause_of(errno.as_deref()), &error_name, &detail);
+        let not_sent = match written {
             Ok(()) => None,
             Err(cause) => Some(cause.to_string()),
         };
@@ -97,61 +90,94 @@ fn cause_of(errno: Option<&str>) -> ReportedBootCause {
     }
 }
 
-/// Write `frame` on the socket `socket_fd`, which stays open. No new
-/// descriptor is made: the failure can be that the process has none left.
-///
-/// Failure exits: the `io::Error` of the write, and of a number that is no
-/// descriptor.
-fn write_on_socket(socket_fd: RawFd, frame: &ChildFrame) -> io::Result<()> {
-    if socket_fd < 0 {
-        return Err(io::Error::from_raw_os_error(libc::EBADF));
-    }
-    let encoded =
-        encode_child_frame(frame).map_err(|refused| io::Error::other(refused.to_string()))?;
-    // SAFETY: the worker gave this process the descriptor of its socket, and
-    // only the child host, which has not started, takes it over. The stream is
-    // never dropped, so the descriptor stays open.
-    let socket = ManuallyDrop::new(unsafe { UnixStream::from_raw_fd(socket_fd) });
-    encoded.write_to(&*socket)
-}
-
 #[cfg(test)]
 mod tests {
-    use std::io::Read;
+    use std::io::{Read, Write};
     use std::os::fd::AsRawFd;
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    use perennial_core::frame_protocol::{
+        encode_child_frame, BootDetail, BootErrorName, BootFailedFrame, ChildFrame,
+    };
+    use perennial_core::process_exit::EXIT_DRAIN_BOUND;
 
     use super::*;
 
-    fn failed(cause: ReportedBootCause) -> ChildFrame {
-        ChildFrame::BootFailed(BootFailedFrame {
-            cause,
-            error_name: BootErrorName::cut("Error"),
-            detail: BootDetail::cut("Error: planned"),
-        })
+    /// What a test waits for more than the bound of the write.
+    const WAIT_MARGIN: Duration = Duration::from_secs(5);
+
+    /// The report of a program that ended with `Error: planned`, on `socket_fd`.
+    fn report(socket_fd: i32) -> NativeBootFailureReport {
+        let reported = report_boot_failure(
+            socket_fd,
+            None,
+            "Error".to_owned(),
+            "Error: planned".to_owned(),
+        );
+        match reported {
+            Envelope::Value(report) => report,
+            Envelope::Thrown(thrown) => panic!("the report threw: {thrown:?}"),
+        }
     }
 
     #[test]
     fn the_frame_reaches_the_worker_and_the_socket_stays_open() {
         let (child, mut worker) = UnixStream::pair().expect("a pair of sockets");
-        let frame = failed(ReportedBootCause::AppLoadFailed);
-        write_on_socket(child.as_raw_fd(), &frame).expect("the first frame is written");
-        write_on_socket(child.as_raw_fd(), &frame).expect("the socket is still open");
+        for _ in 0..2 {
+            let report = report(child.as_raw_fd());
+            assert_eq!(
+                (report.exit_code, report.not_sent),
+                (BOOT_FAILED_EXIT_CODE, None)
+            );
+        }
         drop(child);
         let mut read = Vec::new();
         let _count = worker.read_to_end(&mut read).expect("the worker reads");
-        let one = encode_child_frame(&frame)
-            .expect("the frame encodes")
-            .to_bytes();
+        let one = encode_child_frame(&ChildFrame::BootFailed(BootFailedFrame {
+            cause: ReportedBootCause::AppLoadFailed,
+            error_name: BootErrorName::cut("Error"),
+            detail: BootDetail::cut("Error: planned"),
+        }))
+        .expect("the frame encodes")
+        .to_bytes();
         assert_eq!(read, [one.clone(), one].concat());
     }
 
     #[test]
-    fn a_worker_that_is_gone_and_a_number_that_is_no_descriptor_are_errors() {
+    fn a_worker_that_is_gone_and_a_number_that_is_no_descriptor_are_not_sent() {
         let (child, worker) = UnixStream::pair().expect("a pair of sockets");
         drop(worker);
-        let frame = failed(ReportedBootCause::AppLoadFailed);
-        assert!(write_on_socket(child.as_raw_fd(), &frame).is_err());
-        assert!(write_on_socket(-1, &frame).is_err());
+        for socket_fd in [child.as_raw_fd(), -1, i32::MAX] {
+            let report = report(socket_fd);
+            assert_eq!(report.exit_code, BOOT_FAILED_EXIT_CODE);
+            assert!(report.not_sent.is_some(), "{socket_fd}");
+        }
+    }
+
+    /// The process ends after the report: a worker that reads nothing must not
+    /// hold that end. The last writes of one byte fill what a write of the
+    /// block leaves free.
+    #[test]
+    fn a_worker_that_reads_nothing_does_not_hold_the_report() {
+        let (child, _worker) = UnixStream::pair().expect("a pair of sockets");
+        child
+            .set_nonblocking(true)
+            .expect("a socket that does not wait");
+        for block in [vec![0_u8; 1024], vec![0_u8]] {
+            while (&child).write(&block).is_ok_and(|taken| taken > 0) {}
+        }
+        child.set_nonblocking(false).expect("a socket that waits");
+        let socket_fd = child.as_raw_fd();
+        let (sender, ended) = std::sync::mpsc::channel();
+        let _writer = std::thread::spawn(move || {
+            let _sent = sender.send(report(socket_fd));
+        });
+        let report = ended
+            .recv_timeout(EXIT_DRAIN_BOUND + WAIT_MARGIN)
+            .expect("the report ends within the bound of its write");
+        assert!(report.not_sent.is_some());
+        drop(child);
     }
 
     #[test]

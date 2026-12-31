@@ -9,17 +9,26 @@ use perennial_core_durable::durable_test_support::round_trip_ceilings::{
     graph_harness, pool_for_a_transaction_pooler, rows_and_entries, send_one_with_the_statement,
     start_with_the_statement,
 };
+use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::declarations::RetentionKind;
-use perennial_core_operations::operations::wire::WireReply;
+use perennial_core_model::core::sql_state::SqlStateOf;
+use perennial_core_operations::operations::attempts::tests::support::{
+    plain_codec, started_attempt,
+};
+use perennial_core_operations::operations::caller::test_adapter::{
+    TestCallerTransaction, TestDriverError,
+};
+use perennial_core_operations::operations::wire::{WireCall, WireReply};
 use perennial_core_store::broker::enqueue_task::NoticeDrain;
 use perennial_core_store::broker::owed_notices::PumpPool;
 use perennial_core_store::broker::pools::transaction_mode_core_pool_for_test_url;
 use perennial_core_store::broker::round_trip_ceilings::{
-    RoundTrips, SEND_AFTER_A_DEPLOY, SEND_OF_A_WARM_CLIENT, SEND_WHOSE_KEY_EXISTS,
-    START_AFTER_A_DEPLOY, START_OF_A_WARM_CLIENT, START_OF_ONE_RUN_STATEMENTS,
-    WORKFLOW_START_ONE_RUN,
+    RoundTrips, FIRST_SEND_OF_A_ROUTE_PRIORITY, SEND_AFTER_A_DEPLOY, SEND_IN_A_CALLER_TRANSACTION,
+    SEND_OF_AN_ATTEMPT, SEND_OF_A_WARM_CLIENT, SEND_WHOSE_KEY_EXISTS, START_AFTER_A_DEPLOY,
+    START_OF_A_WARM_CLIENT, START_OF_ONE_RUN_STATEMENTS, WORKFLOW_START_ONE_RUN,
 };
 use perennial_core_store::history::enqueue::TaskSendItem;
+use perennial_core_store::history::rerun::{CallerResult, CallerStatement, CallerTransaction};
 use perennial_core_store::test_support::round_trip_ceilings::{counted, counted_named, LOG};
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_store::workflow_engine::start::{
@@ -140,6 +149,56 @@ async fn send_with_left_out_options(client: &crate::client::ClientCore) {
     }
 }
 
+/// One send of `plain_task` by `client` with the priority `priority`.
+async fn send_with_priority(client: &crate::client::ClientCore, priority: i16) {
+    let args = json!({
+        "task": wire::task("plain_task"),
+        "item": { "input": wire::whole(b"1"), "due": { "kind": "now" }, "priority": priority },
+    });
+    match wire::call(client, "send_task", args, b"1").await {
+        WireReply::Answered { .. } => {}
+        WireReply::Refused { meta } => {
+            panic!("the send answers: {}", String::from_utf8_lossy(&meta))
+        }
+    }
+}
+
+/// The priority of the queue of `plain_task` in the registry.
+async fn queue_priority_of_the_plain_task(fx: &TaskSendFixture) -> i16 {
+    let reader = perennial_core_store::test_support::connect(fx.pool.url()).await;
+    reader
+        .query_one(
+            "SELECT q.priority FROM perennial.perennial_task_names t \
+             JOIN perennial.perennial_queues q ON q.queue_id = t.queue_id \
+             WHERE t.name = 'plain_task'",
+            &[],
+        )
+        .await
+        .expect("the queue of the task")
+        .get(0)
+}
+
+/// The first send of a route with a new priority takes the statement, which writes nothing,
+/// one read of the registry and the transaction, which writes the row of the route and the
+/// priority. The next send with that priority takes one statement.
+#[tokio::test]
+async fn the_first_send_of_a_route_priority_takes_the_transaction_once() {
+    let fx = TaskSendFixture::new().await;
+    let client = wire::client_on(fx.pool.url());
+    for _warm in 0..2 {
+        send_with_left_out_options(&client).await;
+    }
+    let on = client.connected_in_test();
+    let pools = on.open_pools().expect("the pools of the client");
+    let send = || send_with_priority(&client, 7);
+
+    let (first, ()) = statements_of_a_send("first send of a priority", pools.main(), send()).await;
+    let (next, ()) = statements_of_a_send("next send", pools.main(), send()).await;
+
+    assert_eq!(first, BTreeMap::from(FIRST_SEND_OF_A_ROUTE_PRIORITY));
+    assert_eq!(next, BTreeMap::from(SEND_OF_A_WARM_CLIENT));
+}
+
 /// The statement that drains the owed notices of a pool, by its name. The drain of a
 /// send runs in a task of its own beside the sends: one counted send can show its own
 /// drain and the one of the send before it. So the statements of a send leave it out.
@@ -173,6 +232,9 @@ async fn the_first_send_of_a_client_after_a_deploy_builds_again_and_the_next_tak
     for _warm in 0..2 {
         send_with_left_out_options(&client).await;
     }
+    // The route has sent with the priority of the deploy before, so the statement finds its row.
+    let deployed_priority = queue_priority_of_the_plain_task(&fx).await + 1;
+    send_with_priority(&client, deployed_priority).await;
     let deployed = perennial_core_store::test_support::sql::query(
         "UPDATE perennial.perennial_queues SET priority = priority + 1",
     )
@@ -286,6 +348,100 @@ async fn a_send_of_a_client_whose_key_exists_takes_one_statement_before_its_tran
 
     assert_eq!(kind, json!("replayed"));
     assert_eq!(sent, BTreeMap::from(SEND_WHOSE_KEY_EXISTS));
+}
+
+/// A caller's transaction that keeps the names of the statements that ran on it.
+struct Named {
+    inner: TestCallerTransaction,
+    names: Vec<&'static str>,
+}
+
+impl CallerTransaction for Named {
+    type Error = TestDriverError;
+
+    async fn run(&mut self, statement: &CallerStatement) -> Result<CallerResult, TestDriverError> {
+        self.names.push(statement.name());
+        self.inner.run(statement).await
+    }
+
+    fn sql_state(error: &TestDriverError) -> SqlStateOf {
+        TestCallerTransaction::sql_state(error)
+    }
+}
+
+/// One send of `plain_task` by `client` in a transaction of its caller, which commits: the
+/// statements on the connection of the caller, and those on the own pool with their counts.
+async fn sent_in_a_caller_transaction(
+    client: &crate::client::ClientCore,
+    pool: &CorePool,
+    url: &str,
+) -> (Vec<&'static str>, BTreeMap<&'static str, RoundTrips>) {
+    let mut caller = Named {
+        inner: TestCallerTransaction::begin(url).await,
+        names: Vec::new(),
+    };
+    let args = json!({
+        "database": { "kind": "engine" },
+        "call": {
+            "task": wire::task("plain_task"),
+            "item": { "input": wire::whole(b"1"), "due": { "kind": "now" } },
+        },
+    });
+    let sent = wire::call_in(client, "send_task_in_caller", args, b"1", &mut caller);
+    let (own, reply) = statements_of_a_send("send in a caller transaction", pool, sent).await;
+    assert!(
+        matches!(reply, WireReply::Answered { .. }),
+        "the send answers"
+    );
+    caller.inner.commit().await;
+    (caller.names, own)
+}
+
+/// A send of a warm client in the transaction of its caller is one statement on the connection
+/// of the caller, and none on the own pool.
+#[tokio::test]
+async fn a_warm_client_sends_in_a_caller_transaction_with_one_statement() {
+    let fx = TaskSendFixture::new().await;
+    let client = wire::client_on(fx.pool.url());
+    send_with_left_out_options(&client).await;
+    let on = client.connected_in_test();
+    let pools = on.open_pools().expect("the pools of the client");
+
+    let (on_the_caller, on_the_pool) =
+        sent_in_a_caller_transaction(&client, pools.main(), fx.pool.url()).await;
+
+    assert_eq!(on_the_caller, SEND_IN_A_CALLER_TRANSACTION);
+    assert_eq!(on_the_pool, BTreeMap::new());
+}
+
+/// A send of a queued attempt is the read of the options and one call of the function. No
+/// statement of a transaction goes, and no statement of its own holds the claim.
+#[tokio::test]
+async fn a_send_of_an_attempt_takes_two_statements() {
+    let attempt = started_attempt("counted", plain_codec()).await;
+    let client = wire::client_on(attempt.fixture.pool.url());
+    let handle = attempt.handle().serving_app(client.attempt_app());
+    let send = || async {
+        let call = WireCall {
+            meta: serde_json::to_vec(&json!({
+                "op": "send_task",
+                "args": {
+                    "task": wire::task("plain_task"),
+                    "item": { "input": wire::whole(b"1"), "due": { "kind": "now" } },
+                },
+            }))
+            .expect("the call writes"),
+            values: b"1".to_vec(),
+        };
+        let reply = handle.run_wire(call, ClientFamily::Rust).await;
+        assert!(matches!(reply, WireReply::Answered { .. }), "{reply:?}");
+    };
+    send().await;
+    let pools = attempt.connected.open_pools().expect("the pools");
+
+    let (sent, ()) = statements_of_a_send("send of an attempt", pools.main(), send()).await;
+
+    assert_eq!(sent, BTreeMap::from(SEND_OF_AN_ATTEMPT));
 }
 
 /// The starts of a client that names no retention: each start is one round trip, and no

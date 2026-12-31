@@ -1,13 +1,14 @@
 //! The `Config` as the core's typed `ClientConfigData` and `WorkerSettings`.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use perennial_core::client::{
     AppDatabaseManifest, ChildLaunchSettings, ChildProcessStartSettings, ClientConfigData,
-    DatabaseSettings, DatabaseStepConnectionsSetting, IsolatedProcessesSettings,
-    LogFormat as CoreLogFormat, MetricsEndpoint as CoreMetricsEndpoint, OtlpEndpoint,
-    OtlpEndpointText, OutboxSchema, ParentCpu as CoreParentCpu, PreloadSettings, ProcessExit,
-    RecycleAboveMemory, RecycleAfterCount, RecycleSettings, RelayPollEveryMicros,
+    DatabaseSettings, DatabaseStepConnectionsSetting, GiveUpAfter, GiveUpAfterRefused,
+    IsolatedProcessesSettings, LogFormat as CoreLogFormat, MetricsEndpoint as CoreMetricsEndpoint,
+    OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu as CoreParentCpu, PreloadSettings,
+    ProcessExit, RecycleAboveMemory, RecycleAfterCount, RecycleSettings, RelayPollEveryMicros,
     RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection, SharedProcessSettings,
     SharedProcessesSettings, TelemetrySettings, WorkerChoice, WorkerSettings,
     WorkflowPolicySettings,
@@ -306,29 +307,29 @@ pub(crate) fn client_config_data(
             false => SendsAndStarts::TurnedOff,
         },
         process_exit: ProcessExit::Standard,
-        give_up_after: give_up_after_of(config)?,
+        give_up_after: match config.give_up_after {
+            None => GiveUpAfter::default(),
+            Some(bound) => give_up_after_of(bound)?,
+        },
         sites: perennial_core::client::ConfigSites::not_captured(),
     })
 }
 
-/// The `give_up_after` of the config in whole microseconds, or the default of the core when the config sets none.
-fn give_up_after_of(config: &Config) -> Result<perennial_core::client::GiveUpAfter, ConfigRefusal> {
-    match config.give_up_after {
-        None => Ok(perennial_core::client::GiveUpAfter::default()),
-        Some(bound) => perennial_core::client::GiveUpAfter::new(bound).map_err(|refused| {
-            ConfigRefusal::new(
-                CheckProblemCode::ValueOutOfBound,
-                "give_up_after",
-                refused.to_string(),
-            )
-        }),
-    }
+/// The `give_up_after` of the config or of `Client::with_give_up_after`, in whole microseconds.
+pub(crate) fn give_up_after_of(bound: Duration) -> Result<GiveUpAfter, ConfigRefusal> {
+    GiveUpAfter::new(bound).map_err(|refused| {
+        let code = match refused {
+            GiveUpAfterRefused::NotWholeMicroseconds => {
+                CheckProblemCode::DurationNotWholeMicroseconds
+            }
+            GiveUpAfterRefused::AboveMaximum => CheckProblemCode::ValueOutOfBound,
+        };
+        ConfigRefusal::new(code, "give_up_after", refused.to_string())
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
     use perennial_core::telemetry::listen::{ListenAddress, MAX_LISTEN_HOST_BYTES};
 
@@ -554,8 +555,22 @@ mod tests {
         assert_eq!(data.give_up_after.length(), Duration::from_micros(1_500));
         let zero = accepted(&base().give_up_after(Duration::ZERO));
         assert_eq!(zero.give_up_after.length(), Duration::ZERO);
-        let refused = refusal(&base().give_up_after(Duration::new(1, 1_500)));
-        assert_eq!(refused.subject, "give_up_after");
+        for (bound, code) in [
+            (
+                Duration::new(1, 1_500),
+                CheckProblemCode::DurationNotWholeMicroseconds,
+            ),
+            (
+                Duration::MAX - Duration::from_nanos(999_999_999),
+                CheckProblemCode::ValueOutOfBound,
+            ),
+        ] {
+            let refused = refusal(&base().give_up_after(bound));
+            assert_eq!(
+                (refused.subject.as_str(), refused.code),
+                ("give_up_after", code)
+            );
+        }
     }
 
     #[test]

@@ -3,9 +3,7 @@
 
 use std::sync::Arc;
 
-use napi::bindgen_prelude::{
-    check_status, sys, BigInt, FnArgs, Function, Object, ToNapiValue, Uint8Array,
-};
+use napi::bindgen_prelude::{BigInt, FnArgs, Function, Object, Uint8Array};
 use napi::Env;
 use napi_derive::napi;
 use perennial_core::check::{check_client, ClientInputs, LostWorkerLine};
@@ -33,6 +31,7 @@ use crate::call::thrown::{Envelope, NativeThrown};
 use crate::caller_tx::{JsCallerTransaction, NativeCallerStatement};
 use crate::parse_config::parse_client_config_json;
 use crate::parse_definitions::parse_definitions_bundle_json;
+use crate::values::js_bytes::JsBytes;
 use crate::wire::{
     native_check_problems, refusal_meta_bytes, wire_call_of, NativeCheckProblem, NativeWireReply,
 };
@@ -52,23 +51,11 @@ fn test_runtime_closed_defect() -> ! {
 }
 
 /// Outcome of `createCoreClient` (Rust -> JS only).
+#[napi(object, object_from_js = false, use_nullable = true)]
 pub struct NativeClientCreateOutcome {
     pub ok: bool,
     pub client: Option<CoreClient>,
     pub problems: Option<Vec<NativeCheckProblem>>,
-}
-
-impl ToNapiValue for NativeClientCreateOutcome {
-    unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> napi::Result<sys::napi_value> {
-        let mut raw = std::ptr::null_mut();
-        // SAFETY: `env` is the live JS thread environment from napi-rs.
-        check_status!(unsafe { sys::napi_create_object(env, &mut raw) })?;
-        let mut obj = Object::from_raw(env, raw);
-        obj.set("ok", val.ok)?;
-        obj.set("client", val.client)?;
-        obj.set("problems", val.problems)?;
-        Ok(raw)
-    }
 }
 
 /// Outcome of `CoreClient.serve`.
@@ -244,12 +231,12 @@ impl CoreClient {
     pub fn run_wire<'env>(
         &self,
         env: &'env Env,
-        meta: Uint8Array,
-        values: Uint8Array,
+        #[napi(ts_arg_type = "Uint8Array")] meta: JsBytes,
+        #[napi(ts_arg_type = "Uint8Array")] values: JsBytes,
     ) -> napi::Result<Object<'env>> {
         let target = self.target.clone();
         let give_up = self.give_up;
-        let call = wire_call_of(&meta, &values);
+        let call = wire_call_of(meta, values);
         spawn_wire_operation(
             env,
             "CoreClient.run_wire",
@@ -265,8 +252,8 @@ impl CoreClient {
     pub fn run_caller_wire<'env>(
         &self,
         env: &'env Env,
-        meta: Uint8Array,
-        values: Uint8Array,
+        #[napi(ts_arg_type = "Uint8Array")] meta: JsBytes,
+        #[napi(ts_arg_type = "Uint8Array")] values: JsBytes,
         execute_statement: Function<'env, FnArgs<(BigInt, NativeCallerStatement)>, ()>,
     ) -> napi::Result<Object<'env>> {
         let mut tx = match JsCallerTransaction::register(&execute_statement) {
@@ -284,7 +271,7 @@ impl CoreClient {
             }
         };
         let target = self.target.clone();
-        let call = wire_call_of(&meta, &values);
+        let call = wire_call_of(meta, values);
         spawn_operation(
             env,
             "CoreClient.run_caller_wire",

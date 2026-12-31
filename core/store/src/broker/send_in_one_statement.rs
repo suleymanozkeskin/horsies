@@ -6,14 +6,20 @@
 //! transaction ([`super::enqueue_task`]). So each refusal of a send comes from the
 //! transaction, and this module names none.
 //!
-//! There are two forms of the statement: one for exactly one item ([`one_item`]), and the one
-//! below for a list. They write and refuse the same, except the notice of the route: the
-//! list owes it in the outbox, and the one item has it rung by a second statement in the
-//! same round trip. Through a transaction pooler the one item owes it too.
+//! A send that cannot take the statement, because its commit holds the claim of an attempt or
+//! because its caller owns the transaction, calls a function of the schema ([`by_function`]).
 //!
-//! Both forms write only at READ COMMITTED ([`runs_at_read_committed`]). They insert the route
-//! priority and the key with `ON CONFLICT DO NOTHING`. When another send committed the same row
-//! after the snapshot of the statement, READ COMMITTED sees the conflict and inserts nothing.
+//! There are two forms of the statement: one for exactly one item ([`one_item`]), and the one
+//! below for a list. They write and refuse the same, except the notice of the route and the
+//! route priority. The list owes the notice in the outbox, and the one item has it rung by a
+//! second statement in the same round trip; through a transaction pooler the one item owes it
+//! too. The list writes a route priority that is missing, and the one item writes nothing then:
+//! the transaction writes the route priority with the send, once for a route and a priority.
+//!
+//! Both forms write only at READ COMMITTED ([`runs_at_read_committed`]). They insert the key,
+//! and the list its route priorities, with `ON CONFLICT DO NOTHING`. When another send
+//! committed the same row after the snapshot of the statement, READ COMMITTED sees the conflict
+//! and inserts nothing.
 //! Above READ COMMITTED the server refuses the statement with `40001`, and the admission of an
 //! id range locks its row there. The statement has such a level only on a session that the pool
 //! does not set: behind PgBouncer in transaction mode, with a default level above READ
@@ -33,6 +39,7 @@
     clippy::unused_result_ok
 )]
 
+pub(crate) mod by_function;
 mod one_item;
 
 use crate::broker::cluster_value_limit::{value_limit_columns, within_value_limit};
@@ -52,10 +59,11 @@ use crate::broker::error::BrokerError;
 use crate::history::enqueue::{PreparedTaskSend, TaskSendDeadline, TaskSendDue};
 use crate::history::identity::uuid7::uuid7_birth_at;
 use crate::history::partitions::range_of_id::range_of_id;
+use perennial_core_db::db::claim_of_call::ClaimOfCall;
 use perennial_core_db::db::send_defaults_cache::TaskSendDefaults;
 use perennial_core_db::db::{
-    runs_at_read_committed, CorePool, ParameterType, Row, StatementFailure, StatementProtocol,
-    TypedStatement, WorkDeadline,
+    runs_at_read_committed, AutocommitWrite, CorePool, ParameterType, Row, StatementFailure,
+    StatementProtocol, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_model::core::defaults::{
@@ -99,15 +107,18 @@ pub enum NotWritten {
     /// The client saw it before the statement: no round trip was used.
     NotAsked(NotAsked),
     /// The server saw it: a registry row that differs, a key that exists, a closed id
-    /// range, a value over the limit, a time that the rules refuse, or a statement that
-    /// does not run at READ COMMITTED.
+    /// range, a value over the limit, a time that the rules refuse, a statement that
+    /// does not run at READ COMMITTED, or for one item a route that no send with its
+    /// priority has used.
     AtTheServer,
 }
 
 /// Why the client does not ask the server for the send in one statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotAsked {
-    /// The `COMMIT` of the call has a duty, such as the check of the claim of an attempt.
+    /// The `COMMIT` of the call has a duty, and this module has no statement that does it: it
+    /// serves one item with no key and no run limit of a queued attempt
+    /// ([`by_function::send_for_attempt`]).
     CommitHasADuty,
     /// A run made the send, or it is a rerun or a fire of a schedule.
     OtherOrigin,
@@ -475,8 +486,8 @@ fn targets_of(items: &[PreparedTaskSend]) -> Targets<'_> {
 /// after it. A send of one item on a pool that keeps its sessions owes no notice: a second
 /// statement rings the doorbell of its route after the commit, in the round trip of the
 /// send on a connection that rang one before ([`one_item`]). Through a transaction pooler
-/// it owes as a list does ([`Doorbells`]). A
-/// `NotWritten` answer can leave route priority rows, which every send may write.
+/// it owes as a list does ([`Doorbells`]). A `NotWritten` answer to a list can leave route
+/// priority rows, which every send may write.
 ///
 /// Errors: [`SendTaskError::TaskRunIdConflict`]; [`SendTaskError::OutcomeUnknown`] when the
 /// reply was lost, and then the send may have committed; [`SendTaskError::Broker`] for a
@@ -489,7 +500,7 @@ pub async fn send_in_one_statement(
 ) -> Result<OneStatementSend, SendTaskError> {
     let not_asked = |why| Ok(OneStatementSend::NotWritten(NotWritten::NotAsked(why)));
     if pool.commit_has_a_duty() {
-        return not_asked(NotAsked::CommitHasADuty);
+        return send_under_a_duty(pool, log, drain, &request).await;
     }
     let facts = match call_facts(&request) {
         Ok(facts) => facts,
@@ -544,6 +555,46 @@ pub async fn send_in_one_statement(
         Doorbells::OwedInTheOutbox => drain.after_commit(),
     }
     Ok(OneStatementSend::Sent(SendTaskBatchAnswer { items }))
+}
+
+/// The send of a call whose `COMMIT` has a duty. When the duty is the claim of the queued
+/// attempt that sends, and it sends one item, the function of the schema writes the send and
+/// holds the claim ([`by_function::send_for_attempt`]). Every other such call is not asked.
+///
+/// Errors: as [`send_in_one_statement`].
+async fn send_under_a_duty(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    request: &OneStatementRequest<'_>,
+) -> Result<OneStatementSend, SendTaskError> {
+    let not_asked = OneStatementSend::NotWritten(NotWritten::NotAsked(NotAsked::CommitHasADuty));
+    let fence = match (pool.autocommit_write(), request.lineage, request.mode) {
+        (
+            AutocommitWrite::HoldsTheClaim(ClaimOfCall::Attempt(fence)),
+            Some(SendTaskLineage::SentByTaskRun { task_run_id }),
+            SendMode::Fresh,
+        ) if task_run_id == fence.task_run_id => fence,
+        _ => return Ok(not_asked),
+    };
+    let [item] = request.items else {
+        return Ok(not_asked);
+    };
+    let known = by_function::KnownOfRegistry {
+        has_id_ranges: pool
+            .retention_class_cache()
+            .class_has_ranges(RetentionFamily::Task, item.retention_class_id),
+        remembered: request.made_with,
+    };
+    let (send, deadline) = ((item, known), pool.caller_work_deadline());
+    let sent = by_function::send_for_attempt(pool, log, send, fence, deadline).await?;
+    let Some(item) = sent else {
+        return Ok(OneStatementSend::NotWritten(NotWritten::AtTheServer));
+    };
+    drain.after_commit();
+    Ok(OneStatementSend::Sent(SendTaskBatchAnswer {
+        items: vec![item],
+    }))
 }
 
 /// How the doorbells of the routes of a committed send, or of a committed start of a

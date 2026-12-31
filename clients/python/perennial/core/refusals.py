@@ -506,8 +506,9 @@ def _parse_batch_item_refusal(item: int, raw: object, subject: ReasonSubject, de
 # SAFETY: `raw` is a parsed JSON value of unknown shape; `_req_dict` checks that it is an object, and `_req_str` checks `code`.
 def _parse_caller_cause(raw: object) -> TransientCode | DeployCode | CallerTransactionCode:
     text = _req_str(_req_dict(raw).get('code'))
-    if text == CallerTransactionCode.TRANSACTION_ALREADY_ABORTED.value:
-        return CallerTransactionCode.TRANSACTION_ALREADY_ABORTED
+    for alone in CallerTransactionCode:
+        if text == alone.value:
+            return alone
     try:
         return TransientCode(text)
     except ValueError:

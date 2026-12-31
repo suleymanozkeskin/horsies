@@ -21,6 +21,7 @@ import { formatMilliseconds, formatTime } from '@/lib/format-duration';
 import { statusLabel } from '@/lib/status-utils';
 import { instantMs } from '@/lib/time-text';
 import { cn } from '@/lib/utils';
+import { startsNewWork } from '@/lib/run-timers';
 import {
   isStateChoice,
   isWorkflowForm,
@@ -165,7 +166,7 @@ function useListedRuns(filters: WorkflowFilters) {
     ['workflows'],
     workflowQuery(filters, state === 'QUARANTINED' ? null : state),
     listWorkflows,
-    run => run.ended_at === null,
+    run => startsNewWork(run.state),
     { enabled: !isQuarantined }
   );
   const quarantined = useQuarantines(name, isQuarantined);
