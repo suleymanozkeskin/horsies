@@ -28,8 +28,7 @@ use super::{
 };
 use crate::durable_test_support::graph_harness::DurableBodyFuture;
 use perennial_core_model::catalog::QuarantineReason;
-use perennial_core_model::caught_future::caught;
-use perennial_core_model::core::crash_points::{with_crash_plan, CrashPlan, CrashPoint};
+use perennial_core_model::core::crash_points::{run_with_plan, CrashPlan, CrashPoint, CrashUnwind};
 use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec};
 use perennial_core_model::core::task::DeadlineScope;
 use perennial_core_store::broker::core_rows::StatementLog;
@@ -384,8 +383,15 @@ async fn a_crash_between_two_groups_keeps_the_first_and_the_replay_starts_the_re
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     let plan = CrashPlan::new();
     plan.arm(CrashPoint::AfterFrontierCommit);
-    let died = with_crash_plan(Some(plan), starts_a_list_in_two_calls(&fx, &begun));
-    assert!(caught(died).await.is_err(), "the process died");
+    let died = run_with_plan(plan.clone(), starts_a_list_in_two_calls(&fx, &begun)).await;
+    assert_eq!(
+        died,
+        Err(CrashUnwind {
+            point: CrashPoint::AfterFrontierCommit
+        }),
+        "the process died"
+    );
+    assert!(plan.not_met().is_empty(), "the crash point was met");
     assert_eq!(journal(&fx, run).await.len(), 2, "the first group is kept");
 
     let outcome = starts_a_list_in_two_calls(&fx, &begun).await;
