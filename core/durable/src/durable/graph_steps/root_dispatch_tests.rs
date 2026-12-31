@@ -328,16 +328,23 @@ fn roots_with_large_inputs() -> GraphBlueprint {
 }
 
 /// The message of one statement holds 1 GiB at most, and the inputs of the nodes that one
-/// build writes, or that one slice starts, can be more than that together.
+/// build writes can be more than that together. The third input takes the finished inputs of
+/// a slice above 8 MiB, so the slices start three roots, three, three and one.
 #[tokio::test]
 async fn the_inputs_of_the_built_and_started_roots_go_out_in_statements_of_bounded_bytes() {
     let mut h = harness().await;
     h.register_builder(LARGE_INPUTS, 1, |_| Ok(roots_with_large_inputs()));
     let _run = h.start_graph(LARGE_INPUTS, 1, b"{}").await;
-    let events = logged_wake_up(&h, LARGE_INPUTS).await;
-    assert_eq!(runs_of(&events, ROOT_TASK_RUNS_INSERT), 3);
-    assert_eq!(runs_of(&events, ROOT_CHILD_RUNS_INSERT), 3);
-    assert_eq!(runs_of(&events, BUILT_STEPS_INSERT), 5);
+    let mut statements = Vec::new();
+    for _ in 0..4 {
+        let events = logged_wake_up(&h, LARGE_INPUTS).await;
+        statements.push((
+            runs_of(&events, BUILT_STEPS_INSERT),
+            runs_of(&events, ROOT_TASK_RUNS_INSERT),
+            runs_of(&events, ROOT_CHILD_RUNS_INSERT),
+        ));
+    }
+    assert_eq!(statements, [(5, 2, 0), (0, 1, 1), (0, 0, 2), (0, 0, 1)]);
     h.teardown().await;
 }
 

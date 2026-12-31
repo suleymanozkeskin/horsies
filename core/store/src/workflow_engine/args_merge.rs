@@ -799,7 +799,8 @@ impl<'a> StepInputWriter<'a> {
     /// The stored input.
     ///
     /// Errors: [`ArgsMergeError::InputTooLarge`] above the stored value limit;
-    /// [`ArgsMergeError::Codec`] when the codec does not encode it.
+    /// [`ArgsMergeError::PlainInputTooLarge`]; [`ArgsMergeError::Codec`] when the codec does
+    /// not encode it.
     ///
     /// Panics: a source is not written.
     pub fn finish(self) -> Result<StoredStepInput, ArgsMergeError> {
@@ -816,6 +817,7 @@ impl<'a> StepInputWriter<'a> {
             }
             InputText::Fields(mut object) => {
                 object.text.push(b'}');
+                require_plain_size(encoding, object.size(), self.plain_maximum)?;
                 match object.keeps {
                     Keeps::TheText => Ok(StoredStepInput {
                         stored: encode_input(&object.text, limit, encoding)?,
@@ -851,18 +853,10 @@ impl<'a> StepInputWriter<'a> {
             self.next = (self.next.0 + 1, 0);
             self.open_next_binding()?;
         }
-        match (self.encoding.codec, self.size()) {
-            (Some(_), size) if size > self.plain_maximum => {
-                Err(ArgsMergeError::PlainInputTooLarge {
-                    at_least: size,
-                    limit: self.plain_maximum,
-                })
-            }
-            (Some(_) | None, size) => {
-                self.count_above_the_limit(size);
-                Ok(())
-            }
-        }
+        let size = self.size();
+        require_plain_size(self.encoding, size, self.plain_maximum)?;
+        self.count_above_the_limit(size);
+        Ok(())
     }
 
     /// Opens the field of the next binding with a source. The list of a binding with no
@@ -911,6 +905,24 @@ impl<'a> StepInputWriter<'a> {
             }
             InputText::Fields(_) | InputText::WholeValue(_) => {}
         }
+    }
+}
+
+/// Refuses a plain text of `size` bytes above `maximum` that a codec encodes. Without a
+/// codec the stored value limit bounds the text. Pure.
+///
+/// Errors: [`ArgsMergeError::PlainInputTooLarge`].
+fn require_plain_size(
+    encoding: StepInputEncoding<'_>,
+    size: usize,
+    maximum: usize,
+) -> Result<(), ArgsMergeError> {
+    match encoding.codec {
+        Some(_) if size > maximum => Err(ArgsMergeError::PlainInputTooLarge {
+            at_least: size,
+            limit: maximum,
+        }),
+        Some(_) | None => Ok(()),
     }
 }
 
@@ -2123,6 +2135,35 @@ mod tests {
         };
         assert_eq!(writer.write(Some(value)), Err(refused));
         assert_eq!(writer.next_source(), Some(3));
+    }
+
+    /// The whole text `{"all":["123456789"]}` has 21 bytes, and its last brace comes after
+    /// the last source.
+    #[test]
+    fn the_last_brace_of_a_codec_input_counts_for_the_plain_maximum() {
+        let bindings = [NodeInputBinding::ValuesOf {
+            field: "all".to_owned(),
+            source_step_seqs: vec![1],
+        }];
+        let encoding = StepInputEncoding {
+            codec: Some(&OneByteCodec),
+            tree_root: CodecRoot::workflow_run(Uuid::nil()),
+        };
+        let input_within = |plain_maximum: usize| {
+            let mut writer = StepInputWriter::new(None, &bindings, 1_024, encoding, 0)?;
+            writer.plain_maximum = plain_maximum;
+            writer.write(Some(UpstreamOutcomeRef::Succeeded {
+                stored_value: &[CODEC_HEADER_CUSTOM, 1],
+                role: CodecRole::Output,
+            }))?;
+            writer.finish().map(|input| input.stored)
+        };
+        assert_eq!(input_within(21), Ok(vec![CODEC_HEADER_CUSTOM, 1]));
+        let refused = ArgsMergeError::PlainInputTooLarge {
+            at_least: 21,
+            limit: 20,
+        };
+        assert_eq!(input_within(20), Err(refused));
     }
 
     /// A codec that gives back other bytes than it took, as a codec with
