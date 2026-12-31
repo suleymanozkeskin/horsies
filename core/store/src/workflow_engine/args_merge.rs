@@ -2089,8 +2089,8 @@ mod tests {
             vec![1]
         }
 
-        fn decode(&self, _data: &[u8], _context: &CodecContext) -> Vec<u8> {
-            b"\"123456789\"".to_vec()
+        fn decode(&self, _data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+            Some(b"\"123456789\"".to_vec())
         }
     }
 
