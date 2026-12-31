@@ -10,8 +10,8 @@ use perennial::{
     CheckPassed, DatabaseStepTask, Definitions, DurableFunction, DurableRunRef, EndRequest,
     FeedPosition, Graph, GraphRunRef, InvalidCall, InvalidConfig, LostCall, Once, PageCursor,
     PerennialError, ProblemLocation, QuarantineId, ReasonCode, RefFact, Retention, RetryCondition,
-    RunDeadline, RunId, RunRef, SUPPORTED_EXECUTION_KINDS, Schedule, SchedulePattern, ScheduleSet,
-    StartBy, Task, TaskRunId, TaskRunRef, TraceLink, Weekday, WorkerId, WorkflowRunId, check,
+    RunId, RunRef, SUPPORTED_EXECUTION_KINDS, Schedule, SchedulePattern, ScheduleSet, StartBy,
+    Task, TaskRunId, TaskRunRef, TraceLink, Weekday, WorkerId, WorkflowRunId, check,
     sets::{FireTimesInvalid, ParseHeldCallInvalid, ParseInvalid},
 };
 
@@ -136,20 +136,20 @@ pub fn calls(order: Order, approval: Approval, nudge: Nudge, at: DateTime<Utc>) 
     let _database_step = Ledger::call(order.clone()).among([Ledger::definition()]);
     let _blocking_database_step = BlockingLedger::call(order.clone());
     let _durable = Fulfill::call(order.clone())
-        .deadline(RunDeadline::After(Duration::from_secs(600)))
+        .deadline(Duration::from_secs(600))
         .delay(at)
         .priority(3)
         .retention(Retention::days(2));
     let _durable_child = Fulfill::child_call(order.clone())
-        .deadline(RunDeadline::After(Duration::from_secs(600)))
+        .deadline(Duration::from_secs(600))
         .priority(3)
         .among([Fulfill::definition()]);
-    let _blocking_durable = Reconcile::call(order.clone()).deadline(RunDeadline::NoDeadline);
+    let _blocking_durable = Reconcile::call(order.clone()).deadline(Duration::from_secs(600));
     let _graph = Batch::call(vec![order.clone()])
         .delay(Duration::from_secs(1))
         .priority(4);
     let _graph_child = Batch::child_call(vec![order])
-        .deadline(RunDeadline::NoDeadline)
+        .deadline(Duration::from_secs(600))
         .priority(4)
         .among([Batch::definition()]);
     let _keyed_signal = APPROVAL_OF_ORDER

@@ -33,6 +33,7 @@ use crate::broker::enqueue_task::{
     send_task, send_task_batch, NoticeDrain, ReplayedRunEnd, SendItemOutcome, SendMode,
     SendTaskError,
 };
+use crate::test_support::registries::registration_of;
 
 use crate::broker::expiry_and_orphans::{run_deadline_pass, run_lease_expiry_pass};
 use crate::broker::history_reads::{
@@ -369,7 +370,7 @@ async fn begun_attempt_survives_deadline_pass_and_completes_after_deadline() {
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id,
                 queue_id: fx.ids.queues["default"],
@@ -491,7 +492,7 @@ async fn claimed_plain_task(fx: &TaskSendFixture) -> (Uuid, crate::broker::claim
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id,
                 queue_id: fx.ids.queues["default"],
@@ -620,7 +621,7 @@ async fn retried_attempt_joins_claim_order_at_new_due_at() {
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: routes.clone(),
             limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
@@ -695,7 +696,7 @@ async fn retried_attempt_joins_claim_order_at_new_due_at() {
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes,
             limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
@@ -736,7 +737,7 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: routes.clone(),
             limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(15),
@@ -790,7 +791,7 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: routes.clone(),
             limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(10),
@@ -830,7 +831,7 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: worker2_id,
+            registration: registration_of(&fx.core, worker2_id).await,
             routes,
             limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
@@ -1127,7 +1128,7 @@ async fn claim_routes_isolate_configured_modes_and_allow_isolation_upgrade() {
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id: shared_async_route,
                 queue_id: default_qid,
@@ -1166,7 +1167,7 @@ async fn claim_routes_isolate_configured_modes_and_allow_isolation_upgrade() {
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![
                 ClaimRouteInput {
                     route_id: isolated_route,

@@ -91,7 +91,7 @@ def program() -> Program:
         await ledger.apply_effect_async('work', key, facts_of(attempt))
         return perennial.Ok(Worked(crew=value.crew, number=value.number))
 
-    @perennial.durable_function('cmp02_gather_crew', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('cmp02_gather_crew', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def gather_crew(ctx: perennial.AsyncWorkflowContext, value: Crew) -> perennial.WorkflowResult[CrewDone]:
         shifts = [await ctx.start_step(work, Shift(crew=value.name, number=number)) for number in range(WORKERS_PER_CREW)]
         workers: list[int] = []
@@ -103,7 +103,7 @@ def program() -> Program:
                     return failure
         return perennial.Ok(CrewDone(name=value.name, workers=tuple(workers)))
 
-    @perennial.durable_function('cmp02_gather_crews', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('cmp02_gather_crews', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def gather_crews(ctx: perennial.AsyncWorkflowContext, value: Crews) -> perennial.WorkflowResult[CrewsDone]:
         children = [
             await ctx.start_child(gather_crew, Crew(name=name), when_parent_ends=perennial.ChildAtParentEnd.CANCEL)

@@ -12,6 +12,7 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type GraphDefinition,
+  RunDeadline,
   type TaskDefinition,
 } from "../../../../perennial/src/index.ts";
 
@@ -113,7 +114,7 @@ export function program(mode: Mode): Program {
     input: h.object({ label: h.string() }),
     output: h.int(),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     published: [NODE_VALUE],
   });

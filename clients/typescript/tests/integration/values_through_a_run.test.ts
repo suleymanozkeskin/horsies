@@ -21,13 +21,14 @@ import {
   implement,
   ok,
   ignore,
+  RunDeadline,
 } from "../../perennial/src/index.ts";
 import { assertKind, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const queue = Queue("stored_values_q", { priority: 50 });
 const taskOptions = { execution: "SHARED_ASYNC", timeout: Duration.seconds(30), queue } as const;
-const workflowOptions = { version: 1, execution: "SHARED_ASYNC", deadline: null, queue } as const;
+const workflowOptions = { version: 1, execution: "SHARED_ASYNC", deadline: RunDeadline.NO_DEADLINE, queue } as const;
 const soon = { maxWait: Duration.seconds(5) };
 
 /** 2026-06-15T12:00:00.123456Z. */

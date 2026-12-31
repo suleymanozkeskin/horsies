@@ -11,6 +11,7 @@ import {
   Duration,
   Retention,
   Retry,
+  RunDeadline,
   TestRuntime,
   defineGraph,
   defineSignal,
@@ -43,7 +44,7 @@ const Order = defineGraph({
   input: h.int(),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.days(1),
+  deadline: RunDeadline.after(Duration.days(1)),
   retention: Retention.days(1),
   signals: [Payment, Refund],
 });
@@ -64,7 +65,7 @@ const Paid = defineGraph({
   input: h.int(),
   output: h.object({ cents: h.int() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.days(1),
+  deadline: RunDeadline.after(Duration.days(1)),
   retention: Retention.days(1),
   signals: [Payment, Refund],
 });

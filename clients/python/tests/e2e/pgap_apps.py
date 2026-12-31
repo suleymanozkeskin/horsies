@@ -74,7 +74,7 @@ async def async_join(attempt: perennial.AsyncAttempt, pair: Pair) -> perennial.T
     'pgap_mix_graph',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(1),
     check_inputs=(Seed(n=1),),
 )

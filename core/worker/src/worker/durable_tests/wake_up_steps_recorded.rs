@@ -164,7 +164,7 @@ async fn the_reconcile_records_the_steps_of_a_lost_wake_up_and_writes_no_record_
     let (lost, _begun) = run_with_a_dead_wake_up(&h).await;
     let claimed = h.start_graph(FLOW, 1, b"{}").await;
     let claim = ClaimWakeUpsRequest {
-        worker_id: h.ids.worker_id,
+        registration: registration_of(&h.pool, h.ids.worker_id).await,
         routes: h.all_wake_up_routes(),
         limit: ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),

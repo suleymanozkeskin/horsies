@@ -1063,6 +1063,100 @@ jobs:
           cargo "+$MIRI_TOOLCHAIN" miri test --locked -p perennial-core-model --lib compiled_once:: | tee miri.txt
           grep -E '^test result: ok\. [1-9][0-9]* passed' miri.txt
 
+  # The native module of the Python client in a debug build of CPython (`--with-pydebug`). That interpreter ends the
+  # process at a reference count below zero, at a call without the GIL, at an exception that a call left behind, and
+  # it fills freed memory. Miri cannot run CPython. The module of the wheel has the stable ABI, so it loads there too.
+  python-debug-build:
+    needs: wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: perennial
+        # As in `integration`: not the default port.
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - name: Download the wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-wheel
+          path: dist
+
+      # The version of uv pins the build of Python. A release build has no `sys.gettotalrefcount`.
+      - name: Install the debug build of Python, the dependencies and the wheel
+        run: |
+          uv sync --dev --no-install-project --python 3.13+debug
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
+          uv run --no-sync python -c 'import sys; print(sys.version, sys.gettotalrefcount())'
+
+      # The unit tests of the encoder and the decoder, and every test of the module itself.
+      # `--capture=sys`: the interpreter writes the check that failed to the standard error of the process, and then ends it.
+      - name: Run the unit and the extension module tests
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
+        run: uv run --no-sync pytest clients/python/tests/unit/ clients/python/tests/extension/ -v --tb=short --capture=sys
+
+  # The Rust tests of the native module of the Python client under AddressSanitizer, which ends the test program at a read
+  # or a write outside of a value, or of a freed one. It needs a nightly compiler, the one of `unsafe-future-under-miri`.
+  python-bridge-under-address-sanitizer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      SANITIZER_TOOLCHAIN: nightly-2026-12-28
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the nightly toolchain
+        run: rustup toolchain install "$SANITIZER_TOOLCHAIN" --profile minimal
+
+      # As in `rust-serverless-tests`: the tests link the shared library of Python.
+      - name: Install Python 3.13 for PyO3
+        id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      # `--target` keeps the sanitizer out of the build scripts and the macros. `PYTHONMALLOC=malloc`: Python takes its
+      # memory from the allocator that the sanitizer watches. CPython frees part of its memory only with the process, so
+      # the search for leaks is off. A filter that finds no test passes, so the step asks for at least one.
+      - name: Run the Rust tests of the native module under AddressSanitizer
+        shell: bash
+        env:
+          PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
+          RUSTFLAGS: -Zsanitizer=address
+          ASAN_OPTIONS: detect_leaks=0
+          PYTHONMALLOC: malloc
+        run: |
+          set -o pipefail
+          cargo "+$SANITIZER_TOOLCHAIN" test --locked -p perennial-python --lib --target x86_64-unknown-linux-gnu | tee sanitizer.txt
+          grep -E '^test result: ok\. [1-9][0-9]* passed' sanitizer.txt
+
   # The Rust tests that need a server, on the PostgreSQL majors after 16: the core
   # from outside its library, the Rust client and the test crates of the client.
   # The job `rust` of tests.yml, which `tests` calls, runs the same tests on

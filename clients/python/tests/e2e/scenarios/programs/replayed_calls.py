@@ -64,7 +64,7 @@ def program() -> Program:
         return perennial.Ok(len(value.tags))
 
     @perennial.durable_function(
-        'replayed_tagged_flow', version=1, execution=shared, deadline=WORKFLOW_DEADLINE, other_targets=(count_tags,),
+        'replayed_tagged_flow', version=1, execution=shared, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), other_targets=(count_tags,),
         signals=(GoOn,),
     )
     async def tagged_flow(ctx: perennial.AsyncWorkflowContext, label: str) -> perennial.WorkflowResult[int]:
@@ -80,13 +80,13 @@ def program() -> Program:
             case perennial.NotCompleted() as failure:
                 return failure
 
-    @perennial.durable_function('replayed_ends', version=1, execution=shared, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('replayed_ends', version=1, execution=shared, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def ends(ctx: perennial.AsyncWorkflowContext, how: str) -> perennial.WorkflowResult[str, Declined]:
         _ = ctx
         return perennial.Err(Declined(why='no funds', amount=7)) if how == 'declined' else perennial.Ok(ERASED)
 
     @perennial.durable_function(
-        'replayed_watcher', version=1, execution=shared, deadline=WORKFLOW_DEADLINE, other_targets=(ends,)
+        'replayed_watcher', version=1, execution=shared, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), other_targets=(ends,)
     )
     async def watcher(ctx: perennial.AsyncWorkflowContext, how: str) -> perennial.WorkflowResult[str]:
         """Starts `replayed_ends` and says what its wait on the end of that run read."""

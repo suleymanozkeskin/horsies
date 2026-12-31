@@ -37,7 +37,7 @@ from tests.flow_support import (
     'ch_child_ok',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=30),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=30)),
     retention=perennial.Retention.days(7),
     check_inputs=(Num(n=1),),
 )
@@ -50,7 +50,7 @@ def _child_ok(g: perennial.GraphBuilder, data: Num) -> perennial.GraphEnd[int]:
     'ch_child_fail',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=30),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=30)),
     retention=perennial.Retention.days(7),
     check_inputs=(Num(n=1),),
 )
@@ -63,7 +63,7 @@ def _child_fail(g: perennial.GraphBuilder, data: Num) -> perennial.GraphEnd[int]
     'ch_child_slow',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(hours=3),
+    deadline=perennial.RunDeadline.after(timedelta(hours=3)),
     retention=perennial.Retention.days(7),
     check_inputs=(Num(n=1),),
 )
@@ -77,7 +77,7 @@ def _child_slow(g: perennial.GraphBuilder, data: Num) -> perennial.GraphEnd[int]
     'ch_child_shards',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=30),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=30)),
     retention=perennial.Retention.days(7),
     check_inputs=(Nums(values=(1, 2)),),
 )
@@ -93,7 +93,7 @@ def _child_shards(g: perennial.GraphBuilder, data: Nums) -> perennial.GraphEnd[i
     'ch_child_reads_error',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=30),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=30)),
     retention=perennial.Retention.days(7),
     check_inputs=(ErrorText(outcome=perennial.Completed(1)),),
 )
@@ -106,7 +106,7 @@ def _child_reads_error(g: perennial.GraphBuilder, data: ErrorText) -> perennial.
     'ch_child_with_failed_optional_grandchild',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=30),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=30)),
     retention=perennial.Retention.days(7),
     check_inputs=(Num(n=1),),
 )
@@ -120,7 +120,7 @@ def _child_with_failed_optional_grandchild(g: perennial.GraphBuilder, data: Num)
     'ch_child_of_a_failing_child',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=30),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=30)),
     retention=perennial.Retention.days(7),
     check_inputs=(Num(n=1),),
 )
@@ -136,7 +136,7 @@ def _graph(
         name,
         version=1,
         execution=perennial.Execution.SHARED,
-        deadline=deadline,
+        deadline=perennial.RunDeadline.after(deadline),
         retention=perennial.Retention.days(7),
         check_inputs=checks,
     )

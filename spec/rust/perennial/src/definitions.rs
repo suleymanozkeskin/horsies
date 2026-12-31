@@ -163,7 +163,8 @@ pub enum OnStopRequest {
     LeaveToBody,
 }
 
-/// The latest end of a workflow run: a length from its start, or no deadline (named, so "none" is a choice).
+/// The latest end of the runs of a workflow version: a length from the due time of a run, or no deadline (named, so "none"
+/// is a choice). A definition gives it; a start takes only a length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunDeadline {
     After(Duration),
@@ -1239,8 +1240,10 @@ where
 macro_rules! workflow_call_options {
     ($name:ident < $($param:ident),* >) => {
         impl<$($param),*> $name<$($param),*> {
-            /// The run deadline of this run (no call: the version's deadline). Refused on schedules.
-            pub fn deadline(self, deadline: RunDeadline) -> $name<$($param),*> {
+            /// This run ends `DeadlinePassed` at this length after its due time (no call: the version's deadline). It takes
+            /// no `RunDeadline::NoDeadline`: only a definition can say that its runs have no deadline. Refused on
+            /// schedules.
+            pub fn deadline(self, deadline: Duration) -> $name<$($param),*> {
                 unimplemented!("API design crate")
             }
             /// The run begins after this delay or at this time (no call: now). Standalone starts only.
@@ -1324,8 +1327,9 @@ pub struct DurableChildCall<In, T, E> {
 }
 
 impl<In, T, E> DurableChildCall<In, T, E> {
-    /// The run deadline of the child (no call: the version's deadline).
-    pub fn deadline(self, deadline: RunDeadline) -> DurableChildCall<In, T, E> {
+    /// The child ends `DeadlinePassed` at this length after its due time (no call: the version's deadline). Only a
+    /// definition can say that its runs have no deadline.
+    pub fn deadline(self, deadline: Duration) -> DurableChildCall<In, T, E> {
         unimplemented!("API design crate")
     }
     /// The priority of the child's wake-ups, 1 (highest) to 100 (no call: the queue's priority).
@@ -1356,8 +1360,9 @@ pub struct GraphChildCall<In, T> {
 }
 
 impl<In, T> GraphChildCall<In, T> {
-    /// The run deadline of the child (no call: the version's deadline).
-    pub fn deadline(self, deadline: RunDeadline) -> GraphChildCall<In, T> {
+    /// The child ends `DeadlinePassed` at this length after its due time (no call: the version's deadline). Only a
+    /// definition can say that its runs have no deadline.
+    pub fn deadline(self, deadline: Duration) -> GraphChildCall<In, T> {
         unimplemented!("API design crate")
     }
     /// The priority of the child's wake-ups, 1 (highest) to 100 (no call: the queue's priority).

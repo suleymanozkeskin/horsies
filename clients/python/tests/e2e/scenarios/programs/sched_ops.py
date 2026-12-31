@@ -84,14 +84,14 @@ def program(mode: Mode) -> Program:
     audit_step = _body('audit', 'sch02_audit_step', execution)
 
     @perennial.graph(
-        'sch02_nightly_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'sch02_nightly_graph', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(Label(label='check'),),
     )
     def nightly_graph(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[Done]:
         roll = g.task('roll', roll_node, Label(label=value.label))
         return g.end(output=roll, completes_when=perennial.AllOf(roll))
 
-    @perennial.durable_function('sch02_audit', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('sch02_audit', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def audit(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         match await ctx.run_step(audit_step, Label(label=value.label)):
             case perennial.Completed(done):

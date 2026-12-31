@@ -12,6 +12,7 @@ use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
 use crate::broker::error::BrokerError;
 use crate::history::enqueue::TaskSendDue;
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::test_support::registries::registration_of;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_model::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS;
 use perennial_core_model::core::task::execution::ExecutionMode;
@@ -294,7 +295,7 @@ async fn a_row_that_is_not_due_and_a_claimed_row_are_not_pending() {
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id: async_route,
                 queue_id: default_qid,

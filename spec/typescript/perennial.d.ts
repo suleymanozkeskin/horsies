@@ -3515,6 +3515,18 @@ export declare const PlaceReuseDelay: {
    * above 0. */
   fromEnd(delay: Duration): PlaceReuseDelay;
 };
+/** The latest end of the runs of a workflow version: `RunDeadline.after(length)` or `RunDeadline.NO_DEADLINE`. A definition
+ * gives it. A start takes only a length, or nothing for the deadline of the version. */
+export interface RunDeadline {
+  readonly [brand]: "RunDeadline";
+}
+export declare const RunDeadline: {
+  /** The runs have no deadline. A workflow with a `WAIT` run limit cannot have it. */
+  readonly NO_DEADLINE: RunDeadline;
+  /** A run ends `DEADLINE_PASSED` at this length after its due time. */
+  after(length: Duration): RunDeadline;
+};
+
 /** A bound on the open runs that name this limit. `initialMaxOpen` (1 to 10,000) is the first value only; the live
  * value is in the database. `placeReuseDelay`: a place is free again at the end of the run, and not before this
  * delay passed (absent: at the end of the run). */
@@ -3734,7 +3746,7 @@ export declare function defineDatabaseStepTask<I, O, X extends AnyErrorDefinitio
 }): DatabaseStepTaskDefinition<I, O, ErrorOf<X>>;
 
 /** Declares a durable function. Required: `name`, `version` (1 to 32,767), `input`, `output`, `execution`, `deadline`
- * (`null`: none, a written choice; a `WAIT` run limit needs a finite one). A workflow has no cancel grace: the cleanup
+ * (a `WAIT` run limit needs a finite one). A workflow has no cancel grace: the cleanup
  * time belongs on the tasks that do the work. `maxStepsPerSegment`: 1 to 10,000 (default 1,000). `otherTargets`: the
  * definitions that the check cannot see at a call. They are the definition of each run that the body reads (`ctx.state`,
  * `ctx.published`) or waits on (`ChangeOf`), and each task or workflow that the body calls through a helper or by a
@@ -3747,7 +3759,7 @@ export declare function defineDurableFunction<I, O, X extends AnyErrorDefinition
   readonly output: Schema<O>;
   readonly errors?: readonly X[] | undefined;
   readonly execution: ExecutionKind;
-  readonly deadline: Duration | null;
+  readonly deadline: RunDeadline;
   readonly queue?: Queue | undefined;
   readonly retention?: Retention | undefined;
   readonly signals?: readonly AnySignal[] | undefined;
@@ -3771,7 +3783,7 @@ export declare function defineGraph<I, O>(declaration: {
   readonly input: Schema<I>;
   readonly output: Schema<O>;
   readonly execution: ExecutionKind;
-  readonly deadline: Duration | null;
+  readonly deadline: RunDeadline;
   readonly queue?: Queue | undefined;
   readonly retention?: Retention | undefined;
   readonly signals?: readonly SignalDefinition<string, unknown, never>[] | undefined;

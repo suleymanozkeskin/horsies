@@ -43,6 +43,7 @@ use crate::broker::core_rows::{
     checkout_batch, column, one_row, query_in, query_on, read_on, roll_back, StatementLog,
 };
 use crate::broker::error::BrokerError;
+use crate::broker::registries::WorkerRegistration;
 use crate::workflow_engine::unbegun_wake_up::release_wake_up_unhosted;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{
@@ -59,15 +60,17 @@ pub mod order_tests;
 /// The most stripes that one statement of more stripes locks.
 const MORE_STRIPES_PER_STATEMENT: usize = 64;
 
+/// Locks the live row of the registration `$1` (number), `$2` (start time).
 pub static LOCK_LIVE_WORKER_FOR_SHARE: TypedStatement = TypedStatement::new(
     "claims_lock_live_worker_for_share",
     "SELECT worker_id \
      FROM perennial.perennial_workers \
      WHERE worker_id = $1 \
+       AND booted_at = $2 \
        AND dead_at IS NULL \
        AND stopped_at IS NULL \
      FOR SHARE",
-    &[ParameterType::Int4],
+    &[ParameterType::Int4, ParameterType::Timestamptz],
 );
 
 /// The permit pools of the cluster and of the served queues, in ascending
@@ -250,7 +253,7 @@ impl<C> PassParts<C> {
 pub trait ClaimKind {
     type Claimed;
 
-    fn worker_id(&self) -> i32;
+    fn registration(&self) -> WorkerRegistration;
     fn limit(&self) -> ClaimLimit;
     fn routes(&self) -> Vec<PassRoute>;
     /// The take statement of `bindings`, bound.
@@ -326,8 +329,8 @@ impl<'a> AttemptsPass<'a> {
 impl ClaimKind for AttemptsPass<'_> {
     type Claimed = ClaimedAttempt;
 
-    fn worker_id(&self) -> i32 {
-        self.request.worker_id
+    fn registration(&self) -> WorkerRegistration {
+        self.request.registration
     }
 
     fn limit(&self) -> ClaimLimit {
@@ -359,7 +362,7 @@ impl ClaimKind for AttemptsPass<'_> {
                     .value(&b.queue_limits)
                     .value(&self.skipped_task_name_ids)
                     .value(&b.effective_limit)
-                    .value(&request.worker_id)
+                    .value(&request.registration.worker_id)
                     .value(&self.lease_us)
                     .value(&b.queue_slot_queues)
                     .value(&b.queue_slot_firsts)
@@ -371,6 +374,7 @@ impl ClaimKind for AttemptsPass<'_> {
                     .value(&b.cluster_pool_id)
                     .value(&b.only_without_permit_pools)
                     .value(&request.runs_held_by_worker)
+                    .value(&request.registration.booted_at)
                     .finish(),
             ),
             false => (
@@ -382,7 +386,7 @@ impl ClaimKind for AttemptsPass<'_> {
                     .value(&b.queue_priorities)
                     .value(&self.skipped_task_name_ids)
                     .value(&b.effective_limit)
-                    .value(&request.worker_id)
+                    .value(&request.registration.worker_id)
                     .value(&self.lease_us)
                     .value(&b.queue_slot_queues)
                     .value(&b.queue_slot_firsts)
@@ -394,6 +398,7 @@ impl ClaimKind for AttemptsPass<'_> {
                     .value(&b.cluster_pool_id)
                     .value(&b.only_without_permit_pools)
                     .value(&request.runs_held_by_worker)
+                    .value(&request.registration.booted_at)
                     .finish(),
             ),
         }
@@ -466,7 +471,7 @@ impl ClaimKind for AttemptsPass<'_> {
                 pool,
                 log,
                 task_run_id,
-                self.request.worker_id,
+                self.request.registration.worker_id,
                 claim_generation,
                 None,
             )
@@ -493,8 +498,8 @@ pub struct WakeUpsPass<'a> {
 impl ClaimKind for WakeUpsPass<'_> {
     type Claimed = ClaimedWakeUp;
 
-    fn worker_id(&self) -> i32 {
-        self.request.worker_id
+    fn registration(&self) -> WorkerRegistration {
+        self.request.registration
     }
 
     fn limit(&self) -> ClaimLimit {
@@ -514,7 +519,10 @@ impl ClaimKind for WakeUpsPass<'_> {
     }
 
     fn bound<'a>(&'a self, b: &'a TakeBindings) -> (&'static TypedStatement, BoundStatement<'a>) {
-        let worker_id = &self.request.worker_id;
+        let WorkerRegistration {
+            worker_id,
+            booted_at,
+        } = &self.request.registration;
         match b.needs_per_queue_cap {
             true => (
                 &CLAIM_WAKE_UPS_CAPPED,
@@ -536,6 +544,7 @@ impl ClaimKind for WakeUpsPass<'_> {
                     .value(&b.cluster_pool_id)
                     .value(&b.only_without_permit_pools)
                     .value(&self.request.runs_held_by_worker)
+                    .value(booted_at)
                     .finish(),
             ),
             false => (
@@ -557,6 +566,7 @@ impl ClaimKind for WakeUpsPass<'_> {
                     .value(&b.cluster_pool_id)
                     .value(&b.only_without_permit_pools)
                     .value(&self.request.runs_held_by_worker)
+                    .value(booted_at)
                     .finish(),
             ),
         }
@@ -616,7 +626,7 @@ impl ClaimKind for WakeUpsPass<'_> {
                 log,
                 workflow_run_id,
                 retention_class_id,
-                self.request.worker_id,
+                self.request.registration.worker_id,
                 claim_generation,
                 None,
                 None,
@@ -774,7 +784,7 @@ async fn claim_under_permits<K: ClaimKind>(
             exhausted_queue_ids,
             refusal,
         } => {
-            let live = worker_is_live(&mut tx, log, kind.worker_id(), deadline).await?;
+            let live = worker_is_live(&mut tx, log, kind.registration(), deadline).await?;
             roll_back(tx, deadline).await?;
             return Ok(match live {
                 false => PassParts::worker_gone(),
@@ -908,17 +918,22 @@ impl PermitRefusal {
     }
 }
 
-/// Locks the live worker row of `worker_id` for share: whether it is live.
+/// Locks the row of `registration` for share: whether it is live. A row of the same
+/// number with another start time is another worker.
 async fn worker_is_live(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    worker_id: i32,
+    registration: WorkerRegistration,
     deadline: WorkDeadline,
 ) -> Result<bool, BrokerError> {
     let rows = query_in(
         tx,
         log,
-        &LOCK_LIVE_WORKER_FOR_SHARE.bind().value(&worker_id).finish(),
+        &LOCK_LIVE_WORKER_FOR_SHARE
+            .bind()
+            .value(&registration.worker_id)
+            .value(&registration.booted_at)
+            .finish(),
         deadline,
     )
     .await?;
@@ -1288,10 +1303,11 @@ impl From<PassParts<ClaimedWakeUp>> for ClaimWakeUpsOutcome {
     }
 }
 
-/// Claims up to `request.limit` due waiting attempts for `request.worker_id`.
+/// Claims up to `request.limit` due waiting attempts for `request.registration`.
 ///
 /// Enforces:
-/// - the live worker (`perennial_workers ... dead_at IS NULL AND stopped_at IS NULL FOR SHARE`),
+/// - the live registration (`perennial_workers ... booted_at = $n AND dead_at IS NULL AND
+///   stopped_at IS NULL FOR SHARE`): a claim of a lost registration takes nothing;
 ///   locked inside the take statement before any queue row
 /// - queue pauses (`perennial_queue_pauses`)
 /// - queue and cluster permit stripes (`perennial_queue_permit_pools` /
@@ -1448,7 +1464,7 @@ pub async fn has_due_unclaimed_wake_up(
     Ok(column(&row, &HAS_DUE_UNCLAIMED_WAKE_UP, "has_due")?)
 }
 
-/// Claims up to `request.limit` due waiting wake-ups for `request.worker_id`,
+/// Claims up to `request.limit` due waiting wake-ups for `request.registration`,
 /// as [`claim_attempts`] claims attempts.
 pub async fn claim_wake_ups(
     pool: &CorePool,

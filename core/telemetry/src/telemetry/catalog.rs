@@ -21,6 +21,7 @@ use crate::telemetry::labels::{
     ERROR_CODE_VALUES,
 };
 use perennial_core_model::catalog::{QuarantineReason, RunEndKind, SeatEndCode};
+use perennial_core_model::core::fire_deferral::FireDeferralCause;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::types::status::TaskAttemptOutcome;
 use perennial_core_model::events::feed_codes::{
@@ -249,6 +250,7 @@ pub enum MetricId {
     WorkflowWakeUpDuration,
     WorkflowStepsRecorded,
     ScheduleFiresRefused,
+    ScheduleFiresDeferred,
     RelayCommands,
     HeldCallsRefused,
     ChildrenStarted,
@@ -302,7 +304,7 @@ pub enum MetricId {
 
 impl MetricId {
     /// Every metric, in declaration order.
-    pub const ALL: [Self; 73] = [
+    pub const ALL: [Self; 74] = [
         Self::TaskAttempts,
         Self::TaskAttemptsEndNotKnown,
         Self::TaskRunDuration,
@@ -327,6 +329,7 @@ impl MetricId {
         Self::WorkflowWakeUpDuration,
         Self::WorkflowStepsRecorded,
         Self::ScheduleFiresRefused,
+        Self::ScheduleFiresDeferred,
         Self::RelayCommands,
         Self::HeldCallsRefused,
         Self::ChildrenStarted,
@@ -405,6 +408,7 @@ impl MetricId {
             Self::WorkflowWakeUpDuration => &WORKFLOW_WAKE_UP_DURATION,
             Self::WorkflowStepsRecorded => &WORKFLOW_STEPS_RECORDED,
             Self::ScheduleFiresRefused => &SCHEDULE_FIRES_REFUSED,
+            Self::ScheduleFiresDeferred => &SCHEDULE_FIRES_DEFERRED,
             Self::RelayCommands => &RELAY_COMMANDS,
             Self::HeldCallsRefused => &HELD_CALLS_REFUSED,
             Self::ChildrenStarted => &CHILDREN_STARTED,
@@ -770,6 +774,21 @@ static SCHEDULE_FIRES_REFUSED: MetricSpec = MetricSpec {
         LabelSpec {
             name: LabelName::RefusalCause,
             values: <ScheduleRefusalCause as LabelValue>::VALUES,
+        },
+    ],
+};
+
+static SCHEDULE_FIRES_DEFERRED: MetricSpec = MetricSpec {
+    name: "perennial.schedule.fires.deferred",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Times that the scheduler of this worker deferred a due fire time, by schedule and cause. A schedule that data owns counts under (data_schedule). The schedule stays due at that fire time, and each tick that defers it again counts once more.",
+    labels: &[
+        SCHEDULE,
+        LabelSpec {
+            name: LabelName::DeferralCause,
+            values: <FireDeferralCause as LabelValue>::VALUES,
         },
     ],
 };
