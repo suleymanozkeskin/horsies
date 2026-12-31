@@ -8,9 +8,9 @@ use std::time::Duration;
 use perennial::{
     AttemptEnd, AttemptEndCode, AttemptFacts, BuiltInCode, CheckProblemCode, CheckSeverity,
     CommandOutcome, EndHooksReadAnswer, LiveCheckAnswer, PauseReason, Quarantine, QuarantineReason,
-    Reason, ReasonCode, ReplayAnswer, ReturnedOutcome, RunDeadline, RunEndKind, RunningSteps,
-    SignalDelivery, SignalOutcome, StartOutcome, StateChangeCause, StepKind, WaitAnswer, WaitError,
-    WorkerId, WorkflowRunEvent, WorkflowRunOpenCode, WorkflowRunState,
+    Reason, ReasonCode, ReplayAnswer, ReturnedOutcome, RunEndKind, RunningSteps, SignalDelivery,
+    SignalOutcome, StartOutcome, StateChangeCause, StepKind, WaitAnswer, WaitError, WorkerId,
+    WorkflowRunEvent, WorkflowRunOpenCode, WorkflowRunState,
     sets::{DurableRunEndReason, UnblockReason},
 };
 use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
@@ -93,7 +93,7 @@ async fn scenario(mode: Mode) {
             claim_id: R4.to_owned(),
         },
     )
-    .deadline(RunDeadline::After(DEADLINE_OF_R4));
+    .deadline(DEADLINE_OF_R4);
     let started = when_range_open(async || app.start(r4_call.clone()).await).await;
     let started = match started {
         StartOutcome::Started(started) => started,

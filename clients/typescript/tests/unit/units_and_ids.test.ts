@@ -20,6 +20,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunDeadline,
   TaskRunId,
   TaskRunRef,
   TraceLink,
@@ -605,7 +606,7 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
       version: 3,
       input: h.string(), output: h.int(),
       execution: "SHARED_ASYNC", queue: queue,
-      deadline: Duration.minutes(5),
+      deadline: RunDeadline.after(Duration.minutes(5)),
       retention: Retention.days(1),
     });
 

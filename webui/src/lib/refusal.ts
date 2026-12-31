@@ -29,6 +29,7 @@ export function refusalText(refusal: ErrorBody): string {
     case 'NOT_AUTHORIZED':
     case 'INTENT_HEADER_MISSING':
     case 'HOST_NOT_SERVED':
+    case 'ACCESS_RULE_FAILED':
     case 'INVALID_INPUT':
     case 'ROUTE_NOT_FOUND':
     case 'RUN_NOT_FOUND':

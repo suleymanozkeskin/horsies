@@ -344,7 +344,7 @@ describe("frozen v10 standard programs against a live worker", () => {
       mkdirSync(dir, { recursive: true });
       writeFileSync(
         path.join(dir, "main.ts"),
-        `import { Definitions, defineTask, Duration, Perennial, h, implement, ok } from "perennial-engine";
+        `import { Definitions, defineTask, Duration, Perennial, h, implement, ok, RunDeadline } from "perennial-engine";
 export const inner = defineTask({
   name: "attempt_app_inner",
   input: h.object({ n: h.int() }),
@@ -539,13 +539,13 @@ export function buildApp() {
       writeFileSync(
         path.join(dir, "main.ts"),
         `import { existsSync } from "node:fs";
-import { Definitions, defineDurableFunction, Duration, Perennial, h, implement, ok, Queue, Retention } from "perennial-engine";
+import { Definitions, defineDurableFunction, Duration, Perennial, h, implement, ok, Queue, Retention, RunDeadline } from "perennial-engine";
 
 const queue = Queue("repair_workflows", { priority: 1 });
 const input = h.object({ tag: h.string() });
 const output = h.object({ handledBy: h.string() });
 const declare = (version: number) =>
-  defineDurableFunction({ name: "repairable_workflow", version, input, output, execution: "SHARED_ASYNC", deadline: Duration.hours(1), queue, retention: Retention.days(7) });
+  defineDurableFunction({ name: "repairable_workflow", version, input, output, execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.hours(1)), queue, retention: Retention.days(7) });
 export const repairableV1 = declare(1);
 export const repairableV2 = declare(2);
 export const DEFINITIONS = Definitions({

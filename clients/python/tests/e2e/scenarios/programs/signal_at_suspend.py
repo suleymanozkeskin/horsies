@@ -46,7 +46,7 @@ class Program:
 def program(mode: Mode) -> Program:
     if mode.blocking:
 
-        @perennial.durable_function('sig06_waits_for_go', version=1, execution=mode.execution, deadline=None, signals=(Go,))
+        @perennial.durable_function('sig06_waits_for_go', version=1, execution=mode.execution, deadline=perennial.RunDeadline.NO_DEADLINE, signals=(Go,))
         def waits_for_go(ctx: perennial.WorkflowContext, value: WaitIn) -> perennial.WorkflowResult[Taken]:
             match ctx.wait(Go.arrival(), until=SIGNAL_WINDOW):
                 case perennial.SignalReceived(payload=go):
@@ -55,7 +55,7 @@ def program(mode: Mode) -> Program:
                     raise RuntimeError(f'{value.run}: no signal within {SIGNAL_WINDOW}')
     else:
 
-        @perennial.durable_function('sig06_waits_for_go', version=1, execution=mode.execution, deadline=None, signals=(Go,))
+        @perennial.durable_function('sig06_waits_for_go', version=1, execution=mode.execution, deadline=perennial.RunDeadline.NO_DEADLINE, signals=(Go,))
         async def waits_for_go(ctx: perennial.AsyncWorkflowContext, value: WaitIn) -> perennial.WorkflowResult[Taken]:
             match await ctx.wait(Go.arrival(), until=SIGNAL_WINDOW):
                 case perennial.SignalReceived(payload=go):

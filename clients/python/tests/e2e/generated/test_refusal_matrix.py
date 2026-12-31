@@ -95,7 +95,7 @@ def _graph(
         name,
         version=1,
         execution=perennial.Execution.SHARED,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=perennial.Retention.days(1),
         check_inputs=(check_input,),
     )(build)
@@ -111,7 +111,7 @@ class _IntSignal(perennial.Signal[int]):
     'rm_refusal_signal_flow',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(1),
     signals=(_IntSignal,),
 )
@@ -134,7 +134,7 @@ def _bound_graph(name: str, kind: rm.ValueKind, task: MatrixTask) -> MatrixGraph
         name,
         version=1,
         execution=perennial.Execution.SHARED,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=perennial.Retention.days(1),
         check_inputs=(kind.valid[0],),
     )(build)

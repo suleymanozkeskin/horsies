@@ -39,7 +39,7 @@ async def _one(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskRes
     'pt_live_check_graph',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=30),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=30)),
     retention=perennial.Retention.days(7),
     check_inputs=(1,),
 )

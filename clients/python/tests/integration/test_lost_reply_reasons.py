@@ -38,7 +38,7 @@ class _Ping(perennial.Signal[Never]):
     'lr_wf',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(7),
     signals=(_Ping,),
 )

@@ -125,7 +125,7 @@ def program(build: int) -> Program:
     if build == NOTICE_BUILD:
         note = _task('obs02_note', 'note', Permit, Stamped, lambda v: Stamped(permit_id=v.permit_id), shared)
 
-        @perennial.durable_function('obs02_notice_board', version=1, execution=shared, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('obs02_notice_board', version=1, execution=shared, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         async def notice_board(ctx: perennial.AsyncWorkflowContext, value: Permit) -> perennial.WorkflowResult[Stamped]:
             match await ctx.run_step(note, value):
                 case perennial.Completed(done):
@@ -147,7 +147,7 @@ def program(build: int) -> Program:
     )
 
     @perennial.durable_function(
-        PERMIT_WORKFLOW, version=1, execution=shared, deadline=WORKFLOW_DEADLINE, signals=(Verdict,)
+        PERMIT_WORKFLOW, version=1, execution=shared, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Verdict,)
     )
     async def permit_review(ctx: perennial.AsyncWorkflowContext, value: Permit) -> perennial.WorkflowResult[Filed]:
         match await ctx.run_step(lookup, value):
@@ -178,7 +178,7 @@ def other_service_definitions() -> perennial.Definitions:
     """The definitions of a service that declares the verdict signal with another match key rule."""
 
     @perennial.durable_function(
-        PERMIT_WORKFLOW, version=2, execution=perennial.Execution.SHARED, deadline=WORKFLOW_DEADLINE, signals=(VerdictWithNoKey,)
+        PERMIT_WORKFLOW, version=2, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(VerdictWithNoKey,)
     )
     async def permit_review(ctx: perennial.AsyncWorkflowContext, value: Permit) -> perennial.WorkflowResult[Filed]:
         match await ctx.wait(VerdictWithNoKey.arrival(), until=VERDICT_WINDOW):

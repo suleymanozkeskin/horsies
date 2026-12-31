@@ -8,7 +8,8 @@ from typing import Any, Final, Literal, assert_never, cast
 from urllib.parse import quote
 
 import perennial._core as _core
-from perennial._app import WebAccess, WebAccessLevel, WebAccessRequest, _CheckedByRule, _OpenToEveryCaller
+from perennial._app import AccessRuleFailed, WebAccess, WebAccessLevel, WebAccessRequest, _CheckedByRule, _OpenToEveryCaller
+from perennial._outcomes import Err, Ok
 from perennial._reasons import PerennialDefect
 from perennial._runs import TraceLink
 
@@ -40,11 +41,18 @@ def _checked_access(value: object) -> WebAccess:
 
 
 # SAFETY: the boundary parser of the answer of a rule that no type checker has read.
-def _checked_level(value: object) -> WebAccessLevel:
+def _checked_answer(value: object) -> WebAccessLevel | AccessRuleFailed:
     """The answer `value` of a rule that a type checker may not have read. Another value is a defect: it opens nothing."""
-    if isinstance(value, WebAccessLevel):
-        return value
-    raise PerennialDefect(_MOUNT, f'the rule of WebAccess.checked_by answered {value!r}, which is no WebAccessLevel')
+    match value:
+        case Ok(WebAccessLevel() as level):
+            return level
+        case Err(AccessRuleFailed() as failed):
+            return failed
+        case _:
+            raise PerennialDefect(
+                _MOUNT,
+                f'the rule of WebAccess.checked_by answered {value!r}; it answers Ok(WebAccessLevel) or Err(AccessRuleFailed)',
+            )
 
 
 def _served_hosts(access: WebAccess) -> list[str] | None:
@@ -203,6 +211,9 @@ class AsgiWebUi:
 
         access = self._handler.route_access(method, rel_path)
         grant = await self._grant(access.need, method, rel_path, headers)
+        if isinstance(grant, AccessRuleFailed):
+            await self._send_response(send, await self._handler.answer_to_a_failed_rule_async(grant.cause))
+            return
         req = _core.WebRequest(
             method=method,
             path=rel_path,
@@ -214,30 +225,37 @@ class AsgiWebUi:
             base_path=root_path,
             grant=grant,
         )
-        resp = await self._handler.handle_async(req)
+        await self._send_response(send, await self._handler.handle_async(req))
+
+    async def _send_response(self, send: Callable[[_AsgiMessage], Awaitable[None]], resp: _core.WebResponse) -> None:
         out_headers = [(k.encode('latin-1'), v.encode('latin-1')) for k, v in resp.headers]
         await send({'type': 'http.response.start', 'status': resp.status, 'headers': out_headers})
         await send({'type': 'http.response.body', 'body': resp.body, 'more_body': False})
 
-    async def _grant(self, need: str, method: str, path: str, headers: Mapping[str, str]) -> _core.AccessGrant:
-        """The verdicts for a request of a route that needs `need`. The rule is not asked for a public route."""
+    async def _grant(
+        self, need: str, method: str, path: str, headers: Mapping[str, str]
+    ) -> _core.AccessGrant | AccessRuleFailed:
+        """The verdicts for a request of a route that needs `need`, or the failure of the rule. The rule is not asked for
+        a public route."""
         if need == 'PUBLIC':
             return _core.AccessGrant(view='NOT_ASKED', act='NOT_ASKED')
         level = await self._level_of(WebAccessRequest(method=method, path=path, headers=headers))
+        if isinstance(level, AccessRuleFailed):
+            return level
         view = _view_verdict(level)
         if need == 'VIEW' or view == 'REFUSED':
             return _core.AccessGrant(view=view, act='NOT_ASKED')
         may_command = self._allow_commands and level is WebAccessLevel.VIEW_AND_COMMAND
         return _core.AccessGrant(view=view, act='ALLOWED' if may_command else 'REFUSED')
 
-    async def _level_of(self, request: WebAccessRequest) -> WebAccessLevel:
-        """What the caller may do. An error of the rule goes to the server, which answers 500."""
+    async def _level_of(self, request: WebAccessRequest) -> WebAccessLevel | AccessRuleFailed:
+        """What the caller may do. An error that the rule raises is a defect of the app: it goes to the server."""
         callers = self._access._callers
         match callers:
             case _OpenToEveryCaller():
                 return WebAccessLevel.VIEW_AND_COMMAND
             case _CheckedByRule(rule=rule):
-                return _checked_level(await rule(request))
+                return _checked_answer(await rule(request))
             case _:
                 assert_never(callers)
 

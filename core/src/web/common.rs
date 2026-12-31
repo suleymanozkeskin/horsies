@@ -38,6 +38,8 @@ pub(crate) enum ApiCode {
     IntentHeaderMissing,
     /// The web UI does not serve the host that the request names.
     HostNotServed,
+    /// The access rule of the app could not decide about the caller.
+    AccessRuleFailed,
     /// The request text is not valid (path, query, body).
     InvalidInput,
     /// A query parameter takes one value of a closed set, and the text is none
@@ -160,6 +162,14 @@ enum DetailText {
 const SCHEMA_DOES_NOT_FIT: &str =
     "the schema of the database does not fit this build; the log of the web host has the cause";
 
+/// The text for an access rule of the app that could not decide.
+const ACCESS_NOT_CHECKED: &str =
+    "the web UI could not check who asks; the same request may succeed later";
+
+/// The text for a time whose range of ids is not open.
+const NO_STORAGE_FOR_THE_TIME: &str =
+    "the storage for the time of the request does not exist yet; the same request may succeed later";
+
 impl ApiCode {
     /// What the detail of an answer with this code may hold. Pure.
     const fn detail_text(self) -> DetailText {
@@ -167,6 +177,7 @@ impl ApiCode {
             Self::DatabaseUnavailable => DetailText::Fixed(
                 "the database did not answer; the same request may succeed later",
             ),
+            Self::AccessRuleFailed => DetailText::Fixed(ACCESS_NOT_CHECKED),
             Self::LostReply => DetailText::Fixed(
                 "the commit reply was lost; repeat with the same command_id",
             ),
@@ -180,10 +191,7 @@ impl ApiCode {
                 "the request was refused for a cause that has no code of its own; the log of the \
                  web host has the cause",
             ),
-            Self::IdRangeNotOpen => DetailText::Fixed(
-                "the storage for the time of the request does not exist yet; the same request may \
-                 succeed later",
-            ),
+            Self::IdRangeNotOpen => DetailText::Fixed(NO_STORAGE_FOR_THE_TIME),
             Self::DatabasePartitionMissing => DetailText::Fixed(
                 "a partition of the database is missing; the log of the web host has the cause",
             ),
@@ -609,6 +617,7 @@ mod tests {
             ApiCode::NotAuthorized => "NOT_AUTHORIZED",
             ApiCode::IntentHeaderMissing => "INTENT_HEADER_MISSING",
             ApiCode::HostNotServed => "HOST_NOT_SERVED",
+            ApiCode::AccessRuleFailed => "ACCESS_RULE_FAILED",
             ApiCode::InvalidInput => "INVALID_INPUT",
             ApiCode::QueryValueNotAccepted => "QUERY_VALUE_NOT_ACCEPTED",
             ApiCode::RouteNotFound => "ROUTE_NOT_FOUND",
@@ -666,10 +675,11 @@ mod tests {
         }
     }
 
-    const EVERY_CODE: [ApiCode; 52] = [
+    const EVERY_CODE: [ApiCode; 53] = [
         ApiCode::NotAuthorized,
         ApiCode::IntentHeaderMissing,
         ApiCode::HostNotServed,
+        ApiCode::AccessRuleFailed,
         ApiCode::InvalidInput,
         ApiCode::QueryValueNotAccepted,
         ApiCode::RouteNotFound,

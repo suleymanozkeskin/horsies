@@ -310,6 +310,19 @@ pub enum RegistrationRefused {
     Refused(RegistrationError),
 }
 
+impl RegistrationRefused {
+    /// Whether the server rolled the registration back for another transaction, so that
+    /// nothing of it is in the database. Pure.
+    pub(crate) fn server_rolled_it_back(&self) -> bool {
+        match self {
+            Self::Refused(RegistrationError::Statement(failure)) => {
+                failure.server_rolled_the_transaction_back()
+            }
+            Self::Refused(_) | Self::Checkout(_) | Self::TimeLimitPassed { .. } => false,
+        }
+    }
+}
+
 /// Why the wake-up policy of a worker that serves workflows is refused.
 #[derive(Debug, thiserror::Error)]
 pub enum WakeUpPolicyRefused {
@@ -430,6 +443,9 @@ pub enum StoppedDuringBoot {
     /// The stop came during a wait between two connects: no connection was
     /// open. `last` is the cause of the last connect.
     DatabaseStart { last: ProcessConnectError },
+    /// The stop came during a wait between two registrations: the server had rolled each of
+    /// them back, so the worker is not registered. `last` is the cause of the last one.
+    Registration { last: RegistrationRefused },
     /// The stop came while the first generation of the children booted.
     Children(WorkerStopped),
 }

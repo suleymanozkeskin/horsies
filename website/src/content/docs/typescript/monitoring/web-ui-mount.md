@@ -17,7 +17,7 @@ The mount needs `access`. It has two forms:
 
 | `access` | Who gets in |
 |----------|-------------|
-| `WebAccess.checkedBy(rule)` | Your async rule answers for each read and each command: `"NO_ACCESS"` (the answer is 403), `"VIEW"`, or `"VIEW_AND_COMMAND"`. It gets the method, the path below the mount, and the headers with lower-case names. When the rule throws, the caller gets nothing: `handle` rejects with the error. Catch it in your server and answer 500, because an unhandled rejection can end a Node process. |
+| `WebAccess.checkedBy(rule)` | Your async rule answers for each read and each command with `ok(level)`: `"NO_ACCESS"` (the answer is 403), `"VIEW"`, or `"VIEW_AND_COMMAND"`. It gets the method, the path below the mount, and the headers with lower-case names. When the rule cannot decide, for example because a session store is down, it gives `err({ cause })`: the answer is 503 `ACCESS_RULE_FAILED`, the log gets the cause once, and the caller does not. An error that the rule throws is a defect of the rule, and the caller gets nothing: `handle` rejects with the error. Catch it in your server and answer 500, because an unhandled rejection can end a Node process. |
 | `WebAccess.openToEveryCaller({ hosts })` | Each caller that reaches the server. Use it for a server that checks its callers before the mount, or that only trusted callers reach. |
 
 - **`hosts` is the list of names under which the page is served**, such as `["ops.example.com"]` or `["localhost"]`, with no port. A request with another `Host`, or with none, gets 421 `HOST_NOT_SERVED`. Without this check, a page of another site in the browser of a person near the server can point its own name at the address of the server and read the web UI (DNS rebinding). A server that listens on `localhost` only needs the check too. Behind a proxy, list the name that the proxy puts in `Host`. `X-Forwarded-Host` is not read.
@@ -109,6 +109,7 @@ import {
   ok,
   Queue,
   Retention,
+  RunDeadline,
   type TaskResult,
   type WorkflowContext,
   type WorkflowResult,
@@ -156,7 +157,7 @@ function approveReportDeclaration(version: number) {
     input: h.object({ name: h.string() }),
     output: h.string(),
     execution: "SHARED_ASYNC",
-    deadline: Duration.hours(1),
+    deadline: RunDeadline.after(Duration.hours(1)),
     retention: Retention.days(1),
     signals: [APPROVAL],
     published: [STAGE],
@@ -189,7 +190,7 @@ export const reportBatch = defineGraph({
   input: h.object({ names: h.array(h.string()), seconds: h.int() }),
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: Retention.days(1),
 });
 
@@ -234,7 +235,7 @@ export const app = created.value;
 ```ts title="server.ts"
 import { timingSafeEqual } from "node:crypto";
 
-import { Perennial, WebAccess, type WebAccessLevel, type WebAccessRequest } from "perennial-engine";
+import { ok, type Ok, Perennial, WebAccess, type WebAccessLevel, type WebAccessRequest } from "perennial-engine";
 
 import { definitions } from "./tasks.ts";
 
@@ -260,11 +261,11 @@ if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems
 const app = created.value;
 
 /** An operator reads and gives commands, a viewer reads, and another caller gets nothing. */
-async function levelOf(request: WebAccessRequest): Promise<WebAccessLevel> {
+async function levelOf(request: WebAccessRequest): Promise<Ok<WebAccessLevel>> {
   const header = request.headers.get("authorization");
-  if (isHeader(header, OPERATOR_HEADER)) return "VIEW_AND_COMMAND";
-  if (isHeader(header, VIEW_HEADER)) return "VIEW";
-  return "NO_ACCESS";
+  if (isHeader(header, OPERATOR_HEADER)) return ok("VIEW_AND_COMMAND");
+  if (isHeader(header, VIEW_HEADER)) return ok("VIEW");
+  return ok("NO_ACCESS");
 }
 
 const webUi = app.ops.webUi({ access: WebAccess.checkedBy(levelOf), allowCommands: true });

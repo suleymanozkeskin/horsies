@@ -325,6 +325,22 @@ impl WebHandler {
         }
     }
 
+    /// The answer to a request whose access rule could not decide, in the place of
+    /// [`Self::handle`]: 503 `ACCESS_RULE_FAILED`. It holds no fact of a run, and nothing runs.
+    /// The log gets `cause` once, and the answer never.
+    pub fn answer_to_a_failed_rule(&self, cause: String) -> EntryFuture<'_, ResponseParts> {
+        Box::pin(async move {
+            let refused = ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ApiCode::AccessRuleFailed,
+                format!("the access rule of the web UI could not decide: {cause}"),
+            );
+            let mut answer = response_parts(refused.into_response()).await;
+            self.answer_headers.add_to(&mut answer.headers);
+            answer
+        })
+    }
+
     /// The headers of an answer that the host gives itself, without [`Self::handle`]: of a body
     /// that it does not read to its end, or of a method that is no HTTP token.
     pub fn headers_of_own_answers(&self) -> Vec<(HeaderName, HeaderValue)> {

@@ -31,6 +31,7 @@ import {
   ok,
   Queue,
   Retention,
+  RunDeadline,
   type TaskResult,
   type WorkflowContext,
   type WorkflowResult,
@@ -78,7 +79,7 @@ function approveReportDeclaration(version: number) {
     input: h.object({ name: h.string() }),
     output: h.string(),
     execution: "SHARED_ASYNC",
-    deadline: Duration.hours(1),
+    deadline: RunDeadline.after(Duration.hours(1)),
     retention: Retention.days(1),
     signals: [APPROVAL],
     published: [STAGE],
@@ -111,7 +112,7 @@ export const reportBatch = defineGraph({
   input: h.object({ names: h.array(h.string()), seconds: h.int() }),
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: Retention.days(1),
 });
 
@@ -279,9 +280,9 @@ The feed holds the events of every run in the order of the transactions. A reade
 - `feed.unregister(name)` removes the reader.
 - `feed.currentPosition()` reads the end of the feed.
 
-A reader that saves the position of its last event and restarts from it loses no event and sees none twice. A reader that is behind by more than `maxLag` gets `FEED_GAP` from `read`. The check `FEED_READER_LAG` of `app.ops.health()` warns before that.
+A reader that saves the position of its last event and restarts from it loses no event and sees none twice. A reader that is behind by more than `maxLag` gets `NOT_READ` with the reason `FEED_GAP` from `feed.acknowledgeAndRead`. The check `FEED_READER_LAG` of `app.ops.health()` warns before that.
 
-`read` returns `FEED_WINDOW` (with `events` and `lastPosition`), `FEED_EMPTY`, `NOT_READ` or `MAYBE_ACKNOWLEDGED`. The event kinds are listed on [Event Handlers](/perennial/typescript/monitoring/event-handlers/).
+`feed.acknowledgeAndRead` returns `FEED_WINDOW` (with `events` and `lastPosition`), `FEED_EMPTY`, `NOT_READ` or `MAYBE_ACKNOWLEDGED`. The event kinds are listed on [Event Handlers](/perennial/typescript/monitoring/event-handlers/).
 
 ## Operator Commands
 
@@ -296,7 +297,7 @@ A command takes the run and a `reason` text (1 to 1,024 bytes). The reason is st
 | `app.fail(workflowRun, { reason, runningSteps })` | Workflow run | Ends the run `FAILED` and cancels its open steps. |
 | `app.unblock(workflowRun, { reason, quarantine })` | Workflow run | Lets a quarantined run go on after its cause is fixed. `quarantine` is its current `QuarantineId`. |
 | `app.requestEnd(durableRun, { reason, window })` | Durable run | Delivers the end request once. A run still open after `window` ends cancelled. A graph takes no end request. |
-| `app.moveToVersion(durableRun, { reason, version })` | Durable run | Moves an open run to another registered version. The next wake-up checks the move by replay. A quarantined run has no wake-up until you unblock it: move it first, then call `app.unblock`. |
+| `app.moveToVersion(durableRun, { reason, version })` | Durable run | Moves an open run to another registered version. The next wake-up checks the move by replay. A run quarantined while it ran or while it was paused has no wake-up until you unblock it: move it first, then call `app.unblock`. A run quarantined while ending (`QUARANTINED_WHILE_ENDING`) takes no move: the move gives `NOT_APPLIED` with `COMMAND_NOT_ALLOWED_IN_STATE`. |
 | `app.queues.pause(name, { reason })`, `app.queues.resume(name, { reason })` | Queue | No new claims from the queue. Running attempts go on. |
 | `app.tasks.runAlone(name, { reason })`, `app.tasks.shareAgain(name, { reason })` | Task | Each new attempt of the task runs alone, or shares a child process again. `app.tasks.state(name)` reads it. |
 | `app.limits.setMaxOpen(name, { reason, maxOpen })` | Run limit | Changes the live bound. |

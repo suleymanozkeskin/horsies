@@ -80,7 +80,7 @@ def _flow(name: str, deadline: timedelta) -> perennial.DurableFunction[RefIn, Re
         name,
         version=1,
         execution=perennial.Execution.SHARED,
-        deadline=deadline,
+        deadline=perennial.RunDeadline.after(deadline),
         retention=REGISTERED_RETENTION,
     )(body)
 

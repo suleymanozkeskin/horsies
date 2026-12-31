@@ -48,7 +48,7 @@ async def rollup_step(attempt: AsyncAttempt, input: RollupInput) -> TaskResult[i
     "nightly_rollup",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     check_inputs=(RollupInput(day_offset=0),),
 )
 def nightly_rollup(g: GraphBuilder, input: RollupInput) -> GraphEnd[int]:
@@ -389,10 +389,10 @@ Each call takes a `reason` of 1 to 1,024 bytes. An empty or a longer reason is r
 | `schedules.fire(name, *, fire_time, reason)` | `Fired(run, fire_time)`, `AlreadyFired(run, fire_time)`, `NotFired`, `MaybeFired`. |
 
 - `create` compares the target, the input, the pattern, the time zone, `catch_up`, the retention, `priority` and `start_within` with the stored schedule. All the same gives `ScheduleAlreadyCreated`; its `next_fire_at` is `None` while the schedule is paused. A difference, or a code schedule with the name, gives `ScheduleNameTaken`. Both write nothing.
-- `fire_time` must be a fire time of the pattern in the time zone of the schedule, with a time zone of its own. Any other time gives `NOT_A_FIRE_TIME_OF_PATTERN`.
-- `fire` for a fire time that the scheduler fired already gives `AlreadyFired` with the same run.
+- `fire_time` must be a fire time of the pattern in the time zone of the schedule, with a time zone of its own. A `fire_time` with no time zone gives `TIME_ZONE_MISSING`. A time that is not a fire time of the pattern gives `NOT_A_FIRE_TIME_OF_PATTERN`.
+- `fire` for a fire time that the scheduler fired already gives `AlreadyFired` with the same run, with the same target, the same input and the same run options (priority, `start_within`, retention), while that run is stored. A difference gives `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`.
 - The target of a data schedule must be registered in the database by a worker that has started. A target that no worker registered gives `SCHEDULE_TARGET_NOT_REGISTERED`.
-- A refused fire by hand gives `NotFired` with `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`, `RUN_LIMIT_FULL` or `ID_RANGE_CLOSED` (retention deletes the day of the fire time, or deleted it), and `TransientError` `ID_RANGE_NOT_OPEN` while the id range of the fire time is not provisioned yet. The refusal writes no fire record, so the scheduler can still fire that fire time.
+- A refused fire by hand gives `NotFired` with `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`, `RUN_LIMIT_FULL` or `ID_RANGE_CLOSED` (the day of the fire time has no storage: retention deletes it or deleted it, or the worker could not make it), and `TransientError` `ID_RANGE_NOT_OPEN` while the id range of the fire time is not provisioned yet. The refusal writes no fire record, so the scheduler can still fire that fire time.
 
 ## Closed Codes
 
@@ -411,10 +411,10 @@ Each call takes a `reason` of 1 to 1,024 bytes. An empty or a longer reason is r
 | `app.serve()` | `SCHEDULE_NAME_OWNED_BY_OTHER_SET` | Another schedule set has the name. Rename the schedule, or deploy the other set without it first. |
 | `app.serve()` | `VALUE_OVER_REGISTERED_LIMIT` | The value codec made the stored input of a code schedule larger than the stored value limit. Make the input smaller, or raise the limit. |
 | `schedules.change`, `schedules.remove` | `SCHEDULE_OWNED_BY_CODE` | The schedule is a code schedule. Change the definition and deploy. |
-| `schedules.*` | `SCHEDULE_WAS_REMOVED` | The schedule existed and is removed. |
+| `schedules.*` except `create` | `SCHEDULE_WAS_REMOVED` | The schedule existed and is removed. `create` with the name of a removed schedule makes a new schedule. |
 | `schedules.fire` | `NOT_A_FIRE_TIME_OF_PATTERN` | `fire_time` is not a fire time of the pattern. |
 | `pattern.fire_times` | `WINDOW_ENDS_BEFORE_START` | `end` is before `start`. |
 | Scheduled fire (refused fire row) | `LIMIT_KEY_INVALID` | The run limit of the target has a key (`per_key`), and the stored schedule input lacks the key field or holds a key text that is not in its canonical form. The fire row is recorded and the schedule advances. |
-| Scheduled fire (refused fire row) | `STORED_INPUT_UNREADABLE` | The stored schedule input cannot be read (codec decode refused, invalid UTF-8, invalid strict JSON, or not a JSON object). The fire row is recorded and the schedule advances. |
+| Scheduled fire (refused fire row) | `STORED_INPUT_UNREADABLE` | The target has a run limit keyed by an input field (`per_key`), and the stored schedule input cannot be read to get the key (codec decode refused, invalid UTF-8, invalid strict JSON, or not a JSON object). The fire row is recorded and the schedule advances. |
 | Scheduled fire (refused fire row) | `TARGET_IS_NOT_A_QUEUED_TASK` | A later deploy made the target task a database step task. Remove the schedule, or give it a queued task. The fire row is recorded and the schedule advances. |
-| Scheduled fire (refused fire row) | `ID_RANGE_CLOSED` | Retention deletes the day of the fire time, or deleted it. See [After Downtime](/perennial/scheduling/scheduler-overview/#after-downtime-catch_up). The fire row is recorded and the schedule advances. |
+| Scheduled fire (refused fire row) | `ID_RANGE_CLOSED` | The day of the fire time has no storage: retention deletes it or deleted it, or the worker could not make it (the failure is logged). See [After Downtime](/perennial/scheduling/scheduler-overview/#after-downtime-catch_up). The fire row is recorded and the schedule advances. |

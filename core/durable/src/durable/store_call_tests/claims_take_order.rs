@@ -100,7 +100,11 @@ async fn due_wake_ups(
         }
     }
     let request = ClaimWakeUpsRequest {
-        worker_id: h.ids.worker_id,
+        registration: perennial_core_store::test_support::registries::registration_of(
+            &h.pool,
+            h.ids.worker_id,
+        )
+        .await,
         routes: routes
             .into_iter()
             .map(
@@ -148,5 +152,46 @@ async fn wake_ups_of_several_workflows_are_taken_by_due_time_and_leave_the_rest_
     let (request, due) = due_wake_ups(&h, DUE_IN_EACH_ROUTE).await;
     let pass = WakeUpsPass { request: &request };
     assert_order_and_locks!(&h.pool, pass, &due, workflow_run_id);
+    h.teardown().await;
+}
+
+/// A failover lost the registration of a worker, and the new primary gave its number to
+/// another process. No form of the take gives the worker a wake-up, and the other process
+/// gets the due ones.
+#[tokio::test]
+async fn a_lost_registration_takes_no_wake_up_under_its_reissued_number() {
+    let h = GraphTestHarness::default_harness().await;
+    let (of_the_other, due) = due_wake_ups(&h, 1).await;
+    let mut of_the_lost_one = of_the_other.clone();
+    of_the_lost_one.registration.booted_at -= std::time::Duration::from_micros(1);
+    let pass = WakeUpsPass {
+        request: &of_the_lost_one,
+    };
+    let deadline = h.pool.worker_parent_work_deadline();
+    for form in FORMS {
+        let bindings = bindings(form, &pass.routes());
+        let mut conn = connection(&h.pool).await;
+        let mut tx = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .expect("begin");
+        let (statement, bound) = pass.bound(&bindings);
+        let rows = query_in(&mut tx, StatementLog::Off, &bound, deadline)
+            .await
+            .expect("the take");
+        let taken = pass.decode(statement, &rows).expect("the taken rows");
+        assert!(!taken.flags.worker_found, "{form:?}: it is another worker");
+        assert!(taken.claimed.is_empty(), "{form:?}: {:?}", taken.claimed);
+        tx.commit(deadline).await.expect("commit");
+    }
+
+    let claimed = perennial_core_store::broker::claims::claim_wake_ups(
+        &h.pool,
+        StatementLog::Off,
+        &of_the_other,
+    )
+    .await
+    .expect("the claim of the other process");
+    assert_eq!(claimed.claimed.len(), due.len().min(TAKEN_AT_ONCE));
     h.teardown().await;
 }

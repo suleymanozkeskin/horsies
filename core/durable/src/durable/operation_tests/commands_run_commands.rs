@@ -64,6 +64,7 @@ use perennial_core_store::broker::wire_forms::commands_types::VersionNumber;
 use perennial_core_store::broker::workflow_reads::WorkflowAbsenceReason;
 use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use perennial_core_store::history::identity::uuid7::{mint_task_id, mint_workflow_id};
+use perennial_core_store::history::reads::TaskAbsenceReason;
 use perennial_core_store::test_support::sql;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_store::workflow_engine::lifecycle::{CommandError, CommandRefusal};
@@ -979,6 +980,23 @@ fn every_outcome_of_a_task_run_cancel_is_what_it_did_or_the_refusal_it_is() {
         refused(CancelTaskRunOutcome::RequestRecordLostToRetention { deleted_below: at }),
         RefusalKind::OutcomeUnknowable { .. }
     ));
+    for (reason, kind) in [
+        (TaskAbsenceReason::RunNotFound, RefusalKind::RunNotFound),
+        (
+            TaskAbsenceReason::RunDroppedByRetention,
+            RefusalKind::RunDroppedByRetention,
+        ),
+        (
+            TaskAbsenceReason::RunDroppedOutsideRetention,
+            RefusalKind::RunDroppedOutsideRetention,
+        ),
+        (
+            TaskAbsenceReason::RunNotFoundMayStillCommit,
+            RefusalKind::RunNotFoundMayStillCommit,
+        ),
+    ] {
+        assert_eq!(refused(CancelTaskRunOutcome::TaskAbsent { reason }), kind);
+    }
 }
 
 #[test]

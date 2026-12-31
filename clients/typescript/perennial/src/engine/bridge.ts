@@ -599,6 +599,8 @@ export interface NativeCoreWebHandler {
   headersOfOwnAnswers(): NativeEnvelope<ReadonlyArray<NativeWebHeader>>;
   pathBelowMount(path: string, basePath: string): NativeEnvelope<string>;
   routeAccess(method: string, path: string): NativeEnvelope<NativeRouteAccess>;
+  /** The answer to a request whose access rule could not decide. The log gets `cause`. */
+  answerToAFailedRule(cause: string): Promise<NativeEnvelope<NativeWebResponse>>;
   handle(request: NativeWebRequest): Promise<NativeEnvelope<NativeWebResponse>>;
 }
 

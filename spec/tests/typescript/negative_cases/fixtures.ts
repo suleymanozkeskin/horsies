@@ -19,6 +19,7 @@ import {
   Retention,
   Retry,
   PlaceReuseDelay,
+  RunDeadline,
   RunLimit,
 } from "perennial-engine";
 
@@ -123,7 +124,7 @@ export const order = defineDurableFunction({
   errors: [Rejected],
   execution: "SHARED_ASYNC",
   queue: QUEUE,
-  deadline: Duration.days(7),
+  deadline: RunDeadline.after(Duration.days(7)),
   retention: Retention.days(90),
   signals: [Approval, Ping],
   published: [STAGE],
@@ -151,7 +152,7 @@ export const batch = defineGraph({
   output: summary,
   execution: "SHARED_ASYNC",
   queue: QUEUE,
-  deadline: Duration.days(1),
+  deadline: RunDeadline.after(Duration.days(1)),
   retention: Retention.days(30),
   runLimit: PER_TENANT_WAIT.perKey({ field: "tenantId" }),
 });
@@ -203,7 +204,7 @@ export const refund = defineDurableFunction({
   output: receipt,
   execution: "SHARED_THREAD",
   queue: QUEUE,
-  deadline: Duration.days(1),
+  deadline: RunDeadline.after(Duration.days(1)),
   retention: Retention.days(30),
   patches: [NEW_PRICING],
   maxStepsPerSegment: 500,
@@ -219,7 +220,7 @@ export const auditOrderEnd = defineGraph({
   output: summary,
   execution: "SHARED_ASYNC",
   queue: QUEUE,
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: Retention.days(7),
 });
 
@@ -231,7 +232,7 @@ export const approvalGraph = defineGraph({
   output: summary,
   execution: "SHARED_ASYNC",
   queue: QUEUE,
-  deadline: Duration.days(1),
+  deadline: RunDeadline.after(Duration.days(1)),
   retention: Retention.days(7),
   signals: [Ping, KeyedPing],
   published: [PROGRESS],
@@ -247,7 +248,7 @@ export const auditedOrder = defineDurableFunction({
   errors: [Rejected],
   execution: "SHARED_ASYNC",
   queue: QUEUE,
-  deadline: Duration.days(1),
+  deadline: RunDeadline.after(Duration.days(1)),
   retention: Retention.days(30),
   endHooks: [EndHook.workflow(auditOrderEnd)],
 });

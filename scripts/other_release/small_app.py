@@ -1,4 +1,5 @@
-"""The app of the test with two releases. Both releases run it, so it uses only what 0.9.0 has.
+"""The app of the test with two releases. Both releases run it, so it uses only what 0.9.0 has, and gives the
+deadline of a workflow in the form of the release that runs it.
 
 `perennial worker small_app:app` serves it. As a program it does one thing and prints one JSON value:
 
@@ -19,7 +20,9 @@ from typing import Any, Final
 import perennial
 
 BODY_TIMEOUT: Final = timedelta(seconds=30)
-DEADLINE: Final = timedelta(minutes=5)
+_DEADLINE_LENGTH: Final = timedelta(minutes=5)
+# SAFETY: 0.9.0 takes the length itself; a later release takes a `RunDeadline`, which 0.9.0 does not have.
+DEADLINE: Final[Any] = perennial.RunDeadline.after(_DEADLINE_LENGTH) if hasattr(perennial, 'RunDeadline') else _DEADLINE_LENGTH
 END_BOUND: Final = timedelta(seconds=60)
 
 

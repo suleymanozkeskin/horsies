@@ -3,6 +3,7 @@
 from . import sets as sets
 
 from ._app import (
+    AccessRuleFailed as AccessRuleFailed,
     AppDatabase as AppDatabase,
     AsgiApp as AsgiApp,
     AsyncCallerTransaction as AsyncCallerTransaction,
@@ -175,6 +176,7 @@ from ._definitions import (
     Queue as Queue,
     Retention as Retention,
     Retry as Retry,
+    RunDeadline as RunDeadline,
     RunLimit as RunLimit,
     SUPPORTED_EXECUTION_KINDS as SUPPORTED_EXECUTION_KINDS,
     Schedule as Schedule,

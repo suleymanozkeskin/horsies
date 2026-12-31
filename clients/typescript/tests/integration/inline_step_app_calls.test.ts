@@ -10,6 +10,7 @@ import {
   Duration,
   Retention,
   Retry,
+  RunDeadline,
   TaskRunId,
   TestRuntime,
   defineDurableFunction,
@@ -51,7 +52,7 @@ const Flow = defineDurableFunction({
   input: h.string(),
   output: SentByStep,
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
   otherTargets: [SendAndRead],
 });

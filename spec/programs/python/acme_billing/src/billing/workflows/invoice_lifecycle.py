@@ -65,7 +65,7 @@ CHARGE_NOTICE = timedelta(days=2)
     "invoice_lifecycle",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(days=7),
+    deadline=perennial.RunDeadline.after(timedelta(days=7)),
     queue=WORKFLOWS,
     retention=Retention.days(90),
     signals=(FinanceApproval,),
