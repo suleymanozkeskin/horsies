@@ -2130,8 +2130,13 @@ async fn classify_unbegun(
     }
 
     // Each item is settled by a statement of its own, and an attempt that was sent alone also
-    // locks the row of its task name. Several of them take these rows first, in one order.
-    if live_by_id.values().filter(|row| row.was_sent_alone).count() > 1 {
+    // locks the row of its task name. Lock all entries and task names upfront whenever 2+ live
+    // items include at least one sent-alone attempt so no later iteration locks another queue
+    // row while holding a task-name lock.
+    if classify_needs_prelock(
+        live_by_id.len(),
+        live_by_id.values().any(|row| row.was_sent_alone),
+    ) {
         lock_entries_of_several_ends(tx, log, &rem_ids, deadline).await?;
     }
     for item in remaining {
@@ -3328,6 +3333,12 @@ pub async fn poll_attempt_stop_states(
     Ok(out)
 }
 
+/// Whether `classify_unbegun` must lock queue entries and task names upfront to preserve the
+/// documented lock order (`perennial_attempt_queue` before `perennial_task_names`). Pure.
+fn classify_needs_prelock(live_count: usize, any_sent_alone: bool) -> bool {
+    live_count > 1 && any_sent_alone
+}
+
 #[cfg(test)]
 mod stop_cause_tests {
     use super::*;
@@ -3414,5 +3425,15 @@ mod stop_cause_tests {
         );
         // Only the returned Vec<SeatEndCode> allocates (1 alloc vs 3 before).
         assert_eq!(allocs, 1, "expected 1 alloc (output Vec), got {allocs}");
+    }
+
+    #[test]
+    fn classify_needs_prelock_whenever_multiple_live_items_include_one_sent_alone() {
+        assert!(!classify_needs_prelock(0, false));
+        assert!(!classify_needs_prelock(1, false));
+        assert!(!classify_needs_prelock(1, true));
+        assert!(!classify_needs_prelock(2, false));
+        assert!(classify_needs_prelock(2, true));
+        assert!(classify_needs_prelock(5, true));
     }
 }
