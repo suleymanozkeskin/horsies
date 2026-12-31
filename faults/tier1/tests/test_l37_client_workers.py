@@ -60,6 +60,7 @@ from faults.tier1.harness.db import (
     truncate_all,
     wait_postgres,
 )
+from faults.tier1.harness.docker_ctl import ChildProcState, is_child_running
 from faults.tier1.harness.invariants import (
     ExitExpectation,
     check_client_db_invariants,
@@ -1545,7 +1546,7 @@ async def _execute_client_l5_row(env: FaultEnv, client: L37Client, *, row_id: st
         t_sigcont = t_sigstop
         parent_state_stopped: str | None = None
         parent_state_before_child_release: str | None = None
-        child_states_while_stopped: dict[str, str | None] = {}
+        child_states_while_stopped: dict[str, ChildProcState] = {}
         attempt1_finished: dict[str, bool] = {s.case_id: False for s in subcases}
         attempt1_resumed: dict[str, bool] = {s.case_id: False for s in subcases}
         pre_sigcont_details: dict[str, dict[str, Any]] = {}
@@ -1563,13 +1564,13 @@ async def _execute_client_l5_row(env: FaultEnv, client: L37Client, *, row_id: st
 
                 parent_state_stopped = env.docker.proc_state(spec.worker_service, parent_pid)
                 for sub in subcases:
-                    child_states_while_stopped[sub.case_id] = env.docker.proc_state(
+                    child_states_while_stopped[sub.case_id] = env.docker.sample_proc_state(
                         spec.worker_service,
                         child_pids[sub.case_id],
                     )
 
                 sigstop_active = parent_state_stopped == 'T' and all(
-                    child_states_while_stopped[s.case_id] not in (None, 'T')
+                    is_child_running(child_states_while_stopped[s.case_id])
                     for s in subcases
                 )
                 if sigstop_active:
@@ -1715,6 +1716,10 @@ async def _execute_client_l5_row(env: FaultEnv, client: L37Client, *, row_id: st
                 and int(entered2['fencing_token']) > int(entered1['fencing_token'])
             )
 
+            child_state = child_states_while_stopped.get(
+                sub.case_id,
+                ChildProcState.NOT_SAMPLED,
+            )
             subcase_metrics.append(
                 {
                     'case_id': sub.case_id,
@@ -1733,7 +1738,7 @@ async def _execute_client_l5_row(env: FaultEnv, client: L37Client, *, row_id: st
                     'attempt2_token_strictly_greater': (
                         attempt2_token_strictly_greater if attempt2_entry_seen else None
                     ),
-                    'child_state_while_parent_stopped': child_states_while_stopped.get(sub.case_id),
+                    'child_state_while_parent_stopped': child_state.value,
                     'status': str(pre_detail['status']),
                     'error_code': pre_detail['error_code'],
                     'attempts': attempt_nums,
@@ -1753,9 +1758,7 @@ async def _execute_client_l5_row(env: FaultEnv, client: L37Client, *, row_id: st
                     execution_mode=sub.execution_mode,
                     retryable=sub.retryable,
                     mode_proven=mode_proven,
-                    child_running_while_stopped=(
-                        child_states_while_stopped.get(sub.case_id) not in (None, 'T')
-                    ),
+                    child_running_while_stopped=is_child_running(child_state),
                     attempt2_entry_seen=attempt2_entry_seen,
                     attempt2_distinct_host=attempt2_distinct_host,
                     attempt2_token_strictly_greater=attempt2_token_strictly_greater,
