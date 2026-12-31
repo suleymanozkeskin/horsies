@@ -116,6 +116,10 @@ marked **Breaking** below.
   crate awaits, so that its body is compiled in one crate only.
 
 ### Changed
+- **A wait for an ended task run reads the database twice, however many retention
+  periods the app has.** It looks first in the retention class that held the last ended
+  run of the same task. Before, it looked through the classes one after the other, with
+  one read for each.
 - **Breaking: TypeScript: a durable body cannot hide a call that the client refuses.** A `ctx`
   call with an unknown option, with a length that has a part below one microsecond, or with
   another argument that it does not take quarantines the run with `WORKFLOW_CODE_RAISED`,

@@ -34,16 +34,21 @@ async fn a_typed_wait_on_a_live_run_stays_within_its_ceiling() {
     within("typed wait, live run", count, TYPED_WAIT_LIVE);
 }
 
+/// The count does not grow with the classes: a wait looks first in the class of the last
+/// ended run of the task.
 #[tokio::test]
-async fn a_typed_wait_on_an_ended_run_stays_within_its_ceiling() {
+async fn a_typed_wait_on_an_ended_run_stays_within_its_ceiling_in_every_class() {
     let fx = TaskSendFixture::new().await;
-    let on = connect_plain(fx.pool.url()).await;
-    let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
-    let warm = send_item(&fx, &item).await;
-    let _ = fx.end_task_run_completed(warm, fx.period_14d_class).await;
-    let _warm = counted_call(&on, typed_task_wait(TaskRunId::new(warm), "plain_task")).await;
-    let run = send_item(&fx, &item).await;
-    let _ = fx.end_task_run_completed(run, fx.period_14d_class).await;
-    let (count, _) = counted_call(&on, typed_task_wait(TaskRunId::new(run), "plain_task")).await;
-    within("typed wait, ended run", count, TYPED_WAIT_ENDED);
+    for class in [fx.period_14d_class, fx.period_30d_class, fx.forever_class] {
+        let on = connect_plain(fx.pool.url()).await;
+        let item = TaskSendItem::new("plain_task", class, b"{}".to_vec());
+        let warm = send_item(&fx, &item).await;
+        let _ = fx.end_task_run_completed(warm, class).await;
+        let _warm = counted_call(&on, typed_task_wait(TaskRunId::new(warm), "plain_task")).await;
+        let run = send_item(&fx, &item).await;
+        let _ = fx.end_task_run_completed(run, class).await;
+        let wait = typed_task_wait(TaskRunId::new(run), "plain_task");
+        let (count, _) = counted_call(&on, wait).await;
+        within("typed wait, ended run", count, TYPED_WAIT_ENDED);
+    }
 }
