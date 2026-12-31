@@ -1323,6 +1323,7 @@ pub async fn task_placement(app: &Client) {
         }) => {
             match cause {
                 RunsAloneCause::CrashedAlone { run_id }
+                | RunsAloneCause::PassedMemoryLimitAlone { run_id }
                 | RunsAloneCause::BlockedEventLoop { run_id }
                 | RunsAloneCause::Stuck { run_id } => read(run_id),
                 RunsAloneCause::SetByOperator { reason } => read(reason),

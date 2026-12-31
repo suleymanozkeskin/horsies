@@ -1689,9 +1689,7 @@ mod tests {
     #[test]
     fn a_memory_limit_alone_in_a_fresh_child_blames_its_occupant_with_its_own_end() {
         let memory = ExitFacts::new(ChildProcessExitKind::ExitCode, Some(81)).unwrap();
-        let passed = ChildExitTrigger::MemoryLimitPassed {
-            exit_facts: memory,
-        };
+        let passed = ChildExitTrigger::MemoryLimitPassed { exit_facts: memory };
         let lone = classify_child_exit(
             ExecutionMode::SharedThread,
             0,
@@ -1717,7 +1715,10 @@ mod tests {
             ExecutionMode::SharedThread,
             0,
             passed,
-            &[sample_occ(1, 10, "grows", 0), sample_occ(2, 11, "beside", 0)],
+            &[
+                sample_occ(1, 10, "grows", 0),
+                sample_occ(2, 11, "beside", 0),
+            ],
         );
         for verdict in &shared.verdicts {
             assert_eq!(verdict.seat_end, SeatEndCode::LostWithSharedChildProcess);

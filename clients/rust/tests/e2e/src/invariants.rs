@@ -1626,6 +1626,7 @@ pub fn is_wake_up_loss(code: WakeUpEndCode) -> bool {
         | WakeUpEndCode::NewSegment
         | WakeUpEndCode::WorkerShutdownDrainBound => false,
         WakeUpEndCode::CrashedAloneInFreshChildProcess
+        | WakeUpEndCode::MemoryLimitAloneInFreshChildProcess
         | WakeUpEndCode::TimeLimitAloneInOwnCode
         | WakeUpEndCode::WorkerLost
         | WakeUpEndCode::NotHeldByWorker
@@ -1657,6 +1658,9 @@ pub fn attempt_code_for_wake_up(code: WakeUpEndCode) -> Option<BuiltInCode> {
         }
         WakeUpEndCode::CrashedAloneInFreshChildProcess => {
             Some(BuiltInCode::AttemptCrashedItsChildProcess)
+        }
+        WakeUpEndCode::MemoryLimitAloneInFreshChildProcess => {
+            Some(BuiltInCode::AttemptPassedChildMemoryLimit)
         }
         WakeUpEndCode::KilledAsNeighbourOfBlockedLoop => Some(BuiltInCode::NeighbourBlockedLoop),
         WakeUpEndCode::BlockedSharedEventLoop => Some(BuiltInCode::TaskBlockedEventLoop),
