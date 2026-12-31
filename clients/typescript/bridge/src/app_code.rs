@@ -8,9 +8,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use napi::bindgen_prelude::{
-    check_status, sys, BigInt, FnArgs, Function, Object, ToNapiValue, Uint8Array,
-};
+use napi::bindgen_prelude::{BigInt, FnArgs, Function, Uint8Array};
 use napi_derive::napi;
 use perennial_core::catalog::BuiltInCode;
 use perennial_core::client::{AttemptHandle, ClientFamily};
@@ -128,6 +126,7 @@ pub struct NativeBodyPlace {
 }
 
 /// Argument passed to JS for a task body or stand-in invocation (Rust -> JS only).
+#[napi(object, object_from_js = false)]
 pub struct NativeTaskInvocation {
     pub task_name: String,
     pub attempt: CoreAttempt,
@@ -135,40 +134,13 @@ pub struct NativeTaskInvocation {
     pub place: NativeBodyPlace,
 }
 
-impl ToNapiValue for NativeTaskInvocation {
-    unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> napi::Result<sys::napi_value> {
-        let mut raw = std::ptr::null_mut();
-        // SAFETY: `env` is the live JS thread environment from napi-rs.
-        check_status!(unsafe { sys::napi_create_object(env, &mut raw) })?;
-        let mut obj = Object::from_raw(env, raw);
-        obj.set("taskName", val.task_name)?;
-        obj.set("attempt", val.attempt)?;
-        obj.set("input", val.input)?;
-        obj.set("place", val.place)?;
-        Ok(raw)
-    }
-}
-
 /// Argument passed to JS for a database step body or stand-in invocation (Rust -> JS only).
+#[napi(object, object_from_js = false)]
 pub struct NativeDbStepInvocation {
     pub task_name: String,
     pub tx: CoreStepTx,
     pub input: Uint8Array,
     pub place: NativeBodyPlace,
-}
-
-impl ToNapiValue for NativeDbStepInvocation {
-    unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> napi::Result<sys::napi_value> {
-        let mut raw = std::ptr::null_mut();
-        // SAFETY: `env` is the live JS thread environment from napi-rs.
-        check_status!(unsafe { sys::napi_create_object(env, &mut raw) })?;
-        let mut obj = Object::from_raw(env, raw);
-        obj.set("taskName", val.task_name)?;
-        obj.set("tx", val.tx)?;
-        obj.set("input", val.input)?;
-        obj.set("place", val.place)?;
-        Ok(raw)
-    }
 }
 
 /// Answer settled by JS for a task body, database step, or stand-in.
@@ -193,25 +165,12 @@ pub struct NativeTaskAnswer {
 }
 
 /// Argument passed to JS for a durable function wake-up (Rust -> JS only).
+#[napi(object, object_from_js = false)]
 pub struct NativeDurableInvocation {
     pub workflow_name: String,
     pub version: i32,
     pub context: CoreDurableContext,
     pub place: NativeBodyPlace,
-}
-
-impl ToNapiValue for NativeDurableInvocation {
-    unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> napi::Result<sys::napi_value> {
-        let mut raw = std::ptr::null_mut();
-        // SAFETY: `env` is the live JS thread environment from napi-rs.
-        check_status!(unsafe { sys::napi_create_object(env, &mut raw) })?;
-        let mut obj = Object::from_raw(env, raw);
-        obj.set("workflowName", val.workflow_name)?;
-        obj.set("version", val.version)?;
-        obj.set("context", val.context)?;
-        obj.set("place", val.place)?;
-        Ok(raw)
-    }
 }
 
 /// Answer settled by JS for a durable function wake-up.

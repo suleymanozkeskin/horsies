@@ -2,9 +2,7 @@
 
 use std::sync::Arc;
 
-use napi::bindgen_prelude::{
-    check_status, sys, BigInt, FnArgs, Function, Object, ToNapiValue, Uint8Array,
-};
+use napi::bindgen_prelude::{BigInt, FnArgs, Function, Object, Uint8Array};
 use napi::Env;
 use napi_derive::napi;
 use perennial_core::catalog::CodeEnum;
@@ -42,27 +40,13 @@ use crate::wire::{
 };
 
 /// Outcome of `createTestRuntime` (Rust -> JS only).
+#[napi(object, object_from_js = false, use_nullable = true)]
 pub struct NativeTestRuntimeCreateOutcome {
     pub ok: bool,
     pub runtime: Option<CoreTestRuntime>,
     pub kind: Option<String>,
     pub problems: Option<Vec<NativeCheckProblem>>,
     pub refusal_meta: Option<Uint8Array>,
-}
-
-impl ToNapiValue for NativeTestRuntimeCreateOutcome {
-    unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> napi::Result<sys::napi_value> {
-        let mut raw = std::ptr::null_mut();
-        // SAFETY: `env` is the live JS thread environment from napi-rs.
-        check_status!(unsafe { sys::napi_create_object(env, &mut raw) })?;
-        let mut obj = Object::from_raw(env, raw);
-        obj.set("ok", val.ok)?;
-        obj.set("runtime", val.runtime)?;
-        obj.set("kind", val.kind)?;
-        obj.set("problems", val.problems)?;
-        obj.set("refusalMeta", val.refusal_meta)?;
-        Ok(raw)
-    }
 }
 
 #[napi(object)]
