@@ -128,7 +128,9 @@ mod unfit_body_tests;
 use perennial_core_durable::host::running_body::{run_work, wake_up_body_scope};
 
 use crate::worker::executor::protocol::RunWorkflow;
-pub use args::{child_mode, ChildArgs, ChildArgsError, ChildMode, CHILD_MODE_ARGUMENT};
+pub use args::{
+    child_mode, report_boot_failure_on, ChildArgs, ChildArgsError, ChildMode, CHILD_MODE_ARGUMENT,
+};
 pub use body_scope::{
     BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodyScope, BodyScopeSource, BodySpans,
 };
