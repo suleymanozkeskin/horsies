@@ -131,11 +131,11 @@ An app that must not show a published value to every viewer refuses the viewer i
 
 ## Live Updates
 
-The page follows the event feed through `GET /api/events`. A mark in the top bar shows the state of the stream: `starting`, `live` or `retrying`. A change of a run refreshes the views that show it. You set no polling interval. Some facts have no event, so the page also reads them on fixed timers while it is visible: the workers and the health every 15 s, the detail of an open run every 2 s, and a list with an open run every 10 s. The stream carries ids, codes and positions only. It carries no input, output or reason text.
+The page follows the event feed through `GET /api/events`. A mark in the top bar shows the state of the stream: `starting`, `live` or `retrying`. A change of a run refreshes the views that show it. You set no polling interval. Some facts have no event, so the page also reads them on fixed timers while it is visible: the workers and the health every 15 s, the detail of an open run every 2 s, and a list with an open run every 10 s. While the stream is `retrying`, the page refreshes all feed-driven lists and counts every 10 s. The stream carries ids, codes and positions only. It carries no input, output or reason text.
 
 ## Commands
 
-A deployment turns commands on with `allow_commands=True` (TypeScript `allowCommands: true`, Rust `web_ui(access, true)`: see [Web UI Mount](/perennial/rust/monitoring/web-ui-mount/)). A command then runs only for a caller that `access` gives the level `VIEW_AND_COMMAND`. `WebAccess.open_to_every_caller` gives this level to every caller. With commands off, the page shows no command button and every command route answers 403. With commands on, each command asks for a reason, sends it, and shows the answer. A refused command shows its closed code and its cause. A command whose reply was lost shows that the outcome is unknown and that the same command can be sent again (see [The Same Call Again](/perennial/tasks/errors/#the-same-call-again)). See [Action Semantics](/perennial/monitoring/action-semantics/).
+A deployment turns commands on with `allow_commands=True` (TypeScript `allowCommands: true`, Rust `web_ui(access, true)`: see [Web UI Mount](/perennial/rust/monitoring/web-ui-mount/)). A command then runs only for a caller that `access` gives the level `VIEW_AND_COMMAND`. `WebAccess.open_to_every_caller` gives this level to every caller. With commands off, the page renders each command button as disabled (`aria-disabled`) with a hint explaining why commands are off, and every command route answers 403. With commands on, each command asks for a reason, sends it, and shows the answer. A refused command shows its closed code and its cause. A command whose reply was lost shows that the outcome is unknown and that the same command can be sent again (see [The Same Call Again](/perennial/tasks/errors/#the-same-call-again)). See [Action Semantics](/perennial/monitoring/action-semantics/).
 
 ## Refusals at the Start
 
@@ -148,6 +148,6 @@ The page stops before it shows any data when one of these holds. Each has its ow
 | Schema is newer than this build | The database was installed by a newer build whose schema does not admit this build. |
 | Schema is older than this build | The database was installed by an older build. |
 | Not authorized | The viewer has no access (a 403 from your own guard, or the access policy). |
-| Could not reach the web API | `/api/meta` answered a failure. The page shows its code and detail. |
+| Could not reach the web API | No HTTP answer came from `/api/meta` (network or transport failure). HTTP error answers from `/api/meta` show their own screen (for example `This host is not served`, `Your access could not be checked`, `The web API refused the read`, or `Another server answered with HTTP <status>`). |
 
 A data route answers the same causes with a 409 and a closed code, for example `DATABASE_SCHEMA_OBJECT_MISSING`.

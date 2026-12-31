@@ -30,7 +30,7 @@ The mount needs `access`. It has two forms:
 
 | `allowCommands` | Command routes (`POST /api/...`) |
 |-----------------|----------------------------------|
-| `false` | Answer 403 `NOT_AUTHORIZED`. The page shows no command button. |
+| `false` | Answer 403 `NOT_AUTHORIZED`. The page shows command buttons as disabled with a hint explaining why commands are off. |
 | `true` | Run for a caller of the level `"VIEW_AND_COMMAND"`, when the request has the header `X-Perennial-Intent: action`. Without the header the answer is 403 `INTENT_HEADER_MISSING`. |
 
 ## A First Look on Your Machine

@@ -103,7 +103,7 @@ marked **Breaking** below.
   `channel_binding=require`. The check can now exit with 7 where 0.9.0 gave 0, for
   example with the database in another container. A worker logs the same line
   before it connects. The default stays that of libpq: a URL with no `sslmode`
-  has `prefer`. The page Database Config has a new section, TLS.
+  has `prefer`. The shared page Database TLS and Rights has the TLS rules.
 - **The metric `perennial.recovery.runs.waiting_for_partition`.** A gauge of the
   runs whose timer passed and that a recovery pass could not settle, because a
   partition of the run is missing. Its label `step` is `task_deadlines` or
@@ -454,7 +454,7 @@ marked **Breaking** below.
   is one write now. In a pipe the system guarantees this for lines of up to 4,096 bytes
   (Linux).
 - **A function and a statement of Perennial name `pg_catalog` for each built-in
-  that another schema can take over.** 126 functions run with the search path of
+  that another schema can take over.** 130 functions run with the search path of
   the session that calls them. The statements that Perennial sends behind a transaction pooler,
   where it sets no search path, and those in the caller's own transaction, run
   with the search path of their connection. PostgreSQL takes a function or an

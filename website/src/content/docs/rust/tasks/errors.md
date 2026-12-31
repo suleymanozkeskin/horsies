@@ -47,7 +47,7 @@ The `PerennialError` derive and the required `#[perennial::task]` attribute are 
 - `#[perennial::task]` puts `#[deny(unused_must_use)]` on `run`, so a dropped outcome fails to compile. `let _ = outcome;` is the documented deliberate discard. Do not discard a `Maybe...`.
 - A declared error converts into `AttemptStop<E>`, not into a `Maybe...` reason. The compiler checks the error type of each call against the body's error type.
 
-A durable function body returns `Result<T, RunStop<E>>`. `RunStop` converts from the reason of a failed `ctx` call and from a declared error; a step with a declared error must be handled explicitly before `?`. `RunStop::ReturnedDeclaredError(error)` returns the declared error of a step or child as the outcome of the run: the run ends failed with `FailedOutcomeReturned`. See [Workflow API](/perennial/rust/concepts/workflows/workflow-api/).
+A durable function body returns `Result<T, RunStop<E>>`. `RunStop` converts from the reason of a failed `ctx` call and from a declared error; a step whose declared error differs from the error of the run must be handled explicitly before `?`. `RunStop::ReturnedDeclaredError(error)` returns the declared error of a step or child as the outcome of the run: the run ends failed with `FailedOutcomeReturned`. See [Workflow API](/perennial/rust/concepts/workflows/workflow-api/).
 
 A cancel, a fail or a passed deadline of the run is no error of a `ctx` call. The next `ctx` call that starts a step or records a value suspends the body, and the next wake-up applies the stop. When the wake-up also lost its claim, the call gives the lost claim first. The closure of `ctx.record` can run after such a stop, and its value is dropped.
 
@@ -63,7 +63,7 @@ A cancel, a fail or a passed deadline of the run is no error of a `ctx` call. Th
 - `RetryCondition::AfterCallChange`: the same call is refused again; change the call or its input.
 - `RetryCondition::AfterDeploymentChange`: the same call can work after a deployment change (registration, grant, schema, setting or build).
 - `RetryCondition::AfterTargetStateChange`: nothing was written; the state of the target refuses the call now, and the same call can work after the state changes.
-- `RetryCondition::ReconcileByIds`: only `app.repeat` and `app.held_answer` give it (`OutcomeUnknowable`): retention removed the record of the first call, so no call can tell whether it committed. Read the runs that its `run_ids` names.
+- `RetryCondition::ReconcileByIds`: `app.repeat`, `app.held_answer`, and a repeated command whose record retention removed give it (`OutcomeUnknowable`): retention removed the record of the first call, so no call can tell whether it committed. Read the runs that `run_ids` names (empty for a command that names no run; read the state of its target).
 - `RetryCondition::AfterCallerTransactionRestart`: the caller transaction can only roll back; run the whole transaction again.
 
 Built-in codes are the variants of `BuiltInCode`; the full code catalog is `ReasonCode`. Examples of built-in codes are `UNHANDLED_EXCEPTION`, `TASK_TIMEOUT`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `ATTEMPT_LOST_WITH_WORKER` and `RESULT_TOO_LARGE`. The [Errors Reference](/perennial/tasks/errors/#failure-codes-builtincode) gives the meaning of each code. A policy retries a built-in code only when it lists that code with `Retry::on_built_in`. `PROCESS_LOSS_CODES` lists the codes of a lost process that the attempt did not cause.

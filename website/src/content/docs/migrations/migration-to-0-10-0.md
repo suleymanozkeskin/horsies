@@ -269,6 +269,21 @@ A supervisor that sends `SIGTERM` to every process of a worker, as systemd does 
 - **A base path that is no path of the site is refused with status 400.** This concerns a site that gives the web UI a base path from a request header. The rule is on [Web UI Mount](/perennial/monitoring/web-ui-mount/#paths).
 - **A published value can have the kind `removed`.** Its value was the result of a task run whose record is gone. Before, `kind` was `shown`, `too_large_to_show`, `erased` or `unreadable`. A script that handles every `kind` needs the new case.
 
+## Cancel of an Absent Task Run
+
+`app.cancel` on a task run that it does not find now reports the reason of the absence instead of always returning `RUN_NOT_FOUND`:
+
+- `RUN_NOT_FOUND_MAY_STILL_COMMIT` (retry `LATER`) when the id window of the run is still open,
+- `RUN_NOT_FOUND` (retry `NEVER`) when the window is closed,
+- `RUN_DROPPED_BY_RETENTION` or `RUN_DROPPED_OUTSIDE_RETENTION` when retention removed the run, and
+- `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN` with the owning workflow run when cancelling the task run of a running inline or database step.
+
+Code that matched only `RUN_NOT_FOUND` after a cancel now needs the other absence codes.
+
+## Test Runtime: Armed Lost Replies
+
+Each armed `lose_next_reply` (TypeScript: `loseNextReply`, Rust: `lose_next_reply`) now stands for one call across Python, TypeScript and Rust. Arming the same call twice makes the next two calls lose a reply, and closing the runtime fails if any armed lost reply was not used. A test that armed the same call twice and made one call now needs one arm per call.
+
 ## Next Steps
 
 - [Changelog](/perennial/changelog/)

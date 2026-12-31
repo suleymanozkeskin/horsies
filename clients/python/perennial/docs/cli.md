@@ -111,7 +111,7 @@ A child process of a worker exits with a code that the worker reads to name how 
 | 71 | The parent worker is gone. |
 | 72 | The parent sent a malformed frame, or a frame over the bounds. |
 | 73 | The child arguments cannot be used. |
-| 74 | After a stop frame, threads of the task loop still ran. The child left without waiting for them. |
+| 74 | After a stop frame, threads of the task loop still ran. The child left without waiting for them. No child of this version gives it. |
 | 75 | The child start failed, after a report that names the cause. |
 | 76 | A child that the preload process forked did not reparent to the worker. |
 | 78 | The worker speaks another protocol version. The worker and its children come from different builds. |
@@ -232,7 +232,7 @@ After an unknown outcome, read the stored id. An id other than `--current` means
 | `SIGTERM` | A graceful stop. The cause is `STOP_SIGNAL`. |
 | `SIGINT` | A graceful stop. The cause is `STOP_SIGNAL`. |
 
-`perennial check` and `perennial installation reset` run to the end.
+`perennial check` and `perennial installation reset` handle no signal: a signal ends them.
 
 ## Module Entry
 

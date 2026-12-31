@@ -372,7 +372,7 @@ pub async fn send_charge_once(app: &Client, order_id: &str) -> String {
 
 - While the run is open, and for `keep` after it ends, the same request gives the existing run: `AlreadySent`.
   Another request with the same key gives `KeyConflict`. `Once::forever(key)` keeps the key with no end.
-- A key belongs to one definition name. A request is the input and the options (delay, start bound or deadline, priority, retention, queue): another option under the key is another request. Give a delay, a start bound or a deadline as a `Duration`, not as an instant that the code computes again. Use ordered collections (`Vec`, `BTreeMap`, `BTreeSet`) in the input: a `HashMap` or a `HashSet` has another order in each process, and that is another input.
+- A key belongs to one definition name. A request is the input and the options (delay, start bound or deadline, priority, retention, queue): another option under the key is another request. Give a delay or a start bound as a `Duration`, not as an instant that the code computes again. Use ordered collections (`Vec`, `BTreeMap`, `BTreeSet`) in the input: a `HashMap` or a `HashSet` has another order in each process, and that is another input.
 - A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id: it answers
   `Sent`.
 - A lost reply of a keyed send gives `MaybeKeyedSent`. Make the same call again, or call `app.repeat(maybe)`: the answer can also be `AlreadySent` or `KeyConflict`.
@@ -445,7 +445,7 @@ A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeSta
 | `RetryCondition::SameCallAgain` | The call had a key (or a signal dedup key). Call it again, or call `app.repeat(maybe)`. |
 | `RetryCondition::OnlyAsRepeat` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
 | `RetryCondition::SameCallReadsTheState` | A command, a schedule write or a schedule fire. Make the same call again: its answer says which state it found. `app.repeat` does not take it (it does not compile). |
-| `RetryCondition::ReconcileByIds` | Only `app.repeat` and `app.held_answer` give it (`OutcomeUnknowable`): retention removed the record of the first call, so no call can tell whether it committed. Read the runs that its `run_ids` names. |
+| `RetryCondition::ReconcileByIds` | `app.repeat`, `app.held_answer`, and a repeated command whose record retention removed give it (`OutcomeUnknowable`): retention removed the record of the first call, so no call can tell whether it committed. Read the runs that its `run_ids` names (empty for a command that names no run; read the state of its target). |
 
 ```rust
 use perennial::{Client, SendOutcome};

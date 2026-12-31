@@ -323,7 +323,7 @@ async function sendChargeOnce(app: Perennial, orderId: string): Promise<string> 
 
 - While the run is open, and for `keep` after it ends, the same request gives the existing run: `ALREADY_SENT`.
   Another request with the same key gives `KEY_CONFLICT`. `Once.forever(key)` keeps the key with no end.
-- A key belongs to one definition name. A request is the input and the options (delay, start bound or deadline, priority, retention, queue): another option under the key is another request. Give a delay, a start bound or a deadline as a `Duration`, not as a `Date` that the code computes again.
+- A key belongs to one definition name. A request is the input and the options (delay, start bound or deadline, priority, retention, queue): another option under the key is another request. Give a delay or a start bound as a `Duration`, not as a `Date` that the code computes again.
 - A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id: it answers
   `SENT`.
 - A lost reply of a keyed send gives `MAYBE_KEYED_SENT`. Make the same call again, or call `app.repeat(maybe)`: the answer can also be `ALREADY_SENT` or `KEY_CONFLICT`.
@@ -390,7 +390,7 @@ A reply can be lost after the commit. The outcome is then `MAYBE_SENT`, `MAYBE_S
 | `"SAME_CALL_AGAIN"` | The call had a key (or a signal dedup key). Call it again, or call `app.repeat(maybe)`. |
 | `"ONLY_AS_REPEAT"` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
 | `"SAME_CALL_READS_THE_STATE"` | A command, a schedule write or a schedule fire. Make the same call again: its answer says which state it found (a second `pause` answers `ALREADY_IN_TARGET_STATE`). `app.repeat` does not take it. |
-| `"RECONCILE_BY_IDS"` | `app.repeat` and `app.heldAnswer` give it: retention removed the record of the first call, so no call can tell whether it committed. The `MAYBE_COMMITTED` of `app.inTransaction` has it too: no answer to the `COMMIT` came, for example after a lost connection or a timeout of the driver. Read the runs that `reason.runIds` names. |
+| `"RECONCILE_BY_IDS"` | `app.repeat`, `app.heldAnswer`, and a repeated command whose record retention removed give it: retention removed the record of the first call, so no call can tell whether it committed. The `MAYBE_COMMITTED` of `app.inTransaction` has it too: no answer to the `COMMIT` came, for example after a lost connection or a timeout of the driver. Read the runs that `reason.runIds` names (empty for a command that names no run; read the state of its target). |
 
 ```ts
 async function sendAndRepair(app: Perennial, input: ChargeInput): Promise<string> {
