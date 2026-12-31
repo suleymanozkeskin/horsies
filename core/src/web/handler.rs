@@ -150,7 +150,8 @@ pub struct RequestParts {
     pub host: Option<String>,
     pub body: Bytes,
     /// The mount path of the app (the host's root path); `""` or `"/"` at
-    /// the root.
+    /// the root. It begins with exactly one `/`, and it names no other origin:
+    /// any other text is answered with 400.
     pub base_path: String,
 }
 
@@ -497,9 +498,10 @@ fn named(segment: &str) -> bool {
 }
 
 /// The routed request of `parts`, with the grant and the mount path in its
-/// extensions. A path or a header value that is not valid request text is
+/// extensions. A path, a base path or a header value that is not valid is
 /// refused with 400.
 fn http_request(parts: RequestParts, grant: AccessGrant) -> Result<Request<Body>, ApiError> {
+    let mount = MountPath::parse(parts.base_path)?;
     let uri = match &parts.raw_query {
         Some(query) => format!("{}?{query}", parts.path),
         None => parts.path.clone(),
@@ -515,7 +517,7 @@ fn http_request(parts: RequestParts, grant: AccessGrant) -> Result<Request<Body>
         .body(Body::from(parts.body))
         .map_err(|error| ApiError::invalid(format!("the request is not valid: {error}")))?;
     let _ = request.extensions_mut().insert(grant);
-    let _ = request.extensions_mut().insert(MountPath(parts.base_path));
+    let _ = request.extensions_mut().insert(mount);
     Ok(request)
 }
 

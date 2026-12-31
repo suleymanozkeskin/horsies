@@ -87,6 +87,7 @@ site.mount("/ops", cast(ASGIApp, web_ui))
 ```
 
 - `level_of` is the rule. A caller without the token gets 403 `NOT_AUTHORIZED`, before the request reaches the database. A rule can also ask a session store: it is async.
+- The UI has no WebSocket route. It closes each WebSocket request, and the rule is not asked.
 - `hmac.compare_digest` compares the token in constant time.
 - The `lifespan` opens the app at the start of the site and closes it at the end.
 - `web_ui` returns an `AsgiApp`. Its message type differs from the Starlette type `ASGIApp`, so `cast` states that it is an ASGI app for the type checker.
@@ -151,7 +152,7 @@ Run it with the worker of Health Reads running and with `DATABASE_URL` and `OPS_
 
 ## Paths
 
-The UI app reads the mount path from the `root_path` of the ASGI scope. A site that mounts it at `/ops` serves the page at `/ops/`, the API at `/ops/api/...` and the fleet metrics at `/ops/metrics`. The table lists the main paths. Each other GET path under `/api/` is a read too, so a proxy that filters by path allows every GET path under `/api/`.
+The UI app reads the mount path from the `root_path` of the ASGI scope. A site that mounts it at `/ops` serves the page at `/ops/`, the API at `/ops/api/...` and the fleet metrics at `/ops/metrics`. The mount path begins with exactly one `/`, and it has no `//`, `\`, `?`, `#`, control character, `.` or `..` segment. Another mount path is refused with status 400, because the page would load its script from another place. The table lists the main paths. Each other GET path under `/api/` is a read too, so a proxy that filters by path allows every GET path under `/api/`.
 
 | Path | Method | Access |
 |------|--------|--------|
@@ -164,6 +165,8 @@ The UI app reads the mount path from the `root_path` of the ASGI scope. A site t
 | `/api/events` | GET | read, server-sent events: one bounded window per request (at most 1,000 events) with ids, codes and positions only |
 | `/metrics` | GET | read, the [fleet metrics](/perennial/observability/fleet-collector/) of the cluster in the Prometheus text format |
 | `/api/tasks/{id}/cancel`, `/api/workflows/{id}/commands/{command}`, `/api/queues/{name}/{command}`, `/api/schedules/{name}/{command}`, `/api/workers/{id}/drain` | POST | command |
+
+A page of `/api/tasks` with `task_name` or `origin` looks at 10,000 runs at most, also with `live_only=true`. It can hold fewer entries than `size`, or none, and still have a next page. Read on with `after=<next_cursor>` until `has_more` is `false`.
 
 A query parameter such as `state`, `sort` or `owner` takes one of a closed set of values. Another value is refused with status 400 and the code `QUERY_VALUE_NOT_ACCEPTED`. The body names the parameter, the refused value and every accepted value:
 

@@ -1,5 +1,5 @@
 //! Result, input, attempt-history, output-chunk, and published-value read
-//! answers for 0.9.0 task runs.
+//! answers for task runs.
 
 use uuid::Uuid;
 

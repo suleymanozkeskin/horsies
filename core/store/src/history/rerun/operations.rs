@@ -1,4 +1,4 @@
-//! Direct 0.9.0 task rerun execution against PostgreSQL (`origin = 3`,
+//! Direct task rerun execution against PostgreSQL (`origin = 3`,
 //! `perennial_operator_commands` `kind = 10`).
 
 use std::sync::Arc;

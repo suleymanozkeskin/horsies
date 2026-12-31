@@ -1,4 +1,4 @@
-//! Due-schedule scan over `perennial_schedule_state` for the 0.9.0 scheduler.
+//! Due-schedule scan over `perennial_schedule_state` for the scheduler.
 //!
 //! Uses `perennial_schedule_state_due (next_fire_at, schedule_name_id)` in keyset
 //! order with `perennial_now()`. Only active (`firing_state = 1`) rows are

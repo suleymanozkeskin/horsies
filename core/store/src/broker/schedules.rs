@@ -1,4 +1,4 @@
-//! 0.9.0 schedule management, firing, manual slot firing, and fire history reads.
+//! Schedule management, firing, manual slot firing, and fire history reads.
 //!
 //! Covers:
 //! - Data-owned schedule CRUD (`owner = 2`, [`create_data_schedule`],

@@ -391,13 +391,13 @@ impl<'de> Deserialize<'de> for TaskErrorCode {
 }
 
 impl TaskErrorCode {
-    /// Convert a closed 0.9.0 [`crate::catalog::BuiltInCode`] into a [`TaskErrorCode`]:
+    /// Convert a closed [`crate::catalog::BuiltInCode`] into a [`TaskErrorCode`]:
     /// always [`TaskErrorCode::BuiltIn`].
     pub fn from_built_in_code(code: crate::catalog::BuiltInCode) -> Self {
         Self::BuiltIn(BuiltInTaskCode::of_catalog_code(code))
     }
 
-    /// Resolve this code into a closed 0.9.0 [`crate::catalog::BuiltInCode`]
+    /// Resolve this code into a closed [`crate::catalog::BuiltInCode`]
     /// when its wire text matches one of the 25 built-in codes.
     pub fn as_built_in_code(&self) -> Option<crate::catalog::BuiltInCode> {
         match self {
@@ -416,7 +416,7 @@ impl TaskErrorCode {
 }
 
 impl TaskError {
-    /// Construct a [`TaskError`] from a closed 0.9.0 [`crate::catalog::BuiltInCode`].
+    /// Construct a [`TaskError`] from a closed [`crate::catalog::BuiltInCode`].
     pub fn from_built_in_code(
         code: crate::catalog::BuiltInCode,
         message: impl Into<String>,
@@ -441,7 +441,7 @@ impl TaskError {
         }
     }
 
-    /// Closed 0.9.0 [`crate::catalog::BuiltInCode`] of this error, if built-in.
+    /// Closed [`crate::catalog::BuiltInCode`] of this error, if built-in.
     pub fn built_in_code(&self) -> Option<crate::catalog::BuiltInCode> {
         self.error_code.as_built_in_code()
     }

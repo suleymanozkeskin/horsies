@@ -79,6 +79,7 @@ pub mod run;
 pub mod run_lease;
 mod seats;
 mod shared_wake_ups;
+mod stop_signals;
 mod wake_up_seat;
 mod workflows;
 

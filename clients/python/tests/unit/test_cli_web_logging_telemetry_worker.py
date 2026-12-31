@@ -314,7 +314,7 @@ def test_web_asgi_joins_the_values_of_a_repeated_header_under_its_lower_case_nam
 
 @pytest.mark.asyncio
 async def test_web_asgi_lifespan_unsupported_scope_and_413_body_limit() -> None:
-    """`AsgiWebUi` handles lifespan startup/shutdown, rejects websocket scopes, and returns 413 past body limit."""
+    """`AsgiWebUi` handles lifespan startup/shutdown, closes a WebSocket, and returns 413 past body limit."""
 
     class _FakeHandler:
         max_request_body_bytes = 8
@@ -348,9 +348,20 @@ async def test_web_asgi_lifespan_unsupported_scope_and_413_body_limit() -> None:
     await ui({'type': 'lifespan'}, _recv_life, _send_life)
     assert [m['type'] for m in life_out] == ['lifespan.startup.complete', 'lifespan.shutdown.complete']
 
-    # 2. Unsupported scope type raises ValueError.
+    # 2. A client can ask for a WebSocket, so it is closed before its accept. A scope type that ASGI does not have is a defect.
+    socket_in: Iterator[_AsgiMessage] = iter([{'type': 'websocket.connect'}])
+    socket_out: list[_AsgiMessage] = []
+
+    async def _recv_socket() -> _AsgiMessage:
+        return next(socket_in)
+
+    async def _send_socket(msg: _AsgiMessage) -> None:
+        socket_out.append(dict(msg))
+
+    await ui({'type': 'websocket', 'path': '/', 'headers': ()}, _recv_socket, _send_socket)
+    assert socket_out == [{'type': 'websocket.close', 'code': 1008}]
     with pytest.raises(PerennialDefect, match='unsupported scope type'):
-        await ui({'type': 'websocket'}, _recv_life, _send_life)
+        await ui({'type': 'smtp'}, _recv_life, _send_life)
 
     # 3. Oversized body returns 413 before reaching core handler.
     body_msgs: Iterator[_AsgiMessage] = iter([{'type': 'http.request', 'body': b'0123456789', 'more_body': False}])

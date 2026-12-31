@@ -1,4 +1,4 @@
-"""Shared pytest fixtures for the Perennial 0.9.0 Python client test suite."""
+"""Shared pytest fixtures for the Perennial Python client test suite."""
 
 from __future__ import annotations
 

@@ -3344,3 +3344,12 @@ replace = "    match actual_bytes > limit_bytes.max(usize::MAX) {"
 command = 'cargo test -p perennial-core-store --lib -- broker::registries::tests::a_code_schedule_registers_with_a_stored_input_of_the_limit_and_not_one_byte_over --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-web-ui-refuses-a-host-that-it-does-not-serve"
+file = "core/src/web/handler.rs"
+find = "        if !self.hosts.serves(request.host.as_deref()) {"
+replace = "        if false {"
+command = 'cargo test -p perennial-core --features web --lib -- web::tests::a_request_with_a_foreign_host_or_with_none_is_421_on_every_route --exact'
+expect = "fail"
+timeout_minutes = 45
