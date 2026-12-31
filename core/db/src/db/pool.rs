@@ -2477,10 +2477,16 @@ impl PooledConnection {
         } = failure
         {
             if says_that_a_name_is_lost(error.code()) {
-                self.pooled().names.doubt();
-                self.discard();
+                self.end_after_a_lost_name();
             }
         }
+    }
+
+    /// Ends this connection after its server lost the name of a statement, and puts the pool in
+    /// doubt: it checks its URL before the next checkout.
+    fn end_after_a_lost_name(&mut self) {
+        self.pooled().names.doubt();
+        self.discard();
     }
 
     /// The pooled connection of the guard.
@@ -3584,8 +3590,7 @@ impl PooledConnection {
             (Stage::Prepare | Stage::RunByName, Some(error), Some(ErrorScope::Statement))
                 if says_that_a_name_is_lost(error.code()) =>
             {
-                self.pooled().names.doubt();
-                self.discard();
+                self.end_after_a_lost_name();
                 StatementFailure::NotSent {
                     statement,
                     cause: NotSentCause::StatementNameLost(Box::new(error)),
