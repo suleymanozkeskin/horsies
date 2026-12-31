@@ -28,7 +28,7 @@ This page lists the 75 metrics of the metric catalog of the core, in catalog ord
 
 ## Series Bounds
 
-A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. Any other series exists from its first sample. The 45 worker metrics whose labels are all closed sets hold at most 792 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
+A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. Any other series exists from its first sample. The 45 worker metrics whose labels are all closed sets hold at most 799 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
 
 - [`perennial.task.attempts`](#perennialtaskattempts): `task`, `error_code`
 - [`perennial.task.attempts.end_not_known`](#perennialtaskattemptsend_not_known): `task`, `queue`
