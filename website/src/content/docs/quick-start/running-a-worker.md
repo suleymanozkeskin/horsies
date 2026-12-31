@@ -10,6 +10,8 @@ tags: [quickstart, worker, execution mode, cli]
 
 A worker is a process that claims runs from the database and executes them in child processes. A `Worker` value describes the child processes. `perennial worker` runs it.
 
+Use a new folder with the setup of [Getting Started](/perennial/quick-start/getting-started/), and stop the worker of the last page with Ctrl+C: this page writes its own `tasks.py` and `app.py`.
+
 ## Execution Modes and Child Processes
 
 A task declares where it runs with `execution=` and the kind of its body.
@@ -75,7 +77,7 @@ DEFINITIONS = Definitions(tasks=(fetch_title, resize_image, render_report))
 import os
 from datetime import timedelta
 
-from perennial import (
+from perennial import (, InvalidConfig
     AsyncPerennial,
     Database,
     Err,
@@ -96,19 +98,12 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncPerennial:
-    match AsyncPerennial.create(
+def build_app() -> Ok[AsyncPerennial] | Err[InvalidConfig]:
+    return AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
-    ):
-        case Ok(app):
-            return app
-        case Err(error):
-            raise SystemExit(f"invalid Perennial config: {error.problems}")
-
-
-app = build_app()
+    )
 ```
 
 This worker starts one shared child with 16 async seats, one shared child with 4 thread seats, and 2 isolated children. `fetch_title` runs on an async seat. `resize_image` runs on a thread seat. `render_report` runs alone in an isolated child.
@@ -137,11 +132,11 @@ See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/) for what th
 
 ```bash
 export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
-perennial check app:app
-perennial worker app:app
+uv run perennial check app:build_app
+uv run perennial worker app:build_app
 ```
 
-`app:app` names the module and the variable of the app. A name without a colon (`app`) means the variable `app` of that module.
+`app:build_app` names the module and the function that returns the result of `AsyncPerennial.create`. The command calls it with no argument, and each child process calls it too. The locator can also name a created app, such as `app:app`. A name without a colon (`app`) means the variable `app` of that module. See [CLI Reference](/perennial/cli/).
 
 | Command | Does |
 |---------|------|
