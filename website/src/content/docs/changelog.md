@@ -322,6 +322,11 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **A type plan of the Python client refuses a dataclass whose class is not a class.**
+  The native plan read the type slots of the object that its descriptor named as the
+  class, before any check that it is one. For another object, such as an instance of the
+  dataclass, it read memory outside that object and could later call an address from
+  there. `perennial._core.TypePlan` now gives a `TypeError` for it.
 - **A worker start that adds a cap to a queue or to the cluster can no longer
   deadlock with running work.** The registration locked the task names before the
   running attempts of the queue, and the attempts queue by queue. The end of an attempt
