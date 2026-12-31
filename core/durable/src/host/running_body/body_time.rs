@@ -31,10 +31,12 @@ use tokio::time::Instant;
 
 use super::run_work::RunCancelSignal;
 
-/// The shortest time between two reports of a body that still waits for its host.
-/// Engine tuning: the worker gives each report its margin
-/// (`SHARED_BACKSTOP_MARGIN`), which is longer. A larger value finds the end of a
-/// wait no later, because the end wakes the limit.
+/// The shortest time between two looks at a body that waits for its host, and so
+/// between two reports of it. Engine tuning: the worker gives each report its margin
+/// (`SHARED_BACKSTOP_MARGIN`), which is longer. The end of a wait wakes nobody, so a
+/// limit with less than this time left can pass this much late. A body that had not
+/// begun has its whole timeout left, and the shortest timeout of a task is as long, so
+/// its limit passes on time.
 pub const HOST_WAIT_REPORT_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The waits of one run for its host.
@@ -129,7 +131,9 @@ impl HostWait {
 impl Drop for HostWait {
     fn drop(&mut self) {
         self.signal.host_waits().end(Instant::now());
-        self.signal.woken().notify_waiters();
+        // Wakes nobody. A wait can end on a thread of the runtime that polls the body
+        // next, and a task that is woken there runs on that thread only. A body that
+        // then holds the thread would hold the limit of itself too.
     }
 }
 
