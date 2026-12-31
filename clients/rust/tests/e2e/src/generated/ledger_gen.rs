@@ -7,7 +7,6 @@ use tokio_postgres::NoTls;
 
 use crate::ledger::LedgerError;
 
-pub const DATABASE_URL_VARIABLE: &str = "DATABASE_URL";
 pub const DB_ROWS_TABLE: &str = "public.e2e_db_rows";
 pub const DB_ROWS_SCHEMA: &str =
     "CREATE TABLE IF NOT EXISTS public.e2e_db_rows (id bigserial PRIMARY KEY, key text NOT NULL)";
@@ -69,11 +68,9 @@ pub struct Effect {
     pub attempt: i32,
 }
 
+/// The scenario database of the bodies of this process: [`crate::ledger::url_of_process`].
 pub fn url() -> Result<String, LedgerError> {
-    match std::env::var(DATABASE_URL_VARIABLE) {
-        Ok(url) if !url.is_empty() => Ok(url),
-        _ => Err(LedgerError::UrlMissing),
-    }
+    crate::ledger::url_of_process()
 }
 
 pub async fn connect(url: &str) -> Result<tokio_postgres::Client, LedgerError> {

@@ -27,15 +27,12 @@
 //! `super::user_value`): at most [`MAX_VALUE_JSON_DEPTH`] levels, and no key
 //! that only the engine writes.
 //!
-//! Performance:
-//! - String scanning uses `memchr::memchr2` plus 8-byte SWAR control-character
-//!   detection instead of byte-by-byte reads.
-//! - Unescaped object keys borrow `&[u8]` directly from the input slice; escaped
-//!   or streamed keys reuse one byte arena truncated when each object closes
-//!   (zero `String` allocations per key).
-//! - Objects with up to [`KEYS_LINEAR_THRESHOLD`] keys compare key hashes in a
-//!   flat stack slice (zero `HashSet` allocations per object); larger objects
-//!   borrow a reusable open-addressed hash table from an internal pool.
+//! How the check of a text in memory stays fast:
+//!
+//! - One step of a string looks at 16 bytes (`super::plain_bytes`).
+//! - It allocates nothing for a usual text ([`TextCheck`]).
+//! - It reads the value of a number only when the digits do not show that
+//!   binary64 holds it.
 
 use std::borrow::Cow;
 use std::collections::hash_map::RandomState;
@@ -43,6 +40,7 @@ use std::hash::BuildHasher;
 use std::ops::Range;
 use std::sync::OnceLock;
 
+use super::plain_bytes::{end_in_chunk, end_of_plain_bytes, CHUNK_BYTES};
 use super::user_value::{is_engine_key, MAX_VALUE_JSON_DEPTH};
 
 /// The deepest nesting of arrays and objects that the boundary accepts
@@ -53,9 +51,9 @@ pub const MAX_JSON_DEPTH: usize = 300;
 /// default). The sign does not count.
 pub const MAX_INT_DIGITS: usize = 4300;
 
-/// Objects with at most this many keys check for duplicates linearly over a
-/// compact slice of key hashes (zero table allocation). Larger objects use a
-/// pooled open-addressed index table.
+/// An object with at most this many keys finds a repeated key by a look at the
+/// tag of each key before it ([`key_tag`]). A larger object gets a hash table.
+/// Engine tuning: the answer is the same with each value.
 const KEYS_LINEAR_THRESHOLD: usize = 16;
 
 /// Why a JSON text is refused.
@@ -166,7 +164,7 @@ pub enum TextRule {
 
 impl TextRule {
     /// The deepest nesting that the rule accepts.
-    pub fn max_depth(self) -> usize {
+    pub const fn max_depth(self) -> usize {
         match self {
             Self::Stored => MAX_JSON_DEPTH,
             Self::UserValue => MAX_VALUE_JSON_DEPTH,
@@ -199,7 +197,7 @@ pub fn check_json_bytes_with(payload: &[u8], rule: TextRule) -> Result<(), Stric
 /// Check a JSON text against the strict read rule and the depth and key rules
 /// of `rule`. Does no I/O and builds no value.
 pub fn check_json_text_with(text: &str, rule: TextRule) -> Result<(), StrictJsonError> {
-    read_slice_text(text, rule, None, None).map(|_shape| ())
+    read_text(text, rule).map(|_shape| ())
 }
 
 /// The shape of a JSON text, for the rules of a user value
@@ -225,7 +223,7 @@ pub(crate) struct EngineKeyFound {
 ///
 /// Errors: the refusal of [`check_json_text`]. Pure.
 pub fn text_shape(text: &str) -> Result<TextShape, StrictJsonError> {
-    read_slice_text(text, TextRule::Stored, None, None)
+    read_text(text, TextRule::Stored)
 }
 
 /// The member keys and value byte ranges of the top-level JSON object `text`
@@ -234,16 +232,10 @@ pub fn text_shape(text: &str) -> Result<TextShape, StrictJsonError> {
 pub(crate) fn stored_object_member_ranges(
     text: &str,
 ) -> Result<Vec<(String, Range<usize>)>, StrictJsonError> {
-    if text.is_empty() {
-        return Err(StrictJsonError::Empty);
-    }
-    let mut scanner = StrictScanner::new(text.as_bytes());
-    scanner.skip_ws();
-    if scanner.peek_byte() != Some(b'{') {
-        return Err(scanner.syntax(SyntaxReason::UnexpectedCharacter));
-    }
-    let mut members: Vec<(String, Range<usize>)> = Vec::new();
-    let _shape = read_slice_text(text, TextRule::Stored, Some(&mut members), None)?;
+    let mut keys = KeyTracker::new();
+    let mut check = TextCheck::<false>::at_the_bracket(text, b'{', &mut keys)?;
+    let members = check.members()?;
+    check.scanner.expect_eof()?;
     Ok(members)
 }
 
@@ -251,66 +243,14 @@ pub(crate) fn stored_object_member_ranges(
 /// passed the strict read rule. One reader checks the text and finds the item
 /// text. Pure.
 pub(crate) fn stored_array_item_ranges(text: &str) -> Result<Vec<Range<usize>>, StrictJsonError> {
-    if text.is_empty() {
-        return Err(StrictJsonError::Empty);
-    }
-    let mut scanner = StrictScanner::new(text.as_bytes());
-    scanner.skip_ws();
-    if scanner.peek_byte() != Some(b'[') {
-        return Err(scanner.syntax(SyntaxReason::UnexpectedCharacter));
-    }
-    let mut items: Vec<Range<usize>> = Vec::new();
-    let _shape = read_slice_text(text, TextRule::Stored, None, Some(&mut items))?;
+    let mut keys = KeyTracker::new();
+    let mut check = TextCheck::<false>::at_the_bracket(text, b'[', &mut keys)?;
+    let items = check.items()?;
+    check.scanner.expect_eof()?;
     Ok(items)
 }
 
-// --- SIMD/SWAR string scanning helpers ---
-
-/// Returns the byte offset of the first control character (`< 0x20`) in `slice`,
-/// or `None` if all bytes are `>= 0x20`.
-///
-/// Processes 8 bytes per iteration using SWAR: a byte `b` satisfies `b < 0x20`
-/// iff `(b & 0xE0) == 0`, detected via the Mycroft zero-byte formula on
-/// `w & 0xE0E0_E0E0_E0E0_E0E0`.
-#[inline]
-fn first_control_byte(slice: &[u8]) -> Option<usize> {
-    const MASK_TOP3: u64 = 0xE0E0_E0E0_E0E0_E0E0;
-    const LO_BITS: u64 = 0x0101_0101_0101_0101;
-    const HI_BITS: u64 = 0x8080_8080_8080_8080;
-
-    let mut i = 0usize;
-    let len = slice.len();
-    while i + 8 <= len {
-        let word = u64::from_ne_bytes([
-            slice[i],
-            slice[i + 1],
-            slice[i + 2],
-            slice[i + 3],
-            slice[i + 4],
-            slice[i + 5],
-            slice[i + 6],
-            slice[i + 7],
-        ]);
-        let masked = word & MASK_TOP3;
-        if (masked.wrapping_sub(LO_BITS) & !masked & HI_BITS) != 0 {
-            for (offset, &byte) in slice[i..i + 8].iter().enumerate() {
-                if byte < 0x20 {
-                    return Some(i + offset);
-                }
-            }
-        }
-        i += 8;
-    }
-    while i < len {
-        if slice[i] < 0x20 {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
-}
-
-// --- Reusable zero-copy / zero-HashSet object key tracker ---
+// --- The keys of the open objects ---
 
 fn hash_state() -> &'static RandomState {
     static STATE: OnceLock<RandomState> = OnceLock::new();
@@ -321,6 +261,47 @@ fn hash_state() -> &'static RandomState {
 fn hash_key_bytes(bytes: &[u8]) -> u64 {
     hash_state().hash_one(bytes)
 }
+
+/// The tag of `key`: two keys with other tags are not equal. Two with equal
+/// tags need a comparison of their bytes. Pure.
+///
+/// A key of at most 8 bytes is its tag, as a number whose lowest byte is the
+/// first one. The tag of a longer key mixes its first and its last 8 bytes, so
+/// neither an equal start nor an equal end gives two keys one tag.
+#[inline]
+fn key_tag(key: &[u8]) -> u64 {
+    let length = key.len();
+    if let (Some(first), Some(last)) = (key.first_chunk::<8>(), key.last_chunk::<8>()) {
+        let first = u64::from_le_bytes(*first);
+        return match length {
+            8 => first,
+            _ => first ^ u64::from_le_bytes(*last).rotate_left(TAG_ROTATION),
+        };
+    }
+    if let (Some(first), Some(last)) = (key.first_chunk::<4>(), key.last_chunk::<4>()) {
+        let last = u64::from(u32::from_le_bytes(*last));
+        return u64::from(u32::from_le_bytes(*first)) | (last << (8 * (length - 4)));
+    }
+    key.iter()
+        .rev()
+        .fold(0, |tag, byte| (tag << 8) | u64::from(*byte))
+}
+
+/// [`key_tag`] of the first `length` bytes of `chunk`, at most 15. Pure.
+#[inline]
+const fn tag_in_chunk(chunk: &[u8; CHUNK_BYTES], length: usize) -> u64 {
+    let bytes = u128::from_le_bytes(*chunk);
+    let first = bytes as u64;
+    match length {
+        0 => 0,
+        1..=8 => first & (u64::MAX >> (64 - 8 * length)),
+        _ => first ^ ((bytes >> (8 * (length - 8))) as u64).rotate_left(TAG_ROTATION),
+    }
+}
+
+/// The turn of the last bytes of a long key in its tag. Engine tuning: any
+/// value that is no multiple of 8 keeps two parts of plain text apart.
+const TAG_ROTATION: u32 = 17;
 
 /// Where an object key's unescaped UTF-8 bytes live.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -337,7 +318,9 @@ impl KeySpan {
 
 #[derive(Clone, Copy)]
 struct KeyEntry {
-    hash: u64,
+    /// The tag of the key ([`key_tag`]), or its hash ([`hash_key_bytes`]) once
+    /// its object has a hash table.
+    tag: u64,
     span: KeySpan,
 }
 
@@ -412,34 +395,34 @@ impl KeyTracker {
     /// Record `span` in the current object. Returns `true` if the key is new,
     /// `false` if an equal key was already seen in this object.
     pub fn insert(&mut self, mark: &mut ObjectKeyMark, input: &[u8], span: KeySpan) -> bool {
-        let bytes = match span {
-            KeySpan::Input { start, len } => &input[start..start + len],
-            KeySpan::Arena { start, len } => &self.arena[start..start + len],
-        };
-        let hash = hash_key_bytes(bytes);
-
+        let bytes = self.span_bytes(input, span);
         if let Some(slot) = mark.table_slot {
+            let hash = hash_key_bytes(bytes);
             return self.insert_into_table(mark, slot, input, hash, span);
         }
 
+        let tag = key_tag(bytes);
         let existing = &self.entries[mark.first_entry..];
         for entry in existing {
-            if entry.hash == hash && self.span_bytes(input, entry.span) == bytes {
+            if entry.tag == tag && self.span_bytes(input, entry.span) == bytes {
                 return false;
             }
         }
 
         if existing.len() >= KEYS_LINEAR_THRESHOLD {
-            let slot = self.acquire_table(mark.first_entry);
+            let hash = hash_key_bytes(bytes);
+            let slot = self.acquire_table(mark.first_entry, input);
             mark.table_slot = Some(slot);
             return self.insert_into_table(mark, slot, input, hash, span);
         }
 
-        self.entries.push(KeyEntry { hash, span });
+        self.entries.push(KeyEntry { tag, span });
         true
     }
 
-    fn acquire_table(&mut self, first_entry: usize) -> usize {
+    /// Give the open object a hash table with its keys, whose entries get their
+    /// hash in place of their tag.
+    fn acquire_table(&mut self, first_entry: usize, input: &[u8]) -> usize {
         let count = self.entries.len() - first_entry;
         let needed_cap = (count * 2 + 2).next_power_of_two().max(64);
         let slot = match self.table_in_use.iter().position(|used| !*used) {
@@ -460,7 +443,9 @@ impl KeyTracker {
 
         let mask = self.tables[slot].len() - 1;
         for local_idx in 0..count {
-            let h = self.entries[first_entry + local_idx].hash;
+            let entry = self.entries[first_entry + local_idx];
+            let h = hash_key_bytes(self.span_bytes(input, entry.span));
+            self.entries[first_entry + local_idx].tag = h;
             let mut pos = (h as usize) & mask;
             while self.tables[slot][pos] != 0 {
                 pos = (pos + 1) & mask;
@@ -492,12 +477,12 @@ impl KeyTracker {
             let cell = self.tables[slot][pos];
             if cell == 0 {
                 let local_idx = self.entries.len() - mark.first_entry;
-                self.entries.push(KeyEntry { hash, span });
+                self.entries.push(KeyEntry { tag: hash, span });
                 self.tables[slot][pos] = (local_idx + 1) as u32;
                 return true;
             }
             let entry = self.entries[mark.first_entry + (cell as usize - 1)];
-            if entry.hash == hash {
+            if entry.tag == hash {
                 let existing_bytes = match entry.span {
                     KeySpan::Input { start, len } => &input[start..start + len],
                     KeySpan::Arena { start, len } => &self.arena[start..start + len],
@@ -516,7 +501,7 @@ impl KeyTracker {
         let mask = new_cap - 1;
         let count = self.entries.len() - first_entry;
         for local_idx in 0..count {
-            let h = self.entries[first_entry + local_idx].hash;
+            let h = self.entries[first_entry + local_idx].tag;
             let mut pos = (h as usize) & mask;
             while fresh[pos] != 0 {
                 pos = (pos + 1) & mask;
@@ -589,6 +574,61 @@ impl NumKind<'_> {
     }
 }
 
+/// What ends the plain bytes of a string.
+enum AfterPlain {
+    /// The quote that closes the string.
+    EndOfString,
+    /// The backslash of an escape.
+    Escape,
+}
+
+/// What the digits of a number tell about its value.
+enum NumberDigits {
+    /// It has no fraction and no exponent, and this many digits.
+    Integer { digits: usize },
+    /// A float that is finite as a binary64, by the count of its digits.
+    SmallFloat,
+    /// A float whose value tells whether binary64 holds it.
+    OtherFloat,
+}
+
+/// The exponent of a number.
+enum Exponent {
+    None,
+    Negative,
+    /// With a plus or with no sign.
+    Positive,
+}
+
+/// A number with at most this many digits before its point is finite as a
+/// binary64: 10 to this power is its largest power of ten.
+const DIGITS_THAT_BINARY64_HOLDS: usize = f64::MAX_10_EXP as usize;
+
+/// The place behind the digits of `bytes` from `at` on. Pure.
+#[inline(always)]
+fn after_digits(bytes: &[u8], mut at: usize) -> usize {
+    while bytes.get(at).is_some_and(u8::is_ascii_digit) {
+        at += 1;
+    }
+    at
+}
+
+/// The value of the integer `lexeme`, which has `digits` digits after its
+/// sign, or `None` for more than [`MAX_INT_DIGITS`]. Pure.
+#[inline]
+fn integer_kind(lexeme: &str, digits: usize) -> Option<NumKind<'_>> {
+    if digits > MAX_INT_DIGITS {
+        return None;
+    }
+    if let Ok(value) = lexeme.parse::<i64>() {
+        return Some(NumKind::I64(value));
+    }
+    Some(match lexeme.parse::<u64>() {
+        Ok(value) => NumKind::U64(value),
+        Err(_) => NumKind::BigInt(lexeme),
+    })
+}
+
 /// Single shared strict UTF-8 JSON slice scanner for `strict_read` and `type_plan`.
 pub(super) struct StrictScanner<'a> {
     bytes: &'a [u8],
@@ -629,20 +669,62 @@ impl<'a> StrictScanner<'a> {
         }
     }
 
+    /// Move past white space. A stored text has none between its tokens, and
+    /// each token starts with a byte above the space, so one look is enough.
     #[inline]
     pub(super) fn skip_ws(&mut self) {
-        let bytes = self.bytes;
-        let mut p = self.pos;
-        while p < bytes.len() && matches!(bytes[p], b' ' | b'\t' | b'\n' | b'\r') {
-            p += 1;
+        if self.byte().is_some_and(|byte| byte <= b' ') {
+            self.skip_ws_that_is_there();
         }
-        self.pos = p;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn skip_ws_that_is_there(&mut self) {
+        while let Some(b' ' | b'\t' | b'\n' | b'\r') = self.byte() {
+            self.pos += 1;
+        }
+    }
+
+    /// The byte at the scanner, or `None` at the end of the text.
+    #[inline]
+    fn byte(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    /// The refusal of the byte at the scanner, or of the end of the text there.
+    #[cold]
+    fn unexpected(&self) -> StrictJsonError {
+        match self.byte() {
+            None => self.syntax(SyntaxReason::UnexpectedEnd),
+            Some(_) => self.syntax(SyntaxReason::UnexpectedCharacter),
+        }
+    }
+
+    /// The refusal of a text that has no value at the scanner.
+    #[cold]
+    fn no_value(&self) -> StrictJsonError {
+        let rest = &self.bytes[self.pos..];
+        [
+            JsonConstant::Nan,
+            JsonConstant::Infinity,
+            JsonConstant::NegativeInfinity,
+        ]
+        .into_iter()
+        .find(|constant| rest.starts_with(constant.as_str().as_bytes()))
+        .map_or_else(
+            || self.unexpected(),
+            |constant| StrictJsonError::NonStandardConstant {
+                offset: self.pos,
+                constant,
+            },
+        )
     }
 
     #[inline]
     pub(super) fn peek_byte(&mut self) -> Option<u8> {
         self.skip_ws();
-        self.bytes.get(self.pos).copied()
+        self.byte()
     }
 
     #[inline]
@@ -669,39 +751,31 @@ impl<'a> StrictScanner<'a> {
     #[inline]
     pub(super) fn peek_kind(&mut self) -> Result<JsonKind, StrictJsonError> {
         self.skip_ws();
-        let Some(&b) = self.bytes.get(self.pos) else {
-            return Err(self.syntax(SyntaxReason::UnexpectedEnd));
-        };
-        match b {
-            b'n' => Ok(JsonKind::Null),
-            b't' | b'f' => Ok(JsonKind::Bool),
-            b'"' => Ok(JsonKind::String),
-            b'[' => Ok(JsonKind::Array),
-            b'{' => Ok(JsonKind::Object),
-            b'-' => {
-                if self.bytes[self.pos..].starts_with(b"-Infinity") {
-                    Err(StrictJsonError::NonStandardConstant {
-                        offset: self.pos,
-                        constant: JsonConstant::NegativeInfinity,
-                    })
-                } else {
-                    Ok(JsonKind::Number)
-                }
+        match self.byte() {
+            Some(b'n') => Ok(JsonKind::Null),
+            Some(b't' | b'f') => Ok(JsonKind::Bool),
+            Some(b'"') => Ok(JsonKind::String),
+            Some(b'[') => Ok(JsonKind::Array),
+            Some(b'{') => Ok(JsonKind::Object),
+            Some(b'-') if self.is_negative_infinity() => Err(self.no_value()),
+            Some(b'-' | b'0'..=b'9') => Ok(JsonKind::Number),
+            Some(_) | None => Err(self.no_value()),
+        }
+    }
+
+    fn is_negative_infinity(&self) -> bool {
+        self.bytes[self.pos..].starts_with(b"-Infinity")
+    }
+
+    /// Move past the word `word`, whose first byte is at the scanner.
+    #[inline]
+    fn word(&mut self, word: &[u8]) -> Result<(), StrictJsonError> {
+        match self.bytes[self.pos..].starts_with(word) {
+            true => {
+                self.pos += word.len();
+                Ok(())
             }
-            b'0'..=b'9' => Ok(JsonKind::Number),
-            b'N' if self.bytes[self.pos..].starts_with(b"NaN") => {
-                Err(StrictJsonError::NonStandardConstant {
-                    offset: self.pos,
-                    constant: JsonConstant::Nan,
-                })
-            }
-            b'I' if self.bytes[self.pos..].starts_with(b"Infinity") => {
-                Err(StrictJsonError::NonStandardConstant {
-                    offset: self.pos,
-                    constant: JsonConstant::Infinity,
-                })
-            }
-            _ => Err(self.syntax(SyntaxReason::UnexpectedCharacter)),
+            false => Err(self.unexpected()),
         }
     }
 
@@ -731,92 +805,130 @@ impl<'a> StrictScanner<'a> {
         }
     }
 
-    /// Skip a JSON string in place using `memchr2` + 8-byte SWAR control-byte
-    /// checks. Allocates zero bytes even for strings containing escapes.
+    /// Check the next string and move past it.
     #[inline]
     pub(super) fn skip_string(&mut self) -> Result<(), StrictJsonError> {
-        self.skip_ws();
-        let string_start = self.pos;
-        match self.bytes.get(self.pos) {
-            Some(b'"') => self.pos += 1,
-            None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
-            Some(_) => return Err(self.syntax(SyntaxReason::UnexpectedCharacter)),
+        match self.peek_byte() {
+            Some(b'"') => self.string(),
+            Some(_) | None => Err(self.unexpected()),
         }
+    }
+
+    /// Check the string whose first quote is at the scanner, and move past it.
+    #[inline(always)]
+    fn string(&mut self) -> Result<(), StrictJsonError> {
+        let string_start = self.pos;
+        self.pos += 1;
+        match self.plain_part()? {
+            (_, AfterPlain::EndOfString) => Ok(()),
+            (_, AfterPlain::Escape) => self.string_from_its_escape(string_start),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn string_from_its_escape(&mut self, string_start: usize) -> Result<(), StrictJsonError> {
         loop {
-            let rest = &self.bytes[self.pos..];
-            match memchr::memchr2(b'"', b'\\', rest) {
-                None => {
-                    if let Some(ctrl) = first_control_byte(rest) {
-                        self.pos += ctrl;
-                        return Err(self.syntax(SyntaxReason::ControlCharacterInString));
-                    }
-                    self.pos = self.bytes.len();
-                    return Err(self.syntax(SyntaxReason::UnexpectedEnd));
-                }
-                Some(idx) => {
-                    let plain = &rest[..idx];
-                    if let Some(ctrl) = first_control_byte(plain) {
-                        self.pos += ctrl;
-                        return Err(self.syntax(SyntaxReason::ControlCharacterInString));
-                    }
-                    let hit = rest[idx];
-                    self.pos += idx + 1;
-                    if hit == b'"' {
-                        return Ok(());
-                    }
-                    let _ = self.scan_escape(string_start)?;
-                }
+            let _character = self.scan_escape(string_start)?;
+            match self.plain_part()? {
+                (_, AfterPlain::EndOfString) => return Ok(()),
+                (_, AfterPlain::Escape) => {}
             }
         }
     }
 
-    /// Scan a JSON string into either a zero-copy `KeySpan::Input` slice (no
-    /// escapes) or appended into `arena` as `KeySpan::Arena` (with escapes).
+    /// The plain bytes of the open string from the scanner on, and what ends
+    /// them. Moves past the quote or the backslash behind them.
+    #[inline(always)]
+    fn plain_part(&mut self) -> Result<(&'a [u8], AfterPlain), StrictJsonError> {
+        let rest = &self.bytes[self.pos..];
+        let Some(length) = end_of_plain_bytes(rest) else {
+            self.pos = self.bytes.len();
+            return Err(self.syntax(SyntaxReason::UnexpectedEnd));
+        };
+        let after = match rest[length] {
+            b'"' => AfterPlain::EndOfString,
+            b'\\' => AfterPlain::Escape,
+            _ => {
+                self.pos += length;
+                return Err(self.syntax(SyntaxReason::ControlCharacterInString));
+            }
+        };
+        self.pos += length + 1;
+        Ok((&rest[..length], after))
+    }
+
+    /// The object key at the scanner when it has no escape. Moves past it.
+    ///
+    /// `None`: the key has an escape. The scanner did not move.
+    #[inline(always)]
+    fn plain_key(&mut self) -> Result<Option<PlainKey>, StrictJsonError> {
+        if self.byte() != Some(b'"') {
+            return Err(self.unexpected());
+        }
+        let start = self.pos + 1;
+        let rest = &self.bytes[start..];
+        // Most keys end inside the first step, and its bytes hold their tag.
+        let first_step = rest.first_chunk().and_then(|chunk| {
+            end_in_chunk(chunk).map(|length| (length, tag_in_chunk(chunk, length)))
+        });
+        let (length, tag) = match first_step {
+            Some(found) => found,
+            None => match end_of_plain_bytes(rest) {
+                Some(length) => (length, key_tag(&rest[..length])),
+                None => {
+                    self.pos = self.bytes.len();
+                    return Err(self.syntax(SyntaxReason::UnexpectedEnd));
+                }
+            },
+        };
+        match rest[length] {
+            b'"' => {
+                self.pos = start + length + 1;
+                Ok(Some(PlainKey { start, length, tag }))
+            }
+            b'\\' => Ok(None),
+            _ => {
+                self.pos = start + length;
+                Err(self.syntax(SyntaxReason::ControlCharacterInString))
+            }
+        }
+    }
+
+    /// Check the next object key and move past it. A key with an escape goes to
+    /// `arena` without its escapes; any other key stays in the text.
     #[inline]
     pub(super) fn scan_key_span(
         &mut self,
         arena: &mut Vec<u8>,
     ) -> Result<KeySpan, StrictJsonError> {
-        self.skip_ws();
-        let string_start = self.pos;
-        match self.bytes.get(self.pos) {
-            Some(b'"') => self.pos += 1,
-            None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
-            Some(_) => return Err(self.syntax(SyntaxReason::UnexpectedCharacter)),
-        }
-        let content_start = self.pos;
-        let rest = &self.bytes[content_start..];
-        match memchr::memchr2(b'"', b'\\', rest) {
-            None => {
-                if let Some(ctrl) = first_control_byte(rest) {
-                    self.pos = content_start + ctrl;
-                    return Err(self.syntax(SyntaxReason::ControlCharacterInString));
-                }
-                self.pos = self.bytes.len();
-                Err(self.syntax(SyntaxReason::UnexpectedEnd))
-            }
-            Some(idx) => {
-                let plain = &rest[..idx];
-                if let Some(ctrl) = first_control_byte(plain) {
-                    self.pos = content_start + ctrl;
-                    return Err(self.syntax(SyntaxReason::ControlCharacterInString));
-                }
-                if rest[idx] == b'"' {
-                    self.pos = content_start + idx + 1;
-                    return Ok(KeySpan::Input {
-                        start: content_start,
-                        len: idx,
-                    });
-                }
-                let arena_start = arena.len();
+        let string_start = self.first_quote()?;
+        let start = self.pos;
+        let (plain, after) = self.plain_part()?;
+        match after {
+            AfterPlain::EndOfString => Ok(KeySpan::Input {
+                start,
+                len: plain.len(),
+            }),
+            AfterPlain::Escape => {
+                let start = arena.len();
                 arena.extend_from_slice(plain);
-                self.pos = content_start + idx + 1;
                 self.scan_escaped_tail(string_start, arena)?;
                 Ok(KeySpan::Arena {
-                    start: arena_start,
-                    len: arena.len() - arena_start,
+                    start,
+                    len: arena.len() - start,
                 })
             }
+        }
+    }
+
+    /// Move past white space and the first quote of a string. Gives the place
+    /// of the quote.
+    #[inline]
+    fn first_quote(&mut self) -> Result<usize, StrictJsonError> {
+        match self.consume_byte(b'"') {
+            true => Ok(self.pos - 1),
+            false => Err(self.unexpected()),
         }
     }
 
@@ -827,89 +939,43 @@ impl<'a> StrictScanner<'a> {
         &mut self,
         scratch: &mut Vec<u8>,
     ) -> Result<Cow<'a, str>, StrictJsonError> {
-        self.skip_ws();
-        let string_start = self.pos;
-        match self.bytes.get(self.pos) {
-            Some(b'"') => self.pos += 1,
-            None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
-            Some(_) => return Err(self.syntax(SyntaxReason::UnexpectedCharacter)),
-        }
-        let content_start = self.pos;
-        let rest = &self.bytes[content_start..];
-        match memchr::memchr2(b'"', b'\\', rest) {
-            None => {
-                if let Some(ctrl) = first_control_byte(rest) {
-                    self.pos = content_start + ctrl;
-                    return Err(self.syntax(SyntaxReason::ControlCharacterInString));
-                }
-                self.pos = self.bytes.len();
-                Err(self.syntax(SyntaxReason::UnexpectedEnd))
-            }
-            Some(idx) => {
-                let plain = &rest[..idx];
-                if let Some(ctrl) = first_control_byte(plain) {
-                    self.pos = content_start + ctrl;
-                    return Err(self.syntax(SyntaxReason::ControlCharacterInString));
-                }
-                if rest[idx] == b'"' {
-                    self.pos = content_start + idx + 1;
-                    let s = std::str::from_utf8(plain).map_err(|_| StrictJsonError::Syntax {
-                        offset: string_start,
-                        reason: SyntaxReason::InvalidEscape,
-                    })?;
-                    return Ok(Cow::Borrowed(s));
-                }
+        let string_start = self.first_quote()?;
+        let not_utf8 = |_| StrictJsonError::Syntax {
+            offset: string_start,
+            reason: SyntaxReason::InvalidEscape,
+        };
+        let (plain, after) = self.plain_part()?;
+        match after {
+            AfterPlain::EndOfString => std::str::from_utf8(plain)
+                .map(Cow::Borrowed)
+                .map_err(not_utf8),
+            AfterPlain::Escape => {
                 scratch.clear();
                 scratch.extend_from_slice(plain);
-                self.pos = content_start + idx + 1;
                 self.scan_escaped_tail(string_start, scratch)?;
-                let s = std::str::from_utf8(scratch.as_slice()).map_err(|_| {
-                    StrictJsonError::Syntax {
-                        offset: string_start,
-                        reason: SyntaxReason::InvalidEscape,
-                    }
-                })?;
-                Ok(Cow::Owned(s.to_owned()))
+                std::str::from_utf8(scratch)
+                    .map(|text| Cow::Owned(text.to_owned()))
+                    .map_err(not_utf8)
             }
         }
     }
 
+    /// The rest of a string from its first escape on, whose backslash is behind
+    /// the scanner: appends the text without its escapes to `out`.
     #[cold]
     fn scan_escaped_tail(
         &mut self,
         string_start: usize,
         out: &mut Vec<u8>,
     ) -> Result<(), StrictJsonError> {
-        let mut ch_buf = [0u8; 4];
-        // We just consumed the first `\`.
-        let first_ch = self.scan_escape(string_start)?;
-        out.extend_from_slice(first_ch.encode_utf8(&mut ch_buf).as_bytes());
         loop {
-            let rest = &self.bytes[self.pos..];
-            match memchr::memchr2(b'"', b'\\', rest) {
-                None => {
-                    if let Some(ctrl) = first_control_byte(rest) {
-                        self.pos += ctrl;
-                        return Err(self.syntax(SyntaxReason::ControlCharacterInString));
-                    }
-                    self.pos = self.bytes.len();
-                    return Err(self.syntax(SyntaxReason::UnexpectedEnd));
-                }
-                Some(idx) => {
-                    let plain = &rest[..idx];
-                    if let Some(ctrl) = first_control_byte(plain) {
-                        self.pos += ctrl;
-                        return Err(self.syntax(SyntaxReason::ControlCharacterInString));
-                    }
-                    out.extend_from_slice(plain);
-                    let hit = rest[idx];
-                    self.pos += idx + 1;
-                    if hit == b'"' {
-                        return Ok(());
-                    }
-                    let ch = self.scan_escape(string_start)?;
-                    out.extend_from_slice(ch.encode_utf8(&mut ch_buf).as_bytes());
-                }
+            let character = self.scan_escape(string_start)?;
+            out.extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes());
+            let (plain, after) = self.plain_part()?;
+            out.extend_from_slice(plain);
+            match after {
+                AfterPlain::EndOfString => return Ok(()),
+                AfterPlain::Escape => {}
             }
         }
     }
@@ -989,249 +1055,129 @@ impl<'a> StrictScanner<'a> {
     pub(super) fn scan_number(&mut self) -> Result<ScannedNumber<'a>, StrictJsonError> {
         self.skip_ws();
         let start = self.pos;
-        let bytes = self.bytes;
-        let len = bytes.len();
-        let mut p = start;
-
-        let negative = if p < len && bytes[p] == b'-' {
-            if bytes[p..].starts_with(b"-Infinity") {
-                return Err(StrictJsonError::NonStandardConstant {
-                    offset: p,
-                    constant: JsonConstant::NegativeInfinity,
-                });
+        let digits = self.number_digits()?;
+        let lexeme = self.lexeme_from(start)?;
+        let kind = match digits {
+            NumberDigits::Integer { digits } => integer_kind(lexeme, digits)
+                .ok_or(StrictJsonError::IntegerTooLong { offset: start })?,
+            NumberDigits::SmallFloat | NumberDigits::OtherFloat => {
+                NumKind::Float(self.float_from(start)?)
             }
-            p += 1;
-            true
-        } else {
-            false
         };
-
-        let int_start = p;
-        match bytes.get(p) {
-            Some(b'0') => p += 1,
-            Some(b'1'..=b'9') => {
-                p += 1;
-                while p < len && bytes[p].is_ascii_digit() {
-                    p += 1;
-                }
-            }
-            None => {
-                self.pos = p;
-                return Err(self.syntax(SyntaxReason::UnexpectedEnd));
-            }
-            Some(_) => {
-                self.pos = p;
-                return Err(self.syntax(SyntaxReason::InvalidNumber));
-            }
-        }
-        let int_digits = p - int_start;
-
-        let mut is_float = false;
-        if p < len && bytes[p] == b'.' && bytes.get(p + 1).is_some_and(u8::is_ascii_digit) {
-            is_float = true;
-            p += 1;
-            while p < len && bytes[p].is_ascii_digit() {
-                p += 1;
-            }
-        }
-        if p < len && matches!(bytes[p], b'e' | b'E') {
-            // `1e` reads as `1` followed by trailing data: the exponent counts
-            // only when a digit follows its marker and optional sign.
-            let sign_len = usize::from(matches!(bytes.get(p + 1), Some(b'+' | b'-')));
-            if bytes.get(p + 1 + sign_len).is_some_and(u8::is_ascii_digit) {
-                is_float = true;
-                p += 1 + sign_len;
-                while p < len && bytes[p].is_ascii_digit() {
-                    p += 1;
-                }
-            }
-        }
-
-        self.pos = p;
-        let lexeme = std::str::from_utf8(&bytes[start..p])
-            .map_err(|_| self.syntax(SyntaxReason::InvalidNumber))?;
-
-        if is_float {
-            let f = lexeme
-                .parse::<f64>()
-                .map_err(|_| self.syntax(SyntaxReason::InvalidNumber))?;
-            if !f.is_finite() {
-                return Err(StrictJsonError::NonFiniteFloat { offset: start });
-            }
-            return Ok(ScannedNumber {
-                range: start..p,
-                lexeme,
-                kind: NumKind::Float(f),
-            });
-        }
-
-        if int_digits > MAX_INT_DIGITS {
-            return Err(StrictJsonError::IntegerTooLong { offset: start });
-        }
-
-        let kind = if int_digits <= 18 {
-            let mut acc: u64 = 0;
-            for &d in &bytes[int_start..p] {
-                acc = acc * 10 + u64::from(d - b'0');
-            }
-            if negative {
-                NumKind::I64(-(acc as i64))
-            } else {
-                NumKind::I64(acc as i64)
-            }
-        } else if let Ok(v) = lexeme.parse::<i64>() {
-            NumKind::I64(v)
-        } else if !negative {
-            match lexeme.parse::<u64>() {
-                Ok(v) => NumKind::U64(v),
-                Err(_) => NumKind::BigInt(lexeme),
-            }
-        } else {
-            NumKind::BigInt(lexeme)
-        };
-
         Ok(ScannedNumber {
-            range: start..p,
+            range: start..self.pos,
             lexeme,
             kind,
         })
     }
 
-    /// Skip one complete JSON value with an explicit heap stack, enforcing
-    /// every strict JSON rule (syntax, constants, finite floats, digit limit,
-    /// lone surrogates, depth limit, duplicate keys, and engine keys under
-    /// `TextRule::UserValue`) in strict left-to-right text order.
+    /// Check the number at the scanner, which starts with `-` or a digit, and
+    /// move past it. Its value is read only when its digits do not show that
+    /// binary64 holds it.
+    #[inline(always)]
+    fn skip_number(&mut self) -> Result<(), StrictJsonError> {
+        let start = self.pos;
+        match self.number_digits()? {
+            NumberDigits::Integer { digits } if digits > MAX_INT_DIGITS => {
+                Err(StrictJsonError::IntegerTooLong { offset: start })
+            }
+            NumberDigits::Integer { .. } | NumberDigits::SmallFloat => Ok(()),
+            NumberDigits::OtherFloat => self.float_from(start).map(|_finite| ()),
+        }
+    }
+
+    /// Move past the number at the scanner by the grammar of RFC 8259.
+    #[inline(always)]
+    fn number_digits(&mut self) -> Result<NumberDigits, StrictJsonError> {
+        let bytes = self.bytes;
+        let is_digit_at = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_digit);
+        if self.byte() == Some(b'-') {
+            if self.is_negative_infinity() {
+                return Err(self.no_value());
+            }
+            self.pos += 1;
+        }
+        let start = self.pos;
+        let mut at = match bytes.get(start) {
+            Some(b'0') => start + 1,
+            Some(b'1'..=b'9') => after_digits(bytes, start),
+            Some(_) => return Err(self.syntax(SyntaxReason::InvalidNumber)),
+            None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
+        };
+        let digits = at - start;
+        // `1.` and `1e` are the number `1` with other data behind it: a
+        // fraction and an exponent have a digit.
+        let has_fraction = bytes.get(at) == Some(&b'.') && is_digit_at(at + 1);
+        if has_fraction {
+            at = after_digits(bytes, at + 1);
+        }
+        let mut exponent = Exponent::None;
+        if let Some(b'e' | b'E') = bytes.get(at) {
+            let (first_digit, sign) = match bytes.get(at + 1) {
+                Some(b'-') => (at + 2, Exponent::Negative),
+                Some(b'+') => (at + 2, Exponent::Positive),
+                Some(_) | None => (at + 1, Exponent::Positive),
+            };
+            if is_digit_at(first_digit) {
+                at = after_digits(bytes, first_digit);
+                exponent = sign;
+            }
+        }
+        self.pos = at;
+        Ok(match (has_fraction, exponent) {
+            (false, Exponent::None) => NumberDigits::Integer { digits },
+            // Below 10^308, and the largest binary64 is above it.
+            (_, Exponent::None | Exponent::Negative) if digits <= DIGITS_THAT_BINARY64_HOLDS => {
+                NumberDigits::SmallFloat
+            }
+            (_, Exponent::None | Exponent::Negative | Exponent::Positive) => {
+                NumberDigits::OtherFloat
+            }
+        })
+    }
+
+    /// The text from `start` to the scanner.
+    #[inline]
+    fn lexeme_from(&self, start: usize) -> Result<&'a str, StrictJsonError> {
+        std::str::from_utf8(&self.bytes[start..self.pos])
+            .map_err(|_| self.syntax(SyntaxReason::InvalidNumber))
+    }
+
+    /// The value of the float whose text goes from `start` to the scanner.
+    fn float_from(&self, start: usize) -> Result<f64, StrictJsonError> {
+        match self.lexeme_from(start)?.parse::<f64>() {
+            Ok(value) if value.is_finite() => Ok(value),
+            Ok(_) => Err(StrictJsonError::NonFiniteFloat { offset: start }),
+            Err(_) => Err(self.syntax(SyntaxReason::InvalidNumber)),
+        }
+    }
+
+    /// Check the next value whole under `rule` and move past it. Gives where it
+    /// stands. The value is inside `base_depth` open arrays and objects, and
+    /// the first fault in the order of the text is the refusal.
     pub(super) fn skip_value(
         &mut self,
         keys: &mut KeyTracker,
         rule: TextRule,
         base_depth: usize,
     ) -> Result<Range<usize>, StrictJsonError> {
-        enum SkipFrame {
-            Array {
-                need_comma: bool,
-            },
-            Object {
-                mark: ObjectKeyMark,
-                need_comma: bool,
-            },
+        fn skip<const USER_VALUE: bool>(
+            scanner: &mut StrictScanner<'_>,
+            keys: &mut KeyTracker,
+            around: usize,
+        ) -> Result<(), StrictJsonError> {
+            let start = StrictScanner::from_pos(scanner.bytes, scanner.pos);
+            let mut check = TextCheck::<USER_VALUE>::new(start, keys);
+            let outcome = check.value(around);
+            scanner.pos = check.scanner.pos;
+            outcome
         }
-
         self.skip_ws();
         let start = self.pos;
-        let max_depth = rule.max_depth();
-        let mut stack: Vec<SkipFrame> = Vec::new();
-        let input = self.bytes;
-
-        let cleanup = |keys: &mut KeyTracker, stack: &mut Vec<SkipFrame>| {
-            while let Some(frame) = stack.pop() {
-                if let SkipFrame::Object { mark, .. } = frame {
-                    keys.exit(mark);
-                }
-            }
-        };
-
-        let result: Result<(), StrictJsonError> = (|| loop {
-            match self.peek_kind()? {
-                JsonKind::Null => self.scan_null()?,
-                JsonKind::Bool => {
-                    let _ = self.scan_bool()?;
-                }
-                JsonKind::Number => {
-                    let _ = self.scan_number()?;
-                }
-                JsonKind::String => self.skip_string()?,
-                JsonKind::Array => {
-                    if base_depth + stack.len() + 1 > max_depth {
-                        return Err(StrictJsonError::TooDeep { limit: max_depth });
-                    }
-                    self.pos += 1;
-                    stack.push(SkipFrame::Array { need_comma: false });
-                }
-                JsonKind::Object => {
-                    if base_depth + stack.len() + 1 > max_depth {
-                        return Err(StrictJsonError::TooDeep { limit: max_depth });
-                    }
-                    self.pos += 1;
-                    let mark = keys.enter();
-                    stack.push(SkipFrame::Object {
-                        mark,
-                        need_comma: false,
-                    });
-                }
-            }
-
-            loop {
-                match stack.last_mut() {
-                    None => return Ok(()),
-                    Some(SkipFrame::Array { need_comma }) => {
-                        if *need_comma {
-                            if self.consume_byte(b',') {
-                                break;
-                            }
-                            if self.consume_byte(b']') {
-                                let _ = stack.pop();
-                                continue;
-                            }
-                            return Err(match self.peek_byte() {
-                                None => self.syntax(SyntaxReason::UnexpectedEnd),
-                                Some(_) => self.syntax(SyntaxReason::UnexpectedCharacter),
-                            });
-                        }
-                        if self.consume_byte(b']') {
-                            let _ = stack.pop();
-                            continue;
-                        }
-                        *need_comma = true;
-                        break;
-                    }
-                    Some(SkipFrame::Object { mark, need_comma }) => {
-                        if *need_comma {
-                            if !self.consume_byte(b',') {
-                                if self.consume_byte(b'}') {
-                                    if let Some(SkipFrame::Object { mark, .. }) = stack.pop() {
-                                        keys.exit(mark);
-                                    }
-                                    continue;
-                                }
-                                return Err(match self.peek_byte() {
-                                    None => self.syntax(SyntaxReason::UnexpectedEnd),
-                                    Some(_) => self.syntax(SyntaxReason::UnexpectedCharacter),
-                                });
-                            }
-                        } else if self.consume_byte(b'}') {
-                            if let Some(SkipFrame::Object { mark, .. }) = stack.pop() {
-                                keys.exit(mark);
-                            }
-                            continue;
-                        } else {
-                            *need_comma = true;
-                        }
-
-                        self.skip_ws();
-                        let key_offset = self.pos;
-                        let span = self.scan_key_span(&mut keys.arena)?;
-                        if rule == TextRule::UserValue && is_engine_key(keys.span_str(input, span))
-                        {
-                            return Err(StrictJsonError::EngineKey { offset: key_offset });
-                        }
-                        if !keys.insert(mark, input, span) {
-                            return Err(StrictJsonError::DuplicateKey { offset: key_offset });
-                        }
-                        if !self.consume_byte(b':') {
-                            return Err(match self.peek_byte() {
-                                None => self.syntax(SyntaxReason::UnexpectedEnd),
-                                Some(_) => self.syntax(SyntaxReason::UnexpectedCharacter),
-                            });
-                        }
-                        break;
-                    }
-                }
-            }
-        })();
-
-        cleanup(keys, &mut stack);
-        result?;
+        match rule {
+            TextRule::Stored => skip::<false>(self, keys, base_depth)?,
+            TextRule::UserValue => skip::<true>(self, keys, base_depth)?,
+        }
         Ok(start..self.pos)
     }
 }
@@ -1268,195 +1214,489 @@ pub(crate) fn is_ecmascript_array_index(key: &str) -> Option<u32> {
     }
 }
 
-// --- Core slice reader (`read_slice_text`) built on `StrictScanner` + `KeyTracker` ---
+// --- The check of a text in memory ---
 
-/// Explicit-stack strict JSON checker over an in-memory UTF-8 slice.
-/// Zero `String` per key, zero `HashSet` per small object, SIMD/SWAR string
-/// scanning, strict left-to-right first-fault ordering.
-fn read_slice_text(
-    text: &str,
-    rule: TextRule,
-    mut members_out: Option<&mut Vec<(String, Range<usize>)>>,
-    mut array_items_out: Option<&mut Vec<Range<usize>>>,
-) -> Result<TextShape, StrictJsonError> {
-    if text.is_empty() {
-        return Err(StrictJsonError::Empty);
+/// The levels of arrays and objects that [`TextCheck`] follows with calls of
+/// its own functions. It keeps the open ones below them on the heap, so a text
+/// cannot make the call stack grow with its nesting. Engine tuning: the answer
+/// is the same with each value.
+const LEVELS_ON_THE_CALL_STACK: usize = 24;
+
+const _: () = assert!(
+    LEVELS_ON_THE_CALL_STACK < MAX_VALUE_JSON_DEPTH && MAX_VALUE_JSON_DEPTH <= MAX_JSON_DEPTH
+);
+
+/// Check `text` under `rule` and give its shape. The shape of a user value is
+/// empty: its rule has refused what the shape would tell.
+fn read_text(text: &str, rule: TextRule) -> Result<TextShape, StrictJsonError> {
+    fn read<const USER_VALUE: bool>(text: &str) -> Result<TextShape, StrictJsonError> {
+        let mut keys = KeyTracker::new();
+        let mut check =
+            TextCheck::<USER_VALUE>::new(StrictScanner::new(text.as_bytes()), &mut keys);
+        check.scanner.skip_ws();
+        check.value(0)?;
+        check.scanner.expect_eof()?;
+        Ok(check.shape)
+    }
+    match (text.is_empty(), rule) {
+        (true, _) => Err(StrictJsonError::Empty),
+        (false, TextRule::Stored) => read::<false>(text),
+        (false, TextRule::UserValue) => read::<true>(text),
+    }
+}
+
+/// Checks the values of one text, each to its end: under
+/// [`TextRule::UserValue`] when `USER_VALUE`, else under [`TextRule::Stored`].
+/// The first fault in the order of the text is the refusal.
+///
+/// It allocates nothing for a value with at most [`LEVELS_ON_THE_CALL_STACK`]
+/// levels, at most [`KEYS_LINEAR_THRESHOLD`] keys in an object, no escape in a
+/// key and no key that only the engine writes. Such a value needs no
+/// [`KeyTracker`].
+struct TextCheck<'text, 'keys, const USER_VALUE: bool> {
+    scanner: StrictScanner<'text>,
+    keys: &'keys mut KeyTracker,
+    shape: TextShape,
+}
+
+/// What stands after an item of an array or a member of an object.
+enum AfterItem {
+    /// A comma. The scanner is at the next item.
+    Another,
+    /// The closing bracket. The scanner is behind it.
+    Closed,
+}
+
+/// An array or object below the levels of the call stack.
+enum OpenValue {
+    Array,
+    Object(ObjectKeyMark),
+}
+
+impl<'text, 'keys, const USER_VALUE: bool> TextCheck<'text, 'keys, USER_VALUE> {
+    const MAX_DEPTH: usize = match USER_VALUE {
+        true => TextRule::UserValue.max_depth(),
+        false => TextRule::Stored.max_depth(),
+    };
+
+    fn new(scanner: StrictScanner<'text>, keys: &'keys mut KeyTracker) -> Self {
+        Self {
+            scanner,
+            keys,
+            shape: TextShape {
+                deepest: 0,
+                engine_key: None,
+            },
+        }
     }
 
-    enum Frame {
-        Array {
-            need_comma: bool,
-            item_start: Option<usize>,
-        },
-        Object {
-            mark: ObjectKeyMark,
-            need_comma: bool,
-            member_record: Option<(String, usize)>,
-        },
+    /// A check of `text` whose scanner is at the bracket `open`, the first byte
+    /// that is no white space.
+    fn at_the_bracket(
+        text: &'text str,
+        open: u8,
+        keys: &'keys mut KeyTracker,
+    ) -> Result<Self, StrictJsonError> {
+        if text.is_empty() {
+            return Err(StrictJsonError::Empty);
+        }
+        let mut scanner = StrictScanner::new(text.as_bytes());
+        match scanner.peek_byte() == Some(open) {
+            true => Ok(Self::new(scanner, keys)),
+            false => Err(scanner.syntax(SyntaxReason::UnexpectedCharacter)),
+        }
     }
 
-    let input = text.as_bytes();
-    let mut scanner = StrictScanner::new(input);
-    let mut keys = KeyTracker::new();
-    let mut stack: Vec<Frame> = Vec::new();
-    let max_depth = rule.max_depth();
-    let mut deepest: usize = 0;
-    let mut engine_key: Option<EngineKeyFound> = None;
+    /// Check the value at the scanner, which stands inside `around` open arrays
+    /// and objects, and move past it. No white space stands before it.
+    fn value(&mut self, around: usize) -> Result<(), StrictJsonError> {
+        self.value_in_place(around)
+    }
 
-    scanner.skip_ws();
-    loop {
-        match scanner.peek_kind()? {
-            JsonKind::Null => scanner.scan_null()?,
-            JsonKind::Bool => {
-                let _ = scanner.scan_bool()?;
+    /// [`Self::value`] without a call, for the two loops that read most values.
+    #[inline(always)]
+    fn value_in_place(&mut self, around: usize) -> Result<(), StrictJsonError> {
+        match self.scanner.byte() {
+            Some(b'"') => self.scanner.string(),
+            Some(b'{') => self.object(around),
+            Some(b'[') => self.array(around),
+            Some(b'-' | b'0'..=b'9') => self.scanner.skip_number(),
+            Some(b't') => self.scanner.word(b"true"),
+            Some(b'f') => self.scanner.word(b"false"),
+            Some(b'n') => self.scanner.word(b"null"),
+            Some(_) | None => Err(self.scanner.no_value()),
+        }
+    }
+
+    /// Move past the bracket that opens an array or object inside `around`
+    /// others, and past the white space behind it. Gives the new depth.
+    #[inline(always)]
+    fn open(&mut self, around: usize) -> Result<usize, StrictJsonError> {
+        let depth = around + 1;
+        if depth > Self::MAX_DEPTH {
+            return Err(StrictJsonError::TooDeep {
+                limit: Self::MAX_DEPTH,
+            });
+        }
+        if !USER_VALUE {
+            self.shape.deepest = self.shape.deepest.max(depth);
+        }
+        self.scanner.pos += 1;
+        self.scanner.skip_ws();
+        Ok(depth)
+    }
+
+    /// Move past what stands behind an item: a comma and the white space after
+    /// it, or the bracket `close`.
+    #[inline(always)]
+    fn after_item(&mut self, close: u8) -> Result<AfterItem, StrictJsonError> {
+        self.scanner.skip_ws();
+        match self.scanner.byte() {
+            Some(b',') => {
+                self.scanner.pos += 1;
+                self.scanner.skip_ws();
+                Ok(AfterItem::Another)
             }
-            JsonKind::Number => {
-                let _ = scanner.scan_number()?;
+            Some(byte) if byte == close => {
+                self.scanner.pos += 1;
+                Ok(AfterItem::Closed)
             }
-            JsonKind::String => scanner.skip_string()?,
-            JsonKind::Array => {
-                let next_depth = stack.len() + 1;
-                if next_depth > max_depth {
-                    return Err(StrictJsonError::TooDeep { limit: max_depth });
-                }
-                deepest = deepest.max(next_depth);
-                scanner.pos += 1;
-                stack.push(Frame::Array {
-                    need_comma: false,
-                    item_start: None,
-                });
-            }
-            JsonKind::Object => {
-                let next_depth = stack.len() + 1;
-                if next_depth > max_depth {
-                    return Err(StrictJsonError::TooDeep { limit: max_depth });
-                }
-                deepest = deepest.max(next_depth);
-                scanner.pos += 1;
-                let mark = keys.enter();
-                stack.push(Frame::Object {
-                    mark,
-                    need_comma: false,
-                    member_record: None,
-                });
+            Some(_) | None => Err(self.scanner.unexpected()),
+        }
+    }
+
+    /// Move past the colon after a key and the white space around it.
+    #[inline(always)]
+    fn colon(&mut self) -> Result<(), StrictJsonError> {
+        if !self.scanner.consume_byte(b':') {
+            return Err(self.scanner.unexpected());
+        }
+        self.scanner.skip_ws();
+        Ok(())
+    }
+
+    fn array(&mut self, around: usize) -> Result<(), StrictJsonError> {
+        if around >= LEVELS_ON_THE_CALL_STACK {
+            return self.value_on_the_heap(around);
+        }
+        let depth = self.open(around)?;
+        if self.scanner.byte() == Some(b']') {
+            self.scanner.pos += 1;
+            return Ok(());
+        }
+        loop {
+            self.value_in_place(depth)?;
+            match self.after_item(b']')? {
+                AfterItem::Another => {}
+                AfterItem::Closed => return Ok(()),
             }
         }
+    }
 
+    fn object(&mut self, around: usize) -> Result<(), StrictJsonError> {
+        if around >= LEVELS_ON_THE_CALL_STACK {
+            return self.value_on_the_heap(around);
+        }
+        let depth = self.open(around)?;
+        if self.scanner.byte() == Some(b'}') {
+            self.scanner.pos += 1;
+            return Ok(());
+        }
+        let text = self.scanner.bytes;
+        let mut keys = FewKeys::new();
         loop {
-            let depth = stack.len();
-            match stack.last_mut() {
-                None => {
-                    scanner.expect_eof()?;
-                    return Ok(TextShape {
-                        deepest,
-                        engine_key,
-                    });
+            let quote = self.scanner.pos;
+            let Some(key) = self.scanner.plain_key()? else {
+                self.scanner.pos = quote;
+                return self.object_in_the_tracker(depth, &keys);
+            };
+            if text[key.start] == b'_' {
+                self.look_for_an_engine_key(quote, key.span())?;
+            }
+            match keys.add(&key, text) {
+                KeyAdded::New => {}
+                KeyAdded::Repeated => return Err(StrictJsonError::DuplicateKey { offset: quote }),
+                KeyAdded::NoRoom => {
+                    self.scanner.pos = quote;
+                    return self.object_in_the_tracker(depth, &keys);
                 }
-                Some(Frame::Array {
-                    need_comma,
-                    item_start,
-                }) => {
-                    if let Some(start) = item_start.take() {
-                        if let Some(items) = array_items_out.as_deref_mut() {
-                            items.push(start..scanner.pos());
-                        }
+            }
+            self.colon()?;
+            self.value_in_place(depth)?;
+            match self.after_item(b'}')? {
+                AfterItem::Another => {}
+                AfterItem::Closed => return Ok(()),
+            }
+        }
+    }
+
+    /// The rest of an object from the key at the scanner on, with its keys in
+    /// the [`KeyTracker`]: `before` has no room for that key, or the key has an
+    /// escape.
+    #[cold]
+    #[inline(never)]
+    fn object_in_the_tracker(
+        &mut self,
+        depth: usize,
+        before: &FewKeys,
+    ) -> Result<(), StrictJsonError> {
+        let mut mark = self.keys.enter();
+        for span in before.spans(self.scanner.bytes) {
+            let is_new = self.keys.insert(&mut mark, self.scanner.bytes, span);
+            debug_assert!(is_new, "the keys of the list differ");
+        }
+        let outcome = self.members_in_the_tracker(depth, &mut mark);
+        self.keys.exit(mark);
+        outcome
+    }
+
+    fn members_in_the_tracker(
+        &mut self,
+        depth: usize,
+        mark: &mut ObjectKeyMark,
+    ) -> Result<(), StrictJsonError> {
+        loop {
+            self.key_in_the_tracker(mark)?;
+            self.colon()?;
+            self.value(depth)?;
+            match self.after_item(b'}')? {
+                AfterItem::Another => {}
+                AfterItem::Closed => return Ok(()),
+            }
+        }
+    }
+
+    /// Check the key at the scanner against the keys of its object in the
+    /// [`KeyTracker`], and move past it.
+    fn key_in_the_tracker(&mut self, mark: &mut ObjectKeyMark) -> Result<KeySpan, StrictJsonError> {
+        let quote = self.scanner.pos;
+        let span = self.scanner.scan_key_span(&mut self.keys.arena)?;
+        self.look_for_an_engine_key(quote, span)?;
+        match self.keys.insert(mark, self.scanner.bytes, span) {
+            true => Ok(span),
+            false => Err(StrictJsonError::DuplicateKey { offset: quote }),
+        }
+    }
+
+    /// Refuse the key `span`, whose quote is at `quote`, or note it in the
+    /// shape, when only the engine writes it.
+    #[cold]
+    #[inline(never)]
+    fn look_for_an_engine_key(
+        &mut self,
+        quote: usize,
+        span: KeySpan,
+    ) -> Result<(), StrictJsonError> {
+        let key = self.keys.span_str(self.scanner.bytes, span);
+        if !is_engine_key(key) {
+            return Ok(());
+        }
+        if USER_VALUE {
+            return Err(StrictJsonError::EngineKey { offset: quote });
+        }
+        if self.shape.engine_key.is_none() {
+            self.shape.engine_key = Some(EngineKeyFound {
+                key: key.to_owned(),
+                deepest_before: self.shape.deepest,
+            });
+        }
+        Ok(())
+    }
+
+    /// [`Self::value`] of an array or object below the levels of the call
+    /// stack: the open ones stand in a list.
+    #[cold]
+    #[inline(never)]
+    fn value_on_the_heap(&mut self, around: usize) -> Result<(), StrictJsonError> {
+        let mut open = Vec::new();
+        let outcome = self.values_on_the_heap(around, &mut open);
+        // A refusal leaves values open, and the caller goes on with the tracker.
+        for value in open.into_iter().rev() {
+            match value {
+                OpenValue::Array => {}
+                OpenValue::Object(mark) => self.keys.exit(mark),
+            }
+        }
+        outcome
+    }
+
+    fn values_on_the_heap(
+        &mut self,
+        around: usize,
+        open: &mut Vec<OpenValue>,
+    ) -> Result<(), StrictJsonError> {
+        loop {
+            match self.scanner.byte() {
+                Some(b'[') => {
+                    self.open(around + open.len())?;
+                    if self.scanner.byte() != Some(b']') {
+                        open.push(OpenValue::Array);
+                        continue;
                     }
-                    if *need_comma {
-                        if scanner.consume_byte(b',') {
-                            if depth == 1 && array_items_out.is_some() {
-                                scanner.skip_ws();
-                                *item_start = Some(scanner.pos());
-                            }
+                    self.scanner.pos += 1;
+                }
+                Some(b'{') => {
+                    self.open(around + open.len())?;
+                    if self.scanner.byte() != Some(b'}') {
+                        let mut mark = self.keys.enter();
+                        let first_key = self.key_in_the_tracker(&mut mark);
+                        open.push(OpenValue::Object(mark));
+                        first_key?;
+                        self.colon()?;
+                        continue;
+                    }
+                    self.scanner.pos += 1;
+                }
+                // Neither an array nor an object, so it calls no reader of one.
+                Some(_) | None => self.value(around)?,
+            }
+            // A value has ended. Go on in the one that holds it.
+            loop {
+                match open.last_mut() {
+                    None => return Ok(()),
+                    Some(OpenValue::Array) => match self.after_item(b']')? {
+                        AfterItem::Another => break,
+                        AfterItem::Closed => {
+                            let _array = open.pop();
+                        }
+                    },
+                    Some(OpenValue::Object(mark)) => match self.after_item(b'}')? {
+                        AfterItem::Another => {
+                            let _key = self.key_in_the_tracker(mark)?;
+                            self.colon()?;
                             break;
                         }
-                        if scanner.consume_byte(b']') {
-                            let _ = stack.pop();
-                            continue;
+                        AfterItem::Closed => {
+                            self.keys.exit(*mark);
+                            let _object = open.pop();
                         }
-                        return Err(match scanner.peek_byte() {
-                            None => scanner.syntax(SyntaxReason::UnexpectedEnd),
-                            Some(_) => scanner.syntax(SyntaxReason::UnexpectedCharacter),
-                        });
-                    }
-                    if scanner.consume_byte(b']') {
-                        let _ = stack.pop();
-                        continue;
-                    }
-                    *need_comma = true;
-                    if depth == 1 && array_items_out.is_some() {
-                        scanner.skip_ws();
-                        *item_start = Some(scanner.pos());
-                    }
-                    break;
-                }
-                Some(Frame::Object {
-                    mark,
-                    need_comma,
-                    member_record,
-                }) => {
-                    if let Some((k, start)) = member_record.take() {
-                        if let Some(members) = members_out.as_deref_mut() {
-                            members.push((k, start..scanner.pos()));
-                        }
-                    }
-                    if *need_comma {
-                        if !scanner.consume_byte(b',') {
-                            if scanner.consume_byte(b'}') {
-                                if let Some(Frame::Object { mark, .. }) = stack.pop() {
-                                    keys.exit(mark);
-                                }
-                                continue;
-                            }
-                            return Err(match scanner.peek_byte() {
-                                None => scanner.syntax(SyntaxReason::UnexpectedEnd),
-                                Some(_) => scanner.syntax(SyntaxReason::UnexpectedCharacter),
-                            });
-                        }
-                    } else if scanner.consume_byte(b'}') {
-                        if let Some(Frame::Object { mark, .. }) = stack.pop() {
-                            keys.exit(mark);
-                        }
-                        continue;
-                    } else {
-                        *need_comma = true;
-                    }
-
-                    scanner.skip_ws();
-                    let key_offset = scanner.pos();
-                    let span = scanner.scan_key_span(&mut keys.arena)?;
-                    let key_str = keys.span_str(input, span);
-                    let recorded_key = if depth == 1 && members_out.is_some() {
-                        Some(key_str.to_owned())
-                    } else {
-                        None
-                    };
-                    let engine_written = is_engine_key(key_str);
-                    if rule == TextRule::UserValue && engine_written {
-                        return Err(StrictJsonError::EngineKey { offset: key_offset });
-                    }
-                    if engine_written && engine_key.is_none() {
-                        engine_key = Some(EngineKeyFound {
-                            key: key_str.to_owned(),
-                            deepest_before: deepest,
-                        });
-                    }
-                    if !keys.insert(mark, input, span) {
-                        return Err(StrictJsonError::DuplicateKey { offset: key_offset });
-                    }
-                    if !scanner.consume_byte(b':') {
-                        return Err(match scanner.peek_byte() {
-                            None => scanner.syntax(SyntaxReason::UnexpectedEnd),
-                            Some(_) => scanner.syntax(SyntaxReason::UnexpectedCharacter),
-                        });
-                    }
-                    if let Some(k) = recorded_key {
-                        scanner.skip_ws();
-                        *member_record = Some((k, scanner.pos()));
-                    }
-                    break;
+                    },
                 }
             }
         }
+    }
+
+    /// The members of the object at the scanner: each key without its escapes,
+    /// and where its value stands. Moves past the object.
+    fn members(&mut self) -> Result<Vec<(String, Range<usize>)>, StrictJsonError> {
+        let mut members = Vec::new();
+        let depth = self.open(0)?;
+        if self.scanner.consume_byte(b'}') {
+            return Ok(members);
+        }
+        let mut mark = self.keys.enter();
+        loop {
+            let span = self.key_in_the_tracker(&mut mark)?;
+            let key = self.keys.span_str(self.scanner.bytes, span).to_owned();
+            self.colon()?;
+            let start = self.scanner.pos;
+            self.value(depth)?;
+            members.push((key, start..self.scanner.pos));
+            match self.after_item(b'}')? {
+                AfterItem::Another => {}
+                AfterItem::Closed => {
+                    self.keys.exit(mark);
+                    return Ok(members);
+                }
+            }
+        }
+    }
+
+    /// Where the items of the array at the scanner stand. Moves past the array.
+    fn items(&mut self) -> Result<Vec<Range<usize>>, StrictJsonError> {
+        let mut items = Vec::new();
+        let depth = self.open(0)?;
+        if self.scanner.consume_byte(b']') {
+            return Ok(items);
+        }
+        loop {
+            let start = self.scanner.pos;
+            self.value(depth)?;
+            items.push(start..self.scanner.pos);
+            match self.after_item(b']')? {
+                AfterItem::Another => {}
+                AfterItem::Closed => return Ok(items),
+            }
+        }
+    }
+}
+
+/// An object key that stands in the text without an escape.
+struct PlainKey {
+    start: usize,
+    length: usize,
+    /// [`key_tag`] of the key.
+    tag: u64,
+}
+
+impl PlainKey {
+    const fn span(&self) -> KeySpan {
+        KeySpan::Input {
+            start: self.start,
+            len: self.length,
+        }
+    }
+}
+
+/// Whether [`FewKeys`] took a key.
+enum KeyAdded {
+    New,
+    /// The object has an equal key before it.
+    Repeated,
+    /// No equal key stands before it, and the list is full.
+    NoRoom,
+}
+
+/// The keys of one object with at most [`KEYS_LINEAR_THRESHOLD`] keys, none
+/// with an escape. Each stands in the text up to its closing quote, so its
+/// start tells it.
+struct FewKeys {
+    tags: [u64; KEYS_LINEAR_THRESHOLD],
+    starts: [usize; KEYS_LINEAR_THRESHOLD],
+    count: usize,
+}
+
+impl FewKeys {
+    const fn new() -> Self {
+        Self {
+            tags: [0; KEYS_LINEAR_THRESHOLD],
+            starts: [0; KEYS_LINEAR_THRESHOLD],
+            count: 0,
+        }
+    }
+
+    #[inline(always)]
+    fn add(&mut self, key: &PlainKey, text: &[u8]) -> KeyAdded {
+        for (tag, start) in self.tags.iter().zip(&self.starts).take(self.count) {
+            if *tag == key.tag && Self::is_equal(*start, key, text) {
+                return KeyAdded::Repeated;
+            }
+        }
+        if self.count == KEYS_LINEAR_THRESHOLD {
+            return KeyAdded::NoRoom;
+        }
+        self.tags[self.count] = key.tag;
+        self.starts[self.count] = key.start;
+        self.count += 1;
+        KeyAdded::New
+    }
+
+    /// Whether the key that starts at `start` is `key`: it has the same bytes
+    /// up to and with the closing quote.
+    #[cold]
+    fn is_equal(start: usize, key: &PlainKey, text: &[u8]) -> bool {
+        text[start..].starts_with(&text[key.start..=key.start + key.length])
+    }
+
+    /// The keys, in the order of the text.
+    fn spans<'keys>(&'keys self, text: &'keys [u8]) -> impl Iterator<Item = KeySpan> + 'keys {
+        self.starts[..self.count]
+            .iter()
+            .map(|start| KeySpan::Input {
+                start: *start,
+                len: end_of_plain_bytes(&text[*start..])
+                    .expect("a key of the list was read to its closing quote"),
+            })
     }
 }
 
@@ -1554,7 +1794,7 @@ pub(super) fn check_number_token(literal: &str) -> Result<NumberKind, NumberToke
     }
 }
 
-// --- Streaming `std::io::Read` checker (bounded memory, SIMD chunk scan, KeyTracker) ---
+// --- Streaming `std::io::Read` checker (bounded memory, KeyTracker) ---
 
 /// The most bytes that one read of a stream asks for.
 const STREAM_READ_BYTES: usize = 64 * 1024;
@@ -1605,7 +1845,10 @@ pub fn check_json_reader_with<R: std::io::Read>(
 
 struct StreamSource<R: std::io::Read> {
     reader: R,
+    /// The first `length` bytes are text. The rest is room for the next read,
+    /// which needs no new zeros.
     held: Vec<u8>,
+    length: usize,
     base: usize,
     cursor: usize,
     pinned: Option<usize>,
@@ -1621,6 +1864,7 @@ impl<R: std::io::Read> StreamSource<R> {
         Self {
             reader,
             held: Vec::new(),
+            length: 0,
             base: 0,
             cursor: 0,
             pinned: None,
@@ -1646,12 +1890,12 @@ impl<R: std::io::Read> StreamSource<R> {
 
     fn read_to_end(&mut self) {
         loop {
-            self.cursor = self.held.len();
+            self.cursor = self.length;
             if !self.fill() {
                 break;
             }
         }
-        if self.ended && self.not_utf8_at.is_none() && self.checked < self.held.len() {
+        if self.ended && self.not_utf8_at.is_none() && self.checked < self.length {
             self.not_utf8_at = Some(self.base + self.checked);
         }
     }
@@ -1665,7 +1909,8 @@ impl<R: std::io::Read> StreamSource<R> {
         if keep_from == 0 {
             return;
         }
-        let _dropped = self.held.drain(..keep_from);
+        self.held.copy_within(keep_from..self.length, 0);
+        self.length -= keep_from;
         self.base += keep_from;
         self.cursor -= keep_from;
         self.checked -= keep_from;
@@ -1677,20 +1922,21 @@ impl<R: std::io::Read> StreamSource<R> {
             return false;
         }
         self.drop_passed_bytes();
-        let before = self.held.len();
-        self.held.resize(before + STREAM_READ_BYTES, 0);
+        let room = self.length..self.length + STREAM_READ_BYTES;
+        if self.held.len() < room.end {
+            self.held.resize(room.end, 0);
+        }
         let read = loop {
-            match self.reader.read(&mut self.held[before..]) {
+            match self.reader.read(&mut self.held[room.clone()]) {
                 Ok(count) => break count,
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(error) => {
-                    self.held.truncate(before);
                     self.failure = Some(error);
                     return false;
                 }
             }
         };
-        self.held.truncate(before + read);
+        self.length += read;
         self.total += read;
         match read {
             0 => {
@@ -1706,16 +1952,16 @@ impl<R: std::io::Read> StreamSource<R> {
 
     fn check_utf8(&mut self) {
         if self.not_utf8_at.is_some() {
-            self.checked = self.held.len();
+            self.checked = self.length;
             return;
         }
-        match std::str::from_utf8(&self.held[self.checked..]) {
-            Ok(_text) => self.checked = self.held.len(),
+        match std::str::from_utf8(&self.held[self.checked..self.length]) {
+            Ok(_text) => self.checked = self.length,
             Err(error) => {
                 self.checked += error.valid_up_to();
                 if error.error_len().is_some() {
                     self.not_utf8_at = Some(self.base + self.checked);
-                    self.checked = self.held.len();
+                    self.checked = self.length;
                 }
             }
         }
@@ -1723,7 +1969,7 @@ impl<R: std::io::Read> StreamSource<R> {
 
     #[inline]
     fn peek_at(&mut self, ahead: usize) -> Option<u8> {
-        while self.cursor + ahead >= self.held.len() {
+        while self.cursor + ahead >= self.length {
             if !self.fill() {
                 return None;
             }
@@ -1804,8 +2050,8 @@ impl<R: std::io::Read> StreamReader<'_, R> {
         }
     }
 
-    /// Scan a string over the stream's chunk buffer using `memchr2` + SWAR
-    /// control-char checks. If `out` is `Some`, appends unescaped bytes to it.
+    /// Scan a string over the bytes that the stream holds. If `out` is `Some`,
+    /// appends unescaped bytes to it.
     fn scan_string(&mut self, mut out: Option<&mut Vec<u8>>) -> Result<(), StrictJsonError> {
         let string_start = self.source.position();
         match self.peek() {
@@ -1815,41 +2061,33 @@ impl<R: std::io::Read> StreamReader<'_, R> {
         }
         let mut ch_buf = [0u8; 4];
         loop {
-            if self.source.cursor >= self.source.held.len() && !self.source.fill() {
+            if self.source.cursor >= self.source.length && !self.source.fill() {
                 return Err(self.syntax(SyntaxReason::UnexpectedEnd));
             }
-            let rest = &self.source.held[self.source.cursor..];
-            match memchr::memchr2(b'"', b'\\', rest) {
-                None => {
-                    if let Some(ctrl) = first_control_byte(rest) {
-                        self.source.advance(ctrl);
-                        return Err(self.syntax(SyntaxReason::ControlCharacterInString));
-                    }
-                    if let Some(buf) = out.as_deref_mut() {
-                        buf.extend_from_slice(rest);
-                    }
-                    let n = rest.len();
-                    self.source.advance(n);
+            let rest = &self.source.held[self.source.cursor..self.source.length];
+            let Some(length) = end_of_plain_bytes(rest) else {
+                if let Some(buf) = out.as_deref_mut() {
+                    buf.extend_from_slice(rest);
                 }
-                Some(idx) => {
-                    let plain = &rest[..idx];
-                    if let Some(ctrl) = first_control_byte(plain) {
-                        self.source.advance(ctrl);
-                        return Err(self.syntax(SyntaxReason::ControlCharacterInString));
-                    }
-                    if let Some(buf) = out.as_deref_mut() {
-                        buf.extend_from_slice(plain);
-                    }
-                    let hit = rest[idx];
-                    self.source.advance(idx + 1);
-                    if hit == b'"' {
-                        return Ok(());
-                    }
-                    let ch = self.escape(string_start)?;
-                    if let Some(buf) = out.as_deref_mut() {
-                        buf.extend_from_slice(ch.encode_utf8(&mut ch_buf).as_bytes());
-                    }
-                }
+                let n = rest.len();
+                self.source.advance(n);
+                continue;
+            };
+            let after = rest[length];
+            if !matches!(after, b'"' | b'\\') {
+                self.source.advance(length);
+                return Err(self.syntax(SyntaxReason::ControlCharacterInString));
+            }
+            if let Some(buf) = out.as_deref_mut() {
+                buf.extend_from_slice(&rest[..length]);
+            }
+            self.source.advance(length + 1);
+            if after == b'"' {
+                return Ok(());
+            }
+            let ch = self.escape(string_start)?;
+            if let Some(buf) = out.as_deref_mut() {
+                buf.extend_from_slice(ch.encode_utf8(&mut ch_buf).as_bytes());
             }
         }
     }
@@ -2167,6 +2405,448 @@ fn read_stream<R: std::io::Read>(
 mod tests {
     use super::*;
 
+    /// Simple recursive reference oracle (the original textbook strict reader)
+    /// used strictly to prove identical accept/refuse sets, `TextShape`, and
+    /// left-to-right first-fault error offsets across randomized and edge-case
+    /// inputs.
+    mod oracle {
+        use std::collections::HashSet;
+        use std::ops::Range;
+
+        use super::super::super::user_value::is_engine_key;
+        use super::{
+            check_number_token, EngineKeyFound, JsonConstant, NumberTokenRefused, StrictJsonError,
+            SyntaxReason, TextRule, TextShape,
+        };
+
+        pub(super) fn read_text(text: &str, rule: TextRule) -> Result<TextShape, StrictJsonError> {
+            if text.is_empty() {
+                return Err(StrictJsonError::Empty);
+            }
+            let mut reader = OracleReader {
+                bytes: text.as_bytes(),
+                pos: 0,
+                rule,
+                deepest: 0,
+                engine_key: None,
+                members: None,
+                array_items: None,
+            };
+            reader.skip_whitespace();
+            reader.value(0)?;
+            reader.skip_whitespace();
+            if reader.peek().is_none() {
+                Ok(TextShape {
+                    deepest: reader.deepest,
+                    engine_key: reader.engine_key,
+                })
+            } else {
+                Err(reader.syntax(SyntaxReason::TrailingData))
+            }
+        }
+
+        pub(super) fn check_bytes_with(
+            payload: &[u8],
+            rule: TextRule,
+        ) -> Result<(), StrictJsonError> {
+            if payload.is_empty() {
+                return Err(StrictJsonError::Empty);
+            }
+            let text = std::str::from_utf8(payload).map_err(|error| StrictJsonError::NotUtf8 {
+                offset: error.valid_up_to(),
+            })?;
+            read_text(text, rule).map(|_| ())
+        }
+
+        pub(super) fn object_member_ranges(
+            text: &str,
+        ) -> Result<Vec<(String, Range<usize>)>, StrictJsonError> {
+            if text.is_empty() {
+                return Err(StrictJsonError::Empty);
+            }
+            let mut reader = OracleReader {
+                bytes: text.as_bytes(),
+                pos: 0,
+                rule: TextRule::Stored,
+                deepest: 0,
+                engine_key: None,
+                members: Some(Vec::new()),
+                array_items: None,
+            };
+            reader.skip_whitespace();
+            if reader.peek() != Some(b'{') {
+                return Err(reader.syntax(SyntaxReason::UnexpectedCharacter));
+            }
+            reader.value(0)?;
+            reader.skip_whitespace();
+            if reader.peek().is_some() {
+                return Err(reader.syntax(SyntaxReason::TrailingData));
+            }
+            Ok(reader
+                .members
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(k, s, e)| (k, s..e))
+                .collect())
+        }
+
+        pub(super) fn array_item_ranges(text: &str) -> Result<Vec<Range<usize>>, StrictJsonError> {
+            if text.is_empty() {
+                return Err(StrictJsonError::Empty);
+            }
+            let mut reader = OracleReader {
+                bytes: text.as_bytes(),
+                pos: 0,
+                rule: TextRule::Stored,
+                deepest: 0,
+                engine_key: None,
+                members: None,
+                array_items: Some(Vec::new()),
+            };
+            reader.skip_whitespace();
+            if reader.peek() != Some(b'[') {
+                return Err(reader.syntax(SyntaxReason::UnexpectedCharacter));
+            }
+            reader.value(0)?;
+            reader.skip_whitespace();
+            if reader.peek().is_some() {
+                return Err(reader.syntax(SyntaxReason::TrailingData));
+            }
+            Ok(reader
+                .array_items
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(s, e)| s..e)
+                .collect())
+        }
+
+        struct OracleReader<'a> {
+            bytes: &'a [u8],
+            pos: usize,
+            rule: TextRule,
+            deepest: usize,
+            engine_key: Option<EngineKeyFound>,
+            members: Option<Vec<(String, usize, usize)>>,
+            array_items: Option<Vec<(usize, usize)>>,
+        }
+
+        impl OracleReader<'_> {
+            fn peek_at(&self, ahead: usize) -> Option<u8> {
+                self.bytes.get(self.pos + ahead).copied()
+            }
+
+            fn peek(&self) -> Option<u8> {
+                self.peek_at(0)
+            }
+
+            fn syntax(&self, reason: SyntaxReason) -> StrictJsonError {
+                StrictJsonError::Syntax {
+                    offset: self.pos,
+                    reason,
+                }
+            }
+
+            fn rest_starts_with(&self, literal: &[u8]) -> bool {
+                self.bytes[self.pos..].starts_with(literal)
+            }
+
+            fn skip_whitespace(&mut self) {
+                while let Some(b' ' | b'\t' | b'\n' | b'\r') = self.peek() {
+                    self.pos += 1;
+                }
+            }
+
+            fn value(&mut self, depth: usize) -> Result<(), StrictJsonError> {
+                match self.peek() {
+                    None => Err(self.syntax(SyntaxReason::UnexpectedEnd)),
+                    Some(b'{') => self.object(depth + 1),
+                    Some(b'[') => self.array(depth + 1),
+                    Some(b'"') => self.string(None),
+                    Some(b't') => self.literal(b"true"),
+                    Some(b'f') => self.literal(b"false"),
+                    Some(b'n') => self.literal(b"null"),
+                    Some(b'N') if self.rest_starts_with(b"NaN") => {
+                        Err(StrictJsonError::NonStandardConstant {
+                            offset: self.pos,
+                            constant: JsonConstant::Nan,
+                        })
+                    }
+                    Some(b'I') if self.rest_starts_with(b"Infinity") => {
+                        Err(StrictJsonError::NonStandardConstant {
+                            offset: self.pos,
+                            constant: JsonConstant::Infinity,
+                        })
+                    }
+                    Some(b'-') if self.rest_starts_with(b"-Infinity") => {
+                        Err(StrictJsonError::NonStandardConstant {
+                            offset: self.pos,
+                            constant: JsonConstant::NegativeInfinity,
+                        })
+                    }
+                    Some(b'-' | b'0'..=b'9') => self.number(),
+                    Some(_) => Err(self.syntax(SyntaxReason::UnexpectedCharacter)),
+                }
+            }
+
+            fn literal(&mut self, lit: &[u8]) -> Result<(), StrictJsonError> {
+                if self.rest_starts_with(lit) {
+                    self.pos += lit.len();
+                    Ok(())
+                } else {
+                    Err(self.syntax(SyntaxReason::UnexpectedCharacter))
+                }
+            }
+
+            fn object(&mut self, depth: usize) -> Result<(), StrictJsonError> {
+                if depth > self.rule.max_depth() {
+                    return Err(StrictJsonError::TooDeep {
+                        limit: self.rule.max_depth(),
+                    });
+                }
+                self.deepest = self.deepest.max(depth);
+                self.pos += 1;
+                self.skip_whitespace();
+                if self.peek() == Some(b'}') {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                let mut keys: HashSet<String> = HashSet::new();
+                loop {
+                    let key_offset = self.pos;
+                    match self.peek() {
+                        Some(b'"') => {}
+                        None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
+                        Some(_) => return Err(self.syntax(SyntaxReason::UnexpectedCharacter)),
+                    }
+                    let mut buf = Vec::new();
+                    self.string(Some(&mut buf))?;
+                    let key = String::from_utf8(buf).map_err(|_| StrictJsonError::Syntax {
+                        offset: key_offset,
+                        reason: SyntaxReason::InvalidEscape,
+                    })?;
+                    let recorded_key = if depth == 1 && self.members.is_some() {
+                        Some(key.clone())
+                    } else {
+                        None
+                    };
+                    let engine_written = is_engine_key(&key);
+                    if self.rule == TextRule::UserValue && engine_written {
+                        return Err(StrictJsonError::EngineKey { offset: key_offset });
+                    }
+                    if engine_written && self.engine_key.is_none() {
+                        self.engine_key = Some(EngineKeyFound {
+                            key: key.clone(),
+                            deepest_before: self.deepest,
+                        });
+                    }
+                    if !keys.insert(key) {
+                        return Err(StrictJsonError::DuplicateKey { offset: key_offset });
+                    }
+                    self.skip_whitespace();
+                    match self.peek() {
+                        Some(b':') => self.pos += 1,
+                        None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
+                        Some(_) => return Err(self.syntax(SyntaxReason::UnexpectedCharacter)),
+                    }
+                    self.skip_whitespace();
+                    let value_start = self.pos;
+                    self.value(depth)?;
+                    let value_end = self.pos;
+                    if let (Some(key), Some(members)) = (recorded_key, self.members.as_mut()) {
+                        members.push((key, value_start, value_end));
+                    }
+                    self.skip_whitespace();
+                    match self.peek() {
+                        Some(b',') => {
+                            self.pos += 1;
+                            self.skip_whitespace();
+                        }
+                        Some(b'}') => {
+                            self.pos += 1;
+                            return Ok(());
+                        }
+                        None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
+                        Some(_) => return Err(self.syntax(SyntaxReason::UnexpectedCharacter)),
+                    }
+                }
+            }
+
+            fn array(&mut self, depth: usize) -> Result<(), StrictJsonError> {
+                if depth > self.rule.max_depth() {
+                    return Err(StrictJsonError::TooDeep {
+                        limit: self.rule.max_depth(),
+                    });
+                }
+                self.deepest = self.deepest.max(depth);
+                self.pos += 1;
+                self.skip_whitespace();
+                if self.peek() == Some(b']') {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                loop {
+                    let item_start = self.pos;
+                    self.value(depth)?;
+                    let item_end = self.pos;
+                    if depth == 1 {
+                        if let Some(items) = self.array_items.as_mut() {
+                            items.push((item_start, item_end));
+                        }
+                    }
+                    self.skip_whitespace();
+                    match self.peek() {
+                        Some(b',') => {
+                            self.pos += 1;
+                            self.skip_whitespace();
+                        }
+                        Some(b']') => {
+                            self.pos += 1;
+                            return Ok(());
+                        }
+                        None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
+                        Some(_) => return Err(self.syntax(SyntaxReason::UnexpectedCharacter)),
+                    }
+                }
+            }
+
+            fn string(&mut self, mut out: Option<&mut Vec<u8>>) -> Result<(), StrictJsonError> {
+                let start = self.pos;
+                self.pos += 1;
+                let mut ch_buf = [0u8; 4];
+                loop {
+                    match self.peek() {
+                        None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
+                        Some(b'"') => {
+                            self.pos += 1;
+                            return Ok(());
+                        }
+                        Some(b'\\') => {
+                            self.pos += 1;
+                            let ch = self.escape(start)?;
+                            if let Some(buf) = out.as_deref_mut() {
+                                buf.extend_from_slice(ch.encode_utf8(&mut ch_buf).as_bytes());
+                            }
+                        }
+                        Some(b) if b < 0x20 => {
+                            return Err(self.syntax(SyntaxReason::ControlCharacterInString));
+                        }
+                        Some(b) => {
+                            if let Some(buf) = out.as_deref_mut() {
+                                buf.push(b);
+                            }
+                            self.pos += 1;
+                        }
+                    }
+                }
+            }
+
+            fn escape(&mut self, string_start: usize) -> Result<char, StrictJsonError> {
+                let simple = match self.peek() {
+                    None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
+                    Some(b'"') => Some('"'),
+                    Some(b'\\') => Some('\\'),
+                    Some(b'/') => Some('/'),
+                    Some(b'b') => Some('\u{8}'),
+                    Some(b'f') => Some('\u{c}'),
+                    Some(b'n') => Some('\n'),
+                    Some(b'r') => Some('\r'),
+                    Some(b't') => Some('\t'),
+                    Some(b'u') => None,
+                    Some(_) => return Err(self.syntax(SyntaxReason::InvalidEscape)),
+                };
+                self.pos += 1;
+                match simple {
+                    Some(ch) => Ok(ch),
+                    None => self.unicode_escape(string_start),
+                }
+            }
+
+            fn unicode_escape(&mut self, string_start: usize) -> Result<char, StrictJsonError> {
+                let lone = StrictJsonError::LoneSurrogate {
+                    offset: string_start,
+                };
+                let first = self.hex4()?;
+                let code_point = match first {
+                    0xD800..=0xDBFF => {
+                        if !self.rest_starts_with(b"\\u") {
+                            return Err(lone);
+                        }
+                        self.pos += 2;
+                        let second = self.hex4()?;
+                        match second {
+                            0xDC00..=0xDFFF => {
+                                0x1_0000
+                                    + ((u32::from(first) - 0xD800) << 10)
+                                    + (u32::from(second) - 0xDC00)
+                            }
+                            _ => return Err(lone),
+                        }
+                    }
+                    0xDC00..=0xDFFF => return Err(lone),
+                    other => u32::from(other),
+                };
+                char::from_u32(code_point).ok_or(lone)
+            }
+
+            fn hex4(&mut self) -> Result<u16, StrictJsonError> {
+                let mut value: u16 = 0;
+                for ahead in 0..4 {
+                    let digit = self
+                        .peek_at(ahead)
+                        .and_then(|byte| char::from(byte).to_digit(16))
+                        .ok_or_else(|| self.syntax(SyntaxReason::InvalidEscape))?;
+                    value = (value << 4) | u16::try_from(digit).unwrap_or(0);
+                }
+                self.pos += 4;
+                Ok(value)
+            }
+
+            fn digits(&mut self) {
+                while let Some(b'0'..=b'9') = self.peek() {
+                    self.pos += 1;
+                }
+            }
+
+            fn number(&mut self) -> Result<(), StrictJsonError> {
+                let start = self.pos;
+                if self.peek() == Some(b'-') {
+                    self.pos += 1;
+                }
+                match self.peek() {
+                    Some(b'0') => self.pos += 1,
+                    Some(b'1'..=b'9') => self.digits(),
+                    None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
+                    Some(_) => return Err(self.syntax(SyntaxReason::InvalidNumber)),
+                }
+                if self.peek() == Some(b'.') && matches!(self.peek_at(1), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                    self.digits();
+                }
+                if let Some(b'e' | b'E') = self.peek() {
+                    let sign_length = usize::from(matches!(self.peek_at(1), Some(b'+' | b'-')));
+                    if let Some(b'0'..=b'9') = self.peek_at(1 + sign_length) {
+                        self.pos += 1 + sign_length;
+                        self.digits();
+                    }
+                }
+                let literal = std::str::from_utf8(&self.bytes[start..self.pos])
+                    .map_err(|_| self.syntax(SyntaxReason::InvalidNumber))?;
+                match check_number_token(literal) {
+                    Ok(_kind) => Ok(()),
+                    Err(NumberTokenRefused::IntegerTooLong) => {
+                        Err(StrictJsonError::IntegerTooLong { offset: start })
+                    }
+                    Err(NumberTokenRefused::NonFiniteFloat) => {
+                        Err(StrictJsonError::NonFiniteFloat { offset: start })
+                    }
+                    Err(NumberTokenRefused::NotANumber) => {
+                        Err(self.syntax(SyntaxReason::InvalidNumber))
+                    }
+                }
+            }
+        }
+    }
+
     /// The text of a number token has the JSON number grammar, also where
     /// Rust's float parser reads it.
     #[test]
@@ -2189,14 +2869,19 @@ mod tests {
         }
     }
 
+    /// What Python 0.7's `loads_json` does with a text, and what the core
+    /// does. They differ only for a text with a key twice in one object.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Expected {
         Accept,
         Refuse,
+        /// Python's `json.loads` keeps the last value; the core refuses.
         RefuseDecidedDuplicateKey,
     }
 
+    /// The differential list: texts and Python 0.7 `loads_json` verdicts.
     const DIFFERENTIAL: &[(&str, Expected)] = &[
+        // Scalars and containers that Python accepts.
         ("null", Expected::Accept),
         ("true", Expected::Accept),
         ("false", Expected::Accept),
@@ -2220,6 +2905,7 @@ mod tests {
         (" \t\r\n[1, 2 ,3] \n", Expected::Accept),
         ("{\"a\": {\"b\": [1, {\"c\": null}]}}", Expected::Accept),
         ("{\"a\": 1, \"A\": 2}", Expected::Accept),
+        // Python's json.loads accepts these, and loads_json refuses them.
         ("NaN", Expected::Refuse),
         ("Infinity", Expected::Refuse),
         ("-Infinity", Expected::Refuse),
@@ -2230,6 +2916,7 @@ mod tests {
         ("\"\\udc00\"", Expected::Refuse),
         ("\"\\ud800\\u0041\"", Expected::Refuse),
         ("\"\\ud800x\"", Expected::Refuse),
+        // Python's json.loads refuses these.
         ("", Expected::Refuse),
         ("   ", Expected::Refuse),
         ("\u{feff}{}", Expected::Refuse),
@@ -2260,6 +2947,7 @@ mod tests {
         ("[", Expected::Refuse),
         ("{\"a\":", Expected::Refuse),
         ("/* comment */ 1", Expected::Refuse),
+        // Duplicate keys: decided refusal.
         ("{\"a\": 1, \"a\": 2}", Expected::RefuseDecidedDuplicateKey),
         (
             "{\"a\": 1, \"\\u0061\": 2}",
@@ -2341,6 +3029,9 @@ mod tests {
         }
     }
 
+    /// The refusals that Python's reader words itself have Python's text
+    /// (`clients/python/perennial/core/codec/json_value.py:156, 180, 294`), with no
+    /// byte offset, as Python's text has none.
     #[test]
     fn the_refusals_that_python_words_have_python_s_text() {
         let cases: &[(&str, &str)] = &[
@@ -2370,6 +3061,8 @@ mod tests {
         }
     }
 
+    /// Python's integer text limit: 4300 digits pass, 4301 do not; the sign
+    /// does not count. A long float literal has no digit limit.
     #[test]
     fn integers_follow_pythons_digit_limit() {
         let at_limit = "9".repeat(MAX_INT_DIGITS);
@@ -2396,6 +3089,7 @@ mod tests {
         );
     }
 
+    /// Python `MAX_JSON_DEPTH`: 300 nested containers pass, 301 do not.
     #[test]
     fn nesting_is_bounded_at_300() {
         let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
@@ -2413,6 +3107,8 @@ mod tests {
         assert_eq!(check_json_text(&"[".repeat(1_000_000)), too_deep);
     }
 
+    /// Python `MAX_TYPED_JSON_DEPTH`: a user value of 200 levels passes, 201
+    /// do not; a stored text keeps room for the envelopes around it.
     #[test]
     fn a_user_value_is_bounded_at_200() {
         let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
@@ -2429,6 +3125,8 @@ mod tests {
         assert_eq!(check_json_text(&nested(MAX_VALUE_JSON_DEPTH + 1)), Ok(()));
     }
 
+    /// Python `_scan_reserved_keys`: a user value with an engine key at any
+    /// depth is refused; a stored text may hold one.
     #[test]
     fn a_user_value_holds_no_engine_key() {
         for (text, offset) in [
@@ -2449,6 +3147,8 @@ mod tests {
         );
     }
 
+    /// Python `loads_json_bytes`: empty bytes and bytes that are not UTF-8
+    /// are refused; the error names the byte, not the value.
     #[test]
     fn stored_payloads_are_utf8_and_not_empty() {
         assert_eq!(check_json_bytes(b""), Err(StrictJsonError::Empty));
@@ -2458,6 +3158,678 @@ mod tests {
         );
         assert_eq!(check_json_bytes("{\"k\":\"\u{e9}\"}".as_bytes()), Ok(()));
         assert!(check_json_bytes(&[0xff, 0xfe, b'1', 0]).is_err());
+    }
+
+    /// The bytes of the string value of [`a_string_value_is_checked_without_a_copy`]:
+    /// 1 MiB.
+    const STRING_VALUE_BYTES: usize = 1024 * 1024;
+
+    /// The most heap bytes that the check of a text may hold at one time
+    /// above the text: the key set of an object and the text of its keys.
+    const CHECK_OVERHEAD_BOUND_BYTES: isize = 4 * 1024;
+
+    /// The check keeps the text of each object key and no copy of a string
+    /// value. The peak of the thread's heap count during the check stays
+    /// within [`CHECK_OVERHEAD_BOUND_BYTES`] for a value of 1 MiB, with and
+    /// without escapes.
+    #[test]
+    fn a_string_value_is_checked_without_a_copy() {
+        use crate::model_test_support::allocator::{
+            held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
+        };
+        let plain = "x".repeat(STRING_VALUE_BYTES);
+        let escape = "\\u00e9";
+        let escaped = escape.repeat(STRING_VALUE_BYTES / escape.len());
+        for value in [plain, escaped] {
+            let text = format!("{{\"key\":\"{value}\"}}");
+            let before = held_bytes_of_this_thread();
+            start_peak_of_this_thread();
+            assert_eq!(check_json_text(&text), Ok(()));
+            let peak = peak_bytes_of_this_thread() - before;
+            assert!(
+                peak <= CHECK_OVERHEAD_BOUND_BYTES,
+                "the check of a string value of {} bytes held up to {peak} bytes at one time; \
+                 the bound is {CHECK_OVERHEAD_BOUND_BYTES} bytes",
+                value.len(),
+            );
+        }
+    }
+
+    /// Typical nested JSON (depth <= 32, <= 16 keys per object, <= 64 open
+    /// keys across nesting, unescaped keys) performs zero heap allocations.
+    #[test]
+    fn typical_nested_json_checks_with_zero_heap_allocations() {
+        use crate::model_test_support::allocator::{
+            held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
+        };
+        let mut items = Vec::new();
+        for i in 0..200 {
+            items.push(format!(
+                r#"{{"id":{i},"customer":{{"email":"u{i}@example.com","address":{{"city":"Berlin","country":"DE","postal_code":"10115"}}}},"lines":[{{"sku":"SKU-{i}","qty":2,"unit_price":"19.99","currency":"EUR","tax_lines":[{{"rate":0.19,"amount":"3.80"}}]}}],"payment":{{"kind":"card","last4":"4242"}},"tags":["fast","eu"],"active":true,"note":null}}"#
+            ));
+        }
+        let text = format!(r#"{{"orders":[{}]}}"#, items.join(","));
+        for rule in [TextRule::Stored, TextRule::UserValue] {
+            let before = held_bytes_of_this_thread();
+            start_peak_of_this_thread();
+            assert_eq!(check_json_text_with(&text, rule), Ok(()));
+            let peak = peak_bytes_of_this_thread() - before;
+            assert_eq!(
+                peak, 0,
+                "expected 0 heap bytes allocated for {rule:?}, saw {peak}"
+            );
+        }
+    }
+
+    /// Boundary floats around `f64::MAX`, `1e308`, leading zeros in exponent,
+    /// underflow, and large integers match the oracle identically.
+    #[test]
+    fn boundary_numbers_match_oracle() {
+        let mut cases: Vec<String> = vec![
+            "0".into(),
+            "-0".into(),
+            "0.0".into(),
+            "-0.0".into(),
+            "1.7976931348623157e+308".into(),
+            "-1.7976931348623157e+308".into(),
+            "1.7976931348623158e+308".into(),
+            "1.7976931348623159e+308".into(),
+            "-1.7976931348623159e+308".into(),
+            "9.99999999999999999999e307".into(),
+            "1e308".into(),
+            "1e309".into(),
+            "1e-400".into(),
+            "1e-999999999999".into(),
+            "0.0e999999".into(),
+            "0.0000000001e318".into(),
+            "0.0000000001e319".into(),
+            "1e000000000000000000000000307".into(),
+            "1e000000000000000000000000308".into(),
+            "1e000000000000000000000000309".into(),
+            "1.".into(),
+            "1.e5".into(),
+            "1e".into(),
+            "1e+".into(),
+            "1e-".into(),
+            "-".into(),
+            "-a".into(),
+            "-Inf".into(),
+            "-Infinity".into(),
+            "01".into(),
+            "-01".into(),
+        ];
+        cases.push(format!("{}.5", "9".repeat(308)));
+        cases.push(format!("{}.5", "9".repeat(309)));
+        cases.push(format!("{}e0", "9".repeat(308)));
+        cases.push(format!("{}e0", "9".repeat(309)));
+        cases.push(format!("{}e-200", "9".repeat(400)));
+        cases.push(format!("{}e-10", "9".repeat(400)));
+        cases.push("9".repeat(MAX_INT_DIGITS));
+        cases.push("9".repeat(MAX_INT_DIGITS + 1));
+        cases.push(format!("-{}", "9".repeat(MAX_INT_DIGITS)));
+        cases.push(format!("-{}", "9".repeat(MAX_INT_DIGITS + 1)));
+
+        for num in &cases {
+            for wrapped in [num.clone(), format!("[{num}]"), format!(r#"{{"n":{num}}}"#)] {
+                assert_eq!(
+                    read_text(&wrapped, TextRule::Stored),
+                    oracle::read_text(&wrapped, TextRule::Stored),
+                    "Stored mismatch on {wrapped}"
+                );
+                assert_eq!(
+                    read_text(&wrapped, TextRule::UserValue).map(|_| ()),
+                    oracle::read_text(&wrapped, TextRule::UserValue).map(|_| ()),
+                    "UserValue mismatch on {wrapped}"
+                );
+                for chunk in [1, 7, 64] {
+                    assert_eq!(
+                        over_a_reader(wrapped.as_bytes(), TextRule::Stored, chunk),
+                        oracle::check_bytes_with(wrapped.as_bytes(), TextRule::Stored),
+                        "Stream(chunk={chunk}) mismatch on {wrapped}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Objects around the count of keys where a hash table begins, with
+    /// repeated and escaped keys, have the answers of the reference reader.
+    #[test]
+    fn large_objects_and_deep_stacks_match_oracle() {
+        // Test object sizes around linear -> table escalation and inline -> heap spill.
+        for key_count in [15usize, 16, 17, 18, 32, 64, 65, 130] {
+            let mut entries: Vec<String> = (0..key_count)
+                .map(|i| format!(r#""key_name_{i:04}":{i}"#))
+                .collect();
+            let valid = format!("{{{}}}", entries.join(","));
+            assert_eq!(
+                read_text(&valid, TextRule::Stored),
+                oracle::read_text(&valid, TextRule::Stored),
+                "valid key_count={key_count}"
+            );
+            assert_eq!(
+                over_a_reader(valid.as_bytes(), TextRule::Stored, 13),
+                Ok(()),
+                "stream valid key_count={key_count}"
+            );
+
+            // Duplicate of first key and of key at threshold boundary.
+            for dup_idx in [0, key_count / 2, key_count - 1] {
+                let mut with_dup = entries.clone();
+                with_dup.push(format!(r#""key_name_{dup_idx:04}":999"#));
+                let dup_json = format!("{{{}}}", with_dup.join(","));
+                assert_eq!(
+                    read_text(&dup_json, TextRule::Stored),
+                    oracle::read_text(&dup_json, TextRule::Stored),
+                    "dup key_count={key_count} dup_idx={dup_idx}"
+                );
+                assert_eq!(
+                    over_a_reader(dup_json.as_bytes(), TextRule::Stored, 17),
+                    oracle::check_bytes_with(dup_json.as_bytes(), TextRule::Stored),
+                    "stream dup key_count={key_count} dup_idx={dup_idx}"
+                );
+            }
+
+            // Escaped duplicate of key 0 (`\u006b` = `'k'`).
+            entries.push(r#""\u006bey_name_0000":1"#.to_owned());
+            let esc_dup = format!("{{{}}}", entries.join(","));
+            assert_eq!(
+                read_text(&esc_dup, TextRule::Stored),
+                oracle::read_text(&esc_dup, TextRule::Stored),
+                "escaped dup key_count={key_count}"
+            );
+        }
+
+        // 100 open keys in 10 levels.
+        let mut nested = String::from("1");
+        for level in 0..10 {
+            let mut fields = Vec::new();
+            for k in 0..10 {
+                fields.push(format!(r#""l{level}_k{k}":{k}"#));
+            }
+            fields.push(format!(r#""child":{nested}"#));
+            nested = format!("{{{}}}", fields.join(","));
+        }
+        assert_eq!(
+            read_text(&nested, TextRule::Stored),
+            oracle::read_text(&nested, TextRule::Stored)
+        );
+        assert_eq!(
+            over_a_reader(nested.as_bytes(), TextRule::UserValue, 29),
+            Ok(())
+        );
+
+        // Nested >16-key parent containing a <=16-key child and another >16-key child.
+        let inner_small = r#"{"a":1,"b":2,"c":3}"#;
+        let inner_large: String = format!(
+            "{{{}}}",
+            (0..20)
+                .map(|i| format!(r#""inner_{i}":{i}"#))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let outer_large: String = format!(
+            "{{{}}}",
+            (0..20)
+                .map(|i| match i {
+                    5 => format!(r#""p_{i}":{inner_small}"#),
+                    12 => format!(r#""p_{i}":{inner_large}"#),
+                    _ => format!(r#""p_{i}":{i}"#),
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert_eq!(
+            read_text(&outer_large, TextRule::Stored),
+            oracle::read_text(&outer_large, TextRule::Stored)
+        );
+        // Duplicate in parent after nested children popped.
+        let outer_dup = format!("{},\"p_0\":99}}", &outer_large[..outer_large.len() - 1]);
+        assert_eq!(
+            read_text(&outer_dup, TextRule::Stored),
+            oracle::read_text(&outer_dup, TextRule::Stored)
+        );
+    }
+
+    /// The check goes from calls to a list of the open values at one depth,
+    /// and each rule has its bound. Around these depths the answers of the
+    /// reference reader stay: for a good text, for a repeated key and an engine
+    /// key at the bottom, and for a repeated key behind the nested value.
+    #[test]
+    fn the_answers_stay_around_each_depth_where_the_check_changes_its_way() {
+        const NEAR: [usize; 4] = [
+            LEVELS_ON_THE_CALL_STACK,
+            32,
+            MAX_VALUE_JSON_DEPTH,
+            MAX_JSON_DEPTH,
+        ];
+        let bottoms = [
+            "1",
+            r#"{"a":1,"b":[{},[]]}"#,
+            r#"{"a":1,"a":2}"#,
+            r#"{"a":1,"\u0061":2}"#,
+            r#"{"__h_x":1}"#,
+            "[1,]",
+        ];
+        let wraps = [
+            (r#"{"k":"#, "}"),
+            ("[", "]"),
+            (r#"[0,{"k":"#, r#","l":0},1]"#),
+            (r#"{"\u006b":"#, r#","l":0}"#),
+            (r#"{"k":"#, r#","k":0}"#),
+        ];
+        for near in NEAR {
+            for depth in near - 3..=near + 2 {
+                for (open, close) in wraps {
+                    for bottom in bottoms {
+                        let levels = match open {
+                            r#"[0,{"k":"# => depth / 2,
+                            _ => depth,
+                        };
+                        let text =
+                            format!("{}{bottom}{}", open.repeat(levels), close.repeat(levels));
+                        for rule in [TextRule::Stored, TextRule::UserValue] {
+                            let expected = oracle::read_text(&text, rule);
+                            let read = read_text(&text, rule);
+                            match rule {
+                                TextRule::Stored => assert_eq!(read, expected, "{text}"),
+                                TextRule::UserValue => {
+                                    assert_eq!(read.map(|_| ()), expected.map(|_| ()), "{text}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The tag of a key comes from the 16 bytes that hold its end, or from the
+    /// key alone near the end of a text. Both ways give one tag, so the second
+    /// of two equal keys is found where the text ends too.
+    #[test]
+    fn a_key_has_one_tag_on_both_ways() {
+        let chunk: [u8; CHUNK_BYTES] = *b"k\xc3\xa9y_0123456789Z";
+        for length in 0..CHUNK_BYTES {
+            assert_eq!(
+                tag_in_chunk(&chunk, length),
+                key_tag(&chunk[..length]),
+                "{length}"
+            );
+        }
+        for length in 0..=3 * CHUNK_BYTES {
+            let key = "k".repeat(length);
+            let twice = format!(r#"{{"{key}":1,"{key}":2}}"#);
+            assert_eq!(
+                check_json_text(&twice),
+                Err(StrictJsonError::DuplicateKey { offset: length + 6 }),
+                "{length}"
+            );
+            // Another last byte, and one byte more.
+            let others = format!(r#"{{"{key}a":1,"{key}b":2,"{key}":3,"{key}ab":4}}"#);
+            assert_eq!(check_json_text(&others), Ok(()), "{length}");
+        }
+    }
+
+    /// Deterministic PRNG differential test over 2,000 generated valid,
+    /// mutated, truncated, multi-fault, and non-UTF-8 inputs proving exact
+    /// equivalence with the reference oracle across slice, stream, and range
+    /// readers.
+    #[test]
+    fn differential_against_oracle_across_random_and_multi_fault_inputs() {
+        struct Rng(u64);
+        impl Rng {
+            fn next(&mut self) -> u64 {
+                let mut x = self.0;
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                self.0 = x;
+                x
+            }
+            fn range(&mut self, upper: usize) -> usize {
+                (self.next() as usize) % upper
+            }
+        }
+
+        fn push_ws(rng: &mut Rng, out: &mut String) {
+            if rng.range(4) == 0 {
+                let ws = [' ', '\t', '\n', '\r'];
+                for _ in 0..=rng.range(2) {
+                    out.push(ws[rng.range(ws.len())]);
+                }
+            }
+        }
+
+        fn gen_key(rng: &mut Rng) -> String {
+            match rng.range(12) {
+                0 => "a".into(),
+                1 => "id".into(),
+                2 => "customer".into(),
+                3 => "unit_price_long_key".into(),
+                4 => "__h_x".into(),
+                5 => "__perennial_k".into(),
+                6 => "__builtin_task_code__".into(),
+                7 => "\\u0061".into(),
+                8 => "\\u005f_h_esc".into(),
+                9 => "k\\n\\t\\\"\\\\".into(),
+                10 => "caf\u{e9}".into(),
+                _ => format!("k_{}", rng.range(24)),
+            }
+        }
+
+        fn gen_fault_token(rng: &mut Rng) -> &'static str {
+            const FAULTS: &[&str] = &[
+                "NaN",
+                "Infinity",
+                "-Infinity",
+                "1e400",
+                "-1e400",
+                "\"\\ud800\"",
+                "\"\\udc00\"",
+                "\"\\ud800\\u0041\"",
+                "\"a\x01b\"",
+                "\"\\x20\"",
+                "\"\\u12G4\"",
+                "01",
+                "1.",
+                "1e+",
+                "-",
+                "tru",
+                "fals",
+                "nul",
+                "{1:2}",
+                "[1,]",
+                "{\"a\":1,\"a\":2}",
+                "{\"a\":1,\"\\u0061\":2}",
+                "{\"__h_k\":1}",
+            ];
+            FAULTS[rng.range(FAULTS.len())]
+        }
+
+        fn gen_value(rng: &mut Rng, depth: usize, out: &mut String, allow_fault: bool) {
+            push_ws(rng, out);
+            if allow_fault && rng.range(10) == 0 {
+                out.push_str(gen_fault_token(rng));
+                return;
+            }
+            if depth >= 6 {
+                match rng.range(6) {
+                    0 => out.push_str("null"),
+                    1 => out.push_str("true"),
+                    2 => out.push_str("false"),
+                    3 => out.push_str(&format!("{}", (rng.next() as i64) % 100_000)),
+                    4 => out.push_str(&format!("{}.{}e-2", rng.range(1000), rng.range(1000))),
+                    _ => {
+                        out.push('"');
+                        out.push_str(&gen_key(rng));
+                        out.push('"');
+                    }
+                }
+                return;
+            }
+            match rng.range(8) {
+                0 => out.push_str("null"),
+                1 => out.push_str(if rng.range(2) == 0 { "true" } else { "false" }),
+                2 => out.push_str(&format!("{}", (rng.next() as i64) % 1_000_000)),
+                3 => out.push_str(&format!("-{}.{}", rng.range(999), rng.range(999))),
+                4 => {
+                    out.push('"');
+                    out.push_str(&gen_key(rng));
+                    out.push('"');
+                }
+                5 => {
+                    out.push('[');
+                    let n = rng.range(5);
+                    for i in 0..n {
+                        if i > 0 {
+                            push_ws(rng, out);
+                            out.push(',');
+                        }
+                        gen_value(rng, depth + 1, out, allow_fault);
+                    }
+                    push_ws(rng, out);
+                    out.push(']');
+                }
+                _ => {
+                    out.push('{');
+                    let n = if rng.range(15) == 0 {
+                        17 + rng.range(8)
+                    } else {
+                        rng.range(6)
+                    };
+                    for i in 0..n {
+                        if i > 0 {
+                            push_ws(rng, out);
+                            out.push(',');
+                        }
+                        push_ws(rng, out);
+                        out.push('"');
+                        if n > 16 && rng.range(5) != 0 {
+                            out.push_str(&format!("field_{i:02}"));
+                        } else {
+                            out.push_str(&gen_key(rng));
+                        }
+                        out.push('"');
+                        push_ws(rng, out);
+                        out.push(':');
+                        gen_value(rng, depth + 1, out, allow_fault);
+                    }
+                    push_ws(rng, out);
+                    out.push('}');
+                }
+            }
+        }
+
+        let mut rng = Rng(0x5EED_CAFE_1234_5678);
+        for case_idx in 0..2000 {
+            let mut text = String::new();
+            let inject_fault = case_idx % 2 == 1;
+            gen_value(&mut rng, 0, &mut text, inject_fault);
+            push_ws(&mut rng, &mut text);
+            if case_idx % 17 == 0 {
+                text.push_str(" trailing");
+            }
+            if case_idx % 19 == 0 && text.len() > 2 {
+                // Truncate at a valid UTF-8 char boundary.
+                let mut cut = rng.range(text.len());
+                while cut > 0 && !text.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                text.truncate(cut);
+            }
+
+            let expected_stored = oracle::read_text(&text, TextRule::Stored);
+            let actual_stored = read_text(&text, TextRule::Stored);
+            assert_eq!(
+                actual_stored, expected_stored,
+                "case {case_idx} Stored mismatch on: {text:?}"
+            );
+
+            let expected_user = oracle::read_text(&text, TextRule::UserValue).map(|_| ());
+            let actual_user = read_text(&text, TextRule::UserValue).map(|_| ());
+            assert_eq!(
+                actual_user, expected_user,
+                "case {case_idx} UserValue mismatch on: {text:?}"
+            );
+
+            // Check `StrictScanner::skip_value` on valid and fault inputs.
+            if !text.is_empty() {
+                let mut scanner = StrictScanner::new(text.as_bytes());
+                let mut keys = KeyTracker::new();
+                let skip_res = scanner
+                    .skip_value(&mut keys, TextRule::UserValue, 0)
+                    .and_then(|_| scanner.expect_eof());
+                assert_eq!(
+                    skip_res, expected_user,
+                    "case {case_idx} skip_value(UserValue) mismatch on: {text:?}"
+                );
+            }
+
+            // Check top-level range extractors match oracle.
+            assert_eq!(
+                stored_object_member_ranges(&text),
+                oracle::object_member_ranges(&text),
+                "case {case_idx} object ranges mismatch on: {text:?}"
+            );
+            assert_eq!(
+                stored_array_item_ranges(&text),
+                oracle::array_item_ranges(&text),
+                "case {case_idx} array ranges mismatch on: {text:?}"
+            );
+
+            // Check streaming reader at rotating small chunk sizes.
+            if case_idx % 4 == 0 {
+                let chunk = [1usize, 3, 7, 19, 64][case_idx % 5];
+                assert_eq!(
+                    over_a_reader(text.as_bytes(), TextRule::Stored, chunk),
+                    expected_stored.map(|_| ()),
+                    "case {case_idx} stream(Stored, chunk={chunk}) mismatch on: {text:?}"
+                );
+                assert_eq!(
+                    over_a_reader(text.as_bytes(), TextRule::UserValue, chunk),
+                    expected_user,
+                    "case {case_idx} stream(UserValue, chunk={chunk}) mismatch on: {text:?}"
+                );
+            }
+        }
+    }
+
+    /// A reader that gives at most `chunk` bytes per read, so that every
+    /// token of a text straddles the edge of some read.
+    struct Chunks<'a> {
+        bytes: &'a [u8],
+        chunk: usize,
+    }
+
+    impl std::io::Read for Chunks<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let count = self.chunk.min(self.bytes.len()).min(buffer.len());
+            buffer[..count].copy_from_slice(&self.bytes[..count]);
+            self.bytes = &self.bytes[count..];
+            Ok(count)
+        }
+    }
+
+    /// The answer of the check over a reader of `chunk` bytes per read, as
+    /// the refusal that it gives.
+    fn over_a_reader(bytes: &[u8], rule: TextRule, chunk: usize) -> Result<(), StrictJsonError> {
+        match check_json_reader_with(Chunks { bytes, chunk }, rule) {
+            Ok(()) => Ok(()),
+            Err(ReaderCheckError::Refused(refused)) => Err(refused),
+            Err(ReaderCheckError::Read(failure)) => panic!("a read failed: {failure}"),
+        }
+    }
+
+    /// The rule-check vectors of this module, read through a reader of 1, 3
+    /// and 64 bytes per read: the same answer, with the same offset, as the
+    /// check of the bytes in memory, under both rules.
+    #[test]
+    fn the_check_over_a_reader_answers_as_the_check_over_bytes() {
+        let nested = |depth: usize| format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
+        let mut texts: Vec<Vec<u8>> = DIFFERENTIAL
+            .iter()
+            .map(|(text, _expected)| text.as_bytes().to_vec())
+            .collect();
+        for text in [
+            nested(MAX_VALUE_JSON_DEPTH),
+            nested(MAX_VALUE_JSON_DEPTH + 1),
+            nested(MAX_JSON_DEPTH),
+            nested(MAX_JSON_DEPTH + 1),
+            "{\"__h_task_result__\":true}".to_owned(),
+            "[{\"a\":{\"__builtin_task_code__\":\"X\"}}]".to_owned(),
+            "{\"\\u005f_perennial_x\":1}".to_owned(),
+            "{\"note\":\"__h_task_result__\"}".to_owned(),
+            format!("[{}]", "9".repeat(MAX_INT_DIGITS + 1)),
+            format!("[{}]", "9".repeat(MAX_INT_DIGITS)),
+            "[1.5e-3,-0.25,1E5,12e+2,1e,1.]".to_owned(),
+        ] {
+            texts.push(text.into_bytes());
+        }
+        texts.extend([
+            b"".to_vec(),
+            b"[\"a\xff\"]".to_vec(),
+            b"[".to_vec(),
+            b"[1,\xc3]".to_vec(),
+            b"[\"\xc3".to_vec(),
+            b"{\"a\": 1,, \"b\": \"\xff\"}".to_vec(),
+            "{\"k\":\"\u{e9}\u{20ac}\u{1f600}\"}".as_bytes().to_vec(),
+        ]);
+        for bytes in &texts {
+            for rule in [TextRule::Stored, TextRule::UserValue] {
+                let in_memory = check_json_bytes_with(bytes, rule);
+                for chunk in [1, 3, 64] {
+                    assert_eq!(
+                        over_a_reader(bytes, rule, chunk),
+                        in_memory,
+                        "{:?} under {rule:?}, {chunk} bytes per read",
+                        String::from_utf8_lossy(bytes),
+                    );
+                }
+            }
+        }
+    }
+
+    /// A text that is not UTF-8 is refused as such even when a grammar
+    /// refusal comes first, as the check of a payload does, and a text that
+    /// ends inside a character is not UTF-8.
+    #[test]
+    fn the_check_over_a_reader_refuses_a_text_that_is_not_utf8_before_the_grammar() {
+        assert_eq!(
+            over_a_reader(b"[1,,\xff]", TextRule::Stored, 2),
+            Err(StrictJsonError::NotUtf8 { offset: 4 })
+        );
+        assert_eq!(
+            over_a_reader(b"[\"\xe2\x82", TextRule::Stored, 1),
+            Err(StrictJsonError::NotUtf8 { offset: 2 })
+        );
+        assert_eq!(
+            over_a_reader(b"", TextRule::Stored, 4),
+            Err(StrictJsonError::Empty)
+        );
+    }
+
+    /// A reader that fails gives no verdict: the failure comes back.
+    #[test]
+    fn the_check_over_a_reader_gives_the_failure_of_the_reader() {
+        struct Fails;
+
+        impl std::io::Read for Fails {
+            fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("the block source stopped"))
+            }
+        }
+
+        match check_json_reader_with(Fails, TextRule::UserValue) {
+            Err(ReaderCheckError::Read(failure)) => {
+                assert_eq!(failure.to_string(), "the block source stopped");
+            }
+            other => panic!("the failure of the reader was not given: {other:?}"),
+        }
+    }
+
+    /// The check over a reader holds one block of a long string, not the
+    /// string: the peak of the thread's heap count for a value of 8 MiB
+    /// stays within the blocks of the check.
+    #[test]
+    fn the_check_over_a_reader_holds_one_block_of_a_long_string() {
+        use crate::model_test_support::allocator::{
+            held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
+        };
+        let value = "x".repeat(8 * STRING_VALUE_BYTES);
+        let text = format!("[\"{value}\"]");
+        let before = held_bytes_of_this_thread();
+        start_peak_of_this_thread();
+        assert_eq!(
+            over_a_reader(text.as_bytes(), TextRule::UserValue, 8192),
+            Ok(())
+        );
+        let peak = peak_bytes_of_this_thread() - before;
+        let bound = isize::try_from(4 * STREAM_READ_BYTES).expect("the bound fits an isize");
+        assert!(
+            peak <= bound,
+            "the check held up to {peak} bytes at one time; the bound is {bound} bytes",
+        );
     }
 
     /// A value with two faults is refused for the first one in the order of its
@@ -2607,32 +3979,6 @@ mod tests {
         );
     }
 
-    const STRING_VALUE_BYTES: usize = 1024 * 1024;
-    const CHECK_OVERHEAD_BOUND_BYTES: isize = 4 * 1024;
-
-    #[test]
-    fn a_string_value_is_checked_without_a_copy() {
-        use crate::model_test_support::allocator::{
-            held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
-        };
-        let plain = "x".repeat(STRING_VALUE_BYTES);
-        let escape = "\\u00e9";
-        let escaped = escape.repeat(STRING_VALUE_BYTES / escape.len());
-        for value in [plain, escaped] {
-            let text = format!("{{\"key\":\"{value}\"}}");
-            let before = held_bytes_of_this_thread();
-            start_peak_of_this_thread();
-            assert_eq!(check_json_text(&text), Ok(()));
-            let peak = peak_bytes_of_this_thread() - before;
-            assert!(
-                peak <= CHECK_OVERHEAD_BOUND_BYTES,
-                "the check of a string value of {} bytes held up to {peak} bytes at one time; \
-                 the bound is {CHECK_OVERHEAD_BOUND_BYTES} bytes",
-                value.len(),
-            );
-        }
-    }
-
     /// Checking thousands of nested objects allocates no per-key `String` and
     /// no per-object `HashSet`: peak heap stays tiny and constant.
     #[test]
@@ -2657,129 +4003,6 @@ mod tests {
         assert!(
             peak <= CHECK_OVERHEAD_BOUND_BYTES,
             "checking 2,000 nested objects peaked at {peak} bytes (bound {CHECK_OVERHEAD_BOUND_BYTES})",
-        );
-    }
-
-    struct Chunks<'a> {
-        bytes: &'a [u8],
-        chunk: usize,
-    }
-
-    impl std::io::Read for Chunks<'_> {
-        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-            let count = self.chunk.min(self.bytes.len()).min(buffer.len());
-            buffer[..count].copy_from_slice(&self.bytes[..count]);
-            self.bytes = &self.bytes[count..];
-            Ok(count)
-        }
-    }
-
-    fn over_a_reader(bytes: &[u8], rule: TextRule, chunk: usize) -> Result<(), StrictJsonError> {
-        match check_json_reader_with(Chunks { bytes, chunk }, rule) {
-            Ok(()) => Ok(()),
-            Err(ReaderCheckError::Refused(refused)) => Err(refused),
-            Err(ReaderCheckError::Read(failure)) => panic!("a read failed: {failure}"),
-        }
-    }
-
-    #[test]
-    fn the_check_over_a_reader_answers_as_the_check_over_bytes() {
-        let nested = |depth: usize| format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
-        let mut texts: Vec<Vec<u8>> = DIFFERENTIAL
-            .iter()
-            .map(|(text, _expected)| text.as_bytes().to_vec())
-            .collect();
-        for text in [
-            nested(MAX_VALUE_JSON_DEPTH),
-            nested(MAX_VALUE_JSON_DEPTH + 1),
-            nested(MAX_JSON_DEPTH),
-            nested(MAX_JSON_DEPTH + 1),
-            "{\"__h_task_result__\":true}".to_owned(),
-            "[{\"a\":{\"__builtin_task_code__\":\"X\"}}]".to_owned(),
-            "{\"\\u005f_perennial_x\":1}".to_owned(),
-            "{\"note\":\"__h_task_result__\"}".to_owned(),
-            format!("[{}]", "9".repeat(MAX_INT_DIGITS + 1)),
-            format!("[{}]", "9".repeat(MAX_INT_DIGITS)),
-            "[1.5e-3,-0.25,1E5,12e+2,1e,1.]".to_owned(),
-        ] {
-            texts.push(text.into_bytes());
-        }
-        texts.extend([
-            b"".to_vec(),
-            b"[\"a\xff\"]".to_vec(),
-            b"[".to_vec(),
-            b"[1,\xc3]".to_vec(),
-            b"[\"\xc3".to_vec(),
-            b"{\"a\": 1,, \"b\": \"\xff\"}".to_vec(),
-            "{\"k\":\"\u{e9}\u{20ac}\u{1f600}\"}".as_bytes().to_vec(),
-        ]);
-        for bytes in &texts {
-            for rule in [TextRule::Stored, TextRule::UserValue] {
-                let in_memory = check_json_bytes_with(bytes, rule);
-                for chunk in [1, 3, 64] {
-                    assert_eq!(
-                        over_a_reader(bytes, rule, chunk),
-                        in_memory,
-                        "{:?} under {rule:?}, {chunk} bytes per read",
-                        String::from_utf8_lossy(bytes),
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_check_over_a_reader_refuses_a_text_that_is_not_utf8_before_the_grammar() {
-        assert_eq!(
-            over_a_reader(b"[1,,\xff]", TextRule::Stored, 2),
-            Err(StrictJsonError::NotUtf8 { offset: 4 })
-        );
-        assert_eq!(
-            over_a_reader(b"[\"\xe2\x82", TextRule::Stored, 1),
-            Err(StrictJsonError::NotUtf8 { offset: 2 })
-        );
-        assert_eq!(
-            over_a_reader(b"", TextRule::Stored, 4),
-            Err(StrictJsonError::Empty)
-        );
-    }
-
-    #[test]
-    fn the_check_over_a_reader_gives_the_failure_of_the_reader() {
-        struct Fails;
-
-        impl std::io::Read for Fails {
-            fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
-                Err(std::io::Error::other("the block source stopped"))
-            }
-        }
-
-        match check_json_reader_with(Fails, TextRule::UserValue) {
-            Err(ReaderCheckError::Read(failure)) => {
-                assert_eq!(failure.to_string(), "the block source stopped");
-            }
-            other => panic!("the failure of the reader was not given: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn the_check_over_a_reader_holds_one_block_of_a_long_string() {
-        use crate::model_test_support::allocator::{
-            held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
-        };
-        let value = "x".repeat(8 * STRING_VALUE_BYTES);
-        let text = format!("[\"{value}\"]");
-        let before = held_bytes_of_this_thread();
-        start_peak_of_this_thread();
-        assert_eq!(
-            over_a_reader(text.as_bytes(), TextRule::UserValue, 8192),
-            Ok(())
-        );
-        let peak = peak_bytes_of_this_thread() - before;
-        let bound = isize::try_from(4 * STREAM_READ_BYTES).expect("the bound fits an isize");
-        assert!(
-            peak <= bound,
-            "the check held up to {peak} bytes at one time; the bound is {bound} bytes",
         );
     }
 }
