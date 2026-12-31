@@ -420,20 +420,16 @@ fn run_type_path(tokens: &[TokenTree]) -> Option<TokenStream> {
 
 /// The type path `X` of `X::f(..)` at the start of `tokens`, for a function `f` of `functions`.
 fn type_path_of(tokens: &[TokenTree], functions: &[&str]) -> Option<TokenStream> {
-    let (segments, end) = read_path(tokens, 0)?;
-    let is_call = matches!(tokens.get(end), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis);
-    let names_a_call = segments
-        .last()
-        .is_some_and(|last| functions.contains(&last.as_str()));
-    if !is_call
-        || !names_a_call
-        || segments.len() < 2
-        || !starts_uppercase(&segments[segments.len() - 2])
-    {
+    let read = read_path_parts(tokens, 0)?;
+    let is_call = matches!(tokens.get(read.end), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis);
+    let [.., owner, function] = read.segments.as_slice() else {
+        return None;
+    };
+    let sep = read.last_sep?;
+    if !is_call || !functions.contains(&function.as_str()) || !starts_uppercase(owner) {
         return None;
     }
-    // The last segment is the identifier at `end - 1`, and `::` stands before it: the type path is what comes first.
-    Some(tokens[..end - 3].iter().cloned().collect())
+    Some(tokens[..sep].iter().cloned().collect())
 }
 
 /// The name at the start of a value that is this name or an option of the call that it holds: `name`, `name, ..`,
@@ -667,13 +663,29 @@ pub(crate) fn ident_text(token: Option<&TokenTree>) -> Option<String> {
     }
 }
 
-/// A path written at `start`: its segments, and the index after it. A generic argument list after `::` is skipped.
-fn read_path(tokens: &[TokenTree], start: usize) -> Option<(Vec<String>, usize)> {
-    let first = ident_text(tokens.get(start))?;
+/// The segments and token bounds of one path read from a token slice.
+struct ReadPath {
+    segments: Vec<String>,
+    /// The index of the first token after the path (including any trailing `::<..>`).
+    end: usize,
+    /// The index of the `::` before the last segment, when the path has at least two segments.
+    last_sep: Option<usize>,
+}
+
+/// A path written at `start`, with an optional leading `::`. Generic argument lists after `::` are skipped.
+fn read_path_parts(tokens: &[TokenTree], start: usize) -> Option<ReadPath> {
+    let first_at = if is_path_separator(tokens, start) {
+        start + 2
+    } else {
+        start
+    };
+    let first = ident_text(tokens.get(first_at))?;
     let mut segments = vec![first];
-    let mut at = start + 1;
+    let mut at = first_at + 1;
+    let mut last_sep = None;
     while is_path_separator(tokens, at) {
         if let Some(next) = ident_text(tokens.get(at + 2)) {
+            last_sep = Some(at);
             segments.push(next);
             at += 3;
         } else if is_punct(tokens.get(at + 2), '<') {
@@ -682,7 +694,17 @@ fn read_path(tokens: &[TokenTree], start: usize) -> Option<(Vec<String>, usize)>
             break;
         }
     }
-    Some((segments, at))
+    Some(ReadPath {
+        segments,
+        end: at,
+        last_sep,
+    })
+}
+
+/// A path written at `start`: its segments, and the index after it. A generic argument list after `::` is skipped.
+fn read_path(tokens: &[TokenTree], start: usize) -> Option<(Vec<String>, usize)> {
+    let read = read_path_parts(tokens, start)?;
+    Some((read.segments, read.end))
 }
 
 /// The index after the `<..>` that opens at `open`.
@@ -1220,26 +1242,28 @@ impl Scanner<'_> {
                 if let TokenTree::Group(group) = &level[at] {
                     pending.push(group.stream().into_iter().collect());
                 }
-                let Some((segments, end)) = read_path(&level, at) else {
+                let Some(read) = read_path_parts(&level, at) else {
                     at += 1;
                     continue;
                 };
                 let is_member =
                     is_punct(at.checked_sub(1).and_then(|before| level.get(before)), '.');
-                if let [.., owner, function] = segments.as_slice() {
+                if let ([.., owner, function], Some(sep)) =
+                    (read.segments.as_slice(), read.last_sep)
+                {
                     if function == "step_call" && starts_uppercase(owner) {
-                        add_path(&mut paths, level[at..end - 3].iter().cloned().collect());
+                        add_path(&mut paths, level[at..sep].iter().cloned().collect());
                     }
-                } else if !is_member {
+                } else if !is_member && !is_path_separator(&level, at) {
                     let held_call = self.call_type_path_of(&level[at..=at]);
                     for path in held_call
                         .into_iter()
-                        .chain(self.tasks_of_list(&segments[0]))
+                        .chain(self.tasks_of_list(&read.segments[0]))
                     {
                         add_path(&mut paths, path);
                     }
                 }
-                at = end;
+                at = read.end;
             }
         }
         paths
@@ -2032,6 +2056,70 @@ mod tests {
             .collect();
         assert_eq!(types, ["Charge", "jobs :: Quote", "Billing"]);
         assert_eq!(named.unnamed_observing_sites, 0);
+    }
+
+    #[test]
+    fn a_turbofish_in_a_call_path_keeps_the_type_path() {
+        fn normalized(path: &str) -> String {
+            TokenStream::from_str(path)
+                .expect("the path parses")
+                .to_string()
+        }
+        for (body, expected, unresolved) in [
+            (
+                "{ ctx.run_step(X::step_call::<>(v)).await; }",
+                vec!["X"],
+                0,
+            ),
+            (
+                "{ ctx.run_step(a::X::<u32>::step_call::<String>(v)).await; }",
+                vec!["a::X::<u32>"],
+                0,
+            ),
+            (
+                "{ ctx.run_step(::a::X::step_call::<T>(v)).await; }",
+                vec!["::a::X"],
+                0,
+            ),
+            (
+                "{ ctx.start_steps(vec![X::step_call::<>(v)]).await; }",
+                vec!["X"],
+                0,
+            ),
+            (
+                "{ ctx.start_steps(vec![a::X::<u32>::step_call::<String>(v), ::a::Y::step_call::<T>(v)]).await; }",
+                vec!["a::X::<u32>", "::a::Y"],
+                0,
+            ),
+            (
+                "{ ctx.start_steps(ids.into_iter().map(X::step_call::<>).collect()).await; }",
+                vec!["X"],
+                0,
+            ),
+            ("{ ctx.run_step(step_call::<>(v)).await; }", vec![], 1),
+        ] {
+            let (found, children, sites) = targets(body);
+            let wanted: Vec<String> = expected.into_iter().map(normalized).collect();
+            assert_eq!(found, wanted, "{body}");
+            assert_eq!((children.len(), sites), (0, unresolved), "{body}");
+        }
+        let observed = scan(
+            ImplKind::DurableFunction,
+            "{ let state = ctx.state(&X::ref_of::<>(id)).await?; \
+             ctx.published(&a::X::<u32>::ref_of::<String>(id), PRICE).await?; \
+             let end = ctx.wait(ChangeOf::end(&::a::X::ref_of::<T>(id)), DAY).await; }",
+        );
+        let types: Vec<String> = observed
+            .observed_definitions
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let wanted: Vec<String> = ["X", "a::X::<u32>", "::a::X"]
+            .into_iter()
+            .map(normalized)
+            .collect();
+        assert_eq!(types, wanted);
+        assert_eq!(observed.unnamed_observing_sites, 0);
     }
 
     #[test]
