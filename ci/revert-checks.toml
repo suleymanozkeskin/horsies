@@ -3642,7 +3642,7 @@ timeout_minutes = 45
 [[check]]
 id = "a-stop-waits-for-one-lock-once"
 file = "core/worker/src/worker/from_manifest/serve.rs"
-find = "                true => ReleasesAtTheStop::WaitedForALock,"
+find = "                true => ReleasesAtTheStop::TimeUsedUp,"
 replace = "                true => ReleasesAtTheStop::MayTry,"
 command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::a_lock_of_another_session_costs_the_stop_one_wait_and_the_claim_passes_one --exact'
 expect = "fail"
@@ -3768,8 +3768,8 @@ timeout_minutes = 45
 [[check]]
 id = "the-releases-of-one-reconcile-share-one-wait"
 file = "core/durable/src/durable/wake_up.rs"
-find = "            _ => Some(LockWait::AtMost(self.left.min(FIRST_LOCK_WAIT))),"
-replace = "            _ => Some(LockWait::UntilTheDeadline),"
+find = "        _ => LockWait::AtMost(FIRST_LOCK_WAIT),"
+replace = "        _ => LockWait::UntilTheDeadline,"
 command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::the_releases_of_one_reconcile_share_one_wait_and_count_what_they_released --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3777,8 +3777,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-reconcile-behind-a-lock-counts-its-releases"
 file = "core/worker/src/worker/worker.rs"
-find = "        self.count_recorded_steps(&reconciled.released).await;\n        match end {"
-replace = "        match end {"
+find = "        self.count_recorded_steps(&reconciled.released).await;\n        // Each such"
+replace = "        // Each such"
 command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::the_releases_of_one_reconcile_share_one_wait_and_count_what_they_released --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3854,5 +3854,23 @@ replace = """           AND pg_catalog.num_nonnulls(workflow_run_id, limit_key_d
            AND ((state IN (2, 3, 5)) = (claimed_at IS NOT NULL) AND (begun_at IS NULL OR begun_at >= claimed_at)) IS NOT FALSE
 """
 command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::v57::v57_row_rules_equivalence_proof --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-reconcile-ends-at-one-deadline"
+file = "core/durable/src/durable/wake_up.rs"
+find = "    let deadline = pool.worker_parent_work_deadline();\n    let mut conn = checkout_batch(pool, list, deadline).await?;"
+replace = "    let deadline = WorkDeadline::caller_work(Duration::from_secs(60));\n    let mut conn = checkout_batch(pool, list, deadline).await?;"
+command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::releases_that_wait_and_then_succeed_end_at_the_one_bound_of_the_reconcile --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-next-claim-pass-goes-on-with-claims-without-a-turn"
+file = "core/worker/src/worker/worker.rs"
+find = "        if reconciled.not_tried > 0 && reconciled.released_unhosted > 0 {"
+replace = "        if false {"
+command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::releases_that_wait_and_then_succeed_end_at_the_one_bound_of_the_reconcile --exact'
 expect = "fail"
 timeout_minutes = 45
