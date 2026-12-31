@@ -4,7 +4,7 @@
 // Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database (PERENNIAL_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -20,34 +20,40 @@ const OBSERVE_MS = 2_000;
 /** The most processes that one worker with one shared async process may have: itself, its child and a handler child. */
 const MOST_PROCESSES = 3;
 
-/** The most rounds that the stop of the processes takes. */
-const STOP_ROUNDS = 20;
+/** The most levels of processes below the worker that the count follows. A worker that starts its children as workers again
+ * has one more level for each start; two levels are more than the worker of this test may have. */
+const LEVELS = 8;
 
-function pidsOf(modulePath: string): number[] {
-  // The host sets the length of the listing: with many long command lines it is above the 1 MiB that is the default.
-  const listing = execFileSync("ps", ["-eo", "pid,command"], { encoding: "utf8", maxBuffer: Number.POSITIVE_INFINITY });
+/** The children of `parents`, by their parent id. Throws when `pgrep` does not run. */
+function childrenOf(parents: readonly number[]): number[] {
+  const found = spawnSync("pgrep", ["-P", parents.join(",")], { encoding: "utf8" });
 
-  return listing
-    .split("\n")
-    .filter((line) => line.includes(`tools/bin.ts worker ${modulePath}`))
-    .map((line) => Number.parseInt(line.trim().split(/\s+/u)[0] ?? "", 10))
-    .filter((pid) => Number.isSafeInteger(pid));
+  // 0: some, 1: none.
+  assert.ok(found.status === 0 || found.status === 1, `pgrep: ${String(found.error ?? found.stderr)}`);
+
+  return found.stdout.split("\n").filter((line) => line !== "").map(Number);
 }
 
-function stopAll(modulePath: string): void {
-  for (let round = 0; round < STOP_ROUNDS; round += 1) {
-    const pids = pidsOf(modulePath);
+/** The worker and every process below it, the worker first. */
+function processesOf(worker: number): number[] {
+  const all = [worker];
+  let level = [worker];
 
-    if (pids.length === 0) {
-      return;
-    }
+  for (let depth = 0; depth < LEVELS && level.length > 0; depth += 1) {
+    level = childrenOf(level);
+    all.push(...level);
+  }
 
-    for (const pid of pids) {
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch {
-        // The process ended on its own.
-      }
+  return all;
+}
+
+/** Kills the worker first, so that it starts no child again, then the processes that were below it. */
+function stopAll(worker: number): void {
+  for (const pid of processesOf(worker)) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // The process ended on its own.
     }
   }
 }
@@ -62,25 +68,32 @@ describe("the worker command starts its children", () => {
     try {
       await withTempDatabase("cli_children", async (databaseUrl) => {
         const worker = spawnWorker([BIN_PATH, "worker", modulePath], databaseUrl);
-        const client = Perennial.create(Definitions({}), { database: { url: databaseUrl } });
+        const workerPid = worker.child.pid;
 
-        assert.ok(client.kind === "OK");
+        assert.ok(workerPid !== undefined, "the worker did not start");
 
         try {
-          await untilLive(client.value, worker.stderr);
+          const client = Perennial.create(Definitions({}), { database: { url: databaseUrl } });
+
+          assert.ok(client.kind === "OK");
+
+          try {
+            await untilLive(client.value, worker.stderr);
+          } finally {
+            await client.value.close();
+          }
+
           await new Promise((resolve) => setTimeout(resolve, OBSERVE_MS));
 
-          const counted = pidsOf(modulePath).length;
+          const counted = processesOf(workerPid).length;
 
-          stopAll(modulePath);
-          assert.ok(counted <= MOST_PROCESSES, `${String(counted)} processes run the module after ${String(OBSERVE_MS)} ms`);
+          assert.ok(counted >= 2, "the worker has no child: the count sees nothing");
+          assert.ok(counted <= MOST_PROCESSES, `${String(counted)} processes of the worker after ${String(OBSERVE_MS)} ms`);
         } finally {
-          stopAll(modulePath);
-          await client.value.close();
+          stopAll(workerPid);
         }
       });
     } finally {
-      stopAll(modulePath);
       rmSync(directory, { recursive: true, force: true });
     }
   });
