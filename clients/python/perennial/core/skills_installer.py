@@ -10,6 +10,7 @@ copy that differs from the packaged files unless the caller sets
 from __future__ import annotations
 
 import shutil
+import stat
 import tempfile
 import uuid
 from dataclasses import dataclass, replace
@@ -29,6 +30,7 @@ _PACKAGE_NAME: Final = 'perennial'
 _PACKAGED_SKILL_PARTS: Final = ('.agents', 'skills', SKILL_FOLDER_NAME)
 MAX_SKILL_DIRECTORY_DEPTH: Final = 4
 MAX_SKILL_FILE_COUNT: Final = 64
+MAX_SKILL_FILE_BYTES: Final = 1024 * 1024
 
 SkillFiles = dict[str, bytes]
 
@@ -72,7 +74,7 @@ class PackagedSkillMissing:
 
 @dataclass(frozen=True, slots=True)
 class TargetNotDirectory:
-    """The target path, or the skill path inside it, exists and is not a directory.
+    """The target path, or the skill path inside it, is a symbolic link or is not a directory.
 
     Nothing was written.
     """
@@ -146,7 +148,7 @@ class SkillIoFailed:
 
 @dataclass(frozen=True, slots=True)
 class TreeBoundExceeded:
-    """A folder has more files or deeper nesting than the skill bounds allow.
+    """A folder exceeds the skill bounds or holds a symbolic link or non-regular file.
 
     ``path`` is the relative path where the walk stopped.
     """
@@ -222,6 +224,26 @@ def _packaged_skill_root() -> Traversable:
     return root
 
 
+def _read_bounded_bytes(
+    entry: Traversable,
+    relative: str,
+) -> Result[bytes, TreeBoundExceeded]:
+    """Read up to ``MAX_SKILL_FILE_BYTES`` bytes from ``entry``."""
+    try:
+        with entry.open('rb') as stream:
+            data = stream.read(MAX_SKILL_FILE_BYTES + 1)
+    except OSError as exc:
+        return Err(TreeBoundExceeded(path=relative, reason=str(exc)))
+    if len(data) > MAX_SKILL_FILE_BYTES:
+        return Err(
+            TreeBoundExceeded(
+                path=relative,
+                reason=f'file is larger than {MAX_SKILL_FILE_BYTES} bytes',
+            ),
+        )
+    return Ok(data)
+
+
 def _collect_files(
     directory: Traversable,
     prefix: str,
@@ -236,14 +258,70 @@ def _collect_files(
                 reason=f'directories nest deeper than {MAX_SKILL_DIRECTORY_DEPTH}',
             ),
         )
+    if isinstance(directory, Path):
+        try:
+            root_mode = directory.lstat().st_mode
+        except OSError as exc:
+            return Err(
+                TreeBoundExceeded(
+                    path=prefix or directory.name,
+                    reason=str(exc),
+                ),
+            )
+        if stat.S_ISLNK(root_mode):
+            return Err(
+                TreeBoundExceeded(
+                    path=prefix or directory.name,
+                    reason='symbolic link is not allowed',
+                ),
+            )
+        if not stat.S_ISDIR(root_mode):
+            return Err(
+                TreeBoundExceeded(
+                    path=prefix or directory.name,
+                    reason='entry is not a directory',
+                ),
+            )
     for entry in sorted(directory.iterdir(), key=lambda item: item.name):
         relative = f'{prefix}{entry.name}'
-        if entry.is_dir():
+        if isinstance(entry, Path):
+            try:
+                mode = entry.lstat().st_mode
+            except OSError as exc:
+                return Err(TreeBoundExceeded(path=relative, reason=str(exc)))
+            if stat.S_ISLNK(mode):
+                return Err(
+                    TreeBoundExceeded(
+                        path=relative,
+                        reason='symbolic link is not allowed',
+                    ),
+                )
+            if stat.S_ISDIR(mode):
+                match _collect_files(entry, f'{relative}/', depth + 1, collected):
+                    case Err(exceeded):
+                        return Err(exceeded)
+                    case Ok():
+                        continue
+            if not stat.S_ISREG(mode):
+                return Err(
+                    TreeBoundExceeded(
+                        path=relative,
+                        reason='entry is not a regular file',
+                    ),
+                )
+        elif entry.is_dir():
             match _collect_files(entry, f'{relative}/', depth + 1, collected):
                 case Err(exceeded):
                     return Err(exceeded)
                 case Ok():
                     continue
+        elif not entry.is_file():
+            return Err(
+                TreeBoundExceeded(
+                    path=relative,
+                    reason='entry is not a regular file',
+                ),
+            )
         if len(collected) >= MAX_SKILL_FILE_COUNT:
             return Err(
                 TreeBoundExceeded(
@@ -251,7 +329,11 @@ def _collect_files(
                     reason=f'more than {MAX_SKILL_FILE_COUNT} files',
                 ),
             )
-        collected[relative] = entry.read_bytes()
+        match _read_bounded_bytes(entry, relative):
+            case Err(exceeded):
+                return Err(exceeded)
+            case Ok(data):
+                collected[relative] = data
     return Ok(None)
 
 
@@ -259,11 +341,19 @@ def read_packaged_skill() -> Result[SkillFiles, PackagedSkillMissing]:
     """Read every file of the packaged skill folder into memory.
 
     Keys are relative POSIX paths. Fails when the folder is absent, has no
-    ``SKILL.md``, or exceeds the depth or file-count bound.
+    ``SKILL.md``, contains a symbolic link or non-regular file, or exceeds
+    the depth, file-count, or file-size bound.
     """
     root = _packaged_skill_root()
     location = '/'.join(_PACKAGED_SKILL_PARTS)
     try:
+        if isinstance(root, Path) and root.is_symlink():
+            return Err(
+                PackagedSkillMissing(
+                    location=location,
+                    reason='symbolic link is not allowed',
+                ),
+            )
         if not root.is_dir():
             return Err(PackagedSkillMissing(location=location, reason='folder not found'))
         files: SkillFiles = {}
@@ -453,9 +543,9 @@ def _install_checked(
     packaged: SkillFiles,
     overwrite_changed: bool,
 ) -> Result[InstallOutcome, SkillInstallError]:
-    if target.exists() and not target.is_dir():
+    if target.is_symlink() or (target.exists() and not target.is_dir()):
         return Err(TargetNotDirectory(path=target))
-    if destination.exists() and not destination.is_dir():
+    if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
         return Err(TargetNotDirectory(path=destination))
     if destination.is_dir():
         match _read_installed_files(destination):
