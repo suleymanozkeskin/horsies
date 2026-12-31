@@ -50,6 +50,7 @@ use crate::value_codec::{
     JsStoredValueTypeCheck, JsStoredValueTypeChecker, JsValueCodec, NativeCodecArg,
     NativeTypeCheckArg,
 };
+use crate::values::answer_bytes::AnswerBytes;
 
 /// JSON descriptor of which code registrations exist in the TypeScript app.
 #[derive(Debug, Deserialize)]
@@ -171,13 +172,15 @@ impl ToNapiValue for NativeDbStepInvocation {
 }
 
 /// Answer settled by JS for a task body, database step, or stand-in.
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 pub struct NativeTaskAnswer {
     pub kind: String,
-    pub output: Option<Uint8Array>,
+    #[napi(ts_type = "Uint8Array")]
+    pub output: Option<AnswerBytes>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
-    pub error_data: Option<Uint8Array>,
+    #[napi(ts_type = "Uint8Array")]
+    pub error_data: Option<AnswerBytes>,
     pub message: Option<String>,
     /// The call and the outcome kind of a kind `UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME`
     /// or `FAILED_OUTCOME_RETURNED`. The core builds the code and the message. Absent for every
@@ -212,14 +215,17 @@ impl ToNapiValue for NativeDurableInvocation {
 }
 
 /// Answer settled by JS for a durable function wake-up.
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 pub struct NativeDurableAnswer {
     pub kind: String,
-    pub output: Option<Uint8Array>,
+    #[napi(ts_type = "Uint8Array")]
+    pub output: Option<AnswerBytes>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
-    pub error_data: Option<Uint8Array>,
-    pub carry: Option<Uint8Array>,
+    #[napi(ts_type = "Uint8Array")]
+    pub error_data: Option<AnswerBytes>,
+    #[napi(ts_type = "Uint8Array")]
+    pub carry: Option<AnswerBytes>,
     pub target_version: Option<i32>,
     pub command_id: Option<String>,
     pub error_type: Option<String>,
@@ -1166,17 +1172,17 @@ fn answer_text(value: Option<String>, subject: &str, member: &str) -> String {
 }
 
 /// Required bytes of a body answer. A missing member is a client defect, not empty bytes.
-fn answer_bytes(value: Option<Uint8Array>, subject: &str, member: &str) -> Vec<u8> {
+fn answer_bytes(value: Option<AnswerBytes>, subject: &str, member: &str) -> Vec<u8> {
     match value {
-        Some(bytes) => bytes.to_vec(),
+        Some(bytes) => bytes.into_vec(),
         None => panic!("client defect: {subject} names no {member}"),
     }
 }
 
 /// The declared-error data of a task answer as strict JSON text. Malformed bytes are a client defect and are never
 /// dropped.
-fn declared_error_data(bytes: Option<Uint8Array>) -> Option<JsonText> {
-    let text = match String::from_utf8(bytes?.to_vec()) {
+fn declared_error_data(bytes: Option<AnswerBytes>) -> Option<JsonText> {
+    let text = match String::from_utf8(bytes?.into_vec()) {
         Ok(text) => text,
         Err(err) => panic!("client defect: the error_data of a task answer is not UTF-8: {err}"),
     };
@@ -1230,7 +1236,7 @@ fn decode_raw_task_answer(ans: NativeTaskAnswer) -> RawTaskResult {
                 call: ans.call,
                 outcome: ans.outcome,
                 reason_code: ans.reason_code,
-                error_data: ans.error_data.map(|b| b.to_vec()),
+                error_data: ans.error_data.map(AnswerBytes::into_vec),
             };
             match body_outcome_end(outcome_end, names) {
                 Ok(end) => RawTaskResult::Err(end.into_task_error()),
@@ -1251,7 +1257,7 @@ fn decode_stand_in_answer(ans: NativeTaskAnswer) -> StandInResult {
                 "error_code",
             ),
             error_message: ans.error_message,
-            error_data: ans.error_data.map(|b| b.to_vec()),
+            error_data: ans.error_data.map(AnswerBytes::into_vec),
         }),
         "UNHANDLED" => stand_in_unhandled(&answer_text(
             ans.message,
@@ -1266,7 +1272,7 @@ fn decode_stand_in_answer(ans: NativeTaskAnswer) -> StandInResult {
                 call: ans.call,
                 outcome: ans.outcome,
                 reason_code: ans.reason_code,
-                error_data: ans.error_data.map(|b| b.to_vec()),
+                error_data: ans.error_data.map(AnswerBytes::into_vec),
             };
             match body_outcome_end(outcome_end, names) {
                 Ok(end) => StandInResult::Failed(StandInFailure {
@@ -1296,7 +1302,7 @@ fn decode_db_step_answer(ans: NativeTaskAnswer) -> Result<Vec<u8>, DatabaseStepB
                 "error_code",
             ),
             error_message: ans.error_message,
-            error_data: ans.error_data.map(|b| b.to_vec()),
+            error_data: ans.error_data.map(AnswerBytes::into_vec),
         }),
         "UNHANDLED" => Err(DatabaseStepBodyError::Unhandled(answer_text(
             ans.message,
@@ -1311,7 +1317,7 @@ fn decode_db_step_answer(ans: NativeTaskAnswer) -> Result<Vec<u8>, DatabaseStepB
                 call: ans.call,
                 outcome: ans.outcome,
                 reason_code: ans.reason_code,
-                error_data: ans.error_data.map(|b| b.to_vec()),
+                error_data: ans.error_data.map(AnswerBytes::into_vec),
             };
             match body_outcome_end(outcome_end, names) {
                 Ok(end) => Err(DatabaseStepBodyError::Declared {
@@ -1387,7 +1393,7 @@ fn decode_durable_answer(ans: NativeDurableAnswer) -> HostBodyEnd {
         "FAILED" => HostBodyEnd::Returned(DurableBodyResult::Failed {
             error_code: answer_text(ans.error_code, "durable answer FAILED", "error_code"),
             error_message: ans.error_message,
-            error_data: ans.error_data.map(|b| b.to_vec()),
+            error_data: ans.error_data.map(AnswerBytes::into_vec),
         }),
         "OUTPUT_ABOVE_STORED_MAXIMUM" => {
             HostBodyEnd::Returned(EndAboveStoredMaximum::Output.into_body_result())
@@ -1425,7 +1431,7 @@ fn decode_durable_answer(ans: NativeDurableAnswer) -> HostBodyEnd {
                 call: ans.call,
                 outcome: ans.outcome,
                 reason_code: ans.reason_code,
-                error_data: ans.error_data.map(|b| b.to_vec()),
+                error_data: ans.error_data.map(AnswerBytes::into_vec),
             };
             match body_outcome_end(outcome_end, names) {
                 Ok(end) => HostBodyEnd::Returned(end.into_body_result()),
@@ -1610,7 +1616,7 @@ mod tests {
     fn a_task_declared_error_answer_with_malformed_data_is_a_defect() {
         let mut answer = task_answer("DECLARED_ERROR");
         answer.error_code = Some("DECLARED".to_owned());
-        answer.error_data = Some(Uint8Array::new(b"{not json".to_vec()));
+        answer.error_data = Some(AnswerBytes::of(b"{not json"));
         let _ = decode_raw_task_answer(answer);
     }
 

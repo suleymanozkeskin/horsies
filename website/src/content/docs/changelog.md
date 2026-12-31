@@ -28,6 +28,14 @@ Every change that can break code, a configuration or a definition of 0.9.0 is
 marked **Breaking** below.
 
 ### Added
+- **`perennial check` and `perennial worker` take a function that creates the app**, in
+  Python and TypeScript: `perennial check app:build_app` and
+  `perennial check app.ts:buildApp`. The function returns the result of `create`. A
+  refused app then prints each problem with its place and its fix: `check` exits with 8
+  and `worker` with 1. Before, the documented module raised at its import, so the
+  commands gave `APP_IMPORT_RAISED` and 6, and never the problems. The Python command
+  `perennial installation reset` takes the function too. A locator to a created app
+  works as before. In TypeScript, a colon after the module path can name any export.
 - **Seven alert rules in `deploy/prometheus/perennial-alerts.yaml`, for metrics that had
   none:** `PerennialWorkerDeclaredDead`, `PerennialChildrenCrashLoop`,
   `PerennialOldestWaitingWakeUpTooOld`, `PerennialClaimLatencyHigh`,
@@ -301,6 +309,20 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **Breaking: a cancel of a task run that it does not find gives the reason of the
+  absence.** `app.cancel` gave `RUN_NOT_FOUND`, whose retry is `NEVER`, also when the
+  id window of the run was still open. A transaction of a caller could then commit the
+  run after the caller stopped, and the run ran with no cancel. The cancel now reads the
+  reason, as every read does: `RUN_NOT_FOUND_MAY_STILL_COMMIT` for an open window,
+  `RUN_NOT_FOUND` for a closed one, and `RUN_DROPPED_BY_RETENTION` or
+  `RUN_DROPPED_OUTSIDE_RETENTION` for a run that is gone. A cancel of the task run of
+  an inline step or a database step whose body runs gives
+  `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN` with its workflow run, as for every other step;
+  it gave `RUN_NOT_FOUND`. 0.9.0 has these faults.
+- **A TypeScript value codec can write each value into one buffer that it keeps.** Perennial
+  copies the answer of `encode` and `decode` before the codec can run again. Before, a call
+  could store the bytes of another call when a codec used its output buffer again. The same
+  holds for the bytes that a task, a workflow or a driver of your transaction gives back.
 - **`app.wait_reply` finds the receiver of a signal that a workflow sent**, in Python and
   TypeScript. The answer of `ctx.signal` and `ctx.signal_or_start` now has the retention
   class of the receiver. Before, a wait outside the workflow with that signal gave
