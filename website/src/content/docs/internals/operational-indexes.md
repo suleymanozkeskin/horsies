@@ -34,7 +34,7 @@ Run this query to list the indexes of one fact table and of one of its leaves:
 SELECT tablename, indexname
 FROM pg_indexes
 WHERE schemaname = 'perennial'
-  AND tablename IN ('perennial_task_runs', 'perennial_task_runs_c1_20261218')
+  AND tablename IN ('perennial_task_runs', 'perennial_task_runs_c15_20261218')
 ORDER BY tablename, indexname;
 ```
 
@@ -44,9 +44,9 @@ ORDER BY tablename, indexname;
  perennial_task_runs             | perennial_task_runs_fires
  perennial_task_runs             | perennial_task_runs_pkey
  perennial_task_runs             | perennial_task_runs_reruns
- perennial_task_runs_c1_20261218 | perennial_task_runs_c1_20261218_pkey
- perennial_task_runs_c1_20261218 | perennial_task_runs_c1_20261218_rerun_of_task_run_id_idx
- perennial_task_runs_c1_20261218 | perennial_task_runs_c1_20261218_schedule_name_id_id_idx
+ perennial_task_runs_c15_20261218 | perennial_task_runs_c15_20261218_pkey
+ perennial_task_runs_c15_20261218 | perennial_task_runs_c15_20261218_rerun_of_task_run_id_idx
+ perennial_task_runs_c15_20261218 | perennial_task_runs_c15_20261218_schedule_name_id_id_idx
 (6 rows)
 ```
 
@@ -71,20 +71,20 @@ An index on a class partition covers each leaf of the class and each leaf that i
 PostgreSQL builds an index on a partitioned table in one transaction, so the build blocks writes to every leaf for its duration. To build with no write block, build the index on each leaf with `CONCURRENTLY`, then attach the leaf indexes:
 
 ```sql
-CREATE INDEX perennial_task_runs_c1_task_name_idx
-ON ONLY perennial.perennial_task_runs_c1 (task_name_id, id);
+CREATE INDEX perennial_task_runs_c15_task_name_idx
+ON ONLY perennial.perennial_task_runs_c15 (task_name_id, id);
 
-CREATE INDEX CONCURRENTLY perennial_task_runs_c1_20261218_task_name_idx
-ON perennial.perennial_task_runs_c1_20261218 (task_name_id, id);
+CREATE INDEX CONCURRENTLY perennial_task_runs_c15_20261218_task_name_idx
+ON perennial.perennial_task_runs_c15_20261218 (task_name_id, id);
 -- the same statement for each other leaf of the class
 
-ALTER INDEX perennial.perennial_task_runs_c1_task_name_idx
-ATTACH PARTITION perennial.perennial_task_runs_c1_20261218_task_name_idx;
+ALTER INDEX perennial.perennial_task_runs_c15_task_name_idx
+ATTACH PARTITION perennial.perennial_task_runs_c15_20261218_task_name_idx;
 -- the same statement for each other leaf index
 
 SELECT indexrelid::regclass AS index, indisvalid
 FROM pg_index
-WHERE indexrelid = 'perennial.perennial_task_runs_c1_task_name_idx'::regclass;
+WHERE indexrelid = 'perennial.perennial_task_runs_c15_task_name_idx'::regclass;
 ```
 
 The query shows `indisvalid = f` after the `ONLY` statement and after each attach, except the last. It shows `t` after the last attach of a class with three leaves:
@@ -92,7 +92,7 @@ The query shows `indisvalid = f` after the `ONLY` statement and after each attac
 ```text
                    index                    | indisvalid 
 --------------------------------------------+------------
- perennial.perennial_task_runs_c1_task_name_idx | t
+ perennial.perennial_task_runs_c15_task_name_idx | t
 (1 row)
 ```
 
@@ -101,10 +101,10 @@ After the build, attach a new plain leaf to the class partition. The leaf gets t
 ```text
                        indexname                        
 --------------------------------------------------------
- perennial_task_runs_c1_20261221_pkey
- perennial_task_runs_c1_20261221_rerun_of_task_run_id_idx
- perennial_task_runs_c1_20261221_schedule_name_id_id_idx
- perennial_task_runs_c1_20261221_task_name_id_id_idx
+ perennial_task_runs_c15_20261221_pkey
+ perennial_task_runs_c15_20261221_rerun_of_task_run_id_idx
+ perennial_task_runs_c15_20261221_schedule_name_id_id_idx
+ perennial_task_runs_c15_20261221_task_name_id_id_idx
 (4 rows)
 ```
 

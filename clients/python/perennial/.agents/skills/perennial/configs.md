@@ -83,7 +83,7 @@ Each group also takes `recycle_after_count=` and `recycle_above_memory_bytes=`: 
 The child reads its resident memory when a run ends (no timer). A run in progress is not stopped: an isolated child retires after that run, and a shared child takes no new run and retires when its runs end. A size that the child cannot read never recycles it.
 `max_drain_time`: when a body does not stop, its child process takes no new run, and the worker kills the child after this time at the latest. It kills it earlier when only stuck runs remain.
 
-`database_step_connections` is the number of database connections of each shared child for database steps (`ctx.run_database_step`). Not set, a child has as many as its pool for wake-ups when a workflow of the mode runs a database step. 0 disables database steps, and the check refuses a workflow that runs one (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`).
+`database_step_connections` is the number of database connections of each shared child for database steps (`ctx.run_database_step`). Not set, when a workflow of the mode runs a database step: a shared async child has 1 connection for each 10 seats, at least 2 and at most 40, and never more than `pool_size`; a shared thread child has as many as its pool for wake-ups. 0 disables database steps, and the check refuses a workflow that runs one (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`).
 
 ```python
 from perennial import ChildPreload, ChildProcessStart, IsolatedProcesses, ParentCpu, SharedThreadProcesses

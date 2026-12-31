@@ -8,7 +8,7 @@ tags: [web ui, commands, operator, idempotency, cancel, drain]
 
 # Action Semantics
 
-A command changes the state of a run, a queue, a schedule or a worker. Each command route runs the same call that the client makes (in Python `app.cancel`, `app.queues.pause`, `app.schedules.pause`, `app.ops.drain_worker` and the run commands; the other clients have the same calls in their own spelling), so a command from the page and a command from code have the same effect and the same refusals. The command routes are in Python and TypeScript. The Rust handler serves no command route: see [Web UI Mount](/perennial/rust/monitoring/web-ui-mount/).
+A command changes the state of a run, a queue, a schedule or a worker. Each command route runs the same call that the client makes (in Python `app.cancel`, `app.queues.pause`, `app.schedules.pause`, `app.ops.drain_worker` and the run commands; the other clients have the same calls in their own spelling), so a command from the page and a command from code have the same effect and the same refusals. The three clients serve the command routes. In Rust, make the web UI with `web_ui(access, true)`: see [Web UI Mount](/perennial/rust/monitoring/web-ui-mount/).
 
 ## Request
 

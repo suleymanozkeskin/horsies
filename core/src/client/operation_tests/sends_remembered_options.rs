@@ -32,6 +32,9 @@ use crate::client::ClientCore;
 use perennial_core_db::db::send_defaults_cache::TaskSendDefaults;
 use perennial_core_durable::durable::operation_tests::repair::{FaultScript, Step};
 use perennial_core_model::caught_future::{caught, Panicked};
+use perennial_core_model::core::declarations::{
+    RetentionClassDeclaration, RetentionFamily, RetentionKind,
+};
 use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::task::SendOnce;
 use perennial_core_model::refusal::{Refusal, RefusalCode, RefusalKind, WhyUnknown};
@@ -54,10 +57,12 @@ use perennial_core_operations::operations::{
 };
 use perennial_core_store::broker::connected::Connected;
 use perennial_core_store::broker::enqueue_task::SendItemOutcome;
+use perennial_core_store::broker::registries::register_worker;
 use perennial_core_store::history::enqueue::{
     OptionSource, PrepareSendConfig, TaskSendBatch, TaskSendItem,
 };
 use perennial_core_store::history::identity::uuid7::mint_task_id_at;
+use perennial_core_store::test_support::registries::empty_request;
 use perennial_core_store::test_support::sql;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_store::test_support::LogCapture;
@@ -643,4 +648,56 @@ async fn a_send_made_with_remembered_options_writes_nothing_where_no_call_builds
     };
     assert!(text.contains("NewBuildAskedWhereNoneFollows"), "{text}");
     assert_eq!(task_runs_of(&fixture, run).await, 0, "nothing is written");
+}
+
+/// The arguments of a send of [`PLAIN_TASK`] that names a retention of 30 days.
+fn send_kept_for_30_days(input: &[u8]) -> Value {
+    let mut item = task_item(whole(input));
+    item["retention"] = json!({ "kind": "days", "days": 30 });
+    json!({ "task": task(PLAIN_TASK), "item": item })
+}
+
+/// A client remembers the class of a retention that its caller names. A failover loses the
+/// class, and another app registers a class of one day. The next send with the same
+/// retention writes no run into the class of one day: it is refused.
+#[tokio::test]
+async fn a_send_that_names_its_retention_never_writes_into_another_class_after_a_failover() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_under(fixture.pool.url(), FaultSeam::Production);
+    let input = b"{}";
+    let sent = call(&client, "send_task", send_kept_for_30_days(input), input).await;
+    let (sent, _) = answered(sent);
+    let remembered = class_of(&fixture, run_of(&sent["item"])).await;
+    assert_eq!(remembered, fixture.period_30d_class);
+    sql::raw_sql(&format!(
+        "DELETE FROM perennial.perennial_partition_ranges WHERE retention_class_id = {remembered}; \
+         DELETE FROM perennial.perennial_retention_classes WHERE retention_class_id = {remembered}"
+    ))
+    .execute(&fixture.pool)
+    .await
+    .expect("lose the class");
+    let mut other_app = empty_request("another-app");
+    other_app.retention_classes = vec![RetentionClassDeclaration {
+        family: RetentionFamily::Task,
+        kind: RetentionKind::Period { days: 1 },
+    }];
+    let mut connection = perennial_core_store::test_support::connect(fixture.pool.url()).await;
+    let _ids = register_worker(&mut connection, &other_app)
+        .await
+        .expect("another app registers");
+    let runs = "SELECT count(*) FROM perennial.perennial_task_runs";
+    let before: i64 = sql::query_scalar(runs)
+        .fetch_one(&fixture.pool)
+        .await
+        .expect("count");
+
+    let reply =
+        call_giving_up_soon(&client, "send_task", send_kept_for_30_days(input), input).await;
+
+    assert_eq!(refused(reply)["code"], "ID_RANGE_NOT_OPEN");
+    let after: i64 = sql::query_scalar(runs)
+        .fetch_one(&fixture.pool)
+        .await
+        .expect("count");
+    assert_eq!(after, before, "no run is written");
 }

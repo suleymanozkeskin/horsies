@@ -110,7 +110,6 @@ use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildFuture, GraphBuildUserError, GraphBuilder,
     GraphBuilderRegistry,
 };
-use perennial_core_store::workflow_engine::hooks::HookTargetCache;
 use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// The most control signals of the parent that wait for the host of one
@@ -138,10 +137,8 @@ pub(super) enum StepConnections {
     Own(NonZeroU32),
 }
 
-/// The core that the wake-ups of one child share: its pool, the pump of the
-/// notices that their writes owe, and the hook target ids of its database
-/// (one cache per child database, shared across its wake-ups, isolated or
-/// on the seats of a shared child).
+/// The core that the wake-ups of one child share, isolated or on the seats of a
+/// shared child: its pool, and the pump of the notices that their writes owe.
 pub struct ChildWakeUpCore {
     /// Holds the pools of the child.
     _handle: CoreHandle,
@@ -149,7 +146,6 @@ pub struct ChildWakeUpCore {
     pool: Arc<CorePool>,
     step_pool: StepPool,
     log: StatementLog,
-    hook_targets: Arc<HookTargetCache>,
     registry_cache: Arc<perennial_core_durable::durable::registry_cache::DurableRegistryCache>,
     /// The facts of the client that serves the worker, for the calls that the
     /// steps of the wake-ups make.
@@ -293,7 +289,6 @@ pub(super) fn open_wake_up_database(
         pool,
         step_pool,
         log: StatementLog::from_echo(config.echo),
-        hook_targets: Arc::new(HookTargetCache::new()),
         registry_cache: Arc::new(
             perennial_core_durable::durable::registry_cache::DurableRegistryCache::new(),
         ),
@@ -868,7 +863,6 @@ async fn durable_turn(
         work_came: context.work_came.clone(),
         cancel_grace: turn.cancel_grace,
         notice_pump: Arc::clone(&turn.core.pools),
-        hook_targets: Arc::clone(&turn.core.hook_targets),
         registry_cache: Arc::clone(&turn.core.registry_cache),
         step_pool: turn.core.step_pool.clone(),
         linger: context.linger,
@@ -1017,10 +1011,7 @@ async fn graph_turn(
         context.cancel.clone(),
     ));
     let builders = builders_of(&turn, builder, &context.phase, &work);
-    let options = GraphWakeUpOptions {
-        hook_targets: Arc::clone(&turn.core.hook_targets),
-        ..GraphWakeUpOptions::default()
-    };
+    let options = GraphWakeUpOptions::default();
     let report = {
         let _database = context.phase.enter(WakeUpPhase::PerennialDbCall);
         // Boxed: the future of a wake-up is large, and a debug build keeps a stack slot

@@ -20,7 +20,7 @@ A task declares where it runs with `execution=` and the kind of its body.
 | `Execution.SHARED`, `def` body | a thread seat in a shared child process | `shared_thread=SharedThreadProcesses(...)` |
 | `Execution.ISOLATED`, `async def` or `def` body | a child process that serves one run at a time | `isolated=IsolatedProcesses(...)` |
 
-A worker has one or more of the three groups. A worker with no group is refused with `WORKER_HAS_NO_CHILD_PROCESSES`. A worker with no group for the mode of a task is refused with `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`, unless the worker has an isolated group. An isolated child serves a task of any mode. After a crash of a shared child process, the next attempt of a run needs [an isolated child process](/perennial/workers/execution-modes/#where-the-next-attempt-runs). A worker with no isolated group starts one for it, in the place of one shared seat.
+A worker has one or more of the three groups. A worker with no group is refused with `WORKER_HAS_NO_CHILD_PROCESSES`. A worker with no group for the mode of a task is refused with `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`, unless the worker has an isolated group. An isolated child serves a task of any mode. After a crash of a shared child process, the next attempt of a run needs [an isolated child process](/perennial/workers/execution-modes/#where-the-next-attempt-runs). A worker with no isolated group starts one for it, in the place of one shared seat. With the default `Cluster(suspected_tasks=SuspectedTasks.TEST_ALONE)`, the next attempts of each task that had a run in the crashed child also run alone, and a task that is found as the cause runs alone until 100 attempts end without a crash. Give the worker an isolated group when such work must not wait: see [A Task That Crashes Shared Child Processes](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes).
 
 A worker that serves a workflow sets `workflows=WorkflowPolicy(wake_up_crash_limit=...)`. A definition set with workflows and a worker without the policy is refused with `WORKFLOW_POLICY_MISSING`.
 
@@ -127,8 +127,8 @@ These parameters of `Worker` have defaults. Change them only for a reason that y
 |-----------|---------|--------|---------|
 | `claim_lease` | 60 s | 1 s to 1 h | The claim expiry. |
 | `beat_interval` | 30 s | 1 s to 2 min | The heartbeat cadence. |
-| `self_stop_after` | 120 s | 2 s to 1 h | The time after which the worker stops itself, before its leases expire. |
-| `liveness_margin` | 30 s | 1 s to 10 min | The grace of the reaper beyond `self_stop_after`. |
+| `self_stop_after` | 120 s | 2 s to 1 h | The time after the send of the last confirmed beat at which the worker stops itself and kills its children, before other workers can declare it dead. |
+| `liveness_margin` | 30 s | 1 s to 10 min | The last part of the death span (`self_stop_after + beat_interval + 5 s + liveness_margin`), after the self-stop and the kill of the children. |
 | `shutdown_wait_limit` | 300 s | 1 s to 1 h | The drain timeout of the worker. |
 
 See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/) for what these times do to a crashed worker.
@@ -162,7 +162,7 @@ The worker child processes import the same locator. Keep the import of `app.py` 
 
 ## Stop the Worker
 
-Send `SIGTERM` or `SIGINT` to the process. A supervisor must give the worker more time to stop than `shutdown_wait_limit`: see [Run the Worker under a Supervisor](/perennial/workers/worker-architecture/#run-the-worker-under-a-supervisor). The worker drains and exits with the code 0:
+Send `SIGTERM` or `SIGINT` to the process. Give the supervisor a stop time of at least the stop time that the worker logs at its start (562 s with the default times). On a platform with a shorter stop time, set `shutdown_wait_limit` so that the drain and the steps after it fit inside the stop time: see [Restart Settings](/perennial/workers/worker-architecture/#restart-settings). The worker drains and exits with the code 0:
 
 ```text
 worker stopped (STOP_SIGNAL) at 2026-12-18T13:08:47.871180+00:00
