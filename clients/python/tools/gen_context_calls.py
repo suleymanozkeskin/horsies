@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import re
 import sys
+import textwrap
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -46,9 +47,54 @@ def to_blocking(text: str) -> str:
     return text
 
 
+_WORKFLOW_CONTEXT = 'AsyncWorkflowContext'
+_NO_CALL = frozenset({'origin', 'root_origin'})
+"""The members of a workflow context that read a fact of the wake-up: they call nothing, and nothing in them can fail."""
+_RUNS_CODE_OF_THE_APP = frozenset({'record'})
+"""The members whose body runs a function of the app. It puts the exception of that function in `error_of_the_app`, and that
+exception leaves the call as it is: the body can handle it."""
+
+
+def _in_guard(member: str, body: str) -> str:
+    """`body`, the statements or the full `def` of a `ctx` call, inside the `try` that keeps each refusal of the call
+    (`perennial.core.durable.refused_call`). Before it, a wake-up that ended raises its first error again."""
+    text = textwrap.dedent(body).strip('\n')
+    if not text.startswith(('def ', 'async def ')):
+        return _guarded_statements(member, text)
+    function = ast.parse(text).body[0]
+    if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        raise SystemExit(f'gen_context_calls: the body of {member} is no function')
+    statements = function.body[1:] if ast.get_docstring(function) is not None else function.body
+    lines = text.split('\n')
+    first = statements[0].lineno - 1
+    inside = _guarded_statements(member, textwrap.dedent('\n'.join(lines[first:])))
+    return '\n'.join([*lines[:first], textwrap.indent(inside, '    ')])
+
+
+def _guarded_statements(member: str, statements: str) -> str:
+    runs_code_of_the_app = member in _RUNS_CODE_OF_THE_APP
+    return '\n'.join([
+        'self._eng.require_open_wake_up()',
+        *(['error_of_the_app: BaseException | None = None'] if runs_code_of_the_app else []),
+        'try:',
+        textwrap.indent(statements, '    '),
+        'except Exception as raised:',
+        *(['    if raised is error_of_the_app:', '        raise'] if runs_code_of_the_app else []),
+        f"    raise refused_call(self._eng, 'ctx.{member}', raised)",
+    ])
+
+
+def async_bodies() -> dict[tuple[str, str], str]:
+    """The bodies of the async classes, with each `ctx` call in its `try`."""
+    return {
+        (name, member): _in_guard(member, text) if name == _WORKFLOW_CONTEXT and member not in _NO_CALL else text
+        for (name, member), text in context_bodies.BODIES.items()
+    }
+
+
 def blocking_tables() -> tuple[dict[tuple[str, str], str], dict[str, str]]:
     bodies: dict[tuple[str, str], str] = {}
-    for (async_class, member), text in context_bodies.BODIES.items():
+    for (async_class, member), text in async_bodies().items():
         bodies[(ASYNC_TO_BLOCKING_NAMES[async_class], member)] = to_blocking(text)
     extras = {ASYNC_TO_BLOCKING_NAMES[name]: to_blocking(text) for name, text in context_bodies.EXTRAS.items()}
     return bodies, extras
@@ -116,7 +162,7 @@ def main(argv: list[str]) -> int:
     async_tree, blocking_tree = ast.parse(async_source), ast.parse(blocking_source)
     try:
         async_text = gen.render_classes(
-            stubs / '_context.pyi', context_bodies.ASYNC_CLASSES, context_bodies.BODIES, context_bodies.EXTRAS
+            stubs / '_context.pyi', context_bodies.ASYNC_CLASSES, async_bodies(), context_bodies.EXTRAS
         )
     except gen.MissingBody as missing:
         print(f'gen_context_calls: no body for {missing}', file=sys.stderr)

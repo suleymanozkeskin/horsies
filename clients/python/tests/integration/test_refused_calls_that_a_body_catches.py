@@ -38,6 +38,8 @@ WRONG_VALUE_NAME: Final = cast('perennial.PublishedValue[int]', 5)
 WRONG_SIGNAL: Final = cast('perennial.SignalReceived[perennial.Signal[str]]', 5)
 WRONG_SCOPE: Final = cast('perennial.CancelScope', 'STOP')
 WRONG_RUNNING_STEPS: Final = cast('perennial.RunningSteps', 'STOP')
+WRONG_PATCH: Final = cast('perennial.Patch', 5)
+KEY: Final = perennial.Once.forever('refused')
 ONE_MEMBER: Final = perennial.Named('only', perennial.EndRequest.arrival())
 
 
@@ -78,6 +80,23 @@ ASYNC_CALLS: Final[dict[str, Callable[[perennial.AsyncWorkflowContext], Awaitabl
     'cancel, a scope of another type': lambda ctx: ctx.cancel(ok_task_ref(), scope=WRONG_SCOPE, reason='test'),
     'cancel, running_steps of another type': lambda ctx: ctx.cancel(flow_ref(), running_steps=WRONG_RUNNING_STEPS, reason='test'),
     'fail, running_steps of another type': lambda ctx: ctx.fail(flow_ref(), running_steps=WRONG_RUNNING_STEPS, reason='test'),
+    'pause, no run': lambda ctx: call_async(ctx.pause, 5, reason='test'),
+    'request_end, a window of another type': lambda ctx: ctx.request_end(flow_ref(), window=WRONG_TIME, reason='test'),
+    'run_child, a deadline of another type': lambda ctx: ctx.run_child(hides_blocking, 'none', deadline=WRONG_TIME),
+    'start_child, a deadline of another type': lambda ctx: ctx.start_child(
+        hides_blocking, 'none', when_parent_ends=perennial.ChildAtParentEnd.CANCEL, deadline=WRONG_TIME
+    ),
+    'start, a deadline of another type': lambda ctx: ctx.start(hides_blocking, 'none', deadline=WRONG_TIME),
+    'start_keyed, a deadline of another type': lambda ctx: ctx.start_keyed(hides_blocking, 'none', key=KEY, deadline=WRONG_TIME),
+    'send_keyed, a start_by of another type': lambda ctx: ctx.send_keyed(ok_task, Num(n=1), key=KEY, start_by=WRONG_START_BY),
+    'signal, an undeclared signal': lambda ctx: ctx.signal(flow_ref(), Undeclared(note='text')),
+    'signal_or_start, an undeclared signal': lambda ctx: ctx.signal_or_start(
+        hides_blocking, 'none', Undeclared(note='text'), key=KEY
+    ),
+    'wait_all_list, a number as a member': lambda ctx: ctx.wait_all_list([WRONG_MEMBER]),
+    'patch_applies, no patch': lambda ctx: ctx.patch_applies(WRONG_PATCH),
+    'state, no run': lambda ctx: call_async(ctx.state, 5),
+    'published, no run': lambda ctx: call_async(ctx.published, 5, WRONG_VALUE_NAME),
 }
 
 BLOCKING_CALLS: Final[dict[str, Callable[[perennial.WorkflowContext], object]]] = {
@@ -87,6 +106,10 @@ BLOCKING_CALLS: Final[dict[str, Callable[[perennial.WorkflowContext], object]]] 
     'run_step, start_by of another type': lambda ctx: ctx.run_step(ok_task, Num(n=1), start_by=WRONG_START_BY),
     'cancel, no scope': lambda ctx: call_blocking(ctx.cancel, ok_task_ref(), reason='test'),
     'fail, running_steps of another type': lambda ctx: ctx.fail(flow_ref(), running_steps=WRONG_RUNNING_STEPS, reason='test'),
+    'start_keyed, a deadline of another type': lambda ctx: ctx.start_keyed(hides_blocking, 'none', key=KEY, deadline=WRONG_TIME),
+    'signal, an undeclared signal': lambda ctx: ctx.signal(flow_ref(), Undeclared(note='text')),
+    'wait_all_list, a number as a member': lambda ctx: ctx.wait_all_list([WRONG_MEMBER]),
+    'patch_applies, no patch': lambda ctx: ctx.patch_applies(WRONG_PATCH),
 }
 
 
@@ -129,3 +152,69 @@ async def test_a_refused_call_that_the_body_catches_quarantines_the_run_and_the_
     assert isinstance(state, perennial.WorkflowRunQuarantined), state
     assert state.quarantine.reason is perennial.QuarantineReason.WORKFLOW_CODE_RAISED, state.quarantine
     assert f'ctx.{call.split(",")[0]}: ' in state.quarantine.detail, state.quarantine
+
+
+LATER_CALLS_SEEN: Final[list[bool]] = []
+"""Whether each later call of `calls_again` raised the error of the first refused call."""
+
+
+@perennial.durable_function(
+    'refused_calls_again',
+    version=1,
+    execution=perennial.Execution.SHARED,
+    deadline=perennial.RunDeadline.after(HOUR),
+    retention=WEEK,
+    other_targets=(ok_task,),
+)
+async def calls_again(ctx: perennial.AsyncWorkflowContext, call: str) -> perennial.WorkflowResult[str]:
+    first: Exception | None = None
+    for attempted in (ctx.sleep(NO_ZONE), ctx.patch_applies(WRONG_PATCH), ctx.sleep(MINUTE), ctx.new_id()):
+        try:
+            _ = await attempted
+        except Exception as raised:
+            first = first or raised
+            LATER_CALLS_SEEN.append(raised is first)
+    return perennial.Ok(call)
+
+
+async def test_each_later_call_of_the_body_raises_the_error_of_the_first_refused_call(db_url: str) -> None:
+    LATER_CALLS_SEEN.clear()
+    runtime = await open_runtime(perennial.Definitions(tasks=FLOW_TASKS, workflows=(calls_again,)), db_url)
+    async with runtime:
+        started = await runtime.app.start(calls_again, 'again')
+        assert isinstance(started, perennial.Started), started
+        await run_idle(runtime)
+        state = await run_state_of(runtime, started.run)
+    assert LATER_CALLS_SEEN == [True, True, True, True]
+    assert isinstance(state, perennial.WorkflowRunQuarantined), state
+    assert 'ctx.sleep: ' in state.quarantine.detail, state.quarantine
+
+
+def raises_a_value_error() -> str:
+    raise ValueError('of the app')
+
+
+@perennial.durable_function(
+    'refused_calls_record',
+    version=1,
+    execution=perennial.Execution.SHARED,
+    deadline=perennial.RunDeadline.after(HOUR),
+    retention=WEEK,
+)
+async def handles_the_error_of_compute(ctx: perennial.AsyncWorkflowContext, call: str) -> perennial.WorkflowResult[str]:
+    try:
+        _ = await ctx.record(raises_a_value_error)
+    except ValueError as raised:
+        return perennial.Ok(f'{call}: {raised}')
+    return perennial.Ok('answered')
+
+
+async def test_a_body_can_handle_the_exception_of_its_own_function_in_record(db_url: str) -> None:
+    runtime = await open_runtime(perennial.Definitions(tasks=(), workflows=(handles_the_error_of_compute,)), db_url)
+    async with runtime:
+        started = await runtime.app.start(handles_the_error_of_compute, 'handled')
+        assert isinstance(started, perennial.Started), started
+        await run_idle(runtime)
+        ended = await runtime.app.wait(started.run, max_wait=MINUTE)
+    assert isinstance(ended, perennial.Completed), ended
+    assert ended.value == 'handled: of the app'
