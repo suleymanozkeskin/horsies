@@ -631,14 +631,14 @@ file = "core/store/src/broker/send_in_one_statement.rs"
 # The statement asks its level at the call lock and again before its writes. Each one alone
 # stops the writes, so the mutation makes the condition true in the whole file.
 find = '''use perennial_core_db::db::{
-    runs_at_read_committed, CorePool,'''
+    runs_at_read_committed, AutocommitWrite,'''
 replace = '''macro_rules! runs_at_read_committed {
     () => {
         "true"
     };
 }
 use perennial_core_db::db::{
-    CorePool,'''
+    AutocommitWrite,'''
 command = 'cargo test -p perennial-core-durable --lib -- durable::store_call_tests::send_equivalence::the_form_for_a_list_writes_only_at_read_committed --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3736,5 +3736,32 @@ file = "clients/rust/perennial/src/config_data.rs"
 find = "            GiveUpAfterRefused::AboveMaximum => CheckProblemCode::ValueOutOfBound,"
 replace = "            GiveUpAfterRefused::AboveMaximum => CheckProblemCode::DurationNotWholeMicroseconds,"
 command = 'cargo test -p perennial-engine --lib -- config_data::tests::the_give_up_after_of_the_config_reaches_the_data_of_the_core_in_whole_microseconds --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-send-function-holds-the-claim-of-its-attempt"
+file = "core/store/baseline/0004_task_functions.sql"
+find = "    IF p_claim_attempt IS NOT NULL THEN"
+replace = "    IF false THEN"
+command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::v57::races::late_calls::a_call_that_waits_for_the_end_of_its_attempt_writes_nothing_after_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-send-function-compares-the-installation"
+file = "core/store/baseline/0004_task_functions.sql"
+find = "                WHEN p_installation_id IS NOT NULL AND NOT EXISTS ("
+replace = "                WHEN false AND NOT EXISTS ("
+command = 'cargo test -p perennial-core-operations --lib -- operations::caller::task_send::one_call_tests::the_function_writes_nothing_on_an_installation_that_the_client_does_not_know --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-send-function-asks-for-the-call-lock"
+file = "core/store/baseline/0004_task_functions.sql"
+find = "            WHEN p_call_lock IS NULL OR pg_try_advisory_xact_lock(p_call_lock, hashtext(p_id::text))"
+replace = "            WHEN true"
+command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::v57::races::late_calls::one_call_writes_nothing_while_a_repeat_holds_its_call_lock --exact'
 expect = "fail"
 timeout_minutes = 45

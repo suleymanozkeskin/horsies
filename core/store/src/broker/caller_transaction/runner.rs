@@ -16,7 +16,7 @@
 )]
 
 use crate::broker::connected::{CallerInstallation, Connected};
-use crate::broker::installation::{InstallationQueryFailure, RecordedInstallation};
+use crate::broker::installation::{InstallationId, InstallationQueryFailure, RecordedInstallation};
 use crate::history::rerun::{
     BoundedRows, CallerResult, CallerRow, CallerRowRefused, CallerStatement,
     CallerStatementRefused, CallerTransaction, RowBoundRefused,
@@ -128,6 +128,15 @@ impl<'t, T: CallerTransaction> CallerRun<'t, T> {
     /// Who makes the call.
     pub(super) fn made_by(&self) -> MadeBy<'t> {
         self.made_by
+    }
+
+    /// The installation of the client that makes the call, when the client has read it. `None`
+    /// also for a call of the core on its own transaction, which has no installation to check.
+    pub(crate) fn installation_of_client(&self) -> Option<InstallationId> {
+        match self.made_by {
+            MadeBy::Core => None,
+            MadeBy::Client(client) => client.installation_that_it_read(),
+        }
     }
 
     /// Runs `statement` and gives its result in its declared shape.
