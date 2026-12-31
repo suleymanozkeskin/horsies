@@ -45,7 +45,7 @@ use crate::child::host_seats::{return_seat, take_seat, SeatStarter};
 use crate::child::loop_watch::LoopOccupant;
 use crate::declared_number::{code_key_version, WideNumber};
 use crate::durable_context::{workflow_origin_json, CoreDurableContext, CoreStepTx, StepTxMsg};
-use crate::run_work::body_answer;
+use crate::run_work::{body_answer, step_body_answer};
 use crate::value_codec::{
     JsStoredValueTypeCheck, JsStoredValueTypeChecker, JsValueCodec, NativeCodecArg,
     NativeTypeCheckArg,
@@ -901,8 +901,12 @@ fn run_js_db_step<'a, 'tx>(
     Box::pin(async move {
         let (step_tx, mut stmt_rx) = CoreStepTx::pair();
         let occupant = code_of_wake_up(tx.workflow_run_id());
-        let mut host_fut = Box::pin(body_answer(&dispatcher, &task_name, |run_work_token| {
-            NativeDbStepInvocation {
+        let host_wait = tx.waits_for_its_host();
+        let mut host_fut = Box::pin(step_body_answer(
+            &dispatcher,
+            &task_name,
+            host_wait,
+            |run_work_token| NativeDbStepInvocation {
                 task_name: task_name.clone(),
                 tx: step_tx,
                 input: Uint8Array::new(plain_input),
@@ -910,8 +914,8 @@ fn run_js_db_step<'a, 'tx>(
                     occupant,
                     run_work_token,
                 },
-            }
-        }));
+            },
+        ));
         let raw_outcome = loop {
             tokio::select! {
                 biased;

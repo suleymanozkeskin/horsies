@@ -44,7 +44,7 @@ use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi::Status;
 use napi_derive::napi;
 use perennial_core::host::{
-    current_run, run_cancel_signal, HostWork, HostWorkRefused, RunHandle, MAX_RUN_WORK,
+    current_run, run_cancel_signal, HostWait, HostWork, HostWorkRefused, RunHandle, MAX_RUN_WORK,
 };
 use tokio::sync::oneshot;
 
@@ -302,12 +302,40 @@ where
     Invocation: ToNapiValue + 'static,
     Answer: FromNapiValue + Send + 'static,
 {
-    let work = BodyWork::of_current_run(name).map_err(NoBodyAnswer::NotStarted)?;
-    let token = work.as_ref().map(BodyWork::token);
     // Outside a run (a stand-in of a test) no time limit runs.
     let host_wait = run_cancel_signal()
         .ok()
         .map(|signal| signal.waits_for_its_host());
+    answer_of_the_body(dispatcher, name, host_wait, invocation).await
+}
+
+/// [`body_answer`] for the body of a database step, whose timeout is not the one of
+/// the run around it: `host_wait` is the wait of the step for the JavaScript thread.
+pub(crate) async fn step_body_answer<Invocation, Answer>(
+    dispatcher: &JsCallback<Invocation, Answer>,
+    name: &str,
+    host_wait: HostWait,
+    invocation: impl FnOnce(Option<BigInt>) -> Invocation,
+) -> Result<Answer, NoBodyAnswer>
+where
+    Invocation: ToNapiValue + 'static,
+    Answer: FromNapiValue + Send + 'static,
+{
+    answer_of_the_body(dispatcher, name, Some(host_wait), invocation).await
+}
+
+async fn answer_of_the_body<Invocation, Answer>(
+    dispatcher: &JsCallback<Invocation, Answer>,
+    name: &str,
+    host_wait: Option<HostWait>,
+    invocation: impl FnOnce(Option<BigInt>) -> Invocation,
+) -> Result<Answer, NoBodyAnswer>
+where
+    Invocation: ToNapiValue + 'static,
+    Answer: FromNapiValue + Send + 'static,
+{
+    let work = BodyWork::of_current_run(name).map_err(NoBodyAnswer::NotStarted)?;
+    let token = work.as_ref().map(BodyWork::token);
     let call = dispatcher
         .start_call_of(invocation(token), host_wait)
         .map_err(NoBodyAnswer::CallFailed)?;

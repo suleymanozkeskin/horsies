@@ -180,3 +180,30 @@ async def test_a_frozen_child_with_a_body_that_waits_for_its_begin_is_killed_on_
     # The first check of the worker comes the timeout, the cancel grace and its margin after the last word.
     assert found_after < 20, f'the frozen child was found after {found_after:.1f} s'
     assert isinstance(beside, perennial.NotCompleted), beside
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_database_step_and_a_busy_body_beside_it_each_have_their_own_timeout(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    async with (
+        running_worker('tests.e2e.busy_loop_apps:many_seats_app', db_url),
+        producer(apps.DEFINITIONS, db_url) as app,
+    ):
+        await wait_for_live_worker(app)
+        marker = tmp_path / 'step'
+        ready = tmp_path / 'step.ready'
+        busy = await sent(app, apps.busy_beside_a_step, str(marker))
+        await until(ready.exists, seconds=30, what='the busy body runs')
+        started = await app.start(apps.flow_beside_a_busy_body, str(marker))
+        assert isinstance(started, perennial.Started), started
+        flow_end = await app.wait(started.run, max_wait=timedelta(seconds=30))
+        busy_end = await app.wait(busy, max_wait=timedelta(seconds=30))
+    # The step completes, although its body began later than its timeout after the core handed it over.
+    assert isinstance(flow_end, perennial.Completed), flow_end
+    assert flow_end.value > apps.SHORT_TIMEOUT.total_seconds(), flow_end
+    # The wait of the step gives no time to the busy body.
+    assert isinstance(busy_end, perennial.NotCompleted), busy_end
+    assert isinstance(busy_end.reason, perennial.BuiltInFailure), busy_end
+    assert busy_end.reason.code is perennial.BuiltInCode.TASK_TIMEOUT, busy_end

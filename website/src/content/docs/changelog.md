@@ -292,6 +292,7 @@ and there is no migration contract between pre-1.0 versions.
 - **The timeout of a body in a shared async child counts from its begin.** Before,
   the time in which the body waited for the event loop counted too, so a run could
   end `TASK_TIMEOUT` although its body never ran.
+  The timeout of a database step counts from the begin of its body too.
   Only the child process knows this wait. So a run that was past its timeout in a child
   that froze or crashed before it reported is recorded as a neighbour of the lost child.
 - **An app never uses named statements on a URL that it could not check.** With one

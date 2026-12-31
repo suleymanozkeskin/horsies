@@ -648,6 +648,8 @@ impl DatabaseStepBody for PyDatabaseStepBody {
         mut tx: DatabaseStepTx<'a, 'tx>,
         plain_input: Vec<u8>,
     ) -> DatabaseStepFuture<'a> {
+        // Before the first use of the interpreter: another body can hold it for seconds.
+        let host_wait = tx.waits_for_its_host();
         let callable = Python::try_attach(|py| self.callable.clone_ref(py));
         let is_blocking = self.is_blocking;
         let loop_slot = self.loop_slot.clone();
@@ -668,6 +670,8 @@ impl DatabaseStepBody for PyDatabaseStepBody {
                             format!("the body of the database step did not start: {refused}")
                         })?;
                         let joined = tokio::task::spawn_blocking(move || {
+                            // The body has its thread: it begins.
+                            drop(host_wait);
                             // Ends with the body, also when its call panics.
                             let _held = held;
                             Python::try_attach(|py| {
@@ -688,7 +692,7 @@ impl DatabaseStepBody for PyDatabaseStepBody {
                         &loop_slot,
                         workflow_run_id,
                         DATABASE_STEP_BODY,
-                        CoroBegin::AtOnce(wait_of_the_run()),
+                        CoroBegin::AtOnce(Some(host_wait)),
                         move |py| call_step_body(py, &callable, step_tx, &plain_input),
                     ))
                 };
