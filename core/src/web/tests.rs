@@ -800,11 +800,11 @@ async fn a_request_with_a_served_host_reaches_its_route() {
 
 // ---- the headers of every answer ----
 
-fn header_texts(parts: &super::ResponseParts, name: http::HeaderName) -> Vec<&str> {
+fn header_texts(parts: &super::ResponseParts, name: &http::HeaderName) -> Vec<&str> {
     let found = parts
         .headers
         .iter()
-        .filter(|(known, _value)| *known == name);
+        .filter(|(known, _value)| known == name);
     found
         .map(|(_name, value)| value.to_str().expect("text"))
         .collect()
@@ -835,23 +835,23 @@ async fn every_answer_has_the_headers_and_a_cache_keeps_the_built_files_only() {
 
         assert_eq!(parts.status.as_u16(), status, "{path}");
         assert_eq!(
-            header_texts(&parts, http::header::CACHE_CONTROL),
+            header_texts(&parts, &http::header::CACHE_CONTROL),
             [cache],
             "{path}"
         );
         assert_eq!(
-            header_texts(&parts, http::header::X_CONTENT_TYPE_OPTIONS),
+            header_texts(&parts, &http::header::X_CONTENT_TYPE_OPTIONS),
             ["nosniff"]
         );
         assert_eq!(
-            header_texts(&parts, http::header::X_FRAME_OPTIONS),
+            header_texts(&parts, &http::header::X_FRAME_OPTIONS),
             ["SAMEORIGIN"]
         );
         assert_eq!(
-            header_texts(&parts, http::header::REFERRER_POLICY),
+            header_texts(&parts, &http::header::REFERRER_POLICY),
             ["same-origin"]
         );
-        let policy = header_texts(&parts, http::header::CONTENT_SECURITY_POLICY);
+        let policy = header_texts(&parts, &http::header::CONTENT_SECURITY_POLICY);
         let [policy] = policy.as_slice() else {
             panic!("{path} has the policies {policy:?}");
         };
