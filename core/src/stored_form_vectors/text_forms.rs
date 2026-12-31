@@ -61,11 +61,12 @@ fn all_opaque_text_forms_round_trip_and_reject_wrong_kind_tamper_and_oversize() 
                 if expected == other_kind && actual == kind
         ));
 
-        // Pre-decode UTF-8 byte cap rejection (for non-344MiB kinds to keep test instant).
+        // Known-version byte cap rejection and newer-version precedence
+        // (for non-344MiB kinds to keep test instant).
         if kind != TextFormKind::OutcomeUnknown {
             let mut oversized = String::with_capacity(kind.max_bytes() + 1);
-            oversized.push_str(prefix);
-            for _ in prefix.len()..=kind.max_bytes() {
+            oversized.push_str(&text[..7]);
+            for _ in 7..=kind.max_bytes() {
                 oversized.push('A');
             }
             assert!(matches!(

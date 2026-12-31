@@ -3,7 +3,7 @@
 pub(super) const B64URL_ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-pub(super) fn b64url_encoded_len(raw_len: usize) -> usize {
+pub(super) const fn b64url_encoded_len(raw_len: usize) -> usize {
     let full_groups = raw_len / 3;
     let rem = raw_len % 3;
     full_groups * 4
@@ -78,7 +78,7 @@ pub fn encode_base64url_nopad(input: &[u8]) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
-fn decode_b64url_char(byte: u8) -> Option<u8> {
+pub(super) fn decode_b64url_char(byte: u8) -> Option<u8> {
     match byte {
         b'A'..=b'Z' => Some(byte - b'A'),
         b'a'..=b'z' => Some(byte - b'a' + 26),

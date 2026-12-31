@@ -903,9 +903,14 @@ fn a_task_rerun_text_form_round_trips_and_refuses_another_subtag() {
 
 #[test]
 fn a_text_over_the_byte_cap_is_refused_before_it_is_decoded() {
-    let cap = perennial_core_model::core::id_texts::TextFormKind::OutcomeUnknown.max_bytes();
-    let text = format!("ou_{}", "A".repeat(cap));
-    assert!(OutcomeUnknownTaskRerun::parse(&text).is_err());
+    use perennial_core_model::core::id_texts::{encode_text_form, TextFormError, TextFormKind};
+    let kind = TextFormKind::OutcomeUnknown;
+    let mut text = encode_text_form(kind, &[]).expect("encodes");
+    text.extend(std::iter::repeat_n('A', kind.max_bytes()));
+    assert!(matches!(
+        OutcomeUnknownTaskRerun::parse(&text),
+        Err(TextFormError::TooLarge { .. })
+    ));
 }
 
 #[test]
