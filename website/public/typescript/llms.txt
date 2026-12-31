@@ -29,6 +29,7 @@ The npm package ships one skill folder named `perennial`.
 - Heartbeats & Recovery -- How Perennial finds a dead worker and recovers its runs - the beat, the self-stop watchdog, the reaper, the claim lease, the death span and the settle span - which Worker settings set them, and what a lost run does with a retry policy. -> /perennial/workers/heartbeats-recovery/
 ### Configuration
 - Remote PostgreSQL -- Run workers against a remote or managed PostgreSQL - the server settings that perennial check --live reads, dead connections, transaction poolers and the latency of a claim. -> /perennial/configuration/remote-postgres/
+- Database TLS and Rights -- What sslmode, sslrootcert and channel_binding check, the warning DATABASE_SERVER_IDENTITY_NOT_VERIFIED, the TLS inputs that Perennial refuses, and the rights that the database role needs - the same rules in each client. -> /perennial/configuration/database-tls-and-rights/
 - Retention Config -- How long Perennial keeps the record of a run - Retention.days and Retention.forever, where a retention is set, how the storage drops records in leaves, and the cluster settings for repeat records, worker snapshots and incident records. -> /perennial/configuration/retention-config/
 ### Scheduling
 - Scheduler Overview -- How a schedule makes one run for each fire time, which process fires it, and what happens after downtime, a pause, a change and a refusal. -> /perennial/scheduling/scheduler-overview/
