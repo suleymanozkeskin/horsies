@@ -3019,7 +3019,7 @@ timeout_minutes = 45
 [[check]]
 id = "a-lost-statement-name-puts-its-pool-in-doubt"
 file = "core/db/src/db/pool.rs"
-find = "                self.pooled().names.doubt();"
+find = "        self.pooled().names.doubt();"
 replace = ""
 command = 'cargo test -p perennial-core-db --lib -- db::pool::session_names_tests::a_lost_statement_closes_the_connections_of_the_pool_and_a_check_lets_it_go_on --exact'
 expect = "fail"

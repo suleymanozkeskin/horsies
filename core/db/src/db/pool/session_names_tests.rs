@@ -149,6 +149,35 @@ async fn a_checkout_that_waits_while_a_statement_is_lost_runs_nothing_before_a_c
     database.drop().await;
 }
 
+/// The registration of a worker runs on the driver client of a connection, so the pool sees no
+/// failure of it. The caller tells it, and only a lost name counts.
+#[tokio::test]
+async fn a_name_that_driver_work_lost_puts_the_pool_in_doubt() {
+    let database = TestDatabase::create_empty().await;
+    let pool = pool_on_url(database.url(), StatementProtocol::PreparedPerConnection);
+    for (sql, loses_a_name) in [
+        ("SELECT 1 / 0", false),
+        ("EXECUTE a_name_that_is_lost", true),
+    ] {
+        let mut connection = checkout(&pool).await;
+        let refused = connection
+            .session_client_mut()
+            .batch_execute(sql)
+            .await
+            .expect_err("the server refuses it");
+        let error = refused.as_db_error().expect("a server error").clone();
+        connection.note_failure_of_driver_work(&StatementFailure::StatementRefused {
+            statement: "test_driver_work",
+            cause: RefusalCause::Server(Box::new(error)),
+        });
+        assert_eq!(pool.names.in_doubt(), loses_a_name, "{sql}");
+        let next = backend_of(&mut connection, &pool).await;
+        assert_eq!(next.is_err(), loses_a_name, "{sql}: {next:?}");
+    }
+    pool.close();
+    database.drop().await;
+}
+
 /// A connection that opens after a loss is no proof that the sessions of the URL are kept.
 #[tokio::test]
 async fn a_connection_that_opened_in_the_doubt_counts_when_a_check_passed() {
