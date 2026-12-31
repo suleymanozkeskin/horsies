@@ -532,9 +532,10 @@ marked **Breaking** below.
   `ID_RANGE_CLOSED` and never fired. Another worker that made the same day at that moment
   could cause it too. The fire is deferred now: the schedule stays due at that fire time, and
   a later tick fires it. `ID_RANGE_CLOSED` is only for a day that retention deletes or
-  deleted. `app.schedules.fire` answers with the code of the failure. The new metric
-  `perennial_schedule_fires_deferred_total` and the alert `PerennialScheduleFireDeferred`
-  show a fire time that waits.
+  deleted. `app.schedules.fire` answers with the code of the failure. **A failure that
+  stays holds the schedule at that fire time: no later fire time runs until you repair it.**
+  The new alert `PerennialScheduleFireDeferred` tells you after 10 minutes, and the new
+  metric `perennial_schedule_fires_deferred_total` counts by schedule and cause.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and

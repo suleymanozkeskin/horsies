@@ -624,7 +624,7 @@ tests:
               cause: DAY_STORAGE_NOT_MADE
             exp_annotations:
               summary: "A fire time of schedule nightly waits for more than 10 minutes (cause DAY_STORAGE_NOT_MADE)."
-              description: "The schedule fires nothing newer until this fire time fires. The log of the worker has the cause."
+              description: "The schedule fires nothing newer until this fire time fires. The log of the worker has the cause: repair it, and the next tick fires."
 
   - name: PerennialHeldCallRefused fires at the first refusal of an unexpected code and stays quiet for a normal race
     interval: 1m

@@ -38,6 +38,7 @@ scrape_configs:
 | `PerennialFleetQueryFailed` | the last run of a query of the fleet collector failed or passed its time limit | 5m | warning |
 | `PerennialWorkflowRunQuarantined` | a workflow run was quarantined in the last 10 minutes (the feed counter by reason) | none | warning |
 | `PerennialScheduleFireRefused` | the scheduler refused a fire time in the last 10 minutes | none | warning |
+| `PerennialScheduleFireDeferred` | a due fire time of a schedule waits, and the schedule fires nothing newer, by schedule and cause | 10m | warning |
 | `PerennialHeldCallRefused` | a held call was refused at its apply in the last 10 minutes, with a code that is no normal race | none | warning |
 | `PerennialHeldEndsRefused` | the held end store of a worker refused an end at its byte bound; the worker stops | none | critical |
 | `PerennialReaperPassFailing` | a reaper pass stopped at a failure in the last 10 minutes | none | warning |

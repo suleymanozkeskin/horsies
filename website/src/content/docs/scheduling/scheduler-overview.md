@@ -127,7 +127,7 @@ A due fire time can produce no run. The fire record then holds the cause.
 
 ### Deferred Fire Times
 
-A fire time can wait. No refused row is written, the worker logs one warning, the schedule stays due at this fire time, and a later tick fires it. The schedule fires nothing newer before it. The metric `perennial_schedule_fires_deferred_total` counts each tick that deferred a fire time, by schedule and cause:
+A fire time can wait. No refused row is written, the worker logs one warning, the schedule stays due at this fire time, and a later tick fires it. No later fire time of the schedule runs before it. So a failure that stays, such as a missing right of the database role, holds the schedule at that fire time until you repair it. The alert [`PerennialScheduleFireDeferred`](/perennial/observability/dashboards-and-alerts/) tells you after 10 minutes. The metric `perennial_schedule_fires_deferred_total` counts each tick that deferred a fire time, by schedule and cause:
 
 | Cause | Meaning |
 |-------|---------|
