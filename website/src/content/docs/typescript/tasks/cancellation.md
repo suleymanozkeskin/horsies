@@ -366,7 +366,7 @@ The end of the run depends on the stop. What the body returns is dropped in both
 - **A cancel**: the run ends cancelled when the body settled, or when its child process is gone. Until then the state of the run is `CANCELLING`.
 - **The `timeout` of the attempt**: the attempt ends with `TASK_TIMEOUT` when the body settled, or with `TASK_STUCK` when its child process was killed.
 
-A task that must run again after its timeout names both codes in its [Retry Policy](/perennial/typescript/tasks/retry-policy/): `on: [...TIMEOUT_CODES]`. The retry of a stuck attempt runs in an isolated child process. A worker with no `isolated` group starts one for it, in the place of one shared seat.
+A task that must run again after its timeout names both codes in its [Retry Policy](/perennial/typescript/tasks/retry-policy/): `on: [...TIMEOUT_CODES]`. The retry of a stuck attempt runs in an isolated child process, and with the default `suspectedTasks` each later attempt of the task runs alone too, not only the retry. A worker with no `isolated` group starts one for it, in the place of one shared seat.
 
 A body that calls `attempt.stopRequest()` between its steps, or gives `attempt.stopSignal` to its calls, stops in time. It costs no child process, and its neighbours go on.
 

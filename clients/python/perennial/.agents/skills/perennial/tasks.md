@@ -55,7 +55,7 @@ Rules of a definition:
 - A task takes exactly `(attempt, input)`: one typed input value, no keyword arguments.
 - The return type is `TaskResult[T, E]`. `T` is the output. `E` is the union of the declared errors. Leave `E` out when there are none.
 - A task returns `Ok(value)` or `Err(declared_error)`. The body does not raise for an expected failure.
-  A body that raises ends the attempt with `UNHANDLED_EXCEPTION`. The attempt retries only when the retry policy lists that code.
+  A body that raises ends the attempt with `UNHANDLED_EXCEPTION`. A result that cannot be written after the body returned, and a statement of a database step that the database refuses for a cause that does not pass (for example a missing right), give this code too. So read the text of the error before you add the code to a retry policy: such a cause stays, and the body can have run. The attempt retries only when the retry policy lists that code.
   The stored end holds the type and the text of the exception (`ValueError: amount is negative`). The traceback is not stored: the worker writes it to its log.
 - A returned value belongs to Perennial until the end of the run is stored. Other code must not change it: a large value is encoded in pieces, and other code of the process runs between them. Return a copy when other code keeps the object.
 - A declared error is a subclass of `perennial.Error` with a `code=` keyword and typed fields. It is a frozen dataclass.
@@ -86,6 +86,8 @@ List every task in `Definitions` (see `configs.md`). A definition that refers to
 | `Execution.SHARED` | `def` | A thread seat of a shared child process. Many runs share one process. |
 | `Execution.ISOLATED` | `async def` or `def` | In a child process that runs one attempt at a time. The process stays for the next attempt, and so does its global state. `recycle_after_count=1` on the isolated group gives each attempt a new process. |
 
+By default, a shared task that had a run in a crashed shared child process runs its next attempts alone in an isolated child process, until its tests clear it or `app.tasks.share_again` is called. A worker with no `IsolatedProcesses` runs one such attempt at a time. `Cluster(suspected_tasks=SuspectedTasks.KEEP_SHARED)` turns this off.
+
 The worker profile must have a group of the mode of each task that it serves, or isolated children. Isolated children also serve the shared modes. Workflow wake-ups count too (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
 See `configs.md`, `Worker`.
 
@@ -115,7 +117,7 @@ async def render_report(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult
   Await them. Open a connection pool in `ChildProcessStart`, not in a body on its first use: the pool keeps tasks of its own. For work that goes on after the attempt, use `attempt.app.send(...)`.
 - An `async def` body waits for a stop request with `await attempt.wait_stop_request()`. To sleep (a `Retry-After`) and wake at a stop: `await asyncio.wait_for(attempt.wait_stop_request(), seconds)`, where `TimeoutError` means that no stop came. Perennial cancels a wait that is open when the body returns. A `def` body sleeps in short parts and reads `attempt.stop_request()` between them. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`.
 - Shared thread: a `def` body cannot be cancelled in place. It takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
-- An attempt over its `timeout` ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and Perennial kills its child process.
+- An attempt over its `timeout` ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and Perennial kills its child process. The time counts from the begin of the body: on an async seat, the wait for the event loop does not count.
 - A body that returned, and whose result Perennial could not encode and send in time, ends `TASK_STUCK_AFTER_RETURN`. No timeout code retries it: name this code only for a body that can run twice.
 - Isolated: the process is the boundary. `cancel_grace` after a cancel it is killed (`KILL_AFTER_GRACE`, the default),
   or it is left to the body (`LEAVE_TO_BODY`): the body checks `attempt.stop_request()` in its loop, or waits with `attempt.wait_stop_request()`. `check` lists a body that never does (`STOP_REQUEST_NOT_READ`, a finding). Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LEAVE_TO_BODY`). With `LEAVE_TO_BODY` a declared `cancel_grace` is not used.
@@ -123,7 +125,7 @@ async def render_report(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult
   An isolated run that leaves such work costs its child process.
 - A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`. With one run in it, the attempt ends with `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` when the child ran nothing before, and else with `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`.
   The task runs again, alone in an isolated child, only if its retry policy lists the code. `PROCESS_LOSS_CODES` has both `ATTEMPT_LOST_...` codes of this rule and not the crash code. Otherwise the run ends failed.
-After a crash, a retry and the next wake-up of a workflow run in an isolated child. A worker with no isolated group starts one for them, in the place of one shared seat.
+After a crash, a retry and the next wake-up of a workflow run in an isolated child. A worker with no isolated group starts one for them, in the place of one shared seat. After such a crash, each task that had a run in the process is on test (default `SuspectedTasks.TEST_ALONE`): the next attempts of its other runs also run alone in an isolated child. See `monitoring.md`, `app.tasks.state`.
 
 ## Retry
 

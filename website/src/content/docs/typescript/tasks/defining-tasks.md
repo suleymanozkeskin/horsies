@@ -200,7 +200,7 @@ operation key is text: true | fencing token is a number: true
 | `input` | yes | | The schema of the input, from `h.*`. See [Wire Types](/perennial/typescript/tasks/wire-types/). |
 | `output` | yes | | The schema of the value of `ok(...)`. |
 | `execution` | yes | | `"SHARED_ASYNC"`, `"SHARED_THREAD"` or `"ISOLATED"`. See below. |
-| `timeout` | yes | | The time limit of one attempt, a `Duration` from 1 second to 49.7 days. An attempt over the limit ends with the code `TASK_TIMEOUT`, or `TASK_STUCK` when the body does not stop and Perennial kills its child process. |
+| `timeout` | yes | | The time limit of one attempt, a `Duration` from 1 second to 49.7 days. An attempt over the limit ends with the code `TASK_TIMEOUT`, or `TASK_STUCK` when the body does not stop and Perennial kills its child process. On a shared async seat the time counts from the begin of the body: the wait for a turn of the event loop does not count. |
 | `errors` | no | none | The declared errors that the body may return. See [Errors Reference](/perennial/typescript/tasks/errors/). |
 | `queue` | no | `Queue.DEFAULT` | The queue where runs wait to be claimed. |
 | `retry` | no | `Retry.none()` | Which failures start a new attempt. See [Retry Policy](/perennial/typescript/tasks/retry-policy/). |

@@ -15,6 +15,7 @@ use perennial_core::client::{
 use uuid::Uuid;
 
 use crate::call::callback::{CallbackFailure, CallbackWait, JsCallback, NotRunCause};
+use crate::values::answer_bytes::AnswerBytes;
 use crate::values::boundary::{bigint_of_i64, i64_of_bigint};
 
 /// One typed parameter sent to JS for a `CallerStatement`.
@@ -49,20 +50,22 @@ pub struct NativeCallerStatement {
 }
 
 /// One typed cell settled by JS for a `CallerRow`.
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 pub struct NativeCallerCell {
     pub is_null: bool,
     pub bool_value: Option<bool>,
     pub int_value: Option<BigInt>,
     pub text_value: Option<String>,
-    pub bytes_value: Option<Uint8Array>,
+    #[napi(ts_type = "Uint8Array")]
+    pub bytes_value: Option<AnswerBytes>,
     pub int_array: Option<Vec<BigInt>>,
     pub text_array: Option<Vec<String>>,
-    pub bytes_array: Option<Vec<Uint8Array>>,
+    #[napi(ts_type = "Array<Uint8Array>")]
+    pub bytes_array: Option<Vec<AnswerBytes>>,
 }
 
 /// Answer settled by JS after executing one `CallerStatement`.
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 pub struct NativeCallerAnswer {
     pub ok: bool,
     pub rows_affected: Option<BigInt>,
@@ -374,7 +377,7 @@ fn decode_cell(cell: NativeCallerCell, ty: CallerType) -> Result<StatementValue,
         CallerType::Bytea => Ok(StatementValue::Bytea(
             cell.bytes_value
                 .ok_or_else(|| driver_err("expected bytes_value for BYTEA column"))?
-                .to_vec(),
+                .into_vec(),
         )),
         CallerType::Uuid => {
             let text = cell
@@ -431,7 +434,7 @@ fn decode_cell(cell: NativeCallerCell, ty: CallerType) -> Result<StatementValue,
                 .bytes_array
                 .ok_or_else(|| driver_err("expected bytes_array for BYTEA_ARRAY column"))?;
             Ok(StatementValue::ByteaArray(
-                raw.into_iter().map(|b| b.to_vec()).collect(),
+                raw.into_iter().map(AnswerBytes::into_vec).collect(),
             ))
         }
         CallerType::UuidArray => {

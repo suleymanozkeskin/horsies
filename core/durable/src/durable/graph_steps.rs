@@ -463,8 +463,6 @@ pub struct GraphWakeUpOptions {
     pub max_starts_per_slice: usize,
     /// Maximum retries for `perennial_graph_shapes` lookup + shared lock races.
     pub shape_tries: usize,
-    /// The worker's hook target ids for this database, shared by its wake-ups.
-    pub hook_targets: Arc<HookTargetCache>,
 }
 
 impl Default for GraphWakeUpOptions {
@@ -472,7 +470,6 @@ impl Default for GraphWakeUpOptions {
         Self {
             max_starts_per_slice: DEFAULT_WAKE_UP_STARTS,
             shape_tries: DEFAULT_SHAPE_TRIES,
-            hook_targets: Arc::new(HookTargetCache::new()),
         }
     }
 }
@@ -1389,31 +1386,26 @@ async fn build_or_run_slice(
                         .await;
                 }
             };
-        let node_hooks = match resolve_graph_node_hooks_on(
-            &mut conn,
-            &options.hook_targets,
-            log,
-            &pinned_blueprint,
-            deadline,
-        )
-        .await?
-        {
-            NodeHooks::Resolved(node_hooks) => node_hooks,
-            NodeHooks::Refused { step_seq, refusal } => {
-                drop(conn);
-                let detail = node_hook_refusal_detail(step_seq, &refusal);
-                return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
-            }
-            NodeHooks::MaximumReached { step_seq } => {
-                drop(conn);
-                let detail = QuarantineDetail::StepStartDeploymentProblem {
-                    step_seq,
-                    call: StepCallKind::GraphNode,
-                    deploy_code: DeployCode::EndHookTargetMaximumReached,
-                };
-                return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
-            }
-        };
+        let node_hooks =
+            match resolve_graph_node_hooks_on(&mut conn, log, &pinned_blueprint, deadline).await? {
+                NodeHooks::Resolved(node_hooks) => node_hooks,
+                NodeHooks::Refused { step_seq, refusal } => {
+                    drop(conn);
+                    let detail = node_hook_refusal_detail(step_seq, &refusal);
+                    return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump))
+                        .await;
+                }
+                NodeHooks::MaximumReached { step_seq } => {
+                    drop(conn);
+                    let detail = QuarantineDetail::StepStartDeploymentProblem {
+                        step_seq,
+                        call: StepCallKind::GraphNode,
+                        deploy_code: DeployCode::EndHookTargetMaximumReached,
+                    };
+                    return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump))
+                        .await;
+                }
+            };
         let tree_root = CodecRoot::workflow_run(root_workflow_run_id);
         let encoding = StepInputEncoding { codec, tree_root };
         let pinned_blueprint = match encode_static_inputs(pinned_blueprint, encoding) {
@@ -1940,21 +1932,21 @@ enum NodeHooks {
 
 /// The registered ids of the end hooks of each node of `blueprint`, written
 /// as target rows on first use, on `conn` (in no transaction), before the
-/// transaction that builds the graph.
+/// transaction that builds the graph. A target that several nodes name is read once.
 async fn resolve_graph_node_hooks_on(
     conn: &mut PooledConnection,
-    cache: &HookTargetCache,
     log: StatementLog,
     blueprint: &GraphBlueprint,
     deadline: WorkDeadline,
 ) -> Result<NodeHooks, BrokerError> {
+    let cache = HookTargetCache::new();
     let mut resolved = BTreeMap::new();
     for node in &blueprint.nodes {
         let declared = node.kind.end_hooks();
         if declared.is_empty() {
             continue;
         }
-        match resolve_end_hook_targets_on(conn, cache, log, declared, deadline).await {
+        match resolve_end_hook_targets_on(conn, &cache, log, declared, deadline).await {
             Ok(hooks) => {
                 let _replaced = resolved.insert(node.step_seq, hooks);
             }

@@ -33,7 +33,7 @@ from typing import Final, NoReturn, assert_never, final
 import perennial._core as _core
 from perennial.core.exception_text import exception_end_text
 from perennial.core.settings import forget_app_locator
-from perennial.core.worker import child_launch, child_main, load_app_object
+from perennial.core.worker import app_of, child_launch, child_main, load_app_object
 from perennial.core.worker.arguments import BadArguments
 from perennial.core.worker.child_entry import LOCATOR_KIND, MODULE_KIND, SCRIPT_KIND
 
@@ -274,7 +274,8 @@ def _import_what_children_share(entry: ChildEntryWords, mode: PreloadMode) -> st
             return None
         case PreloadMode.APP, LocatorEntry(locator=locator):
             try:
-                load_app_object(locator)
+                # A child that a refusal concerns reports it itself, so its worker names it.
+                _ = app_of(load_app_object(locator))
             except (Exception, SystemExit) as error:  # code of the user: any exception means that the app cannot be shared
                 return f'app import failed: {exception_end_text(error)}'
             return None

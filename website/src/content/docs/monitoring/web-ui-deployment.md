@@ -72,4 +72,4 @@ A data route first checks the schema of the database. A database with no schema,
 
 ## Versions
 
-The UI of one build reads the database of that build. After an upgrade of the workers, upgrade the process that serves the UI to the same build. A UI of an older build against a newer schema shows "Schema is newer than this build".
+The UI of one build reads the database of that build. After an upgrade of the workers, upgrade the process that serves the UI to the same build. A UI of an older build against a newer schema that does not admit this build shows "Schema is newer than this build". A newer schema that admits this build serves the UI.

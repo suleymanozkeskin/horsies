@@ -1194,6 +1194,71 @@ async fn a_graph_node_whose_end_hook_names_an_unregistered_workflow_version_quar
     h.teardown().await;
 }
 
+/// One wake-up of `dur.main` with `options`, whose step `1` has the end hook `hook`.
+/// Gives the id of the target that the row of the step stores.
+async fn stored_target_of_a_step(
+    h: &GraphTestHarness,
+    options: &DurableRunOptions,
+    hook: &HookTargetSpec,
+) -> i32 {
+    let run = h.start_graph("dur.main", 1, b"{}").await;
+    let begun = begin_durable(h).await;
+    let body = hooked_step_body(vec![hook.clone()]);
+    let pool = Arc::clone(&h.pool);
+    let _report = run_durable_wake_up(pool, StatementLog::Off, &begun, options, body)
+        .await
+        .expect("wake-up");
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
+    let stored: Vec<i32> = client
+        .query_one(
+            "SELECT hook_target_ids FROM perennial.perennial_workflow_run_steps \
+             WHERE workflow_run_id = $1 AND step_seq = 1",
+            &[&run],
+        )
+        .await
+        .expect("the step")
+        .get(0);
+    stored[0]
+}
+
+/// A failover loses the target of a step hook, and its id goes to another task. The same
+/// process runs the next run: its step names the hook that it declares, not the task that
+/// has the lost id now.
+#[tokio::test]
+async fn a_step_hook_is_found_again_when_its_target_was_lost_and_its_id_is_of_another_task() {
+    let h = harness().await;
+    let options = DurableRunOptions::for_test_url(h.db.url());
+    let hook = task_target("t.hook", Some(Duration::from_secs(90)));
+    let lost = stored_target_of_a_step(&h, &options, &hook).await;
+    let client = perennial_core_store::test_support::connect(h.db.url()).await;
+    let given_away = client
+        .execute(
+            "UPDATE perennial.perennial_hook_targets SET task_name_id = \
+                 (SELECT task_name_id FROM perennial.perennial_task_names WHERE name = 't.a') \
+             WHERE hook_target_id = $1",
+            &[&lost],
+        )
+        .await
+        .expect("the id goes to another task");
+    assert_eq!(given_away, 1);
+
+    let found = stored_target_of_a_step(&h, &options, &hook).await;
+
+    let task: String = client
+        .query_one(
+            "SELECT n.name FROM perennial.perennial_hook_targets t \
+             JOIN perennial.perennial_task_names n ON n.task_name_id = t.task_name_id \
+             WHERE t.hook_target_id = $1",
+            &[&found],
+        )
+        .await
+        .expect("the target of the second run")
+        .get(0);
+    assert_eq!(task, "t.hook");
+    assert_ne!(found, lost);
+    h.teardown().await;
+}
+
 #[tokio::test]
 async fn an_inline_step_end_starts_its_step_hooks_in_the_transaction_that_writes_its_end() {
     let h = harness().await;

@@ -8,7 +8,7 @@ tags: [operations, upgrade, schema, drain, deploy]
 
 # Upgrading the Release Line
 
-A build of Perennial ships its database schema with it. The first worker of a build installs the schema, and a later build brings the migrations that it needs. There is no separate upgrade command: the Python command `perennial` has the commands `worker`, `check`, `installation reset`, `skills install` and `get-docs`, and the flag `--version`. `installation reset` exists only in the Python command. The TypeScript command `perennial` has `worker`, `check`, `skills install` and `get-docs`, and the flag `--version`. A Rust app is its own binary: `perennial::cli::run` gives it `worker` and `check`, and the flags `--help` and `--version`.
+A build of Perennial ships its database schema with it. The first worker of a build installs the schema, and a later build of the same chain brings the migrations that it needs. 0.10.0 starts a new chain: it upgrades no database of an older release, and refuses it with `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`. See [Migrating to 0.10.0](/perennial/migrations/migration-to-0-10-0/). There is no separate upgrade command: the Python command `perennial` has the commands `worker`, `check`, `installation reset`, `skills install` and `get-docs`, and the flag `--version`. `installation reset` exists only in the Python command. The TypeScript command `perennial` has `worker`, `check`, `skills install` and `get-docs`, and the flag `--version`. A Rust app is its own binary: `perennial::cli::run` gives it `worker` and `check`, and the flags `--help` and `--version`.
 
 ## Client Forms
 
