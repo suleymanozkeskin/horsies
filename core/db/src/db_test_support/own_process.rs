@@ -8,7 +8,9 @@
 //! tests ([`OwnProcess`]); one spawner test of the module starts the test
 //! binary for the module alone ([`OwnProcess::run_module`]), and each other
 //! test of the module returns at once in any other process
-//! ([`OwnProcess::runs_here`]).
+//! ([`OwnProcess::runs_here`]). A process that was started for one test of the
+//! module by its exact name shares the process with no other test, so that test
+//! runs there: it never passes with nothing done.
 
 use perennial_core_model::model_test_support::shared_process::OWN_PROCESS_VARIABLE;
 use std::process::Command;
@@ -44,10 +46,12 @@ impl OwnProcess {
         }
     }
 
-    /// Whether this process is the one that [`OwnProcess::run_module`]
-    /// started for this module. Reads the process environment.
+    /// Whether the tests of this module run in this process: it is the one that
+    /// [`OwnProcess::run_module`] started for the module, or it was started for one
+    /// test of the module alone. Reads the environment and the arguments of the process.
     pub fn runs_here(&self) -> bool {
         std::env::var(OWN_PROCESS_VARIABLE).is_ok_and(|module| module == self.module)
+            || is_for_one_test_of(self.module, std::env::args().skip(1))
     }
 
     /// Runs the tests of the module in a process of their own, where no
@@ -101,6 +105,25 @@ impl OwnProcess {
     }
 }
 
+/// Whether the arguments `arguments` of a test program start exactly one test, by its exact
+/// name, and it is a test of `module`. An argument with `::` counts as a test name, so the
+/// value of an option does not. Pure.
+fn is_for_one_test_of(module: &str, arguments: impl Iterator<Item = String>) -> bool {
+    let mut exact = false;
+    let mut names = 0_usize;
+    let mut of_the_module = false;
+    for argument in arguments {
+        exact |= argument == "--exact";
+        if argument.contains("::") {
+            names += 1;
+            of_the_module = argument
+                .strip_prefix(module)
+                .is_some_and(|rest| rest.starts_with("::"));
+        }
+    }
+    exact && names == 1 && of_the_module
+}
+
 /// The count of the passed tests in the `report` of a test program whose tests all
 /// passed; `None` for any other text. Pure.
 fn passed_tests(report: &str) -> Option<u32> {
@@ -115,7 +138,7 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use super::{passed_tests, OwnProcess};
+    use super::{is_for_one_test_of, passed_tests, OwnProcess};
     use perennial_core_model::model_test_support::shared_process::assert_no_test_shares_the_process;
 
     /// The call that gives a module its process, as a source file writes it.
@@ -247,6 +270,27 @@ mod tests {
             malformed.is_empty(),
             "a database tag is lowercase letters and digits, then `_`: {malformed:?}"
         );
+    }
+
+    #[test]
+    fn one_test_by_its_exact_name_has_the_process_alone() {
+        for (arguments, alone) in [
+            (&["--exact", "a::b::one"][..], true),
+            (&["a::b::one", "--exact", "--nocapture"], true),
+            (&["--exact", "a::b::one", "--test-threads", "4"], true),
+            // With no exact name the filter can start other tests too.
+            (&["a::b::one"], false),
+            // Two tests share the process.
+            (&["--exact", "a::b::one", "a::b::two"], false),
+            (&["--exact", "a::b::one", "c::other"], false),
+            // A test of another module, also of one whose name begins the same.
+            (&["--exact", "c::other"], false),
+            (&["--exact", "a::bc::one"], false),
+            (&[], false),
+        ] {
+            let given = arguments.iter().map(|argument| (*argument).to_owned());
+            assert_eq!(is_for_one_test_of("a::b", given), alone, "{arguments:?}");
+        }
     }
 
     #[test]
