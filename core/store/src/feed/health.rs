@@ -2,10 +2,10 @@
 //!
 //! The pending table has no time column, and the packed `at` is the fact time
 //! (for a refused fire, the fire time, which can be days old): neither gives
-//! the age of a pending group. The sequencer lag is therefore read by the
-//! stall rule: a group that is pending in one read and still pending after the
-//! sequencer interval has passed means the sequencer does not run. The rule is
-//! the pure function [`decide_sequencer_stall`] over two [`PendingSnapshot`]s.
+//! the age of a pending group. So a reader keeps an earlier read: a group whose
+//! transaction had ended at that read and that is still pending has waited since
+//! then. [`PendingAge`] is this rule, for the health check and for the gauge of
+//! the worker.
 //!
 //! The reader lag is the age of the stored reader position against the
 //! reader's declared maximum lag.
@@ -19,7 +19,7 @@
     clippy::unused_result_ok
 )]
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 
@@ -28,6 +28,7 @@ use crate::feed::position::{FeedPosition, NegativePosition};
 use perennial_core_db::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
 };
+use perennial_core_model::core::defaults::FEED_WHOLE_TABLE_INTERVAL_SECS;
 
 /// The most pending groups that a health read counts.
 pub(crate) const PENDING_COUNT_CAP: i32 = 100_000;
@@ -53,13 +54,18 @@ pub struct PendingSnapshot {
     pub next_xact_id: i64,
     /// The ids below `next_xact_id` whose transactions were open at the read.
     pub open_xact_ids: Vec<i64>,
+    /// Whether a look at the whole table is due in this cluster.
+    pub whole_look_due: bool,
 }
 
 impl PendingSnapshot {
-    /// Whether the transaction `xact_id` had ended at this read. A group of it that a later read
-    /// finds pending has waited since this read. Pure.
-    pub(crate) fn had_ended(&self, xact_id: i64) -> bool {
-        xact_id < self.next_xact_id && !self.open_xact_ids.contains(&xact_id)
+    /// Whether a group of the transaction `xact_id`, which a later read finds pending, has waited
+    /// since this read: the transaction had ended, or this read saw its group. The second holds
+    /// for a group that came with the dump of another server, whose id can be above
+    /// `next_xact_id`. Pure.
+    fn has_seen(&self, xact_id: i64) -> bool {
+        self.oldest_pending_xact_id == Some(xact_id)
+            || (xact_id < self.next_xact_id && !self.open_xact_ids.contains(&xact_id))
     }
 }
 
@@ -96,24 +102,41 @@ pub(crate) struct FeedLagFacts {
     pub readers_truncated: bool,
 }
 
-/// What two pending snapshots say about the sequencer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SequencerStall {
-    /// Nothing was pending at the first read.
-    NothingPending,
-    /// The oldest pending group of the first read moved.
-    Moving,
-    /// The oldest pending group of the first read is still pending.
-    Stalled,
+/// How long a pending group has waited at least, from the reads of one process.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PendingAge {
+    since: Option<EarlierRead>,
 }
 
-/// The stall rule. `after` is read at least one sequencer interval after
-/// `before`. Pure.
-pub fn decide_sequencer_stall(before: &PendingSnapshot, after: &PendingSnapshot) -> SequencerStall {
-    match (before.oldest_pending_xact_id, after.oldest_pending_xact_id) {
-        (None, _) => SequencerStall::NothingPending,
-        (Some(first), Some(still)) if still <= first => SequencerStall::Stalled,
-        (Some(_), Some(_) | None) => SequencerStall::Moving,
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EarlierRead {
+    snapshot: PendingSnapshot,
+    at: Instant,
+}
+
+impl PendingAge {
+    /// Takes the read `snapshot`, made at `at`: the time that a pending group has waited at least;
+    /// zero when none is pending.
+    ///
+    /// The earlier read stays while a group from before it is pending, also when the sequencer
+    /// moves other groups meanwhile. When every such group has moved, this read takes its place.
+    pub fn observe(&mut self, snapshot: &PendingSnapshot, at: Instant) -> Duration {
+        let Some(oldest_xact_id) = snapshot.oldest_pending_xact_id else {
+            self.since = None;
+            return Duration::ZERO;
+        };
+        match &self.since {
+            Some(earlier) if earlier.snapshot.has_seen(oldest_xact_id) => {
+                at.saturating_duration_since(earlier.at)
+            }
+            Some(_) | None => {
+                self.since = Some(EarlierRead {
+                    snapshot: snapshot.clone(),
+                    at,
+                });
+                Duration::ZERO
+            }
+        }
     }
 }
 
@@ -130,8 +153,9 @@ pub enum FeedHealthError {
 
 static READ_PENDING: TypedStatement = TypedStatement::new(
     "feed_health_read_pending",
-    "SELECT groups, oldest_xact_id, next_xact_id, open_xact_ids FROM perennial.perennial_feed_waiting($1)",
-    &[ParameterType::Int4],
+    "SELECT groups, oldest_xact_id, next_xact_id, open_xact_ids, whole_look_due \
+     FROM perennial.perennial_feed_waiting($1, $2)",
+    &[ParameterType::Int4, ParameterType::Int4],
 );
 
 static READ_COUNTER_FACTS: TypedStatement = TypedStatement::new(
@@ -184,7 +208,11 @@ pub async fn read_pending(
     log: StatementLog,
 ) -> Result<PendingSnapshot, FeedHealthError> {
     let (mut connection, deadline) = connection_for(pool, &READ_PENDING).await?;
-    let bound = READ_PENDING.bind().value(&PENDING_COUNT_CAP).finish();
+    let bound = READ_PENDING
+        .bind()
+        .value(&PENDING_COUNT_CAP)
+        .value(&(FEED_WHOLE_TABLE_INTERVAL_SECS as i32))
+        .finish();
     let rows = read_on(&mut connection, log, &bound, deadline)
         .await
         .map_err(FeedHealthError::Statement)?;
@@ -200,6 +228,7 @@ pub async fn read_pending(
         oldest_pending_xact_id,
         next_xact_id: column(&row, &READ_PENDING, "next_xact_id")?,
         open_xact_ids: column(&row, &READ_PENDING, "open_xact_ids")?,
+        whole_look_due: column(&row, &READ_PENDING, "whole_look_due")?,
     })
 }
 

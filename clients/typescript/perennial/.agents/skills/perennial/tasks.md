@@ -171,6 +171,14 @@ const STEADY = Retry.fixed({ maxAttempts: 3, delay: Duration.seconds(5), on: [Ca
 - `attempt.operationKey` is the same in every attempt of the run and in every rerun of it. Pass it to an outside system as its idempotency key: the system then does one effect for the run and all its reruns.
 - `attempt.fencingToken` grows with every attempt. Pass it only to a store that refuses a lower token. After a database failover that lost the begin of an attempt (asynchronous replication), two runs of the body can have one token: the operation key still names one operation.
 
+### When a Worker Is Lost
+
+- **By default a body does not run again when its process is lost.** With `Retry.none()`, the run ends as failed. Perennial cannot know whether the body already had its outside effect, so it repeats nothing by itself.
+- This holds for a worker that dies or is killed (a crash, a lost machine, a deploy without a drain), a body that still runs at the end of the drain, a lost child process, and a database outage that stops the worker.
+- To run again, name `PROCESS_LOSS_CODES` in the policy, and pass `attempt.operationKey` to each outside system as its idempotency key. Without such a key the effect can happen twice: ask the user before you add the codes.
+- A deploy without a drain fails the running attempts, unless their policy names the codes. Stop a worker with `SIGTERM` or `app.ops.drainWorker(workerId, { reason })`: it waits for its running bodies up to `shutdownWaitLimit` (300 s).
+- Each code, and when it comes: https://suleymanozkeskin.github.io/perennial/tasks/retry-policy/#when-a-worker-is-lost .
+
 ## Queues, priority, retention, run limits
 
 ```ts

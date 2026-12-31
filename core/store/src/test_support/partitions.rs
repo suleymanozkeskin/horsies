@@ -31,8 +31,8 @@ pub struct CoveredTaskRange {
     pub leaf_days: u16,
 }
 
-/// Proof returned by [`covered_workflow_range`] that all 14 fact tables (the
-/// 8 workflow fact tables plus the 6 task fact tables for workflow-owned step
+/// Proof returned by [`covered_workflow_range`] that all 13 fact tables (the
+/// 7 workflow fact tables plus the 6 task fact tables for workflow-owned step
 /// and hook task runs) have an attached leaf covering `[lower_id, upper_id)`
 /// for `retention_class_id`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,8 +58,8 @@ pub struct CoveredFeedLeaf {
 
 static INIT_FEED_COUNTER: TypedStatement = TypedStatement::new(
     "test_init_feed_counter",
-    "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below, pending_from, open_xact_ids) \
-     VALUES (1, 1, pg_current_xact_id()::text::bigint, '{}') \
+    "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below, pending_from, open_xact_ids, whole_look_at) \
+     VALUES (1, 1, pg_current_xact_id()::text::bigint, '{}', '-infinity') \
      ON CONFLICT ((true)) DO NOTHING",
     &[],
 );
@@ -137,7 +137,7 @@ pub(crate) async fn covered_task_range_for_date(
 }
 
 /// Ensures the aligned workflow-family partition range covering `at` exists
-/// across all 14 fact tables (8 workflow + 6 task) for `retention_class_id`
+/// across all 13 fact tables (7 workflow + 6 task) for `retention_class_id`
 /// and is recorded in `perennial_partition_ranges`.
 pub async fn covered_workflow_range(
     pool: &CorePool,

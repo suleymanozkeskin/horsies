@@ -329,14 +329,14 @@ async fn aligned_leaf_creation_storage_profiles_and_non_blocking_attach() {
     assert_eq!(report.classes_inspected, 6);
     // Class partitions created:
     // 4 task classes * 6 tables = 24
-    // 2 workflow classes * 14 tables = 28
-    // Total = 52
-    assert_eq!(report.class_partitions_created, 52);
+    // 2 workflow classes * 13 tables = 26 (without perennial_workflow_run_step_outcomes, which is gone)
+    // Total = 50
+    assert_eq!(report.class_partitions_created, 50);
     // Period leaves attached (4 windows each: current + 3 lead leaves):
     // 3 task period classes * 6 tables * 4 windows = 72
-    // 1 workflow period class * 14 tables * 4 windows = 56
-    // Total = 128
-    assert_eq!(report.leaves_attached, 128);
+    // 1 workflow period class * 13 tables * 4 windows = 52
+    // Total = 124
+    assert_eq!(report.leaves_attached, 124);
     // 4 period classes * 4 windows = 16 ranges
     assert_eq!(report.ranges_recorded, 16);
 
@@ -436,7 +436,7 @@ async fn aligned_leaf_creation_storage_profiles_and_non_blocking_attach() {
     assert!(wf_steps_opts.iter().any(|o| o == "fillfactor=63"));
     let wf_signals_opts = reloptions_of(
         &pool,
-        period_leaf_name(WORKFLOW_FACT_TABLES[3].table_name, 5, wf_lower)
+        period_leaf_name(WORKFLOW_FACT_TABLES[2].table_name, 5, wf_lower)
             .unwrap()
             .as_str(),
     )
@@ -732,7 +732,7 @@ async fn live_work_blocks_close_and_pinned_range_closes_when_clear() {
 /// - After the reader commits, the next pass runs `DETACH FINALIZE` + `DROP TABLE`
 ///   across all leaves and preserves the `perennial_partition_ranges` row at
 ///   `state = 4` with `dropped_at` set.
-/// - Workflow range drop drops all 14 fact leaves cleanly.
+/// - Workflow range drop drops all 13 fact leaves cleanly.
 #[tokio::test]
 async fn drop_pass_respects_period_handles_lock_timeout_and_finalizes_to_state_4() {
     let pool = crate::test_support::migrated_pool().await;
@@ -906,7 +906,7 @@ async fn drop_pass_respects_period_handles_lock_timeout_and_finalizes_to_state_4
         RangeAbsenceReason::LostToRetention
     );
 
-    // Expire workflow range and drop all 14 leaves.
+    // Expire workflow range and drop all 13 leaves (none of perennial_workflow_run_step_outcomes, which is gone).
     sql::query(
         "UPDATE perennial.perennial_partition_ranges \
          SET closed_at = perennial.perennial_now() - interval '2 days' \
@@ -925,7 +925,7 @@ async fn drop_pass_respects_period_handles_lock_timeout_and_finalizes_to_state_4
         vec![RangeDropOutcome::Dropped {
             range_id: wf_range.range_id,
             retention_class_id: 3,
-            leaves_dropped: 14,
+            leaves_dropped: 13,
         }]
     );
     for spec in ALL_FACT_TABLES {
@@ -1645,8 +1645,8 @@ async fn release_ddl_lock(holder: tokio_postgres::Client, relation: &str) {
 
 async fn init_feed_counter(fx: &TaskSendFixture) {
     sql::query(
-        "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below, pending_from, open_xact_ids) \
-         VALUES (1, 1, pg_current_xact_id()::text::bigint, '{}') ON CONFLICT ((true)) DO NOTHING",
+        "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below, pending_from, open_xact_ids, whole_look_at) \
+         VALUES (1, 1, pg_current_xact_id()::text::bigint, '{}', '-infinity') ON CONFLICT ((true)) DO NOTHING",
     )
     .execute(&fx.pool)
     .await

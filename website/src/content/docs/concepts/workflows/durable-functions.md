@@ -411,7 +411,7 @@ async def settle_order(ctx: AsyncWorkflowContext, order: Order) -> WorkflowResul
 | `run_database_step` | In the seat of the wake-up, in the transaction that records the step. | Writes to your own tables in the Perennial database. See [Database Steps](#database-steps). |
 
 - Each kind keeps its result in the record of the run. A replay does not run the body again.
-- A worker that dies during a `run_step` or a `run_inline_step` ends the attempt with a code of `PROCESS_LOSS_CODES`. The step is tried again only when the `retry=` policy of the task lists the code. A database step runs again without a policy: nothing of it was recorded.
+- A worker that dies during a `run_step` or a `run_inline_step` ends the attempt with a code of `PROCESS_LOSS_CODES`. The step is tried again only when the `retry=` policy of the task lists the code (see [When a Worker Is Lost](/perennial/tasks/retry-policy/#when-a-worker-is-lost)). A database step runs again without a policy: nothing of it was recorded.
 - An inline step has no live output. Perennial records a call of `attempt.output.write` as a failure, and the body goes on.
 
 ## Steps and Their Failure
