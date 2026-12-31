@@ -1180,8 +1180,8 @@ timeout_minutes = 45
 [[check]]
 id = "the-one-statement-of-a-send-holds-the-lock-of-its-call"
 file = "core/store/src/broker/send_in_one_statement/one_item.rs"
-find = "WHEN pg_try_advisory_xact_lock($27::integer, hashtext($1::uuid::text)) \\"
-replace = "WHEN $27::integer > 0 \\"
+find = "WHEN pg_try_advisory_xact_lock($24::integer, hashtext($1::uuid::text)) \\"
+replace = "WHEN $24::integer > 0 \\"
 command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_sends::a_repeat_beside_a_first_copy_that_runs_waits_for_it_and_gives_its_run --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3391,6 +3391,25 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "a-short-test-leaves-out-only-rules-that-are-proven"
+file = "core/store/baseline/0002_row_rules.sql"
+find = """           AND claims = 0
+"""
+replace = ""
+command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::v57::v57_row_rules_equivalence_proof --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-of-one-item-needs-the-priority-of-its-route"
+file = "core/store/src/broker/send_in_one_statement/one_item.rs"
+find = "                 WHEN NOT EXISTS (SELECT 1 FROM perennial.perennial_route_priorities pair \\"
+replace = "                 WHEN false AND NOT EXISTS (SELECT 1 FROM perennial.perennial_route_priorities pair \\"
+command = 'cargo test -p perennial-core-durable --lib -- durable::store_call_tests::send_equivalence::the_form_for_one_item_writes_only_when_the_route_has_its_priority --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "only-a-cancelled-child-step-has-an-error"
 file = "core/store/baseline/0002_row_rules.sql"
 find = "(state <> 7 OR envelope IS NULL OR kind = 4) IS NOT FALSE"
@@ -3616,6 +3635,69 @@ find = "        self.lock().armed.push(ArmedReply {"
 replace = """        self.lock().armed.retain(|arm| arm.call != call);
         self.lock().armed.push(ArmedReply {"""
 command = 'cargo test -p perennial-core --lib -- test_runtime::faults::tests::two_arms_of_one_name_are_the_lost_replies_of_two_calls --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-stop-waits-for-one-lock-once"
+file = "core/worker/src/worker/from_manifest/serve.rs"
+find = "                true => ReleasesAtTheStop::WaitedForALock,"
+replace = "                true => ReleasesAtTheStop::MayTry,"
+command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::a_lock_of_another_session_costs_the_stop_one_wait_and_the_claim_passes_one --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-claim-pass-does-not-repeat-a-wait-for-a-lock"
+file = "core/worker/src/worker/worker.rs"
+find = "        if !error.waited_in_the_server() {\n            self.note_wake_up_claim_reconcile_needed();"
+replace = "        {\n            self.note_wake_up_claim_reconcile_needed();"
+command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::a_lock_of_another_session_costs_the_stop_one_wait_and_the_claim_passes_one --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-begin-batch-locks-its-entries-before-a-task-name"
+file = "core/store/src/broker/claims.rs"
+find = "    if claims_not_begun.count() > 1 {"
+replace = "    if claims_not_begun.count() > remaining.len() {"
+command = 'cargo test -p perennial-core-store --lib -- broker::task_placements::tests::a_begin_batch_locks_its_entries_before_the_task_name_of_one_attempt --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-waits-of-a-body-are-read-with-the-clock"
+file = "core/durable/src/host/running_body/body_time.rs"
+find = "        let waits = self.waits.lock().unwrap_or_else(PoisonError::into_inner);\n        let now = Instant::now();"
+replace = "        let now = Instant::now();\n        let waits = self.waits.lock().unwrap_or_else(PoisonError::into_inner);"
+command = 'cargo test -p perennial-core-durable --lib -- host::running_body::body_time::tests::a_wait_that_ends_during_a_look_leaves_at_most_the_timeout --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-begin-in-one-transaction-locks-its-entries-first"
+file = "core/store/src/broker/claims.rs"
+find = "    match items.len() > 1 {\n        true => items.iter().map(|item| item.task_run_id).collect(),"
+replace = "    match items.is_empty() {\n        true => items.iter().map(|item| item.task_run_id).collect(),"
+command = 'cargo test -p perennial-core-store --lib -- broker::task_placements::tests::a_begin_in_one_transaction_locks_its_entries_in_the_order_of_their_ids --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-stop-of-steps-locks-its-entries-before-a-task-name"
+file = "core/durable/src/durable/frontier/task_stops.rs"
+find = "        if !not_begun.is_empty() && !to_ask.is_empty() {"
+replace = "        if not_begun.is_empty() && !to_ask.is_empty() {"
+command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::stop_notices::an_ending_durable_run_locks_the_entries_of_its_steps_before_a_task_name --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-ending-graph-locks-its-entries-before-a-task-name"
+file = "core/durable/src/durable/graph_steps/drain.rs"
+find = "    if !to_cancel.is_empty() && !to_ask.is_empty() {"
+replace = "    if to_cancel.is_empty() && !to_ask.is_empty() {"
+command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::stop_notices::an_ending_graph_locks_the_entries_of_its_steps_before_a_task_name --exact'
 expect = "fail"
 timeout_minutes = 45
 

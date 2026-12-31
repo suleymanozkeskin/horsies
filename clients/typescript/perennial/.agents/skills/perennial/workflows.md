@@ -145,7 +145,7 @@ Use no `Promise.all`, `Promise.race` or timer in the body (`DURABLE_BODY_CONCURR
 Do not catch and ignore what a `ctx` call throws: a swallowed suspend quarantines the run (`DURABLE_SUSPEND_SWALLOWED`).
 
 ```ts
-import { defineDurableFunction, defineSignal, RunDeadline } from "perennial-engine";
+import { defineDurableFunction, defineSignal } from "perennial-engine";
 import type { WorkflowResult } from "perennial-engine";
 
 const Rejected = defineError("REJECTED", h.object({ why: h.string() }));
