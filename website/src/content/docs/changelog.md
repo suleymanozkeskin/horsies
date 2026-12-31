@@ -123,6 +123,11 @@ marked **Breaking** below.
   crate awaits, so that its body is compiled in one crate only.
 
 ### Changed
+- **Breaking: TypeScript: a durable body cannot hide a call that the client refuses.** A `ctx`
+  call with an unknown option, with a length that has a part below one microsecond, or with
+  another argument that it does not take quarantines the run with `WORKFLOW_CODE_RAISED`,
+  also when the body catches the error. Before, the step or the sleep did not run, and the
+  run could end `COMPLETED`.
 - **Breaking: TypeScript: `app.inTransaction` refuses a connection that already has an open
   transaction**, with a `PerennialDefect` before `BEGIN`. Before, the call gave `COMMITTED`,
   and its `COMMIT` also committed what the program wrote on the connection before the call.
@@ -346,6 +351,13 @@ marked **Breaking** below.
   an inline step or a database step whose body runs gives
   `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN` with its workflow run, as for every other step;
   it gave `RUN_NOT_FOUND`. 0.9.0 has these faults.
+- **The Python encoder reads no freed value when a time zone changes the object that it
+  encodes.** The `tzinfo` of a `datetime` or `time` field can run code of its own that
+  replaces or removes a later attribute of the same dataclass. The process could crash or
+  store wrong bytes. The encode now writes the values that it read before the first field.
+- **The native module of the Python client declares that it needs the GIL.** A build from
+  source for a free-threaded interpreter said the opposite. Such an interpreter now turns
+  the GIL on when it imports the module, and it gives a `RuntimeWarning`.
 - **A worker whose registration a failover lost stops itself at its next beat.** The
   new primary can give the number of that worker to another process. Both then wrote
   their beats into one row and went on under one number, and each could release or stop

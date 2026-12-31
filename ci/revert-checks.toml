@@ -3522,4 +3522,3 @@ replace = ""
 command = 'cargo test -p perennial-core-store --lib -- broker::task_placements::tests::a_memory_limit_alone_proves_the_task_with_its_own_cause --exact'
 expect = "fail"
 timeout_minutes = 45
-
