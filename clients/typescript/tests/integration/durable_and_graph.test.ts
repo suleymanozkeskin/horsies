@@ -1912,7 +1912,8 @@ process.exit(0);
 
         // 2) crashAt("AFTER_CLAIM_COMMIT") — engine recovers and completes task
         rt.crashAt("AFTER_CLAIM_COMMIT");
-        // A lost reply of its own: a first send that lost none leaves an arm, and the close of the runtime reports it.
+        // Each later send of this runtime has a lost reply of its own: a first send that lost none then leaves an arm, and
+        // the close of the runtime reports it.
         rt.loseNextReply("SEND");
         const crashSent = assertOk(await rt.app.send(workTask, { n: 12 }));
         await runIdle(rt);
@@ -1920,6 +1921,7 @@ process.exit(0);
         assert.deepEqual(crashOut, { result: 12, source: "original" });
 
         // 3) loseWorker() — worker dies and subsequent runUntilIdle recovers
+        rt.loseNextReply("SEND");
         const lostWorkerSent = assertOk(await rt.app.send(workTask, { n: 15 }));
         assertOk(await rt.loseWorker());
         await runIdle(rt);
@@ -1948,8 +1950,11 @@ process.exit(0);
         });
 
         // 5) step() one-by-one + runUntilIdle({ maxItems: 1 }) returning ITEM_LIMIT_REACHED
+        rt.loseNextReply("SEND");
         assertDone(await rt.app.send(workTask, { n: 1 }));
+        rt.loseNextReply("SEND");
         assertDone(await rt.app.send(workTask, { n: 2 }));
+        rt.loseNextReply("SEND");
         assertDone(await rt.app.send(workTask, { n: 3 }));
 
         const limitRes = await rt.runUntilIdle({ maxItems: 1 });
