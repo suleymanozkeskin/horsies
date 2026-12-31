@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -385,3 +386,41 @@ def test_the_plan_names_each_filter_that_the_source_does_not_decide(tmp_path: Pa
     planned = run_plan(tmp_path, 'walks::a_walk')
     assert planned.returncode == 0, planned.stderr
     assert '- note: the source does not decide whether a test has `walks::a_walk` in its name' in planned.stdout
+
+
+@pytest.mark.parametrize(
+    ('path', 'words'),
+    [
+        ('core/model/src/events/feed_codes.rs', ['metric labels']),
+        ('core/telemetry/src/telemetry/catalog_snapshot.txt', ['metric labels', 'alerts']),
+        ('deploy/prometheus/perennial-alerts.yaml', ['alerts']),
+        ('clients/python/perennial/core/docs_fetcher.py', ['may raise']),
+        ('spec/rust/perennial/src/runs.rs', ['exhaustive']),
+        ('core/store/baseline/0001_schema.sql', ['row rules']),
+        ('README.md', []),
+    ],
+)
+def test_a_changed_file_asks_for_the_guards_that_read_it(path: str, words: list[str]) -> None:
+    found = landing_plan.guards_of([path])
+    assert len(found) == len(words)
+    assert all(word in guard.name and because == path for word, (guard, because) in zip(words, found, strict=True))
+
+
+def test_each_guard_reads_files_and_starts_a_test_that_exist() -> None:
+    listed = subprocess.run(['git', 'ls-files'], cwd=REPOSITORY, capture_output=True, text=True, check=True).stdout.split('\n')
+    for guard in landing_plan.GUARDS_OF_FILES:
+        for pattern in guard.reads:
+            assert any(landing_plan.covers(pattern, path) for path in listed), (guard.name, pattern)
+        for word in guard.command:
+            if word.startswith('clients/') and word.endswith(('.py', '.toml')):
+                assert word in listed, (guard.name, word)
+        filters = [word for word in guard.command if '::' in word]
+        assert all(landing_plan.read_crate(REPOSITORY / 'core/src/lib.rs').match(name) is landing_plan.Match.RUNS for name in filters), guard.name
+
+
+def test_the_program_prints_each_guard_as_json_and_nothing_else(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(landing_plan, 'changed_paths', lambda base: ('deploy/README.md',))
+    monkeypatch.setattr(sys, 'argv', ['landing_plan.py', '--base', 'x', '--guards'])
+    assert landing_plan.main() == 0
+    (line,) = capsys.readouterr().out.splitlines()
+    assert json.loads(line)['command'][-1] == 'clients/python/tests/unit/test_deploy_files_against_catalog.py'

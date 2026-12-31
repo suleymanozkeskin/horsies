@@ -162,7 +162,7 @@ def test_the_build_packages_the_same_list_after_the_check_of_its_order() -> None
 def test_the_call_has_the_switch_the_builds_the_rights_and_the_secret() -> None:
     job = jobs_of('release.yml')['publish-crates']
     assert job['if'] == '${{ inputs.publish_crates }}'
-    assert set(job['needs']) == {'metadata', *EVERY_BUILD}
+    assert set(job['needs']) == {'metadata', 'tests', 'contract-check', *EVERY_BUILD}
     assert job['permissions'] == {'contents': 'read', 'id-token': 'write'}
     assert job['secrets'] == {'CARGO_REGISTRY_TOKEN': '${{ secrets.CARGO_REGISTRY_TOKEN }}'}
     assert job['with'] == {
