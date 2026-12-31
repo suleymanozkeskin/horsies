@@ -400,7 +400,7 @@ failing ('unit', 'lint'): END_JOIN_NOT_MET
 | Argument | Meaning |
 |----------|---------|
 | `name`, `version` | The stored name and the version (1 to 32,767). |
-| `execution` | `Execution.SHARED` or `Execution.ISOLATED`: the kind of seat that runs the wake-ups of the run, and the builder with them. The tasks of the nodes have their own `execution`. |
+| `execution` | `Execution.SHARED` or `Execution.ISOLATED`: the kind of seat that runs the wake-ups of the run, and the builder with them. `SHARED` is an async seat of a shared child process (`SharedAsyncProcesses`), also though the builder is a plain `def`, so a worker with thread seats only does not serve the graph. `ISOLATED` is an isolated child process. The tasks of the nodes have their own `execution`. |
 | `deadline` | A `timedelta`, or `None` as a written choice for no deadline. A run that is open at its deadline ends `DeadlinePassed`. |
 | `check_inputs` | 1 to 100 example inputs. `perennial check` runs the builder on each one and validates the graph that it makes. Include the edge cases: an empty list, one item, the failing item. |
 | `signals` | The signals that the graph receives. A graph takes only signals with no reply. |

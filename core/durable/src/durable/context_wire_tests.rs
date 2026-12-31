@@ -1545,6 +1545,7 @@ async fn wire_signal_uses_named_retention_in_request_and_sent_answer() {
         json!({
             "workflow_run_id": target_run,
             "retention": {"kind": "days", "days": 14},
+            "retention_class_id": fx.wf_rc_id,
         }),
         "{ans}"
     );

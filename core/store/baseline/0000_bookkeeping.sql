@@ -1,8 +1,8 @@
 -- Perennial baseline bookkeeping: the migration chain, the client family, the replication wait helper and the
 -- installation identity.
 --
--- Part of migration version 1, the baseline: the files of core/baseline are installed in name order in one transaction
--- with one SHA-384 checksum over their concatenated text.
+-- Part of migration version 2, the baseline: the files of core/store/baseline are installed in name order in one
+-- transaction with one SHA-384 checksum over their concatenated text.
 --
 -- Rules:
 -- - No database column defaults: every insert names every value.
@@ -18,11 +18,11 @@
 ------------------------------------------------------------------------------------------------------------------------
 
 -- The migration chain of the database: one row per applied version, written by the installer in the transaction of the
--- version, so a row exists only for a version whose text committed. The baseline is version 1; each later schema change
+-- version, so a row exists only for a version whose text committed. The baseline is version 2; each later schema change
 -- is the next version. checksum is the SHA-384 of the applied text; execution_time is the run time of the text in
 -- nanoseconds. min_compatible_version is the oldest build version that still works on a database that holds this
 -- row: a build whose own version is below the highest min_compatible_version of the table must stop; a build at or
--- above it may run on the newer database. The baseline writes 1: every version of the chain reads it.
+-- above it may run on the newer database. The baseline writes 2: it is the first version of the chain.
 CREATE TABLE perennial_migrations (
     version bigint NOT NULL,
     description text NOT NULL,
