@@ -991,6 +991,14 @@ async fn feed_leaf_creation_and_drop_decision_lifecycle() {
     .await
     .expect("register slow feed reader");
 
+    // The feed drop computes its cutoffs from the clock of retention, which a drop pass writes first.
+    let _clock = crate::history::retention_clock::count_time_of_retention(
+        &core,
+        StatementLog::Off,
+        DropOptions::default().feed_keep,
+    )
+    .await
+    .expect("write the clock of retention");
     let blocked = drop_expired_feed_leaves(&core, StatementLog::Off, &DropOptions::default())
         .await
         .expect("feed drop blocked by reader");

@@ -341,6 +341,38 @@ marked **Breaking** below.
   `DURATION_NOT_WHOLE_MICROSECONDS` in both; the config gave `VALUE_OUT_OF_BOUND`.
 - **`ctx.new_segment::<Self>(input)` compiles** in a Rust workflow. The macro wrote
   `Self` after the impl, where it has no meaning.
+- **The page of the web UI says why it cannot show or do something.**
+  - Under a host that is not in the `hosts` of `open_to_every_caller`, the browser gets
+    a page that names the cause and the setting, with the status 421. The API routes
+    still answer with JSON.
+  - When the first read is refused, the title names the refusal: the host is not
+    served, the access could not be checked, or the web API refused the read. "Could not
+    reach the web API" now means that no answer came.
+  - A command that the viewer or the deployment may not send has a button that says
+    why. Before, it had no button.
+  - A repeated command whose record retention deleted (`OUTCOME_UNKNOWABLE`) reads "not
+    known whether", because the first command can have been done. Before, it read "not".
+- **The lists of the web UI stay current while the event feed does not answer.** Each
+  list and count that the feed drives is read every 10 seconds then, also the count of
+  the quarantined runs. Before, only a list with a live run was read again. After a
+  position that the feed no longer holds (409), the page reads them once, because the
+  events between the two positions do not come.
+- **A step of the server clock deletes no record early.** Retention compared
+  the end of a run with the clock of the database server, so a clock that
+  stepped ahead by days dropped and purged records before their retention
+  ended. Retention now counts only time that a worker saw go by. A gap of more
+  than one hour between two passes does not count, and records live longer by
+  it: also after a stop of all workers. The worker warns, and the gauge
+  `perennial.retention.clock.not_counted` shows the time.
+- **Python: a SQLAlchemy 2 connection in autocommit is refused in a caller transaction.**
+  A call on `tx.now` or `tx.after_commit` answers `CALLER_TRANSACTION_NOT_OPEN` and writes
+  nothing. Before, it committed at once, and a rollback of your transaction could not take
+  it back. A connection of another driver and an ORM session are still not checked.
+- **Python: `app.serve()` gives the handlers of SIGINT and SIGTERM back when it ends.** The
+  async form deleted them. A handler that your program registered with
+  `loop.add_signal_handler` now also runs while `serve` runs.
+- **Python: a cancel or a fail with a text in place of `CancelScope` or `RunningSteps` raises
+  `PerennialDefect`.** Before, `scope="ONLY_IF_NOT_RUNNING"` stopped a task that ran.
 - **Breaking: a cancel of a task run that it does not find gives the reason of the
   absence.** `app.cancel` gave `RUN_NOT_FOUND`, whose retry is `NEVER`, also when the
   id window of the run was still open. A transaction of a caller could then commit the
@@ -592,6 +624,20 @@ marked **Breaking** below.
   says first to use an image with glibc, for example `node:26-trixie-slim` or
   `oven/bun:debian`. This holds for Node, Bun and a program of
   `bun build --compile`.
+- **A schedule does not lose a fire time when the storage of a past day cannot be made.**
+  A missed fire time of a day that is over needs the storage of that day. When a statement
+  failed or the connection was lost while the worker made it, the fire time was refused with
+  `ID_RANGE_CLOSED` and never fired. Another worker that made the same day at that moment
+  could cause it too. The fire is deferred now: the schedule stays due at that fire time, and
+  a later tick fires it. `ID_RANGE_CLOSED` is only for a day that retention deletes or
+  deleted. `app.schedules.fire` answers with the code of the failure. **A failure that
+  stays holds the schedule at that fire time: no later fire time runs until you repair it.**
+  The new alert `PerennialScheduleFireDeferred` tells you after 10 minutes, and the new
+  metric `perennial_schedule_fires_deferred_total` counts by schedule and cause.
+- Some error texts gave a repair for one cause of a code only. The suggested fixes
+  of `DATABASE_URL_MALFORMED`, `VALUE_OUT_OF_BOUND`, `VALUE_CODEC_CANNOT_DECODE`,
+  `APP_DATABASE_UNREADABLE` and `SERVER_CONNECTION_LIMIT_UNREADABLE`, and the
+  Errors Reference, name each cause now. No code changed.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and
@@ -1280,7 +1326,8 @@ lists each number.
   session (SQLSTATE 25006, for example on a standby after a failover) answers
   `DeployError` with `DATABASE_READ_ONLY`, not a transient error. A process
   that writes refuses a database URL with `target_session_attrs=read-only`.
-  Point the URL at the primary.
+  Point the URL at the primary. During a failover, start the worker again when the
+  new primary takes writes.
 - **Refusals of a start have their own codes.** `serve` names each cause, for
   example `DATABASE_SCHEMA_NEWER_THAN_CLIENT`,
   `DATABASE_SCHEMA_NOT_OWN_CHAIN` or

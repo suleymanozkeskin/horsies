@@ -27,11 +27,6 @@ MARKERS: dict[str, re.Pattern[str]] = {
 
 # (file, marker) -> (count of lines, reason).
 ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
-    ('_app_calls.py', 'NotImplementedError'): (
-        2,
-        'A catch of the error that `loop.add_signal_handler` and `remove_signal_handler` raise on a platform that has no '
-        'signal handlers in its event loop. It is no stub.',
-    ),
     ('_outcome_support.py', 'NotImplemented'): (
         1,
         'The value that `__eq__` returns for an operand of another class (Python data model). It is no stub.',

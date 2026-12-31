@@ -79,8 +79,8 @@ fn seal_statement(family: RetentionFamily, leaves: &RangeLeaves) -> Result<Strin
              FROM perennial.perennial_partition_ranges p \
              JOIN perennial.perennial_retention_classes c ON c.retention_class_id = p.retention_class_id \
              WHERE p.range_id = $1::integer AND c.kind = 1 AND p.state IN (1, 2) \
-               AND perennial.perennial_now() >= perennial.perennial_uuid_time(p.upper_id) \
-                                            + {class_period} \
+               AND perennial.perennial_uuid_time(p.upper_id) \
+                   <= perennial.perennial_retention_cutoff({class_period}) \
          ), live AS ( \
              SELECT r.range_id, \
                     (EXISTS (SELECT 1 FROM perennial.perennial_attempt_queue q \
@@ -101,8 +101,8 @@ fn seal_statement(family: RetentionFamily, leaves: &RangeLeaves) -> Result<Strin
          WHERE p.range_id = r.range_id \
            AND (r.state = 1 \
                 OR (r.state = 2 AND r.purged_at IS NULL \
-                    AND r.closed_at + {range_period} \
-                        > perennial.perennial_now() + {leaf_width})) \
+                    AND r.closed_at \
+                        > perennial.perennial_retention_cutoff({range_period}) + {leaf_width})) \
          RETURNING p.state AS state, p.purged_at AS purged_at"
     ))
 }

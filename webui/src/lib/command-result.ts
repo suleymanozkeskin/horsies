@@ -2,6 +2,7 @@
 // the error that came in its place.
 
 import { ApiError } from '@/lib/http';
+import { refusalText } from '@/lib/refusal';
 import type { CommandAnswer, Instant } from '@/types/api';
 
 export type CommandResult =
@@ -13,6 +14,8 @@ export type CommandResult =
   | { kind: 'PARTLY_DONE'; done: string; why: string }
   /** The server did not do it. */
   | { kind: 'REFUSED'; why: string }
+  /** The server cannot say whether it did it, and a repeat gets the same answer. */
+  | { kind: 'OUTCOME_UNKNOWN'; why: string }
   /** No answer says whether the server did it. */
   | { kind: 'ANSWER_LOST'; why: string };
 
@@ -66,6 +69,9 @@ export function resultOfError(error: unknown): CommandResult {
   }
   if (!(error instanceof ApiError)) {
     return { kind: 'ANSWER_LOST', why: 'no answer came back' };
+  }
+  if (error.refusal?.code === 'OUTCOME_UNKNOWABLE') {
+    return { kind: 'OUTCOME_UNKNOWN', why: refusalText(error.refusal) };
   }
   const why = whyOf(error);
   return isLost(error) ? { kind: 'ANSWER_LOST', why } : { kind: 'REFUSED', why };

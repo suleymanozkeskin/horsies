@@ -44,6 +44,7 @@ ALERT_NAMES = (
     'PerennialFleetQueryFailed',
     'PerennialWorkflowRunQuarantined',
     'PerennialScheduleFireRefused',
+    'PerennialScheduleFireDeferred',
     'PerennialHeldCallRefused',
     'PerennialHeldEndsRefused',
     'PerennialReaperPassFailing',

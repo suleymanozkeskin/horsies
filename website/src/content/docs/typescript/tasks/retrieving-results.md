@@ -309,7 +309,7 @@ Switch over every kind, or test for the success: `if (answer.kind !== "COMPLETED
 
 The type checker knows this list from the ref. A task with no declared error has no declared-error case. End the switch with `satisfies never`, so that a missing case is a type error.
 
-A build can read a run that another build ran. A stored value that does not fit the type of the ref gives `NOT_READ` with the code `RUN_VALUE_UNREADABLE`. An error that the definition of the ref does not declare gives `NOT_READ` with the code `RUN_ERROR_CODE_UNKNOWN`, and the detail names the error. Both have the reason `DEPLOY_ERROR`: the value is in the database, and a build that declares it reads it. A durable function that meets such a value is quarantined with `RECORD_UNREADABLE`.
+A build can read a run that another build ran. A stored value that does not fit the type of the ref gives `NOT_READ` with the code `RUN_VALUE_UNREADABLE`. An error that the definition of the ref does not declare gives `NOT_READ` with the code `RUN_ERROR_CODE_UNKNOWN`, and the detail names the error. Both have the reason `DEPLOY_ERROR`: the value is in the database, and a build that declares it reads it. A value whose key was destroyed is another case: no build can read it, and a read gives `VALUE_ERASED`. A rerun or a start that needs such a value as its input gives `RUN_VALUE_UNREADABLE` too, and there no build helps. A durable function that meets such a value is quarantined with `RECORD_UNREADABLE`.
 
 ## State
 
