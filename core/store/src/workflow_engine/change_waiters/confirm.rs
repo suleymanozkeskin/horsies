@@ -281,6 +281,7 @@ mod tests {
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
     use crate::broker::workflow_reads::WorkflowRunLocation;
     use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use crate::test_support::registries::registration_of;
     use crate::test_support::task_send_fixture::TaskSendFixture;
     use crate::workflow_engine::change_waiters::TaskRunLocation;
     use perennial_core_model::core::config::bounded::ClaimLimit;
@@ -316,7 +317,7 @@ mod tests {
 
         let queue_id = fx.ids.queues["default"];
         let request = ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id: fx.ids.attempt_routes[&(queue_id, ExecutionMode::Isolated)],
                 queue_id,

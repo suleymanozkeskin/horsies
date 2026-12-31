@@ -176,6 +176,7 @@ from ._definitions import (
     Queue as Queue,
     Retention as Retention,
     Retry as Retry,
+    RunDeadline as RunDeadline,
     RunLimit as RunLimit,
     SUPPORTED_EXECUTION_KINDS as SUPPORTED_EXECUTION_KINDS,
     Schedule as Schedule,

@@ -208,6 +208,16 @@ marked **Breaking** below.
   gauge above 60 s for 1 minute), and an alert or a dashboard of your own on the
   gauge, now also fire when the sequencer moves groups more slowly than they are
   written: the new meaning reports a fault that 0.9.0 hid.
+- **Breaking: the deadline of a workflow has one form in the three clients.** A
+  definition takes `RunDeadline.after(length)` or `RunDeadline.NO_DEADLINE`
+  (Python, TypeScript). `deadline=timedelta(...)`, `None`, a bare `Duration` and
+  `null` on a definition are refused. Rust keeps its enum `RunDeadline`.
+- **Breaking: no start can ask for no deadline.** A start takes a length, or
+  nothing for the deadline of its version. In Python, `deadline=None` on a start
+  is refused: it gave the deadline of the version, and could be read as no
+  deadline. In Rust, `.deadline(..)` of a call takes a `Duration`, before a
+  `RunDeadline`. So a run of a workflow with a `WAIT` run limit always has a
+  deadline.
 - **Breaking: `Cluster(stored_value_limit_bytes=n)` is now
   `Cluster(stored_value_limit=StoredValueLimit.at_most_bytes(n))`.** TypeScript:
   `storedValueLimitBytes: n` is now
@@ -396,6 +406,9 @@ marked **Breaking** below.
   the work of the other. The worker with the lost registration now ends with exit code
   5 at its next beat, and its supervisor starts it again under a new number. Until that
   beat its beats, its releases and its stop leave the other process alone.
+  It also claims no task and no workflow wake-up under that number, and it does not
+  write its own declaration of queues, tasks and schedules over that of the other
+  process.
   The process that has the number now ends the work that the other one left under it.
 - **A worker that stops right after a failover gives back its lost wake-ups.** When
   the new primary did not have the end of a workflow wake-up, and the worker got its

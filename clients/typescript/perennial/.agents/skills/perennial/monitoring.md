@@ -271,7 +271,7 @@ Logs are text by default. A worker and its child processes write the records of 
 ```ts
 import assert from "node:assert/strict";
 
-import { Definitions, TestRuntime, WebAccess, defineDurableFunction, ignore } from "perennial-engine";
+import { Definitions, RunDeadline, TestRuntime, WebAccess, defineDurableFunction, ignore } from "perennial-engine";
 import type { WorkflowResult } from "perennial-engine";
 
 const CODE = { broken: true };
@@ -282,7 +282,7 @@ const brokenFlow = defineDurableFunction({
   input: Job,
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
 });
 
 const brokenFlowBody = implement(brokenFlow, async (_ctx, input): Promise<WorkflowResult<number>> => {

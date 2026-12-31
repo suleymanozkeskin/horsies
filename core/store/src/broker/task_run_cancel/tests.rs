@@ -597,6 +597,7 @@ async fn a_concurrent_claim_and_cancel_leave_one_consistent_outcome() {
     use crate::broker::claims::{
         claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
     };
+    use crate::test_support::registries::registration_of;
     use perennial_core_model::core::task::ExecutionMode;
 
     let fx = fixture().await;
@@ -614,7 +615,7 @@ async fn a_concurrent_claim_and_cancel_leave_one_consistent_outcome() {
         let task_id = send_plain(&fx, &format!("race-{round}")).await;
         let cancel_req = cancel(&fx, task_id, OPERATOR, NOT_RUNNING);
         let claim_req = ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id,
                 queue_id: default_qid,

@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use perennial::{
-    AttemptEnd, AttemptEnded, BuiltInCode, Client, ReasonCode, RunDeadline, RunEndKind, StepFacts,
-    WaitAnswer, WakeUpEndCode,
+    AttemptEnd, AttemptEnded, BuiltInCode, Client, ReasonCode, RunEndKind, StepFacts, WaitAnswer,
+    WakeUpEndCode,
 };
 use perennial_e2e::harness::{Scenario, live_worker_id, producer};
 use perennial_e2e::invariants::{
@@ -99,7 +99,7 @@ async fn books_at_their_gates(
     let root = match deadline {
         Some(deadline) => {
             mix::start_run(app, || {
-                program::close_books_call(input.clone()).deadline(RunDeadline::After(deadline))
+                program::close_books_call(input.clone()).deadline(deadline)
             })
             .await
         }

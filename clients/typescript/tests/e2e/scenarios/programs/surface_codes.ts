@@ -18,6 +18,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunDeadline,
   RunLimit,
   definePublishedValue,
   defineDatabaseStepTask,
@@ -383,7 +384,7 @@ export function program(): Program {
     return ok({ label: value.label });
   });
 
-  const durable = { version: 1, input: label, output: label, execution, deadline: WORKFLOW_DEADLINE } as const;
+  const durable = { version: 1, input: label, output: label, execution, deadline: RunDeadline.after(WORKFLOW_DEADLINE) } as const;
 
   const refusedSend = defineDurableFunction({ name: "surface_codes_refused_send", ...durable });
 
@@ -427,7 +428,7 @@ export function program(): Program {
   const pausedDeadline = defineDurableFunction({
     name: "surface_codes_paused_deadline",
     ...durable,
-    deadline: Duration.seconds(2),
+    deadline: RunDeadline.after(Duration.seconds(2)),
     queue: PAUSED_DEADLINE_QUEUE,
   });
 
@@ -736,7 +737,7 @@ export function alternateProgram(): AlternateProgram {
     input: label,
     output: label,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     runLimit: LIMIT_B,
   });
 

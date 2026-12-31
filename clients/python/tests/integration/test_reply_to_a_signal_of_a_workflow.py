@@ -26,7 +26,7 @@ class _Question(perennial.Signal[str]):
     'rsw_receiver',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     signals=(_Question,),
     retention=perennial.Retention.days(30),
 )
@@ -75,7 +75,7 @@ async def test_the_app_reads_the_reply_to_a_signal_that_a_workflow_sent(db_url: 
         'rsw_sender',
         version=1,
         execution=perennial.Execution.SHARED,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=perennial.Retention.days(7),
     )
     async def _sender(ctx: perennial.AsyncWorkflowContext, data: Num) -> perennial.WorkflowResult[int]:

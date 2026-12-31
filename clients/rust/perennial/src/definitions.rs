@@ -211,7 +211,8 @@ pub enum OnStopRequest {
     LeaveToBody,
 }
 
-/// The latest end of a workflow run: a length from its start, or no deadline (named, so "none" is a choice).
+/// The latest end of the runs of a workflow version: a length from the due time of a run, or no deadline (named, so "none"
+/// is a choice). A definition gives it; a start takes only a length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunDeadline {
     After(Duration),
@@ -1976,8 +1977,10 @@ where
 macro_rules! workflow_call_options {
     ($name:ident < $($param:ident),* >) => {
         impl<$($param),*> $name<$($param),*> {
-            /// The run deadline of this run (no call: the version's deadline). Refused on schedules.
-            pub fn deadline(mut self, deadline: RunDeadline) -> $name<$($param),*> {
+            /// This run ends `DeadlinePassed` at this length after its due time (no call: the version's deadline). It takes
+            /// no `RunDeadline::NoDeadline`: only a definition can say that its runs have no deadline. Refused on
+            /// schedules.
+            pub fn deadline(mut self, deadline: Duration) -> $name<$($param),*> {
                 self.options.deadline = Some(deadline);
                 self
             }
@@ -2113,7 +2116,7 @@ pub struct DurableChildCall<In, T, E> {
     workflow_version: u16,
     input: In,
     encoded_input: EncodedInput,
-    deadline: Option<RunDeadline>,
+    deadline: Option<Duration>,
     priority: Option<u8>,
     /// The names that `among` gave.
     candidates: Option<Vec<&'static str>>,
@@ -2121,8 +2124,9 @@ pub struct DurableChildCall<In, T, E> {
 }
 
 impl<In, T, E> DurableChildCall<In, T, E> {
-    /// The run deadline of the child (no call: the version's deadline).
-    pub fn deadline(mut self, deadline: RunDeadline) -> DurableChildCall<In, T, E> {
+    /// The child ends `DeadlinePassed` at this length after its due time (no call: the version's deadline). Only a
+    /// definition can say that its runs have no deadline.
+    pub fn deadline(mut self, deadline: Duration) -> DurableChildCall<In, T, E> {
         self.deadline = Some(deadline);
         self
     }
@@ -2158,7 +2162,7 @@ pub struct GraphChildCall<In, T> {
     workflow_version: u16,
     input: In,
     encoded_input: EncodedInput,
-    deadline: Option<RunDeadline>,
+    deadline: Option<Duration>,
     priority: Option<u8>,
     /// The names that `among` gave.
     candidates: Option<Vec<&'static str>>,
@@ -2166,8 +2170,9 @@ pub struct GraphChildCall<In, T> {
 }
 
 impl<In, T> GraphChildCall<In, T> {
-    /// The run deadline of the child (no call: the version's deadline).
-    pub fn deadline(mut self, deadline: RunDeadline) -> GraphChildCall<In, T> {
+    /// The child ends `DeadlinePassed` at this length after its due time (no call: the version's deadline). Only a
+    /// definition can say that its runs have no deadline.
+    pub fn deadline(mut self, deadline: Duration) -> GraphChildCall<In, T> {
         self.deadline = Some(deadline);
         self
     }
@@ -4214,7 +4219,7 @@ mod tests {
     #[test]
     fn a_workflow_call_holds_its_options() {
         let call = DurableFunctionCall::<Order, (), Declined>::new("order", 2, order())
-            .deadline(RunDeadline::After(Duration::from_secs(30)))
+            .deadline(Duration::from_secs(30))
             .priority(9)
             .retention(Retention::forever());
         assert_eq!(
@@ -4222,7 +4227,7 @@ mod tests {
             ("order", 2)
         );
         assert!(
-            matches!(call.options().deadline, Some(RunDeadline::After(length)) if length == Duration::from_secs(30))
+            matches!(call.options().deadline, Some(length) if length == Duration::from_secs(30))
         );
         assert_eq!(call.options().priority, Some(9));
         let parts = crate::sealed::StartCallData::start_parts(&call);
@@ -4239,7 +4244,7 @@ mod tests {
         assert_eq!(target.kind, ScheduleTargetKind::Task);
         assert_eq!(target.forbidden_options, vec!["delay", "priority"]);
         let workflow =
-            GraphCall::<Order, ()>::new("nightly", 3, order()).deadline(RunDeadline::NoDeadline);
+            GraphCall::<Order, ()>::new("nightly", 3, order()).deadline(Duration::from_secs(60));
         let target = crate::sealed::ScheduleTargetSource::schedule_target(&workflow);
         assert_eq!(
             (target.kind, target.workflow_version),

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 
-import { defineDurableFunction, Definitions, defineSignal, defineTask, Duration, h, implement, ok, TestRuntime, type WorkflowContext } from "../../perennial/src/index.ts";
+import { defineDurableFunction, Definitions, defineSignal, defineTask, Duration, h, implement, ok, TestRuntime, type WorkflowContext, RunDeadline } from "../../perennial/src/index.ts";
 import { assertDone, assertOk, requireQuarantine } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -14,7 +14,7 @@ const TEST_TIMEOUT_MS = 120_000;
 const FRACTION = Duration.microseconds(0.5);
 const work = defineTask({ name: "refused_calls_work", input: h.int(), output: h.none(), execution: "SHARED_ASYNC", timeout: Duration.seconds(10) });
 const go = defineSignal({ name: "refused_calls_go", payload: h.string(), bufferLimit: 1 });
-const child = defineDurableFunction({ name: "refused_calls_child", version: 1, execution: "SHARED_ASYNC", deadline: Duration.minutes(5), input: h.int(), output: h.none() });
+const child = defineDurableFunction({ name: "refused_calls_child", version: 1, execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(5)), input: h.int(), output: h.none() });
 
 /** An argument that the type of the call refuses, as a program with no type check gives it. */
 function untyped(argument: unknown): never {
@@ -43,7 +43,7 @@ const hides = defineDurableFunction({
   name: "refused_calls_hides",
   version: 1,
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   input: h.string(),
   output: h.string(),
   otherTargets: [work, child],

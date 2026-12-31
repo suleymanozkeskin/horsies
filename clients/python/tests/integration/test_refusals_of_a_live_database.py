@@ -63,7 +63,7 @@ async def _next_build(attempt: perennial.AsyncAttempt, value: str) -> perennial.
     'refusals_stages',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=DAY,
+    deadline=perennial.RunDeadline.after(DAY),
     retention=WEEK,
     signals=(_Go,),
     published=(FIRST, SECOND),

@@ -9,7 +9,7 @@ import path from "node:path";
 import { describe, test } from "bun:test";
 import { Client } from "pg";
 
-import { defineDatabaseStepTask, defineDurableFunction, Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry, type DurableRunRef, type TaskRunRef } from "../../perennial/src/index.ts";
+import { defineDatabaseStepTask, defineDurableFunction, Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry, type DurableRunRef, RunDeadline, type TaskRunRef } from "../../perennial/src/index.ts";
 import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -26,22 +26,22 @@ const SPIN = defineTask({ name: "spin", input: h.int(), output: h.int(), executi
 const CALL = defineTask({ name: "call_and_spin", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(100), retry: Retry.none(), retention: Retention.days(1) });
 const HOLD = defineTask({ name: "hold_the_loop", input: h.string(), output: h.none(), execution: "SHARED_ASYNC", timeout: Duration.seconds(60), retry: Retry.none(), retention: Retention.days(1) });
 const SHORT = defineTask({ name: "short", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(1), cancelGrace: Duration.milliseconds(500), retry: Retry.none(), retention: Retention.days(1) });
-const FLOW = defineDurableFunction({ name: "short_flow", version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), retention: Retention.days(1) });
+const FLOW = defineDurableFunction({ name: "short_flow", version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(5)), retention: Retention.days(1) });
 const BUSY = defineTask({ name: "busy_beside_a_step", input: h.string(), output: h.none(), execution: "SHARED_ASYNC", timeout: Duration.seconds(3), retry: Retry.none(), retention: Retention.days(1) });
 const STEP = defineDatabaseStepTask({ name: "step_beside_a_busy_body", input: h.string(), output: h.int(), timeout: Duration.seconds(1) });
-const STEP_FLOW = defineDurableFunction({ name: "flow_beside_a_busy_body", version: 1, input: h.string(), output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(2), retention: Retention.days(1) });
+const STEP_FLOW = defineDurableFunction({ name: "flow_beside_a_busy_body", version: 1, input: h.string(), output: h.int(), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(2)), retention: Retention.days(1) });
 
 const SCRIPT = [
   `import { existsSync, statSync, writeFileSync } from "node:fs";`,
-  `import { defineDatabaseStepTask, defineDurableFunction, Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
+  `import { defineDatabaseStepTask, defineDurableFunction, Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry, RunDeadline } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
   `const spin = defineTask({ name: "spin", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(60), retry: Retry.none(), retention: Retention.days(1) });`,
   `const call = defineTask({ name: "call_and_spin", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(100), retry: Retry.none(), retention: Retention.days(1) });`,
   `const hold = defineTask({ name: "hold_the_loop", input: h.string(), output: h.none(), execution: "SHARED_ASYNC", timeout: Duration.seconds(60), retry: Retry.none(), retention: Retention.days(1) });`,
   `const short = defineTask({ name: "short", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(1), cancelGrace: Duration.milliseconds(500), retry: Retry.none(), retention: Retention.days(1) });`,
-  `const flow = defineDurableFunction({ name: "short_flow", version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), retention: Retention.days(1) });`,
+  `const flow = defineDurableFunction({ name: "short_flow", version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(5)), retention: Retention.days(1) });`,
   `const busy = defineTask({ name: "busy_beside_a_step", input: h.string(), output: h.none(), execution: "SHARED_ASYNC", timeout: Duration.seconds(3), retry: Retry.none(), retention: Retention.days(1) });`,
   `const step = defineDatabaseStepTask({ name: "step_beside_a_busy_body", input: h.string(), output: h.int(), timeout: Duration.seconds(1) });`,
-  `const stepFlow = defineDurableFunction({ name: "flow_beside_a_busy_body", version: 1, input: h.string(), output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(2), retention: Retention.days(1) });`,
+  `const stepFlow = defineDurableFunction({ name: "flow_beside_a_busy_body", version: 1, input: h.string(), output: h.int(), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(2)), retention: Retention.days(1) });`,
   `const spinFor = (milliseconds) => { const until = performance.now() + milliseconds; while (performance.now() < until) { /* hold the loop */ } };`,
   // A spin holds the event loop for 6 ms and a hold for 3.5 s: both are below the block limit of 5 s. All spins together take
   // more than the limit.

@@ -130,7 +130,7 @@ def _durable(
         name,
         version=version,
         execution=perennial.Execution.SHARED,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=WEEK,
         signals=signals,
         max_steps_per_segment=max_steps_per_segment,
@@ -151,7 +151,7 @@ def _graph(name: str, *, version: int) -> perennial.Graph[Num, int]:
         name,
         version=version,
         execution=perennial.Execution.SHARED,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=WEEK,
         check_inputs=(Num(1),),
     )(build)

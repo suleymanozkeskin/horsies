@@ -55,14 +55,14 @@ def program(mode: Mode) -> Program:
 
     if mode.blocking:
 
-        @perennial.durable_function('closing_timer_flow', version=1, execution=execution, deadline=None)
+        @perennial.durable_function('closing_timer_flow', version=1, execution=execution, deadline=perennial.RunDeadline.NO_DEADLINE)
         def timer_flow(ctx: perennial.WorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
             ctx.sleep(TIMER)
             return perennial.Ok(Done(stage='timer', label=value.label))
 
     else:
 
-        @perennial.durable_function('closing_timer_flow', version=1, execution=execution, deadline=None)
+        @perennial.durable_function('closing_timer_flow', version=1, execution=execution, deadline=perennial.RunDeadline.NO_DEADLINE)
         async def timer_flow(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
             await ctx.sleep(TIMER)
             return perennial.Ok(Done(stage='timer', label=value.label))

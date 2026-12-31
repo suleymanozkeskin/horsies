@@ -2329,7 +2329,7 @@ def _l36_diamond_nodes(
     'fault_l36_diamond_promote_async',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=15),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=15)),
     check_inputs=(_L36_CHECK_INPUT,),
 )
 def fault_l36_diamond_promote_async(g: perennial.GraphBuilder, value: L36DiamondInput) -> perennial.GraphEnd[str]:
@@ -2340,7 +2340,7 @@ def fault_l36_diamond_promote_async(g: perennial.GraphBuilder, value: L36Diamond
     'fault_l36_diamond_promote_thread',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=15),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=15)),
     check_inputs=(_L36_CHECK_INPUT,),
 )
 def fault_l36_diamond_promote_thread(g: perennial.GraphBuilder, value: L36DiamondInput) -> perennial.GraphEnd[str]:
@@ -2351,7 +2351,7 @@ def fault_l36_diamond_promote_thread(g: perennial.GraphBuilder, value: L36Diamon
     'fault_l36_diamond_isolated_step',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=15),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=15)),
     check_inputs=(
         L36DiamondInput(run_id='check', wf_label='check', step_a_gate='', step_b_gate='b_go', step_c_gate='c_go'),
     ),
@@ -2412,7 +2412,7 @@ L4_DIAMOND_DEADLINE: Final = timedelta(minutes=30)
     'fault_l4_diamond',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=L4_DIAMOND_DEADLINE,
+    deadline=perennial.RunDeadline.after(L4_DIAMOND_DEADLINE),
     check_inputs=(_L4_CHECK_INPUT,),
 )
 def fault_l4_diamond(g: perennial.GraphBuilder, value: L4DiamondInput) -> perennial.GraphEnd[str]:

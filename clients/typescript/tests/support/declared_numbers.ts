@@ -12,6 +12,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunDeadline,
   RunLimit,
   Schedule,
   ScheduleSet,
@@ -79,7 +80,7 @@ function durableWith(name: string, options: Partial<Parameters<typeof defineDura
     output: h.int(),
     execution: "SHARED_ASYNC",
     queue: QUEUE,
-    deadline: Duration.minutes(5),
+    deadline: RunDeadline.after(Duration.minutes(5)),
     retention: Retention.days(7),
     ...options,
   } as Parameters<typeof defineDurableFunction>[0]);

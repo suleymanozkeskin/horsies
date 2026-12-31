@@ -435,7 +435,7 @@ def compile_app_definitions(
             'execution_mode': wf_impl._execution.kind.value,
             'run_limit': _run_limit_binding(wf_impl._run_limit),
             'retention': _retention_dict(wf_impl._retention) if isinstance(wf_impl._retention, Retention) else None,
-            'run_deadline_us': None if wf_impl._deadline is None else td_us(wf_impl._deadline),
+            'run_deadline_us': None if wf_impl._deadline._length is None else td_us(wf_impl._deadline._length),
             'form': form,
             'run_hooks': [_hook_target_dict(h) for h in wf_impl._end_hooks],
             'step_definitions': [_wait_target_dict(w) for w in wf_impl._other_targets],

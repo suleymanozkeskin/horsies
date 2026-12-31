@@ -14,6 +14,7 @@ import {
   ok,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
   StoredValueLimit,
 } from "../../../../perennial/src/index.ts";
@@ -97,7 +98,7 @@ export function program(mode: Mode): Program {
     input: h.object({ item: h.string(), plan: h.enumOf(["normal", "held", "ends_unasked"]) }),
     output: h.object({ item: h.string() }),
     execution,
-    deadline: SELLER_DEADLINE,
+    deadline: RunDeadline.after(SELLER_DEADLINE),
     retention: RETENTION,
     signals: [Quote],
   });
@@ -109,7 +110,7 @@ export function program(mode: Mode): Program {
     output: h.object({ item: h.string(), cents: h.int() }),
     errors: [NoOffer],
     execution,
-    deadline: SELLER_DEADLINE,
+    deadline: RunDeadline.after(SELLER_DEADLINE),
     retention: RETENTION,
     otherTargets: [seller],
   });
@@ -121,7 +122,7 @@ export function program(mode: Mode): Program {
     output: h.object({ item: h.string(), cents: h.int() }),
     errors: [NoOffer],
     execution,
-    deadline: SELLER_DEADLINE,
+    deadline: RunDeadline.after(SELLER_DEADLINE),
     retention: RETENTION,
     otherTargets: [seller],
   });
