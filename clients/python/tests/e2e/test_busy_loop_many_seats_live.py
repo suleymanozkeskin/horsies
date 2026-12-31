@@ -77,12 +77,20 @@ async def test_a_child_with_many_seats_runs_the_body_of_every_run_that_starts_wh
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    'holder',
-    [apps.hold_the_loop, apps.hold_the_interpreter],
-    ids=['holds_the_loop', 'holds_the_interpreter'],
+    ('holder', 'waiting'),
+    [
+        (apps.hold_the_loop, 5),
+        # One run leaves threads of the child free, so its timer goes on. Many runs leave none.
+        (apps.hold_the_interpreter, 1),
+        (apps.hold_the_interpreter, 20),
+    ],
+    ids=['holds_the_loop', 'holds_the_interpreter', 'holds_the_interpreter_for_many'],
 )
 async def test_a_body_that_waits_for_a_busy_loop_does_not_time_out_before_it_begins(
-    db_url: str, tmp_path: pathlib.Path, holder: perennial.Task[str, None, Never]
+    db_url: str,
+    tmp_path: pathlib.Path,
+    holder: perennial.Task[str, None, Never],
+    waiting: int,
 ) -> None:
     async with (
         running_worker('tests.e2e.busy_loop_apps:many_seats_app', db_url),
@@ -95,15 +103,15 @@ async def test_a_body_that_waits_for_a_busy_loop_does_not_time_out_before_it_beg
             lambda: _written(marker), seconds=30, what='the first body holds the loop'
         )
         # The loop is held for longer than the timeout and the cancel grace of these runs.
-        runs = [await sent(app, apps.short, number) for number in range(5)]
+        runs = [await sent(app, apps.short, number) for number in range(waiting)]
         ends = [await app.wait(run, max_wait=timedelta(seconds=30)) for run in runs]
         attempts = [await app.attempts(run) for run in runs]
         _ = await app.wait(held, max_wait=timedelta(seconds=30))
-    assert ends == [perennial.Completed(number) for number in range(5)], ends
+    assert ends == [perennial.Completed(number) for number in range(waiting)], ends
     assert [
         len(found.value) if isinstance(found, perennial.Found) else found
         for found in attempts
-    ] == [1] * 5
+    ] == [1] * waiting
 
 
 @pytest.mark.e2e
