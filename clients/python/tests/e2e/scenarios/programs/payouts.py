@@ -95,7 +95,7 @@ def program(mode: Mode) -> Program:
             return perennial.Ok(Done(stage='close', label=value.label))
 
     @perennial.graph(
-        'ctl02_child_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'ctl02_child_graph', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(Label(label='check'),),
     )
     def child_graph(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[Done]:
@@ -105,7 +105,7 @@ def program(mode: Mode) -> Program:
 
     if mode.blocking:
 
-        @perennial.durable_function('ctl02_child_durable', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('ctl02_child_durable', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         def child_durable(ctx: perennial.WorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
             match ctx.run_step(payout, value):
                 case perennial.Completed():
@@ -118,7 +118,7 @@ def program(mode: Mode) -> Program:
                 case perennial.NotCompleted() as failure:
                     return failure
 
-        @perennial.durable_function('ctl02_batch', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('ctl02_batch', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         def batch(ctx: perennial.WorkflowContext, value: PlanIn) -> perennial.WorkflowResult[Paid, Any]:
             cancel_input = Label(label=child_label(value.label, 'cancel'))
             keep_input = Label(label=child_label(value.label, 'keep'))
@@ -172,7 +172,7 @@ def program(mode: Mode) -> Program:
 
     else:
 
-        @perennial.durable_function('ctl02_child_durable', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('ctl02_child_durable', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         async def child_durable(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
             match await ctx.run_step(payout, value):
                 case perennial.Completed():
@@ -185,7 +185,7 @@ def program(mode: Mode) -> Program:
                 case perennial.NotCompleted() as failure:
                     return failure
 
-        @perennial.durable_function('ctl02_batch', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('ctl02_batch', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
         async def batch(ctx: perennial.AsyncWorkflowContext, value: PlanIn) -> perennial.WorkflowResult[Paid, Any]:
             cancel_input = Label(label=child_label(value.label, 'cancel'))
             keep_input = Label(label=child_label(value.label, 'keep'))

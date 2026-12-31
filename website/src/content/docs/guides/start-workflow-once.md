@@ -63,7 +63,7 @@ async def send_welcome(attempt: AsyncAttempt, input: WelcomeInput) -> TaskResult
     "onboard_customer",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     check_inputs=(Customer(customer_id="c-1", email="ada@example.test"),),
 )
 def onboard_customer(g: GraphBuilder, input: Customer) -> GraphEnd[str]:

@@ -44,6 +44,7 @@ use perennial_core_store::broker::claims::{
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::NoticeDrain;
 use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::test_support::TestDatabase;
 
 /// The recovery config of the live test that found the long wait: a claim
@@ -175,7 +176,7 @@ async fn scene_with_a_begun_attempt(recovery: &RecoveryConfig, lost: LostWorker)
 /// The registered worker `worker_id` claims and begins `run`.
 async fn begin_the_run_on(database: &TestDatabase, pool: &CorePool, worker_id: i32, run: Uuid) {
     let request = ClaimAttemptsRequest {
-        worker_id,
+        registration: registration_of(pool, worker_id).await,
         routes: vec![attempt_route_of(database, run).await],
         limit: ClaimLimit::from_constant(1),
         lease: LOST_WORKER_CLAIM_LEASE,

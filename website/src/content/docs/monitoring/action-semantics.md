@@ -57,6 +57,7 @@ A refusal has one status and one closed code. A refusal of the call has the code
 | 400 | `INVALID_INPUT` | The path, the query or the body is not valid. |
 | 403 | `NOT_AUTHORIZED` | Commands are off for this deployment, or your access rule refused. |
 | 403 | `INTENT_HEADER_MISSING` | The intent header is missing. |
+| 503 | `ACCESS_RULE_FAILED` | The access rule of your app could not decide who asks. The log has the cause. |
 | 421 | `HOST_NOT_SERVED` | The web UI is open to every caller under its host names, and the request names another host. |
 | 404 | `ROUTE_NOT_FOUND` | No route has this path. |
 | 404 | `QUEUE_NOT_REGISTERED`, `SCHEDULE_NOT_REGISTERED`, `RUN_LIMIT_NOT_REGISTERED`, `WORKER_NOT_FOUND` | The queue, the schedule, the run limit or the worker does not exist. |

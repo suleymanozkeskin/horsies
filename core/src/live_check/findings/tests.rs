@@ -2473,7 +2473,10 @@ async fn waiting_task_runs_of_a_task_that_another_live_worker_has_are_no_finding
         .expect("stop the last registrant");
 
     let bound = Duration::from_secs(30);
-    let done = do_registry_duty(&mut client, bound, fx.ids.worker_id, &request, None)
+    let registration =
+        perennial_core_store::test_support::registries::registration_on(&client, fx.ids.worker_id)
+            .await;
+    let done = do_registry_duty(&mut client, bound, registration, &request, None)
         .await
         .expect("the refresh of the worker that serves on");
 

@@ -624,8 +624,8 @@ export interface TransientError<C extends TransientCode = TransientCode>
 /** The call is valid, and the deployment is not ready for it. Nothing was written. `C`: the codes of this call. */
 export interface DeployError<C extends DeployCode = DeployCode>
   extends ReasonShape<"DEPLOY_ERROR", C, "AFTER_DEPLOYMENT_CHANGE"> {}
-/** An argument failed the check at the boundary. Nothing was written. `field` names the argument. `C`: the codes of
- * this call. */
+/** An argument failed the check at the boundary, or a clock gave no time for a run id (`ID_GENERATION_FAILED`: correct the
+ * clock). Nothing was written. `field` names the argument. `C`: the codes of this call. */
 export interface InvalidCall<C extends InvalidCallCode = InvalidCallCode>
   extends ReasonShape<"INVALID_CALL", C, "AFTER_CALL_CHANGE"> {
   /** The argument that failed (absent: a local check that names no argument). */
@@ -673,8 +673,8 @@ export type WhyUnknown = ReplyLost | RepeatRefusedFirstMayArrive | RepeatRefused
 /** The lost reply of a command, a schedule create or a schedule fire: the same call again is safe, and its answer says
  * which state it found. `app.repeat` does not take the `MAYBE_…`. */
 export type LostReplyReadsTheState = LostReply<"SAME_CALL_READS_THE_STATE">;
-/** Only from `app.repeat` and `app.heldAnswer`: retention removed the record of the first call, so no call can tell
- * whether it committed. Reconcile by `runIds`, the ids that the call may have made (empty: a call that names no run;
+/** Retention removed the record of the first call, so no call can tell whether it committed. From `app.repeat`,
+ * `app.heldAnswer` and a repeated command. Reconcile by `runIds`, the ids that the call may have made (empty: a call that names no run;
  * read the target of `subject`). */
 export interface OutcomeUnknowable extends FlatReason<"OUTCOME_UNKNOWABLE", "RECONCILE_BY_IDS"> {
   readonly runIds: readonly (TaskRunId | WorkflowRunId)[];
@@ -4079,6 +4079,18 @@ export type PlaceReuseDelayApi = {
    * above 0. */
   fromEnd(delay: Duration): PlaceReuseDelay;
 };
+/** The latest end of the runs of a workflow version: `RunDeadline.after(length)` or `RunDeadline.NO_DEADLINE`. A definition
+ * gives it. A start takes only a length, or nothing for the deadline of the version. */
+export interface RunDeadline {
+  readonly [brand]: "RunDeadline";
+}
+export type RunDeadlineApi = {
+  /** The runs have no deadline. A workflow with a `WAIT` run limit cannot have it. */
+  readonly NO_DEADLINE: RunDeadline;
+  /** A run ends `DEADLINE_PASSED` at this length after its due time. */
+  after(length: Duration): RunDeadline;
+};
+
 /** A bound on the open runs that name this limit. `initialMaxOpen` (1 to 10,000) is the first value only; the live
  * value is in the database. `placeReuseDelay`: a place is free again at the end of the run, and not before this
  * delay passed (absent: at the end of the run). */
@@ -6254,6 +6266,12 @@ export interface Feed {
  * with `allowCommands: true`. */
 export type WebAccessLevel = "NO_ACCESS" | "VIEW" | "VIEW_AND_COMMAND";
 
+/** The rule of `WebAccess.checkedBy` could not decide, for example because a session store is down: `err({ cause })`. The
+ * caller gets 503 `ACCESS_RULE_FAILED`. The log gets `cause` once, and the caller never. */
+export interface AccessRuleFailed {
+  readonly cause: string;
+}
+
 /** One request of the web UI, for the rule of `WebAccess.checkedBy`. */
 export interface WebAccessRequest {
   readonly method: string;
@@ -6269,10 +6287,11 @@ export interface WebAccess {
   readonly [brand]: "WebAccess";
 }
 export type WebAccessApi = {
-  /** `rule` answers for each read and each command. When it throws, the caller gets nothing. A rule that gives `VIEW` must
-   * read a credential that another site cannot send (a cookie, a token); a rule that reads none must check the header
+  /** `rule` answers for each read and each command: `ok(level)`, or `err({ cause })` when it cannot decide. The caller of a
+   * failed rule gets 503 and no fact of a run. An error that the rule throws is a defect: `handle` rejects with it, and the
+   * caller gets nothing. A rule that gives `VIEW` must read a credential that another site cannot send (a cookie, a token); a rule that reads none must check the header
    * `host`, as `openToEveryCaller` does. */
-  checkedBy(rule: (request: WebAccessRequest) => Promise<WebAccessLevel>): WebAccess;
+  checkedBy(rule: (request: WebAccessRequest) => Promise<Ok<WebAccessLevel> | Err<AccessRuleFailed>>): WebAccess;
   /** Each caller that reaches the server reads every run, and gives commands with `allowCommands: true`: for a server that
    * checks its callers itself, or that only trusted callers reach. `hosts`: the names under which the page is served, such as
    * `localhost`, with no port; a request to another host gets 421. */
@@ -9383,7 +9402,7 @@ export type defineDatabaseStepTaskApi = {
 };
 export type defineDurableFunctionApi = {
   /** Declares a durable function. Required: `name`, `version` (1 to 32,767), `input`, `output`, `execution`, `deadline`
- * (`null`: none, a written choice; a `WAIT` run limit needs a finite one). A workflow has no cancel grace: the cleanup
+ * (a `WAIT` run limit needs a finite one). A workflow has no cancel grace: the cleanup
  * time belongs on the tasks that do the work. `maxStepsPerSegment`: 1 to 10,000 (default 1,000). `otherTargets`: the
  * definitions that the check cannot see at a call. They are the definition of each run that the body reads (`ctx.state`,
  * `ctx.published`) or waits on (`ChangeOf`), and each task or workflow that the body calls through a helper or by a
@@ -9396,7 +9415,7 @@ export type defineDurableFunctionApi = {
   readonly output: Schema<O>;
   readonly errors?: readonly X[] | undefined;
   readonly execution: ExecutionKind;
-  readonly deadline: Duration | null;
+  readonly deadline: RunDeadline;
   readonly queue?: Queue | undefined;
   readonly retention?: Retention | undefined;
   readonly signals?: readonly AnySignal[] | undefined;
@@ -9421,7 +9440,7 @@ export type defineGraphApi = {
   readonly input: Schema<I>;
   readonly output: Schema<O>;
   readonly execution: ExecutionKind;
-  readonly deadline: Duration | null;
+  readonly deadline: RunDeadline;
   readonly queue?: Queue | undefined;
   readonly retention?: Retention | undefined;
   readonly signals?: readonly SignalDefinition<string, unknown, never>[] | undefined;

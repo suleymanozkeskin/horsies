@@ -753,7 +753,7 @@ fn handler_of_localhost() -> WebHandler {
     WebHandler::new(Arc::new(client), config)
 }
 
-/// The page, a read and a command: a foreign host gets none of them.
+/// A read, the metrics and a command: a foreign host gets none of them.
 #[tokio::test]
 async fn a_request_with_a_foreign_host_or_with_none_is_421_on_every_route() {
     if !OWN_PROCESS.runs_here() {
@@ -764,8 +764,9 @@ async fn a_request_with_a_foreign_host_or_with_none_is_421_on_every_route() {
 
     for host in [Some("rebind.attacker.example:8000"), None] {
         for (request, grant) in [
-            (get_request("/"), PUBLIC),
+            (get_request("/api/nothing"), PUBLIC),
             (get_request("/api/tasks"), ALLOWED),
+            (get_request("/metrics"), ALLOWED),
             (post_request(command, true, "{}"), BOTH),
         ] {
             let path = request.path.clone();
@@ -778,6 +779,39 @@ async fn a_request_with_a_foreign_host_or_with_none_is_421_on_every_route() {
             assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "{path} {host:?}");
             assert_eq!(body["code"], "HOST_NOT_SERVED", "{path} {host:?}");
         }
+    }
+}
+
+/// The page itself: a person reads why, and the answer repeats nothing of the request.
+#[tokio::test]
+async fn the_page_under_a_foreign_host_is_a_421_that_a_person_can_read() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let handler = handler_of_localhost();
+    for path in ["/", "/tasks", "/assets/index.js"] {
+        let request = RequestParts {
+            host: Some("rebind.attacker.example:8000".to_owned()),
+            ..get_request(path)
+        };
+        let parts = handler.handle(request, PUBLIC).await;
+
+        assert_eq!(parts.status, StatusCode::MISDIRECTED_REQUEST, "{path}");
+        assert_eq!(
+            header_texts(&parts, &http::header::CONTENT_TYPE),
+            ["text/html; charset=utf-8"]
+        );
+        let page = std::str::from_utf8(&parts.body).expect("text");
+        for word in [
+            "HOST_NOT_SERVED",
+            "open_to_every_caller",
+            "openToEveryCaller",
+        ] {
+            assert!(page.contains(word), "{word}");
+        }
+        assert!(!page.contains("attacker") && !page.contains("localhost"));
+        let policy = header_texts(&parts, &http::header::CONTENT_SECURITY_POLICY);
+        assert_eq!(policy.len(), 1, "{policy:?}");
     }
 }
 
@@ -887,4 +921,31 @@ async fn the_page_names_its_scripts_and_holds_none() {
     let (nonce, _after) = nonce.split_once('\'').expect("the end of the nonce");
     let config = format!("&quot;styleNonce&quot;: &quot;{nonce}&quot;");
     assert!(page.contains(&config), "{page}");
+}
+
+/// The access rule of the app could not decide: the log has the cause once, and the answer has
+/// the headers of every answer and not the cause.
+#[tokio::test]
+async fn a_failed_rule_is_logged_once_and_its_cause_is_not_in_the_answer() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    const CAUSE: &str = "the session store is down";
+    let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
+    let capture = perennial_core_store::test_support::LogCapture::new();
+    let parts = {
+        let _capturing = capture.set_default();
+        handler.answer_to_a_failed_rule(CAUSE.to_owned()).await
+    };
+
+    assert_eq!(parts.status, StatusCode::SERVICE_UNAVAILABLE);
+    let body: serde_json::Value = serde_json::from_slice(&parts.body).expect("JSON");
+    assert_eq!(body["code"], "ACCESS_RULE_FAILED");
+    assert!(!body.to_string().contains(CAUSE), "{body}");
+    let no_store = header_texts(&parts, &http::header::CACHE_CONTROL);
+    assert_eq!(no_store, ["no-store"]);
+    let events = capture.events();
+    let causes = events.iter().filter_map(|event| event.field("cause"));
+    let logged = causes.filter(|cause| cause.contains(CAUSE)).count();
+    assert_eq!(logged, 1);
 }

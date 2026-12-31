@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { Definitions, Perennial, WebAccess } from "../../perennial/src/index.ts";
-import type { WebAccessLevel, WebAccessRequest, WebUi } from "../../perennial/src/index.ts";
+import { Definitions, Perennial, WebAccess, err, ok } from "../../perennial/src/index.ts";
+import type { Ok, WebAccessLevel, WebAccessRequest, WebUi } from "../../perennial/src/index.ts";
 import { headersByLowerName } from "../../perennial/src/engine/web_access.ts";
 
 const COMMAND = "/api/queues/reports/pause";
@@ -21,13 +21,21 @@ function ops() {
   return created.value.ops;
 }
 
-/** The status and the code of the answer; the code of an answer that is no refusal is empty. */
+/** The status and the code of the answer: no text for a 200, and "a page" for a refusal that a person reads. */
 async function call(web: WebUi, method: string, path: string, headers: Readonly<Record<string, string>> = {}) {
   const answer = await web.handle({ method, path, headers: new Map(Object.entries(headers)), body: new TextEncoder().encode("{}") });
-  // SAFETY: each refusal of the core is a JSON object with a `code`.
-  const code = answer.status === 200 ? "" : (JSON.parse(new TextDecoder().decode(answer.body)) as { readonly code: string }).code;
+  const text = new TextDecoder().decode(answer.body);
 
-  return [answer.status, code];
+  if (answer.status === 200) {
+    return [answer.status, ""];
+  }
+
+  if (text.startsWith("<!doctype html>")) {
+    return [answer.status, "a page"];
+  }
+
+  // SAFETY: each other refusal of the core is a JSON object with a `code`.
+  return [answer.status, (JSON.parse(text) as { readonly code: string }).code];
 }
 
 describe("an open mount", () => {
@@ -39,8 +47,8 @@ describe("an open mount", () => {
     assert.deepEqual(await call(web, "POST", COMMAND, LOCALHOST), [403, "INTENT_HEADER_MISSING"]);
 
     for (const foreign of [{ host: "rebind.attacker.example:8000" }, { ...LOCALHOST, host: "rebind.attacker.example" }, {}]) {
-      for (const [method, path] of [["GET", "/"], ["GET", "/api/tasks"], ["POST", COMMAND]] as const) {
-        assert.deepEqual(await call(web, method, path, foreign), [421, "HOST_NOT_SERVED"], `${path} ${JSON.stringify(foreign)}`);
+      for (const [method, path, code] of [["GET", "/", "a page"], ["GET", "/api/tasks", "HOST_NOT_SERVED"], ["POST", COMMAND, "HOST_NOT_SERVED"]] as const) {
+        assert.deepEqual(await call(web, method, path, foreign), [421, code], `${path} ${JSON.stringify(foreign)}`);
       }
     }
   });
@@ -64,7 +72,7 @@ describe("a rule", () => {
     ["VIEW_AND_COMMAND", true, "INTENT_HEADER_MISSING"],
   ] as const) {
     it(`that answers ${level} with allowCommands ${String(allowCommands)} gives a command ${code}`, async () => {
-      const web = ops().webUi({ access: WebAccess.checkedBy(async () => level), allowCommands });
+      const web = ops().webUi({ access: WebAccess.checkedBy(async () => ok(level)), allowCommands });
 
       assert.deepEqual(await call(web, "POST", COMMAND), [403, code]);
     });
@@ -76,7 +84,7 @@ describe("a rule", () => {
     const access = WebAccess.checkedBy(async (request) => {
       asked.push(request);
 
-      return "NO_ACCESS";
+      return ok("NO_ACCESS");
     });
 
     const web = ops().webUi({ access, allowCommands: true });
@@ -91,12 +99,30 @@ describe("a rule", () => {
     const failing = WebAccess.checkedBy(async () => {
       throw new Error("the session store is down");
     });
-    // SAFETY: a program with no type check can answer any value.
-
-    const boolean = WebAccess.checkedBy(async () => true as unknown as WebAccessLevel);
 
     await assert.rejects(call(ops().webUi({ access: failing, allowCommands: true }), "GET", "/api/tasks"), /the session store is down/);
-    await assert.rejects(call(ops().webUi({ access: boolean, allowCommands: true }), "GET", "/api/tasks"), /answered true, which is no WebAccessLevel/);
+
+    for (const answer of [true, "VIEW", undefined, null, ok(true)]) {
+      // SAFETY: a program with no type check can answer any value.
+      const other = WebAccess.checkedBy(async () => answer as unknown as Ok<WebAccessLevel>);
+
+      await assert.rejects(call(ops().webUi({ access: other, allowCommands: true }), "GET", "/api/tasks"), /it answers ok\(level\) or err/);
+    }
+  });
+
+  it("that fails answers 503 on each guarded route and keeps its cause from the caller", async () => {
+    const access = WebAccess.checkedBy(async () => err({ cause: "the session store is down" }));
+    const web = ops().webUi({ access, allowCommands: true });
+
+    assert.deepEqual(await call(web, "GET", "/"), [200, ""], "the page asks no rule");
+
+    for (const [method, path] of [["GET", "/api/meta"], ["GET", "/api/tasks"], ["GET", "/metrics"], ["POST", COMMAND]] as const) {
+      assert.deepEqual(await call(web, method, path), [503, "ACCESS_RULE_FAILED"], path);
+    }
+
+    const answer = await web.handle({ method: "GET", path: "/api/tasks", headers: new Map(), body: new Uint8Array(0) });
+
+    assert.doesNotMatch(new TextDecoder().decode(answer.body), /session store/);
   });
 });
 
@@ -125,7 +151,7 @@ describe("a value of a program with no type check", () => {
   for (const rule of [undefined, null, "VIEW"]) {
     it(`is refused as a rule: ${String(rule)}`, () => {
       // SAFETY: a program with no type check can give any value.
-      assert.throws(() => WebAccess.checkedBy(rule as unknown as () => Promise<WebAccessLevel>), /it is an async function/);
+      assert.throws(() => WebAccess.checkedBy(rule as unknown as () => Promise<Ok<WebAccessLevel>>), /it is an async function/);
     });
   }
 

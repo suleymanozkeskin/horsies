@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import { CommandButton, CommandField, Effect } from '@/components/views/command-button';
 import { ViewSwitch } from '@/components/views/view-switch';
 import { useMeta } from '@/hooks/use-meta';
+import { commandAccess, whenTaken, type CommandAccess } from '@/lib/command-access';
 import { pairedCommandId } from '@/lib/command-id';
 import { sendPair } from '@/lib/command-result';
 import { statusLabel } from '@/lib/status-utils';
@@ -16,12 +17,12 @@ import type { CommandAnswer, WorkflowCommand, WorkflowDetail, WorkflowRun } from
 
 const REFRESH_KEYS = ['workflow', 'workflows', 'quarantines'] as const;
 
-function Unblock({ run, quarantineId, enabled }: { run: WorkflowRun; quarantineId: number; enabled: boolean }): ReactNode {
+function Unblock({ run, quarantineId, access }: { run: WorkflowRun; quarantineId: number; access: CommandAccess }): ReactNode {
   return (
     <CommandButton
       label="Unblock"
       hint="Lift this quarantine after its cause is fixed. The run goes on where it stood."
-      enabled={enabled}
+      access={access}
       isMain
       subject={run.workflow_name}
       title={`Unblock ${run.workflow_name}`}
@@ -65,7 +66,7 @@ function MoveEffects({ run, unblocks }: { run: WorkflowRun; unblocks: boolean })
   );
 }
 
-function MoveToVersion({ run, enabled, canUnblock }: { run: WorkflowRun; enabled: boolean; canUnblock: boolean }): ReactNode {
+function MoveToVersion({ run, access, canUnblock }: { run: WorkflowRun; access: CommandAccess; canUnblock: boolean }): ReactNode {
   const [text, setText] = useState('');
   const [move, setMove] = useState<Move>('move and unblock');
   const target = versionOf(text);
@@ -89,7 +90,7 @@ function MoveToVersion({ run, enabled, canUnblock }: { run: WorkflowRun; enabled
     <CommandButton
       label="Move to version"
       hint={`The run goes on with the code of another version. It has version ${run.version} now.`}
-      enabled={enabled}
+      access={access}
       subject={run.workflow_name}
       title={`Move ${run.workflow_name} to a version`}
       effects={<MoveEffects run={run} unblocks={unblocks} />}
@@ -183,14 +184,14 @@ function EndEffects({ detail, end }: { detail: WorkflowDetail; end: 'cancelled' 
   );
 }
 
-function PauseOrResume({ run, allowed }: { run: WorkflowRun; allowed: (command: WorkflowCommand) => boolean }): ReactNode {
+function PauseOrResume({ run, accessOf }: { run: WorkflowRun; accessOf: (command: WorkflowCommand) => CommandAccess }): ReactNode {
   const { workflow_run_id: id, workflow_name: name } = run;
   return (
     <>
       <CommandButton
         label="Pause"
         hint="Nothing new starts; running work finishes."
-        enabled={allowed('PAUSE')}
+        access={accessOf('PAUSE')}
         subject={name}
         title={`Pause ${name}`}
         effects={
@@ -207,7 +208,7 @@ function PauseOrResume({ run, allowed }: { run: WorkflowRun; allowed: (command: 
       <CommandButton
         label="Resume"
         hint="Resume a paused run."
-        enabled={allowed('RESUME')}
+        access={accessOf('RESUME')}
         subject={name}
         title={`Resume ${name}`}
         effects={
@@ -230,18 +231,18 @@ function PauseOrResume({ run, allowed }: { run: WorkflowRun; allowed: (command: 
 export function RunCommands({ detail }: { detail: WorkflowDetail }): ReactNode {
   const { meta } = useMeta();
   const { run } = detail;
-  const canAct = meta?.actions === 'ENABLED' && meta.can_act;
-  const allowed = (command: WorkflowCommand): boolean => canAct && run.allowed_commands.includes(command);
+  const access = commandAccess(meta);
+  const accessOf = (command: WorkflowCommand): CommandAccess => whenTaken(run.allowed_commands.includes(command), access);
   const { workflow_run_id: id, workflow_name: name } = run;
   return (
     <>
-      {run.quarantine_id !== null && <Unblock run={run} quarantineId={run.quarantine_id} enabled={allowed('UNBLOCK')} />}
-      <MoveToVersion run={run} enabled={allowed('MOVE_TO_VERSION')} canUnblock={allowed('UNBLOCK')} />
-      <PauseOrResume run={run} allowed={allowed} />
+      {run.quarantine_id !== null && <Unblock run={run} quarantineId={run.quarantine_id} access={accessOf('UNBLOCK')} />}
+      <MoveToVersion run={run} access={accessOf('MOVE_TO_VERSION')} canUnblock={accessOf('UNBLOCK').kind === 'ALLOWED'} />
+      <PauseOrResume run={run} accessOf={accessOf} />
       <CommandButton
         label="Cancel"
         hint="End the run as cancelled. Steps that wait are stopped; running steps finish."
-        enabled={allowed('CANCEL')}
+        access={accessOf('CANCEL')}
         isFinal
         subject={name}
         title={`Cancel ${name}`}
@@ -254,7 +255,7 @@ export function RunCommands({ detail }: { detail: WorkflowDetail }): ReactNode {
       <CommandButton
         label="Fail"
         hint="End the run as failed. Steps that wait are stopped; running steps finish."
-        enabled={allowed('FAIL')}
+        access={accessOf('FAIL')}
         isFinal
         subject={name}
         title={`Fail ${name}`}

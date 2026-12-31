@@ -22,14 +22,14 @@ tags: [testing, test runtime, clock, crash, recovery]
 | `runtime.clock.now()` | The clock of the runtime. |
 | `runtime.crash_at(point)` | The next pass of the engine that reaches `point` dies as a process crash would. A fresh worker recovers. |
 | `runtime.lose_worker()` | Loses the worker with its claims. The next step recovers as a new worker. |
-| `runtime.lose_next_reply(call)` | The next call of that name commits and loses its reply. The library repeats the call inside itself, so the caller sees the committed answer. |
-| `runtime.lose_reply_until_give_up(call)` | The next call of that name commits and every reply is lost until `give_up_after` passes. The caller sees the `Maybe...` outcome. |
+| `runtime.lose_next_reply(call)` | The next call of that name commits and loses its reply. The library repeats the call inside itself, so the caller sees the committed answer. This holds for a call of the app of the runtime. A call of an attempt answers its lost reply form, and a call in your own transaction gives `CallerTransactionFailed`. |
+| `runtime.lose_reply_until_give_up(call)` | The next call of that name commits and every reply is lost until `give_up_after` passes. The caller sees the `Maybe...` outcome of a write, and the transient error of a read. |
 | `runtime.with_body(task, stand_in)` | Replaces the body of a task (or of a database step task) in this runtime. |
 | `async with runtime:` | Drops the test schema and closes the connections at the end of the block. `runtime.close()` does the same. |
 
 A fault that you arm must happen. When a crash point was never reached, when no call lost its reply, or when a second armed fault of the same kind took the place of one that had not happened, the end of the runtime raises a `PerennialDefect` that names the fault. Such a test would pass and prove nothing. A test that failed before the armed work keeps its own exception, and the fault is one line on stderr.
 
-`create` refuses a production schema (`TEST_DATABASE_IS_PRODUCTION`) and a test database that another live runtime holds (`TEST_DATABASE_IN_USE`).
+`create` refuses a production schema (`TEST_DATABASE_IS_PRODUCTION`) and a test database that another live runtime holds (`TEST_DATABASE_IN_USE`). The other runtime frees the database when it ends: wait for it, or give each parallel test run a database of its own.
 
 A jump over more than one due time is an outage of the fleet: nothing ran between, and the next step sees every time as passed. A jump of three hours over a wait of one hour and a run deadline of two hours ends the run by its deadline. To see each time answered in its turn, move the clock in parts and run the due items after each part.
 

@@ -106,7 +106,7 @@ def program(mode: Mode) -> Program:
     hold = gated_task('sig04_hold', 'hold', mode)
 
     @perennial.durable_function(
-        'sig04_seller', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Quote,)
+        'sig04_seller', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Quote,)
     )
     async def seller(ctx: perennial.AsyncWorkflowContext, value: SellerIn) -> perennial.WorkflowResult[Sold, Any]:
         item = Label(label=value.item)
@@ -134,7 +134,7 @@ def program(mode: Mode) -> Program:
                 return perennial.Ok(Sold(item=value.item))
 
     @perennial.durable_function(
-        'sig04_buyer', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(seller,)
+        'sig04_buyer', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), other_targets=(seller,)
     )
     async def buyer(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Offer, NoOffer]:
         match await ctx.start(seller, SellerIn(item=value.label, plan=Plan.NORMAL)):
@@ -154,7 +154,7 @@ def program(mode: Mode) -> Program:
                 return perennial.Err(NoOffer(item=value.label))
 
     @perennial.durable_function(
-        'sig04_buyer_or_start', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(seller,)
+        'sig04_buyer_or_start', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), other_targets=(seller,)
     )
     async def buyer_or_start(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Offer, NoOffer]:
         match await ctx.signal_or_start(

@@ -137,11 +137,7 @@ pub(crate) async fn release_left_wake_ups(worker: &Worker) -> Result<(), WorkerC
     let held_between_steps = HashSet::new();
     let _released = worker
         .coordinator
-        .release_unheld_wake_ups(
-            worker.booted_at,
-            &held_between_steps,
-            LostWorkCause::WorkerDied,
-        )
+        .release_unheld_wake_ups(&held_between_steps, LostWorkCause::WorkerDied)
         .await?;
     Ok(())
 }
@@ -195,7 +191,7 @@ mod tests {
         let none = PurgePassReport::default();
         let of_range = |range: RangePurgeOutcome| PurgePassReport {
             ranges: vec![range],
-            failures: Vec::new(),
+            ..PurgePassReport::default()
         };
         let held = of_range(RangePurgeOutcome::SealLockHeldByAnotherSession { range_id: 1 });
         let sealed = of_range(purged_range(SealOutcome::SealedPinned, 0));

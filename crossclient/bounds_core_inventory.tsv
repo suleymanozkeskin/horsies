@@ -5,6 +5,7 @@ clients/python/bridge/src/bridge/blocking.rs	SIGNAL_CHECK_SLICE	Duration	Duratio
 clients/python/bridge/src/bridge/completion_queue.rs	MAX_CALLS_IN_FLIGHT_PER_LOOP	usize	65_536	no
 clients/python/bridge/src/bridge/completion_queue.rs	MAX_DRAIN_BATCH	usize	4_096	no
 clients/python/bridge/src/bridge/completion_queue.rs	WAKE_READ_BYTES	usize	64	no
+clients/python/bridge/src/child.rs	FIRST_DUPLICATE_DESCRIPTOR	RawFd	libc::STDERR_FILENO + 1	no
 clients/python/bridge/src/encode/blocks.rs	BLOCK_BYTES	usize	1 << 20	no
 clients/python/bridge/src/encode/json_scan.rs	MAX_STORED_JSON_DEPTH	usize	300	no
 clients/python/bridge/src/encode/plan.rs	KIND_BOOL	u8	1 << 1	no
@@ -485,6 +486,7 @@ core/model/src/core/defaults.rs	QUEUE_NAME_MAX_BYTES	usize	255	no
 core/model/src/core/defaults.rs	RECORDED_VALUE_MAXIMUM	usize	1_048_576	no
 core/model/src/core/defaults.rs	REGISTRY_REFRESH_INTERVAL_SECS	u64	10	no
 core/model/src/core/defaults.rs	RELAY_BATCH	usize	64	no
+core/model/src/core/defaults.rs	RETENTION_CLOCK_TRUSTED_SECS	u64	3_600	no
 core/model/src/core/defaults.rs	SCHEDULE_REFUSAL_KEEP_DAYS	u16	30	no
 core/model/src/core/defaults.rs	SIGNAL_OR_START_TRIES	u32	8	no
 core/model/src/core/defaults.rs	STOP_STEPS_MAXIMUM	usize	1_000	no

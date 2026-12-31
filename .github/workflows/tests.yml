@@ -253,6 +253,7 @@ jobs:
           .github/scripts/test_repeated_code.py
           .github/scripts/test_release_job_graph.py
           .github/scripts/test_retry_release.py
+          .github/scripts/test_release_evidence_diff.py
           .github/scripts/test_landing_plan.py
           .github/scripts/test_core_crates.py
           .github/scripts/test_core_layout.py

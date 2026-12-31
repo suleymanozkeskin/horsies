@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use perennial::{
-    Client, CommandOutcome, PerennialError, Reason, ReasonCode, RunDeadline, RunningSteps,
-    StateChangeCause, StepFacts, StepKind, TaskRunFacts, TaskRunOpenCode, TaskRunRef, TaskRunState,
-    WaitAnswer, WaitError, WorkflowRunEvent, WorkflowRunStateCode,
+    Client, CommandOutcome, PerennialError, Reason, ReasonCode, RunningSteps, StateChangeCause,
+    StepFacts, StepKind, TaskRunFacts, TaskRunOpenCode, TaskRunRef, TaskRunState, WaitAnswer,
+    WaitError, WorkflowRunEvent, WorkflowRunStateCode,
 };
 use serde::Serialize;
 
@@ -49,9 +49,7 @@ pub async fn claim_at_its_gates(
         hold_record,
     });
     let root = match deadline {
-        Some(deadline) => {
-            mix::start_run(app, || call.clone().deadline(RunDeadline::After(deadline))).await
-        }
+        Some(deadline) => mix::start_run(app, || call.clone().deadline(deadline)).await,
         None => mix::start_run(app, || call.clone()).await,
     };
     let scan_id = mix::task_step_run_id(app, &root, claims::SCAN_STEP).await;

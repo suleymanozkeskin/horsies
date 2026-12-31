@@ -1166,7 +1166,9 @@ fn command_refusal_any(
         CommandRefusal::VersionNotRegistered { version } => AnyRefusal::DeployError(DeployError {
             code: DeployCode::WorkflowVersionNotRegistered,
             subject,
-            detail: format!("the version {version} is not registered"),
+            detail: format!(
+                "the version {version} is not registered: start a worker that has it, then make the same call"
+            ),
         }),
         CommandRefusal::RequestRecordLostToRetention { .. } => record_dropped_by_retention(subject),
         CommandRefusal::RunOfAnotherDefinition { found } => {

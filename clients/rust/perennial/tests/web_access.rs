@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use perennial::{
-    Client, Config, Database, Definitions, PerennialDefect, WebAccess, WebAccessLevel,
-    WebAccessRequest, WebUi, WebUiRequest,
+    AccessRuleFailed, Client, Config, Database, Definitions, PerennialDefect, WebAccess,
+    WebAccessLevel, WebAccessRequest, WebUi, WebUiRequest,
 };
 
 const COMMAND: &str = "/api/queues/reports/pause";
@@ -18,7 +18,10 @@ fn mount(access: WebAccess, allow_commands: bool) -> WebUi {
     app.ops().web_ui(access, allow_commands)
 }
 
-/// The status and the code of the answer; the code of an answer that is no refusal is empty.
+/// The text of an answer that a person reads, in the place of a code.
+const PAGE: &str = "a page";
+
+/// The status and the code of the answer: no text for a 200, and [`PAGE`] for a refusal that is no JSON.
 async fn call(web: &WebUi, method: &str, path: &str, headers: &[(&str, &str)]) -> (u16, String) {
     let pair = |(name, value): &(&str, &str)| ((*name).to_owned(), (*value).to_owned());
     let request = WebUiRequest {
@@ -29,10 +32,10 @@ async fn call(web: &WebUi, method: &str, path: &str, headers: &[(&str, &str)]) -
     let answer = web.handle(request).await;
     let code = match answer.status {
         200 => String::new(),
-        _ => {
-            let body: serde_json::Value = serde_json::from_slice(&answer.body).expect("JSON");
-            body["code"].as_str().expect("a code").to_owned()
-        }
+        _ => match serde_json::from_slice::<serde_json::Value>(&answer.body) {
+            Ok(body) => body["code"].as_str().expect("a code").to_owned(),
+            Err(_no_json) => PAGE.to_owned(),
+        },
     };
     (answer.status, code)
 }
@@ -57,13 +60,13 @@ async fn an_open_mount_serves_its_hosts_and_refuses_another_host_and_none() {
     let rebound = ("host", "rebind.attacker.example:8000");
     let foreign: [&[(&str, &str)]; 3] = [&[rebound], &[LOCALHOST, rebound], &[]];
     for headers in foreign {
-        for (method, path) in [("GET", "/"), ("GET", "/api/tasks"), ("POST", COMMAND)] {
+        for (method, path, code) in [
+            ("GET", "/", PAGE),
+            ("GET", "/api/tasks", "HOST_NOT_SERVED"),
+            ("POST", COMMAND, "HOST_NOT_SERVED"),
+        ] {
             let answer = call(&web, method, path, headers).await;
-            assert_eq!(
-                answer,
-                refused(421, "HOST_NOT_SERVED"),
-                "{path} {headers:?}"
-            );
+            assert_eq!(answer, refused(421, code), "{path} {headers:?}");
         }
     }
 }
@@ -81,7 +84,7 @@ async fn a_command_runs_only_with_its_level_and_with_the_commands_on() {
         ),
     ] {
         let web = mount(
-            WebAccess::checked_by(move |_| async move { level }),
+            WebAccess::checked_by(move |_| async move { Ok(level) }),
             allow_commands,
         );
         let answer = call(&web, "POST", COMMAND, &[]).await;
@@ -95,7 +98,7 @@ async fn a_rule_sees_each_read_and_command_and_not_the_page() {
     let seen = Arc::clone(&asked);
     let access = WebAccess::checked_by(move |request| {
         seen.lock().expect("no panic").push(request);
-        async { WebAccessLevel::NoAccess }
+        async { Ok(WebAccessLevel::NoAccess) }
     });
     let web = mount(access, true);
 
@@ -180,4 +183,32 @@ fn a_style_sheet_that_the_policy_of_the_page_cannot_allow_is_a_defect() {
             defect.cause
         );
     }
+}
+
+/// The rule could not decide: nobody gets in, and the caller does not read the cause.
+#[tokio::test]
+async fn a_rule_that_fails_answers_503_on_each_guarded_route_and_keeps_its_cause_from_the_caller() {
+    let access = WebAccess::checked_by(|_| async {
+        let cause = "the session store is down".to_owned();
+        Err(AccessRuleFailed { cause })
+    });
+    let web = mount(access, true);
+
+    assert_eq!(
+        call(&web, "GET", "/", &[]).await.0,
+        200,
+        "the page asks no rule"
+    );
+    for (method, path) in [
+        ("GET", "/api/meta"),
+        ("GET", "/api/tasks"),
+        ("GET", "/metrics"),
+        ("POST", COMMAND),
+    ] {
+        let answer = call(&web, method, path, &[]).await;
+        assert_eq!(answer, refused(503, "ACCESS_RULE_FAILED"), "{path}");
+    }
+    let answer = web.handle(WebUiRequest::get("/api/tasks")).await;
+    let body = String::from_utf8_lossy(&answer.body).into_owned();
+    assert!(!body.contains("session store"), "{body}");
 }

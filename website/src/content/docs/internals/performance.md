@@ -154,10 +154,7 @@ Memory of one prepared statement in its server process, measured with PostgreSQL
 | An update of a workflow run row | 36 kB |
 | The look for an accepted stop of a run | 40 kB |
 | The linger read of a wake-up | 163 kB |
-| The end of a failed inline step attempt | 167 kB |
-| The input read of a plain task | 195 kB |
 | The begin of a new inline step | 263 kB |
-| The input read of a step attempt | 323 kB |
 | The end of a successful inline step attempt | 327 kB |
 
 With PostgreSQL 18, 28 texts of one leaf took 2.6 MB together. A connection holds only the statements that it ran:
@@ -172,7 +169,7 @@ The value at the bound is scaled from the measurement of 28 texts (2.6 MB), not 
 
 After a change of the period, a connection holds the statements of the new leaf beside those of the old one. The pool replaces a connection after `recycle_after` (30 minutes with no setting); the pool of a child process replaces it after 5 minutes. The new connection holds none.
 
-This memory is private to the server process of the connection: it is not part of `shared_buffers`. The plans of the statements inside the PL/pgSQL functions of Perennial come on top: 5.8 MB for a connection that ran inline steps, measured in a new database.
+This memory is private to the server process of the connection: it is not part of `shared_buffers`. The plans of the statements inside the PL/pgSQL functions of Perennial come on top. No measurement of 0.10.0 gives their size. The measured private memory of a whole session, which holds both, is in [Deployment Consequences](#deployment-consequences): about 9 MB for a session of a child process on PostgreSQL 18, with 8 child processes and 96 open runs.
 
 A connection through PgBouncer in transaction mode prepares none of these statements.
 

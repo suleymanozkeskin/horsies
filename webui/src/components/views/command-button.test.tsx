@@ -14,7 +14,7 @@ const show = (changes: Partial<CommandButtonProps> = {}): void => {
     <CommandButton
       label="Cancel"
       hint="h"
-      enabled
+      access={{ kind: 'ALLOWED' }}
       isFinal
       subject="charge_card"
       title="Cancel charge_card"
@@ -50,9 +50,19 @@ function sendWith(reason: string): void {
 const notice = async (): Promise<string> => (await screen.findByRole('status')).textContent ?? '';
 
 describe('the button of a command', () => {
-  it('draws nothing while actions are off', () => {
-    show({ enabled: false });
+  it('draws nothing for a command that its subject does not take', () => {
+    show({ access: { kind: 'NOT_OFFERED' } });
     expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('says why a command is refused, takes the focus, and opens nothing', () => {
+    show({ access: { kind: 'REFUSED', why: 'Your access is view only.' } });
+    const button = screen.getByRole('button', { name: 'Cancel' });
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    expect(button.getAttribute('aria-description')).toBe('Your access is view only.');
+    expect(button.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(button);
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('says what the command does, and takes no empty reason', () => {
@@ -78,6 +88,7 @@ describe('the button of a command', () => {
   it.each([
     ['done', answered('APPLIED'), /^cancelledcharge_card · /],
     ['had it already', answered('ALREADY_IN_TARGET_STATE'), /^cancelled alreadycharge_card$/],
+    ['not known', refused(409, 'OUTCOME_UNKNOWABLE', 'the record is gone'), /^not known whether cancelledcharge_card · The first command can have been done/],
     ['refused', refused(409, 'RUN_ALREADY_ENDED', 'the run ended as COMPLETED'), /^not cancelledcharge_card · the run ended as COMPLETED$/],
   ])('closes and says that it is %s', async (_name, answer, words) => {
     stubAnswers(answer);

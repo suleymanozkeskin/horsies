@@ -551,8 +551,8 @@ pub enum CheckoutFailure {
     /// name, so the pool gives none out. Not retryable: the same URL fails again.
     #[error(
         "LISTEN on {masked_url} received no NOTIFY within {} ms: the session URL does not keep \
-         session state (for example PgBouncer transaction pooling); set session_database to a \
-         separate direct or session-pooled URL",
+         session state (for example PgBouncer transaction pooling), or it leads to another \
+         database than the database URL; give a direct or session-pooled URL of the same database",
         .waited.as_millis()
     )]
     UrlKeepsNoSession {
@@ -649,6 +649,12 @@ pub enum StatementFailure {
     },
 }
 
+/// Whether `code` says that PostgreSQL rolled a transaction back so that others go on: a
+/// deadlock or a serialization failure. Pure.
+fn is_rolled_back(code: &SqlState) -> bool {
+    *code == SqlState::T_R_DEADLOCK_DETECTED || *code == SqlState::T_R_SERIALIZATION_FAILURE
+}
+
 impl StatementFailure {
     /// The name of the statement that failed.
     pub fn statement(&self) -> &'static str {
@@ -704,9 +710,19 @@ impl StatementFailure {
     pub fn database_answered_and_same_send_can_work(&self) -> bool {
         match self {
             StatementFailure::StatementRefused { cause, .. } => {
-                self.waited_in_the_server()
-                    || *cause.server_error().code() == SqlState::T_R_DEADLOCK_DETECTED
-                    || *cause.server_error().code() == SqlState::T_R_SERIALIZATION_FAILURE
+                self.waited_in_the_server() || is_rolled_back(cause.server_error().code())
+            }
+            StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. } => false,
+        }
+    }
+
+    /// Whether PostgreSQL ended the transaction of the statement to break a deadlock (`40P01`)
+    /// or for a serialization failure (`40001`), also as the answer to its commit: nothing of
+    /// the transaction is in the database. Pure.
+    pub fn server_rolled_the_transaction_back(&self) -> bool {
+        match self {
+            StatementFailure::StatementRefused { cause, .. } => {
+                is_rolled_back(cause.server_error().code())
             }
             StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. } => false,
         }

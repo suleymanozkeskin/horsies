@@ -2044,7 +2044,7 @@ function decodeCtxWorkflowCommandRefusal(
         code: "WORKFLOW_VERSION_NOT_REGISTERED",
         retry: "AFTER_DEPLOYMENT_CHANGE",
         subject,
-        detail: `version ${ref.version} is not registered`,
+        detail: `version ${ref.version} is not registered: start a worker that has it, then make the same call`,
       };
     case "version_move_changes_run_limit":
       return {

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
 use axum::http::Request;
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::Router;
 use bytes::Bytes;
 use http::{HeaderName, HeaderValue, Method, StatusCode};
@@ -325,6 +325,22 @@ impl WebHandler {
         }
     }
 
+    /// The answer to a request whose access rule could not decide, in the place of
+    /// [`Self::handle`]: 503 `ACCESS_RULE_FAILED`. It holds no fact of a run, and nothing runs.
+    /// The log gets `cause` once, and the answer never.
+    pub fn answer_to_a_failed_rule(&self, cause: String) -> EntryFuture<'_, ResponseParts> {
+        Box::pin(async move {
+            let refused = ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ApiCode::AccessRuleFailed,
+                format!("the access rule of the web UI could not decide: {cause}"),
+            );
+            let mut answer = response_parts(refused.into_response()).await;
+            self.answer_headers.add_to(&mut answer.headers);
+            answer
+        })
+    }
+
     /// The headers of an answer that the host gives itself, without [`Self::handle`]: of a body
     /// that it does not read to its end, or of a method that is no HTTP token.
     pub fn headers_of_own_answers(&self) -> Vec<(HeaderName, HeaderValue)> {
@@ -342,7 +358,8 @@ impl WebHandler {
     /// Serve one request with the verdicts of `grant`.
     ///
     /// Every expected outcome is a status and a body: a host that the web UI
-    /// does not serve (421, before all others), the refusals of the
+    /// does not serve (421, before all others; a page in place of JSON for a
+    /// path of the page), the refusals of the
     /// guards (403), a path that is not a valid request path (400), the
     /// schema gate (409, one code per cause, for example
     /// `DATABASE_SCHEMA_OBJECT_MISSING`), a request body over
@@ -381,6 +398,9 @@ impl WebHandler {
             request.path,
         );
         if !self.hosts.serves(request.host.as_deref()) {
+            if asks_for_page(&request.method, &request.path) {
+                return response_parts(page_of_a_refused_host()).await;
+            }
             let refused = ApiError::new(
                 StatusCode::MISDIRECTED_REQUEST,
                 ApiCode::HostNotServed,
@@ -408,6 +428,25 @@ impl WebHandler {
         };
         response_parts(response).await
     }
+}
+
+/// Whether a person asks for the page: a GET outside the API and the metrics. Pure.
+fn asks_for_page(method: &Method, path: &str) -> bool {
+    let inner = path.trim_start_matches('/');
+    let first = inner.split('/').next().unwrap_or(inner);
+    matches!(*method, Method::GET | Method::HEAD) && first != "api" && first != "metrics"
+}
+
+/// The 421 for a person: what is wrong and which setting names the hosts. It repeats no text of
+/// the request, and it does not list the hosts that the web UI serves.
+fn page_of_a_refused_host() -> Response {
+    let html = HeaderValue::from_static("text/html; charset=utf-8");
+    (
+        StatusCode::MISDIRECTED_REQUEST,
+        [(http::header::CONTENT_TYPE, html)],
+        include_str!("refused_host.html"),
+    )
+        .into_response()
 }
 
 /// The answer to a request that the user's policy refused: 403

@@ -103,7 +103,7 @@ async fn one_round(
         ),
     };
     let request = ClaimWakeUpsRequest {
-        worker_id: h.ids.worker_id,
+        registration: registration_of(&h.pool, h.ids.worker_id).await,
         routes: h.all_wake_up_routes(),
         limit: ClaimLimit::from_constant(16),
         runs_held_by_worker: held.iter().copied().collect(),

@@ -7,8 +7,8 @@ use perennial::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec,
     BlockingTask, BlockingTaskSpec, ChildAtParentEnd, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder,
-    GraphEnd, GraphRunRef, GraphSpec, NoError, RunDeadline, RunStop, StopRequestAnswer, Task,
-    TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    GraphEnd, GraphRunRef, GraphSpec, NoError, RunStop, StopRequestAnswer, Task, TaskRunRef,
+    TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -522,7 +522,7 @@ pub fn batch_call(
         Mode::SharedThread => shared_thread::batch_call(input),
     };
     match deadline {
-        Some(after) => call.deadline(RunDeadline::After(after)),
+        Some(after) => call.deadline(after),
         None => call,
     }
 }

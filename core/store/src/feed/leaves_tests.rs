@@ -69,6 +69,14 @@ async fn a_leaf_drops_after_keep_when_every_reader_passed_it_or_its_maximum_lag_
         feed_keep: Duration::ZERO,
         ..DropOptions::default()
     };
+    // The feed drop computes its cutoffs from the clock of retention, which a drop pass writes first.
+    let _clock = crate::history::retention_clock::count_time_of_retention(
+        &core,
+        StatementLog::Off,
+        Duration::ZERO,
+    )
+    .await
+    .expect("write the clock of retention");
     let blocked = drop_expired_feed_leaves(&core, StatementLog::Off, &keep_nothing)
         .await
         .expect("the drop pass");

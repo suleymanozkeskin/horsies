@@ -240,6 +240,30 @@ CHECK constraints: 2.
 | `deleted_below` | `timestamp with time zone` | no |  |
 | `record_kind` | `smallint` | no | 1 applied caller commands, 2 operator commands |
 
+#### `perennial_retention_clock`
+
+The time that retention counts. One row. Each purge pass and each drop pass writes it, and each cutoff of retention follows from it.
+
+CHECK constraints: 2.
+
+| Column | Type | Null | Meaning |
+|---|---|---|---|
+| `seen_at` | `timestamp with time zone` | no | The latest server time that a pass saw. It never goes back |
+| `stepped_back_at` | `timestamp with time zone` | yes | Set while the server clock is behind `seen_at` by more than `trusted_for` |
+| `trusted_for` | `interval` | no | The longest time between two passes that counts as time |
+| `last_gap` | `interval` | no | The time between the last two passes |
+
+#### `perennial_retention_clock_gaps`
+
+One gap between two passes that retention does not count: the server clock stepped ahead, or no worker ran. The row is deleted when it moves no cutoff any more.
+
+CHECK constraints: 1.
+
+| Column | Type | Null | Meaning |
+|---|---|---|---|
+| `ended_at` | `timestamp with time zone` | no | The server time of the pass that found the gap |
+| `length` | `interval` | no |  |
+
 ### Registries
 
 Small tables that registration writes. A write that decides something reads these rows in its own statement, never from a process cache.
