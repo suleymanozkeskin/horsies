@@ -241,7 +241,16 @@ pub fn child_command() -> io::Result<ChildCommand> {
 /// task child runs task bodies; a handler child runs the app's event
 /// handlers (`handler_host`). From here on the process does not end at a stop
 /// signal (`stop_signals`): its worker decides when it ends.
-pub fn run_child_host(app: ChildApp, args: ChildArgs) -> ChildHostExit {
+///
+/// # Safety
+///
+/// The descriptor of `args` ([`ChildArgs::socket_fd`]) is the socket that
+/// the supervisor passed to this process, and no other code of the process
+/// owns it, uses it or closes it while the host runs. The host takes it over:
+/// it sets its close-on-exec flag, reads and writes it from its threads, and
+/// closes it when it returns. A number that names another descriptor of the
+/// process is closed under the code that owns it.
+pub unsafe fn run_child_host(app: ChildApp, args: ChildArgs) -> ChildHostExit {
     install_panic_hook();
     if let Err(error) = keep_running_at_stop_signals() {
         tracing::warn!(
@@ -313,7 +322,8 @@ fn watch_parent_with(
 }
 
 /// The child end of the socket, close-on-exec so that subprocesses of task
-/// code do not hold it open.
+/// code do not hold it open. `fd` is the descriptor of the arguments of
+/// [`run_child_host`], whose contract gives this process the socket.
 fn open_socket(fd: RawFd) -> io::Result<UnixStream> {
     // SAFETY: fcntl on a descriptor number with integer arguments.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
@@ -324,8 +334,9 @@ fn open_socket(fd: RawFd) -> io::Result<UnixStream> {
     if unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } == -1 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: the supervisor passed this descriptor to this process as its
-    // socket, and nothing else in the process owns it.
+    // SAFETY: the contract of `run_child_host`: the supervisor passed this
+    // descriptor to this process as its socket, and nothing else in the
+    // process owns it. It is open: F_GETFD above found it.
     Ok(unsafe { UnixStream::from_raw_fd(fd) })
 }
 
