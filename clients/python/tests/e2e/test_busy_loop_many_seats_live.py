@@ -31,12 +31,29 @@ def _written(marker: pathlib.Path) -> bool:
     return marker.exists() and marker.read_text(encoding='utf-8') != ''
 
 
+async def _ends[In, Out](
+    app: perennial.AsyncPerennial, runs: list[perennial.TaskRunRef[In, Out, Never]]
+) -> Counter[str]:
+    """How many of `runs` completed, and how many ended with each reason."""
+    ends: Counter[str] = Counter()
+    for start in range(0, len(runs), WAITS_AT_ONCE):
+        some = runs[start : start + WAITS_AT_ONCE]
+        for end in await asyncio.gather(
+            *(app.wait(run, max_wait=timedelta(seconds=90)) for run in some)
+        ):
+            ends[
+                f'{end.reason.code}: {end.reason.detail}'
+                if isinstance(end, perennial.NotCompleted)
+                else type(end).__name__
+            ] += 1
+    return ends
+
+
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_a_child_with_many_seats_runs_the_body_of_every_run_that_starts_while_its_loop_is_busy(
     db_url: str, tmp_path: pathlib.Path
 ) -> None:
-    ends: Counter[str] = Counter()
     async with (
         running_worker('tests.e2e.busy_loop_apps:many_seats_app', db_url),
         producer(apps.DEFINITIONS, db_url) as app,
@@ -58,19 +75,41 @@ async def test_a_child_with_many_seats_runs_the_body_of_every_run_that_starts_wh
             )
             assert isinstance(batch, perennial.BatchSent), batch
             runs.extend(answer.run for answer in batch.answers)
-        for start in range(0, len(runs), WAITS_AT_ONCE):
-            some = runs[start : start + WAITS_AT_ONCE]
-            for end in await asyncio.gather(
-                *(app.wait(run, max_wait=timedelta(seconds=60)) for run in some)
-            ):
-                ends[
-                    f'{end.reason.code}: {end.reason.detail}'
-                    if isinstance(end, perennial.NotCompleted)
-                    else type(end).__name__
-                ] += 1
+        ends = await _ends(app, runs)
         assert await app.wait(
             held, max_wait=timedelta(seconds=60)
         ) == perennial.Completed(None)
+    assert ends == {'Completed': apps.SEATS}, ends
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_child_with_many_seats_keeps_its_runs_when_the_answers_of_their_calls_come_together(
+    db_url: str,
+) -> None:
+    async with (
+        running_worker('tests.e2e.busy_loop_apps:many_seats_app', db_url),
+        producer(apps.DEFINITIONS, db_url) as app,
+    ):
+        await wait_for_live_worker(app)
+        # The first send waits until the worker has opened the ranges of the day.
+        _ = await app.wait(
+            await sent(app, apps.spin, 0), max_wait=timedelta(seconds=30)
+        )
+        # Every body runs before this moment.
+        moment = time.time() + 15
+        runs: list[perennial.TaskRunRef[apps.CallAt, None, Never]] = []
+        for start in range(0, apps.SEATS, BATCH):
+            batch = await app.send_batch(
+                apps.call_and_spin,
+                [
+                    perennial.SendItem(apps.CallAt(moment, holds=start + index == 0))
+                    for index in range(BATCH)
+                ],
+            )
+            assert isinstance(batch, perennial.BatchSent), batch
+            runs.extend(answer.run for answer in batch.answers)
+        ends = await _ends(app, runs)
     assert ends == {'Completed': apps.SEATS}, ends
 
 
@@ -141,3 +180,30 @@ async def test_a_frozen_child_with_a_body_that_waits_for_its_begin_is_killed_on_
     # The first check of the worker comes the timeout, the cancel grace and its margin after the last word.
     assert found_after < 20, f'the frozen child was found after {found_after:.1f} s'
     assert isinstance(beside, perennial.NotCompleted), beside
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_database_step_and_a_busy_body_beside_it_each_have_their_own_timeout(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    async with (
+        running_worker('tests.e2e.busy_loop_apps:many_seats_app', db_url),
+        producer(apps.DEFINITIONS, db_url) as app,
+    ):
+        await wait_for_live_worker(app)
+        marker = tmp_path / 'step'
+        ready = tmp_path / 'step.ready'
+        busy = await sent(app, apps.busy_beside_a_step, str(marker))
+        await until(ready.exists, seconds=30, what='the busy body runs')
+        started = await app.start(apps.flow_beside_a_busy_body, str(marker))
+        assert isinstance(started, perennial.Started), started
+        flow_end = await app.wait(started.run, max_wait=timedelta(seconds=30))
+        busy_end = await app.wait(busy, max_wait=timedelta(seconds=30))
+    # The step completes, although its body began later than its timeout after the core handed it over.
+    assert isinstance(flow_end, perennial.Completed), flow_end
+    assert flow_end.value > apps.SHORT_TIMEOUT.total_seconds(), flow_end
+    # The wait of the step gives no time to the busy body.
+    assert isinstance(busy_end, perennial.NotCompleted), busy_end
+    assert isinstance(busy_end.reason, perennial.BuiltInFailure), busy_end
+    assert busy_end.reason.code is perennial.BuiltInCode.TASK_TIMEOUT, busy_end

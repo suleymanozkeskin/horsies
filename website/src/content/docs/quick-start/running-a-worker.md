@@ -29,7 +29,7 @@ A worker that serves a workflow sets `workflows=WorkflowPolicy(wake_up_crash_lim
 | `count` | all | The number of child processes. |
 | `seats_per_process` | shared | The number of runs that one child process serves at the same time. |
 | `max_drain_time` | shared | The bound for a child process with a stuck run (a body that did not stop after its timeout). The child takes no new run, and the worker kills it this time later at the latest. At a stop of the worker, `shutdown_wait_limit` counts, not this time. |
-| `database_step_connections` | shared | A number that `perennial check --live` adds to the connections of each child process. Not set: as many as its pool for wake-ups has, when a workflow of the mode runs a database step. 0 disables database steps. A database step runs with every value. |
+| `database_step_connections` | shared | A number that `perennial check --live` adds to the connections of each child process. Not set, when a workflow of the mode runs a database step: a shared async child has one for each 10 seats, at least 2 and at most 40, and never more than `pool_size`; a shared thread child has as many as its pool for wake-ups. 0 disables database steps. While its transaction is open, a step does not wait for a turn of the event loop, so the steps of one child can begin together: as many as it has of these connections. |
 | `recycle_after_count` | all | Recycle a child process after it served this number of runs. The default is no recycling. |
 | `recycle_above_memory_bytes` | all | Recycle a child process above this memory size in bytes. The default is no limit. |
 

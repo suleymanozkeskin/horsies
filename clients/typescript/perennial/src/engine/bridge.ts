@@ -7,7 +7,7 @@ import type { LoggerName, LogLevel, LogThreshold } from "../api/types.ts";
 import type { NativeEnvelope, NativeThrown } from "../native/call/envelope.ts";
 import { thrownFacts } from "../thrown-facts.ts";
 import type { PanicRule } from "../thrown-errors.ts";
-import { BodyStarts, type StartEnd } from "./body_starts.ts";
+import { LoopTurns, type TurnUse } from "./loop_turns.ts";
 import { PerennialDefect } from "./results.ts";
 
 /** The largest count that the bridge reads: an unsigned number of 32 bits. The addon would cut a fraction, wrap a number
@@ -877,19 +877,46 @@ export function unwrapSync<T>(subject: string, call: () => NativeEnvelope<T>): T
   throw defectFromThrown(envelope.thrown);
 }
 
-/** Unwrap an asynchronous `NativeEnvelope<T>`, throwing `PerennialDefect` on thrown codes. The call starts at once. */
+/**
+ * The value of an async call of the addon. In a served child the answer takes a turn of the event loop: the answers that come
+ * together set one body going in each turn. An answer that comes alone goes on at once.
+ */
 export async function unwrapAsync<T>(
   subject: string,
   call: () => NativeEnvelope<T> | Promise<NativeEnvelope<T>>,
 ): Promise<T> {
-  let envelope: NativeEnvelope<T>;
+  const envelope = await envelopeOf(subject, call);
+  const turn = answersTakeTurns ? loopTurns.take() : undefined;
 
+  if (turn !== undefined) {
+    await turn;
+  }
+
+  return valueOf(envelope);
+}
+
+/** `unwrapAsync` for an answer that never waits for a turn: a stop request, the end of a body, the end of the serve, and a call
+ * on an open transaction. A wait would hold that transaction and its connection; the connections bound how many of these
+ * answers come together. */
+export async function unwrapAsyncAtOnce<T>(
+  subject: string,
+  call: () => NativeEnvelope<T> | Promise<NativeEnvelope<T>>,
+): Promise<T> {
+  return valueOf(await envelopeOf(subject, call));
+}
+
+async function envelopeOf<T>(
+  subject: string,
+  call: () => NativeEnvelope<T> | Promise<NativeEnvelope<T>>,
+): Promise<NativeEnvelope<T>> {
   try {
-    envelope = await call();
+    return await call();
   } catch (err) {
     throw new PerennialDefect(subject, err instanceof Error ? err.message : String(err));
   }
+}
 
+function valueOf<T>(envelope: NativeEnvelope<T>): T {
   if (envelope.kind === "value") {
     return envelope.value;
   }
@@ -913,8 +940,22 @@ export function wrapNativeCallback<Arg, Ans>(
   };
 }
 
-/** The starts of the bodies on the event loop of this thread. */
-const bodyStarts = new BodyStarts();
+/** The turns of the event loop of this thread. */
+const loopTurns = new LoopTurns();
+
+/** A later turn of the event loop of this thread, behind the bodies that wait to begin or to go on. */
+export function laterLoopTurn(showProgress?: () => void): Promise<void> {
+  return loopTurns.later(showProgress);
+}
+
+/** Whether the answers of calls take turns of the loop: only on the main thread of a served child, where the worker watches the
+ * loop. The code of an app beside it gets its answers as they come. */
+let answersTakeTurns = false;
+
+/** This thread serves a child from now on: each answer to a call of a body takes a turn of the loop (`unwrapAsync`). */
+export function takeTurnsForAnswers(): void {
+  answersTakeTurns = true;
+}
 
 /**
  * `wrapNativeCallback` for the code of an app that the core starts for a run: `fn` starts in a turn of the event loop in which
@@ -926,17 +967,17 @@ export function wrapBodyCallback<Arg, Ans>(
   const call = settledCall(fn);
 
   return (callId: bigint, arg: Arg): void => {
-    bodyStarts.add(() => call(callId, arg));
+    loopTurns.add(() => call(callId, arg));
   };
 }
 
 /** The call of `fn` for `wrapNativeCallback`, which says whether it started `fn`. */
 function settledCall<Arg, Ans>(
   fn: (arg: Arg) => Ans | PromiseLike<Ans>,
-): (callId: bigint, arg: Arg) => StartEnd {
+): (callId: bigint, arg: Arg) => TurnUse {
   const addon = getAddon();
 
-  return (callId: bigint, arg: Arg): StartEnd => {
+  return (callId: bigint, arg: Arg): TurnUse => {
     const settleErr = (cause: unknown): void => {
       // Both are texts for every thrown value: a settle call that fails would leave the core waiting with no bound.
       const { name, message } = thrownFacts(cause);
@@ -952,14 +993,14 @@ function settledCall<Arg, Ans>(
 
     try {
       if (unwrapSync("takeCallback", () => addon.takeCallback(callId)) === "unknownCall") {
-        return "NOT_STARTED";
+        return "NOT_TAKEN";
       }
 
       result = fn(arg);
     } catch (cause) {
       settleErr(cause);
 
-      return "STARTED";
+      return "TAKEN";
     }
 
     if (
@@ -981,7 +1022,7 @@ function settledCall<Arg, Ans>(
         },
       );
 
-      return "STARTED";
+      return "TAKEN";
     }
 
     try {
@@ -990,6 +1031,6 @@ function settledCall<Arg, Ans>(
       settleErr(cause);
     }
 
-    return "STARTED";
+    return "TAKEN";
   };
 }

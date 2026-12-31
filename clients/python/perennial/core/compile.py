@@ -47,7 +47,7 @@ from perennial.core.codec import (
     declared_error_payload_in_pieces,
     encode_value,
 )
-from perennial.core.pieces import Pieces, at_once, in_turns
+from perennial.core.pieces import Pieces, at_once, in_later_turns, in_turns
 from perennial.core.read_back import difference_after_read_in_pieces, error_difference_after_read_in_pieces, read_can_differ
 from perennial.core.retry_wire import retry_declaration, td_us
 from perennial.core.worker.import_path import words_before_the_module
@@ -642,7 +642,7 @@ def wrap_task_body(
                     return {'kind': 'STOP_REQUESTED'}
                 if ok_plan is None:
                     ok_plan = plan_of(ok_tp)
-                return await in_turns(
+                return await in_later_turns(
                     _task_end_in_pieces(res, ledger, ok_tp, WalkWork(limit=text_limit), ok_plan), core_attempt
                 )
             except (Exception, KeyboardInterrupt, SystemExit) as exc:
@@ -715,6 +715,7 @@ def wrap_database_step_body(
                     await work.end()
                 if ok_plan is None:
                     ok_plan = plan_of(ok_tp)
+                # The transaction of the step is open: this work waits for no other body.
                 return await in_turns(
                     _task_end_in_pieces(res, ledger, ok_tp, WalkWork(limit=text_limit), ok_plan), None
                 )

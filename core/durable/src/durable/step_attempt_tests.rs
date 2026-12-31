@@ -401,6 +401,72 @@ async fn a_database_step_body_starts_no_statement_after_its_timeout() {
     assert_timeout_recorded(&fx, run, &outcome).await;
 }
 
+/// The timeout of a database step counts from the begin of its body: a body that
+/// waited longer than that for a busy event loop completes.
+#[tokio::test]
+async fn a_database_step_whose_body_waits_for_its_host_past_the_timeout_completes() {
+    let fx = DurableFixture::new().await;
+    let target = database_target(&fx);
+    let run = fx.start_parent(b"{}").await;
+    let outcome = turn(&fx, &long_wake_up(&fx), move |ctx| {
+        Box::pin(async move {
+            let input = b"{}".to_vec();
+            let _ended = ctx
+                .database_step(&target, "work.db", input, timed_step(), &[], |tx| {
+                    Box::pin(async move {
+                        let wait = tx.waits_for_its_host();
+                        tokio::time::sleep(STEP_TIMEOUT * 3).await;
+                        drop(wait);
+                        tokio::time::sleep(STEP_TIMEOUT / 4).await;
+                        Ok(b"\"done\"".to_vec())
+                    })
+                })
+                .await?;
+            Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+        })
+    })
+    .await;
+    assert!(
+        matches!(outcome, Ok(DurableTurnOutcome::Completed { .. })),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        step_run_end(&fx, run).await,
+        Some(StepRunEnd::of_first_attempt(
+            RunEndKind::Completed,
+            SeatEndCode::BodyEnded,
+            None,
+        ))
+    );
+}
+
+/// The body of a database step has its timeout after its wait, not more.
+#[tokio::test]
+async fn a_database_step_that_waited_for_its_host_still_ends_at_its_timeout() {
+    let fx = DurableFixture::new().await;
+    let target = database_target(&fx);
+    let run = fx.start_parent(b"{}").await;
+    let outcome = turn(&fx, &long_wake_up(&fx), move |ctx| {
+        Box::pin(async move {
+            let input = b"{}".to_vec();
+            let _ended = ctx
+                .database_step(&target, "work.db", input, timed_step(), &[], |tx| {
+                    Box::pin(async move {
+                        let wait = tx.waits_for_its_host();
+                        tokio::time::sleep(STEP_TIMEOUT * 3).await;
+                        drop(wait);
+                        tokio::time::sleep(STEP_TIMEOUT * 5).await;
+                        Ok(b"\"done\"".to_vec())
+                    })
+                })
+                .await?;
+            Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+        })
+    })
+    .await;
+    assert_timeout_recorded(&fx, run, &outcome).await;
+}
+
 /// Runs a wake-up whose database step body holds the thread of the runtime for
 /// longer than the timeout of the step, and then gives `late`: the watchdog of
 /// the step cannot wake before the body ends. Asserts that the step ends with
