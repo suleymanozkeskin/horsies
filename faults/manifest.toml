@@ -18,7 +18,7 @@ guarantees = [
   "S8", "S1", "S2", "O22p", "O15p", "O18p", "R03p", "RR1", "D03p", "R14p", "D01p", "D60p",
   "R28p", "G4", "G6", "G8", "R38p", "G9", "W5", "G15", "SC2", "SC3", "SC5", "SC9",
   "O20p", "K12", "H2", "H1", "S9", "C4", "R08p", "O13", "O3", "K10", "K11", "K4",
-  "D26p", "P11", "P12", "P13", "S23",
+  "D22p", "D26p", "P11", "P12", "P13", "S23",
   "C24", "R21", "P14", "H15", "L18", "P15", "L19", "K16", "P16",
   "C1", "C25p", "C5", "D04p", "D15p", "D43p", "D44p", "D45p", "G1", "G7",
   "O04p", "O06p", "O07p", "O16p", "O17p", "O19p", "P8-1", "P8-10", "P8-7", "R07p",
@@ -6239,6 +6239,103 @@ guarantee = "L1"
 client = "core"
 runner = "cargo"
 id = "perennial-core-worker --exact worker::from_manifest::death_span_tests::a_worker_that_keeps_beating_is_not_declared_dead_at_the_short_wake_interval"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "D22p/core"
+guarantee = "D22p"
+client = "core"
+runner = "cargo"
+id = "perennial-core-durable --exact durable::exactly_once_tests::a_sleep_whose_due_wake_up_runs_twice_completes_once"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "D22p/core"
+guarantee = "D22p"
+client = "core"
+runner = "cargo"
+id = "perennial-core-durable --exact durable::exactly_once_tests::a_graph_sleep_node_completes_once_when_its_due_wake_up_runs_twice"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "D22p/core"
+guarantee = "D22p"
+client = "core"
+runner = "cargo"
+id = "perennial-core-worker --exact worker::from_manifest::timer_tests::a_sleep_ends_at_its_time_on_a_worker_with_nothing_else_to_do"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "D22p/core"
+guarantee = "D22p"
+client = "core"
+runner = "cargo"
+id = "perennial-core-worker --exact worker::from_manifest::timer_tests::a_sleep_that_came_due_while_no_worker_ran_fires_once_when_a_worker_starts"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "D22p/lost-wake-up"
+guarantee = "D22p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_sig_03_approvals.py::test_sig_03_a_sleep_node_that_fired_in_a_lost_wake_up_does_not_fire_again"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D22p/lost-wake-up"
+guarantee = "D22p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_sig_03_approvals.test.ts::sig_03_a_sleep_node_that_fired_in_a_lost_wake_up_does_not_fire_again"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D22p/lost-wake-up"
+guarantee = "D22p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact sig_03_a_sleep_node_that_fired_in_a_lost_wake_up_does_not_fire_again"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "sig_03_approvals"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+
+[[entry]]
+cell = "C19/across-reruns"
+guarantee = "C19"
+client = "core"
+runner = "cargo"
+id = "perennial-core-model --exact core::task::fencing::tests::a_rerun_of_a_chain_outranks_every_attempt_of_every_earlier_run"
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "C19/across-reruns"
+guarantee = "C19"
+client = "core"
+runner = "cargo"
+id = "perennial-core-model --exact core::task::fencing::tests::the_token_of_a_rerun_attempt_outranks_every_attempt_before_it_in_the_chain"
+kind = "LINK"
+cargo_target = "lib"
+
+[[entry]]
+cell = "C19/across-reruns"
+guarantee = "C19"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact client::operation_tests::wire_sends::a_rerun_takes_its_epoch_from_the_sequence_in_its_own_insert_and_a_send_takes_none"
 requires = ["postgres-createdb"]
 kind = "LINK"
 cargo_target = "lib"

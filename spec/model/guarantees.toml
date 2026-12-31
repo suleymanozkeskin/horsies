@@ -176,7 +176,13 @@ id = "fencing-token-across-reruns"
 area = "Task Execution"
 promises = ["C19", "C20"]
 guarantee = "Each attempt of a rerun gives a greater token than every attempt before it, in the run that it reruns and in all earlier runs of the chain. A store that keeps the greatest token refuses the late write of an earlier attempt."
-precondition = "You compare the tokens of one operation key only."
+precondition = "You compare the tokens of one operation key only. No failover loses the begin of an attempt."
+core.tests = [
+  "perennial-core-model --exact core::task::fencing::tests::a_rerun_of_a_chain_outranks_every_attempt_of_every_earlier_run",
+  "perennial-core-model --exact core::task::fencing::tests::the_token_of_a_rerun_attempt_outranks_every_attempt_before_it_in_the_chain",
+  "perennial-core --exact client::operation_tests::wire_sends::a_rerun_takes_its_epoch_from_the_sequence_in_its_own_insert_and_a_send_takes_none",
+]
+core.not_covered = "A live worker, and a store that refuses a late write."
 python.tests = [
   "clients/python/tests/e2e/scenarios/test_tok_01_rerun_tokens.py::test_tok_01_each_rerun_outranks_every_attempt_before_it_and_the_store_refuses_their_late_writes",
   "clients/python/tests/e2e/scenarios/test_tok_01_rerun_tokens.py::test_tok_01_the_late_write_of_a_frozen_attempt_is_refused_after_an_operator_rerun",
@@ -460,11 +466,43 @@ area = "Durable Functions"
 promises = ["D26p"]
 guarantee = "A signal that arrives while its run suspends is not lost and is taken once: it starts the next wake-up of the run."
 precondition = "None."
+core.tests = [
+  "perennial-core --exact sql_tests::v57::races::suspend::a_signal_that_waits_for_a_held_durable_suspend_re_arms_the_wake_up_and_is_taken_once",
+  "perennial-core --exact sql_tests::v57::races::suspend::a_durable_suspend_that_waits_for_a_held_signal_is_released_and_the_signal_is_taken_once",
+  "perennial-core --exact sql_tests::v57::races::suspend::a_signal_and_a_durable_suspend_that_run_at_once_lose_no_signal_in_two_hundred_rounds",
+]
+core.not_covered = "A live worker: these tests race the two statements in the database."
 python.tests = [
   "clients/python/tests/e2e/scenarios/test_sig_06_signal_at_suspend.py::test_sig_06_a_signal_that_waits_for_the_suspend_of_its_run_starts_the_next_wake_up",
   "clients/python/tests/e2e/scenarios/test_sig_06_signal_at_suspend.py::test_sig_06_a_signal_that_commits_while_the_suspend_of_its_run_waits_starts_the_next_wake_up",
 ]
 python.not_covered = ""
+
+[[claim]]
+id = "timer-fires-once-and-not-early"
+area = "Durable Functions"
+promises = ["D22p"]
+guarantee = "A sleep of a durable function or of a graph does not end before its due time, and it ends once. This holds when its wake-up runs twice, when the worker dies after the sleep ended and before the wake-up did, and when the sleep comes due while no worker runs: the next worker ends it."
+precondition = "The clock of the database does not step forward."
+core.tests = [
+  "perennial-core-durable --exact durable::exactly_once_tests::a_sleep_whose_due_wake_up_runs_twice_completes_once",
+  "perennial-core-durable --exact durable::exactly_once_tests::a_graph_sleep_node_completes_once_when_its_due_wake_up_runs_twice",
+  "perennial-core-worker --exact worker::from_manifest::timer_tests::a_sleep_ends_at_its_time_on_a_worker_with_nothing_else_to_do",
+  "perennial-core-worker --exact worker::from_manifest::timer_tests::a_sleep_that_came_due_while_no_worker_ran_fires_once_when_a_worker_starts",
+]
+core.not_covered = "A step of the clock of the database."
+python.tests = [
+  "clients/python/tests/e2e/scenarios/test_sig_03_approvals.py::test_sig_03_a_sleep_node_that_fired_in_a_lost_wake_up_does_not_fire_again",
+]
+python.not_covered = "The time of the end, and a sleep that comes due while no worker runs."
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_sig_03_approvals.test.ts::sig_03_a_sleep_node_that_fired_in_a_lost_wake_up_does_not_fire_again",
+]
+typescript.not_covered = "The time of the end, and a sleep that comes due while no worker runs."
+rust.tests = [
+  "perennial-e2e --exact sig_03_a_sleep_node_that_fired_in_a_lost_wake_up_does_not_fire_again",
+]
+rust.not_covered = "The time of the end, and a sleep that comes due while no worker runs."
 
 [[claim]]
 id = "segments"

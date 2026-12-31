@@ -546,7 +546,7 @@ A step of that clock has these effects. A failover to a host with another time i
 
 | The clock steps | What happens |
 | --------------- | ------------ |
-| Forward | The keep window of a key ends early, so the same keyed call can make a second run. A deadline ends its run early. A schedule fires early. The lease of a claimed run that has not begun expires, and the run goes back to the queue |
+| Forward | The keep window of a key ends early, so the same keyed call can make a second run. A deadline ends its run early. A schedule fires early, and so does a timer of a workflow. The lease of a claimed run that has not begun expires, and the run goes back to the queue |
 | Back | A deadline and a schedule come later. `app.repeat` can answer that the first call did not commit while that call is still on its way and commits later. A new send after that answer makes a second run |
 
 Let the time service of the server change the clock slowly and not in steps, and keep the clocks of the primary and of its standbys equal. The recovery of a dead worker reads no clock of the database: the workers measure it on their own monotonic clocks.
@@ -570,6 +570,8 @@ Each row used a direct session URL for the work that needs a session.
 Each item is the intended behaviour. No test of this page checks it.
 
 - **Every client feature behind a transaction pooler.** The row `behind-a-transaction-pooler` names the features that a test covers. The other features have no test through a pooler.
+- **The fencing token after a failover that lost the begin of an attempt.** Two runs of the body can then have the same token. No test makes this case. See [Fencing Token](/perennial/concepts/fencing-token/#the-fencing-token).
+- **A client on the old primary after a promotion.** The row `L51-two-primaries` shows that a worker of the old primary stops and that each run ends once on the new one. No test shows what a client gets that still sends to the old primary. Its writes are not on the new one.
 - **A machine that loses its power or is suspended.** The tests kill and freeze processes and containers, not machines.
 - **A rolling deploy under load.** No test replaces the workers of a fleet one by one while work arrives.
 - **Behaviour at a large scale.** No test of this page saturates a server with load.
