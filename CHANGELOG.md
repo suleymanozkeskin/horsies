@@ -196,6 +196,10 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- An error answer of the web API could show the host, the user and the name of the
+  database, and the error text of the server. The `detail` of such an answer is a
+  fixed text for its code now. The log of the web host has the cause, with the
+  password masked.
 - A connection error or a log line could show a part of a database password that
   held an `@` or a `/` without its percent-encoding. The masked text now hides
   the whole password in every form of a connection text. Such a URL is still
