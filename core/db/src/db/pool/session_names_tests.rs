@@ -109,6 +109,68 @@ async fn an_idle_connection_of_before_the_loss_is_not_given_out() {
     database.drop().await;
 }
 
+/// A checkout that waits for a place asked for the doubt before the loss. It gets the place of
+/// the connection that lost its statement, and opens a new one there: that one runs nothing
+/// before a check of the URL passed.
+#[tokio::test]
+async fn a_checkout_that_waits_while_a_statement_is_lost_runs_nothing_before_a_check() {
+    let database = TestDatabase::create_empty().await;
+    let pool = pool_on_url(database.url(), StatementProtocol::PreparedPerConnection);
+    let mut loses = checkout(&pool).await;
+    let of_loses = backend_of(&mut loses, &pool).await.expect("a read");
+    // The pool has two places: no other one is free.
+    let other = checkout(&pool).await;
+    let mut waiting = std::pin::pin!(pool.checkout(CheckoutClass::Batch));
+    let first_look = std::future::poll_fn(|context| {
+        std::task::Poll::Ready(waiting.as_mut().poll(context).is_pending())
+    });
+    assert!(first_look.await, "the third checkout waits for a place");
+
+    loses
+        .client()
+        .batch_execute("DEALLOCATE ALL")
+        .await
+        .expect("the session forgets its statements");
+    let lost = backend_of(&mut loses, &pool).await.expect_err("the loss");
+    assert!(lost_its_name(&lost), "{lost:?}");
+    assert!(pool.names.in_doubt());
+    drop(loses);
+
+    let mut waited = waiting.await.expect("the place of the lost connection");
+    assert!(
+        !pool.names.in_doubt(),
+        "the checkout got a connection, and no check of the URL has run"
+    );
+    let of_waited = backend_of(&mut waited, &pool).await.expect("a read");
+    assert_ne!(of_waited, of_loses);
+    drop(waited);
+    drop(other);
+    pool.close();
+    database.drop().await;
+}
+
+/// A connection that opens after a loss is no proof that the sessions of the URL are kept.
+#[tokio::test]
+async fn a_connection_that_opened_in_the_doubt_counts_when_a_check_passed() {
+    let database = TestDatabase::create_empty().await;
+    let pool = pool_on_url(database.url(), StatementProtocol::PreparedPerConnection);
+    let before = NamesOfConnection::of_new_connection(&pool.names);
+    assert!(!before.are_unchecked());
+    before.doubt();
+    let in_the_doubt = NamesOfConnection::of_new_connection(&pool.names);
+    assert!(before.are_unchecked());
+    assert!(in_the_doubt.are_unchecked());
+
+    pool.names
+        .settle_doubt(&pool.connect, PoolRole::Main)
+        .await
+        .expect("the sessions of the test URL keep their state");
+    assert!(!in_the_doubt.are_unchecked());
+    assert!(before.are_unchecked(), "it opened before the loss");
+    pool.close();
+    database.drop().await;
+}
+
 /// A statement that goes with its text has no name to lose: the refusal of the user's own
 /// `EXECUTE` is the refusal of that statement, and the pool goes on.
 #[tokio::test]
