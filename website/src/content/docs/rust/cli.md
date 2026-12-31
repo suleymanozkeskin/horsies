@@ -39,9 +39,10 @@ exit code, also for `check`.
 | `--help`, `-h` | Prints the usage and exits 0. |
 | `--version` | Prints the version and exits 0. |
 
-Any other command line prints the usage on standard error and exits 64. A command takes no word after it; an unknown
-flag is refused before any command runs. The static check is the same pure function as `perennial::check(&definitions)`;
-the live check is the same as `app.ops().check_live().await`.
+Any other command line prints the usage on standard error and exits 64. Both `worker` and `check` accept `-h` or
+`--help`, and `check` also accepts `--live`; any positional argument or unknown flag is refused before any command
+runs. The static check is the same pure function as `perennial::check(&definitions)`; the live check is the same as
+`app.ops().check_live().await`.
 
 The three lines of a problem name what is wrong, where to change it, and the suggested fix:
 
