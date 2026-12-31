@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import MutableMapping
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -93,13 +93,14 @@ async def test_a_rule_that_raises_or_answers_no_level_gives_the_caller_nothing()
     async def fails(_request: WebAccessRequest) -> WebAccessLevel:
         raise LookupError('the session store is down')
 
-    async def answers_a_boolean(_request: WebAccessRequest) -> Any:  # SAFETY: an app with no type check can answer any value
+    async def answers_a_boolean(_request: WebAccessRequest) -> bool:
         return True
 
     with pytest.raises(LookupError, match='the session store is down'):
         await _call(_mount(WebAccess.checked_by(fails)), 'GET', '/api/tasks')
     with pytest.raises(perennial.PerennialDefect, match='answered True, which is no WebAccessLevel'):
-        await _call(_mount(WebAccess.checked_by(answers_a_boolean)), 'GET', '/api/tasks')
+        # SAFETY: an app with no type check can give a rule of any answer
+        await _call(_mount(WebAccess.checked_by(cast('Any', answers_a_boolean))), 'GET', '/api/tasks')
 
 
 def test_a_mount_with_no_access_or_with_another_value_is_refused_where_it_is_made() -> None:
