@@ -525,7 +525,7 @@ CREATE TABLE perennial_retention_classes (
     CONSTRAINT perennial_retention_classes_family_known CHECK (family IN (1, 2)),
     CONSTRAINT perennial_retention_classes_shape_by_kind CHECK (
         (kind = 1 AND period_days IS NOT NULL AND period_days BETWEEN 1 AND 18250
-             AND leaf_days IS NOT NULL AND leaf_days = greatest(1, ceil(period_days / 16.0))::smallint)
+             AND leaf_days IS NOT NULL AND leaf_days = greatest(1, ceil(period_days::numeric / 16.0))::smallint)
         OR (kind = 2 AND period_days IS NULL AND leaf_days IS NULL)
     ),
     CONSTRAINT perennial_retention_classes_identity UNIQUE NULLS NOT DISTINCT (family, period_days)
@@ -2350,7 +2350,7 @@ CREATE TABLE perennial_workflow_run_steps (
                  AND array_position(change_target_ids, NULL) IS NULL
                  AND array_ndims(change_fact_kinds) = 1 AND array_lower(change_fact_kinds, 1) = 1
                  AND cardinality(change_fact_kinds) = cardinality(change_target_ids)
-                 AND change_fact_kinds <@ ARRAY[1, 2, 3]::smallint[]
+                 AND change_fact_kinds OPERATOR(pg_catalog.<@) ARRAY[1, 2, 3]::smallint[]
                  AND array_position(change_fact_kinds, NULL) IS NULL
                  AND array_ndims(change_value_name_ids) = 1 AND array_lower(change_value_name_ids, 1) = 1
                  AND cardinality(change_value_name_ids) = cardinality(change_target_ids)
@@ -2680,12 +2680,13 @@ CREATE SEQUENCE perennial_feed_pending_seq AS bigint NO CYCLE CACHE 100;
 CREATE FUNCTION perennial_feed_event(p_kind smallint, p_subject uuid, p_other uuid, p_code smallint, p_detail smallint,
                                    p_number bigint, p_at timestamptz, p_data bytea, p_reason text) RETURNS bytea
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
-    AS $$ SELECT int2send(p_kind) || uuid_send(coalesce(p_subject, '00000000-0000-0000-0000-000000000000'))
-              || uuid_send(coalesce(p_other, '00000000-0000-0000-0000-000000000000'))
-              || int2send(coalesce(p_code, 0::smallint)) || int2send(coalesce(p_detail, 0::smallint))
-              || int8send(coalesce(p_number, 0)) || timestamptz_send(p_at)
-              || int2send(coalesce(octet_length(p_data), 0)::smallint) || coalesce(p_data, ''::bytea)
-              || int2send(coalesce(octet_length(p_reason), 0)::smallint) || coalesce(convert_to(p_reason, 'UTF8'), ''::bytea) $$;
+    AS $$ SELECT pg_catalog.int2send(p_kind) || pg_catalog.uuid_send(coalesce(p_subject, '00000000-0000-0000-0000-000000000000'))
+              || pg_catalog.uuid_send(coalesce(p_other, '00000000-0000-0000-0000-000000000000'))
+              || pg_catalog.int2send(coalesce(p_code, 0::smallint)) || pg_catalog.int2send(coalesce(p_detail, 0::smallint))
+              || pg_catalog.int8send(coalesce(p_number, 0)) || pg_catalog.timestamptz_send(p_at)
+              || pg_catalog.int2send(coalesce(pg_catalog.octet_length(p_data), 0)::smallint) || coalesce(p_data, ''::bytea)
+              || pg_catalog.int2send(coalesce(pg_catalog.octet_length(p_reason), 0)::smallint)
+              || coalesce(pg_catalog.convert_to(p_reason, 'UTF8'), ''::bytea) $$;
 
 -- The data of a kind 8 packed event: the data of the stored workflow run event (up to 1,018 bytes), then a trailer of
 -- 6 bytes: the step present (1 byte, 0 or 1), the step (int4; 0 when absent), the workflow run state after the event
@@ -2695,8 +2696,8 @@ CREATE FUNCTION perennial_feed_workflow_event_data(p_data bytea, p_step_seq inte
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
     AS $$ SELECT coalesce(p_data, ''::bytea)
               || CASE WHEN p_step_seq IS NULL THEN '\x00'::bytea ELSE '\x01'::bytea END
-              || int4send(coalesce(p_step_seq, 0))
-              || set_byte('\x00'::bytea, 0, coalesce(p_state_after, 0::smallint)::integer) $$;
+              || pg_catalog.int4send(coalesce(p_step_seq, 0))
+              || pg_catalog.set_byte('\x00'::bytea, 0, coalesce(p_state_after, 0::smallint)::integer) $$;
 
 -- One group of feed events: the events that one statement of one transaction wrote, packed into one bytea in the
 -- writing statement's order. Feed event kinds (the closed list; one per fact of 's feed sources, and )
@@ -3026,7 +3027,8 @@ CREATE TABLE perennial_worker_states (
         AND array_position(child_pids, NULL) IS NULL AND array_position(child_modes, NULL) IS NULL
         AND array_position(child_states, NULL) IS NULL AND array_position(child_occupants, NULL) IS NULL
         AND array_position(child_stuck, NULL) IS NULL
-        AND child_modes <@ ARRAY[1, 2, 3]::smallint[] AND child_states <@ ARRAY[1, 2, 3, 4]::smallint[]
+        AND child_modes OPERATOR(pg_catalog.<@) ARRAY[1, 2, 3]::smallint[]
+        AND child_states OPERATOR(pg_catalog.<@) ARRAY[1, 2, 3, 4]::smallint[]
         AND 0 <= ALL (child_occupants) AND 1000 >= ALL (child_occupants) AND 0 <= ALL (child_stuck)
     ),
     -- the drain clocks: one dimension from 1 or empty, no NULL element, one per child process in state 2
@@ -3215,9 +3217,9 @@ ALTER TABLE perennial_partition_ranges
 -- runtime schema" on the schema perennial, set by the test runtime before it installs: the test runtime refuses a
 -- database whose schema perennial has relations and no such comment (a production schema), and drops a schema that has
 -- the comment when no runtime holds the database.
-CREATE FUNCTION perennial_now() RETURNS timestamptz LANGUAGE sql STABLE PARALLEL SAFE AS 'SELECT now()';
+CREATE FUNCTION perennial_now() RETURNS timestamptz LANGUAGE sql STABLE PARALLEL SAFE AS 'SELECT pg_catalog.now()';
 CREATE FUNCTION perennial_clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE PARALLEL SAFE
-    AS 'SELECT clock_timestamp()';
+    AS 'SELECT pg_catalog.clock_timestamp()';
 
 -- Pure-SQL 48-bit UTC millisecond extractor for boundary UUIDs (v0), client UUID v7, and engine UUID v8.
 -- PostgreSQL 16 and 17 have no UUID timestamp extractor, and PostgreSQL 18's uuid_extract_timestamp returns NULL
@@ -3225,16 +3227,16 @@ CREATE FUNCTION perennial_clock_timestamp() RETURNS timestamptz LANGUAGE sql VOL
 CREATE FUNCTION perennial_uuid_time(p_id uuid) RETURNS timestamptz
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
     AS $$
-    SELECT to_timestamp(
-        (  (get_byte(b, 0)::bigint << 40)
-         | (get_byte(b, 1)::bigint << 32)
-         | (get_byte(b, 2)::bigint << 24)
-         | (get_byte(b, 3)::bigint << 16)
-         | (get_byte(b, 4)::bigint << 8)
-         |  get_byte(b, 5)::bigint
-        )::double precision / 1000.0
+    SELECT pg_catalog.to_timestamp(
+        (  (pg_catalog.get_byte(b, 0)::bigint << 40)
+         | (pg_catalog.get_byte(b, 1)::bigint << 32)
+         | (pg_catalog.get_byte(b, 2)::bigint << 24)
+         | (pg_catalog.get_byte(b, 3)::bigint << 16)
+         | (pg_catalog.get_byte(b, 4)::bigint << 8)
+         |  pg_catalog.get_byte(b, 5)::bigint
+        )::double precision / 1000.0::double precision
     )
-    FROM (SELECT uuid_send(p_id) AS b) s
+    FROM (SELECT pg_catalog.uuid_send(p_id) AS b) s
     $$;
 
 -- The second key of the workflow run lock: pg_advisory_xact_lock(1213354823,
@@ -3242,13 +3244,13 @@ CREATE FUNCTION perennial_uuid_time(p_id uuid) RETURNS timestamptz
 -- two-integer advisory lock form.
 CREATE FUNCTION perennial_workflow_run_lock_key(p_workflow_run_id uuid) RETURNS integer
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
-    AS $$ SELECT hashtext(p_workflow_run_id::text) $$;
+    AS $$ SELECT pg_catalog.hashtext(p_workflow_run_id::text) $$;
 
 -- the second key of the limit key lock: pg_advisory_xact_lock(1213354828, perennial_run_limit_lock_key(run_limit_id,
 -- key_digest)). Two keys that share a hash share a lock: more waits, never a wrong result.
 CREATE FUNCTION perennial_run_limit_lock_key(p_run_limit_id integer, p_key_digest uuid) RETURNS integer
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
-    AS $$ SELECT hashtext(p_run_limit_id::text || '|' || p_key_digest::text) $$;
+    AS $$ SELECT pg_catalog.hashtext(p_run_limit_id::text || '|' || p_key_digest::text) $$;
 
 -- one cycle of run limits with an edge that is not tree-safe, or NULL. Limit A has an edge to limit B when a
 -- definition that names limit A reaches a definition that names limit B over one or more wait edges
