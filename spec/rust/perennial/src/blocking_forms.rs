@@ -553,8 +553,9 @@ impl Ops {
     pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
         unimplemented!("API design crate")
     }
-    /// The monitoring web UI (`allow_commands` false: read only). Its options are builders of [`WebUi`].
-    pub fn web_ui(&self, allow_commands: bool) -> WebUi {
+    /// The monitoring web UI. `access` says who reaches it. `allow_commands` false: read only, whatever `access` grants. Its
+    /// other options are builders of [`WebUi`].
+    pub fn web_ui(&self, access: WebAccess, allow_commands: bool) -> WebUi {
         unimplemented!("API design crate")
     }
 }

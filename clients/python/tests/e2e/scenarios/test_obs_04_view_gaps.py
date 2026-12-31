@@ -63,7 +63,7 @@ async def test_obs_04_durable_detail_warns_near_the_segment_fill_level(scenario:
         assert isinstance(started, perennial.Started), started
         end = await wait_for_end(app, started.run, bound=STEP_BOUND)
         assert isinstance(end, perennial.Completed), end
-        detail = await get_json(app.ops.web_ui(allow_commands=False), f'/api/workflows/{uuid_of(started.run)}')
+        detail = await get_json(app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False), f'/api/workflows/{uuid_of(started.run)}')
         run = json_object(detail['run'])
         warning_raw = run.get('segment_fill_warning')
         assert isinstance(warning_raw, dict), ('the durable run view carries no segment fill warning:', detail)
@@ -86,7 +86,7 @@ async def test_obs_04_durable_detail_warns_at_the_fill_level_and_not_below_it(sc
             assert isinstance(started, perennial.Started), started
             end = await wait_for_end(app, started.run, bound=STEP_BOUND)
             assert isinstance(end, perennial.Completed), end
-            detail = await get_json(app.ops.web_ui(allow_commands=False), f'/api/workflows/{uuid_of(started.run)}')
+            detail = await get_json(app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False), f'/api/workflows/{uuid_of(started.run)}')
             shown = json_object(detail['run']).get('segment_fill_warning')
             warnings.append(None if shown is None else json_object(shown))
         # guarantee: D52p
@@ -112,7 +112,7 @@ async def test_obs_04_durable_view_names_the_wake_up_state(scenario: Scenario) -
     worker = scenario.workers.start('tests.e2e.scenarios.programs.web_ui:app_one_seat', name='w1')
     async with open_app(prog.definitions, url) as app:
         await live_worker_id(app, worker.pid)
-        web = app.ops.web_ui(allow_commands=False)
+        web = app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False)
 
         async def start(definition: perennial.DurableFunction[obs.WorkIn, obs.WorkOut, Never], label: str) -> perennial.DurableRunRef[obs.WorkIn, obs.WorkOut, Never]:
             started = await when_range_open(lambda: app.start(definition, obs.WorkIn(label=label)))
@@ -184,7 +184,7 @@ async def test_obs_04_workflow_detail_shows_the_run_key(scenario: Scenario) -> N
     worker = scenario.workers.start(LOCATOR, name='w1')
     async with open_app(prog.definitions, url) as app:
         await live_worker_id(app, worker.pid)
-        web = app.ops.web_ui(allow_commands=False)
+        web = app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False)
         key = perennial.Once('obs04-run-key', keep=timedelta(hours=1))
         started = await when_range_open(
             lambda: app.start_keyed(prog.child, obs.WorkIn(label='keyed'), key=key)
@@ -247,7 +247,7 @@ async def test_obs_04_durable_detail_shows_recorded_steps_wake_up_turns_and_mism
         held = await wait_quarantined(app, run, what='R7 quarantined by the reordered build')
         assert held.reason is perennial.QuarantineReason.JOURNAL_MISMATCH, held
 
-        detail = await get_json(app.ops.web_ui(allow_commands=False), f'/api/workflows/{uuid_of(run)}')
+        detail = await get_json(app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False), f'/api/workflows/{uuid_of(run)}')
         run_view = json_object(detail['run'])
         steps = [json_object(item) for item in json_list(detail['steps'])]
         seqs = [json_int(step['step_seq']) for step in steps]
@@ -292,7 +292,7 @@ async def test_obs_04_a_parent_waiting_on_a_quarantined_child_names_that_wait(sc
     worker = scenario.workers.start(LOCATOR, name='w1')
     async with open_app(prog.definitions, url) as app:
         await live_worker_id(app, worker.pid)
-        web = app.ops.web_ui(allow_commands=False)
+        web = app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False)
         started = await when_range_open(lambda: app.start(prog.wait_bad, obs.WorkIn(label='wait-bad')))
         assert isinstance(started, perennial.Started), started
         child_id = None

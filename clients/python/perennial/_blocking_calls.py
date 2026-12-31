@@ -197,6 +197,7 @@ if TYPE_CHECKING:
         StartItem,
         Telemetry,
         ValueCodec,
+        WebAccess,
         Worker,
         WorkerStopped,
     )
@@ -2669,13 +2670,15 @@ class Ops:
         self._core.register_notice_handler(name, _wrapped)
         self._notice_handlers.append((name, _wrapped))
 
-    def web_ui(self, *, allow_commands: bool, trace_link: TraceLink | None=None, style_sheet_url: str | None=None) -> AsgiApp:
-        """The monitoring web UI as an ASGI app (`allow_commands=False`: read only). `trace_link` links the trace id in a
+    def web_ui(self, *, access: WebAccess, allow_commands: bool, trace_link: TraceLink | None=None, style_sheet_url: str | None=None) -> AsgiApp:
+        """The monitoring web UI as an ASGI app. `access` says who reaches it. `allow_commands=False`: read only, whatever
+                `access` grants. `trace_link` links the trace id in a
                 task detail (`TraceLink.parse(text)`). The page adds the style sheet at `style_sheet_url` after its own."""
         from perennial.core.web import AsgiWebUi
 
         return AsgiWebUi(
             self._core.client,
+            access=access,
             allow_commands=allow_commands,
             trace_link=trace_link,
             style_sheet_url=style_sheet_url,

@@ -921,7 +921,7 @@ async def test_txn_02_a_worker_whose_app_database_does_not_answer_its_listen_ser
 async def _relays_on_the_workers_page(app: perennial.AsyncPerennial, pid: int) -> dict[str, datetime]:
     """The app databases without a LISTEN that the workers route of the web UI shows for the worker process `pid`, each
     with the time since when."""
-    status, _, body = await asgi_get(app.ops.web_ui(allow_commands=False), '/api/workers')
+    status, _, body = await asgi_get(app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False), '/api/workers')
     assert status == 200, body[:500]
     listed = [json_object(item) for item in json_list(json_object(json.loads(body))['workers'])]
     [snapshot] = [found for found in (json_object(item['snapshot']) for item in listed) if found['pid'] == pid]

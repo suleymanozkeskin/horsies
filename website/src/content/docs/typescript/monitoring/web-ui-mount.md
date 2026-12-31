@@ -1,28 +1,39 @@
 ---
 title: Web UI Mount
-summary: Serve the monitoring web UI of an app from your own HTTP server with app.ops.webUi, decide in the host who may view and who may act, and call a command route.
+summary: Serve the monitoring web UI of an app from your own HTTP server with app.ops.webUi, name who may view and who may command, and call a command route.
 related: [monitoring-queries, health-reads, ../cli, ../../monitoring/web-ui-overview, ../../monitoring/web-ui-deployment, ../../monitoring/action-semantics]
 tags: [typescript, monitoring, web, ops.webUi, allowCommands, Bun.serve, authorization]
 ---
 
 # Web UI Mount
 
-`app.ops.webUi({ allowCommands })` returns the monitoring web UI of an app: a page and a JSON API that read the database of the cluster. It is not a server. It has one method, `handle(request)`, which takes one HTTP request as plain data and returns one response as plain data. Your server calls it from its own route.
+`app.ops.webUi({ access, allowCommands })` returns the monitoring web UI of an app: a page and a JSON API that read the database of the cluster. It is not a server. It has one method, `handle(request)`, which takes one HTTP request as plain data and returns one response as plain data. Your server calls it from its own route.
 
 What the pages show and what the commands do is on [Web UI Overview](/perennial/monitoring/web-ui-overview/) and [Action Semantics](/perennial/monitoring/action-semantics/).
 
-## Who May View and Who May Act
+## Who Reaches the Web UI
 
-`handle` checks no identity. Every request that reaches it may view. Decide in your server, before you call `handle`, who gets in.
+The mount needs `access`. It has two forms:
 
-`allowCommands` decides whether a request may act:
+| `access` | Who gets in |
+|----------|-------------|
+| `WebAccess.checkedBy(rule)` | Your async rule answers for each read and each command: `"NO_ACCESS"` (the answer is 403), `"VIEW"`, or `"VIEW_AND_COMMAND"`. It gets the method, the path below the mount, and the headers with lower-case names. When the rule throws, the caller gets nothing: `handle` rejects with the error. Catch it in your server and answer 500, because an unhandled rejection can end a Node process. |
+| `WebAccess.openToEveryCaller({ hosts })` | Each caller that reaches the server. Use it for a server that checks its callers before the mount, or that only trusted callers reach. |
+
+- **`hosts` is the list of names under which the page is served**, such as `["ops.example.com"]` or `["localhost"]`, with no port. A request with another `Host`, or with none, gets 421 `HOST_NOT_SERVED`. Without this check, a page of another site in the browser of a person near the server can point its own name at the address of the server and read the web UI (DNS rebinding). A server that listens on `localhost` only needs the check too. Behind a proxy, list the name that the proxy puts in `Host`. `X-Forwarded-Host` is not read.
+- **A rule that gives `"VIEW"` without a credential is an open door.** A credential is something that another site cannot send: a session cookie, a token. A rule that reads none, for example one that gives every caller `"VIEW"`, must check the host itself: `request.headers.get("host") === "ops.example.com"`. That example compares the whole text, so it also refuses the name with a port. The second form ignores a port, upper case and a final dot.
+- **A rule has no time limit of its own.** A rule that never answers keeps its request open. Set a request timeout in your server, because many servers have none by default, or a timeout on the call that the rule makes.
+- The page and its files hold no fact of a run, so the rule is not asked for them. A browser sends the cookies of the site with each call of the page, so a rule for people reads the session cookie of your site.
+- With `allowCommands: false` no caller gives a command, whatever `access` grants.
+
+`allowCommands` is the switch of the deployment:
 
 | `allowCommands` | Command routes (`POST /api/...`) |
 |-----------------|----------------------------------|
 | `false` | Answer 403 `NOT_AUTHORIZED`. The page shows no command button. |
-| `true` | Run, for every request that reaches this handler, when the request has the header `X-Perennial-Intent: action`. Without the header the answer is 403 `INTENT_HEADER_MISSING`. |
+| `true` | Run for a caller of the level `"VIEW_AND_COMMAND"`, when the request has the header `X-Perennial-Intent: action`. Without the header the answer is 403 `INTENT_HEADER_MISSING`. |
 
-To give viewers and operators different rights, make one handler of each kind and choose by the identity of the caller. The server below does this with two bearer tokens. Use the session or token check of your own server in its place.
+The server below gives viewers and operators different levels, with two bearer tokens. Use the session or token check of your own server in its place.
 
 ## The Program
 
@@ -164,12 +175,12 @@ export { definitions };
 export const app = created.value;
 ```
 
-`server.ts` serves the web UI with `Bun.serve`. It reads the two tokens from the environment. It does not start when a token is missing or empty, and it refuses a request unless an explicit comparison finds its `authorization` header equal to one of the tokens:
+`server.ts` serves the web UI with `Bun.serve`. It reads the two tokens from the environment. It does not start when a token is missing or empty, and its rule gives nothing unless an explicit comparison finds the `authorization` header equal to one of the tokens:
 
 ```ts title="server.ts"
 import { timingSafeEqual } from "node:crypto";
 
-import { Perennial } from "perennial-engine";
+import { Perennial, WebAccess, type WebAccessLevel, type WebAccessRequest } from "perennial-engine";
 
 import { definitions } from "./tasks.ts";
 
@@ -184,8 +195,8 @@ const VIEW_HEADER = requiredHeader("MONITOR_VIEW_TOKEN");
 const OPERATOR_HEADER = requiredHeader("MONITOR_OPERATOR_TOKEN");
 
 /** Whether the header `given` is `expected`, compared in constant time. A missing header, or one of another length, is not. */
-function isHeader(given: string | null, expected: Buffer): boolean {
-  if (given === null) return false;
+function isHeader(given: string | undefined, expected: Buffer): boolean {
+  if (given === undefined) return false;
   const bytes = Buffer.from(given);
   return bytes.length === expected.length && timingSafeEqual(bytes, expected);
 }
@@ -194,27 +205,23 @@ const created = Perennial.create(definitions, { database: { url: process.env["DA
 if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
 const app = created.value;
 
-// One handler that refuses every command, and one that allows them.
-const viewOnly = app.ops.webUi({ allowCommands: false });
-const withCommands = app.ops.webUi({ allowCommands: true });
-
-/** The handler for a request, or the reason that the host refuses it. The host decides who may view and who may act. */
-function handlerFor(request: Request): typeof viewOnly | undefined {
+/** An operator reads and gives commands, a viewer reads, and another caller gets nothing. */
+async function levelOf(request: WebAccessRequest): Promise<WebAccessLevel> {
   const header = request.headers.get("authorization");
-  if (isHeader(header, OPERATOR_HEADER)) return withCommands;
-  if (isHeader(header, VIEW_HEADER)) return viewOnly;
-  return undefined;
+  if (isHeader(header, OPERATOR_HEADER)) return "VIEW_AND_COMMAND";
+  if (isHeader(header, VIEW_HEADER)) return "VIEW";
+  return "NO_ACCESS";
 }
+
+const webUi = app.ops.webUi({ access: WebAccess.checkedBy(levelOf), allowCommands: true });
 
 const server = Bun.serve({
   port: 0,
   // A request of the event stream waits up to 20 seconds. Bun closes a connection after 10 idle seconds by default.
   idleTimeout: 30,
   async fetch(request) {
-    const handler = handlerFor(request);
-    if (handler === undefined) return new Response("Not authorized.", { status: 401 });
     const url = new URL(request.url);
-    const answer = await handler.handle({
+    const answer = await webUi.handle({
       method: request.method,
       path: url.pathname + url.search,
       headers: new Map(request.headers.entries()),
@@ -283,8 +290,8 @@ bun probe.ts http://127.0.0.1:PORT
 ```
 
 ```text
-no token        : 401 Not authorized.
-viewer, meta    : 200 {"perennial_version":"0.10.0","base_path":"/","actions":"DISABLED","can_act":false,
+no token        : 403 {"code":"NOT_AUTHORIZED","detail":"Not authorized."}
+viewer, meta    : 200 {"perennial_version":"0.10.0","base_path":"/","actions":"ENABLED","can_act":false,"
 viewer, queues  : 200 []
 viewer, cancel  : 403 {"code":"NOT_AUTHORIZED","detail":"Not authorized."}
 operator, cancel: 200 {"command_id":"01a28987-ab52-7000-b571-cede2ea91c6e","outcome":"APPLIED","at":"2
@@ -293,7 +300,7 @@ run: NOT_COMPLETED
 
 - The web API writes the id of a run in the text form of the client: `tr_...` for a task run, `wr_...` for a workflow run. A path takes that text (`run.id.toText()`) or the UUID of the run. The [address of a run](/perennial/monitoring/web-ui-overview/#the-address-of-a-run) in the page has the same text.
 - A command takes a JSON body. The task cancel takes `reason` and `scope` (`STOP_IF_RUNNING` or `ONLY_IF_NOT_RUNNING`). The answer has the `outcome` of the command: `APPLIED` here.
-- `GET /api/meta` reports `actions` and `can_act` for the handler.
+- `GET /api/meta` reports `actions` for the mount and `can_act` for the caller.
 
 ## Routes
 
@@ -333,4 +340,4 @@ A request body is limited. A larger body gets 413.
 
 ## Hold the Credentials
 
-The web UI shows run data. Serve it only on a network and behind an identity check that you trust. The stream `GET /api/events` carries ids, codes and positions only, and no input, output or reason text.
+The web UI shows run data. Serve it only on a network and with an access rule that you trust. The stream `GET /api/events` carries ids, codes and positions only, and no input, output or reason text.

@@ -619,6 +619,7 @@ export type NotAppliedReason =
   | ScheduleChangeReason
   | SchedulePauseReason
   | QueueCommandReason
+  | TaskCommandReason
   | LimitSetMaxOpenReason
   | WorkerDrainReason;
 export type ScheduleCreateReason = ScheduleCreateFaults;

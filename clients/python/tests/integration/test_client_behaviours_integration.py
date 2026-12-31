@@ -977,7 +977,7 @@ async def test_ops_web_ui_readonly_asgi_routes_against_db(db_url: str) -> None:
         created = perennial.AsyncPerennial.create(_INT_DEFS, database=perennial.Database(url=db_url))
         assert isinstance(created, perennial.Ok), created
         async with created.value as app:
-            asgi = app.ops.web_ui(allow_commands=False)
+            asgi = app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False)
 
             async def _call(method: str, path: str, body: bytes = b'') -> tuple[int, bytes]:
                 status_code = 0
@@ -1012,7 +1012,7 @@ async def test_ops_web_ui_readonly_asgi_routes_against_db(db_url: str) -> None:
                         'path': path,
                         'raw_path': path.encode('ascii'),
                         'query_string': b'',
-                        'headers': [(b'content-type', b'application/json')],
+                        'headers': [(b'host', b'localhost'), (b'content-type', b'application/json')],
                         'root_path': '',
                     },
                     _recv,

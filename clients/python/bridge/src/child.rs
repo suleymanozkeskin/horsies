@@ -14,7 +14,7 @@
 )]
 
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io;
 use std::mem::ManuallyDrop;
 use std::num::NonZeroUsize;
 use std::os::fd::{FromRawFd, RawFd};
@@ -28,6 +28,7 @@ use perennial_core::host::{
     LoopSpanDefect, CHILD_MODE_ARGUMENT,
 };
 use perennial_core::process_exit::{ExitDrain, ProcessExit};
+use perennial_core::telemetry::logs::write_line;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -204,10 +205,12 @@ fn start_child_log(output: RecordOutput) {
                 tracing::dispatcher::set_global_default(log.dispatch().clone());
         }
         Err(failure) => {
-            let _write_failure_ignored = writeln!(
-                std::io::stderr(),
-                "perennial: the log forwarder of this child could not start: {}",
-                failure.cause
+            let _write_failure_ignored = write_line(
+                &mut std::io::stderr(),
+                format!(
+                    "perennial: the log forwarder of this child could not start: {}",
+                    failure.cause
+                ),
             );
         }
     }

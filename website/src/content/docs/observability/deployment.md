@@ -13,7 +13,7 @@ Two kinds of process serve metrics. Prometheus or an OpenTelemetry Collector scr
 | Process | Serves | Turn on |
 |---------|--------|---------|
 | Each worker | `GET /metrics`, `GET /livez`, `GET /readyz` on its own host and port | The metrics endpoint of `Telemetry` in the app of the worker (Python `metrics=MetricsEndpoint(port=9464)`, TypeScript `metrics: { port: 9464 }`, Rust `.metrics(MetricsEndpoint::new(9464))`) |
-| One web process per database | `GET <mount>/metrics`: the fleet metrics | A web UI with commands off (Python `app.ops.web_ui(allow_commands=False)`, TypeScript `app.ops.webUi({ allowCommands: false })`, Rust `app.ops().web_ui(false)`) mounted in a site. See [Web UI Mount](/perennial/monitoring/web-ui-mount/) |
+| One web process per database | `GET <mount>/metrics`: the fleet metrics | A web UI with commands off (Python `app.ops.web_ui(access=..., allow_commands=False)`, TypeScript `app.ops.webUi({ access, allowCommands: false })`, Rust `app.ops().web_ui(access, false)`) mounted in a site. See [Web UI Mount](/perennial/monitoring/web-ui-mount/) |
 
 ## Where a Worker Binds
 

@@ -120,7 +120,7 @@ export const FEED_REGISTER_KEYS: OptionKeys<Parameters<Feed["register"]>[1]> = {
 export const FEED_READ_KEYS: OptionKeys<Parameters<Feed["acknowledgeAndRead"]>[1]> = { acknowledgeTo: true, maxWait: true };
 export const REGISTERED_WORKFLOW_KEYS: OptionKeys<Parameters<Ops["registeredWorkflow"]>[1]> = { version: true };
 export const REPLAY_TEST_KEYS: OptionKeys<Parameters<Ops["replayTest"]>[0]> = { maxRuns: true };
-export const WEB_UI_KEYS: OptionKeys<Parameters<Ops["webUi"]>[0]> = { allowCommands: true, traceLink: true, styleSheetUrl: true };
+export const WEB_UI_KEYS: OptionKeys<Parameters<Ops["webUi"]>[0]> = { access: true, allowCommands: true, traceLink: true, styleSheetUrl: true };
 
 export const OPEN_TASK_RUNS_KEYS: OptionKeys<Parameters<RunFilterApi["openTaskRuns"]>[0]> = {
   task: true, states: true, before: true,

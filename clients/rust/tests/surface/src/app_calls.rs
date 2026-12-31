@@ -1311,6 +1311,35 @@ fn refused_fire_text(refused: &FireRefused) -> String {
     format!("{} {cause} {}", refused.fire_time, refused.skipped_before)
 }
 
+/// The calls on the place where the attempts of a task run.
+pub async fn task_placement(app: &Client) {
+    match app.tasks().state("payments.charge").await {
+        Ok(TaskState::SharesProcess) => {}
+        Ok(TaskState::OnTest { runs_left, since }) => read((runs_left, since)),
+        Ok(TaskState::RunsAlone {
+            cause,
+            since,
+            runs_without_crash,
+        }) => {
+            match cause {
+                RunsAloneCause::CrashedAlone { run_id }
+                | RunsAloneCause::BlockedEventLoop { run_id }
+                | RunsAloneCause::Stuck { run_id } => read(run_id),
+                RunsAloneCause::SetByOperator { reason } => read(reason),
+            }
+            read((since, runs_without_crash));
+        }
+        Err(reason) => {
+            reasons!(reason, TaskStateReadReason::{InvalidCall, DeployError, TransientError})
+        }
+    }
+    let alone = app.tasks().run_alone("payments.charge", "incident").await;
+    if let CommandOutcome::NotApplied(reason) = alone {
+        reasons!(reason, TaskCommandReason::{InvalidCall, DeployError, TransientError});
+    }
+    let _shared = app.tasks().share_again("payments.charge", "over").await;
+}
+
 /// The queue calls and the run limit calls of a client.
 pub async fn queues_and_limits(app: &Client, cursor: PageCursor) {
     match app.queues().state("payments").await {
@@ -1673,7 +1702,12 @@ pub async fn serve_and_close(app: Client, link: &TraceLink) -> u16 {
     app.ops().on_notice(|event| read(feed_event(event)));
     let ui = app
         .ops()
-        .web_ui(false)
+        .web_ui(
+            perennial::WebAccess::checked_by(|_| async {
+                perennial::WebAccessLevel::ViewAndCommand
+            }),
+            false,
+        )
         .trace_link(link)
         .style_sheet_url("/brand.css");
     let request = WebUiRequest {

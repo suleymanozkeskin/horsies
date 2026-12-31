@@ -231,23 +231,26 @@ pub async fn repair_if_quarantined(app: &Client, run: &DurableRunRef<Job, i64, J
 
 ## Web UI
 
-`app.ops().web_ui(false)` gives a `WebUi`. `web.handle(request).await` takes a `WebUiRequest` (`method`, `path` with its query, `headers`, `body`, `base_path`) and gives a `WebUiResponse` (`status`, `headers`, `body` as bytes).
+`app.ops().web_ui(access, false)` gives a `WebUi`. `web.handle(request).await` takes a `WebUiRequest` (`method`, `path` with its query, `headers`, `body`, `base_path`) and gives a `WebUiResponse` (`status`, `headers`, `body` as bytes).
 The Rust client has no router: call `handle` from your own HTTP server route. Make one `WebUi` and keep it: it keeps its last readings of the cluster.
 
 ```rust
 use perennial::{WebUi, WebUiRequest, WebUiResponse};
 
+/// `web` is open to every caller under `localhost`.
 pub async fn read_web_meta(web: &WebUi) -> WebUiResponse {
-    web.handle(WebUiRequest::get("/api/meta")).await
+    let headers = vec![("host".to_owned(), "localhost".to_owned())];
+    web.handle(WebUiRequest { headers, ..WebUiRequest::get("/api/meta") }).await
 }
 ```
 
 - One request of the page waits up to 20 s for events. Set the idle limit of your server and your proxy above that.
 - Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages take `size=` and `after=`. The JSON writes a run id in its text form (`tr_...`, `wr_...`), and a path takes that text or the UUID.
-- `web_ui(true)` serves the commands: give `handle` the headers and the body of the request. A command needs the header `X-Perennial-Intent: action`.
+- `web_ui(access, true)` serves the commands to a caller of the level `ViewAndCommand`: give `handle` the headers and the body of the request. A command needs the header `X-Perennial-Intent: action`.
 - `base_path` is the mount path, such as `/ops`. `path` may have it or not.
 - Options: `.trace_link(&link)` with `let link: TraceLink = "https://traces.example.com/{trace_id}".parse()?` (another text refuses `TextFormMalformed`) and `.style_sheet_url("/brand.css")`.
-- Put authentication in front of your route: the handler has none.
+- `access` is required. `WebAccess::checked_by(rule)`: `rule` takes a `WebAccessRequest` and gives a future of `WebAccessLevel::{NoAccess, View, ViewAndCommand}` for each read and command, from `request.headers` (lower-case names). `WebAccess::open_to_every_caller(hosts)`: each caller that reaches the server, under these host names with no port; another host gets 421. Use it only for a server that checks its callers itself or that only trusted callers reach.
+- A rule must read a credential (a cookie, a token). A rule that gives `View` without one is an open door and must check `request.headers.get("host")`. A rule has no time limit of its own: set a request timeout in the server.
 
 ## Telemetry
 
@@ -258,7 +261,7 @@ Logs are text by default. The worker and its child processes write the records o
 ## Run it on the test runtime
 
 ```rust
-use perennial::{Definitions, QueueStateCode, SendOutcome, TestRuntime, TestSettings};
+use perennial::{Definitions, QueueStateCode, SendOutcome, TestRuntime, TestSettings, WebAccess};
 
 pub async fn run_monitoring_example(database_url: &str) -> Result<(), Box<dyn std::error::Error>> {
     let definitions = Definitions::new().task::<CheckedJob>();
@@ -296,7 +299,7 @@ pub async fn run_monitoring_example(database_url: &str) -> Result<(), Box<dyn st
         assert!(!health.checks.is_empty());
         let position = drain_feed(app, None).await?;
         let _ = position;
-        let web = app.ops().web_ui(false);
+        let web = app.ops().web_ui(WebAccess::open_to_every_caller(["localhost"]), false);
         assert_eq!(read_web_meta(&web).await.status, 200);
         Ok(())
     })
