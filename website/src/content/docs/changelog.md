@@ -110,6 +110,11 @@ and there is no migration contract between pre-1.0 versions.
   `storedValueLimit: StoredValueLimit.atMostBytes(n)`. Rust:
   `.stored_value_limit_bytes(n)` is now
   `.stored_value_limit(StoredValueLimit::AtMostBytes(n))`.
+- **Breaking: behind a transaction pooler, `SET LOCAL synchronous_commit = off` in
+  the body of a database step no longer makes the commit of that step
+  asynchronous.** The commit takes the value of the server, as on a direct
+  connection. For an asynchronous commit, write in a transaction of your own,
+  outside the step.
 - **Breaking: `OutputLimit.at_most(n)` is now `OutputLimit.at_most_bytes(n)`**
   (TypeScript: `atMostBytes`, Rust: `AtMostBytes`). A limit in a unit names its
   unit. A limit of a count, such as `Cap.at_most(n)`, keeps its name.

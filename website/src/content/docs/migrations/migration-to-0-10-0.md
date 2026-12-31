@@ -150,6 +150,12 @@ The target of a log event begins with the name of its crate.
 | `perennial_core::refusal` | `perennial_core_worker::worker` |
 | `perennial_core::web` | `perennial_core::web`, no change |
 
+## Database Steps Behind a Transaction Pooler
+
+A `SET LOCAL synchronous_commit = off` in the body of a database step no longer makes the commit of that step asynchronous. The commit takes the value of the server, as it does on a direct connection. For an asynchronous commit, write in a transaction of your own, outside the step.
+
+A session-level `SET` of the body no longer holds after the step for the settings that Perennial relies on. [No Session Settings on a Shared Connection](/perennial/troubleshooting/pgbouncer/#no-session-settings-on-a-shared-connection) names them.
+
 ## Connections
 
 - **Idle connections close.** A connection pool closes a connection that waited for a call longer than `close_idle_after` (TypeScript: `closeIdleAfter`). The default is 10 minutes. To keep every connection open, as 0.9.0 does, set `IdleClose.NEVER` (Rust: `IdleClose::Never`) in the database settings.
