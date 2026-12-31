@@ -13,6 +13,7 @@ use perennial::{
     StartOutcome, Task, TaskRunId, TaskRunRef, TaskSpec, WaitAnswer, WaitError, Worker,
     WorkflowContext, WorkflowPolicy, WorkflowRunId,
 };
+use perennial_test_support::checks::Checks;
 use perennial_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
 
@@ -150,11 +151,12 @@ fn main() {
             let _ended = client.serve().await;
         }),
         Err(_not_a_worker) => {
-            let name = "a_step_of_an_isolated_function_reruns_a_task_run_and_a_workflow_run";
-            match runtime().block_on(rerun_both_in_a_step()) {
-                Ok(()) => println!("test {name} ... ok"),
-                Err(cause) => panic!("test {name} ... FAILED: {cause}"),
-            }
+            let mut asked = Checks::of_command_line();
+            asked.run(
+                "a_step_of_an_isolated_function_reruns_a_task_run_and_a_workflow_run",
+                || runtime().block_on(rerun_both_in_a_step()),
+            );
+            asked.finish();
         }
     }
 }

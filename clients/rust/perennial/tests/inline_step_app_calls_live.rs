@@ -14,6 +14,7 @@ use perennial::{
     RunId, RunStop, SendOutcome, SharedAsyncProcesses, SharedProcessSpec, StartOutcome, Task,
     TaskRunId, TaskSpec, WaitAnswer, Worker, WorkflowContext, WorkflowPolicy,
 };
+use perennial_test_support::checks::Checks;
 use perennial_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
 
@@ -149,11 +150,12 @@ fn main() {
             let _ended = client.serve().await;
         }),
         Err(_not_a_worker) => {
-            let name = "an_inline_step_of_an_isolated_function_sends_a_task_and_reads_its_state";
-            match runtime().block_on(send_and_read_in_a_step()) {
-                Ok(()) => println!("test {name} ... ok"),
-                Err(cause) => panic!("test {name} ... FAILED: {cause}"),
-            }
+            let mut asked = Checks::of_command_line();
+            asked.run(
+                "an_inline_step_of_an_isolated_function_sends_a_task_and_reads_its_state",
+                || runtime().block_on(send_and_read_in_a_step()),
+            );
+            asked.finish();
         }
     }
 }

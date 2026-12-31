@@ -13,6 +13,7 @@ use perennial::{
     SharedAsyncProcesses, SharedProcessSpec, StartOutcome, TestRuntime, TestSettings, Worker,
     WorkflowContext, WorkflowPolicy, sets::TestRuntimeReason,
 };
+use perennial_test_support::checks::Checks;
 
 const DAY: Duration = Duration::from_secs(86_400);
 
@@ -122,15 +123,19 @@ fn main() {
         return;
     }
 
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("tokio runtime");
-    rt.block_on(run_test());
+    let mut asked = Checks::of_command_line();
+    asked.run("id_only_rerun_app_outbox_live", || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        rt.block_on(run_test())
+    });
+    asked.finish();
 }
 
-async fn run_test() {
+async fn run_test() -> Result<(), String> {
     let database = ScratchDatabase::create("rust_idrerun_main");
     let app_database = ScratchDatabase::create("rust_idrerun_app");
     let url = database.url.clone();
@@ -235,6 +240,5 @@ async fn run_test() {
             Ok(())
         })
         .await;
-    result.expect("runtime");
-    println!("test id_only_rerun_app_outbox_live ... ok");
+    result.map_err(|reason| format!("runtime: {reason:?}"))
 }

@@ -15,6 +15,7 @@ use perennial::{
     TaskRunOpenCode, TaskRunRef, TaskRunState, TaskSpec, Value, WaitAnswer, WaitError, Worker,
     blocking, sets::TaskRunEndReason,
 };
+use perennial_test_support::checks::Checks;
 use perennial_test_support::database::TestDatabase;
 use serde::ser::SerializeStruct as _;
 use serde::{Deserialize, Serialize, Serializer};
@@ -288,52 +289,68 @@ async fn past_every_bound(
     one_attempt_with(&format!("{ROWS_PAST_EVERY_BOUND} rows"), &found)
 }
 
-/// Runs every case, also after one failed, and gives the names of the cases that failed.
-async fn run_the_cases() -> Vec<&'static str> {
+#[derive(Clone, Copy)]
+enum Case {
+    Slow,
+    AboveTheLimit,
+    Isolated,
+    Thread,
+}
+
+const CASES: [(&str, Case); 4] = [
+    (
+        "a_return_that_takes_long_to_encode_completes_and_so_does_the_small_task_beside_it",
+        Case::Slow,
+    ),
+    (
+        "a_return_above_the_value_limit_ends_result_too_large_and_the_small_task_completes",
+        Case::AboveTheLimit,
+    ),
+    (
+        "a_return_before_the_timeout_completes_in_an_isolated_child",
+        Case::Isolated,
+    ),
+    (
+        "a_return_before_the_timeout_completes_on_a_thread_seat",
+        Case::Thread,
+    ),
+];
+
+/// Runs each asked case on one database and one worker, and reports each result to `checks`.
+async fn run_the_cases(asked: &[(&str, Case)], checks: &mut Checks) {
     let database = TestDatabase::create().await;
     let config = Config::new(Database::new(database.url().to_owned()));
     let client = Client::create(definitions(), config).expect("the client");
     let _worker = WorkerProcess::start(database.url());
     let completed = format!("{ROWS_PAST_THE_BLOCK_LIMIT} rows");
     let too_large = "ResultTooLarge";
-    let cases = [
-        (
-            "a_return_that_takes_long_to_encode_completes_and_so_does_the_small_task_beside_it",
-            beside_the_small_task(&client, SMALL_LABEL, &completed).await,
-        ),
-        (
-            "a_return_above_the_value_limit_ends_result_too_large_and_the_small_task_completes",
-            beside_the_small_task(&client, LABEL_PAST_THE_LIMIT, too_large).await,
-        ),
-        (
-            "a_return_before_the_timeout_completes_in_an_isolated_child",
-            past_every_bound(&client, IsolatedRows::call).await,
-        ),
-        (
-            "a_return_before_the_timeout_completes_on_a_thread_seat",
-            past_every_bound(&client, ThreadRows::call).await,
-        ),
-    ];
-    client.close().await;
-    let mut failed = Vec::new();
-    for (name, end) in cases {
-        match end {
-            Ok(()) => println!("test {name} ... ok"),
-            Err(cause) => {
-                println!("test {name} ... FAILED: {cause}");
-                failed.push(name);
+    for &(name, case) in asked {
+        let end = match case {
+            Case::Slow => beside_the_small_task(&client, SMALL_LABEL, &completed).await,
+            Case::AboveTheLimit => {
+                beside_the_small_task(&client, LABEL_PAST_THE_LIMIT, too_large).await
             }
-        }
+            Case::Isolated => past_every_bound(&client, IsolatedRows::call).await,
+            Case::Thread => past_every_bound(&client, ThreadRows::call).await,
+        };
+        checks.report(name, end);
     }
-    failed
+    client.close().await;
 }
 
 fn main() {
     match std::env::var(URL_VARIABLE) {
         Ok(url) => runtime().block_on(serve(url)),
         Err(_not_a_worker) => {
-            let failed = runtime().block_on(run_the_cases());
-            assert!(failed.is_empty(), "failed cases: {failed:?}");
+            let mut checks = Checks::of_command_line();
+            let asked: Vec<(&str, Case)> = CASES
+                .into_iter()
+                .filter(|(name, _case)| checks.wants(name))
+                .collect();
+            if !asked.is_empty() {
+                runtime().block_on(run_the_cases(&asked, &mut checks));
+            }
+            checks.finish();
         }
     }
 }
