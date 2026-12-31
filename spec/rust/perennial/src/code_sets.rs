@@ -4595,18 +4595,20 @@ pub enum RecordedKeyedSendInvalid {
     TextSizeOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
+    NameInvalid,
     DurationOverMaximum,
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
     DurationNotWholeMicroseconds,
+    QueueNameInvalid,
     InputNotJson,
     TextHasNul,
 }
 
 code_set!(RecordedKeyedSendInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds, InputNotJson, TextHasNul,
+    DurationOutOfRange, TimeZoneMissing, NameInvalid, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds, QueueNameInvalid, InputNotJson, TextHasNul,
 });
 
 /// The `InvalidCall` codes of the calls of profile `recorded_published_read`.
@@ -4657,18 +4659,20 @@ pub enum RecordedSendInvalid {
     CountOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
+    NameInvalid,
     DurationOverMaximum,
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
     DurationNotWholeMicroseconds,
+    QueueNameInvalid,
     InputNotJson,
     TextHasNul,
 }
 
 code_set!(RecordedSendInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, DurationOutOfRange,
-    TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
-    InputNotJson, TextHasNul,
+    TimeZoneMissing, NameInvalid, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds, QueueNameInvalid, InputNotJson, TextHasNul,
 });
 
 /// The `InvalidCall` codes of the calls of profile `recorded_signal`.
@@ -4702,6 +4706,7 @@ pub enum RecordedSignalOrStartInvalid {
     TextSizeOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
+    NameInvalid,
     SignalNotDeclared,
     DurationOverMaximum,
     TimeBeforeMinimum,
@@ -4716,9 +4721,9 @@ pub enum RecordedSignalOrStartInvalid {
 
 code_set!(RecordedSignalOrStartInvalid => InvalidCallCode {
     InputRefused, PayloadRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange,
-    TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, SignalNotDeclared, DurationOverMaximum, TimeBeforeMinimum,
-    TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, SignalNameReserved, InputNotJson, TextHasNul,
-    SignalMatchKeyMissing, SignalMatchKeyNotTaken,
+    TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, NameInvalid, SignalNotDeclared, DurationOverMaximum,
+    TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, SignalNameReserved, InputNotJson,
+    TextHasNul, SignalMatchKeyMissing, SignalMatchKeyNotTaken,
 });
 
 /// The `InvalidCall` codes of the calls of profile `recorded_value`.

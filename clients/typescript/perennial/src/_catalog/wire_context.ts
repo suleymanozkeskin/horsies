@@ -1282,15 +1282,17 @@ export interface CtxSendAnsRefusedRefusalRunLimitFull {
   readonly limitKeyDigest: string;
 }
 
-export interface CtxSendAnsRefusedRefusalInputRefused {
-  readonly kind: "input_refused";
+export interface CtxSendAnsRefusedRefusalInvalidCall {
+  readonly kind: "invalid_call";
+  readonly code: "INPUT_REFUSED" | "PAYLOAD_REFUSED" | "VALUE_TOO_LARGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "COUNT_OUT_OF_RANGE" | "TEXT_SIZE_OUT_OF_RANGE" | "DURATION_OUT_OF_RANGE" | "BYTE_SIZE_OUT_OF_RANGE" | "TIME_ZONE_MISSING" | "NAME_INVALID" | "TEXT_FORM_MALFORMED" | "TEXT_OF_ANOTHER_KIND" | "TEXT_FROM_NEWER_FORMAT" | "TEXT_OF_ANOTHER_DEFINITION" | "SIGNAL_NOT_DECLARED" | "PUBLISHED_VALUE_NOT_DECLARED" | "NOT_A_FIRE_TIME_OF_PATTERN" | "WORKER_CONFIG_MISSING" | "TEST_DATABASE_IS_PRODUCTION" | "TEST_DATABASE_IN_USE" | "DURATION_OVER_MAXIMUM" | "STEP_OF_ANOTHER_DEFINITION" | "NODE_ID_ON_DURABLE_FUNCTION_RUN" | "APP_DATABASE_NOT_IN_CONFIG" | "CURSOR_OF_ANOTHER_LIST" | "KEY_REPEATED_IN_BATCH" | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "CALL_OF_ANOTHER_DATABASE" | "FEED_START_POSITION_OUT_OF_RANGE" | "RUN_LIMIT_HAS_NO_KEY_FIELD" | "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN" | "STEP_NOT_IN_SEGMENT" | "RUN_LIMIT_KEY_MISSING" | "ERROR_CODE_TEXT_INVALID" | "END_HOOK_TARGET_NOT_QUEUED_TASK" | "RUN_LIMIT_KEY_ON_END_HOOK_TARGET" | "WAIT_NEEDS_UNTIL" | "WAIT_ALL_SIGNAL_NOT_EARLY" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_NOT_WHOLE_MICROSECONDS" | "SIGNAL_NAME_RESERVED" | "WINDOW_ENDS_BEFORE_START" | "BATCH_EMPTY" | "QUEUE_NAME_INVALID" | "CALL_STORAGE_MISMATCH" | "INPUT_NOT_JSON" | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL" | "SIGNAL_MATCH_KEY_MISSING" | "SIGNAL_MATCH_KEY_NOT_TAKEN";
+  readonly field: "key" | "key.keep" | "task" | "queue" | "workflow" | "input" | "delay" | "deadline" | "start_by" | "priority" | "retention" | "payload" | "match_key" | "dedup_key" | "run" | "source" | "reason" | "items" | "name" | "target" | "pattern" | "timezone" | "catch_up" | "start_within" | "fire_time" | "page_size" | "after" | "from_at" | "to_at" | "max_open" | "role" | "start" | "max_lag" | "max_wait" | "filter" | "worker" | "version" | "max_runs" | "handler" | "allow_commands" | "definitions" | "database" | "connection" | "lost" | "call" | "published" | "sent" | "step" | "scope" | "running_steps" | "quarantine" | "window" | "chunk" | "value" | "until" | "end_hooks" | "when_parent_ends" | "received" | "pending" | "on_signal" | "patch" | "compute" | "members" | "state" | "before" | "end" | "reasons" | "id" | "text" | "url" | "point" | "by" | "stand_in" | "max_items" | "wake_up_crash_limit" | "error_code";
   readonly cause: string;
 }
 
 export type CtxSendAnsRefusedRefusal =
   | CtxSendAnsRefusedRefusalKeyConflict
   | CtxSendAnsRefusedRefusalRunLimitFull
-  | CtxSendAnsRefusedRefusalInputRefused;
+  | CtxSendAnsRefusedRefusalInvalidCall;
 
 export interface CtxSendAnsRefused {
   readonly kind: "refused";
@@ -1526,15 +1528,17 @@ export interface CtxStartAnsRefusedRefusalRunLimitFull {
   readonly limitKeyDigest: string;
 }
 
-export interface CtxStartAnsRefusedRefusalInputRefused {
-  readonly kind: "input_refused";
+export interface CtxStartAnsRefusedRefusalInvalidCall {
+  readonly kind: "invalid_call";
+  readonly code: "INPUT_REFUSED" | "PAYLOAD_REFUSED" | "VALUE_TOO_LARGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "COUNT_OUT_OF_RANGE" | "TEXT_SIZE_OUT_OF_RANGE" | "DURATION_OUT_OF_RANGE" | "BYTE_SIZE_OUT_OF_RANGE" | "TIME_ZONE_MISSING" | "NAME_INVALID" | "TEXT_FORM_MALFORMED" | "TEXT_OF_ANOTHER_KIND" | "TEXT_FROM_NEWER_FORMAT" | "TEXT_OF_ANOTHER_DEFINITION" | "SIGNAL_NOT_DECLARED" | "PUBLISHED_VALUE_NOT_DECLARED" | "NOT_A_FIRE_TIME_OF_PATTERN" | "WORKER_CONFIG_MISSING" | "TEST_DATABASE_IS_PRODUCTION" | "TEST_DATABASE_IN_USE" | "DURATION_OVER_MAXIMUM" | "STEP_OF_ANOTHER_DEFINITION" | "NODE_ID_ON_DURABLE_FUNCTION_RUN" | "APP_DATABASE_NOT_IN_CONFIG" | "CURSOR_OF_ANOTHER_LIST" | "KEY_REPEATED_IN_BATCH" | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "CALL_OF_ANOTHER_DATABASE" | "FEED_START_POSITION_OUT_OF_RANGE" | "RUN_LIMIT_HAS_NO_KEY_FIELD" | "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN" | "STEP_NOT_IN_SEGMENT" | "RUN_LIMIT_KEY_MISSING" | "ERROR_CODE_TEXT_INVALID" | "END_HOOK_TARGET_NOT_QUEUED_TASK" | "RUN_LIMIT_KEY_ON_END_HOOK_TARGET" | "WAIT_NEEDS_UNTIL" | "WAIT_ALL_SIGNAL_NOT_EARLY" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_NOT_WHOLE_MICROSECONDS" | "SIGNAL_NAME_RESERVED" | "WINDOW_ENDS_BEFORE_START" | "BATCH_EMPTY" | "QUEUE_NAME_INVALID" | "CALL_STORAGE_MISMATCH" | "INPUT_NOT_JSON" | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL" | "SIGNAL_MATCH_KEY_MISSING" | "SIGNAL_MATCH_KEY_NOT_TAKEN";
+  readonly field: "key" | "key.keep" | "task" | "queue" | "workflow" | "input" | "delay" | "deadline" | "start_by" | "priority" | "retention" | "payload" | "match_key" | "dedup_key" | "run" | "source" | "reason" | "items" | "name" | "target" | "pattern" | "timezone" | "catch_up" | "start_within" | "fire_time" | "page_size" | "after" | "from_at" | "to_at" | "max_open" | "role" | "start" | "max_lag" | "max_wait" | "filter" | "worker" | "version" | "max_runs" | "handler" | "allow_commands" | "definitions" | "database" | "connection" | "lost" | "call" | "published" | "sent" | "step" | "scope" | "running_steps" | "quarantine" | "window" | "chunk" | "value" | "until" | "end_hooks" | "when_parent_ends" | "received" | "pending" | "on_signal" | "patch" | "compute" | "members" | "state" | "before" | "end" | "reasons" | "id" | "text" | "url" | "point" | "by" | "stand_in" | "max_items" | "wake_up_crash_limit" | "error_code";
   readonly cause: string;
 }
 
 export type CtxStartAnsRefusedRefusal =
   | CtxStartAnsRefusedRefusalKeyConflict
   | CtxStartAnsRefusedRefusalRunLimitFull
-  | CtxStartAnsRefusedRefusalInputRefused;
+  | CtxStartAnsRefusedRefusalInvalidCall;
 
 export interface CtxStartAnsRefused {
   readonly kind: "refused";
@@ -2062,14 +2066,16 @@ export interface CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull {
   readonly limitKeyDigest: string;
 }
 
-export interface CtxSignalOrStartAnsRefusedRefusalStartRefusalInputRefused {
-  readonly kind: "input_refused";
+export interface CtxSignalOrStartAnsRefusedRefusalStartRefusalInvalidCall {
+  readonly kind: "invalid_call";
+  readonly code: "INPUT_REFUSED" | "PAYLOAD_REFUSED" | "VALUE_TOO_LARGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "COUNT_OUT_OF_RANGE" | "TEXT_SIZE_OUT_OF_RANGE" | "DURATION_OUT_OF_RANGE" | "BYTE_SIZE_OUT_OF_RANGE" | "TIME_ZONE_MISSING" | "NAME_INVALID" | "TEXT_FORM_MALFORMED" | "TEXT_OF_ANOTHER_KIND" | "TEXT_FROM_NEWER_FORMAT" | "TEXT_OF_ANOTHER_DEFINITION" | "SIGNAL_NOT_DECLARED" | "PUBLISHED_VALUE_NOT_DECLARED" | "NOT_A_FIRE_TIME_OF_PATTERN" | "WORKER_CONFIG_MISSING" | "TEST_DATABASE_IS_PRODUCTION" | "TEST_DATABASE_IN_USE" | "DURATION_OVER_MAXIMUM" | "STEP_OF_ANOTHER_DEFINITION" | "NODE_ID_ON_DURABLE_FUNCTION_RUN" | "APP_DATABASE_NOT_IN_CONFIG" | "CURSOR_OF_ANOTHER_LIST" | "KEY_REPEATED_IN_BATCH" | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "CALL_OF_ANOTHER_DATABASE" | "FEED_START_POSITION_OUT_OF_RANGE" | "RUN_LIMIT_HAS_NO_KEY_FIELD" | "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN" | "STEP_NOT_IN_SEGMENT" | "RUN_LIMIT_KEY_MISSING" | "ERROR_CODE_TEXT_INVALID" | "END_HOOK_TARGET_NOT_QUEUED_TASK" | "RUN_LIMIT_KEY_ON_END_HOOK_TARGET" | "WAIT_NEEDS_UNTIL" | "WAIT_ALL_SIGNAL_NOT_EARLY" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_NOT_WHOLE_MICROSECONDS" | "SIGNAL_NAME_RESERVED" | "WINDOW_ENDS_BEFORE_START" | "BATCH_EMPTY" | "QUEUE_NAME_INVALID" | "CALL_STORAGE_MISMATCH" | "INPUT_NOT_JSON" | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL" | "SIGNAL_MATCH_KEY_MISSING" | "SIGNAL_MATCH_KEY_NOT_TAKEN";
+  readonly field: "key" | "key.keep" | "task" | "queue" | "workflow" | "input" | "delay" | "deadline" | "start_by" | "priority" | "retention" | "payload" | "match_key" | "dedup_key" | "run" | "source" | "reason" | "items" | "name" | "target" | "pattern" | "timezone" | "catch_up" | "start_within" | "fire_time" | "page_size" | "after" | "from_at" | "to_at" | "max_open" | "role" | "start" | "max_lag" | "max_wait" | "filter" | "worker" | "version" | "max_runs" | "handler" | "allow_commands" | "definitions" | "database" | "connection" | "lost" | "call" | "published" | "sent" | "step" | "scope" | "running_steps" | "quarantine" | "window" | "chunk" | "value" | "until" | "end_hooks" | "when_parent_ends" | "received" | "pending" | "on_signal" | "patch" | "compute" | "members" | "state" | "before" | "end" | "reasons" | "id" | "text" | "url" | "point" | "by" | "stand_in" | "max_items" | "wake_up_crash_limit" | "error_code";
   readonly cause: string;
 }
 
 export type CtxSignalOrStartAnsRefusedRefusalStartRefusal =
   | CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull
-  | CtxSignalOrStartAnsRefusedRefusalStartRefusalInputRefused;
+  | CtxSignalOrStartAnsRefusedRefusalStartRefusalInvalidCall;
 
 export interface CtxSignalOrStartAnsRefusedRefusalStart {
   readonly kind: "start";
@@ -5406,11 +5412,16 @@ export interface CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused
   readonly kind: "value_codec_refused";
 }
 
+export interface CtxUnansweredReplyFailedErrorCallDeferredCauseIdGenerationFailed {
+  readonly kind: "id_generation_failed";
+}
+
 export type CtxUnansweredReplyFailedErrorCallDeferredCause =
   | CtxUnansweredReplyFailedErrorCallDeferredCauseKeyMovedDuringCall
   | CtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen
   | CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing
-  | CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused;
+  | CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused
+  | CtxUnansweredReplyFailedErrorCallDeferredCauseIdGenerationFailed;
 
 export interface CtxUnansweredReplyFailedErrorCallDeferred {
   readonly class: "call_deferred";
@@ -8489,18 +8500,34 @@ function decCtxSendAnsRefusedRefusalRunLimitFull(raw: WireJson | undefined, dec:
   };
 }
 
-function decCtxSendAnsRefusedRefusalInputRefused(raw: WireJson | undefined, dec: WireDecoder): CtxSendAnsRefusedRefusalInputRefused {
-  const obj = dec.expectObject(raw, "CtxSendAnsRefusedRefusalInputRefused");
+function decCtxSendAnsRefusedRefusalInvalidCall(raw: WireJson | undefined, dec: WireDecoder): CtxSendAnsRefusedRefusalInvalidCall {
+  const obj = dec.expectObject(raw, "CtxSendAnsRefusedRefusalInvalidCall");
+
+  if (!Object.hasOwn(obj, "code")) {
+    throw new WireDecodeError("missing member CtxSendAnsRefusedRefusalInvalidCall.code");
+  }
+
+  const rawCode = obj["code"];
+  const fCode = dec.expectChoice(rawCode, ["INPUT_REFUSED", "PAYLOAD_REFUSED", "VALUE_TOO_LARGE", "DEADLINE_NOT_AFTER_DUE_TIME", "DUE_TIME_OVER_MAXIMUM", "COUNT_OUT_OF_RANGE", "TEXT_SIZE_OUT_OF_RANGE", "DURATION_OUT_OF_RANGE", "BYTE_SIZE_OUT_OF_RANGE", "TIME_ZONE_MISSING", "NAME_INVALID", "TEXT_FORM_MALFORMED", "TEXT_OF_ANOTHER_KIND", "TEXT_FROM_NEWER_FORMAT", "TEXT_OF_ANOTHER_DEFINITION", "SIGNAL_NOT_DECLARED", "PUBLISHED_VALUE_NOT_DECLARED", "NOT_A_FIRE_TIME_OF_PATTERN", "WORKER_CONFIG_MISSING", "TEST_DATABASE_IS_PRODUCTION", "TEST_DATABASE_IN_USE", "DURATION_OVER_MAXIMUM", "STEP_OF_ANOTHER_DEFINITION", "NODE_ID_ON_DURABLE_FUNCTION_RUN", "APP_DATABASE_NOT_IN_CONFIG", "CURSOR_OF_ANOTHER_LIST", "KEY_REPEATED_IN_BATCH", "BATCH_ITEM_OF_ANOTHER_DEFINITION", "CALL_OF_ANOTHER_DATABASE", "FEED_START_POSITION_OUT_OF_RANGE", "RUN_LIMIT_HAS_NO_KEY_FIELD", "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN", "STEP_NOT_IN_SEGMENT", "RUN_LIMIT_KEY_MISSING", "ERROR_CODE_TEXT_INVALID", "END_HOOK_TARGET_NOT_QUEUED_TASK", "RUN_LIMIT_KEY_ON_END_HOOK_TARGET", "WAIT_NEEDS_UNTIL", "WAIT_ALL_SIGNAL_NOT_EARLY", "TIME_BEFORE_MINIMUM", "TIME_NOT_WHOLE_MICROSECONDS", "DURATION_NOT_WHOLE_MICROSECONDS", "SIGNAL_NAME_RESERVED", "WINDOW_ENDS_BEFORE_START", "BATCH_EMPTY", "QUEUE_NAME_INVALID", "CALL_STORAGE_MISMATCH", "INPUT_NOT_JSON", "ID_GENERATION_FAILED", "TEXT_HAS_NUL", "SIGNAL_MATCH_KEY_MISSING", "SIGNAL_MATCH_KEY_NOT_TAKEN"] as const, "CtxSendAnsRefusedRefusalInvalidCall.code");
+
+  if (!Object.hasOwn(obj, "field")) {
+    throw new WireDecodeError("missing member CtxSendAnsRefusedRefusalInvalidCall.field");
+  }
+
+  const rawField = obj["field"];
+  const fField = dec.expectChoice(rawField, ["key", "key.keep", "task", "queue", "workflow", "input", "delay", "deadline", "start_by", "priority", "retention", "payload", "match_key", "dedup_key", "run", "source", "reason", "items", "name", "target", "pattern", "timezone", "catch_up", "start_within", "fire_time", "page_size", "after", "from_at", "to_at", "max_open", "role", "start", "max_lag", "max_wait", "filter", "worker", "version", "max_runs", "handler", "allow_commands", "definitions", "database", "connection", "lost", "call", "published", "sent", "step", "scope", "running_steps", "quarantine", "window", "chunk", "value", "until", "end_hooks", "when_parent_ends", "received", "pending", "on_signal", "patch", "compute", "members", "state", "before", "end", "reasons", "id", "text", "url", "point", "by", "stand_in", "max_items", "wake_up_crash_limit", "error_code"] as const, "CtxSendAnsRefusedRefusalInvalidCall.field");
 
   if (!Object.hasOwn(obj, "cause")) {
-    throw new WireDecodeError("missing member CtxSendAnsRefusedRefusalInputRefused.cause");
+    throw new WireDecodeError("missing member CtxSendAnsRefusedRefusalInvalidCall.cause");
   }
 
   const rawCause = obj["cause"];
-  const fCause = dec.expectStr(rawCause, "CtxSendAnsRefusedRefusalInputRefused.cause");
+  const fCause = dec.expectStr(rawCause, "CtxSendAnsRefusedRefusalInvalidCall.cause");
 
   return {
-    kind: "input_refused",
+    kind: "invalid_call",
+    code: fCode,
+    field: fField,
     cause: fCause,
   };
 }
@@ -8514,8 +8541,8 @@ function decCtxSendAnsRefusedRefusal(raw: WireJson | undefined, dec: WireDecoder
       return decCtxSendAnsRefusedRefusalKeyConflict(obj, dec);
     case "run_limit_full":
       return decCtxSendAnsRefusedRefusalRunLimitFull(obj, dec);
-    case "input_refused":
-      return decCtxSendAnsRefusedRefusalInputRefused(obj, dec);
+    case "invalid_call":
+      return decCtxSendAnsRefusedRefusalInvalidCall(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for CtxSendAnsRefusedRefusal`);
   }
@@ -9127,18 +9154,34 @@ function decCtxStartAnsRefusedRefusalRunLimitFull(raw: WireJson | undefined, dec
   };
 }
 
-function decCtxStartAnsRefusedRefusalInputRefused(raw: WireJson | undefined, dec: WireDecoder): CtxStartAnsRefusedRefusalInputRefused {
-  const obj = dec.expectObject(raw, "CtxStartAnsRefusedRefusalInputRefused");
+function decCtxStartAnsRefusedRefusalInvalidCall(raw: WireJson | undefined, dec: WireDecoder): CtxStartAnsRefusedRefusalInvalidCall {
+  const obj = dec.expectObject(raw, "CtxStartAnsRefusedRefusalInvalidCall");
+
+  if (!Object.hasOwn(obj, "code")) {
+    throw new WireDecodeError("missing member CtxStartAnsRefusedRefusalInvalidCall.code");
+  }
+
+  const rawCode = obj["code"];
+  const fCode = dec.expectChoice(rawCode, ["INPUT_REFUSED", "PAYLOAD_REFUSED", "VALUE_TOO_LARGE", "DEADLINE_NOT_AFTER_DUE_TIME", "DUE_TIME_OVER_MAXIMUM", "COUNT_OUT_OF_RANGE", "TEXT_SIZE_OUT_OF_RANGE", "DURATION_OUT_OF_RANGE", "BYTE_SIZE_OUT_OF_RANGE", "TIME_ZONE_MISSING", "NAME_INVALID", "TEXT_FORM_MALFORMED", "TEXT_OF_ANOTHER_KIND", "TEXT_FROM_NEWER_FORMAT", "TEXT_OF_ANOTHER_DEFINITION", "SIGNAL_NOT_DECLARED", "PUBLISHED_VALUE_NOT_DECLARED", "NOT_A_FIRE_TIME_OF_PATTERN", "WORKER_CONFIG_MISSING", "TEST_DATABASE_IS_PRODUCTION", "TEST_DATABASE_IN_USE", "DURATION_OVER_MAXIMUM", "STEP_OF_ANOTHER_DEFINITION", "NODE_ID_ON_DURABLE_FUNCTION_RUN", "APP_DATABASE_NOT_IN_CONFIG", "CURSOR_OF_ANOTHER_LIST", "KEY_REPEATED_IN_BATCH", "BATCH_ITEM_OF_ANOTHER_DEFINITION", "CALL_OF_ANOTHER_DATABASE", "FEED_START_POSITION_OUT_OF_RANGE", "RUN_LIMIT_HAS_NO_KEY_FIELD", "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN", "STEP_NOT_IN_SEGMENT", "RUN_LIMIT_KEY_MISSING", "ERROR_CODE_TEXT_INVALID", "END_HOOK_TARGET_NOT_QUEUED_TASK", "RUN_LIMIT_KEY_ON_END_HOOK_TARGET", "WAIT_NEEDS_UNTIL", "WAIT_ALL_SIGNAL_NOT_EARLY", "TIME_BEFORE_MINIMUM", "TIME_NOT_WHOLE_MICROSECONDS", "DURATION_NOT_WHOLE_MICROSECONDS", "SIGNAL_NAME_RESERVED", "WINDOW_ENDS_BEFORE_START", "BATCH_EMPTY", "QUEUE_NAME_INVALID", "CALL_STORAGE_MISMATCH", "INPUT_NOT_JSON", "ID_GENERATION_FAILED", "TEXT_HAS_NUL", "SIGNAL_MATCH_KEY_MISSING", "SIGNAL_MATCH_KEY_NOT_TAKEN"] as const, "CtxStartAnsRefusedRefusalInvalidCall.code");
+
+  if (!Object.hasOwn(obj, "field")) {
+    throw new WireDecodeError("missing member CtxStartAnsRefusedRefusalInvalidCall.field");
+  }
+
+  const rawField = obj["field"];
+  const fField = dec.expectChoice(rawField, ["key", "key.keep", "task", "queue", "workflow", "input", "delay", "deadline", "start_by", "priority", "retention", "payload", "match_key", "dedup_key", "run", "source", "reason", "items", "name", "target", "pattern", "timezone", "catch_up", "start_within", "fire_time", "page_size", "after", "from_at", "to_at", "max_open", "role", "start", "max_lag", "max_wait", "filter", "worker", "version", "max_runs", "handler", "allow_commands", "definitions", "database", "connection", "lost", "call", "published", "sent", "step", "scope", "running_steps", "quarantine", "window", "chunk", "value", "until", "end_hooks", "when_parent_ends", "received", "pending", "on_signal", "patch", "compute", "members", "state", "before", "end", "reasons", "id", "text", "url", "point", "by", "stand_in", "max_items", "wake_up_crash_limit", "error_code"] as const, "CtxStartAnsRefusedRefusalInvalidCall.field");
 
   if (!Object.hasOwn(obj, "cause")) {
-    throw new WireDecodeError("missing member CtxStartAnsRefusedRefusalInputRefused.cause");
+    throw new WireDecodeError("missing member CtxStartAnsRefusedRefusalInvalidCall.cause");
   }
 
   const rawCause = obj["cause"];
-  const fCause = dec.expectStr(rawCause, "CtxStartAnsRefusedRefusalInputRefused.cause");
+  const fCause = dec.expectStr(rawCause, "CtxStartAnsRefusedRefusalInvalidCall.cause");
 
   return {
-    kind: "input_refused",
+    kind: "invalid_call",
+    code: fCode,
+    field: fField,
     cause: fCause,
   };
 }
@@ -9152,8 +9195,8 @@ function decCtxStartAnsRefusedRefusal(raw: WireJson | undefined, dec: WireDecode
       return decCtxStartAnsRefusedRefusalKeyConflict(obj, dec);
     case "run_limit_full":
       return decCtxStartAnsRefusedRefusalRunLimitFull(obj, dec);
-    case "input_refused":
-      return decCtxStartAnsRefusedRefusalInputRefused(obj, dec);
+    case "invalid_call":
+      return decCtxStartAnsRefusedRefusalInvalidCall(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for CtxStartAnsRefusedRefusal`);
   }
@@ -10630,18 +10673,34 @@ function decCtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull(raw: WireJ
   };
 }
 
-function decCtxSignalOrStartAnsRefusedRefusalStartRefusalInputRefused(raw: WireJson | undefined, dec: WireDecoder): CtxSignalOrStartAnsRefusedRefusalStartRefusalInputRefused {
-  const obj = dec.expectObject(raw, "CtxSignalOrStartAnsRefusedRefusalStartRefusalInputRefused");
+function decCtxSignalOrStartAnsRefusedRefusalStartRefusalInvalidCall(raw: WireJson | undefined, dec: WireDecoder): CtxSignalOrStartAnsRefusedRefusalStartRefusalInvalidCall {
+  const obj = dec.expectObject(raw, "CtxSignalOrStartAnsRefusedRefusalStartRefusalInvalidCall");
+
+  if (!Object.hasOwn(obj, "code")) {
+    throw new WireDecodeError("missing member CtxSignalOrStartAnsRefusedRefusalStartRefusalInvalidCall.code");
+  }
+
+  const rawCode = obj["code"];
+  const fCode = dec.expectChoice(rawCode, ["INPUT_REFUSED", "PAYLOAD_REFUSED", "VALUE_TOO_LARGE", "DEADLINE_NOT_AFTER_DUE_TIME", "DUE_TIME_OVER_MAXIMUM", "COUNT_OUT_OF_RANGE", "TEXT_SIZE_OUT_OF_RANGE", "DURATION_OUT_OF_RANGE", "BYTE_SIZE_OUT_OF_RANGE", "TIME_ZONE_MISSING", "NAME_INVALID", "TEXT_FORM_MALFORMED", "TEXT_OF_ANOTHER_KIND", "TEXT_FROM_NEWER_FORMAT", "TEXT_OF_ANOTHER_DEFINITION", "SIGNAL_NOT_DECLARED", "PUBLISHED_VALUE_NOT_DECLARED", "NOT_A_FIRE_TIME_OF_PATTERN", "WORKER_CONFIG_MISSING", "TEST_DATABASE_IS_PRODUCTION", "TEST_DATABASE_IN_USE", "DURATION_OVER_MAXIMUM", "STEP_OF_ANOTHER_DEFINITION", "NODE_ID_ON_DURABLE_FUNCTION_RUN", "APP_DATABASE_NOT_IN_CONFIG", "CURSOR_OF_ANOTHER_LIST", "KEY_REPEATED_IN_BATCH", "BATCH_ITEM_OF_ANOTHER_DEFINITION", "CALL_OF_ANOTHER_DATABASE", "FEED_START_POSITION_OUT_OF_RANGE", "RUN_LIMIT_HAS_NO_KEY_FIELD", "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN", "STEP_NOT_IN_SEGMENT", "RUN_LIMIT_KEY_MISSING", "ERROR_CODE_TEXT_INVALID", "END_HOOK_TARGET_NOT_QUEUED_TASK", "RUN_LIMIT_KEY_ON_END_HOOK_TARGET", "WAIT_NEEDS_UNTIL", "WAIT_ALL_SIGNAL_NOT_EARLY", "TIME_BEFORE_MINIMUM", "TIME_NOT_WHOLE_MICROSECONDS", "DURATION_NOT_WHOLE_MICROSECONDS", "SIGNAL_NAME_RESERVED", "WINDOW_ENDS_BEFORE_START", "BATCH_EMPTY", "QUEUE_NAME_INVALID", "CALL_STORAGE_MISMATCH", "INPUT_NOT_JSON", "ID_GENERATION_FAILED", "TEXT_HAS_NUL", "SIGNAL_MATCH_KEY_MISSING", "SIGNAL_MATCH_KEY_NOT_TAKEN"] as const, "CtxSignalOrStartAnsRefusedRefusalStartRefusalInvalidCall.code");
+
+  if (!Object.hasOwn(obj, "field")) {
+    throw new WireDecodeError("missing member CtxSignalOrStartAnsRefusedRefusalStartRefusalInvalidCall.field");
+  }
+
+  const rawField = obj["field"];
+  const fField = dec.expectChoice(rawField, ["key", "key.keep", "task", "queue", "workflow", "input", "delay", "deadline", "start_by", "priority", "retention", "payload", "match_key", "dedup_key", "run", "source", "reason", "items", "name", "target", "pattern", "timezone", "catch_up", "start_within", "fire_time", "page_size", "after", "from_at", "to_at", "max_open", "role", "start", "max_lag", "max_wait", "filter", "worker", "version", "max_runs", "handler", "allow_commands", "definitions", "database", "connection", "lost", "call", "published", "sent", "step", "scope", "running_steps", "quarantine", "window", "chunk", "value", "until", "end_hooks", "when_parent_ends", "received", "pending", "on_signal", "patch", "compute", "members", "state", "before", "end", "reasons", "id", "text", "url", "point", "by", "stand_in", "max_items", "wake_up_crash_limit", "error_code"] as const, "CtxSignalOrStartAnsRefusedRefusalStartRefusalInvalidCall.field");
 
   if (!Object.hasOwn(obj, "cause")) {
-    throw new WireDecodeError("missing member CtxSignalOrStartAnsRefusedRefusalStartRefusalInputRefused.cause");
+    throw new WireDecodeError("missing member CtxSignalOrStartAnsRefusedRefusalStartRefusalInvalidCall.cause");
   }
 
   const rawCause = obj["cause"];
-  const fCause = dec.expectStr(rawCause, "CtxSignalOrStartAnsRefusedRefusalStartRefusalInputRefused.cause");
+  const fCause = dec.expectStr(rawCause, "CtxSignalOrStartAnsRefusedRefusalStartRefusalInvalidCall.cause");
 
   return {
-    kind: "input_refused",
+    kind: "invalid_call",
+    code: fCode,
+    field: fField,
     cause: fCause,
   };
 }
@@ -10653,8 +10712,8 @@ function decCtxSignalOrStartAnsRefusedRefusalStartRefusal(raw: WireJson | undefi
   switch (tagVal) {
     case "run_limit_full":
       return decCtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull(obj, dec);
-    case "input_refused":
-      return decCtxSignalOrStartAnsRefusedRefusalStartRefusalInputRefused(obj, dec);
+    case "invalid_call":
+      return decCtxSignalOrStartAnsRefusedRefusalStartRefusalInvalidCall(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for CtxSignalOrStartAnsRefusedRefusalStartRefusal`);
   }
@@ -20630,6 +20689,12 @@ function decCtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused(raw:
   return { kind: "value_codec_refused" };
 }
 
+function decCtxUnansweredReplyFailedErrorCallDeferredCauseIdGenerationFailed(raw: WireJson | undefined, dec: WireDecoder): CtxUnansweredReplyFailedErrorCallDeferredCauseIdGenerationFailed {
+  dec.expectObject(raw, "CtxUnansweredReplyFailedErrorCallDeferredCauseIdGenerationFailed");
+
+  return { kind: "id_generation_failed" };
+}
+
 function decCtxUnansweredReplyFailedErrorCallDeferredCause(raw: WireJson | undefined, dec: WireDecoder): CtxUnansweredReplyFailedErrorCallDeferredCause {
   const obj = dec.expectObject(raw, "CtxUnansweredReplyFailedErrorCallDeferredCause");
   const tagVal = dec.expectStr(obj["kind"], "CtxUnansweredReplyFailedErrorCallDeferredCause.kind");
@@ -20643,6 +20708,8 @@ function decCtxUnansweredReplyFailedErrorCallDeferredCause(raw: WireJson | undef
       return decCtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing(obj, dec);
     case "value_codec_refused":
       return decCtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused(obj, dec);
+    case "id_generation_failed":
+      return decCtxUnansweredReplyFailedErrorCallDeferredCauseIdGenerationFailed(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for CtxUnansweredReplyFailedErrorCallDeferredCause`);
   }
