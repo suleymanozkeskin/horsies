@@ -384,7 +384,8 @@ BEGIN
              WHERE workflow_run_id = p_run ORDER BY seq LOOP
         DELETE FROM perennial_workflow_run_inbox WHERE workflow_run_id = p_run AND seq = i.seq;
         IF i.kind = 1 THEN
-            UPDATE perennial_workflow_run_steps SET state = 4, ended_at = perennial_now(), ended_rank = i.seq
+            UPDATE perennial_workflow_run_steps SET state = 4, ended_at = perennial_now(), ended_rank = i.seq,
+                envelope = CASE WHEN kind IN (1, 2, 3) AND task_run_id IS NOT NULL THEN NULL ELSE '\x03'::bytea END
             WHERE workflow_run_id = p_run AND retention_class_id = 3 AND step_seq = i.step_seq AND state = 3;
             IF v_open AND i.step_seq = ANY (coalesce(w.wait_member_step_seqs, '{}')) THEN
                 IF w.kind = 13 THEN
@@ -411,7 +412,8 @@ BEGIN
         END IF;
     END LOOP;
     IF NOT v_open THEN
-        UPDATE perennial_workflow_run_steps SET state = 4, ended_at = perennial_now(), ended_rank = 1000
+        UPDATE perennial_workflow_run_steps SET state = 4, ended_at = perennial_now(), ended_rank = 1000,
+            envelope = CASE WHEN kind = 15 THEN NULL ELSE '\x03'::bytea END
         WHERE workflow_run_id = p_run AND retention_class_id = 3 AND step_seq = p_wait_step AND state = 3;
         DELETE FROM perennial_workflow_run_open_waits WHERE workflow_run_id = p_run AND step_seq = p_wait_step;
     END IF;

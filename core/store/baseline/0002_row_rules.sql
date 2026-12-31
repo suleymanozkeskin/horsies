@@ -3288,7 +3288,7 @@ ALTER TABLE perennial_workflow_runs
 COMMENT ON CONSTRAINT perennial_workflow_runs_row_rules ON perennial_workflow_runs IS
     'the 37 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- perennial_workflow_run_steps: 32 rules
+-- perennial_workflow_run_steps: 34 rules
 CREATE FUNCTION perennial_workflow_run_steps_refuse_row(
     "task_run_id" uuid,
     "child_workflow_run_id" uuid,
@@ -3327,6 +3327,11 @@ CREATE FUNCTION perennial_workflow_run_steps_refuse_row(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
+    IF NOT (state <> 7 OR envelope IS NULL OR kind = 4) THEN
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_cancelled_error_of_child',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_cancelled_error_of_child"';
+    END IF;
     IF NOT ((change_target_ids IS NULL) = (change_fact_kinds IS NULL) AND (change_target_ids IS NULL) = (change_value_name_ids IS NULL) AND (change_target_ids IS NULL OR (kind IN (13, 14) AND pg_catalog.array_ndims(change_target_ids) = 1 AND pg_catalog.array_lower(change_target_ids, 1) = 1 AND pg_catalog.cardinality(change_target_ids) BETWEEN 1 AND 10000 AND pg_catalog.array_position(change_target_ids, NULL) IS NULL AND pg_catalog.array_ndims(change_fact_kinds) = 1 AND pg_catalog.array_lower(change_fact_kinds, 1) = 1 AND pg_catalog.cardinality(change_fact_kinds) = pg_catalog.cardinality(change_target_ids) AND change_fact_kinds OPERATOR(pg_catalog.<@) ARRAY[1, 2, 3]::smallint[] AND pg_catalog.array_position(change_fact_kinds, NULL) IS NULL AND pg_catalog.array_ndims(change_value_name_ids) = 1 AND pg_catalog.array_lower(change_value_name_ids, 1) = 1 AND pg_catalog.cardinality(change_value_name_ids) = pg_catalog.cardinality(change_target_ids) AND pg_catalog.array_position(change_value_name_ids, NULL) IS NULL AND 0 <= ALL (change_value_name_ids)))) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
             CONSTRAINT = 'perennial_workflow_run_steps_change_members',
@@ -3457,6 +3462,11 @@ BEGIN
             CONSTRAINT = 'perennial_workflow_run_steps_step_seq_positive',
             MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_step_seq_positive"';
     END IF;
+    IF NOT (state <> 4 OR envelope IS NOT NULL OR outcome_signal_seq IS NOT NULL OR (kind IN (1, 2, 3) AND task_run_id IS NOT NULL) OR kind IN (15, 17) OR (kind = 5 AND segment IS NOT NULL)) THEN
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_succeeded_has_value',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_succeeded_has_value"';
+    END IF;
     IF NOT (target_workflow_run_id IS NULL OR kind IN (7, 12, 16, 19)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
             CONSTRAINT = 'perennial_workflow_run_steps_target_by_kind',
@@ -3529,7 +3539,8 @@ CREATE FUNCTION perennial_workflow_run_steps_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF ((change_target_ids IS NULL) = (change_fact_kinds IS NULL) AND (change_target_ids IS NULL) = (change_value_name_ids IS NULL) AND (change_target_ids IS NULL OR (kind IN (13, 14) AND pg_catalog.array_ndims(change_target_ids) = 1 AND pg_catalog.array_lower(change_target_ids, 1) = 1 AND pg_catalog.cardinality(change_target_ids) BETWEEN 1 AND 10000 AND pg_catalog.array_position(change_target_ids, NULL) IS NULL AND pg_catalog.array_ndims(change_fact_kinds) = 1 AND pg_catalog.array_lower(change_fact_kinds, 1) = 1 AND pg_catalog.cardinality(change_fact_kinds) = pg_catalog.cardinality(change_target_ids) AND change_fact_kinds OPERATOR(pg_catalog.<@) ARRAY[1, 2, 3]::smallint[] AND pg_catalog.array_position(change_fact_kinds, NULL) IS NULL AND pg_catalog.array_ndims(change_value_name_ids) = 1 AND pg_catalog.array_lower(change_value_name_ids, 1) = 1 AND pg_catalog.cardinality(change_value_name_ids) = pg_catalog.cardinality(change_target_ids) AND pg_catalog.array_position(change_value_name_ids, NULL) IS NULL AND 0 <= ALL (change_value_name_ids)))) IS NOT FALSE
+    IF (state <> 7 OR envelope IS NULL OR kind = 4) IS NOT FALSE
+       AND ((change_target_ids IS NULL) = (change_fact_kinds IS NULL) AND (change_target_ids IS NULL) = (change_value_name_ids IS NULL) AND (change_target_ids IS NULL OR (kind IN (13, 14) AND pg_catalog.array_ndims(change_target_ids) = 1 AND pg_catalog.array_lower(change_target_ids, 1) = 1 AND pg_catalog.cardinality(change_target_ids) BETWEEN 1 AND 10000 AND pg_catalog.array_position(change_target_ids, NULL) IS NULL AND pg_catalog.array_ndims(change_fact_kinds) = 1 AND pg_catalog.array_lower(change_fact_kinds, 1) = 1 AND pg_catalog.cardinality(change_fact_kinds) = pg_catalog.cardinality(change_target_ids) AND change_fact_kinds OPERATOR(pg_catalog.<@) ARRAY[1, 2, 3]::smallint[] AND pg_catalog.array_position(change_fact_kinds, NULL) IS NULL AND pg_catalog.array_ndims(change_value_name_ids) = 1 AND pg_catalog.array_lower(change_value_name_ids, 1) = 1 AND pg_catalog.cardinality(change_value_name_ids) = pg_catalog.cardinality(change_target_ids) AND pg_catalog.array_position(change_value_name_ids, NULL) IS NULL AND 0 <= ALL (change_value_name_ids)))) IS NOT FALSE
        AND (child_workflow_run_id IS NULL OR kind = 4) IS NOT FALSE
        AND (due_at IS NULL OR kind IN (5, 6, 13, 14)) IS NOT FALSE
        AND (kind NOT IN (7, 10, 11, 12, 13, 14, 15, 16, 18, 19) OR segment IS NOT NULL) IS NOT FALSE
@@ -3555,6 +3566,7 @@ BEGIN
        AND (state BETWEEN 1 AND 8) IS NOT FALSE
        AND (pg_catalog.octet_length(static_input) <= 267386880) IS NOT FALSE
        AND (step_seq >= 1) IS NOT FALSE
+       AND (state <> 4 OR envelope IS NOT NULL OR outcome_signal_seq IS NOT NULL OR (kind IN (1, 2, 3) AND task_run_id IS NOT NULL) OR kind IN (15, 17) OR (kind = 5 AND segment IS NOT NULL)) IS NOT FALSE
        AND (target_workflow_run_id IS NULL OR kind IN (7, 12, 16, 19)) IS NOT FALSE
        AND (task_run_id IS NULL OR kind IN (1, 2, 3, 7, 18)) IS NOT FALSE
        AND ((envelope IS NULL AND outcome_signal_seq IS NULL AND outcome_error_code_id IS NULL) OR (state IN (4, 5, 7) AND (kind NOT IN (1, 2, 3) OR task_run_id IS NULL) AND (envelope IS NULL) = (outcome_signal_seq IS NOT NULL) AND (outcome_signal_seq IS NULL OR state = 4) AND (outcome_error_code_id IS NOT NULL) = (state <> 4))) IS NOT FALSE
@@ -3568,6 +3580,7 @@ BEGIN
 END
 $rules$;
 ALTER TABLE perennial_workflow_run_steps
+    DROP CONSTRAINT perennial_workflow_run_steps_cancelled_error_of_child,
     DROP CONSTRAINT perennial_workflow_run_steps_change_members,
     DROP CONSTRAINT perennial_workflow_run_steps_child_by_kind,
     DROP CONSTRAINT perennial_workflow_run_steps_due_by_kind,
@@ -3594,6 +3607,7 @@ ALTER TABLE perennial_workflow_run_steps
     DROP CONSTRAINT perennial_workflow_run_steps_state_known,
     DROP CONSTRAINT perennial_workflow_run_steps_static_input_length,
     DROP CONSTRAINT perennial_workflow_run_steps_step_seq_positive,
+    DROP CONSTRAINT perennial_workflow_run_steps_succeeded_has_value,
     DROP CONSTRAINT perennial_workflow_run_steps_target_by_kind,
     DROP CONSTRAINT perennial_workflow_run_steps_task_by_kind,
     DROP CONSTRAINT perennial_workflow_run_steps_value_home,
@@ -3602,7 +3616,7 @@ ALTER TABLE perennial_workflow_run_steps
     DROP CONSTRAINT perennial_workflow_run_steps_work_by_state,
     ADD CONSTRAINT perennial_workflow_run_steps_row_rules CHECK (perennial_workflow_run_steps_row_rules(task_run_id, child_workflow_run_id, target_workflow_run_id, limit_key_digest, due_at, started_at, ended_at, inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, outcome_signal_seq, step_seq, span_id, wake_up_span_id, ended_rank, outcome_error_code_id, input_rank_bound, segment, remaining_members, remaining_dependencies, succeeded_dependencies, failed_dependencies, kind, state, static_input, signal_name_ids, wait_member_step_seqs, hook_target_ids, change_target_ids, change_fact_kinds, change_value_name_ids, signal_match_key_digests, envelope));
 COMMENT ON CONSTRAINT perennial_workflow_run_steps_row_rules ON perennial_workflow_run_steps IS
-    'the 32 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
+    'the 34 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
 -- perennial_workflow_run_signals: 5 rules
 CREATE FUNCTION perennial_workflow_run_signals_refuse_row(
