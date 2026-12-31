@@ -888,3 +888,30 @@ async fn the_page_names_its_scripts_and_holds_none() {
     let config = format!("&quot;styleNonce&quot;: &quot;{nonce}&quot;");
     assert!(page.contains(&config), "{page}");
 }
+
+/// The access rule of the app could not decide: the log has the cause once, and the answer has
+/// the headers of every answer and not the cause.
+#[tokio::test]
+async fn a_failed_rule_is_logged_once_and_its_cause_is_not_in_the_answer() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    const CAUSE: &str = "the session store is down";
+    let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
+    let capture = perennial_core_store::test_support::LogCapture::new();
+    let parts = {
+        let _capturing = capture.set_default();
+        handler.answer_to_a_failed_rule(CAUSE.to_owned()).await
+    };
+
+    assert_eq!(parts.status, StatusCode::SERVICE_UNAVAILABLE);
+    let body: serde_json::Value = serde_json::from_slice(&parts.body).expect("JSON");
+    assert_eq!(body["code"], "ACCESS_RULE_FAILED");
+    assert!(!body.to_string().contains(CAUSE), "{body}");
+    let no_store = header_texts(&parts, &http::header::CACHE_CONTROL);
+    assert_eq!(no_store, ["no-store"]);
+    let events = capture.events();
+    let causes = events.iter().filter_map(|event| event.field("cause"));
+    let logged = causes.filter(|cause| cause.contains(CAUSE)).count();
+    assert_eq!(logged, 1);
+}

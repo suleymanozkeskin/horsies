@@ -19,7 +19,7 @@ async def _task(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskRe
 
 
 @perennial.durable_function(
-    'listed_flow', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(hours=1), retention=WEEK
+    'listed_flow', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(hours=1)), retention=WEEK
 )
 async def _flow(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:
     _ = ctx

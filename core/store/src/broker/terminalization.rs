@@ -3299,6 +3299,7 @@ pub mod tests {
             begin_attempt_batch, claim_attempts, BeginAttemptItem, ClaimAttemptsRequest,
             ClaimRouteInput, SkippedTaskNameIds,
         };
+        use crate::test_support::registries::registration_of;
         use perennial_core_model::core::task::execution::ExecutionMode;
 
         let fx = TaskSendFixture::new().await;
@@ -3328,7 +3329,7 @@ pub mod tests {
             &fx.core,
             StatementLog::Off,
             &ClaimAttemptsRequest {
-                worker_id: fx.ids.worker_id,
+                registration: registration_of(&fx.core, fx.ids.worker_id).await,
                 routes: vec![ClaimRouteInput {
                     route_id: capped_route,
                     queue_id: capped_qid,

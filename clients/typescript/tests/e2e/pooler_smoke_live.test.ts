@@ -21,6 +21,7 @@ import {
   h,
   implement,
   ok,
+  RunDeadline,
 } from "../../perennial/src/index.ts";
 import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -48,7 +49,7 @@ const DOUBLE_GRAPH = defineGraph({
   input: NUM_INPUT,
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(2),
+  deadline: RunDeadline.after(Duration.minutes(2)),
   retention: Retention.days(1),
 });
 
@@ -77,10 +78,10 @@ function poolerUrlFor(basePoolerUrl: string, dbUrl: string): string {
 
 function poolerWorkerScript(): string {
   return [
-    `import { AllOf, Definitions, Duration, Perennial, Retention, Retry, defineGraph, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
+    `import { AllOf, Definitions, Duration, Perennial, Retention, Retry, defineGraph, defineTask, h, implement, ok, RunDeadline } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     `const numInput = h.object({ n: h.int() });`,
     `const doubleTask = defineTask({ name: "ts_pooler_double", input: numInput, output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(30), retry: Retry.none(), retention: Retention.days(1) });`,
-    `const doubleGraph = defineGraph({ name: "ts_pooler_double_graph", version: 1, input: numInput, output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(2), retention: Retention.days(1) });`,
+    `const doubleGraph = defineGraph({ name: "ts_pooler_double_graph", version: 1, input: numInput, output: h.int(), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(2)), retention: Retention.days(1) });`,
     `const definitions = Definitions({`,
     `  tasks: [implement(doubleTask, async (_a, input) => ok(input.n * 2))],`,
     `  workflows: [implement(doubleGraph, { checkInputs: [{ n: 1 }], build: (g, input) => { const node = g.task("d", doubleTask, { n: input.n }); return g.end({ output: node, completesWhen: AllOf([node]) }); } })],`,

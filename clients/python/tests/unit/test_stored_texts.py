@@ -68,13 +68,13 @@ async def _echo(attempt: perennial.AsyncAttempt, text: str) -> perennial.TaskRes
     return perennial.Ok(text)
 
 
-@perennial.durable_function('stored_text_flow', version=2, execution=perennial.Execution.SHARED, deadline=None)
+@perennial.durable_function('stored_text_flow', version=2, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE)
 async def _flow(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[int]:
     _ = ctx
     return perennial.Ok(x)
 
 
-@perennial.graph('stored_text_graph', version=1, execution=perennial.Execution.SHARED, deadline=None, check_inputs=('a',))
+@perennial.graph('stored_text_graph', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE, check_inputs=('a',))
 def _graph(g: perennial.GraphBuilder, text: str) -> perennial.GraphEnd[str]:
     node = g.task('only', _echo, text)
     return g.end(output=node, completes_when=perennial.AllOf(node))

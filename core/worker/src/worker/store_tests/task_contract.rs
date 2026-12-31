@@ -33,6 +33,7 @@ use perennial_core_store::broker::terminalization::{
 use perennial_core_store::history::enqueue::TaskSendItem;
 use perennial_core_store::history::reads::detail::TaskReadOutcome;
 use perennial_core_store::history::reads::result::TaskEndRead;
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::test_support::sql;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use std::time::Duration;
@@ -54,7 +55,7 @@ async fn committed_cancelled_end_is_final_against_claim_begin_end_retry_and_reap
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id,
                 queue_id: fx.ids.queues["default"],
@@ -95,7 +96,7 @@ async fn committed_cancelled_end_is_final_against_claim_begin_end_retry_and_reap
         &fx.core,
         StatementLog::Off,
         &ClaimAttemptsRequest {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![ClaimRouteInput {
                 route_id,
                 queue_id: fx.ids.queues["default"],

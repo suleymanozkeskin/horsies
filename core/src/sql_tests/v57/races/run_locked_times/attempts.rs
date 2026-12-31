@@ -34,6 +34,7 @@ use perennial_core_store::broker::claims::{
 };
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use perennial_core_store::workflow_engine::unbegun_wake_up::StepsRecorded;
 
@@ -55,7 +56,7 @@ async fn run_with_a_waiting_step(h: &GraphTestHarness) -> Uuid {
 
 async fn claim_one_attempt(h: &GraphTestHarness) -> ClaimedAttempt {
     let request = ClaimAttemptsRequest {
-        worker_id: h.ids.worker_id,
+        registration: registration_of(&h.pool, h.ids.worker_id).await,
         routes: h.all_attempt_routes(),
         limit: ClaimLimit::from_constant(1),
         lease: Duration::from_secs(60),

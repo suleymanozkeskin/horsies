@@ -61,7 +61,7 @@ async def unlisted(attempt: perennial.AsyncAttempt, value: int) -> perennial.Tas
 STEPS = (step,)
 
 
-@perennial.durable_function('locations_flow', version=1, execution=Execution.SHARED, deadline=None)
+@perennial.durable_function('locations_flow', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE)
 async def flow(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:
     started = time.time()  # reads the clock
     é = 1; done = await ctx.run_step(step, value + é)  # fmt: skip  # names its task
@@ -92,7 +92,7 @@ def test_a_step_call_is_handed_over_with_its_line_and_a_column_in_characters() -
 # --- graphs
 
 
-@perennial.graph('locations_graph', version=1, execution=Execution.SHARED, deadline=None, check_inputs=(0, 1))
+@perennial.graph('locations_graph', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE, check_inputs=(0, 1))
 def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
     if value == 0:
         raise ValueError('no work')  # raises
@@ -139,7 +139,7 @@ def _location(definitions: perennial.Definitions, code: perennial.CheckProblemCo
     return location.file, location.line, location.column
 
 
-@perennial.durable_function('locations_unlisted_step', version=1, execution=Execution.SHARED, deadline=None)
+@perennial.durable_function('locations_unlisted_step', version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.NO_DEADLINE)
 async def calls_an_unlisted_task(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:
     perennial.ignore(await ctx.run_step(unlisted, value))  # calls the unlisted task
     return perennial.Ok(value)

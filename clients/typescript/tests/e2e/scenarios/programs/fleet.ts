@@ -24,6 +24,7 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
   type TaskImplementation,
   type WorkflowImplementation,
@@ -191,7 +192,7 @@ export function program(mode: Mode, options: SupervisorOptions): Program {
     input: labelSchema,
     output: doneSchema,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -216,7 +217,7 @@ export function program(mode: Mode, options: SupervisorOptions): Program {
     input: labelSchema,
     output: doneSchema,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Wake],
     published: [STATUS],
@@ -254,7 +255,7 @@ export function program(mode: Mode, options: SupervisorOptions): Program {
     input: labelSchema,
     output: doneSchema,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -271,7 +272,7 @@ export function program(mode: Mode, options: SupervisorOptions): Program {
     output: supervisedSchema,
     errors: [StatusMissing],
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     otherTargets: [sweeper, listener, idler],
   });

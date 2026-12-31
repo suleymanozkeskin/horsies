@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use perennial::{
-    PublishedReadAnswer, ReasonCode, RequestEndOutcome, RunDeadline, RunEndKind, SendOutcome,
-    SignalOutcome, StartOutcome, StateChangeCause, StepFacts, Task, WaitAnswer, WorkflowRunEvent,
+    PublishedReadAnswer, ReasonCode, RequestEndOutcome, RunEndKind, SendOutcome, SignalOutcome,
+    StartOutcome, StateChangeCause, StepFacts, Task, WaitAnswer, WorkflowRunEvent,
 };
 use perennial_e2e::harness::{
     Scenario, producer, try_wait_until, wait_for_workers, wait_until, when_range_open,
@@ -355,10 +355,8 @@ async fn dur_01_a_run_ends_at_its_deadline_on_a_worker_that_lingers_for_longer()
     wait_for_workers(&app, 1).await;
     let awaited = Awaited::EndRequest;
     let started = when_range_open(async || {
-        app.start(
-            program::desk_call(mode, DeskIn { awaited }).deadline(RunDeadline::After(RUN_DEADLINE)),
-        )
-        .await
+        app.start(program::desk_call(mode, DeskIn { awaited }).deadline(RUN_DEADLINE))
+            .await
     })
     .await;
     let desk = match started {

@@ -35,6 +35,7 @@ import {
   type ExecutionKind,
   type GraphDefinition,
   type Pending,
+  RunDeadline,
   type TaskDefinition,
   type TaskImplementation,
 } from "../../../../perennial/src/index.ts";
@@ -198,7 +199,7 @@ export function program(mode: Mode): Program {
     input: RunInSchema,
     output: SteppedSchema,
     execution: workflowExecution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -208,7 +209,7 @@ export function program(mode: Mode): Program {
     input: RunInSchema,
     output: RanSchema,
     execution: workflowExecution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -218,7 +219,7 @@ export function program(mode: Mode): Program {
     input: RunInSchema,
     output: RanSchema,
     execution: workflowExecution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     otherTargets: [reportGraph],
     retention: RETENTION,
   });
@@ -229,7 +230,7 @@ export function program(mode: Mode): Program {
     input: RunInSchema,
     output: RanSchema,
     execution: workflowExecution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -239,7 +240,7 @@ export function program(mode: Mode): Program {
     input: RunInSchema,
     output: RanSchema,
     execution: workflowExecution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     queue: BULK,
     retention: RETENTION,
   });
@@ -250,7 +251,7 @@ export function program(mode: Mode): Program {
     input: RunInSchema,
     output: RanSchema,
     execution: workflowExecution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

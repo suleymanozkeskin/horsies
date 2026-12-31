@@ -16,7 +16,7 @@ The target of a schedule is a task, a durable function or a graph. This program 
 `tasks.ts`:
 
 ```ts title="tasks.ts"
-import { AllOf, defineGraph, defineTask, Duration, h, implement, ok, Retention, type TaskResult } from "perennial-engine";
+import { AllOf, defineGraph, defineTask, Duration, h, implement, ok, Retention, RunDeadline, type TaskResult } from "perennial-engine";
 
 export const sendDigest = defineTask({
   name: "send_digest",
@@ -40,7 +40,7 @@ export const nightlyRollup = defineGraph({
   input: h.object({ dayOffset: h.int() }),
   output: h.int(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
 });
 

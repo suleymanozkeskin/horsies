@@ -26,6 +26,7 @@ import {
   implement,
   ok,
   Retention,
+  RunDeadline,
   type WorkflowResult,
 } from "perennial-engine";
 
@@ -43,7 +44,7 @@ export const basket = defineDurableFunction({
   input: h.object({ basketId: h.string(), size: h.int() }),
   output: h.array(h.string()),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: Retention.days(1),
   signals: [addItem],
 });
