@@ -90,7 +90,7 @@ pub const PAYLOAD_LIMIT: ByteSize = ByteSize::from_mebibytes(8);
 pub const DEFAULT_STORED_VALUE_LIMIT_BYTES: u64 = PAYLOAD_LIMIT.size_bytes();
 
 /// Maximum encoded size of a single recorded step value (1 MiB).
-pub const RECORDED_VALUE_MAXIMUM: u64 = 1_048_576;
+pub const RECORDED_VALUE_MAXIMUM: usize = 1_048_576;
 
 /// Maximum encoded byte length of `perennial_workflow_runs.quarantine_detail` (64 KiB).
 pub const QUARANTINE_DETAIL_MAXIMUM: usize = 65_536;
@@ -590,7 +590,7 @@ mod tests {
     fn storage_and_text_form_bounds_are_consistent() {
         const _: () = assert!(STORED_VALUE_MIN_BYTES <= DEFAULT_STORED_VALUE_LIMIT_BYTES);
         const _: () = assert!(DEFAULT_STORED_VALUE_LIMIT_BYTES <= STORED_VALUE_MAXIMUM as u64);
-        const _: () = assert!(RECORDED_VALUE_MAXIMUM <= STORED_VALUE_MAXIMUM as u64);
+        const _: () = assert!(RECORDED_VALUE_MAXIMUM <= STORED_VALUE_MAXIMUM);
         // Base64url expansion of (STORED_VALUE_MAXIMUM + STORED_VALUE_WRAPPER_MARGIN) fits under 344 MiB.
         let raw_envelope_max = (STORED_VALUE_MAXIMUM + STORED_VALUE_WRAPPER_MARGIN) as u64;
         let base64_max = raw_envelope_max.div_ceil(3) * 4;

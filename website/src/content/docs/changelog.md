@@ -91,13 +91,14 @@ and there is no migration contract between pre-1.0 versions.
   highest limit of the cluster settings; the default stays 8 MiB. `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea`
   as hex. A run whose input and result both had 256 MiB made a database that
   `pg_dump` refused.
-- **A code schedule whose stored input is above the stored value limit is
-  refused before it runs.** The stored form of an input has one header byte
-  before the JSON text. `perennial check` now counts that byte, so an input of
-  exactly the limit is `SCHEDULE_INPUT_TOO_LARGE`. Before, it passed, and each fire
-  of the schedule was refused. When a value codec makes the stored input larger
-  than the limit, the worker does not start and gives
-  `VALUE_OVER_REGISTERED_LIMIT`.
+- **Breaking: a code schedule whose stored input is above the stored value
+  limit is refused.** Definitions that 0.9.0 accepted can be refused by the check
+  or at the start of the worker. Make the input smaller, or raise the limit. The
+  stored form of an input has one header byte before the JSON text.
+  `perennial check` now counts that byte, so an input of exactly the limit is
+  `SCHEDULE_INPUT_TOO_LARGE`. Before, it passed, and each fire of the schedule was
+  refused. When a value codec makes the stored input larger than the limit, the
+  worker does not start and gives `VALUE_OVER_REGISTERED_LIMIT`.
 - **The value of a workflow step is stored once, in one of two places.** A step
   with a task run of its own (a task, an inline step or a database step) has its
   result or its error on the end row of that task run,
@@ -125,7 +126,7 @@ and there is no migration contract between pre-1.0 versions.
   | `perennial_core::broker` | `perennial_core_store::broker` |
   | `perennial_core::operations` | `perennial_core_operations::operations` and `perennial_core_store::broker` |
   | `perennial_core::db` | `perennial_core_db::db` |
-  | `perennial_core::telemetry` | `perennial_core_telemetry::telemetry`, `perennial_core_worker::worker` and `perennial_core_db::db` |
+  | `perennial_core::telemetry` | `perennial_core_telemetry::telemetry`, `perennial_core_worker::worker`, `perennial_core_db::db` and `perennial_core_model::core` |
   | `perennial_core::core` | `perennial_core_store::history` and `perennial_core_model::core` |
   | `perennial_core::client` | `perennial_core::client` and `perennial_core_store::broker` |
   | `perennial_core::web` | `perennial_core::web`, no change |
@@ -169,6 +170,9 @@ and there is no migration contract between pre-1.0 versions.
   blocked, killed the child, and each run in it lost its attempt. For example, 1,000
   bodies of 6 ms each were enough. A body now starts in a turn of its own, in Python
   and in TypeScript. A body that comes alone starts at once, as before.
+- **The timeout of a body in a shared async child counts from its begin.** Before,
+  the time in which the body waited for the event loop counted too, so a run could
+  end `TASK_TIMEOUT` although its body never ran.
 - **An app never uses named statements on a URL that it could not check.** With one
   URL, the first call checks that the URL keeps a session. When the check could not
   finish, for example behind a busy transaction pooler, the app went on. Such a

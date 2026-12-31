@@ -170,6 +170,7 @@ use HostSeat
 use HostSeatRefused
 use HostSeatStart
 use HostStopState
+use HostWait
 use HostWork
 use HostWorkRefused
 use HostedCode

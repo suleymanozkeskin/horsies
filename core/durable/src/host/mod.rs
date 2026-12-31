@@ -110,6 +110,7 @@ pub use perennial_core_model::core::declarations::AppCodec;
 pub use perennial_core_model::core::child_start::{
     ChildHookFailure, ChildStartFacts, ChildStartFuture, ChildStartHook, NamedChildStartHook,
 };
+pub use running_body::body_time::HostWait;
 pub use running_body::run_work::{
     current_run, run_cancel_signal, run_cancel_state, run_fencing_token, run_stop_request,
     run_task_attempt, spawn_in_run, CancelCause, HostStopState, HostWork, HostWorkRefused,

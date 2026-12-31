@@ -36,28 +36,14 @@ pub const CODEC_HEADER_CUSTOM: u8 = 0x01;
 
 /// Maximum stored byte length for a raw user value column (255 MiB).
 use crate::core::defaults::STORED_VALUE_MAXIMUM;
-pub use crate::core::defaults::STORED_VALUE_WRAPPER_MARGIN;
+pub use crate::core::defaults::{
+    KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM,
+    MATCH_KEY_STORED_MAXIMUM, OUTPUT_CHUNK_BYTES_MAXIMUM, RECORDED_VALUE_MAXIMUM,
+    STORED_VALUE_WRAPPER_MARGIN,
+};
 
 /// Maximum stored byte length for engine wrapper columns (`error_data`, envelopes).
 pub const STORED_WRAPPER_MAXIMUM: usize = STORED_VALUE_MAXIMUM + STORED_VALUE_WRAPPER_MARGIN;
-
-/// Maximum plain UTF-8 byte length of an idempotency key text.
-pub const KEY_TEXT_PLAIN_MAXIMUM: usize = 255;
-
-/// Maximum stored byte length of a codec-wrapped idempotency key text.
-pub const KEY_TEXT_STORED_MAXIMUM: usize = 1_024;
-
-/// Maximum plain UTF-8 byte length of a signal match key text.
-pub const MATCH_KEY_PLAIN_MAXIMUM: usize = 255;
-
-/// Maximum stored byte length of a codec-wrapped signal match key text.
-pub const MATCH_KEY_STORED_MAXIMUM: usize = 1_024;
-
-/// Maximum stored byte length of one attempt output chunk (64 KiB).
-pub const OUTPUT_CHUNK_BYTES_MAXIMUM: usize = 65_536;
-
-/// Maximum stored byte length of a workflow recorded value (1 MiB).
-pub const RECORDED_VALUE_MAXIMUM: usize = 1_048_576;
 
 /// What a stored value is, for the value codec.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
