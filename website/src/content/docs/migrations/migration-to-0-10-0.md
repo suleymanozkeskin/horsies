@@ -140,6 +140,7 @@ The web UI of 0.10.0 sends headers that restrict the browser. See [Headers of th
 
 - A page of your site shows the web UI in a frame: this works when both have the same origin. Serve them under one origin, or open the web UI in a page of its own.
 - Your style sheet names fonts or pictures of a third origin: serve them from your own origin, or from the origin of the style sheet.
+- The URL of your style sheet has a user name, an IPv6 address or a backslash: the mount is refused where it is made. Give a path of your site, or an `http` or `https` URL whose host is a name or an IPv4 address.
 
 ## Rust: Statements of a Caller Transaction
 
