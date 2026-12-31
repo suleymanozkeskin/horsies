@@ -9,6 +9,8 @@
     clippy::unused_result_ok
 )]
 
+use std::time::Duration;
+
 use crate::history::outcomes::PartitionUnitFailure;
 
 /// How the pass found the range before its first delete.
@@ -154,6 +156,8 @@ impl RangePurgeOutcome {
 #[derive(Debug, Default)]
 pub struct PurgePassReport {
     pub ranges: Vec<RangePurgeOutcome>,
+    /// The length of the gaps that retention does not count at this pass.
+    pub time_not_counted: Duration,
     /// The ranges, and the single runs, whose purge failed; the pass went on
     /// with the others.
     pub failures: Vec<PartitionUnitFailure>,

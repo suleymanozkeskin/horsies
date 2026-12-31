@@ -79,7 +79,15 @@ leaf_days = max(1, ceil(retention_days / 16))
 
 Both steps are part of the partition pass. The pass also creates the leaves of the days ahead. A worker runs it in every recovery turn, at the shortest of 30 s, `claim_lease` and `beat_interval`. The pass has no interval setting of its own. See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/).
 
-So the record of an ended run lives at least its retention after the end of the run. When no run of its leaf stays open, it is dropped at most `leaf_days` later: a retention of 90 days keeps a record for 90 to 96 days, and a retention of 7 days keeps it for 7 to 8 days.
+So the record of an ended run lives at least its retention after the end of the run. When no run of its leaf stays open, it is dropped at most `leaf_days` later while workers run: a retention of 90 days keeps a record for 90 to 96 days, and a retention of 7 days keeps it for 7 to 8 days.
+
+Retention counts only time that a worker saw go by. Each partition pass and each purge pass records the time of the database server:
+
+- When more than one hour lies between two passes, the clock of the server stepped ahead, or no worker ran. Perennial does not count this time, so the records live longer by it.
+- A step ahead of up to one hour counts as time. A record can go before its retention ends by at most that.
+- A clock that is set back deletes nothing early.
+
+The worker logs one warning for each such gap, and one when the clock steps back. The gauge `perennial.retention.clock.not_counted` shows the time that does not count now. A gap leaves it when the longest retention of the database has passed after it.
 
 A run that stays open pins its leaf: the leaf does not close. When the retention has passed since the window of a pinned leaf, Perennial purges the leaf row by row. The ended runs go when their own retention has passed. The open run stays, and so does every run of its tree. The health check `PINNED_RANGES` of `app.ops.health()` reports the id windows that open runs pin, and the oldest open run.
 
