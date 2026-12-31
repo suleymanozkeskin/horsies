@@ -20,7 +20,7 @@ pub enum ServerIdentity {
     /// `verify-full`: the certificate and the host name are checked.
     Verified,
     /// `channel_binding=require`: a server that does not hold the stored keys of the user
-    /// cannot end the login, and nothing is sent before its end.
+    /// cannot end the login, and no value of a run is sent before its end.
     ProvedByTheLogin,
     /// A host is not local, and no setting proves the server.
     NotVerified(UnverifiedSslMode),
@@ -60,25 +60,21 @@ impl ServerIdentity {
         if every_host_is_local {
             return Self::LocalServer;
         }
-        match (settings.tls().mode(), settings.channel_binding()) {
-            (TlsMode::VerifyChainAndHostName { .. }, _) => Self::Verified,
-            (_, ChannelBindingPolicy::Require) => Self::ProvedByTheLogin,
-            (mode, ChannelBindingPolicy::Disable | ChannelBindingPolicy::Prefer) => {
-                Self::of_weaker(mode)
-            }
-        }
-    }
-
-    fn of_weaker(mode: &TlsMode) -> Self {
-        match mode {
-            TlsMode::VerifyChainAndHostName { .. } => Self::Verified,
-            TlsMode::VerifyChain { .. } => Self::NotVerified(UnverifiedSslMode::VerifyCa),
-            TlsMode::Weak { order, .. } => Self::NotVerified(match order {
+        let sslmode = match settings.tls().mode() {
+            TlsMode::VerifyChainAndHostName { .. } => return Self::Verified,
+            TlsMode::VerifyChain { .. } => UnverifiedSslMode::VerifyCa,
+            TlsMode::Weak { order, .. } => match order {
                 AttemptOrder::PlainThenTls => UnverifiedSslMode::Allow,
                 AttemptOrder::TlsThenPlain => UnverifiedSslMode::Prefer,
                 AttemptOrder::TlsOnly => UnverifiedSslMode::Require,
-            }),
-            TlsMode::Disabled => Self::NotVerified(UnverifiedSslMode::Disable),
+            },
+            TlsMode::Disabled => UnverifiedSslMode::Disable,
+        };
+        match settings.channel_binding() {
+            ChannelBindingPolicy::Require => Self::ProvedByTheLogin,
+            ChannelBindingPolicy::Disable | ChannelBindingPolicy::Prefer => {
+                Self::NotVerified(sslmode)
+            }
         }
     }
 }
@@ -157,8 +153,7 @@ mod tests {
     #[test]
     fn a_login_that_is_bound_to_the_certificate_proves_a_remote_server() {
         for parameter in ["", "&sslmode=require", "&sslmode=verify-ca"] {
-            let url =
-                format!("postgresql://u@db.example.com/d?channel_binding=require{parameter}");
+            let url = format!("postgresql://u@db.example.com/d?channel_binding=require{parameter}");
             assert_eq!(identity(&url), ServerIdentity::ProvedByTheLogin, "{url}");
         }
         for policy in ["prefer", "disable"] {

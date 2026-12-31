@@ -625,7 +625,7 @@ pub enum CheckProblemCode {
     PooledSessionLacksPlannerSettings,
     /// The check problem `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`.
     #[code_catalog(
-        remedy = "Set `sslmode=verify-full` in the URL: with `sslrootcert=system` for a certificate of a public authority, or with `sslrootcert` and the file of your own authority."
+        remedy = "Set `sslmode=verify-full` in the URL: with `sslrootcert=system` for a certificate of a public authority, or with `sslrootcert` and the file of your own authority. Or set `channel_binding=require` when the server offers it."
     )]
     DatabaseServerIdentityNotVerified,
     /// The check problem `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED`.
