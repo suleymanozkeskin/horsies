@@ -14,7 +14,11 @@ and there is no migration contract between pre-1.0 versions.
   `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`, and nothing changes in the database. The
   page
   [Migrating to 0.10.0](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-10-0/)
-  has the steps.
+  has the steps. 0.10.0 can run on its new database beside 0.9.0 on the old one,
+  so the upgrade needs no full stop.
+
+Every change that can break code, a configuration or a definition of 0.9.0 is
+marked **Breaking** below.
 
 ### Added
 - **Seven alert rules in `deploy/prometheus/perennial-alerts.yaml`, for metrics that had
@@ -23,8 +27,7 @@ and there is no migration contract between pre-1.0 versions.
   `PerennialPinnedRangesHigh`, `PerennialBeginsRefused` and `PerennialFleetSeriesAbsent`.
   The last one is critical and fires when Prometheus gets no fleet metrics. Remove it
   when you run no web process.
-- **A task that crashes shared child processes is found by its name and runs
-  alone.** After a crash with no known cause, the next attempt of each task in the
+- **A task that crashes shared child processes runs alone.** After a crash with no known cause, the next attempt of each task in the
   process runs alone in a new child process. A task that crashes there is the cause,
   and each of its attempts runs alone, until 100 in a row end without a crash. Before,
   only the retry of the same run ran alone, so each new run of the task ended its
@@ -55,7 +58,7 @@ and there is no migration contract between pre-1.0 versions.
   member of `DeployCode` in the Python, TypeScript and Rust clients: an older
   release installed the database, and this release cannot upgrade it. The web
   API answers it with HTTP 409. A match over every member of `DeployCode` needs
-  the new case. The exact sets of the calls that can give the code, in
+  the new case. The sets of codes that each call can give, in
   `perennial.sets` (TypeScript: `perennial-engine/sets`, Rust: `perennial::sets`),
   have it too.
 - **Breaking: the error code `ATTEMPT_LOST_NOT_HELD_BY_WORKER`**, a new member of
@@ -64,7 +67,7 @@ and there is no migration contract between pre-1.0 versions.
   normally run to its end and only the record of the end is lost, so
   `PROCESS_LOSS_CODES` does not hold the code: a retry policy retries it only
   when it names the code itself. A match over every member of `BuiltInCode`
-  needs the new case. The exact sets of the calls that can give the code, in
+  needs the new case. The sets of codes that each call can give, in
   `perennial.sets` (TypeScript: `perennial-engine/sets`, Rust: `perennial::sets`),
   have it too.
 - **Breaking: the wake-up end code `NOT_HELD_BY_WORKER`**, a new member of
@@ -100,9 +103,9 @@ and there is no migration contract between pre-1.0 versions.
   there. Each worker counts the same runs, so take the maximum over the workers.
   The alert `PerennialRunsWaitForPartition` in `deploy/prometheus` fires when it
   stays above 0 for 2 minutes.
-- **`perennial-core-derive`: the attribute `#[compiled_once]`.** The crates of
-  the core put it on a large async function that another crate awaits, so that
-  its body is compiled in one crate only.
+- **`perennial-core-derive`: the attribute `#[compiled_once]`**, for the
+  internal crates of the core. They put it on a large async function that another
+  crate awaits, so that its body is compiled in one crate only.
 
 ### Changed
 - **Breaking: the web UI refuses a frame on another origin and scripts that are not
@@ -129,7 +132,7 @@ and there is no migration contract between pre-1.0 versions.
   [Migrating to 0.10.0](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-10-0/#the-access-of-the-web-ui)
   shows each change.
 - **Breaking: a page of `GET /api/tasks` with `task_name` or `origin` can be short.** Such a
-  page looks at 10,000 runs at most, because a rare name read the whole history. It can
+  page looks at 10,000 runs at most, because a filter on a task name with few runs read the whole history. It can
   hold fewer entries than `size`, or none, and still have a next page. A client must read
   on with `next_cursor` until `has_more` is `false`, and not until a page is short.
 - **A retry after a crash starts sooner on a worker without an isolated group.** The
@@ -153,14 +156,15 @@ and there is no migration contract between pre-1.0 versions.
   function gets the failure, unless the policy names the new code. A turn of a
   workflow run in this state ends with `NOT_HELD_BY_WORKER`, before
   `WORKER_LOST`.
-- **A start of one workflow run rings the doorbell of its route in the same
-  round trip.** It writes no row to the outbox and starts no drain. The run is
-  committed before the doorbell rings, as before. When the second statement
-  fails, or the caller stops between the two, the claim poll of a worker finds
-  the run. Behind a transaction pooler, and for a start with a run limit, with
-  no named version or in a batch, the start owes its notice as before.
-- **Phase 1 of a first durable wake-up takes 5 round trips,** on a connection
-  that keeps its session. The reads up to the lock of the run go in one write,
+- **A start of one workflow run sends the notice of its route in the same round
+  trip**, on a direct or session-mode connection. It writes no row to the notice
+  outbox and starts no drain. The run is committed before the notice goes, as
+  before. When the second statement fails, or the caller stops between the two,
+  the claim poll of a worker finds the run. Behind a transaction pooler, and for
+  a start with a run limit, with no named version or in a batch, the start sends
+  its notice through the outbox, as before.
+- **The first wake-up of a durable function run reads its state in 5 round
+  trips**, on a connection that keeps its session. The reads up to the lock of the run go in one write,
   and the lock with the reads behind it in a second one. Before, each statement
   went in a round trip of its own. The statements and their order do not
   change. Behind a transaction pooler each statement goes by itself, as before.
@@ -252,12 +256,12 @@ and there is no migration contract between pre-1.0 versions.
   | `perennial_core::refusal` | `perennial_core_worker::worker` |
   | `perennial_core::web` | `perennial_core::web`, no change |
 
-- **Rust: `perennial-core` is divided into eight crates.** `perennial-core`
-  depends on `perennial-core-model`, `perennial-core-telemetry`,
-  `perennial-core-db`, `perennial-core-store`, `perennial-core-operations`,
+- **Rust: `perennial-core` now depends on seven internal crates:**
+  `perennial-core-model`, `perennial-core-telemetry`, `perennial-core-db`, `perennial-core-store`, `perennial-core-operations`,
   `perennial-core-durable` and `perennial-core-worker`. Cargo adds them to your
   lock file. They are internal and promise no stable API, so do not name them in
-  a `Cargo.toml`: use `perennial-engine`. The public modules of `perennial-core`
+  a `Cargo.toml`: use `perennial-engine`, which your code imports as
+  `perennial`. The public modules of `perennial-core`
   keep their paths and their names. The items that are gone are under Removed.
 - **A connection pool closes its idle connections.** A connection that waited
   for a call longer than `close_idle_after` (TypeScript: `closeIdleAfter`) is
@@ -284,9 +288,9 @@ and there is no migration contract between pre-1.0 versions.
   `ClientCore::run_app_code_request`**, for the new trait
   `client::AppCodeOperation`. `ClientCore::run_request` does not take them any
   more. `InstallOutbox::of_client`, `resolve_database`, `expected_perennial_name`
-  and `BuildCaller::App` take the checked settings of the client in place of
-  `CheckedClient`. `CheckLive::of_client` takes the checked settings and the
-  checked app of the client in place of `CheckedClient`. The field
+  and `BuildCaller::App` take `&CheckedSettings` (of `perennial-core-operations`)
+  in place of `CheckedClient`. `CheckLive::of_client` takes `&CheckedSettings`
+  and `&CheckedApp` in place of `CheckedClient`. The field
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
@@ -297,7 +301,7 @@ and there is no migration contract between pre-1.0 versions.
   (Linux).
 - **A function and a statement of Perennial name `pg_catalog` for each built-in
   that another schema can take over.** 126 functions run with the search path of
-  the writer. The statements that Perennial sends behind a transaction pooler,
+  the session that calls them. The statements that Perennial sends behind a transaction pooler,
   where it sets no search path, and those in the caller's own transaction, run
   with the search path of their connection. PostgreSQL takes a function or an
   operator of another schema of that path when its argument types fit better, for
@@ -420,7 +424,9 @@ and there is no migration contract between pre-1.0 versions.
   a delivered outbox row and the write that takes the owner of the outbox. The
   relay repeats them, so the core still cancels one that waits. The server ends
   one that still waits for a lock at the `statement_timeout` that the core now
-  sets on each session that it keeps (40 s with the default settings). Behind a
+  sets on each session that it keeps: the longer of `acquire_timeout` and 30 s,
+  or the `beat_interval` of a worker when that is longer, plus 10 s (40 s with
+  the default settings). Behind a
   transaction pooler the core sets none, and the value of the server holds.
   After a failover that leaves the connections to the old server open, such a
   connection closes when the URL leads to the new server. A database step whose
@@ -431,7 +437,9 @@ and there is no migration contract between pre-1.0 versions.
   new primary showed the attempt as running on a worker that had already ended
   it, and the run stayed open until that worker stopped. Its place in the
   queue and in its run limit stayed taken too. The worker now finds such an
-  attempt after its reconnect, once in each death span and at its stop, and
+  attempt after its reconnect, once in each
+  [death span](https://suleymanozkeskin.github.io/perennial/workers/heartbeats-recovery/#the-reaper)
+  and at its stop, and
   ends it with `ATTEMPT_LOST_NOT_HELD_BY_WORKER`, which `PROCESS_LOSS_CODES` does
   not retry (see Changed).
 - **A claimed task whose partition is missing in the database says so.** The
