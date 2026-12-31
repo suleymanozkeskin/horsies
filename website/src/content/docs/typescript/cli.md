@@ -187,7 +187,7 @@ A worker starts each child process with the command of its own process, then the
 
 Every line of the module runs in each child process. Build the app in the module and start nothing else there.
 
-A worker refuses to start when its process cannot be started again: a process that runs inline code (`-e`, `-p`), reads its script from stdin, is a compiled executable, has an entry file that does not exist, or holds the `perennial` package in its own bundle. A bundled worker keeps the package outside, for example with `bun build --external perennial`. `serve` refuses it with the invalid-call code `WORKER_ENTRY_NOT_RERUNNABLE`, and the command exits with 1.
+A worker refuses to start when its process cannot be started again: a process that runs inline code (`-e`, `-p`), reads its script from stdin, is a compiled executable, has an entry file that does not exist, or holds the `perennial-engine` package in its own bundle. A bundled worker keeps the package outside, for example with `bun build --external perennial-engine`. `serve` refuses it with the invalid-call code `WORKER_ENTRY_NOT_RERUNNABLE`, and the command exits with 1.
 
 ## Next Steps
 

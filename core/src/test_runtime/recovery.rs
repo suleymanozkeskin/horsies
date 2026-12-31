@@ -137,7 +137,11 @@ pub(crate) async fn release_left_wake_ups(worker: &Worker) -> Result<(), WorkerC
     let held_between_steps = HashSet::new();
     let _released = worker
         .coordinator
-        .release_unheld_wake_ups(&held_between_steps, LostWorkCause::WorkerDied)
+        .release_unheld_wake_ups(
+            worker.booted_at,
+            &held_between_steps,
+            LostWorkCause::WorkerDied,
+        )
         .await?;
     Ok(())
 }
