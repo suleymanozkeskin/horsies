@@ -598,10 +598,10 @@ impl Names {
 }
 
 fn literal_text(literal: &proc_macro2::Literal) -> Result<String, String> {
-    match syn::parse_str::<syn::Lit>(&literal.to_string()) {
-        Ok(syn::Lit::Str(text)) => Ok(text.value()),
-        Ok(syn::Lit::Int(number)) => Ok(number.base10_digits().to_owned()),
-        Ok(_) | Err(_) => Err(format!("no text literal: {literal}")),
+    match syn::Lit::new(literal.clone()) {
+        syn::Lit::Str(text) => Ok(text.value()),
+        syn::Lit::Int(number) => Ok(number.base10_digits().to_owned()),
+        _ => Err(format!("no text literal: {literal}")),
     }
 }
 
