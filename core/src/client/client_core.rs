@@ -15,7 +15,9 @@
     clippy::unused_result_ok
 )]
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::check::{
     format_lost_worker_line, CheckProblem, CheckedApp, CheckedClient, LostWorkerLine,
@@ -37,7 +39,9 @@ use perennial_core_operations::client_calls::calls::app_call::{BuiltOperation, C
 use perennial_core_operations::client_calls::calls::ClientCalls;
 use perennial_core_operations::client_calls::checked_settings::CheckedSettings;
 use perennial_core_operations::client_calls::config::CheckedWorker;
-use perennial_core_operations::client_calls::connect_stage::{ClientStage, ConnectWait};
+use perennial_core_operations::client_calls::connect_stage::{
+    ClientShared, ClientStage, ConnectWait,
+};
 use perennial_core_operations::client_calls::give_up::{CallGiveUp, RepairCountsSnapshot};
 use perennial_core_operations::client_calls::guarded_call::raise_defect;
 use perennial_core_operations::operations::caller::failure::lift_refusal;
@@ -58,6 +62,38 @@ pub(crate) enum NoticeRegistration {
     Served(EventHandlers),
 }
 
+/// The one close of a client, which every caller of [`ClientCore::close`]
+/// shares.
+#[derive(Default)]
+struct SharedClose {
+    /// The work after its start and before its end. The caller that has the
+    /// lock drives it. When that caller goes away, the work stays here and the
+    /// next caller goes on with it.
+    work: tokio::sync::Mutex<Option<Pin<Box<dyn Future<Output = CloseOutcome> + Send>>>>,
+    /// What the close found, after its end.
+    found: OnceLock<CloseOutcome>,
+}
+
+impl SharedClose {
+    /// The outcome of the close of the client `shared`: of the work that this
+    /// call starts, or of the work that runs already. `AlreadyClosed` when the
+    /// close ended before this call.
+    async fn outcome(&self, shared: &Arc<ClientShared>) -> CloseOutcome {
+        if self.found.get().is_some() {
+            return CloseOutcome::AlreadyClosed;
+        }
+        let mut work = self.work.lock().await;
+        if let Some(found) = self.found.get() {
+            return *found;
+        }
+        let running = work
+            .get_or_insert_with(|| Box::pin(close_connection_and_pools(Arc::clone(shared))));
+        let outcome = running.as_mut().await;
+        *work = None;
+        *self.found.get_or_init(|| outcome)
+    }
+}
+
 /// The core part of one client.
 pub struct ClientCore {
     /// What the calls of the client run on.
@@ -65,8 +101,7 @@ pub struct ClientCore {
     /// The code of the app and its declaration.
     app: CheckedApp,
     notices: Mutex<NoticeRegistration>,
-    /// What the close of the client found. Empty until a close ended.
-    closed: tokio::sync::OnceCell<CloseOutcome>,
+    close: SharedClose,
 }
 
 impl ClientCore {
@@ -97,7 +132,7 @@ impl ClientCore {
             calls: ClientCalls::new(settings, faults, ids),
             app,
             notices: Mutex::new(NoticeRegistration::Open(EventHandlerSet::new())),
-            closed: tokio::sync::OnceCell::new(),
+            close: SharedClose::default(),
         }
     }
 
@@ -422,53 +457,43 @@ impl ClientCore {
     ///
     /// A close that comes while another one runs waits for the end of that one
     /// and gives the same outcome. A close after the end gives
-    /// [`CloseOutcome::AlreadyClosed`], and so does one that waits for a close
-    /// whose caller drops it.
+    /// [`CloseOutcome::AlreadyClosed`]. A caller that drops its close stops
+    /// nothing for the others: the next close goes on with the same work.
     pub fn close(&self) -> EntryFuture<'_, CloseOutcome> {
-        Box::pin(async move {
-            match self.closed.initialized() {
-                true => CloseOutcome::AlreadyClosed,
-                false => {
-                    *self
-                        .closed
-                        .get_or_init(|| self.close_connection_and_pools())
-                        .await
-                }
-            }
-        })
+        Box::pin(self.close.outcome(&self.calls.shared))
     }
+}
 
-    /// The body of [`Self::close`].
-    async fn close_connection_and_pools(&self) -> CloseOutcome {
-        let outcome = match self.calls.shared.stage.take_for_close() {
-            ClientStage::NotConnected => CloseOutcome::NeverConnected,
-            ClientStage::Closed => CloseOutcome::AlreadyClosed,
-            ClientStage::Connecting(attempt) => match attempt.end_by_close().await {
-                perennial_core_operations::client_calls::connect_stage::AttemptEnd::NothingLeftOpen => {
-                    CloseOutcome::NeverConnected
-                }
-                perennial_core_operations::client_calls::connect_stage::AttemptEnd::ClosedByClose(pools) => {
-                    CloseOutcome::from(pools)
-                }
-            },
-            ClientStage::Connected(connected) => {
-                connected.calls().cancel();
-                match connected.close_own_pools().await {
-                    OwnPoolsClosed::Closed(pools) => CloseOutcome::from(pools),
-                    OwnPoolsClosed::NoneOwned => CloseOutcome::Closed,
-                }
+/// The body of [`ClientCore::close`].
+async fn close_connection_and_pools(shared: Arc<ClientShared>) -> CloseOutcome {
+    let outcome = match shared.stage.take_for_close() {
+        ClientStage::NotConnected => CloseOutcome::NeverConnected,
+        ClientStage::Closed => CloseOutcome::AlreadyClosed,
+        ClientStage::Connecting(attempt) => match attempt.end_by_close().await {
+            perennial_core_operations::client_calls::connect_stage::AttemptEnd::NothingLeftOpen => {
+                CloseOutcome::NeverConnected
             }
-        };
-        if let CloseOutcome::ClosedWithWritesUnfinished { unfinished } = outcome {
-            tracing::warn!(
-                unfinished,
-                "the app closed its connections while calls that write still ran; their outcome is \
-                 unknown"
-            );
+            perennial_core_operations::client_calls::connect_stage::AttemptEnd::ClosedByClose(pools) => {
+                CloseOutcome::from(pools)
+            }
+        },
+        ClientStage::Connected(connected) => {
+            connected.calls().cancel();
+            match connected.close_own_pools().await {
+                OwnPoolsClosed::Closed(pools) => CloseOutcome::from(pools),
+                OwnPoolsClosed::NoneOwned => CloseOutcome::Closed,
+            }
         }
-        perennial_core_telemetry::telemetry::hierarchy::flush();
-        outcome
+    };
+    if let CloseOutcome::ClosedWithWritesUnfinished { unfinished } = outcome {
+        tracing::warn!(
+            unfinished,
+            "the app closed its connections while calls that write still ran; their outcome is \
+             unknown"
+        );
     }
+    perennial_core_telemetry::telemetry::hierarchy::flush();
+    outcome
 }
 
 #[cfg(test)]

@@ -394,7 +394,11 @@ impl CoreOperation for WaitsForClose {
 #[derive(Clone)]
 struct SlowWrite {
     ended: Arc<AtomicBool>,
+    lasts: Duration,
 }
+
+/// A write that ends within the bound of a close.
+const SHORT_WRITE: Duration = Duration::from_millis(400);
 
 impl perennial_core_model::core::operation_form::sealed::Sealed for SlowWrite {}
 
@@ -413,7 +417,7 @@ impl CoreOperation for SlowWrite {
 
     fn apply<'a>(self, _on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, ()> {
         Box::pin(async move {
-            tokio::time::sleep(Duration::from_millis(400)).await;
+            tokio::time::sleep(self.lasts).await;
             self.ended.store(true, Ordering::Release);
             Ok(())
         })
@@ -1029,7 +1033,10 @@ async fn a_write_in_flight_ends_before_the_pools_close() {
     let write = tokio::spawn({
         let client = Arc::clone(&client);
         let ended = Arc::clone(&ended);
-        async move { client.run(SlowWrite { ended }, CallForm::Async).await }
+        async move { client.run(SlowWrite {
+            ended,
+            lasts: SHORT_WRITE,
+        }, CallForm::Async).await }
     });
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!ended.load(Ordering::Acquire));
@@ -1060,7 +1067,10 @@ async fn two_closes_at_the_same_time_both_end_after_the_write_with_one_outcome()
     let write = tokio::spawn({
         let client = Arc::clone(&client);
         let ended = Arc::clone(&ended);
-        async move { client.run(SlowWrite { ended }, CallForm::Async).await }
+        async move { client.run(SlowWrite {
+            ended,
+            lasts: SHORT_WRITE,
+        }, CallForm::Async).await }
     });
     tokio::time::sleep(Duration::from_millis(100)).await;
 
@@ -1084,6 +1094,36 @@ async fn two_closes_at_the_same_time_both_end_after_the_write_with_one_outcome()
         .await
         .expect("the write task ends")
         .expect("the write answers");
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn a_close_after_a_dropped_one_gives_the_count_of_the_writes_that_did_not_end() {
+    let database = perennial_core_store::test_support::installed_database().await;
+    let client = Arc::new(client_on(database.url()));
+    client
+        .run(ProbeWait, CallForm::Async)
+        .await
+        .expect("connects");
+    let write = tokio::spawn({
+        let client = Arc::clone(&client);
+        let endless = SlowWrite {
+            ended: Arc::new(AtomicBool::new(false)),
+            lasts: Duration::from_secs(60),
+        };
+        async move { client.run(endless, CallForm::Async).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let dropped = tokio::time::timeout(Duration::from_millis(200), client.close()).await;
+    assert!(dropped.is_err(), "the first close still waits: {dropped:?}");
+
+    assert_eq!(
+        client.close().await,
+        CloseOutcome::ClosedWithWritesUnfinished { unfinished: 1 }
+    );
+    assert_eq!(client.close().await, CloseOutcome::AlreadyClosed);
+    write.abort();
     database.drop().await;
 }
 
