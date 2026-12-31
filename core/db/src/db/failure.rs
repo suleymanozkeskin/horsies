@@ -1120,12 +1120,13 @@ mod tests {
     /// digits that its codes use.
     fn all_sqlstates() -> impl Iterator<Item = String> {
         const SIGNS: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-        let classes = ["08", "22", "25", "28", "3D", "3F", "40", "42", "53", "55", "57", "58", "XX"];
+        let classes = [
+            "08", "22", "25", "28", "3D", "3F", "40", "42", "53", "55", "57", "58", "XX",
+        ];
         classes.into_iter().flat_map(|class| {
             (0..SIGNS.len().pow(3)).map(move |number| {
-                let sign = |place: u32| {
-                    char::from(SIGNS[number / SIGNS.len().pow(place) % SIGNS.len()])
-                };
+                let sign =
+                    |place: u32| char::from(SIGNS[number / SIGNS.len().pow(place) % SIGNS.len()]);
                 format!("{class}{}{}{}", sign(2), sign(1), sign(0))
             })
         })

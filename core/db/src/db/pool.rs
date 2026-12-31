@@ -79,9 +79,9 @@ use super::connect::{open_connection, ConnectPlan, DriverConnection};
 use super::ddl::PartitionDdl;
 use super::deadline::{PartitionDdlBound, WorkDeadline, WORST_END_AFTER_DEADLINE};
 use super::failure::{
-    error_scope, is_undefined_table, CancelRequestOutcome, CheckoutFailure,
-    ConnectError, ConnectFailure, ErrorScope, NotSentCause, RefusalCause, StatementFailure,
-    UnknownOutcomeCause, READ_ONLY_SQL_TRANSACTION,
+    error_scope, is_undefined_table, CancelRequestOutcome, CheckoutFailure, ConnectError,
+    ConnectFailure, ErrorScope, NotSentCause, RefusalCause, StatementFailure, UnknownOutcomeCause,
+    READ_ONLY_SQL_TRANSACTION,
 };
 use super::feed_tap::FeedTap;
 use super::idle_transaction::{

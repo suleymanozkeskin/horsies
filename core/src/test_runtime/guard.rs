@@ -101,7 +101,9 @@ pub enum GuardRefusal {
     #[error("the schema state of the test database was not read: {0}")]
     StateNotRead(tokio_postgres::Error),
     /// The answer of the read of the schema state does not decode: a defect.
-    #[error("the schema state of the test database does not decode: the column `{column}`: {cause}")]
+    #[error(
+        "the schema state of the test database does not decode: the column `{column}`: {cause}"
+    )]
     StateMalformed {
         column: &'static str,
         cause: tokio_postgres::Error,

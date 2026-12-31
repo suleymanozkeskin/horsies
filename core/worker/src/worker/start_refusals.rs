@@ -127,10 +127,12 @@ impl RefusalOf for PoolFailure {
             }
             // Both are a fault of the engine: no change of the deployment repairs it. The
             // supervisor of the slot logged each defect with its cause.
-            PoolFailure::SlotDefectsRepeated { .. } | PoolFailure::SlotTaskPanicked { .. } => contract_defect(
-                ContractDefect::WorkerServiceLoopDied,
-                CoreComponent::Conversion,
-            ),
+            PoolFailure::SlotDefectsRepeated { .. } | PoolFailure::SlotTaskPanicked { .. } => {
+                contract_defect(
+                    ContractDefect::WorkerServiceLoopDied,
+                    CoreComponent::Conversion,
+                )
+            }
         }
     }
 }
