@@ -10,9 +10,9 @@ use std::time::Duration;
 use perennial::sets::{TxBatchSendReason, TxSendReason};
 use perennial::{
     AppDatabase, BatchItemRefused, BatchSendOutcome, CallerConnection, CallerStatementCause,
-    CallerStatementError, CallerTransactionFailed, Client, Config, Database, Definitions, Execution, InvalidCallCode, NoError,
-    OutboxInstallOutcome, Queue, RelayWake, Retention, Retry, Task, TaskSpec, TestRuntime,
-    TestSettings, WaitAnswer,
+    CallerStatementError, CallerTransactionFailed, Client, Config, Database, Definitions,
+    Execution, InvalidCallCode, NoError, OutboxInstallOutcome, Queue, RelayWake, Retention, Retry,
+    Task, TaskSpec, TestRuntime, TestSettings, WaitAnswer,
     sets::{
         BatchSendReason, OutboxInstallDeploy, OutboxInstallInvalid, OutboxInstallReason,
         TestRuntimeReason,
@@ -222,11 +222,19 @@ async fn a_send_whose_statement_fails_with_no_listed_code_is_refused_and_the_tra
                 let Err(TxSendReason::CallerTransactionFailed(failed)) = refused else {
                     panic!("{first:?}: expected a failed caller transaction, got {refused:?}");
                 };
-                assert_eq!(CallerStatementCause::from(failed.cause), expected, "{first:?}");
+                assert_eq!(
+                    CallerStatementCause::from(failed.cause),
+                    expected,
+                    "{first:?}"
+                );
                 assert!(failed.detail.contains(in_the_detail), "{failed:?}");
                 let after = transaction.execute("SELECT 1", &[]).await;
                 let aborted = after.expect_err("the transaction can only roll back");
-                assert_eq!(aborted.code().map(|code| code.code()), Some("25P02"), "{first:?}");
+                assert_eq!(
+                    aborted.code().map(|code| code.code()),
+                    Some("25P02"),
+                    "{first:?}"
+                );
             }
             drop(session);
             connection_task.abort();

@@ -309,6 +309,22 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **Breaking: a failed statement in a caller transaction is always a refusal.** Before,
+  a call in your transaction raised `PerennialDefect` (in Rust, a panic) when the server
+  answered with a SQLSTATE that Perennial does not list, or when the driver gave none.
+  Examples are `26000` behind a pooler that keeps no prepared statements, and `0A000` of
+  a server without a feature. The call now answers `CallerTransactionFailed`, with one of
+  two new members of `CallerTransactionCode` in the Python, TypeScript and Rust clients:
+  `SQLSTATE_NOT_CLASSIFIED` (`detail` has the SQLSTATE and the text of the server) and
+  `CALLER_DRIVER_FAILED` (`detail` has the text of the driver). The transaction can only
+  roll back. A match over every cause needs the two new cases.
+- **Breaking (Rust): `Client::with_give_up_after` returns `Result<Client,
+  InvalidConfig>`.** It panicked for a bound with a part below a microsecond or above
+  the maximum. It now gives the same problem as `Config::give_up_after`. Add `?` to the
+  call. A bound with a part below a microsecond has the code
+  `DURATION_NOT_WHOLE_MICROSECONDS` in both; the config gave `VALUE_OUT_OF_BOUND`.
+- **`ctx.new_segment::<Self>(input)` compiles** in a Rust workflow. The macro wrote
+  `Self` after the impl, where it has no meaning.
 - **A TypeScript value codec can write each value into one buffer that it keeps.** Perennial
   copies the answer of `encode` and `decode` before the codec can run again. Before, a call
   could store the bytes of another call when a codec used its output buffer again. The same

@@ -811,7 +811,10 @@ mod tests {
             async |rt| {
                 rt.lose_reply_until_give_up(CallName::Send);
                 let started = std::time::Instant::now();
-                let shorter = rt.app().with_give_up_after(Duration::from_millis(100)).expect("a whole bound");
+                let shorter = rt
+                    .app()
+                    .with_give_up_after(Duration::from_millis(100))
+                    .expect("a whole bound");
                 let answer = shorter.send(Echo::call(7)).await;
                 drop(shorter);
                 assert!(

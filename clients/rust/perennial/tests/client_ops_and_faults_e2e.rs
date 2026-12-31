@@ -664,7 +664,10 @@ async fn a_repeat_of_a_committed_rerun_answers_what_the_first_rerun_answered() {
 async fn lose_a_keyed_rerun_and_call_again<R: RunRef + PartialEq>(rt: &TestRuntime, source: &R) {
     let day = Duration::from_secs(86_400);
     let key = Once::keep("lost-until-give-up", day);
-    let soon_gives_up = rt.app().with_give_up_after(Duration::from_millis(300)).expect("a whole bound");
+    let soon_gives_up = rt
+        .app()
+        .with_give_up_after(Duration::from_millis(300))
+        .expect("a whole bound");
     rt.lose_reply_until_give_up(CallName::Rerun);
     let lost = match soon_gives_up
         .rerun_keyed(source, key.clone(), "again")

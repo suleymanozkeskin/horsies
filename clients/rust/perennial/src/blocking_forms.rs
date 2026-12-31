@@ -1028,10 +1028,10 @@ impl Client {
     /// seconds for the cancel of a statement.
     // The Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
     ///
-    /// A bound with a part below a microsecond, or above `u64::MAX` microseconds, is a defect (a panic with
-    /// `PerennialDefect`): the core holds the bound in whole microseconds, and the call has no refusal for it.
-    pub fn with_give_up_after(&self, bound: Duration) -> Client {
-        Client::of(self.inner.with_give_up_after(bound))
+    /// Refused as `Config::give_up_after` is by `create`: a bound with a part below a microsecond
+    /// (`DURATION_NOT_WHOLE_MICROSECONDS`), and a bound above `u64::MAX` microseconds (`VALUE_OUT_OF_BOUND`).
+    pub fn with_give_up_after(&self, bound: Duration) -> Result<Client, InvalidConfig> {
+        self.inner.with_give_up_after(bound).map(Client::of)
     }
     pub fn schedules(&self) -> &Schedules {
         &self.schedules

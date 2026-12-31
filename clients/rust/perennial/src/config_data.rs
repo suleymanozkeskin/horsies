@@ -6,10 +6,9 @@ use std::time::Duration;
 use perennial_core::client::{
     AppDatabaseManifest, ChildLaunchSettings, ChildProcessStartSettings, ClientConfigData,
     DatabaseSettings, DatabaseStepConnectionsSetting, GiveUpAfter, GiveUpAfterRefused,
-    IsolatedProcessesSettings,
-    LogFormat as CoreLogFormat, MetricsEndpoint as CoreMetricsEndpoint, OtlpEndpoint,
-    OtlpEndpointText, OutboxSchema, ParentCpu as CoreParentCpu, PreloadSettings, ProcessExit,
-    RecycleAboveMemory, RecycleAfterCount, RecycleSettings, RelayPollEveryMicros,
+    IsolatedProcessesSettings, LogFormat as CoreLogFormat, MetricsEndpoint as CoreMetricsEndpoint,
+    OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu as CoreParentCpu, PreloadSettings,
+    ProcessExit, RecycleAboveMemory, RecycleAfterCount, RecycleSettings, RelayPollEveryMicros,
     RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection, SharedProcessSettings,
     SharedProcessesSettings, TelemetrySettings, WorkerChoice, WorkerSettings,
     WorkflowPolicySettings,
@@ -320,7 +319,9 @@ pub(crate) fn client_config_data(
 pub(crate) fn give_up_after_of(bound: Duration) -> Result<GiveUpAfter, ConfigRefusal> {
     GiveUpAfter::new(bound).map_err(|refused| {
         let code = match refused {
-            GiveUpAfterRefused::NotWholeMicroseconds => CheckProblemCode::DurationNotWholeMicroseconds,
+            GiveUpAfterRefused::NotWholeMicroseconds => {
+                CheckProblemCode::DurationNotWholeMicroseconds
+            }
             GiveUpAfterRefused::AboveMaximum => CheckProblemCode::ValueOutOfBound,
         };
         ConfigRefusal::new(code, "give_up_after", refused.to_string())
@@ -555,11 +556,20 @@ mod tests {
         let zero = accepted(&base().give_up_after(Duration::ZERO));
         assert_eq!(zero.give_up_after.length(), Duration::ZERO);
         for (bound, code) in [
-            (Duration::new(1, 1_500), CheckProblemCode::DurationNotWholeMicroseconds),
-            (Duration::MAX - Duration::from_nanos(999_999_999), CheckProblemCode::ValueOutOfBound),
+            (
+                Duration::new(1, 1_500),
+                CheckProblemCode::DurationNotWholeMicroseconds,
+            ),
+            (
+                Duration::MAX - Duration::from_nanos(999_999_999),
+                CheckProblemCode::ValueOutOfBound,
+            ),
         ] {
             let refused = refusal(&base().give_up_after(bound));
-            assert_eq!((refused.subject.as_str(), refused.code), ("give_up_after", code));
+            assert_eq!(
+                (refused.subject.as_str(), refused.code),
+                ("give_up_after", code)
+            );
         }
     }
 

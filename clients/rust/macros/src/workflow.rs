@@ -2292,7 +2292,9 @@ mod tests {
             let text = expanded(&format!(
                 "impl DurableFunction for Pay {{ const NAME: &'static str = \"pay\"; async fn run(ctx: WorkflowContext, value: In) -> Out {{ ctx.new_segment::<{target}>(value) }} }}",
             ));
-            let (_the_impl, after) = text.split_once("assert_same_workflow").expect("the assertion");
+            let (_the_impl, after) = text
+                .split_once("assert_same_workflow")
+                .expect("the assertion");
             assert!(after.contains(&format!("< {written} as")), "{after}");
             assert!(!after.contains("Self"), "{after}");
         }

@@ -2480,8 +2480,8 @@ impl Client {
     /// Refused as `Config::give_up_after` is by `create`: a bound with a part below a microsecond
     /// (`DURATION_NOT_WHOLE_MICROSECONDS`), and a bound above `u64::MAX` microseconds (`VALUE_OUT_OF_BOUND`).
     pub fn with_give_up_after(&self, bound: Duration) -> Result<Client, InvalidConfig> {
-        let bound = crate::config_data::give_up_after_of(bound)
-            .map_err(crate::checks::refused_config)?;
+        let bound =
+            crate::config_data::give_up_after_of(bound).map_err(crate::checks::refused_config)?;
         Ok(Client::over(Arc::new(ClientShared {
             link: self.shared.link.with_give_up_after(bound),
             registry: Arc::clone(&self.shared.registry),

@@ -2006,10 +2006,18 @@ fn a_bound_that_the_config_refuses_is_refused_by_with_give_up_after_with_the_sam
     let client = Client::create(Definitions::new(), Config::new(Database::new(UNUSED_DB)))
         .expect("the default bound");
     for (bound, code) in [
-        (Duration::new(1, 1_500), CheckProblemCode::DurationNotWholeMicroseconds),
-        (Duration::from_secs(u64::MAX), CheckProblemCode::ValueOutOfBound),
+        (
+            Duration::new(1, 1_500),
+            CheckProblemCode::DurationNotWholeMicroseconds,
+        ),
+        (
+            Duration::from_secs(u64::MAX),
+            CheckProblemCode::ValueOutOfBound,
+        ),
     ] {
-        let of_the_method = client.with_give_up_after(bound).expect_err("the method refuses");
+        let of_the_method = client
+            .with_give_up_after(bound)
+            .expect_err("the method refuses");
         let of_the_config = of_the_config(bound).expect_err("the config refuses");
         assert_eq!(of_the_method.problems, of_the_config.problems);
         assert_eq!(of_the_method.problems.len(), 1);
