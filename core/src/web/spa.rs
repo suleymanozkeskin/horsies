@@ -9,9 +9,14 @@ use std::sync::Arc;
 use include_dir::{include_dir, Dir};
 use percent_encoding::percent_decode_str;
 
+use super::page_policy::StyleNonce;
+use super::style_sheet::StyleSheetUrl;
 use super::trace_link::TraceLink;
 
 static EMBEDDED_UI: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/webui-dist");
+
+/// The name of the element that holds the runtime config. `webui/src/lib/config.ts` reads it.
+const PAGE_CONFIG_NAME: &str = "__PERENNIAL_UI__";
 
 pub const ASSETS_MISSING_DETAIL: &str = "Perennial web UI assets are not built. \
      Run: cd webui && bun install && bun run build, then rebuild perennial-core";
@@ -20,7 +25,7 @@ pub const ASSETS_MISSING_DETAIL: &str = "Perennial web UI assets are not built. 
 /// in the task detail, which `/api/meta` reports.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WebUiConfig {
-    pub custom_css_url: Option<String>,
+    pub custom_css_url: Option<StyleSheetUrl>,
     pub trace_link: TraceLink,
 }
 
@@ -129,23 +134,32 @@ pub(crate) fn escape_html_attribute(text: &str) -> String {
 /// reference of the page (the `./assets/` script and style) resolves against
 /// the base; the runtime config and the custom stylesheet link come last in
 /// `<head>`. A page with no `<head>` element gets the three at its end. Pure.
-pub(crate) fn inject(index_html: &str, base_path: &str, custom_css_url: Option<&str>) -> String {
+pub(crate) fn inject(
+    index_html: &str,
+    base_path: &str,
+    nonce: &StyleNonce,
+    style_sheet: Option<&StyleSheetUrl>,
+) -> String {
     let base_path = normalize_base_path(base_path);
     let api_base = if base_path == "/" {
         "/api".to_owned()
     } else {
         format!("{base_path}/api")
     };
-    let runtime = runtime_config_json(&base_path, &api_base);
+    let runtime = runtime_config_json(&base_path, &api_base, nonce);
     let base = format!(
         "<base href=\"{}\">",
         escape_html_attribute(&base_href(&base_path)),
     );
-    let mut block = format!("<script>window.__PERENNIAL_UI__ = {runtime}</script>");
-    if let Some(url) = custom_css_url {
+    // An element and no script: the content policy of the page runs no script in the page text.
+    let mut block = format!(
+        "<meta name=\"{PAGE_CONFIG_NAME}\" content=\"{}\">",
+        escape_html_attribute(&runtime),
+    );
+    if let Some(url) = style_sheet {
         block.push_str(&format!(
             "<link rel=\"stylesheet\" href=\"{}\">",
-            escape_html_attribute(url),
+            escape_html_attribute(url.as_str()),
         ));
     }
 
@@ -163,14 +177,15 @@ pub(crate) fn inject(index_html: &str, base_path: &str, custom_css_url: Option<&
     }
 }
 
-/// The runtime config object of the page: `{"basePath": ..., "apiBase": ...}`
-/// with each text escaped to ASCII (a character above U+007E is written as
-/// `\uXXXX`), so the object is safe inside a `<script>` element. Pure.
-pub(crate) fn runtime_config_json(base_path: &str, api_base: &str) -> String {
+/// The runtime config object of the page:
+/// `{"basePath": ..., "apiBase": ..., "styleNonce": ...}`, with each text escaped to ASCII (a character above U+007E is written as
+/// `\uXXXX`). Pure.
+pub(crate) fn runtime_config_json(base_path: &str, api_base: &str, nonce: &StyleNonce) -> String {
     format!(
-        "{{\"basePath\": {}, \"apiBase\": {}}}",
+        "{{\"basePath\": {}, \"apiBase\": {}, \"styleNonce\": {}}}",
         ascii_json_text(base_path),
         ascii_json_text(api_base),
+        ascii_json_text(nonce.as_str()),
     )
 }
 
@@ -267,10 +282,11 @@ fn head_close_position(lower: &str) -> Option<usize> {
 
 pub(crate) fn safe_asset_path(request_path: &str) -> Option<String> {
     let raw = request_path.trim_start_matches('/');
-    if raw.is_empty() || raw == "index.html" {
+    let decoded = percent_decode_str(raw).decode_utf8().ok()?;
+    // The page index is served with its config only, however the request writes its name.
+    if decoded.is_empty() || decoded == "index.html" {
         return None;
     }
-    let decoded = percent_decode_str(raw).decode_utf8().ok()?;
     if decoded.contains('\\') || decoded.contains('\0') {
         return None;
     }
@@ -285,7 +301,9 @@ pub(crate) fn safe_asset_path(request_path: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ascii_json_text, inject, runtime_config_json, safe_asset_path};
+    use super::{
+        ascii_json_text, inject, runtime_config_json, safe_asset_path, StyleNonce, StyleSheetUrl,
+    };
 
     const EMPTY_PAGE: &str = "<html><head></head><body></body></html>";
 
@@ -296,10 +314,21 @@ mod tests {
         <link rel=\"stylesheet\" crossorigin href=\"./assets/index-3c4d.css\">\
         </head><body><div id=\"root\"></div></body></html>";
 
+    /// The page of one answer, with a style sheet of the app or none.
+    fn page_of(index_html: &str, base_path: &str, style_sheet: Option<&str>) -> String {
+        let style_sheet = style_sheet.map(|url| StyleSheetUrl::parse(url).expect("a URL"));
+        inject(
+            index_html,
+            base_path,
+            &StyleNonce::new(),
+            style_sheet.as_ref(),
+        )
+    }
+
     #[test]
     fn the_base_element_comes_before_every_reference_to_an_asset() {
         for (base_path, custom_css) in [("/", None), ("/ops", Some("/brand.css"))] {
-            let page = inject(BUILT_PAGE, base_path, custom_css);
+            let page = page_of(BUILT_PAGE, base_path, custom_css);
             let base_at = page.find("<base href=").expect("the base is injected");
             let first_asset_at = page.find("./assets/").expect("the page names its assets");
             let head_open_at = page.find("<head>").expect("the page keeps its head");
@@ -310,9 +339,11 @@ mod tests {
 
     #[test]
     fn the_config_and_the_link_stay_last_in_the_head_after_the_assets() {
-        let page = inject(BUILT_PAGE, "/", Some("/brand.css"));
+        let page = page_of(BUILT_PAGE, "/", Some("/brand.css"));
         let last_asset_at = page.rfind("./assets/").expect("the page names its assets");
-        let config_at = page.find("window.__PERENNIAL_UI__").expect("the config");
+        let config_at = page
+            .find("<meta name=\"__PERENNIAL_UI__\"")
+            .expect("the config");
         let link_at = page.find("/brand.css").expect("the link");
         let head_close_at = page.find("</head>").expect("the page keeps its head");
         assert!(last_asset_at < config_at && config_at < link_at, "{page}");
@@ -321,7 +352,7 @@ mod tests {
 
     #[test]
     fn a_head_tag_with_attributes_and_capitals_gets_the_base_after_its_opening_tag() {
-        let page = inject(
+        let page = page_of(
             "<HTML><HEAD lang=\"en\"><script src=\"./assets/a.js\"></script></HEAD></HTML>",
             "/",
             None,
@@ -334,16 +365,16 @@ mod tests {
 
     #[test]
     fn a_header_element_is_not_the_head_and_a_page_without_a_head_gets_everything_at_its_end() {
-        let page = inject("<header>top</header>", "/", None);
+        let page = page_of("<header>top</header>", "/", None);
         assert!(
-            page.starts_with("<header>top</header><base href=\"/\"><script>"),
+            page.starts_with("<header>top</header><base href=\"/\"><meta name="),
             "{page}"
         );
     }
 
     #[test]
     fn custom_css_url_is_escaped_in_the_link_attribute() {
-        let page = inject(
+        let page = page_of(
             EMPTY_PAGE,
             "/",
             Some("/x.css\"><script>alert(1)</script>&a='b"),
@@ -356,14 +387,14 @@ mod tests {
 
     #[test]
     fn mount_path_is_escaped_in_the_base_attribute() {
-        let page = inject(EMPTY_PAGE, "/a\"b>c", None);
+        let page = page_of(EMPTY_PAGE, "/a\"b>c", None);
         assert!(page.contains("<base href=\"/a&quot;b&gt;c/\">"));
         assert!(!page.contains("<base href=\"/a\""));
     }
 
     #[test]
     fn normal_url_and_mount_path_are_unchanged() {
-        let page = inject(
+        let page = page_of(
             EMPTY_PAGE,
             "/perennial/ui",
             Some("https://cdn.example.com/a-b.css?v=1"),
@@ -376,9 +407,9 @@ mod tests {
 
     #[test]
     fn a_custom_stylesheet_link_follows_the_config_and_comes_before_the_closing_head_tag() {
-        let page = inject(EMPTY_PAGE, "/", Some("/brand/override.css"));
+        let page = page_of(EMPTY_PAGE, "/", Some("/brand/override.css"));
         let config_at = page
-            .find("window.__PERENNIAL_UI__")
+            .find("<meta name=\"__PERENNIAL_UI__\"")
             .expect("the config is injected");
         let link_at = page.find("override.css").expect("the link is injected");
         let head_close_at = page.find("</head>").expect("the page keeps its head");
@@ -388,30 +419,28 @@ mod tests {
 
     #[test]
     fn no_custom_css_means_no_extra_stylesheet() {
-        let page = inject(EMPTY_PAGE, "/", None);
+        let page = page_of(EMPTY_PAGE, "/", None);
 
         assert!(!page.contains("<link"), "{page}");
         assert!(!page.contains("stylesheet"), "{page}");
         assert!(page.contains("<base href=\"/\">"), "{page}");
-        assert!(page.contains("window.__PERENNIAL_UI__"), "{page}");
-        let with_css = inject(EMPTY_PAGE, "/", Some("/a.css"));
+        assert!(page.contains("<meta name=\"__PERENNIAL_UI__\""), "{page}");
+        let with_css = page_of(EMPTY_PAGE, "/", Some("/a.css"));
         assert!(with_css.contains("<link rel=\"stylesheet\" href=\"/a.css\">"));
     }
 
     #[test]
     fn the_runtime_config_is_the_text_that_json_dumps_gives() {
-        assert_eq!(
-            runtime_config_json("/ops", "/ops/api"),
-            r#"{"basePath": "/ops", "apiBase": "/ops/api"}"#
+        let nonce = StyleNonce::new();
+        let expected = format!(
+            r#"{{"basePath": "/ops", "apiBase": "/ops/api", "styleNonce": "{}"}}"#,
+            nonce.as_str(),
         );
-        assert_eq!(
-            runtime_config_json("/", "/api"),
-            r#"{"basePath": "/", "apiBase": "/api"}"#
-        );
+        assert_eq!(runtime_config_json("/ops", "/ops/api", &nonce), expected);
     }
 
     #[test]
-    fn a_text_is_written_in_ascii_so_that_it_is_safe_inside_a_script_element() {
+    fn a_text_is_written_in_ascii() {
         assert_eq!(ascii_json_text("a\"b\\c"), r#""a\"b\\c""#);
         assert_eq!(ascii_json_text("\n\r\t\u{8}\u{c}"), r#""\n\r\t\b\f""#);
         assert_eq!(ascii_json_text("</script>"), r#""\u003c/script\u003e""#);
@@ -434,6 +463,8 @@ mod tests {
             "",
             "/",
             "/index.html",
+            "/index%2ehtml",
+            "/%69ndex.html",
             "/assets/../x",
             "/../x",
             "/assets/./x",

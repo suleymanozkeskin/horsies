@@ -33,6 +33,22 @@ Guard the mount before you deploy it:
 2. Serve it over TLS. The rule of the example reads a bearer token, and a token over plain HTTP is readable.
 3. Start with `allow_commands=False` (TypeScript `allowCommands: false`, Rust `web_ui(access, false)`). Turn commands on only for the people who may run them. With commands on, the rule still gives them only to the callers of the level `VIEW_AND_COMMAND`.
 
+## Headers of the Answers
+
+Each answer of the web UI has these headers. Your server sends them on as they are.
+
+| Header | Value | Effect |
+|--------|-------|--------|
+| `Content-Security-Policy` | Scripts from the own origin only. Styles, fonts and pictures from the own origin and the origin of your style sheet. The answer with the page also has a new nonce, for the one style element that its dialogs add. `frame-ancestors 'self'` | The browser runs no script that is in the page text or from another origin. |
+| `X-Frame-Options` | `SAMEORIGIN` | A page of another origin cannot show the web UI in a frame. |
+| `X-Content-Type-Options` | `nosniff` | The browser takes the content type as it is given. |
+| `Referrer-Policy` | `same-origin` | Another site does not get the address of a run. |
+| `Cache-Control` | `no-store`. A built file of the page: `private, max-age=31536000, immutable` | No cache keeps the facts of a run. |
+
+A style sheet of your own that imports a file from a third origin does not get it. Serve that file from your own origin.
+
+A proxy that adds a script to the page, for example for analytics, does not work with this policy.
+
 ## The Intent Header
 
 A command route needs the header `X-Perennial-Intent: action` on a `POST`. A request without it gets 403 `INTENT_HEADER_MISSING`. The page sends it. Any other client of the command routes sends it too. The header does not replace authentication.

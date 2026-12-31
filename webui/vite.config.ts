@@ -8,7 +8,7 @@ import { defineConfig } from 'vite';
 /**
  * The SPA is served from an arbitrary mount path (`/`, `/monitoring`, …), so
  * asset URLs are emitted relative and resolve against the `<base href>` the
- * server injects alongside `window.__PERENNIAL_UI__`.
+ * server injects alongside the config (`src/lib/config.ts`).
  */
 export default defineConfig({
   base: './',

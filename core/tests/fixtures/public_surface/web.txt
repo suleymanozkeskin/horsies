@@ -18,6 +18,8 @@ use RouteAccess
 use ServedHosts
 use ServedHostsRefused
 use StatusCode
+use StyleSheetUrl
+use StyleSheetUrlRefused
 use TRACE_ID_PLACEHOLDER
 use TraceLink
 use TraceLinkRefusal

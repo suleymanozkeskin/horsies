@@ -4,6 +4,7 @@ route and its base tag, and how the adapter reads the path of a request."""
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from collections.abc import MutableMapping
@@ -161,6 +162,20 @@ async def test_the_meta_route_answers_403_not_authorized_when_the_view_is_refuse
 # --- the page of a client route ------------------------------------------------------------------------------------
 
 
+def _config_of(page: str) -> dict[str, str]:
+    """The config that the page of one answer holds in its `<meta>` element."""
+    found = re.search(r'<meta name="__PERENNIAL_UI__" content="([^"]*)">', page)
+    assert found is not None, page
+    return json.loads(html.unescape(found.group(1)))
+
+
+def _nonce_of(headers: dict[str, str]) -> str:
+    """The nonce that the content policy of one answer allows for a style element."""
+    found = re.search(r"style-src 'self' 'nonce-([0-9a-f]{64})';", headers['content-security-policy'])
+    assert found is not None, headers
+    return found.group(1)
+
+
 @pytest.mark.integration
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -173,13 +188,13 @@ async def test_a_client_route_gets_the_page_with_the_base_tag_and_the_config(db_
         app, web = await _web(db_url, allow_commands=False)
         async with app:
             status, headers, body = await asgi_get(web._asgi, path, query=query)
-            _, _, mounted = await asgi_get(web._asgi, path, root_path='/ops', query=query)
+            _, mounted_headers, mounted = await asgi_get(web._asgi, path, root_path='/ops', query=query)
     assert status == 200 and headers['content-type'] == 'text/html; charset=utf-8'
     page = body.decode()
     assert '<base href="/">' in page
-    assert 'window.__PERENNIAL_UI__ = {"basePath": "/", "apiBase": "/api"}' in page
+    assert _config_of(page) == {'basePath': '/', 'apiBase': '/api', 'styleNonce': _nonce_of(headers)}
     assert '<base href="/ops/">' in mounted.decode()
-    assert 'window.__PERENNIAL_UI__ = {"basePath": "/ops", "apiBase": "/ops/api"}' in mounted.decode()
+    assert _config_of(mounted.decode()) == {'basePath': '/ops', 'apiBase': '/ops/api', 'styleNonce': _nonce_of(mounted_headers)}
 
 
 @pytest.mark.integration
@@ -190,7 +205,7 @@ async def test_the_config_is_inside_head_and_the_base_tag_comes_with_it(db_url: 
         async with app:
             _, _, body = await asgi_get(web._asgi, '/')
     page = body.decode()
-    assert page.index('window.__PERENNIAL_UI__') < page.index('</head>')
+    assert page.index('<meta name="__PERENNIAL_UI__"') < page.index('</head>')
     assert page.index('<base href=') < page.index('</head>')
 
 
