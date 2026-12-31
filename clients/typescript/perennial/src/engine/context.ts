@@ -170,6 +170,7 @@ import type {
   CommandOptions,
   CommandOutcomeOf,
   CommandReasonOf,
+  DeployError,
   DurableChildOutcome,
   DurableRunRef,
   Err,
