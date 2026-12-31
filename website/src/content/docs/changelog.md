@@ -332,6 +332,15 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **Python: a SQLAlchemy 2 connection in autocommit is refused in a caller transaction.**
+  A call on `tx.now` or `tx.after_commit` answers `CALLER_TRANSACTION_NOT_OPEN` and writes
+  nothing. Before, it committed at once, and a rollback of your transaction could not take
+  it back. A connection of another driver and an ORM session are still not checked.
+- **Python: `app.serve()` gives the handlers of SIGINT and SIGTERM back when it ends.** The
+  async form deleted them. A handler that your program registered with
+  `loop.add_signal_handler` now also runs while `serve` runs.
+- **Python: a cancel or a fail with a text in place of `CancelScope` or `RunningSteps` raises
+  `PerennialDefect`.** Before, `scope="ONLY_IF_NOT_RUNNING"` stopped a task that ran.
 - **Breaking: a cancel of a task run that it does not find gives the reason of the
   absence.** `app.cancel` gave `RUN_NOT_FOUND`, whose retry is `NEVER`, also when the
   id window of the run was still open. A transaction of a caller could then commit the
@@ -347,6 +356,12 @@ marked **Breaking** below.
   class, before any check that it is one. For another object, such as an instance of the
   dataclass, it read memory outside that object and could later call an address from
   there. `perennial._core.TypePlan` now gives a `TypeError` for it.
+- **A child process of a Python worker makes no file object of a descriptor number
+  that is not open.** The child keeps its socket open for the drain of its log through
+  a duplicate. It made that duplicate from a `UnixStream` of the number that it got,
+  and the standard library allows that only for an open descriptor. The child now asks
+  the OS for the duplicate (`F_DUPFD_CLOEXEC`), which refuses a number with no
+  descriptor.
 - **A worker start that adds a cap to a queue or to the cluster can no longer
   deadlock with running work.** The registration locked the task names before the
   running attempts of the queue, and the attempts queue by queue. The end of an attempt
