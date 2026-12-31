@@ -32,7 +32,7 @@ static OLDEST_OPEN_TRANSACTION: TypedStatement = TypedStatement::new(
      LEFT JOIN LATERAL ( \
          SELECT a.datname::text AS database, \
                 (extract(epoch FROM greatest(clock_timestamp() - a.xact_start, interval '0')) \
-                     * 1000000)::bigint AS open_microseconds \
+                     * 1000000::numeric)::bigint AS open_microseconds \
          FROM pg_stat_activity a \
          WHERE a.backend_type = 'client backend' \
            AND a.xact_start IS NOT NULL \

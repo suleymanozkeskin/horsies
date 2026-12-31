@@ -95,9 +95,9 @@ pub(super) fn push_postgres_millis(duration: Duration, out: &mut String) {
 /// of the server in microseconds (`NULL` on a standby), of the read of a connection that keeps
 /// no session.
 pub(super) const SHARED_SERVER_COLUMNS_SQL: &str = "(extract(epoch FROM \
-     current_setting('idle_in_transaction_session_timeout')::interval) * 1000)::bigint AS millis, \
+     current_setting('idle_in_transaction_session_timeout')::interval) * 1000::numeric)::bigint AS millis, \
      CASE WHEN NOT pg_is_in_recovery() \
-     THEN (extract(epoch FROM pg_postmaster_start_time()) * 1000000)::bigint END AS server_start";
+     THEN (extract(epoch FROM pg_postmaster_start_time()) * 1000000::numeric)::bigint END AS server_start";
 
 /// The statement that sets the bound of a session to `bound` when its present value is
 /// no limit or a longer one. Pure.

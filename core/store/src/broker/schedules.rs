@@ -1107,7 +1107,7 @@ static INSERT_DATA_SCHEDULE_DEFINITION: TypedStatement = TypedStatement::new(
      ) VALUES ( \
          $1, $2, $3, $4, \
          CASE WHEN $5::bigint IS NULL THEN NULL \
-              ELSE ($5::bigint * interval '1 microsecond') \
+              ELSE ($5::bigint::float8 * interval '1 microsecond') \
          END, \
          $6, $7, $8, $9, $10, $11, \
          2::smallint, $12, $13, $14, $15 \
@@ -1136,7 +1136,7 @@ static UPDATE_DATA_SCHEDULE_DEFINITION: TypedStatement = TypedStatement::new(
     "UPDATE perennial.perennial_schedule_definitions \
      SET request_digest = $2, \
          deadline_after = CASE WHEN $3::bigint IS NULL THEN NULL \
-                               ELSE ($3::bigint * interval '1 microsecond') \
+                               ELSE ($3::bigint::float8 * interval '1 microsecond') \
                           END, \
          task_name_id = $4, \
          workflow_id = $5, \
@@ -1235,7 +1235,7 @@ static READ_SCHEDULE_DEFINITION_BY_ID: TypedStatement = TypedStatement::new(
          w.form AS workflow_form, \
          d.priority, \
          CASE WHEN d.deadline_after IS NULL THEN NULL \
-              ELSE ROUND(EXTRACT(EPOCH FROM d.deadline_after) * 1000000)::bigint \
+              ELSE ROUND(EXTRACT(EPOCH FROM d.deadline_after) * 1000000::numeric)::bigint \
          END AS deadline_after_us, \
          d.catch_up, \
          d.retention_class_id, \
@@ -1304,7 +1304,7 @@ static PROBE_SCHEDULE_OPERATOR_COMMAND: TypedStatement = TypedStatement::new(
               ELSE NULL \
          END AS deleted_below, \
          coalesce( \
-             perennial.perennial_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
+             perennial.perennial_uuid_time($1) - ($2::bigint::float8 * interval '1 second') < m.deleted_below, \
              false \
          ) AS lost_to_retention \
      FROM (SELECT 1) AS _probe \
@@ -1351,7 +1351,7 @@ static READ_SCHEDULE_RECORD_BY_NAME: TypedStatement = TypedStatement::new(
          d.workflow_version, \
          d.priority, \
          CASE WHEN d.deadline_after IS NULL THEN NULL \
-              ELSE ROUND(EXTRACT(EPOCH FROM d.deadline_after) * 1000000)::bigint \
+              ELSE ROUND(EXTRACT(EPOCH FROM d.deadline_after) * 1000000::numeric)::bigint \
          END AS deadline_after_us, \
          d.catch_up, \
          d.retention_class_id, \
@@ -1392,7 +1392,7 @@ static LIST_SCHEDULES_PAGE: TypedStatement = TypedStatement::new(
          d.workflow_version, \
          d.priority, \
          CASE WHEN d.deadline_after IS NULL THEN NULL \
-              ELSE ROUND(EXTRACT(EPOCH FROM d.deadline_after) * 1000000)::bigint \
+              ELSE ROUND(EXTRACT(EPOCH FROM d.deadline_after) * 1000000::numeric)::bigint \
          END AS deadline_after_us, \
          d.catch_up, \
          d.retention_class_id, \
@@ -1471,7 +1471,7 @@ static INSERT_SCHEDULE_FIRE_REFUSAL_AND_FEED: TypedStatement = TypedStatement::n
      INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('perennial.perennial_feed_pending_seq'), \
+         pg_catalog.nextval('perennial.perennial_feed_pending_seq'::regclass), \
          count(*)::smallint, \
          string_agg( \
              perennial.perennial_feed_event( \

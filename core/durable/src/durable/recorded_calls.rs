@@ -1273,7 +1273,7 @@ static REPLY_ITEM: TypedStatement = TypedStatement::new(
     "INSERT INTO perennial.perennial_workflow_run_inbox ( \
          workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
          kind, outcome_kind, command, fact_kind, ending_task_policy \
-     ) VALUES ($1, nextval('perennial.perennial_workflow_run_inbox_seq'), $2, $3, NULL, \
+     ) VALUES ($1, pg_catalog.nextval('perennial.perennial_workflow_run_inbox_seq'::regclass), $2, $3, NULL, \
                6::smallint, NULL, NULL, NULL, NULL)",
     &[
         ParameterType::Uuid,

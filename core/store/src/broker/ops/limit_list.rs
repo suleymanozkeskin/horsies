@@ -31,7 +31,7 @@ pub(crate) const COUNTED_KEYS_MAXIMUM: u32 = 10_000;
 static LIST_LIMITS: TypedStatement = TypedStatement::new(
     "limit_list_page",
     "SELECT l.name, l.max_open, l.when_full, l.key_field, \
-            round(extract(epoch FROM l.place_reuse_after) * 1000000)::int8 AS reuse_micros, \
+            round(extract(epoch FROM l.place_reuse_after) * 1000000::numeric)::int8 AS reuse_micros, \
             l.place_reuse_from, \
             u.keys_in_use, u.full_keys, u.held, u.cooling, u.waiting \
        FROM (SELECT * FROM perennial.perennial_run_limits \

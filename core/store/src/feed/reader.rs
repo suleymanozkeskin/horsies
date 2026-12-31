@@ -222,7 +222,7 @@ static INSERT_READER: TypedStatement = TypedStatement::new(
     "INSERT INTO perennial.perennial_feed_readers (reader_id, position, moved_at, max_lag, name) \
      SELECT coalesce(max(reader_id), 0) + 1, $2, perennial.perennial_now(), make_interval(hours => ($3 / 3600000000)::int4, \
      mins => (($3 % 3600000000) / 60000000)::int4, \
-     secs => ($3 % 60000000)::float8 / 1000000.0), $1 \
+     secs => ($3 % 60000000::bigint)::float8 / 1000000.0::float8), $1 \
      FROM perennial.perennial_feed_readers \
      ON CONFLICT (name) DO NOTHING \
      RETURNING position",

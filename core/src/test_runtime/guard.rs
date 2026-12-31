@@ -48,7 +48,7 @@ impl LockStatement for RuntimeLockStatement {
     type Answer = LockAnswer;
 
     fn sql(&self) -> &'static str {
-        "SELECT pg_try_advisory_lock(hashtextextended('perennial_test_runtime', 0)) AS taken"
+        "SELECT pg_try_advisory_lock(hashtextextended('perennial_test_runtime', 0::bigint)) AS taken"
     }
 
     fn parameters(&self) -> Vec<&(dyn ToSql + Sync)> {

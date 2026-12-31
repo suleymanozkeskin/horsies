@@ -130,7 +130,7 @@ static CALLER_INSERT_TASK_RUNS_QUEUE_AND_FEED: TypedStatement = TypedStatement::
              u.due_at, CASE WHEN u.limited = 1 THEN 4::smallint ELSE 1::smallint END, NULL, \
              CASE WHEN u.limited = 1 THEN u.due_at END, 1::smallint, u.input, \
              CASE WHEN u.traced = 1 THEN u.trace_carrier END, NULL, \
-             CASE WHEN $21::smallint = 3 THEN nextval('perennial.perennial_rerun_epoch')::integer END \
+             CASE WHEN $21::smallint = 3 THEN pg_catalog.nextval('perennial.perennial_rerun_epoch'::regclass)::integer END \
          FROM unnest( \
              $1::uuid[], $2::smallint[], $3::uuid[], $4::uuid[], $5::smallint[], \
              $6::uuid[], $7::timestamptz[], $8::timestamptz[], $9::smallint[], $10::timestamptz[], \
@@ -177,7 +177,7 @@ static CALLER_INSERT_TASK_RUNS_QUEUE_AND_FEED: TypedStatement = TypedStatement::
      INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('perennial.perennial_feed_pending_seq'), \
+         pg_catalog.nextval('perennial.perennial_feed_pending_seq'::regclass), \
          count(*)::smallint, \
          string_agg( \
              perennial.perennial_feed_event( \

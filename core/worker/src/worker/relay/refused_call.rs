@@ -60,7 +60,7 @@ pub(super) static REFUSE_CALLER_COMMAND: TypedStatement = TypedStatement::new(
      INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('perennial.perennial_feed_pending_seq'), \
+         pg_catalog.nextval('perennial.perennial_feed_pending_seq'::regclass), \
          1::smallint, \
          perennial.perennial_feed_event( \
              11::smallint, \
@@ -79,7 +79,7 @@ pub(super) static REFUSE_CALLER_COMMAND: TypedStatement = TypedStatement::new(
                   JOIN perennial.perennial_workflow_versions v ON v.workflow_id = w.workflow_id \
                   WHERE w.name = $8 AND v.version = $9), \
                  $10 \
-             ) || convert_to($11, 'UTF8'), \
+             ) || pg_catalog.convert_to($11, 'UTF8'), \
              NULL::text \
          ) \
      FROM refused r",

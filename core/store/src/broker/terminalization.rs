@@ -1992,7 +1992,7 @@ pub mod tests {
             "UPDATE perennial.perennial_attempt_queue \
              SET state = 3, \
                  worker_id = $2, \
-                 claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 claim_generation = pg_catalog.nextval('perennial.perennial_claim_generation'::regclass), \
                  claimed_at = perennial.perennial_now(), \
                  begun_at = perennial.perennial_now(), \
                  lease_until = perennial.perennial_now() + interval '60 seconds', \
@@ -2773,7 +2773,7 @@ pub mod tests {
             let waiting: bool = client
                 .query_one(
                     "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
-                     WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)",
+                     WHERE datname = current_database() AND pg_catalog.cardinality(pg_blocking_pids(pid)) > 0)",
                     &[],
                 )
                 .await

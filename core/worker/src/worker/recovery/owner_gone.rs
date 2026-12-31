@@ -87,7 +87,7 @@ static DECLARE_WORKER_DEAD_CAS: TypedStatement = TypedStatement::new(
          RETURNING worker_id, dead_at \
      ) \
      SELECT dead.dead_at, \
-            perennial.perennial_owe_notice('perennial_worker_' || dead.worker_id, 'declared_dead') \
+            perennial.perennial_owe_notice('perennial_worker_' || dead.worker_id::text, 'declared_dead') \
      FROM dead",
     &[ParameterType::Int4, ParameterType::Int8],
 );
@@ -278,7 +278,7 @@ static RETURN_HELD_PERMITS: TypedStatement = TypedStatement::new(
      ) \
      SELECT coalesce(sum(m.returned), 0)::int8 AS returned, \
             perennial.perennial_return_permits( \
-                array_agg(m.pool_id), array_agg(m.stripe), array_agg(m.returned) \
+                pg_catalog.array_agg(m.pool_id), pg_catalog.array_agg(m.stripe), pg_catalog.array_agg(m.returned) \
             ) \
      FROM permits m",
     &[
@@ -292,8 +292,8 @@ static RETURN_HELD_PERMITS: TypedStatement = TypedStatement::new(
 /// returned permit is a capacity change.
 static OWE_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
     "owe_released_route_notices",
-    "SELECT perennial.perennial_owe_notice('perennial_route_' || r.route_id, r.route_id::text) \
-     FROM (SELECT DISTINCT u.route_id FROM unnest($1::int4[]) AS u(route_id) ORDER BY 1) r",
+    "SELECT perennial.perennial_owe_notice('perennial_route_' || r.route_id::text, r.route_id::text) \
+     FROM (SELECT DISTINCT u.route_id FROM pg_catalog.unnest($1::int4[]) AS u(route_id) ORDER BY 1) r",
     &[ParameterType::Int4Array],
 );
 

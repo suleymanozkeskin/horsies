@@ -374,7 +374,7 @@ async fn write_schedule_definition_in_tx(
          ) VALUES ( \
              $1, NULL, $2, perennial.perennial_now(), \
              CASE WHEN $3::bigint IS NULL THEN NULL \
-                  ELSE ($3::bigint || ' microseconds')::interval \
+                  ELSE ($3::bigint::text || ' microseconds')::interval \
              END, \
              $4, $5, $6, $7, $8, $9, \
              1, $10, $11, $12, $13, $14 \

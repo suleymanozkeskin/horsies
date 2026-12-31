@@ -1574,7 +1574,7 @@ mod dead_worker_releaser_tests {
                  worker_id, booted_at, alive_at, beat_count, pid, hostname, process_name, capabilities, \
                  schema_version, death_span, settle_span, claim_lease \
              ) VALUES ( \
-                 nextval('perennial.perennial_worker_id'), perennial.perennial_now(), perennial.perennial_now(), 1, 7777, \
+                 pg_catalog.nextval('perennial.perennial_worker_id'::regclass), perennial.perennial_now(), perennial.perennial_now(), 1, 7777, \
                  'dead-host', 'dead-worker', E'\\\\x01'::bytea, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds' \
              ) RETURNING worker_id",
         )
@@ -1642,7 +1642,7 @@ mod dead_worker_releaser_tests {
         sql::query(
             "UPDATE perennial.perennial_attempt_queue \
              SET state = 2, worker_id = $2, \
-                 claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 claim_generation = pg_catalog.nextval('perennial.perennial_claim_generation'::regclass), \
                  claimed_at = perennial.perennial_now(), lease_until = perennial.perennial_now() + interval '60 seconds', \
                  claims = 1 \
              WHERE task_run_id = $1",
@@ -1657,7 +1657,7 @@ mod dead_worker_releaser_tests {
             sql::query(
                 "UPDATE perennial.perennial_attempt_queue \
                  SET state = 3, worker_id = $2, \
-                     claim_generation = nextval('perennial.perennial_claim_generation'), \
+                     claim_generation = pg_catalog.nextval('perennial.perennial_claim_generation'::regclass), \
                      claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
                      lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
                  WHERE task_run_id = $1",
@@ -1672,7 +1672,7 @@ mod dead_worker_releaser_tests {
         sql::query(
             "UPDATE perennial.perennial_attempt_queue \
              SET state = 5, stop_cause = 3, worker_id = $2, \
-                 claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 claim_generation = pg_catalog.nextval('perennial.perennial_claim_generation'::regclass), \
                  claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
                  stop_requested_at = perennial.perennial_now(), \
                  lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
@@ -2285,7 +2285,7 @@ mod dead_worker_releaser_tests {
                  worker_id, booted_at, alive_at, beat_count, pid, hostname, process_name, capabilities, \
                  schema_version, death_span, settle_span, claim_lease \
              ) VALUES ( \
-                 nextval('perennial.perennial_worker_id'), perennial.perennial_now(), perennial.perennial_now(), 1, 7788, \
+                 pg_catalog.nextval('perennial.perennial_worker_id'::regclass), perennial.perennial_now(), perennial.perennial_now(), 1, 7788, \
                  'stalled-host', 'stalled-worker', E'\\\\x01'::bytea, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds' \
              ) RETURNING worker_id",
         )
@@ -2314,7 +2314,7 @@ mod dead_worker_releaser_tests {
         sql::query(
             "UPDATE perennial.perennial_attempt_queue \
              SET state = 3, worker_id = $2, \
-                 claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 claim_generation = pg_catalog.nextval('perennial.perennial_claim_generation'::regclass), \
                  claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
                  lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
              WHERE task_run_id = $1",

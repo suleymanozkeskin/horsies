@@ -1864,13 +1864,13 @@ pub(crate) async fn insert_worker_row_in_tx(
                  shared_thread_connections, shared_thread_replaced_after_tasks, \
                  shared_thread_replaced_above_bytes \
              ) VALUES ( \
-                 nextval('perennial.perennial_worker_id')::integer, 0, perennial.perennial_now(), perennial.perennial_now(), \
+                 pg_catalog.nextval('perennial.perennial_worker_id'::regclass)::integer, 0, perennial.perennial_now(), perennial.perennial_now(), \
                  NULL, NULL, NULL, NULL, $1, $2, $3, $4, $5, \
-                 $6::bigint * interval '1 microsecond', $7::bigint * interval '1 microsecond', \
-                 $8::bigint * interval '1 microsecond', \
-                 $9::bigint * interval '1 microsecond', $10::bigint * interval '1 microsecond', \
-                 $11::bigint * interval '1 microsecond', $12::bigint * interval '1 microsecond', \
-                 $13::bigint * interval '1 microsecond', $14::bigint * interval '1 microsecond', \
+                 $6::bigint::float8 * interval '1 microsecond', $7::bigint::float8 * interval '1 microsecond', \
+                 $8::bigint::float8 * interval '1 microsecond', \
+                 $9::bigint::float8 * interval '1 microsecond', $10::bigint::float8 * interval '1 microsecond', \
+                 $11::bigint::float8 * interval '1 microsecond', $12::bigint::float8 * interval '1 microsecond', \
+                 $13::bigint::float8 * interval '1 microsecond', $14::bigint::float8 * interval '1 microsecond', \
                  $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31 \
              ) \
              RETURNING worker_id, booted_at",
@@ -1976,7 +1976,7 @@ async fn write_queues_and_limits_in_tx(
                         max_open, \
                         CASE \
                             WHEN place_reuse_after IS NULL THEN NULL \
-                            ELSE ROUND(EXTRACT(EPOCH FROM place_reuse_after) * 1000000)::bigint \
+                            ELSE ROUND(EXTRACT(EPOCH FROM place_reuse_after) * 1000000::numeric)::bigint \
                         END AS place_reuse_after_us, \
                         when_full, \
                         key_field, \
@@ -2027,7 +2027,7 @@ async fn write_queues_and_limits_in_tx(
                      ) VALUES ( \
                          $1, $2, $2, \
                          CASE WHEN $3::bigint IS NULL THEN NULL \
-                              ELSE ($3::bigint || ' microseconds')::interval \
+                              ELSE ($3::bigint::text || ' microseconds')::interval \
                          END, \
                          $4, $5, $6, $7, $8 \
                      )",
@@ -2276,7 +2276,7 @@ async fn write_workflows_and_schedules_in_tx(
                 "SELECT workflow_version_id, run_limit_id, wake_up_queue_id, \
                         wake_up_priority, execution_mode, run_limit_scope, hook_target_ids, \
                         run_deadline_kind, \
-                        (EXTRACT(EPOCH FROM run_deadline_length) * 1000000)::int8, \
+                        (EXTRACT(EPOCH FROM run_deadline_length) * 1000000::numeric)::int8, \
                         signal_name_ids \
                  FROM perennial.perennial_workflow_versions \
                  WHERE workflow_id = $1 AND version = $2",
@@ -2346,7 +2346,7 @@ async fn write_workflows_and_schedules_in_tx(
                          wake_up_queue_id, wake_up_priority, version, execution_mode, \
                          run_limit_scope, run_deadline_kind, hook_target_ids, signal_name_ids, \
                          registered_at, retention_class_id \
-                     ) VALUES ($1, $2, $9::int8 * interval '1 microsecond', $3, $4, $5, $6, $7, \
+                     ) VALUES ($1, $2, $9::int8::float8 * interval '1 microsecond', $3, $4, $5, $6, $7, \
                                $8, $10, NULL, $11, perennial.perennial_now(), $12)",
                     &[
                         &new_id,
@@ -2487,7 +2487,7 @@ async fn write_workflows_and_schedules_in_tx(
         tx.execute(
             "INSERT INTO perennial.perennial_worker_workflow_versions (workflow_version_id, worker_id) \
              SELECT workflow_version_id, $2 \
-             FROM unnest($1::integer[]) AS served (workflow_version_id) \
+             FROM pg_catalog.unnest($1::integer[]) AS served (workflow_version_id) \
              ON CONFLICT (workflow_version_id, worker_id) DO NOTHING",
             &[&served, &worker_id],
         )

@@ -57,14 +57,14 @@ pub enum WorkerStartRead {
 /// The columns that [`start_of`] reads, of the row `w` of `perennial_workers`.
 macro_rules! worker_start_columns {
     () => {
-        "(extract(epoch FROM w.death_span) * 1000000)::bigint AS death_span, \
-         (extract(epoch FROM w.claim_lease) * 1000000)::bigint AS claim_lease, \
-         (extract(epoch FROM w.beat_interval) * 1000000)::bigint AS beat_interval, \
-         (extract(epoch FROM w.self_stop_after) * 1000000)::bigint AS self_stop_after, \
-         (extract(epoch FROM w.drain_timeout) * 1000000)::bigint AS drain_timeout, \
-         (extract(epoch FROM w.turn_linger) * 1000000)::bigint AS turn_linger, \
-         (extract(epoch FROM w.turn_time_slice) * 1000000)::bigint AS turn_time_slice, \
-         (extract(epoch FROM w.turn_time_limit) * 1000000)::bigint AS turn_time_limit, \
+        "(extract(epoch FROM w.death_span) * 1000000::numeric)::bigint AS death_span, \
+         (extract(epoch FROM w.claim_lease) * 1000000::numeric)::bigint AS claim_lease, \
+         (extract(epoch FROM w.beat_interval) * 1000000::numeric)::bigint AS beat_interval, \
+         (extract(epoch FROM w.self_stop_after) * 1000000::numeric)::bigint AS self_stop_after, \
+         (extract(epoch FROM w.drain_timeout) * 1000000::numeric)::bigint AS drain_timeout, \
+         (extract(epoch FROM w.turn_linger) * 1000000::numeric)::bigint AS turn_linger, \
+         (extract(epoch FROM w.turn_time_slice) * 1000000::numeric)::bigint AS turn_time_slice, \
+         (extract(epoch FROM w.turn_time_limit) * 1000000::numeric)::bigint AS turn_time_limit, \
          w.turn_crash_limit, w.claims_past_seats, w.connections, \
          w.isolated_children, 1 AS isolated_seats, w.isolated_connections, \
          w.isolated_replaced_after_tasks, w.isolated_replaced_above_bytes, \

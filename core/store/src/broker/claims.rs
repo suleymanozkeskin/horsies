@@ -123,7 +123,7 @@ static LOCK_WORKFLOW_RUNS_SHARED: TypedStatement = TypedStatement::new(
     "SELECT pg_advisory_xact_lock_shared($1, k) \
      FROM ( \
          SELECT DISTINCT perennial.perennial_workflow_run_lock_key(w) AS k \
-         FROM unnest($2::uuid[]) AS u(w) \
+         FROM pg_catalog.unnest($2::uuid[]) AS u(w) \
      ) s \
      ORDER BY k",
     &[ParameterType::Int4, ParameterType::UuidArray],
@@ -153,7 +153,7 @@ static CHECK_REGCLASS_EXISTS: TypedStatement = TypedStatement::new(
 /// The new deadline of an attempt that a batch begins: none for the runs in `$3`.
 macro_rules! deadline_after_begin {
     () => {
-        "CASE WHEN e.task_run_id IN (SELECT c.id FROM unnest($3::uuid[]) AS c(id)) \
+        "CASE WHEN e.task_run_id IN (SELECT c.id FROM pg_catalog.unnest($3::uuid[]) AS c(id)) \
               THEN NULL ELSE e.deadline END"
     };
 }
@@ -304,7 +304,7 @@ static CALL_RELEASE_ATTEMPT: TypedStatement = TypedStatement::new(
          $1, \
          $2, \
          $3, \
-         CASE WHEN $4::bigint IS NULL THEN NULL ELSE ($4::bigint * interval '1 microsecond') END \
+         CASE WHEN $4::bigint IS NULL THEN NULL ELSE ($4::bigint::float8 * interval '1 microsecond') END \
      ) AS outcome",
     &[
         ParameterType::Uuid,
@@ -340,7 +340,7 @@ static CALL_RELEASE_UNREACHED_ATTEMPT: TypedStatement = TypedStatement::new(
          $1, \
          $2, \
          $3, \
-         CASE WHEN $4::bigint IS NULL THEN NULL ELSE ($4::bigint * interval '1 microsecond') END \
+         CASE WHEN $4::bigint IS NULL THEN NULL ELSE ($4::bigint::float8 * interval '1 microsecond') END \
      ) AS outcome",
     &[
         ParameterType::Uuid,
@@ -356,7 +356,7 @@ static CALL_RENEW_ATTEMPT_LEASES: TypedStatement = TypedStatement::new(
          $1, \
          $2::uuid[], \
          $3::bigint[], \
-         ($4::bigint * interval '1 microsecond') \
+         ($4::bigint::float8 * interval '1 microsecond') \
      ) AS renewed",
     &[
         ParameterType::Int4,
@@ -1497,8 +1497,8 @@ fn input_read_sql(leaf: &InputLeaf, owned: bool) -> String {
          LEFT JOIN perennial.perennial_task_options o ON o.options_id = t.options_id \
          {owner_join}\
          LEFT JOIN LATERAL ( \
-             SELECT array_agg(s.attempt ORDER BY s.attempt DESC) AS attempts, \
-                    array_agg(s.ended_how ORDER BY s.attempt DESC) AS seat_ends \
+             SELECT pg_catalog.array_agg(s.attempt ORDER BY s.attempt DESC) AS attempts, \
+                    pg_catalog.array_agg(s.ended_how ORDER BY s.attempt DESC) AS seat_ends \
              FROM (SELECT s.attempt, s.ended_how FROM perennial.{superseded} s \
                    WHERE s.task_run_id = c.id AND s.retention_class_id = $2 \
                      AND s.attempt BETWEEN c.attempt - $4 AND c.attempt - 1 \

@@ -51,7 +51,7 @@ static CALL_RELEASE_WAKE_UP: TypedStatement = TypedStatement::new(
 static CALL_GIVE_BACK_UNBEGUN_WAKE_UP: TypedStatement = TypedStatement::new(
     "wake_up_call_give_back_unbegun_wake_up",
     "SELECT perennial.perennial_give_back_unbegun_wake_up( \
-         $1, $2, $3, $4::bigint * interval '1 microsecond' \
+         $1, $2, $3, $4::bigint::float8 * interval '1 microsecond' \
      ) AS status",
     &[
         ParameterType::Uuid,

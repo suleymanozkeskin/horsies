@@ -75,7 +75,7 @@ static PROBE_QUEUE_OPERATOR_COMMAND: TypedStatement = TypedStatement::new(
               ELSE NULL \
          END AS deleted_below, \
          coalesce( \
-             perennial.perennial_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
+             perennial.perennial_uuid_time($1) - ($2::bigint::float8 * interval '1 second') < m.deleted_below, \
              false \
          ) AS lost_to_retention \
      FROM (SELECT 1) AS _probe \
@@ -142,7 +142,7 @@ static OWE_QUEUE_PAUSE_NOTICE: TypedStatement = TypedStatement::new(
 
 static OWE_QUEUE_RESUME_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
     "queue_pause_owe_resume_route_notices",
-    "SELECT perennial.perennial_owe_notice('perennial_route_' || r.route_id, 'queue_resumed') \
+    "SELECT perennial.perennial_owe_notice('perennial_route_' || r.route_id::text, 'queue_resumed') \
      FROM perennial.perennial_claim_routes r \
      WHERE r.queue_id = $1 \
      ORDER BY r.route_id",

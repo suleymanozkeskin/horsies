@@ -36,7 +36,7 @@ fn not_started_events_sql(events_leaf: &str) -> String {
                  workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data, \
                  operator_reason \
              ) \
-             SELECT $1, nextval('perennial.perennial_workflow_run_event_seq'), $2, u.step_seq, $3, \
+             SELECT $1, pg_catalog.nextval('perennial.perennial_workflow_run_event_seq'::regclass), $2, u.step_seq, $3, \
                     u.code, $4, int2send(u.hook_index), NULL \
              FROM unnest($5::int4[], $6::int2[], $7::int2[]) \
                   WITH ORDINALITY AS u(step_seq, code, hook_index, ord) \
@@ -44,7 +44,7 @@ fn not_started_events_sql(events_leaf: &str) -> String {
              RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason \
          ), feed AS ( \
              INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
-             SELECT pg_current_xact_id()::text::bigint, nextval('perennial.perennial_feed_pending_seq'), \
+             SELECT pg_current_xact_id()::text::bigint, pg_catalog.nextval('perennial.perennial_feed_pending_seq'::regclass), \
                     count(*)::smallint, \
                     string_agg( \
                         perennial.perennial_feed_event(8::smallint, ev.workflow_run_id, NULL::uuid, ev.kind, \

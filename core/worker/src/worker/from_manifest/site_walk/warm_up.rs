@@ -11,9 +11,9 @@ use crate::worker::from_manifest::serve_tests::RunningWorker;
 
 /// The queue entry of the task run `$1` and the workers of its database.
 const FACTS_SQL: &str = "\
-    SELECT jsonb_build_object( \
-        'entry', (SELECT to_jsonb(q) FROM perennial.perennial_attempt_queue q WHERE task_run_id = $1), \
-        'workers', (SELECT jsonb_agg(to_jsonb(w)) FROM perennial.perennial_workers w), \
+    SELECT pg_catalog.jsonb_build_object( \
+        'entry', (SELECT pg_catalog.to_jsonb(q) FROM perennial.perennial_attempt_queue q WHERE task_run_id = $1), \
+        'workers', (SELECT pg_catalog.jsonb_agg(pg_catalog.to_jsonb(w)) FROM perennial.perennial_workers w), \
         'now', now())::text";
 
 /// Why a warm-up task did not end.

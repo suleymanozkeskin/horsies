@@ -313,7 +313,7 @@ pub async fn read_run_ending_events_in(
 ) -> Result<BTreeMap<Uuid, RunEndingEvent>, BrokerError> {
     let sql = format!(
         "SELECT r.id, e.code, e.operator_reason \
-         FROM unnest($1::uuid[]) AS r(id) \
+         FROM pg_catalog.unnest($1::uuid[]) AS r(id) \
          CROSS JOIN LATERAL ( \
              SELECT ev.code, ev.operator_reason \
              FROM perennial.{events_leaf} AS ev \
