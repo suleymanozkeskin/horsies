@@ -95,7 +95,7 @@ static SEND_OWED_NOTICES: TypedStatement = TypedStatement::new(
 static CALLER_TRANSACTION_STATUS: TypedStatement = TypedStatement::new(
     "caller_transaction_status",
     "SELECT u.id, pg_xact_status(u.id::text::xid8) AS status \
-     FROM unnest($1::bigint[]) AS u(id)",
+     FROM pg_catalog.unnest($1::bigint[]) AS u(id)",
     &[ParameterType::Int8Array],
 );
 

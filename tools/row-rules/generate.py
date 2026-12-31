@@ -12,8 +12,9 @@ So this tool moves the rules of each table that has a CHECK into PL/pgSQL
 functions, and the table keeps one CHECK that calls ``<table>_row_rules`` with
 the columns that a rule reads:
 
-  - the rule texts are the readable CHECK texts of ``0001_schema.sql``,
-    unchanged: that file stays the one source of every rule;
+  - the rule texts are the readable CHECK texts of ``0001_schema.sql``, with
+    ``pg_catalog.`` before each function: that file stays the one source of
+    every rule;
   - ``<table>_row_rules`` tests all rules in one expression. A CHECK passes when
     its expression is not false, so the test is
     ``(rule) IS NOT FALSE AND (rule) IS NOT FALSE ...``;
@@ -28,10 +29,16 @@ the columns that a rule reads:
   - a row that fails the test and breaks no rule is a defect of the generated
     functions: it raises ``internal_error``.
 
-The functions have no ``SET search_path``: a rule names only columns, SQL
-keywords and functions of ``pg_catalog``, which every session finds first, and
-the call of ``<table>_refuse_row`` names the schema.
-The word list below is closed. A rule with another word stops the tool.
+The functions have no ``SET search_path``, and they run with the search path of
+the writer. So the tool names the schema of each function that a rule calls, and
+of ``<table>_refuse_row``. The first place of ``pg_catalog`` in every search path
+is not enough: PostgreSQL takes a function of another schema when its argument
+types fit better, for example ``cardinality(integer[])`` before
+``pg_catalog.cardinality(anyarray)``. The same holds for an operator, and the tool
+does not change operators: a rule of ``0001_schema.sql`` writes a cast that gives
+the operator its exact form in ``pg_catalog``, or ``OPERATOR(pg_catalog.<@)`` when
+there is only a form for any type.
+The word lists below are closed. A rule with another word stops the tool.
 
 Run the generated SQL after ``0001_schema.sql`` and before any leaf partition
 is made, so that each leaf takes the one CHECK of its parent.
@@ -60,21 +67,30 @@ import re
 import sys
 from dataclasses import dataclass
 
-# Every word of a rule that is not a column of its table: SQL keywords, type
-# names of casts, and functions of pg_catalog.
+# The functions of pg_catalog that a rule calls. The tool writes each one with its schema.
+CATALOG_FUNCTIONS: frozenset[str] = frozenset(
+    {
+        "octet_length", "cardinality", "array_position", "array_positions", "array_ndims", "array_lower",
+        "num_nulls", "num_nonnulls", "ceil",
+    }
+)  # fmt: skip
+
+# Every other word of a rule that is not a column of its table: SQL keywords, type names of casts, the
+# expressions COALESCE, LEAST and GREATEST (SQL syntax, which no schema can replace), and the schema of an operator.
 RULE_WORDS: frozenset[str] = frozenset(
     {
         "AND", "OR", "NOT", "IS", "NULL", "IN", "BETWEEN", "DISTINCT", "FROM",
         "CASE", "WHEN", "THEN", "ELSE", "END", "ALL", "ANY", "ARRAY", "TRUE", "FALSE",
-        "smallint", "integer", "bigint", "uuid", "text", "bytea", "boolean", "interval", "timestamptz",
-        "octet_length", "cardinality", "array_position", "array_positions", "array_ndims", "array_lower",
-        "coalesce", "least", "greatest", "num_nulls", "num_nonnulls", "ceil",
+        "smallint", "integer", "bigint", "numeric", "uuid", "text", "bytea", "boolean", "interval", "timestamptz",
+        "coalesce", "least", "greatest", "OPERATOR", "pg_catalog",
     }
 )  # fmt: skip
 
 SCHEMA_NAME = "perennial"
 WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 STRING_RE = re.compile(r"'[^']*'")
+# A string literal, or a function of pg_catalog that a rule names without its schema.
+CATALOG_CALL_RE = re.compile(r"'[^']*'|(?<![\w.])(?:" + "|".join(sorted(CATALOG_FUNCTIONS)) + r")(?=\s*\()")
 # The form of the readable schema: a table, a column of a table, a CHECK of a table.
 TABLE_RE = re.compile(r"^CREATE (?:UNLOGGED )?TABLE (\w+) \(\n", re.M)
 COLUMN_RE = re.compile(r"^    ([a-z_][a-z0-9_]*) ([a-z]+(?: [a-z]+)*?)(\[\])?(?: NOT NULL| NULL|,|$)", re.M)
@@ -87,7 +103,8 @@ GENERATED_HEADER = (
     "--",
     "-- PostgreSQL reads the stored text of every CHECK of a table again in each statement that writes the table, and",
     "-- keeps the planned expressions of a PL/pgSQL function for the session. For each table with a CHECK, the rules of",
-    "-- its CHECKs are in the function <table>_row_rules, with the readable rule texts of 0001_schema.sql, and the table",
+    "-- its CHECKs are in the function <table>_row_rules, with the readable rule texts of 0001_schema.sql and the schema",
+    "-- pg_catalog before each function that a rule calls (the functions run with the search path of the writer). The table",
     "-- has one CHECK that calls it with the columns that a rule reads. The function tests all rules in one expression (a",
     "-- rule holds when it is not false, as a CHECK does). A row that fails the test goes to <table>_refuse_row, which",
     "-- tests the rules one by one, in the byte order of their constraint names (the order of PostgreSQL). The first",
@@ -168,17 +185,27 @@ def one_line(readable: str) -> str:
     return " ".join(without_comments.split())
 
 
+def with_catalog_schema(expression: str) -> str:
+    """The expression with `pg_catalog.` before each function that it calls. A string literal stays as it is."""
+
+    def named(found: re.Match[str]) -> str:
+        text = found.group(0)
+        return text if text.startswith("'") else f"pg_catalog.{text}"
+
+    return CATALOG_CALL_RE.sub(named, expression)
+
+
 def columns_read(table: str, rule: Rule, types: dict[str, str]) -> set[str]:
     """The columns of the table that the rule names. A word that is no column and no rule word stops the tool."""
     found: set[str] = set()
     for word in WORD_RE.findall(STRING_RE.sub("''", rule.expression)):
         if word in types:
             found.add(word)
-        elif word not in RULE_WORDS:
+        elif word not in RULE_WORDS and word not in CATALOG_FUNCTIONS:
             raise SystemExit(
                 f"row-rules: {table}.{rule.name}: the word {word!r} is no column of the table and is not in the "
-                f"word list of the tool (RULE_WORDS). Add it there only when it is a keyword, a type name, or a "
-                f"function of pg_catalog."
+                f"word lists of the tool. Add a function of pg_catalog to CATALOG_FUNCTIONS, and a keyword or a "
+                f"type name to RULE_WORDS."
             )
     return found
 
@@ -190,7 +217,8 @@ def table_rules(table: str, block: str) -> TableRules:
     for match in CHECK_RE.finditer(block):
         start = match.end() - 1
         end = balanced(block, start)
-        rules.append(Rule(name=match.group(1), expression=one_line(block[start + 1 : end - 1])))
+        readable = one_line(block[start + 1 : end - 1])
+        rules.append(Rule(name=match.group(1), expression=with_catalog_schema(readable)))
     rules.sort(key=lambda rule: rule.name.encode("ascii"))
     read: set[str] = set()
     for rule in rules:

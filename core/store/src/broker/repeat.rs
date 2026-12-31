@@ -1127,7 +1127,7 @@ static WAIT_FOR_OPEN_STARTS: TypedStatement = TypedStatement::new(
     "repeat_wait_for_open_starts",
     "WITH sorted AS MATERIALIZED ( \
          SELECT DISTINCT perennial.perennial_workflow_run_lock_key(u.id) AS k \
-         FROM unnest($2::uuid[]) AS u(id) \
+         FROM pg_catalog.unnest($2::uuid[]) AS u(id) \
          ORDER BY k \
      ) \
      SELECT pg_advisory_xact_lock_shared($1, k) FROM sorted",
@@ -1149,7 +1149,7 @@ static PROBE_OPERATOR_COMMAND_REPEAT: TypedStatement = TypedStatement::new(
               ELSE NULL \
          END AS deleted_below, \
          coalesce( \
-             perennial.perennial_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
+             perennial.perennial_uuid_time($1) - ($2::bigint::float8 * interval '1 second') < m.deleted_below, \
              false \
          ) AS lost_to_retention \
      FROM (SELECT 1) AS _probe \

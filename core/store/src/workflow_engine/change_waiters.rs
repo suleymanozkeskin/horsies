@@ -1828,7 +1828,7 @@ static DELIVER_CHANGES: TypedStatement = TypedStatement::new(
              workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
              kind, outcome_kind, command, fact_kind, ending_task_policy \
          ) \
-         SELECT d.waiter_run_id, nextval('perennial.perennial_workflow_run_inbox_seq'), d.target_id, \
+         SELECT d.waiter_run_id, pg_catalog.nextval('perennial.perennial_workflow_run_inbox_seq'::regclass), d.target_id, \
                 NULL, NULL, 5::smallint, NULL, NULL, d.fact_kind, NULL \
          FROM delivered d \
      ) \

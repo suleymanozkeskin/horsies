@@ -42,7 +42,7 @@ const ADVANCE_MAXIMUM_MICROS: u128 = i64::MAX as u128;
 
 static ADVANCE_CLOCK: TypedStatement = TypedStatement::new(
     "test_clock_advance",
-    "SELECT perennial.perennial_test_clock_advance($1::bigint * interval '1 microsecond') AS now",
+    "SELECT perennial.perennial_test_clock_advance($1::bigint::float8 * interval '1 microsecond') AS now",
     &[ParameterType::Int8],
 );
 

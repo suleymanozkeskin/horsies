@@ -646,7 +646,7 @@ async fn try_workflow_run_locks_in(
         LOCK_KEYS,
         "WITH keyed AS ( \
              SELECT u.w AS wf_id, perennial.perennial_workflow_run_lock_key(u.w) AS k \
-             FROM unnest($2::uuid[]) AS u(w) \
+             FROM pg_catalog.unnest($2::uuid[]) AS u(w) \
          ), tried AS ( \
              SELECT s.k, pg_try_advisory_xact_lock($1::integer, s.k) AS got \
              FROM (SELECT DISTINCT k FROM keyed) s ORDER BY s.k \
