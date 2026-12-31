@@ -309,6 +309,13 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **The Python encoder reads no freed value when a time zone changes the object that it
+  encodes.** The `tzinfo` of a `datetime` or `time` field can run code of its own that
+  replaces or removes a later attribute of the same dataclass. The process could crash or
+  store wrong bytes. The encode now writes the values that it read before the first field.
+- **The native module of the Python client declares that it needs the GIL.** A build from
+  source for a free-threaded interpreter said the opposite. Such an interpreter now turns
+  the GIL on when it imports the module, and it gives a `RuntimeWarning`.
 - **A TypeScript value codec can write each value into one buffer that it keeps.** Perennial
   copies the answer of `encode` and `decode` before the codec can run again. Before, a call
   could store the bytes of another call when a codec used its output buffer again. The same
