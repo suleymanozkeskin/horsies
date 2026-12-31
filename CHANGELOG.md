@@ -196,6 +196,14 @@ marked **Breaking** below.
   rule, so the rules refuse the same rows with the same errors. The first send with a
   priority that its route never had goes through the transaction, 12 round trips
   more, once in the life of the database.
+- **A claim, a begin and the rows of a workflow step take less CPU of the server.** The
+  rules of `perennial_attempt_queue` and `perennial_task_runs` now have a short test for
+  each kind of row that the engine writes most: the task run of a send and of a step,
+  and the queue entry of both when it waits, is claimed and has begun. On PostgreSQL
+  18.7, the rules of a claimed entry, a begun entry or a row of a step, written alone in
+  a transaction, take 6 to 16 microseconds in place of 15 to 22: the medians of 5 rounds
+  in turn, on a host with other work. Every other row goes on to every rule, so the
+  rules refuse the same rows with the same errors.
 - **A send in your own transaction and a send from the body of a task take fewer
   round trips.** A send of one item with no key and no run limit is one call of the
   new schema function `perennial_send_one_task_run`. In your own transaction it takes
