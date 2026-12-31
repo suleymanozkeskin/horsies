@@ -689,7 +689,7 @@ class KeyedSendItem[In]:
 class StartItem[In]:
     """One item of `start_batch`. It has no key and no queue (a workflow call has no queue)."""
     def __init__(
-        self, input: In, *, deadline: timedelta | None = None, delay: timedelta | datetime | None = None,
+        self, input: In, *, deadline: timedelta = ..., delay: timedelta | datetime | None = None,
         priority: int | None = None, retention: Retention | None = None,
     ) -> None: ...
     def _input(self) -> In: ...
@@ -698,7 +698,7 @@ class StartItem[In]:
 class KeyedStartItem[In]:
     """One item of `start_batch_keyed`: an input and its key."""
     def __init__(
-        self, input: In, *, key: Once, deadline: timedelta | None = None, delay: timedelta | datetime | None = None,
+        self, input: In, *, key: Once, deadline: timedelta = ..., delay: timedelta | datetime | None = None,
         priority: int | None = None, retention: Retention | None = None,
     ) -> None: ...
     def _input(self) -> In: ...
@@ -719,12 +719,12 @@ class AsyncCallsNow:
     ) -> TxBatchSendOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     async def start[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> TxStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def start[In, T](
-        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> TxStartOutcome[GraphRunRef[In, T]]: ...
     @overload
@@ -763,12 +763,12 @@ class AsyncCallsAfterCommit:
     ) -> TxKeyedBatchSendOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     async def start_keyed[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> TxKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def start_keyed[In, T](
-        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> TxKeyedStartOutcome[GraphRunRef[In, T]]: ...
     @overload
@@ -862,22 +862,22 @@ class AsyncOutboxCallsAfterCommit:
     ) -> OutboxKeyedBatchSendOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     async def start[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> OutboxStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def start[In, T](
-        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> OutboxStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     async def start_keyed[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> OutboxKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def start_keyed[In, T](
-        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> OutboxKeyedStartOutcome[GraphRunRef[In, T]]: ...
     @overload
@@ -1316,22 +1316,22 @@ class AsyncNoWaitApp:
         """Sends 1 to 1,000 keyed items in one transaction."""
     @overload
     async def start[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> NoWaitStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def start[In, T](
-        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> NoWaitStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     async def start_keyed[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> NoWaitKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def start_keyed[In, T](
-        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> NoWaitKeyedStartOutcome[GraphRunRef[In, T]]: ...
     @overload
@@ -1552,22 +1552,22 @@ class AsyncPerennial(AsyncNoWaitApp):
     ) -> KeyedBatchSendOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     async def start[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> StartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def start[In, T](
-        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> StartOutcome[GraphRunRef[In, T]]: ...
     @overload
     async def start_keyed[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> KeyedStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def start_keyed[In, T](
-        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None = None,
+        self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta = ...,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> KeyedStartOutcome[GraphRunRef[In, T]]: ...
     @overload

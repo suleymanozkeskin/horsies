@@ -49,7 +49,7 @@ def _durable(
         version=1,
         execution=perennial.Execution.SHARED,
         queue=_QUEUE,
-        deadline=timedelta(hours=1),
+        deadline=perennial.RunDeadline.after(timedelta(hours=1)),
         retention=perennial.Retention.days(7),
     )(body)
 

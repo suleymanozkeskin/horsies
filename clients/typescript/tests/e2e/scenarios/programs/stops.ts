@@ -20,6 +20,7 @@ import {
   h,
   implement,
   ok,
+  RunDeadline,
   valuesOf,
   type Attempt,
   type Definitions as DefinitionsType,
@@ -316,7 +317,7 @@ export function program(): Program {
     }),
     output: h.object({ orderId: h.string(), items: h.array(h.string()) }),
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -349,7 +350,7 @@ export function program(): Program {
     output: h.object({ orderId: h.string(), approver: h.string() }),
     errors: [ApprovalExpired],
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Approved],
   });
@@ -434,7 +435,7 @@ export function program(): Program {
     }),
     output: h.object({ dispatchId: h.string(), shipped: h.bool() }),
     execution: "ISOLATED",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

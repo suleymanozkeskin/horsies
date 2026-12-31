@@ -132,7 +132,7 @@ async def _g_run_hook(attempt: AsyncAttempt, hook: RunEndHookInput[_StepIn, int,
     return Ok(None)
 
 
-@perennial.durable_function('g_child', version=1, **_WF_EXEC, deadline=timedelta(minutes=5), retention=_RET)
+@perennial.durable_function('g_child', version=1, **_WF_EXEC, deadline=perennial.RunDeadline.after(timedelta(minutes=5)), retention=_RET)
 async def _g_child(ctx: AsyncWorkflowContext, data: _StepIn) -> WorkflowResult[int]:
     _ = ctx
     return Ok(data.value)
@@ -158,7 +158,7 @@ def test_graph_v2_blueprint_passes_core_parser() -> None:
         'g_full_v2',
         version=1,
         **_WF_EXEC,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=_RET,
         signals=(_GoSignal,),
         published=(_PROG,),
@@ -197,7 +197,7 @@ def test_graph_nested_join_tree_in_waits_for_and_end_completes_when() -> None:
         'g_nested_joins',
         version=1,
         **_WF_EXEC,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=_RET,
         check_inputs=(_StepIn(label='n', value=1),),
     )
@@ -232,7 +232,7 @@ def test_graph_values_of_and_outcomes_of_non_empty_and_empty() -> None:
         'g_fan_collect',
         version=1,
         **_WF_EXEC,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=_RET,
         check_inputs=(_StepIn(label='x', value=2),),
     )
@@ -274,7 +274,7 @@ def test_graph_whole_value_node_with_a_keyed_limit_stores_no_key() -> None:
         'g_whole_keyed_build',
         version=1,
         **_WF_EXEC,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=_RET,
         check_inputs=(_StepIn(label='whole', value=3),),
     )
@@ -298,7 +298,7 @@ def test_graph_whole_value_binding_is_the_whole_input() -> None:
         'g_whole_binding',
         version=1,
         **_WF_EXEC,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=_RET,
         check_inputs=(_StepIn(label='whole', value=3),),
     )
@@ -325,7 +325,7 @@ def test_graph_sleep_accepts_absolute_utc_datetime() -> None:
         'g_abs_sleep',
         version=1,
         **_WF_EXEC,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=_RET,
         check_inputs=(_StepIn(label='t', value=1),),
     )
@@ -421,7 +421,7 @@ def test_graph_builder_static_defect_detection(
         f'g_bad_{kind}',
         version=1,
         **_WF_EXEC,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=_RET,
         check_inputs=(_StepIn(label='x', value=1),),
     )(_build)
@@ -440,7 +440,7 @@ def test_graph_cross_builder_node_reference_rejected() -> None:
         'g_donor',
         version=1,
         **_WF_EXEC,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=_RET,
         check_inputs=(_StepIn(label='d', value=1),),
     )
@@ -453,7 +453,7 @@ def test_graph_cross_builder_node_reference_rejected() -> None:
         'g_thief',
         version=1,
         **_WF_EXEC,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=_RET,
         check_inputs=(_StepIn(label='t', value=1),),
     )
@@ -475,7 +475,7 @@ def _check_graph_with_inputs(
         name,
         version=1,
         **_WF_EXEC,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=_RET,
         check_inputs=check_inputs,
     )(builder)
@@ -577,7 +577,7 @@ def test_graph_builder_def_body_runs_on_the_seat_kind_that_a_worker_with_async_s
         'g_seat_kind',
         version=1,
         execution=word,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         queue=_Q,
         check_inputs=(_StepIn(label='a', value=1),),
     )

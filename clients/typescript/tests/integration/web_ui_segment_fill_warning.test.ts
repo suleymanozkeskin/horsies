@@ -8,6 +8,7 @@ import {
   Definitions,
   Duration,
   Retention,
+  RunDeadline,
   TestRuntime,
   defineDurableFunction,
   h,
@@ -30,7 +31,7 @@ const SEGMENT_FLOW = defineDurableFunction({
   input: h.object({ label: h.string() }),
   output: h.object({ label: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(15),
+  deadline: RunDeadline.after(Duration.minutes(15)),
   retention: Retention.days(7),
   maxStepsPerSegment: SEGMENT_STEPS,
 });

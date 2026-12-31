@@ -18,6 +18,7 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
   type Worker,
 } from "../../../../perennial/src/index.ts";
@@ -138,7 +139,7 @@ export function program(): Program {
     input: retIn,
     output: retOut,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: SHORT,
   });
 
@@ -148,7 +149,7 @@ export function program(): Program {
     input: retIn,
     output: retOut,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: KEYED_CLASS,
   });
 
@@ -158,7 +159,7 @@ export function program(): Program {
     input: retIn,
     output: retOut,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: SHORT,
     signals: [Go],
   });
@@ -169,7 +170,7 @@ export function program(): Program {
     input: retIn,
     output: retOut,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: SHORT,
     otherTargets: [hold],
   });

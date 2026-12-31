@@ -100,7 +100,7 @@ def program(mode: Mode) -> Program:
         return perennial.Ok(Billed(customer=f'units-{value.usage.units}'))
 
     @perennial.durable_function(
-        'sig02_meter_session', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Usage, Close)
+        'sig02_meter_session', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Usage, Close)
     )
     async def meter_session(
         ctx: perennial.AsyncWorkflowContext, value: MeterIn
@@ -123,7 +123,7 @@ def program(mode: Mode) -> Program:
         return perennial.Err(SessionAbandoned(customer=value.customer))
 
     @perennial.graph(
-        'sig02_session_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'sig02_session_graph', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(MeterIn(customer='check'),), signals=(Usage,),
     )
     def session_graph(g: perennial.GraphBuilder, value: MeterIn) -> perennial.GraphEnd[Billed]:

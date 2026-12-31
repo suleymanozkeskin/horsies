@@ -8,6 +8,7 @@ import {
   Definitions,
   Duration,
   Retention,
+  RunDeadline,
   TestRuntime,
   defineDurableFunction,
   defineError,
@@ -44,7 +45,7 @@ const decliningFlow = defineDurableFunction({
   output: h.none(),
   errors: [REQUIRED, OPTIONAL],
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   retention: RETENTION,
 });
 

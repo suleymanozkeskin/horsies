@@ -14,6 +14,7 @@ import {
   AllOf,
   Duration,
   PlaceReuseDelay,
+  RunDeadline,
   RunLimit,
   defineDurableFunction,
   defineGraph,
@@ -195,7 +196,7 @@ export function program(mode: Mode): Program {
     input: h.object({ ref: h.string(), raises: h.bool() }),
     output: h.object({ ref: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     runLimit: DOCK,
     retention: RETENTION,
   });
@@ -206,7 +207,7 @@ export function program(mode: Mode): Program {
     input: h.object({ door: h.string(), number: h.int() }),
     output: h.object({ door: h.string(), number: h.int() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     runLimit: DOOR.perKey({ field: "door" }),
     retention: RETENTION,
   });
@@ -217,7 +218,7 @@ export function program(mode: Mode): Program {
     input: h.object({ ref: h.string() }),
     output: h.object({ ref: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     otherTargets: [lim02_dock_session],
     retention: RETENTION,
   });
@@ -228,7 +229,7 @@ export function program(mode: Mode): Program {
     input: h.object({ ref: h.string() }),
     output: h.object({ ref: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     otherTargets: [lim02_dock_session],
     retention: RETENTION,
   });

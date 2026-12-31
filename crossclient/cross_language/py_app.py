@@ -48,7 +48,7 @@ def _definitions() -> Any:
         'xlang_workflow',
         version=1,
         execution=perennial.Execution.SHARED,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=perennial.Retention.days(1),
     )
     async def workflow(

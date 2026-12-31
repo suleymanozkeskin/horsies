@@ -692,6 +692,46 @@ class PublishedValue[V](AnyPublishedValue):
 
 
 @final
+class RunDeadline:
+    """The latest end of the runs of a workflow version: `RunDeadline.after(length)` or `RunDeadline.NO_DEADLINE`. A
+    definition gives it. A start takes only a length, or nothing for the deadline of the version."""
+
+    __slots__ = ('_length',)
+    _length: timedelta | None
+    NO_DEADLINE: ClassVar[RunDeadline]
+    """The runs have no deadline. A workflow with a `WhenFull.WAIT` run limit cannot have it."""
+
+    def __init__(self, _length: timedelta | None) -> None:
+        self._length = _length
+
+    @staticmethod
+    def after(length: timedelta) -> RunDeadline:
+        """A run ends `DeadlinePassed` at this length after its due time."""
+        return RunDeadline(length)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, RunDeadline) and self._length == other._length
+
+    def __hash__(self) -> int:
+        return hash(('RunDeadline', self._length))
+
+    def __repr__(self) -> str:
+        return 'RunDeadline.NO_DEADLINE' if self._length is None else f'RunDeadline.after({self._length!r})'
+
+
+RunDeadline.NO_DEADLINE = RunDeadline(None)
+
+
+# SAFETY: `deadline` is what an untyped caller gave, of any type; only a `RunDeadline` goes on.
+def _declared_run_deadline(decorator: str, deadline: object) -> RunDeadline:
+    if not isinstance(deadline, RunDeadline):
+        raise PerennialDefect(
+            decorator, f'deadline is {deadline!r}; it is RunDeadline.after(length) or RunDeadline.NO_DEADLINE'
+        )
+    return deadline
+
+
+@final
 class KeyedRunLimit:
     """A run limit applied per key (from the input by `per_key`, or per creating run)."""
 
@@ -1053,7 +1093,7 @@ class _WorkflowBase(AnyWorkflow):
         '_site',
     )
     _execution: ResolvedWorkflowExecution
-    _deadline: timedelta | None
+    _deadline: RunDeadline
     _retention: DeclaredRetention
     _signals: tuple[type[AnySignal], ...]
     _published: tuple[AnyPublishedValue, ...]
@@ -1072,7 +1112,7 @@ class _WorkflowBase(AnyWorkflow):
         name: str,
         version: int,
         execution: ResolvedWorkflowExecution,
-        deadline: timedelta | None,
+        deadline: RunDeadline,
         retention: Retention | _NotSetType | None,
         signals: tuple[type[AnySignal], ...],
         published: tuple[AnyPublishedValue, ...],
@@ -1119,7 +1159,7 @@ class DurableFunction[In, T, E](_WorkflowBase):
         # SAFETY: the body of an author has any parameters and any return type; the typed overloads of the decorator check them.
         body: Callable[..., Any],
         execution: ResolvedWorkflowExecution,
-        deadline: timedelta | None,
+        deadline: RunDeadline,
         retention: Retention | _NotSetType | None,
         signals: tuple[type[AnySignal], ...],
         published: tuple[AnyPublishedValue, ...],
@@ -1191,7 +1231,7 @@ class Graph[In, T](_WorkflowBase):
         # SAFETY: the graph builder of an author takes the builder and the input; the typed overloads of the decorator check them.
         builder: Callable[..., Any],
         execution: ResolvedWorkflowExecution,
-        deadline: timedelta | None,
+        deadline: RunDeadline,
         retention: Retention | _NotSetType | None,
         check_inputs: tuple[In, ...],
         signals: tuple[type[AnySignal], ...],
@@ -1506,7 +1546,7 @@ class DurableFunctionDecorator:
     _execution_word: Execution
     _queue: Queue
     _queue_is_set: bool
-    _deadline: timedelta | None
+    _deadline: RunDeadline
     _retention: Retention | _NotSetType
     _signals: tuple[type[AnySignal], ...]
     _published: tuple[AnyPublishedValue, ...]
@@ -1524,7 +1564,7 @@ class DurableFunctionDecorator:
         execution: Execution,
         queue: Queue,
         queue_is_set: bool = True,
-        deadline: timedelta | None,
+        deadline: RunDeadline,
         retention: Retention | _NotSetType,
         signals: tuple[type[AnySignal], ...],
         published: tuple[AnyPublishedValue, ...],
@@ -1686,7 +1726,7 @@ def durable_function[B](
     *,
     version: int,
     execution: Execution,
-    deadline: timedelta | None,
+    deadline: RunDeadline,
     queue: Queue | _NotSetType = _NOT_SET,
     retention: Retention | None | _NotSetType = _NOT_SET,
     signals: tuple[type[AnySignal], ...] = (),
@@ -1697,8 +1737,8 @@ def durable_function[B](
     max_steps_per_segment: int = WORKFLOW_MAX_STEPS_PER_SEGMENT,
     other_targets: tuple[AnyTask | AnyWorkflow, ...] = (),
 ) -> DurableFunctionDecorator:
-    """Declares a durable function (4 required arguments; `version` 1 to 32,767; `deadline=None` is a written choice;
-    a `WhenFull.WAIT` run limit needs a finite deadline, `LIMITED_WORKFLOW_WITHOUT_DEADLINE`). It has no cancel grace:
+    """Declares a durable function (4 required arguments; `version` 1 to 32,767; a `WhenFull.WAIT` run limit
+    needs a finite deadline, `LIMITED_WORKFLOW_WITHOUT_DEADLINE`). It has no cancel grace:
     cleanup time belongs on the tasks that do the work. `end_hooks` 0 to 8; `max_steps_per_segment` 1 to 10,000.
 
     `other_targets` lists the definitions that the check cannot see at a call:
@@ -1713,7 +1753,7 @@ def durable_function[B](
         execution=execution,
         queue=Queue.DEFAULT if isinstance(queue, _NotSetType) else queue,
         queue_is_set=queue_is_set,
-        deadline=deadline,
+        deadline=_declared_run_deadline('perennial.durable_function', deadline),
         retention=_NOT_SET if retention is None else retention,
         signals=signals,
         published=published,
@@ -1748,7 +1788,7 @@ class GraphDecorator[In]:
     _execution_word: Execution
     _queue: Queue
     _queue_is_set: bool
-    _deadline: timedelta | None
+    _deadline: RunDeadline
     _retention: Retention | _NotSetType
     _check_inputs: tuple[In, ...]
     _signals: tuple[type[Signal[Never]], ...]
@@ -1765,7 +1805,7 @@ class GraphDecorator[In]:
         execution: Execution,
         queue: Queue,
         queue_is_set: bool = True,
-        deadline: timedelta | None,
+        deadline: RunDeadline,
         retention: Retention | _NotSetType,
         check_inputs: tuple[In, ...],
         signals: tuple[type[Signal[Never]], ...],
@@ -1810,7 +1850,7 @@ def graph[In](
     *,
     version: int,
     execution: Execution,
-    deadline: timedelta | None,
+    deadline: RunDeadline,
     check_inputs: tuple[In, *tuple[In, ...]],
     queue: Queue | _NotSetType = _NOT_SET,
     retention: Retention | None | _NotSetType = _NOT_SET,
@@ -1833,7 +1873,7 @@ def graph[In](
         execution=execution,
         queue=Queue.DEFAULT if isinstance(queue, _NotSetType) else queue,
         queue_is_set=queue_is_set,
-        deadline=deadline,
+        deadline=_declared_run_deadline('perennial.graph', deadline),
         retention=_NOT_SET if retention is None else retention,
         check_inputs=check_inputs,
         signals=signals,

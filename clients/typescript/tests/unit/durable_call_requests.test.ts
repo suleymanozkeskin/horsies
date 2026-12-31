@@ -16,6 +16,7 @@ import {
   Once,
   Queue,
   Retention,
+  RunDeadline,
 } from "../../perennial/src/engine/definitions.ts";
 import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../perennial/src/engine/ids.ts";
 import { h } from "../../perennial/src/engine/schema.ts";
@@ -47,7 +48,7 @@ const flow = defineDurableFunction({
   input: h.none(),
   output: h.none(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(1),
+  deadline: RunDeadline.after(Duration.minutes(1)),
   retention: Retention.days(7),
   signals: [GO],
   published: [STAGE],

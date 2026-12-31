@@ -34,7 +34,7 @@ A task with `execution: "SHARED_THREAD"` runs on a worker thread of a shared chi
 <!-- ts-check: alone -->
 
 ```ts title="thread.ts"
-import { check, defineDurableFunction, defineTask, Definitions, Duration, h, implement, ok, SUPPORTED_EXECUTION_KINDS } from "perennial-engine";
+import { check, defineDurableFunction, defineTask, Definitions, Duration, h, implement, ok, RunDeadline, SUPPORTED_EXECUTION_KINDS } from "perennial-engine";
 
 console.log("supported:", SUPPORTED_EXECUTION_KINDS.join(", "));
 
@@ -51,7 +51,7 @@ const threadFlow = defineDurableFunction({
   input: h.none(),
   output: h.none(),
   execution: "SHARED_THREAD",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
 });
 
 const taskResult = check(Definitions({ tasks: [implement(onThread, async () => ok(null))] }));

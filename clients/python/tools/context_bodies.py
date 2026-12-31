@@ -31,6 +31,7 @@ from uuid import UUID
 
 import perennial._core as _core
 from perennial._catalog import wire_context as wc
+from perennial._definitions import _NOT_SET, _NotSetType
 from perennial._outcome_support import track_if_failed
 from perennial._outcomes import Err, NotApplied, NotRead, NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, Ok
 from perennial._unfinished import Unfinished
@@ -58,6 +59,7 @@ from perennial.core.events_conv import decode_origin_dict
 from perennial.core.exception_text import exception_message
 from perennial.core.refusals import WireRefusal
 from perennial.core.wire_sends import (
+    start_deadline,
     build_attempt_publish_call,
     build_attempt_read_published_call,
     build_write_output_call,
@@ -472,12 +474,12 @@ async def run_child(
     workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
     input: Any,
     *,
-    deadline: timedelta | None = None,
+    deadline: timedelta | _NotSetType = _NOT_SET,
     priority: int | None = None,
     end_hooks: Sequence[EndHook] = (),
     among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
 ) -> Any:
-    meta, values = self._eng.encode_run_child(workflow, input, deadline, priority, end_hooks, among)
+    meta, values = self._eng.encode_run_child(workflow, input, start_deadline('ctx.run_child', deadline), priority, end_hooks, among)
     return await self._eng._call_async(
         meta,
         values,
@@ -495,14 +497,16 @@ async def start_child(
     input: Any,
     *,
     when_parent_ends: ChildAtParentEnd,
-    deadline: timedelta | None = None,
+    deadline: timedelta | _NotSetType = _NOT_SET,
     priority: int | None = None,
     end_hooks: Sequence[EndHook] = (),
     among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
 ) -> Any:
     from perennial._context import ChildPending
 
-    meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, priority, end_hooks, among)
+    meta, values = self._eng.encode_start_child(
+        workflow, input, when_parent_ends, start_deadline('ctx.start_child', deadline), priority, end_hooks, among
+    )
 
     def decode(m: bytes, v: bytes) -> ChildPending[Any, Any]:
         ans = wc.decode_ctx_start_child_answer(m, v)
@@ -554,12 +558,12 @@ async def {name}(
     workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
     input: Any,
     *,
-    {params}deadline: timedelta | None = None,
+    {params}deadline: timedelta | _NotSetType = _NOT_SET,
     delay: timedelta | datetime | None = None,
     priority: int | None = None,
     retention: Retention | None = None,
 ) -> Any:
-    encoded = self._eng.encode_start(workflow, input, {key}, deadline, delay, priority, retention)
+    encoded = self._eng.encode_start(workflow, input, {key}, start_deadline('ctx.start', deadline), delay, priority, retention)
     if isinstance(encoded, InvalidCall):
         return track_if_failed(NotStarted(encoded), CallName.START.value)
     meta, values = encoded

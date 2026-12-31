@@ -23,6 +23,7 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
   type Worker,
 } from "../../../../perennial/src/index.ts";
@@ -167,7 +168,7 @@ export function program(mode: PortedMode): Program {
     input: h.object({ run: h.string() }),
     output: ran,
     execution,
-    deadline: null,
+    deadline: RunDeadline.NO_DEADLINE,
     retention: RETENTION,
   });
 
@@ -183,7 +184,7 @@ export function program(mode: PortedMode): Program {
     input: h.object({ run: h.string() }),
     output: ran,
     execution,
-    deadline: null,
+    deadline: RunDeadline.NO_DEADLINE,
     retention: RETENTION,
   });
 

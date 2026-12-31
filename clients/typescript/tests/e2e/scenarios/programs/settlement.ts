@@ -28,6 +28,7 @@ import {
   type DurableFunctionDefinition,
   type GraphDefinition,
   type Pending,
+  RunDeadline,
   type TaskDefinition,
 } from "../../../../perennial/src/index.ts";
 import type { DurableChildOutcome, GraphChildOutcome } from "../../../../perennial/src/sets.ts";
@@ -200,7 +201,7 @@ export function program(mode: Mode): Program {
     input: h.object({ label: h.string() }),
     output: h.object({ stage: h.string(), label: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -220,7 +221,7 @@ export function program(mode: Mode): Program {
     output: h.object({ name: h.string() }),
     errors: [AccountFrozen],
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Hold],
   });
@@ -279,7 +280,7 @@ export function program(mode: Mode): Program {
     input: h.object({ batchId: h.string() }),
     output: h.object({ batchId: h.string(), ends: h.array(h.array(h.string())) }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

@@ -52,7 +52,7 @@ async def _join(attempt: perennial.AsyncAttempt, value: Numbers) -> perennial.Ta
     'wide_fan_in',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(7),
     check_inputs=(Number(n=3),),
 )

@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, Literal, Never, Protocol, Self, cast, fin
 from zoneinfo import ZoneInfo
 
 import perennial._core as _core
+from perennial._definitions import _NOT_SET, _NotSetType
 from perennial._outcome_support import track_if_failed
 from perennial._catalog import wire_ops as wo
 from perennial._outcomes import (
@@ -162,6 +163,7 @@ from perennial.core.telemetry import get_producer_metrics
 from perennial.core.stop_choices import cancel_scope_text, running_steps_text
 from perennial.core.text_refusal import text_refusal
 from perennial.core.wire_sends import (
+    start_deadline,
     build_refused_in_caller_call,
     build_rerun_call,
     build_rerun_in_caller_call,
@@ -461,7 +463,7 @@ class _BlockingTransactionCalls:
 # --- the bodies
 
 SEND_ARGS = 'start_by=start_by, delay=delay, priority=priority, retention=retention, queue=queue'
-START_ARGS = 'deadline=deadline, delay=delay, priority=priority, retention=retention'
+START_ARGS = 'deadline=start_deadline(CallName.START.value, deadline), delay=delay, priority=priority, retention=retention'
 
 
 def _send(key: str, keyed: str) -> str:
@@ -495,7 +497,7 @@ async def {name}(
     workflow: WorkflowDefinition,
     input: Any,
     *,
-    {key_param}deadline: timedelta | None = None,
+    {key_param}deadline: timedelta | _NotSetType = _NOT_SET,
     delay: timedelta | datetime | None = None,
     priority: int | None = None,
     retention: Retention | None = None,
@@ -550,7 +552,7 @@ async def {name}(
     workflow: WorkflowDefinition,
     input: Any,
     *,
-    {key_param}deadline: timedelta | None = None,
+    {key_param}deadline: timedelta | _NotSetType = _NOT_SET,
     delay: timedelta | datetime | None = None,
     priority: int | None = None,
     retention: Retention | None = None,

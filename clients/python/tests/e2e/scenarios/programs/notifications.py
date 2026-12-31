@@ -313,7 +313,7 @@ def program(mode: Mode) -> Program:
         )
         return perennial.Ok(Audited(order_id=value.order_id))
 
-    @perennial.durable_function('hok01_audit_trail', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('hok01_audit_trail', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def audit_trail(
         ctx: perennial.AsyncWorkflowContext, value: perennial.RunEndHookInput[OrderIn, Receipt, Any]
     ) -> perennial.WorkflowResult[Audited, Any]:
@@ -330,7 +330,7 @@ def program(mode: Mode) -> Program:
                 return failure
 
     @perennial.durable_function(
-        'hok01_order_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Release,),
+        'hok01_order_flow', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Release,),
         end_hooks=(perennial.EndHook.workflow(audit_trail), perennial.EndHook.task(slow_hook)),
         other_targets=(charge_task, pack_task),
     )
@@ -349,7 +349,7 @@ def program(mode: Mode) -> Program:
                 raise RuntimeError(f'{value.order_id}: no Release within the bound')
 
     @perennial.graph(
-        'hok01_shipment', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'hok01_shipment', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(ShipIn(order_id='check', label_fails=False), ShipIn(order_id='check', label_fails=True)),
         end_hooks=(perennial.EndHook.task(notify_graph_end),),
     )
@@ -359,7 +359,7 @@ def program(mode: Mode) -> Program:
         return g.end(output=dispatch, completes_when=perennial.AllOf(dispatch))
 
     @perennial.graph(
-        'hok01_late_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'hok01_late_graph', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(ShipIn(order_id='check', label_fails=False),),
     )
     def late_graph(g: perennial.GraphBuilder, value: ShipIn) -> perennial.GraphEnd[Labelled]:
@@ -371,7 +371,7 @@ def program(mode: Mode) -> Program:
         return g.end(output=late, completes_when=perennial.AllOf(late))
 
     @perennial.graph(
-        'hok01_boom_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'hok01_boom_graph', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(ShipIn(order_id='check', label_fails=False),),
     )
     def boom_graph(g: perennial.GraphBuilder, value: ShipIn) -> perennial.GraphEnd[Labelled]:
