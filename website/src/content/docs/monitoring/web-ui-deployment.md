@@ -30,7 +30,7 @@ The mount names who reaches it: a rule of your app that answers for each read an
 Guard the mount before you deploy it:
 
 1. Give the mount a rule that reads a credential of the caller. Or put a server with its own login in front, such as a reverse proxy, and open the mount to every caller. The hosts of the mount are then the names that the proxy puts in `Host`, which can be its own name for your process. `X-Forwarded-Host` is not read. No other way may lead to the mount.
-2. Serve it over TLS. The rule of the example reads a bearer token, and a token over plain HTTP is readable.
+2. Serve it over TLS. A rule reads a credential of the caller, such as the bearer token of the examples on Web UI Mount ([Python](/perennial/monitoring/web-ui-mount/), [TypeScript](/perennial/typescript/monitoring/web-ui-mount/), [Rust](/perennial/rust/monitoring/web-ui-mount/)), and a credential over plain HTTP is readable.
 3. Start with `allow_commands=False` (TypeScript `allowCommands: false`, Rust `web_ui(access, false)`). Turn commands on only for the people who may run them. With commands on, the rule still gives them only to the callers of the level `VIEW_AND_COMMAND`.
 
 ## Headers of the Answers

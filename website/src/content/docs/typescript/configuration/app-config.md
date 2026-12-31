@@ -178,7 +178,7 @@ const app = Perennial.create(Definitions({}), {
 });
 ```
 
-`perennial check --live` and the start of a worker report a server that is not local and that neither `verify-full` nor `channel_binding=require` proves as `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`. For each `sslmode`, `sslrootcert` and `channel_binding`, see [TLS](/perennial/configuration/broker-config/#tls).
+`perennial check --live` and the start of a worker report a server that is not local and that neither `verify-full` nor `channel_binding=require` proves as `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`. For each `sslmode`, `sslrootcert` and `channel_binding`, see [TLS](/perennial/configuration/database-tls-and-rights/#tls).
 
 A database belongs to one client family. The core refuses a database that another client installed (`DATABASE_OF_OTHER_CLIENT_FAMILY`).
 

@@ -10,7 +10,7 @@ tags: [quickstart, graph, workflow, tutorial]
 
 A graph is a workflow whose nodes are known when the run starts. A builder function reads the input and declares the nodes. Each node says what it waits for. This page builds a graph with three nodes. Two nodes double a number. The third node adds the two results.
 
-The page assumes the setup of [Getting Started](/perennial/quick-start/getting-started/).
+The page assumes the setup of [Getting Started](/perennial/quick-start/getting-started/). Use a new folder with the setup of Getting Started, and stop the worker of the last page with Ctrl+C: this page writes its own `workflow.py`, `app.py` and `producer.py`.
 
 ## 1. Define the Tasks and the Graph
 
@@ -99,7 +99,7 @@ DEFINITIONS = Definitions(tasks=(double, add), workflows=(sum_of_doubles,))
 import os
 from datetime import timedelta
 
-from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
+from perennial import AsyncPerennial, Database, Err, InvalidConfig, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
 
 from workflow import DEFINITIONS
 
@@ -110,28 +110,21 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncPerennial:
-    match AsyncPerennial.create(
+def build_app() -> Ok[AsyncPerennial] | Err[InvalidConfig]:
+    return AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
-    ):
-        case Ok(app):
-            return app
-        case Err(error):
-            raise SystemExit(f"invalid Perennial config: {error.problems}")
-
-
-app = build_app()
+    )
 ```
 
-`WorkflowPolicy(wake_up_crash_limit=3)` sets the count of failed wake-ups that quarantines one run (1 to 1,000). See [What Counts Toward the Crash Limit](/perennial/workers/worker-architecture/#what-counts-toward-the-crash-limit). A worker that serves workflows sets a `WorkflowPolicy`.
+`WorkflowPolicy(wake_up_crash_limit=3)` sets the count of failed wake-ups that quarantines one run (1 to 1,000). A wake-up is one turn in which a worker moves a workflow run forward. A quarantined run runs no wake-up until `app.unblock` after a fix of the cause. See [What Counts Toward the Crash Limit](/perennial/workers/worker-architecture/#what-counts-toward-the-crash-limit). A worker that serves workflows sets a `WorkflowPolicy`.
 
 Check the graph, then run the worker:
 
 ```bash
-perennial check app:app
-perennial worker app:app
+uv run perennial check app:build_app
+uv run perennial worker app:build_app
 ```
 
 ```text
@@ -208,7 +201,7 @@ asyncio.run(main())
 ```
 
 ```bash
-python producer.py
+uv run python producer.py
 ```
 
 ```text
@@ -229,3 +222,5 @@ The other nodes run while `completes_when` can still hold. When a failure makes 
 
 - [First Durable Function](/perennial/quick-start/first-durable-function/): the other form of workflow, written as a function.
 - [Running a Worker](/perennial/quick-start/running-a-worker/): the child processes of a worker.
+- [Web UI Mount](/perennial/monitoring/web-ui-mount/): see your runs in a browser.
+- [Deploy Checklist](/perennial/operations/deploy-checklist/): the settings to check before production.

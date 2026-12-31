@@ -1150,7 +1150,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial-core
-        run: cargo test -p perennial-outside-client --test life
+        run: cargo test -p perennial-outside-client --features web --test life
 
       - name: Test the client with both database drivers
         if: ${{ !cancelled() }}
@@ -1171,6 +1171,20 @@ jobs:
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
         run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/acme-billing/Cargo.toml -- --test-threads 1
+
+      # The last step, because it changes the server: from here on each commit
+      # waits for a standby that does not exist. The tests set their own sessions
+      # to a local commit where they must read. cargo-test.sh is red when the
+      # filter matches no test.
+      - name: Test a commit that waits for an absent standby
+        if: ${{ !cancelled() && matrix.postgres == '18' }}
+        env:
+          PERENNIAL_TEST_DATABASE_URL_SYNC_STANDBY: postgresql://postgres:testpassword@localhost:5432/perennial-core
+        run: |
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -v ON_ERROR_STOP=1 \
+            -c "ALTER SYSTEM SET synchronous_standby_names = 'absent'" -c "SELECT pg_reload_conf()"
+          .github/scripts/cargo-test.sh -p perennial-core --features web,metrics-endpoint,sync-standby-fixture-tests \
+            --test core_integration -- for_a_standby_is_unknown
 
   # The Rust tests that need no server and that tests.yml does not run: the
   # client with no default features, its derive crate, the extension module crate
