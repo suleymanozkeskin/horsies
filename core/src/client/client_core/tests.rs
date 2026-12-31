@@ -1033,10 +1033,17 @@ async fn a_write_in_flight_ends_before_the_pools_close() {
     let write = tokio::spawn({
         let client = Arc::clone(&client);
         let ended = Arc::clone(&ended);
-        async move { client.run(SlowWrite {
-            ended,
-            lasts: SHORT_WRITE,
-        }, CallForm::Async).await }
+        async move {
+            client
+                .run(
+                    SlowWrite {
+                        ended,
+                        lasts: SHORT_WRITE,
+                    },
+                    CallForm::Async,
+                )
+                .await
+        }
     });
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!ended.load(Ordering::Acquire));
@@ -1067,10 +1074,17 @@ async fn two_closes_at_the_same_time_both_end_after_the_write_with_one_outcome()
     let write = tokio::spawn({
         let client = Arc::clone(&client);
         let ended = Arc::clone(&ended);
-        async move { client.run(SlowWrite {
-            ended,
-            lasts: SHORT_WRITE,
-        }, CallForm::Async).await }
+        async move {
+            client
+                .run(
+                    SlowWrite {
+                        ended,
+                        lasts: SHORT_WRITE,
+                    },
+                    CallForm::Async,
+                )
+                .await
+        }
     });
     tokio::time::sleep(Duration::from_millis(100)).await;
 

@@ -86,8 +86,8 @@ impl SharedClose {
         if let Some(found) = self.found.get() {
             return *found;
         }
-        let running = work
-            .get_or_insert_with(|| Box::pin(close_connection_and_pools(Arc::clone(shared))));
+        let running =
+            work.get_or_insert_with(|| Box::pin(close_connection_and_pools(Arc::clone(shared))));
         let outcome = running.as_mut().await;
         *work = None;
         *self.found.get_or_init(|| outcome)
@@ -475,9 +475,9 @@ async fn close_connection_and_pools(shared: Arc<ClientShared>) -> CloseOutcome {
             perennial_core_operations::client_calls::connect_stage::AttemptEnd::NothingLeftOpen => {
                 CloseOutcome::NeverConnected
             }
-            perennial_core_operations::client_calls::connect_stage::AttemptEnd::ClosedByClose(pools) => {
-                CloseOutcome::from(pools)
-            }
+            perennial_core_operations::client_calls::connect_stage::AttemptEnd::ClosedByClose(
+                pools,
+            ) => CloseOutcome::from(pools),
         },
         ClientStage::Connected(connected) => {
             connected.calls().cancel();
