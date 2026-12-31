@@ -4,6 +4,7 @@ after downtime; a refused fire; an end hook that starts a durable function."""
 
 from __future__ import annotations
 
+import signal
 from datetime import datetime, timedelta
 from typing import Any, Final
 
@@ -67,10 +68,12 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
         for name in SCHEDULES:
             await wait_fires(app, name, FIRES_BEFORE_DOWNTIME, allowed=ALLOWED_REFUSALS[name])
 
-        # The scheduler is down: the newest SYNC_CATCH_UP missed fire times of `sync` fire once each, oldest first;
-        # the older ones are skipped and counted.
+        # The worker is killed with its scheduler: no drain, no release of a claim. The scheduler is down: the newest
+        # SYNC_CATCH_UP missed fire times of `sync` fire once each, oldest first; the older ones are skipped and counted.
         sync_before = await fires_of(app, 'sync')
-        first.terminate()
+        assert first.alive(), f'the worker ended before the kill: {first.log_tail()}'
+        first.kill_tree()
+        assert first.process.returncode == -signal.SIGKILL, f'no kill ended the worker: exit code {first.process.returncode}'
         down_since = await database_time(app)
         last_before = max(f.fire_time for f in sync_before)
         await pass_database_time(app, DOWNTIME, 'the scheduler stayed down')

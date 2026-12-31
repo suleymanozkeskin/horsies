@@ -192,8 +192,7 @@ def test_attempt_entries_name_the_waste_cause_and_the_release_counts() -> None:
         failed_passes=1,
         scrape_failures=0,
         orphaned_claimed_at_window_end=0,
-        released_from_running=2,
-        released_from_claimed=1,
+        lost_begin_answers=2,
     )
     assert burst.as_metrics() == {
         'attempt': 1,
@@ -203,6 +202,5 @@ def test_attempt_entries_name_the_waste_cause_and_the_release_counts() -> None:
         'scrape_failures': 0,
         'burst_sent': True,
         'orphaned_claimed_at_window_end': 0,
-        'released_from_running': 2,
-        'released_from_claimed': 1,
+        'lost_begin_answers': 2,
     }

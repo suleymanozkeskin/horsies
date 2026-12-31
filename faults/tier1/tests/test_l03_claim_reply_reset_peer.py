@@ -44,12 +44,13 @@ from faults.tier1.harness.claim_link import (
 )
 from faults.tier1.harness.db import list_app_backend_pids
 from faults.tier1.harness.invariants import ExitExpectation
-from faults.tier1.harness.metrics import WorkerMetricsClient, parse_unstarted_released
+from faults.tier1.harness.metrics import WorkerMetricsClient
 from faults.tier1.harness.public_api import read_task_detail, wait_tasks_detail
 from faults.tier1.harness.report import RowRecord
 from faults.tier1.harness.verdicts import (
     L3Observation,
     L3StartReplyObservation,
+    count_lost_begin_answers,
     decide_l03_verdict,
     decide_l3_start_reply_verdict,
 )
@@ -392,6 +393,25 @@ async def _count_orphaned_claimed(task_ids: list[UUID]) -> int:
     return orphaned
 
 
+def _begin_and_body_times(env: FaultEnv, run_id: str, details: list[TaskDetail]) -> list[tuple[float, float]]:
+    """The begin time in the database and the start time that the body wrote, of each task whose body ran."""
+    times: list[tuple[float, float]] = []
+    for detail in details:
+        begun_at = detail.task_row.started_at
+        bodies = env.read_jsonl(run_id, f'body_{detail.task_row.task_id}.jsonl')
+        if begun_at is not None and bodies:
+            times.append((begun_at.timestamp(), float(bodies[0]['ts_wall'])))
+    return times
+
+
+def _lost_begin_answers(env: FaultEnv, run_id: str, details: list[TaskDetail]) -> int:
+    return count_lost_begin_answers(_begin_and_body_times(env, run_id, details))
+
+
+def _begin_to_body_s(env: FaultEnv, run_id: str, details: list[TaskDetail]) -> list[float]:
+    return sorted(round(body - begun, 3) for begun, body in _begin_and_body_times(env, run_id, details))
+
+
 @pytest.mark.fault_row('L3-start')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
@@ -400,10 +420,8 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
     Before each burst, waits until one claim pass returned a result under the toxic, so the
     claim reply of the burst does not orphan the claim budget (``claim_link_unproven`` attempts
     send no burst). Proves the lost start reply was exercised strictly from public data:
-    - ``perennial_finalize_unstarted_released_total{from="running"}`` delta >= 1
-      (scraped from ``worker --metrics-listen`` over the row);
-    - completed tasks show public ``AttemptClaimsCountedInfo(count >= 2)``
-      covering at least ``unstarted_released_from_running_delta`` extra claims;
+    - at least one attempt has its begin time in the database a retry wait before its body
+      started: the begin committed, its answer was lost and the worker sent the begin again;
     - 0 unstarted ``ATTEMPT_LOST_WITH_WORKER`` tasks, 0 double body runs, every task
       completes on 1 attempt, and the worker stays running.
     """
@@ -430,23 +448,12 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
     await wait_tasks_detail(instance.app, warm_uuids, timeout_s=L3_START_WARMUP_WAIT_S)
     await asyncio.sleep(IDLE_POOL_SETTLE_S)
 
-    metrics_scraped = False
-    before_unstarted = {'claimed': 0, 'running': 0}
-    after_unstarted = {'claimed': 0, 'running': 0}
-    try:
-        before_unstarted = parse_unstarted_released(
-            await asyncio.to_thread(metrics_client.get_metrics_text),
-        )
-        after_unstarted = dict(before_unstarted)
-        metrics_scraped = True
-    except Exception:
-        metrics_scraped = False
-
     all_task_uuids: list[UUID] = []
     all_terminal_details: list[TaskDetail] = []
     reset_toxic_proven = False
     dropped_backend_pids: set[int] = set()
     inject_attempts = 0
+    lost_begin_answers = 0
     attempt_entries: list[AttemptEntry] = []
     t_clear = time.monotonic()
     claim_link_bound_s = claim_link_proof_bound_s(
@@ -464,7 +471,6 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
         inject_attempts = attempt_idx + 1
         fault_env.clear_fault_injected()
         batch_uuids: list[UUID] = []
-        attempt_start_unstarted = dict(after_unstarted)
         attempt_claim_link = ClaimLinkOutcome(
             result=ClaimLinkResult.UNPROVEN,
             wait_s=0.0,
@@ -527,19 +533,6 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
                     ),
                 )
                 dropped_backend_pids.update(pre_pids - cur_pids)
-                if metrics_scraped:
-                    try:
-                        cur_unstarted = parse_unstarted_released(
-                            await asyncio.to_thread(metrics_client.get_metrics_text),
-                        )
-                        if (
-                            cur_unstarted['running'] - before_unstarted['running'] >= 1
-                            and dropped_backend_pids
-                        ):
-                            await asyncio.sleep(POST_ORPHAN_OBSERVED_SETTLE_S)
-                            break
-                    except Exception:
-                        pass
                 await asyncio.sleep(BURST_POLL_S)
             orphaned_at_window_end = await _count_orphaned_claimed(batch_uuids)
         finally:
@@ -561,15 +554,7 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
         )
         all_terminal_details.extend(batch_terminal)
 
-        if metrics_scraped:
-            try:
-                after_unstarted = parse_unstarted_released(
-                    await asyncio.to_thread(metrics_client.get_metrics_text),
-                )
-            except Exception:
-                metrics_scraped = False
-
-        running_delta = after_unstarted['running'] - before_unstarted['running']
+        lost_begin_answers = _lost_begin_answers(fault_env, run_id, all_terminal_details)
         attempt_entries.append(
             BurstAttempt(
                 attempt=inject_attempts,
@@ -577,45 +562,16 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
                 failed_passes=attempt_claim_link.failed_passes,
                 scrape_failures=attempt_claim_link.scrape_failures,
                 orphaned_claimed_at_window_end=orphaned_at_window_end,
-                released_from_running=(
-                    after_unstarted['running'] - attempt_start_unstarted['running']
-                ),
-                released_from_claimed=(
-                    after_unstarted['claimed'] - attempt_start_unstarted['claimed']
-                ),
+                lost_begin_answers=lost_begin_answers,
             ),
         )
-        batch_unstarted_crashed = sum(
-            1
-            for d in batch_terminal
-            if d.task_row.status == 'FAILED'
-            and d.task_row.error_code == 'ATTEMPT_LOST_WITH_WORKER'
-            and _extract_reclaim_stats(d)[2]
-            and not fault_env.read_jsonl(run_id, f'body_{d.task_row.task_id}.jsonl')
-        )
-        if dropped_backend_pids:
-            await asyncio.sleep(POST_ORPHAN_OBSERVED_SETTLE_S)
+        if lost_begin_answers:
             break
         if attempt_idx + 1 < L3_START_INJECT_MAX_ATTEMPTS:
             await asyncio.sleep(IDLE_POOL_SETTLE_S)
 
     t_done = time.monotonic()
     worker_state = fault_env.docker.inspect('worker')
-
-    if metrics_scraped:
-        try:
-            after_unstarted = parse_unstarted_released(
-                await asyncio.to_thread(metrics_client.get_metrics_text),
-            )
-        except Exception:
-            metrics_scraped = False
-
-    running_delta = (
-        max(0, after_unstarted['running'] - before_unstarted['running']) if metrics_scraped else 0
-    )
-    claimed_delta = (
-        max(0, after_unstarted['claimed'] - before_unstarted['claimed']) if metrics_scraped else 0
-    )
 
     completed = 0
     single_attempt_completed = 0
@@ -669,9 +625,7 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
             worker_running=worker_state.running,
             reset_toxic_proven=reset_toxic_proven,
             dropped_backend_count=len(dropped_backend_pids),
-            metrics_scraped=metrics_scraped,
-            unstarted_released_from_running_delta=running_delta,
-            unstarted_released_from_claimed_delta=claimed_delta,
+            lost_begin_answers=lost_begin_answers,
             multi_claim_completed_count=multi_claim_completed,
             extra_claims_on_completed_tasks=extra_claims_on_completed,
             single_attempt_completed_count=single_attempt_completed,
@@ -696,8 +650,7 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
         summary=(
             f'{completed}/{total_tasks} COMPLETED in {round(t_done - t_clear, 2)}s after toxic '
             f'clear (dropped_backends={len(dropped_backend_pids)}, '
-            f'unstarted_released_running_delta={running_delta}, '
-            f'unstarted_released_claimed_delta={claimed_delta}, '
+            f'lost_begin_answers={lost_begin_answers}, '
             f'multi_claim_completed={multi_claim_completed}, '
             f'extra_claims={extra_claims_on_completed}, '
             f'single_attempt={single_attempt_completed}/{total_tasks}, '
@@ -722,11 +675,8 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
             'attempts_detail': [entry.as_metrics() for entry in attempt_entries],
             'reset_toxic_proven': reset_toxic_proven,
             'dropped_backend_count': len(dropped_backend_pids),
-            'metrics_scraped': metrics_scraped,
-            'unstarted_released_before': before_unstarted,
-            'unstarted_released_after': after_unstarted,
-            'unstarted_released_running_delta': running_delta,
-            'unstarted_released_claimed_delta': claimed_delta,
+            'lost_begin_answers': lost_begin_answers,
+            'begin_to_body_s': _begin_to_body_s(fault_env, run_id, all_terminal_details),
             'unstarted_crashed_count': unstarted_crashed_count,
             'double_body_run_count': double_body_run_count,
             'drain_after_clear_s': round(t_done - t_clear, 2),
