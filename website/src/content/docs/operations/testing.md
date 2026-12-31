@@ -27,7 +27,7 @@ tags: [testing, test runtime, clock, crash, recovery]
 | `runtime.with_body(task, stand_in)` | Replaces the body of a task (or of a database step task) in this runtime. |
 | `async with runtime:` | Drops the test schema and closes the connections at the end of the block. `runtime.close()` does the same. |
 
-A fault that you arm must happen. When a crash point was never reached, when no call lost its reply, or when a second armed fault of the same kind took the place of one that had not happened, the end of the runtime raises a `PerennialDefect` that names the fault. Such a test would pass and prove nothing. A test that failed before the armed work keeps its own exception, and the fault is one line on stderr.
+A fault that you arm must happen. When a crash point was never reached, when an armed call lost no reply, or when a second armed crash point took the place of one that had not happened, the end of the runtime raises a `PerennialDefect` that names the fault. Such a test would pass and prove nothing. Each armed lost reply stands for one call: arm `CallName.SEND` twice, and the next two calls lose a reply. Arm it again before each later call of the same name; then a call that lost no reply leaves an arm, and the end reports it. A test that failed before the armed work keeps its own exception, and the fault is one line on stderr.
 
 `create` refuses a production schema (`TEST_DATABASE_IS_PRODUCTION`) and a test database that another live runtime holds (`TEST_DATABASE_IN_USE`).
 

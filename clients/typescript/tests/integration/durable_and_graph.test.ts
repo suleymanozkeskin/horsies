@@ -1912,6 +1912,8 @@ process.exit(0);
 
         // 2) crashAt("AFTER_CLAIM_COMMIT") — engine recovers and completes task
         rt.crashAt("AFTER_CLAIM_COMMIT");
+        // A lost reply of its own: a first send that lost none leaves an arm, and the close of the runtime reports it.
+        rt.loseNextReply("SEND");
         const crashSent = assertOk(await rt.app.send(workTask, { n: 12 }));
         await runIdle(rt);
         const crashOut = assertOk(await rt.app.wait(crashSent.run, { maxWait: Duration.seconds(5) }));

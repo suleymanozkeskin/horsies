@@ -43,6 +43,8 @@ async def test_a_cancel_whose_reply_is_lost_once_is_repaired_in_the_call_and_ans
 
         cancelled = await rt.app.cancel(run, scope=perennial.CancelScope.STOP_IF_RUNNING, reason='lost once')
         end = await _end_of(rt, run)
+        # An arm of its own: a first cancel that lost no reply leaves one, and the end of the runtime reports it.
+        rt.lose_next_reply(perennial.CallName.CANCEL_RUN)
         second = await rt.app.cancel(run, scope=perennial.CancelScope.STOP_IF_RUNNING, reason='after the end')
 
     assert isinstance(cancelled, perennial.Applied), cancelled  # the repair gave the stored answer, not a refusal of a second cancel
