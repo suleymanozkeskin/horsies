@@ -136,8 +136,8 @@ and there is no migration contract between pre-1.0 versions.
   refused. When a value codec makes the stored input larger than the limit, the
   worker does not start and gives `VALUE_OVER_REGISTERED_LIMIT`. So the deployment
   codes of `serve` and of the creation of a test runtime (`ServeDeploy` and
-  `TestCreateDeploy` of `perennial.sets` in Python and `perennial::sets` in Rust)
-  have the new member `VALUE_OVER_REGISTERED_LIMIT`: a match over every member
+  `TestCreateDeploy` of `perennial.sets` in Python, `perennial-engine/sets` in
+  TypeScript and `perennial::sets` in Rust) have the new member `VALUE_OVER_REGISTERED_LIMIT`: a match over every member
   needs the case.
 - **The value of a workflow step is stored once, in one of two places.** A step
   with a task run of its own (a task, an inline step or a database step) has its
