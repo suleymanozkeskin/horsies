@@ -102,7 +102,7 @@ describe("a rule", () => {
 
     await assert.rejects(call(ops().webUi({ access: failing, allowCommands: true }), "GET", "/api/tasks"), /the session store is down/);
 
-    for (const answer of [true, "VIEW", undefined, null, ok(true)]) {
+    for (const answer of [true, "VIEW", undefined, null, ok(true), err("the session store is down"), err(null), err(undefined), err({}), { kind: "ERR" }]) {
       // SAFETY: a program with no type check can answer any value.
       const other = WebAccess.checkedBy(async () => answer as unknown as Ok<WebAccessLevel>);
 
