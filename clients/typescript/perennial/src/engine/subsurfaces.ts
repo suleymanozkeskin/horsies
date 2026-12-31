@@ -1966,6 +1966,10 @@ export function createWebUi(
     getAddon().createWebHandler(client, servedHostsOf(callers), options.allowCommands, options.page, segmentLimitsOf(options.definitions)),
   );
 
+  const ownHeaders = unwrapSync("CoreWebHandler.headersOfOwnAnswers", () => handler.headersOfOwnAnswers()).map(
+    ({ name, value }): [string, string] => [name, value],
+  );
+
   const maxBodyBytes = unwrapSync("CoreWebHandler.maxRequestBodyBytes", () =>
     handler.maxRequestBodyBytes(),
   );
@@ -1975,7 +1979,7 @@ export function createWebUi(
       if (request.body.byteLength > maxBodyBytes) {
         return {
           status: 413,
-          headers: new Map<string, string>([["content-type", "text/plain; charset=utf-8"]]),
+          headers: new Map<string, string>([["content-type", "text/plain; charset=utf-8"], ...ownHeaders]),
           body: UTF8_ENCODER.encode("request body too large"),
         };
       }

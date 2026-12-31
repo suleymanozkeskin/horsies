@@ -6,8 +6,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use perennial_core::web::{
-    AccessGrant, AccessNeed, Method, RequestParts, ServedHosts, Verdict, WebHandler, WebUiConfig,
-    path_below_mount,
+    AccessGrant, AccessNeed, HeaderName, HeaderValue, Method, RequestParts, ServedHosts, Verdict,
+    WebHandler, WebUiConfig, path_below_mount,
 };
 
 use crate::client::{WebAccessLevel, WebAccessRequest, WebUiRequest, WebUiResponse};
@@ -99,6 +99,15 @@ fn headers_by_name(headers: Vec<(String, String)>) -> BTreeMap<String, String> {
     found
 }
 
+/// Each header as the two texts that the server sends. Pure.
+fn header_texts(headers: &[(HeaderName, HeaderValue)]) -> Vec<(String, String)> {
+    let texts = headers.iter().map(|(name, value)| {
+        let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
+        (name.as_str().to_owned(), value)
+    });
+    texts.collect()
+}
+
 /// The verdicts for a route that needs `need`, from a caller of the level `level`. A command needs the level and a web UI
 /// that allows commands. Pure.
 fn grant_of(need: AccessNeed, level: WebAccessLevel, allow_commands: bool) -> AccessGrant {
@@ -127,10 +136,14 @@ pub(crate) async fn handle(
     request: WebUiRequest,
 ) -> WebUiResponse {
     let Ok(method) = Method::from_bytes(request.method.as_bytes()) else {
-        let content_type = "text/plain; charset=utf-8".to_owned();
+        let mut headers = header_texts(&handler.headers_of_own_answers());
+        headers.push((
+            "content-type".to_owned(),
+            "text/plain; charset=utf-8".to_owned(),
+        ));
         return WebUiResponse {
             status: 400,
-            headers: vec![("content-type".to_owned(), content_type)],
+            headers,
             body: format!("invalid HTTP method: {:?}", request.method).into_bytes(),
         };
     };
@@ -167,13 +180,9 @@ pub(crate) async fn handle(
         base_path: request.base_path,
     };
     let response = crate::link::with_defects(handler.handle(parts, grant)).await;
-    let headers = response.headers.iter().map(|(name, value)| {
-        let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
-        (name.as_str().to_owned(), value)
-    });
     WebUiResponse {
         status: response.status.as_u16(),
-        headers: headers.collect(),
+        headers: header_texts(&response.headers),
         body: response.body.to_vec(),
     }
 }

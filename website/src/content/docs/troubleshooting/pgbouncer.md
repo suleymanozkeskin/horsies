@@ -54,7 +54,7 @@ Give Perennial an entry of its own in `[databases]`, with this `connect_query`:
 perennial = host=db.internal port=5432 dbname=perennial connect_query='SET jit = off; SET plan_cache_mode = force_generic_plan; SET enable_seqscan = off; SET enable_bitmapscan = off; SET search_path = perennial, pg_temp'
 ```
 
-- On a direct connection Perennial sets these planner settings and the search path itself. Through a transaction pooler it sets nothing for the session, because other clients share the server session.
+- On a direct connection Perennial sets these planner settings, the search path and `statement_timeout` itself. Through a transaction pooler it sets nothing for the session, because other clients share the server session. Set `statement_timeout` for the role of Perennial, for example `ALTER ROLE perennial SET statement_timeout = '40s'`, and not in the `connect_query`: `perennial check --live` reads the default of the role and of the server, and reports `STATEMENT_TIMEOUT_OFF` when it is 0.
 - PgBouncer runs the query one time on each server connection that it opens. A call of Perennial costs nothing more.
 - Without the query, a claim can read the index entries of tasks that ended. It is then slower. No answer changes.
 - An entry is only a name, and two entries can lead to one database. Do not use this entry for another program: the search path hides its unqualified table names.

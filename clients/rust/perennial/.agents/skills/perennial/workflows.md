@@ -552,7 +552,7 @@ pub async fn start_and_approve(app: &Client) -> Result<i64, String> {
   `app.fail(&run, RunningSteps::LetRunningStepsFinish, reason)`, `app.request_end(&run, window, reason)`, `app.unblock(&run, &quarantine_id, reason)`, `app.move_to_version(&run, version, reason)`.
   `request_end` and `move_to_version` take only a `DurableRunRef`: a graph run does not compile there. A pause lets running steps finish.
   `request_end` gives `RequestEndOutcome::EndRequestRecorded` or `EarlierEndRequestKept` (each with `window_ends_at`), and `move_to_version` gives `VersionMoveOutcome::VersionMoveRecorded`, in place of `Applied` and `AlreadyInTargetState`.
-  Allowed commands depend on the state: read `app.state(&run).await?.allowed_commands`. A run that is ending takes only a cancel.
+  Allowed commands depend on the state: read `app.state(&run).await?.allowed_commands`. A run that is ending takes only a cancel. When it was quarantined while it was ending, it also takes `unblock`.
 - A run that panics in its body, or whose replay differs, is quarantined, not failed. Fix the cause and `unblock` it.
 
 ## Run it on the test runtime

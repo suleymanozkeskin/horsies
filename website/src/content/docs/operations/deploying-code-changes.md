@@ -18,7 +18,7 @@ Open runs hold data that the old code wrote: task inputs, durable-function recor
 | Check against the database | `perennial check <module:app> --live` | `perennial check ./setup.ts --live` | `<binary> check --live` |
 | The live check as a call | `app.ops.check_live()` | `app.ops.checkLive()` | `app.ops().check_live()` |
 | Declare a patch | `Patch("name")` | `Patch("name")` | `Patch::new("name")` |
-| Branch on a patch | `ctx.patch_applies(patch)` | `await ctx.patchApplies(patch)` | `ctx.patch_applies(patch).await` |
+| Branch on a patch | `await ctx.patch_applies(patch)`; in a `def` body `ctx.patch_applies(patch)` | `await ctx.patchApplies(patch)` | `ctx.patch_applies(patch).await` |
 | Move an open run to another version | `app.move_to_version(run, version=, reason=)` | `app.moveToVersion(run, { version, reason })` | `app.move_to_version(&run, version, reason)` |
 | Replay the open runs | `app.ops.replay_test(max_runs=)` | `app.ops.replayTest({ maxRuns })` | `app.ops().replay_test(max_runs)` |
 | Drain a worker | `app.ops.drain_worker(worker_id, reason=)` | `app.ops.drainWorker(workerId, { reason })` | `app.ops().drain_worker(&worker_id, reason)` |
@@ -90,7 +90,7 @@ The command exits with 8 when it prints a problem and with 7 when it prints find
 
 The live check judges the newest 100 stored values of each owner: the results of each task, the results of each workflow version, the outcomes of each step of a durable function, and the open runs of each graph version that have a pending child. The codec check decodes the newest 100 task results.
 
-The check reads each table from its newest row on. It stops when each owner has 100 values, at the oldest row, or after 15 seconds. When the time stops it, the check judges the values that it found and goes on with the other checks. A warning line on standard error then gives the rows that it read, the time, and each owner with fewer than 100 values, with the count of its values:
+The check reads each table from its newest row on. It stops when each owner has 100 values, at the oldest row, or after 15 seconds. With a `pool_timeout_seconds` above 30, this time is half of that setting. When the time stops it, the check judges the values that it found and goes on with the other checks. A warning line on standard error then gives the rows that it read, the time, and each owner with fewer than 100 values, with the count of its values:
 
 ```text
 the live check read the newest 9650000 ended task runs and stopped at its time bound of 15s; it judges fewer than 100 stored values of: task close_books (3), task yearly_report (0)
@@ -145,7 +145,7 @@ A durable function or a graph names its `version` (1 to 32,767). A start runs th
 1. Add the new code as a new version, and keep the old version declared in `Definitions` until its open runs end. `perennial check --live` reports `VERSION_WITH_OPEN_RUNS_REMOVED` when an open run's version is missing.
 2. Start new runs on the new version.
 3. For a change that is safe inside one version, declare a `Patch("name")` and branch on `ctx.patch_applies(patch)`: it is true in a run that first asks for the patch on the new build, and false in a run whose record already goes past that first call. The first call decides the answer for the run, until a new segment: each later call gives the same answer and records nothing. For a second change, declare a second patch.
-4. `await app.move_to_version(run, version=, reason=)` moves an open durable-function run to another registered version. The next wake-up of the run replays on that version. A quarantined run has no wake-up until you unblock it: move it first, then call `app.unblock(run, quarantine=, reason=)`. `await app.ops.replay_test(max_runs=)` replays the open runs on this build, with no side effects, and reports the runs that this build cannot replay. It runs no step. It also reports a run whose next inline or database step has no body in this build.
+4. `await app.move_to_version(run, version=, reason=)` moves an open durable-function run to another registered version. The next wake-up of the run replays on that version. A quarantined run has no wake-up until you unblock it: move it first, then call `app.unblock(run, quarantine=, reason=)`. `await app.ops.replay_test(max_runs=)` replays the open durable-function runs (active or paused) on this build, with no side effects, and reports the runs that this build cannot replay. It runs no step, and it does not test graph runs. It also reports a run whose next inline or database step has no body in this build.
 
 ## A Rolling Deploy
 
@@ -155,7 +155,7 @@ Each worker writes its definitions to the database when it starts: the queue, th
 2. Before the deploy: `perennial check app:app --live` against the database. Fix each problem.
 3. Start the workers of the new build, from their own files. Both builds run at once for a while. Do not replace the files of a running worker: a child process that starts later loads the new ones (see [Worker Architecture](/perennial/workers/worker-architecture/#the-files-of-a-running-worker)). A worker of the old build that starts again deletes a code schedule of the same schedule set that only the new build lists. A live worker of the new build writes it again when that worker stops: see [One Schedule Set for Each Service](/perennial/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
 4. Drain each worker of the old build with `app.ops.drain_worker(worker_id, reason=)`. A drained worker stops claiming, finishes its running work and stops. A worker that is killed without a drain fails its running attempts, unless their retry policy names `PROCESS_LOSS_CODES`: see [Deploy without Failed Attempts](/perennial/tasks/retry-policy/#deploy-without-failed-attempts). See also [Upgrading the Release Line](/perennial/operations/upgrading-the-release-line/).
-5. A producer that must make no run during the switch is built with `refuse_sends_and_starts=True`. Its sends and starts answer `SENDS_AND_STARTS_TURNED_OFF`. Reads, waits and operator calls work.
+5. A producer that must make no run during the switch is built with `refuse_sends_and_starts=True`. Its sends, starts, `signal_or_start` calls and reruns answer `SENDS_AND_STARTS_TURNED_OFF`. Reads, waits, signals and the other operator calls work.
 
 ## Next Steps
 

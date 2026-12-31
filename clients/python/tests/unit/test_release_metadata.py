@@ -1,4 +1,4 @@
-"""The release metadata check: every version of the 0.9.0 packages in the source is the one version of `pyproject.toml`.
+"""The release metadata check: every version of the released packages in the source is the one version of `pyproject.toml`.
 
 The sources: `pyproject.toml` (Python), the `[workspace.package]` table of the root `Cargo.toml` (the published
 crates), `package.json` (the npm packages). Every other place that states a version is compared with them.
@@ -33,6 +33,17 @@ _ENDORSED_CRATES = (
     'perennial-check-rules',
 )
 _NPM_MANIFESTS = ('clients/typescript/perennial/package.json', 'clients/typescript/eslint-plugin/package.json')
+# Crates with a workspace of their own that use the client from its folder. Their lock files hold the version of each package.
+_OUTSIDE_CRATES = (
+    'clients/rust/tests/*',
+    'clients/rust/examples',
+    'clients/rust/examples/*',
+    'crossclient/cross_language/rust',
+    'faults/tier1/clients/rust',
+    'tools/*/rust',
+)
+# The versions of the test crates that do not follow the release.
+_OWN_VERSION_LINE = '0.1.'
 _CARGO_VERSION_FIELD = re.compile(r'^version = "([^"]+)"$', re.MULTILINE)
 _LOCK_ENTRY = re.compile(r'^name = "([^"]+)"\nversion = "([^"]+)"$', re.MULTILINE)
 
@@ -59,6 +70,12 @@ def _expected() -> str:
     return version
 
 
+def _outside_files(name: str) -> list[str]:
+    files = [str(path.relative_to(_REPO)) for folder in _OUTSIDE_CRATES for path in sorted(_REPO.glob(f'{folder}/{name}'))]
+    assert files, f'no crate outside the root workspace has a {name}'
+    return files
+
+
 def _disagreements() -> list[str]:
     expected = _expected()
     found: dict[str, str] = {}
@@ -70,16 +87,15 @@ def _disagreements() -> list[str]:
         if package['version'] != {'workspace': True}:
             found[manifest] = str(package['version'])
     for manifest in _PUBLISHED_CRATE_MANIFESTS:
-        for dependency, wanted in _table(_toml(manifest).get('dependencies', {})).items():
-            if dependency in _ENDORSED_CRATES:
-                found[f'{manifest} dependency {dependency}'] = str(_table(wanted)['version'])
-    for manifest in sorted((_REPO / 'clients/rust/tests').glob('*/Cargo.toml')):
-        relative = str(manifest.relative_to(_REPO))
-        if (match := _CARGO_VERSION_FIELD.search(manifest.read_text(encoding='utf-8'))) and match[1].startswith('0.9'):
-            found[relative] = match[1]
+        for kind in ('dependencies', 'dev-dependencies'):
+            for dependency, wanted in _table(_toml(manifest).get(kind, {})).items():
+                if dependency in _ENDORSED_CRATES and 'version' in _table(wanted):
+                    found[f'{manifest} {kind} {dependency}'] = str(_table(wanted)['version'])
+    for manifest in _outside_files('Cargo.toml'):
+        if (match := _CARGO_VERSION_FIELD.search(_text(manifest))) and not match[1].startswith(_OWN_VERSION_LINE):
+            found[manifest] = match[1]
     found['tools/contract-check/Cargo.toml'] = _CARGO_VERSION_FIELD.search(_text('tools/contract-check/Cargo.toml'))[1]  # pyright: ignore[reportOptionalSubscript]  # SAFETY: the regular expression matches the version line of the file; the assertion of the test reads the match
-    lock_files = ['Cargo.lock', *(str(p.relative_to(_REPO)) for p in sorted((_REPO / 'clients/rust/tests').glob('*/Cargo.lock')))]
-    for lock in lock_files:
+    for lock in ('Cargo.lock', *_outside_files('Cargo.lock')):
         for name, version in _LOCK_ENTRY.findall(_text(lock)):
             if name in _ENDORSED_CRATES:
                 found[f'{lock} entry {name}'] = version

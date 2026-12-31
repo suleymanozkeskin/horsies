@@ -319,6 +319,9 @@ async def test_web_asgi_lifespan_unsupported_scope_and_413_body_limit() -> None:
     class _FakeHandler:
         max_request_body_bytes = 8
 
+        def headers_of_own_answers(self) -> list[tuple[str, str]]:
+            return [('cache-control', 'no-store')]
+
         def route_access(self, method: str, path: str) -> types.SimpleNamespace:
             _ = (method, path)
             return types.SimpleNamespace(need='VIEW')
@@ -375,6 +378,7 @@ async def test_web_asgi_lifespan_unsupported_scope_and_413_body_limit() -> None:
 
     await ui({'type': 'http', 'method': 'POST', 'path': '/api/x', 'headers': ()}, _recv_big, _send_http)
     assert http_out[0]['status'] == 413
+    assert (b'cache-control', b'no-store') in http_out[0]['headers']
 
     # 4. Normal chunked body passes through and returns 200.
     chunk_msgs: Iterator[_AsgiMessage] = iter([

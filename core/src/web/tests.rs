@@ -797,3 +797,94 @@ async fn a_request_with_a_served_host_reaches_its_route() {
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert_eq!(body["code"], "ROUTE_NOT_FOUND");
 }
+
+// ---- the headers of every answer ----
+
+fn header_texts<'parts>(
+    parts: &'parts super::ResponseParts,
+    name: &http::HeaderName,
+) -> Vec<&'parts str> {
+    let found = parts.headers.iter().filter(|(known, _value)| known == name);
+    found
+        .map(|(_name, value)| value.to_str().expect("text"))
+        .collect()
+}
+
+/// The page, a file of the page, a missing file, a refusal and a foreign host.
+#[tokio::test]
+async fn every_answer_has_the_headers_and_a_cache_keeps_the_built_files_only() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let every_host = handler_with_assets(UNREACHABLE_URL, MemoryAssets::standard());
+    let localhost = handler_of_localhost();
+    let refused = AccessGrant {
+        view: Verdict::Refused,
+        act: Verdict::NotAsked,
+    };
+    const KEPT: &str = "private, max-age=31536000, immutable";
+    for (handler, path, grant, status, cache) in [
+        (&every_host, "/", PUBLIC, 200, "no-store"),
+        (&every_host, "/assets/app.js", PUBLIC, 200, KEPT),
+        (&every_host, "/assets/missing.js", PUBLIC, 200, "no-store"),
+        (&every_host, "/index%2ehtml", PUBLIC, 200, "no-store"),
+        (&every_host, "/api/tasks", refused, 403, "no-store"),
+        (&every_host, "/api/nothing", PUBLIC, 404, "no-store"),
+        (&localhost, "/", PUBLIC, 421, "no-store"),
+    ] {
+        let parts = handler.handle(get_request(path), grant).await;
+
+        assert_eq!(parts.status.as_u16(), status, "{path}");
+        assert_eq!(
+            header_texts(&parts, &http::header::CACHE_CONTROL),
+            [cache],
+            "{path}"
+        );
+        assert_eq!(
+            header_texts(&parts, &http::header::X_CONTENT_TYPE_OPTIONS),
+            ["nosniff"]
+        );
+        assert_eq!(
+            header_texts(&parts, &http::header::X_FRAME_OPTIONS),
+            ["SAMEORIGIN"]
+        );
+        assert_eq!(
+            header_texts(&parts, &http::header::REFERRER_POLICY),
+            ["same-origin"]
+        );
+        let policy = header_texts(&parts, &http::header::CONTENT_SECURITY_POLICY);
+        let [policy] = policy.as_slice() else {
+            panic!("{path} has the policies {policy:?}");
+        };
+        assert!(policy.contains("script-src 'self';"), "{policy}");
+        assert!(policy.ends_with("frame-ancestors 'self'"), "{policy}");
+    }
+}
+
+/// The content policy refuses a script in the page text, so the page has none.
+#[tokio::test]
+async fn the_page_names_its_scripts_and_holds_none() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
+
+    let parts = handler.handle(get_request("/"), PUBLIC).await;
+
+    let page = String::from_utf8(parts.body.to_vec()).expect("text");
+    let scripts: Vec<&str> = page.split("<script").skip(1).collect();
+    assert!(!scripts.is_empty(), "{page}");
+    for script in scripts {
+        let (tag, after) = script.split_once('>').expect("a whole tag");
+        assert!(tag.contains(" src=\"./assets/"), "{tag}");
+        assert!(after.starts_with("</script>"), "{after}");
+    }
+    for inline in ["<style", " style=", "javascript:"] {
+        assert!(!page.contains(inline), "{inline} in {page}");
+    }
+    let policy = header_texts(&parts, &http::header::CONTENT_SECURITY_POLICY)[0];
+    let (_before, nonce) = policy.split_once("'nonce-").expect("a nonce");
+    let (nonce, _after) = nonce.split_once('\'').expect("the end of the nonce");
+    let config = format!("&quot;styleNonce&quot;: &quot;{nonce}&quot;");
+    assert!(page.contains(&config), "{page}");
+}
