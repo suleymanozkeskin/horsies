@@ -218,7 +218,7 @@ impl RunSteps {
             };
             for (node, allow_failure) in nodes_after {
                 let holds = *allow_failure || end_state == STEP_SUCCEEDED;
-                let counted = self.count_end_in(*node, holds);
+                let counted = self.count_end_in(*node, ended, holds);
                 if counted == EndCounted::InADecidedNode {
                     continue;
                 }
@@ -231,13 +231,18 @@ impl RunSteps {
         }
     }
 
-    /// Counts one end in the dependency counters of `node`; `holds` says whether
-    /// its edge holds with that end.
-    fn count_end_in(&mut self, node: i32, holds: bool) -> EndCounted {
+    /// Counts the end of `ended` in the dependency counters of `node`; `holds`
+    /// says whether its edge holds with that end.
+    fn count_end_in(&mut self, node: i32, ended: i32, holds: bool) -> EndCounted {
         let Some(step) = self.rows.get_mut(&node) else {
             return EndCounted::InADecidedNode;
         };
-        step.remaining_dependencies = (step.remaining_dependencies - 1).max(0);
+        assert!(
+            step.remaining_dependencies > 0,
+            "dependency counter of step {node} in graph run {} reached zero before counting end of step {ended}",
+            self.run.id,
+        );
+        step.remaining_dependencies -= 1;
         match holds {
             true => step.succeeded_dependencies += 1,
             false => step.failed_dependencies += 1,

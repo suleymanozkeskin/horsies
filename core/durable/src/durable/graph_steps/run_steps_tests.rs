@@ -94,3 +94,14 @@ fn an_end_makes_nodes_ready_and_skips_the_nodes_that_can_not_start_any_more() {
         "a skipped member that may fail holds"
     );
 }
+
+#[test]
+#[should_panic(expected = "dependency counter of step")]
+fn counting_an_end_twice_panics_instead_of_clamping_at_zero() {
+    let nodes = vec![task(1, vec![]), task(2, vec![GraphEdge::succeeded(1)])];
+    let shape = shape_of(nodes, GraphJoinTree::all_of(vec![GraphEdge::succeeded(2)]));
+    let mut steps = built_run_of(&shape);
+    run_step(&mut steps, 1, StepEnd::Succeeded);
+    steps.propagate_later(1);
+    steps.propagate(&shape, test_time());
+}
