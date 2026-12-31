@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, MutableMapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -1105,6 +1105,74 @@ class AsgiApp(Protocol):
         receive: Callable[[], Awaitable[_AsgiMessage]],
         send: Callable[[_AsgiMessage], Awaitable[None]],
     ) -> None: ...
+
+
+class WebAccessLevel(Enum):
+    """What one caller of the web UI may do."""
+
+    NO_ACCESS = 'NO_ACCESS'
+    """The answer is 403, and it tells nothing about the database."""
+    VIEW = 'VIEW'
+    """The caller reads the runs and their values, and gives no command."""
+    VIEW_AND_COMMAND = 'VIEW_AND_COMMAND'
+    """The caller also gives commands, when the web UI was made with `allow_commands=True`."""
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class WebAccessRequest:
+    """One request of the web UI, for the rule of `WebAccess.checked_by`. `path` is the path below the mount, such as
+    `/api/tasks`, percent-encoded and with no query. `headers` has each name in lower case; the values of a name that the
+    request gives more than once are joined."""
+
+    method: str
+    path: str
+    headers: Mapping[str, str]
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class _CheckedByRule:
+    rule: Callable[[WebAccessRequest], Awaitable[WebAccessLevel]]
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class _OpenToEveryCaller:
+    hosts: tuple[str, ...]
+
+
+def _host_list(hosts: Sequence[str]) -> tuple[str, ...]:
+    """A text is a sequence of its letters, each one a possible host name, so the type checker lets it pass."""
+    if isinstance(hosts, str):
+        raise PerennialDefect('WebAccess.open_to_every_caller', f'hosts is a list of names, such as [{hosts!r}], not a text')
+    return tuple(hosts)
+
+
+@final
+class WebAccess:
+    """Who reaches the web UI: `WebAccess.checked_by(rule)` or `WebAccess.open_to_every_caller(hosts=[...])`. The page
+    itself holds no fact of a run, so each caller gets it; the rule decides about every read and every command."""
+
+    __slots__ = ('_callers',)
+    _callers: _CheckedByRule | _OpenToEveryCaller
+
+    def __init__(self, callers: _CheckedByRule | _OpenToEveryCaller) -> None:
+        self._callers = callers
+
+    @staticmethod
+    def checked_by(rule: Callable[[WebAccessRequest], Awaitable[WebAccessLevel]]) -> WebAccess:
+        """`rule` answers for each read and each command. When it raises, the caller gets nothing. A rule that gives
+        `VIEW` must read a credential that another site cannot send (a cookie, a token); a rule that reads none must check
+        `headers['host']`, as `open_to_every_caller` does."""
+        return WebAccess(_CheckedByRule(rule))
+
+    @staticmethod
+    def open_to_every_caller(*, hosts: Sequence[str]) -> WebAccess:
+        """Each caller that reaches the server reads every run, and gives commands with `allow_commands=True`: for a
+        server that checks its callers itself, or that only trusted callers reach. `hosts`: the names under which the
+        page is served, such as `localhost`, with no port; a request to another host gets 421."""
+        return WebAccess(_OpenToEveryCaller(_host_list(hosts)))
 
 
 @final

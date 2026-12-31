@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use super::{
-    AccessGrant, Actions, Bytes, Method, RequestParts, StatusCode, Verdict, WebHandler,
+    AccessGrant, Actions, Bytes, Method, RequestParts, ServedHosts, StatusCode, Verdict, WebHandler,
     WebHandlerConfig, WebUiConfig,
 };
 use crate::client::client_core::tests::empty_definitions;
@@ -78,6 +78,7 @@ pub(super) fn handler_of(client: crate::client::ClientCore) -> WebHandler {
     WebHandler::new(
         Arc::new(client),
         WebHandlerConfig {
+            hosts: ServedHosts::Every,
             actions: Actions::Enabled,
             ui: WebUiConfig::default(),
             client_version: "test".to_owned(),
@@ -113,6 +114,7 @@ pub(super) async fn get_as(
         raw_query: query,
         intent_header: None,
         content_type: None,
+        host: None,
         body: Bytes::new(),
         base_path: String::new(),
     };
@@ -164,6 +166,7 @@ pub(super) async fn post_bytes(
         raw_query: None,
         intent_header: Some(super::INTENT_VALUE.to_owned()),
         content_type: Some("application/json".to_owned()),
+        host: None,
         body,
         base_path: String::new(),
     };
@@ -468,16 +471,16 @@ async fn a_handler_of_a_client_serves_the_database_of_the_client_and_reports_its
     let fx = TaskSendFixture::new().await;
     let client = Arc::new(client_on(fx.pool.url()));
     let (status, queues) = get(
-        &WebHandler::from_client(Arc::clone(&client), false),
+        &WebHandler::from_client(Arc::clone(&client), ServedHosts::Every, false),
         "/api/queues",
     )
     .await;
     assert_eq!((status, queues), (StatusCode::OK, serde_json::json!([])));
 
-    let (status, meta) = get_meta(&WebHandler::from_client(Arc::clone(&client), false)).await;
+    let (status, meta) = get_meta(&WebHandler::from_client(Arc::clone(&client), ServedHosts::Every, false)).await;
     assert_eq!(status, StatusCode::OK, "{meta}");
     assert_eq!(meta["actions"], "DISABLED", "{meta}");
-    let (status, meta) = get_meta(&WebHandler::from_client(Arc::clone(&client), true)).await;
+    let (status, meta) = get_meta(&WebHandler::from_client(Arc::clone(&client), ServedHosts::Every, true)).await;
     assert_eq!(status, StatusCode::OK, "{meta}");
     assert_eq!(meta["actions"], "ENABLED", "{meta}");
 }

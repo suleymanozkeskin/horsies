@@ -1029,6 +1029,44 @@ class AsgiApp(Protocol):
         send: Callable[[_AsgiMessage], Awaitable[None]],
     ) -> None: ...
 
+class WebAccessLevel(Enum):
+    """What one caller of the web UI may do."""
+
+    NO_ACCESS = 'NO_ACCESS'
+    """The answer is 403, and it tells nothing about the database."""
+    VIEW = 'VIEW'
+    """The caller reads the runs and their values, and gives no command."""
+    VIEW_AND_COMMAND = 'VIEW_AND_COMMAND'
+    """The caller also gives commands, when the web UI was made with `allow_commands=True`."""
+
+@final
+@dataclass(frozen=True)
+class WebAccessRequest:
+    """One request of the web UI, for the rule of `WebAccess.checked_by`. `path` is the path below the mount, such as
+    `/api/tasks`, percent-encoded and with no query. `headers` has each name in lower case; the values of a name that the
+    request gives more than once are joined."""
+
+    method: str
+    path: str
+    headers: Mapping[str, str]
+
+@final
+class WebAccess:
+    """Who reaches the web UI: `WebAccess.checked_by(rule)` or `WebAccess.open_to_every_caller(hosts=[...])`. The page
+    itself holds no fact of a run, so each caller gets it; the rule decides about every read and every command."""
+
+    @staticmethod
+    def checked_by(rule: Callable[[WebAccessRequest], Awaitable[WebAccessLevel]]) -> WebAccess:
+        """`rule` answers for each read and each command. When it raises, the caller gets nothing. A rule that gives
+        `VIEW` must read a credential that another site cannot send (a cookie, a token); a rule that reads none must check
+        `headers['host']`, as `open_to_every_caller` does."""
+
+    @staticmethod
+    def open_to_every_caller(*, hosts: Sequence[str]) -> WebAccess:
+        """Each caller that reaches the server reads every run, and gives commands with `allow_commands=True`: for a
+        server that checks its callers itself, or that only trusted callers reach. `hosts`: the names under which the
+        page is served, such as `localhost`, with no port; a request to another host gets 421."""
+
 @final
 @dataclass(frozen=True)
 class ReplayQuarantineGroup:
@@ -1220,9 +1258,10 @@ class AsyncOps:
         handler runs in a child process of the worker, not in the program that called `serve()`. At most 32 handlers; a
         call with no `Worker`, after `serve()`, or past the 32nd handler is a `PerennialDefect`."""
     def web_ui(
-        self, *, allow_commands: bool, trace_link: TraceLink | None = None, style_sheet_url: str | None = None,
+        self, *, access: WebAccess, allow_commands: bool, trace_link: TraceLink | None = None, style_sheet_url: str | None = None,
     ) -> AsgiApp:
-        """The monitoring web UI as an ASGI app (`allow_commands=False`: read only). `trace_link` links the trace id in a
+        """The monitoring web UI as an ASGI app. `access` says who reaches it. `allow_commands=False`: read only, whatever
+        `access` grants. `trace_link` links the trace id in a
         task detail (`TraceLink.parse(text)`). The page adds the style sheet at `style_sheet_url` after its own."""
 
 # --- The apps

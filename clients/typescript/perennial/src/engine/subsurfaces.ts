@@ -101,7 +101,6 @@ import type {
   NativeNoticeInvocation,
   NativeSegmentLimit,
   NativeWebPage,
-  NativeWebVerdict,
 } from "./bridge.ts";
 import type {
   DefinitionsInternal,
@@ -135,6 +134,7 @@ import { encodeRefusalCode, encodeSchemaBytes } from "./schema.ts";
 import { Duration, DurationNotWholeMicroseconds, waitBoundMicros, wholeMicrosOrRefusal } from "./units.ts";
 import { convertDrainClock, convertFeedEventNotice, convertWorkflowRunNotice, microsToInstant, taskRunStatus, workflowRunStatus } from "./wire_convert.ts";
 import { brand } from "./types.ts";
+import { askVerdicts, headersByLowerName, servedHostsOf, webCallersOf } from "./web_access.ts";
 
 export { convertWorkflowRunNotice } from "./wire_convert.ts";
 
@@ -1813,19 +1813,6 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
 // WebUi
 // =============================================================================
 
-function findHeaderCaseInsensitive(
-  headers: ReadonlyMap<string, string>,
-  lowerKey: string,
-): string | null {
-  for (const [key, value] of headers.entries()) {
-    if (key.toLowerCase() === lowerKey) {
-      return value;
-    }
-  }
-
-  return null;
-}
-
 /** The declared step limit of each durable function version of `definitions`. */
 function segmentLimitsOf(definitions: Definitions): readonly NativeSegmentLimit[] {
   // SAFETY: a `Definitions` value is built by this package with its internal fields.
@@ -1844,32 +1831,22 @@ function segmentLimitsOf(definitions: Definitions): readonly NativeSegmentLimit[
   return limits;
 }
 
-/** The verdicts for a request of a route that needs `access`. The program that serves the web interface decides who
- * reaches it, so a view is allowed; a command is allowed when the interface allows commands. Defect: an access that this
- * client does not know. Pure. */
-export function webVerdictsOf(access: string, allowCommands: boolean): { readonly view: NativeWebVerdict; readonly act: NativeWebVerdict } {
-  switch (access) {
-    case "PUBLIC":
-      return { view: "NOT_ASKED", act: "NOT_ASKED" };
-    case "VIEW":
-      return { view: "ALLOWED", act: "NOT_ASKED" };
-    case "VIEW_REPORT_ACT":
-    case "VIEW_AND_ACT":
-      return { view: "ALLOWED", act: allowCommands ? "ALLOWED" : "REFUSED" };
-    default:
-      throw new PerennialDefect("webUi.handle", `core fact unknown: a route needs the access ${JSON.stringify(access)}`);
-  }
-}
-
 /** The base path of a web UI that the server mounts at its root: a request that gives no base path. */
 const BASE_PATH_OF_THE_ROOT = "";
 
 export function createWebUi(
   client: NativeCoreClient,
-  options: { readonly allowCommands: boolean; readonly page: NativeWebPage; readonly definitions: Definitions },
+  options: {
+    readonly access: WebAccess;
+    readonly allowCommands: boolean;
+    readonly page: NativeWebPage;
+    readonly definitions: Definitions;
+  },
 ): WebUi {
+  const callers = webCallersOf(options.access);
+
   const handler = unwrapSync("createWebHandler", () =>
-    getAddon().createWebHandler(client, options.allowCommands, options.page, segmentLimitsOf(options.definitions)),
+    getAddon().createWebHandler(client, servedHostsOf(callers), options.allowCommands, options.page, segmentLimitsOf(options.definitions)),
   );
 
   const maxBodyBytes = unwrapSync("CoreWebHandler.maxRequestBodyBytes", () =>
@@ -1897,18 +1874,22 @@ export function createWebUi(
         handler.routeAccess(request.method, path),
       );
 
-      const verdicts = webVerdictsOf(access.kind, options.allowCommands);
+      const headers = headersByLowerName(request.headers);
+      const verdicts = await askVerdicts(callers, access.kind, options.allowCommands, { method: request.method, path, headers });
 
-      const intentHeader = findHeaderCaseInsensitive(request.headers, "x-perennial-intent");
-      const contentType = findHeaderCaseInsensitive(request.headers, "content-type");
+      const intentHeader = headers.get("x-perennial-intent");
+      const contentType = headers.get("content-type");
+      // An HTTP/2 server of Node gives the host as `:authority`.
+      const host = headers.get("host") ?? headers.get(":authority");
 
       const resp = await unwrapAsync("CoreWebHandler.handle", () =>
         handler.handle({
           method: request.method,
           path,
           ...(rawQuery !== null ? { rawQuery } : {}),
-          ...(intentHeader !== null ? { intentHeader } : {}),
-          ...(contentType !== null ? { contentType } : {}),
+          ...(intentHeader !== undefined ? { intentHeader } : {}),
+          ...(contentType !== undefined ? { contentType } : {}),
+          ...(host !== undefined ? { host } : {}),
           body: request.body,
           basePath,
           viewVerdict: verdicts.view,
@@ -2394,6 +2375,7 @@ export function createOps(
       }
 
       return createWebUi(client, {
+        access: webOptions.access,
         allowCommands: webOptions.allowCommands,
         page: {
           ...(webOptions.traceLink !== undefined ? { traceLink: webOptions.traceLink.toText() } : {}),

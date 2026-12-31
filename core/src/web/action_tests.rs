@@ -12,7 +12,7 @@ use super::common::ApiCode;
 use super::db_tests::{handler_on, post, post_bytes, ACTION_ROUTES, BOTH};
 use super::handler::GrantedAccess;
 use super::spa::MemoryAssets;
-use super::{Actions, Bytes, StatusCode, WebHandler, WebUiConfig, MAX_REQUEST_BODY_BYTES};
+use super::{Actions, Bytes, ServedHosts, StatusCode, WebHandler, WebUiConfig, MAX_REQUEST_BODY_BYTES};
 use crate::client::operation_tests::wire_sends_test_support::{client_giving_up_after, client_on};
 use crate::client::Connected;
 use perennial_core_db::db_test_support::own_process::OwnProcess;
@@ -575,7 +575,7 @@ async fn a_handler_serves_through_a_client_that_it_shares_with_the_app() {
     }
     let fx = TaskSendFixture::new().await;
     let client = Arc::new(client_on(fx.pool.url()));
-    let handler = WebHandler::from_client(Arc::clone(&client), true);
+    let handler = WebHandler::from_client(Arc::clone(&client), ServedHosts::Every, true);
     let (path, body) = ACTION_ROUTES[2];
 
     let (status, answer) = post(&handler, path, body).await;

@@ -461,9 +461,10 @@ class Ops:
         handler runs in a child process of the worker, not in the program that called `serve()`. At most 32 handlers; a
         call with no `Worker`, after `serve()`, or past the 32nd handler is a `PerennialDefect`."""
     def web_ui(
-        self, *, allow_commands: bool, trace_link: TraceLink | None = None, style_sheet_url: str | None = None,
+        self, *, access: WebAccess, allow_commands: bool, trace_link: TraceLink | None = None, style_sheet_url: str | None = None,
     ) -> AsgiApp:
-        """The monitoring web UI as an ASGI app (`allow_commands=False`: read only). `trace_link` links the trace id in a
+        """The monitoring web UI as an ASGI app. `access` says who reaches it. `allow_commands=False`: read only, whatever
+        `access` grants. `trace_link` links the trace id in a
         task detail (`TraceLink.parse(text)`). The page adds the style sheet at `style_sheet_url` after its own."""
 
 class NoWaitApp:

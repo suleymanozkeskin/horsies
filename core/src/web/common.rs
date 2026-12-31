@@ -35,6 +35,8 @@ pub(crate) enum ApiCode {
     NotAuthorized,
     /// An action request without the intent header.
     IntentHeaderMissing,
+    /// The web UI does not serve the host that the request names.
+    HostNotServed,
     /// The request text is not valid (path, query, body).
     InvalidInput,
     /// A query parameter takes one value of a closed set, and the text is none

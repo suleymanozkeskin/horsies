@@ -564,6 +564,7 @@ export interface NativeWebRequest {
   readonly rawQuery?: string;
   readonly intentHeader?: string;
   readonly contentType?: string;
+  readonly host?: string;
   readonly body: Uint8Array;
   readonly basePath: string;
   readonly viewVerdict: NativeWebVerdict;
@@ -679,8 +680,10 @@ export interface BridgeAddon {
     wakeUpCrashLimit?: number | null,
     giveUpAfterMicros?: number | null,
   ): Promise<NativeEnvelope<NativeTestRuntimeCreateOutcome>>;
+  /** `hosts`: the host names that the web UI serves; `null`: every host. */
   createWebHandler(
     client: NativeCoreClient,
+    hosts: readonly string[] | null,
     allowCommands: boolean,
     page: NativeWebPage,
     segmentLimits: ReadonlyArray<NativeSegmentLimit>,

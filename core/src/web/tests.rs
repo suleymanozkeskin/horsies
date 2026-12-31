@@ -9,7 +9,7 @@ use super::handler::GrantedAccess;
 use super::spa::{AssetStore, MemoryAssets};
 use super::{
     refusal_by_policy, route_access, AccessGrant, AccessNeed, Actions, Bytes, Method, RequestParts,
-    StatusCode, Verdict, WebHandler, WebHandlerConfig, WebUiConfig, ASSETS_MISSING_DETAIL,
+    ServedHosts, StatusCode, Verdict, WebHandler, WebHandlerConfig, WebUiConfig, ASSETS_MISSING_DETAIL,
     MAX_REQUEST_BODY_BYTES,
 };
 use crate::client::operation_tests::wire_sends_test_support::{client_giving_up_after, client_on};
@@ -32,6 +32,7 @@ const ALLOWED: AccessGrant = AccessGrant {
 
 fn config(actions: Actions) -> WebHandlerConfig {
     WebHandlerConfig {
+        hosts: ServedHosts::Every,
         actions,
         ui: WebUiConfig::default(),
         client_version: "test".to_owned(),
@@ -62,6 +63,7 @@ fn get_request(path: &str) -> RequestParts {
         raw_query: None,
         intent_header: None,
         content_type: None,
+        host: None,
         body: Bytes::new(),
         base_path: String::new(),
     }
@@ -316,6 +318,7 @@ fn post_request(path: &str, intent: bool, body: &str) -> RequestParts {
         raw_query: None,
         intent_header: intent.then(|| super::INTENT_VALUE.to_owned()),
         content_type: Some("application/json".to_owned()),
+        host: None,
         body: Bytes::from(body.to_owned()),
         base_path: String::new(),
     }
@@ -512,7 +515,7 @@ async fn a_body_over_the_bound_with_an_unknown_key_is_413_on_every_action_route(
 // ---- the page and its assets ----
 
 fn handler_with_assets(url: &str, assets: Arc<dyn AssetStore>) -> WebHandler {
-    WebHandler::from_state(WebState {
+    let state = WebState {
         client: Arc::new(client_on(url)),
         authorization_policy: Arc::new(GrantedAccess),
         actions: Actions::Enabled,
@@ -526,7 +529,8 @@ fn handler_with_assets(url: &str, assets: Arc<dyn AssetStore>) -> WebHandler {
         fleet: Arc::default(),
         due_history: Arc::new(super::due_history::DueHistory::not_sampled()),
         connected_cache: Arc::default(),
-    })
+    };
+    WebHandler::from_state(state, ServedHosts::Every)
 }
 
 const PUBLIC: AccessGrant = AccessGrant {
@@ -618,4 +622,67 @@ fn a_path_below_its_mount_loses_the_mount_and_another_path_stays_whole() {
             "{path:?} below {base_path:?}"
         );
     }
+}
+
+// ---- the hosts that the web UI serves ----
+
+/// A handler with one try for each call that serves `localhost` only.
+fn handler_of_localhost() -> WebHandler {
+    let client = client_giving_up_after(
+        UNREACHABLE_URL,
+        AppDatabasesManifest::try_from(std::collections::BTreeMap::new())
+            .expect("no app database is a valid set"),
+        FaultSeam::Production,
+        GiveUpAfter::from_micros(0),
+    );
+    let config = WebHandlerConfig {
+        hosts: ServedHosts::only(&["localhost"]).expect("a host name"),
+        ..config(Actions::Enabled)
+    };
+    WebHandler::new(Arc::new(client), config)
+}
+
+/// The page, a read and a command: a foreign host gets none of them.
+#[tokio::test]
+async fn a_request_with_a_foreign_host_or_with_none_is_421_on_every_route() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let handler = handler_of_localhost();
+    let (command, _body) = ACTION_ROUTES[0];
+
+    for host in [Some("rebind.attacker.example:8000"), None] {
+        for (request, grant) in [
+            (get_request("/"), PUBLIC),
+            (get_request("/api/tasks"), ALLOWED),
+            (post_request(command, true, "{}"), BOTH),
+        ] {
+            let path = request.path.clone();
+            let request = RequestParts {
+                host: host.map(str::to_owned),
+                ..request
+            };
+            let (status, body) = answer(&handler, request, grant).await;
+
+            assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "{path} {host:?}");
+            assert_eq!(body["code"], "HOST_NOT_SERVED", "{path} {host:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_request_with_a_served_host_reaches_its_route() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let handler = handler_of_localhost();
+    let request = RequestParts {
+        host: Some("localhost:8000".to_owned()),
+        ..get_request("/api/nothing")
+    };
+
+    let (status, body) = answer(&handler, request, PUBLIC).await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "ROUTE_NOT_FOUND");
 }
