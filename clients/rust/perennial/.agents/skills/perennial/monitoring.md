@@ -131,7 +131,7 @@ pub fn run_text(summary: &RunSummary) -> String {
 
 ## Event feed
 
-The feed is a sequenced, durable stream of events (task run sent and ended, workflow run started, ended, state changed, quarantined, signals, step records, schedule fire refusals, child process incidents).
+The feed is a sequenced, durable stream of events (task run sent and ended, workflow run started, ended, state changed, quarantined, signals, step records, schedule fire refusals, child process incidents, task placement changes: `FeedEvent::TaskPlacementChanged`). A `match` over every `FeedEvent` needs each arm.
 A registered reader keeps its unread events for `max_lag` (at least 1 minute). The position that you pass as `acknowledge_to` acknowledges every event up to it. Retention may drop every event up to `acknowledge_to`: pass only the position of the last event that you processed.
 
 ```rust
@@ -173,7 +173,7 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
 - A task that crashes shared child processes is found by its name. After a crash, the next attempt of each suspected task runs alone; a task that crashes there runs alone until 100 attempts in a row end without a crash.
   `app.tasks().state("name")` gives `Ok(TaskState)`: `SharesProcess`, `OnTest { runs_left, since }` or `RunsAlone { cause, since, runs_without_crash }`.
   After a repair call `app.tasks().share_again("name", "reason")`. `app.tasks().run_alone("name", "reason")` lets each new attempt run alone until then.
-  The live check names such a task as `TaskRunsAlone`. A worker without isolated processes runs one such attempt at a time.
+  `check --live` gives the finding `TASK_RUNS_ALONE` (`CheckProblemCode::TaskRunsAlone`) for such a task. A worker without isolated processes runs one such attempt at a time.
 - `app.limits().state("name")` gives the live and initial `max_open`. `app.limits().set_max_open("name", n, reason)` sets the live bound (1 to 10,000).
   It gives `LimitSetMaxOpenOutcome::MaxOpenChanged(..)`, `NotApplied(..)` or `MaybeApplied(..)`.
   `app.limits().list_runs("name", LimitKey::All, Some(LimitRole::WaitsForPlace), PageRequest::first(n))` lists runs that hold or wait for a place.
@@ -245,10 +245,11 @@ pub async fn read_web_meta(web: &WebUi) -> WebUiResponse {
 ```
 
 - One request of the page waits up to 20 s for events. Set the idle limit of your server and your proxy above that.
-- Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages take `size=` and `after=`. The JSON writes a run id in its text form (`tr_...`, `wr_...`), and a path takes that text or the UUID.
+- Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages take `size=` and `after=`. A page gives `has_more` and `next_cursor`: pass `next_cursor` as `after=`, and read on until `has_more` is `false`. A page of `/api/tasks` with `task_name` or `origin` looks at 10,000 runs at most, so it can hold fewer entries than `size`, or none, and still have a next page. The JSON writes a run id in its text form (`tr_...`, `wr_...`), and a path takes that text or the UUID.
 - `web_ui(access, true)` serves the commands to a caller of the level `ViewAndCommand`: give `handle` the headers and the body of the request. A command needs the header `X-Perennial-Intent: action`.
 - `base_path` is the mount path, such as `/ops`. `path` may have it or not.
 - Options: `.trace_link(&link)` with `let link: TraceLink = "https://traces.example.com/{trace_id}".parse()?` (another text refuses `TextFormMalformed`) and `.style_sheet_url("/brand.css")`.
+- The URL of `.style_sheet_url(..)` is a path of your site, or an `http` or `https` URL whose host is a name or an IPv4 address, with no user name. Another URL is a `PerennialDefect` (a panic) where you make the `WebUi`. The page loads styles, fonts and pictures only from its own origin and from the origin of that URL, and scripts only from its own origin. A frame on another origin is refused; a frame on the same origin works.
 - `access` is required. `WebAccess::checked_by(rule)`: `rule` takes a `WebAccessRequest` and gives a future of `WebAccessLevel::{NoAccess, View, ViewAndCommand}` for each read and command, from `request.headers` (lower-case names). `WebAccess::open_to_every_caller(hosts)`: each caller that reaches the server, under these host names with no port; another host gets 421. Use it only for a server that checks its callers itself or that only trusted callers reach.
 - A rule must read a credential (a cookie, a token). A rule that gives `View` without one is an open door and must check `request.headers.get("host")`. A rule has no time limit of its own: set a request timeout in the server.
 

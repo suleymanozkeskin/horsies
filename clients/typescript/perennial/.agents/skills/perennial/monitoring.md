@@ -119,7 +119,7 @@ function runText(summary: RunSummary): string {
 
 ## Event feed
 
-The feed is a sequenced, durable stream of events (task run sent and ended, workflow run started, ended, state changed, quarantined, signals, step records, schedule fire refusals, child process incidents).
+The feed is a sequenced, durable stream of events (task run sent and ended, workflow run started, ended, state changed, quarantined, signals, step records, schedule fire refusals, child process incidents, task placement changes: `"TASK_PLACEMENT_CHANGED_EVENT"`). A `switch` over every kind of event needs each case.
 A registered reader keeps its unread events for `maxLag` (at least 1 minute). The position that you pass as `acknowledgeTo` acknowledges every event up to it. Retention may drop every event up to `acknowledgeTo`: pass only the position of the last event that you processed.
 
 ```ts
@@ -252,7 +252,8 @@ async function repairIfQuarantined(app: Perennial, run: DurableRunRef<unknown, u
 Call it from the request handler of your HTTP server. `allowCommands: false` is read only.
 It needs an app from `Perennial.create`: the app of a test runtime has no web UI (a call is a defect).
 
-- Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages take `size` and `after` in the query. The JSON writes a run id as `toText()` does (`tr_...`, `wr_...`), and a path takes that text or the UUID.
+- Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages take `size` and `after` in the query. A page gives `has_more` and `next_cursor`: pass `next_cursor` as `after`, and read on until `has_more` is `false`. A page of `/api/tasks` with `task_name` or `origin` looks at 10,000 runs at most, so it can hold fewer entries than `size`, or none, and still have a next page. The JSON writes a run id as `toText()` does (`tr_...`, `wr_...`), and a path takes that text or the UUID.
+- `styleSheetUrl` is a path of your site, or an `http` or `https` URL whose host is a name or an IPv4 address, with no user name. Another URL is a `PerennialDefect` at `webUi(...)`. The page loads styles, fonts and pictures only from its own origin and from the origin of that URL, and scripts only from its own origin. A frame on another origin is refused; a frame on the same origin works.
 - A command (pause, resume, cancel, unblock, queue pause) is a `POST` that carries the header `x-perennial-intent: action`. Without it the request is refused before any command runs.
 - `access` is required. `WebAccess.checkedBy(rule)`: `rule` is `async (request) => WebAccessLevel` and gives `"NO_ACCESS"`, `"VIEW"` or `"VIEW_AND_COMMAND"` for each read and command, from `request.headers` (lower-case names). `WebAccess.openToEveryCaller({ hosts })`: each caller that reaches the server, under these host names with no port; another host gets 421. Use it only for a server that checks its callers itself or that only trusted callers reach.
 - A rule must read a credential (a cookie, a token). A rule that gives `"VIEW"` without one is an open door and must check `request.headers.get("host")`. A rule has no time limit of its own: set a request timeout in the server.

@@ -159,6 +159,7 @@ impl Task for RenderReport {
 - A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `AttemptLostWithSharedChildProcess` (a member of `PROCESS_LOSS_CODES`).
   A run whose retry policy lists that code runs again in an isolated child. Each task that had a run in the crashed child is also tested: its next attempts run alone (`SuspectedTasks::TestAlone`, the default). A task that crashes there runs alone until 100 attempts in a row end with no crash, or until `app.tasks().share_again`. See `monitoring.md`. After a crash, a retry and the next wake-up of a workflow run in an isolated child. A worker with shared groups only starts one isolated child for this work, in the place of one shared seat. An `IsolatedProcesses` group keeps every shared seat for the other runs.
   With the default `Retry::none()` the run ends failed.
+  With the default `suspected_tasks` of `Cluster` (see `configs.md`), the next attempts of other runs of each task in that child run alone too, also with `Retry::none()`. A worker without an `IsolatedProcesses` group runs one such attempt at a time, so these runs can wait longer. `app.tasks().state(name)` shows the state (see `monitoring.md`).
 - A task body runs in a child process. A child process is the same binary, started again with child arguments. See `configs.md`, `Worker and execution modes`.
 
 ## Retry
@@ -217,7 +218,7 @@ pub fn steady_policy() -> Retry<ChargeError> {
 - **By default a body does not run again when its process is lost.** With `Retry::none()`, the run ends as failed. Perennial cannot know whether the body already had its outside effect, so it repeats nothing by itself.
 - This holds for a worker that dies or is killed (a crash, a lost machine, a deploy without a drain), a body that still runs at the end of the drain, a lost child process, and a database outage that stops the worker.
 - To run again, name `PROCESS_LOSS_CODES` in the policy, and pass `attempt.operation_key()` to each outside system as its idempotency key. Without such a key the effect can happen twice: ask the user before you add the codes.
-- A deploy without a drain fails the running attempts, unless their policy names the codes. Stop a worker with `SIGTERM` or `app.ops().drain_worker(&worker_id, reason)`: it waits for its running bodies up to `shutdown_wait_limit` (300 s).
+- A deploy without a drain fails the running attempts, unless their policy names the codes. Stop a worker with `SIGTERM` or `app.ops().drain_worker(&worker_id, reason)`: it waits for its running bodies up to `shutdown_wait_limit` (300 s). systemd with `KillMode=control-group` (the default) and Heroku send `SIGTERM` to each process of the worker: the child processes go on, and the worker drains them. A process that a body started itself ends at once, unless it handles the signal. Give the supervisor the stop time of `configs.md`: 562 s with the default times, less with a smaller `shutdown_wait_limit`.
 - Each code, and when it comes: https://suleymanozkeskin.github.io/perennial/tasks/retry-policy/#when-a-worker-is-lost .
 
 ## Queues, priority, retention, run limits

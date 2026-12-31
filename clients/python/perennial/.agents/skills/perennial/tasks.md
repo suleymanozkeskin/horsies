@@ -55,7 +55,7 @@ Rules of a definition:
 - A task takes exactly `(attempt, input)`: one typed input value, no keyword arguments.
 - The return type is `TaskResult[T, E]`. `T` is the output. `E` is the union of the declared errors. Leave `E` out when there are none.
 - A task returns `Ok(value)` or `Err(declared_error)`. The body does not raise for an expected failure.
-  A body that raises ends the attempt with `UNHANDLED_EXCEPTION`. The attempt retries only when the retry policy lists that code.
+  A body that raises ends the attempt with `UNHANDLED_EXCEPTION`. A result that cannot be written after the body returned, and a statement of a database step that the database refuses, give this code too. So read the text of the error before you add the code to a retry policy: such a cause stays, and the body can have run. The attempt retries only when the retry policy lists that code.
   The stored end holds the type and the text of the exception (`ValueError: amount is negative`). The traceback is not stored: the worker writes it to its log.
 - A returned value belongs to Perennial until the end of the run is stored. Other code must not change it: a large value is encoded in pieces, and other code of the process runs between them. Return a copy when other code keeps the object.
 - A declared error is a subclass of `perennial.Error` with a `code=` keyword and typed fields. It is a frozen dataclass.
@@ -125,6 +125,7 @@ async def render_report(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult
   An isolated run that leaves such work costs its child process.
 - A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`. With one run in it, the attempt ends with `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` when the child ran nothing before, and else with `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`.
   The task runs again, alone in an isolated child, only if its retry policy lists the code. `PROCESS_LOSS_CODES` has both `ATTEMPT_LOST_...` codes of this rule and not the crash code. Otherwise the run ends failed.
+  With the default `suspected_tasks` of `Cluster` (see `configs.md`), the next attempts of other runs of each task in that child run alone too, also with `Retry.none()`. A worker without `IsolatedProcesses` runs one such attempt at a time, so these runs can wait longer. `app.tasks.state` shows the state (see `monitoring.md`).
 After a crash, a retry and the next wake-up of a workflow run in an isolated child. A worker with no isolated group starts one for them, in the place of one shared seat. After such a crash, each task that had a run in the process is on test (default `SuspectedTasks.TEST_ALONE`): the next attempts of its other runs also run alone in an isolated child. See `monitoring.md`, `app.tasks.state`.
 
 ## Retry
