@@ -32,7 +32,8 @@ Perennial cannot refuse the writes of that attempt to your database, your paymen
 ### The Fencing Token
 
 - Two reads in one attempt give the same token.
-- An attempt that runs after another attempt of the same operation chain has a strictly greater token. This holds across retries and across reruns.
+- An attempt that runs after another attempt of the same operation chain has a strictly greater token. This holds across retries and across reruns, while no failover loses the begin of an attempt.
+- **After a failover that lost the begin of an attempt, two runs of the body can have the same token.** The new primary gives the attempt number again, and the first body can still run. Both pass a fence that takes a lower or equal token. An asynchronous standby can lose a begin. To exclude it, let each commit wait for a synchronous standby and promote that standby: see [Replication and Failover](/perennial/concepts/guarantees/#replication-and-failover). The operation key is the same in both runs, so a store that drops a repeated key still accepts one effect.
 - The token depends on no clock.
 - A claim that never started runs no task code, so its token is never seen.
 - The token is an integer that fits a PostgreSQL `bigint` and a JSON number.
@@ -295,7 +296,7 @@ Python tests that ran for this page (real Postgres; the first two with real work
 - `test_each_execution_seat_gives_the_fencing_token_of_the_first_attempt_of_its_run` in `clients/python/tests/e2e/test_cluster_live.py`: each execution seat gives the token 1 for the first attempt of its run.
 - `test_the_fencing_token_of_each_attempt_grows_with_the_attempt_number_and_the_run_id_stays_the_same` in `clients/python/tests/integration/test_ss2_bounds_tokens_and_payloads.py` (test runtime, 3 execution modes): the token of attempt n is n for a run that is not a rerun, and the run id is the same on each attempt.
 
-Core tests of the rule (names in `core/src/core/task/fencing.rs`). They exist and did not run for this page:
+Core tests of the rule (names in `core/model/src/core/task/fencing.rs`). They exist and did not run for this page:
 
 - `a_later_attempt_of_one_task_has_a_greater_value`
 - `a_rerun_of_a_chain_outranks_every_attempt_of_every_earlier_run`

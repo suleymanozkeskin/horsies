@@ -3,6 +3,13 @@ resolver = "2"
 members = [
     "core",
     "core/derive",
+    "core/worker",
+    "core/durable",
+    "core/operations",
+    "core/store",
+    "core/db",
+    "core/telemetry",
+    "core/model",
     "core/check-rules",
     "clients/rust/perennial",
     "clients/rust/macros",

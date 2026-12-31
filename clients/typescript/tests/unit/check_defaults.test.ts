@@ -58,7 +58,7 @@ function definitionsOf(options: { readonly defaultRetention?: ReturnType<typeof 
     retry: Retry.fixed({ maxAttempts: 2, delay: Duration.seconds(2), on: ["TASK_TIMEOUT"] }),
     retention: Retention.days(30),
     cancelGrace: Duration.seconds(2),
-    outputLimit: OutputLimit.atMost(1_000_000),
+    outputLimit: OutputLimit.atMostBytes(1_000_000),
   });
 
   const flow = defineDurableFunction({
@@ -119,7 +119,7 @@ describe("check lists the defaults that each definition uses", () => {
       retry: Retry.none(),
       retention: Retention.days(7),
       cancelGrace: Duration.seconds(5),
-      outputLimit: OutputLimit.atMost(1_073_741_824),
+      outputLimit: OutputLimit.atMostBytes(1_073_741_824),
     });
 
     const isoDefault = defineTask({

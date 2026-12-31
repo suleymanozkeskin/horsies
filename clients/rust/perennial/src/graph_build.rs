@@ -38,7 +38,7 @@ use crate::json_values::{EncodedInput, value_of_json};
 use crate::reasons::CallName;
 use crate::refusal_map::run_id_of;
 use crate::registry::{
-    Bound, CallSpecs, EndHookTargetData, RunLimitData, ScopeData, StoredValueLimit,
+    Bound, CallSpecs, CallValueLimit, EndHookTargetData, RunLimitData, ScopeData,
 };
 use crate::runs::{Origin, RunRef, WorkflowRunId};
 
@@ -821,10 +821,10 @@ pub(crate) fn plain_json_of_static_input(stored: &[u8]) -> Option<Vec<u8>> {
 ///
 /// Errors: the text of why it is refused: it is over the stored value limit of a run, or over the core's stored value
 /// ceiling (`None`) where the check judges the limit. Pure.
-fn plain_stored_json(plain: &[u8], limit: StoredValueLimit) -> Result<Vec<u8>, String> {
+fn plain_stored_json(plain: &[u8], limit: CallValueLimit) -> Result<Vec<u8>, String> {
     let max_stored_bytes = match limit {
-        StoredValueLimit::Bytes(bytes) => Some(bytes),
-        StoredValueLimit::AboveUsize { .. } | StoredValueLimit::JudgedByTheCheck => None,
+        CallValueLimit::Bytes(bytes) => Some(bytes),
+        CallValueLimit::AboveUsize { .. } | CallValueLimit::JudgedByTheCheck => None,
     };
     encode_stored_bytes(None, plain, &static_input_place(), max_stored_bytes)
         .map_err(|cause| format!("static node input exceeds stored value limits: {cause}"))
@@ -1075,12 +1075,7 @@ mod tests {
     }
 
     fn specs_of(tasks: Vec<TaskCallSpec>, workflows: Vec<WorkflowCallSpec>) -> CallSpecs {
-        CallSpecs::new(
-            tasks,
-            Vec::new(),
-            workflows,
-            StoredValueLimit::Bytes(1 << 20),
-        )
+        CallSpecs::new(tasks, Vec::new(), workflows, CallValueLimit::Bytes(1 << 20))
     }
 
     fn builder() -> GraphBuilder {
@@ -1830,9 +1825,9 @@ mod tests {
     #[test]
     fn a_static_input_above_the_limit_stops_the_builder_of_a_run_and_goes_on_to_the_check() {
         let plain = serde_json::to_vec(&"x".repeat(2_000)).expect("JSON");
-        let refused = plain_stored_json(&plain, StoredValueLimit::Bytes(1_024));
+        let refused = plain_stored_json(&plain, CallValueLimit::Bytes(1_024));
         assert!(refused.is_err(), "{refused:?}");
-        let handed_on = plain_stored_json(&plain, StoredValueLimit::JudgedByTheCheck);
+        let handed_on = plain_stored_json(&plain, CallValueLimit::JudgedByTheCheck);
         assert_eq!(handed_on.map(|stored| stored.len()), Ok(plain.len() + 1));
     }
 

@@ -18,8 +18,8 @@ use axum::Json;
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::broker::BrokerError;
-use crate::core::defaults::PAGE_MAXIMUM;
+use perennial_core_model::core::defaults::PAGE_MAXIMUM;
+use perennial_core_store::broker::BrokerError;
 
 use super::closed_values::value_in;
 
@@ -104,6 +104,7 @@ pub(crate) enum ApiCode {
     DatabasePartitionMissing,
     /// The schema holds no version row: it is not the chain of this build.
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     /// The schema is of a version above the one of this build.
     DatabaseSchemaNewerThanClient,
     /// The schema is of a version below the one of this build.
@@ -358,10 +359,10 @@ pub(crate) fn parse_run_id(raw: &str) -> Result<Uuid, ApiError> {
     if let Ok(id) = Uuid::parse_str(raw) {
         return Ok(id);
     }
-    if let Ok(id) = crate::text_forms::TaskRunIdText::parse(raw) {
+    if let Ok(id) = perennial_core_model::core::id_texts::TaskRunIdText::parse(raw) {
         return Ok(id.0);
     }
-    if let Ok(id) = crate::text_forms::WorkflowRunIdText::parse(raw) {
+    if let Ok(id) = perennial_core_model::core::id_texts::WorkflowRunIdText::parse(raw) {
         return Ok(id.0);
     }
     Err(ApiError::invalid(format!("{raw:?} is not a run id")))
@@ -429,10 +430,10 @@ mod tests {
         let id = Uuid::parse_str("0190a3c0-0000-7000-8000-000000000001").expect("a uuid");
         assert!(parse_run_id("not-a-uuid").is_err());
         assert_eq!(parse_run_id(&id.to_string()).ok(), Some(id));
-        let task = crate::text_forms::TaskRunIdText(id)
+        let task = perennial_core_model::core::id_texts::TaskRunIdText(id)
             .to_text()
             .expect("a task run text form");
-        let workflow = crate::text_forms::WorkflowRunIdText(id)
+        let workflow = perennial_core_model::core::id_texts::WorkflowRunIdText(id)
             .to_text()
             .expect("a workflow run text form");
         assert_eq!(parse_run_id(&task).ok(), Some(id));
@@ -515,6 +516,7 @@ mod tests {
             ApiCode::DatabaseSchemaObjectMissing => "DATABASE_SCHEMA_OBJECT_MISSING",
             ApiCode::DatabasePartitionMissing => "DATABASE_PARTITION_MISSING",
             ApiCode::DatabaseSchemaNotOwnChain => "DATABASE_SCHEMA_NOT_OWN_CHAIN",
+            ApiCode::DatabaseSchemaHasNoUpgradePath => "DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH",
             ApiCode::DatabaseSchemaNewerThanClient => "DATABASE_SCHEMA_NEWER_THAN_CLIENT",
             ApiCode::DatabaseSchemaOlderThanClient => "DATABASE_SCHEMA_OLDER_THAN_CLIENT",
             ApiCode::SchemaMigrationBlockedByOlderWorkers => {
@@ -539,7 +541,7 @@ mod tests {
         }
     }
 
-    const EVERY_CODE: [ApiCode; 50] = [
+    const EVERY_CODE: [ApiCode; 51] = [
         ApiCode::NotAuthorized,
         ApiCode::IntentHeaderMissing,
         ApiCode::InvalidInput,
@@ -574,6 +576,7 @@ mod tests {
         ApiCode::DatabaseSchemaObjectMissing,
         ApiCode::DatabasePartitionMissing,
         ApiCode::DatabaseSchemaNotOwnChain,
+        ApiCode::DatabaseSchemaHasNoUpgradePath,
         ApiCode::DatabaseSchemaNewerThanClient,
         ApiCode::DatabaseSchemaOlderThanClient,
         ApiCode::SchemaMigrationBlockedByOlderWorkers,
@@ -604,7 +607,7 @@ mod tests {
             serde_json::to_value(ApiCode::UnexpectedRefusal).expect("JSON"),
             wire_text(ApiCode::UnexpectedRefusal)
         );
-        assert_eq!(seen.len(), 50);
+        assert_eq!(seen.len(), 51);
     }
 
     #[test]

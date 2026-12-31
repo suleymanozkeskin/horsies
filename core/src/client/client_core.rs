@@ -1,10 +1,10 @@
 //! The handle of one client: [`ClientCore`].
 //!
 //! It owns the process connection of the client and connects lazily, on the
-//! first call, on a task of its own ([`crate::client::connect_stage`]). It
+//! first call, on a task of its own ([`perennial_core_operations::client_calls::connect_stage`]). It
 //! never installs the schema. Every call passes the guards, the check of
 //! turned-off sends and starts, the lazy connect, and then the one
-//! [`dispatch`](crate::operations::dispatch).
+//! [`dispatch`](perennial_core_operations::operations::dispatch).
 
 #![deny(
     clippy::too_many_lines,
@@ -17,38 +17,38 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::broker::client_family::ClientFamily;
-use crate::broker::ops::check_live::oldest_transaction::{
-    oldest_transaction_line, read_oldest_transaction, OldestTransaction,
-};
-use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
 use crate::check::{
     format_lost_worker_line, CheckProblem, CheckedApp, CheckedClient, LostWorkerLine,
 };
-use crate::client::attempt::{AttemptApp, AttemptAppFacts};
-use crate::client::checked_settings::CheckedSettings;
-use crate::client::client_calls::app_call::{BuiltOperation, CallTerms};
-use crate::client::client_calls::ClientCalls;
-use crate::client::config::CheckedWorker;
-use crate::client::connect_stage::{ClientStage, ConnectWait};
-use crate::client::connected::OwnPoolsClosed;
-use crate::client::give_up::{CallGiveUp, RepairCountsSnapshot};
-use crate::client::guarded_call::raise_defect;
 use crate::client::{CallForm, CloseOutcome, FaultSeam, IdClock};
-use crate::core::history::rerun::CallerTransaction;
-use crate::operations::caller::failure::lift_refusal;
-use crate::operations::caller::rollback_only::end_failed_call;
-use crate::operations::commands::refusal_sets::SERVICE_CODES;
-use crate::operations::{CallCopy, CallName, CallerOperation, CoreOperation};
-use crate::own_frame::EntryFuture;
-use crate::refusal::{
+use crate::live_check::findings::oldest_transaction::{
+    oldest_transaction_line, read_oldest_transaction, OldestTransaction,
+};
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::served_app::{ServedApp, ServedDefinitions};
+use perennial_core_model::core::worker_liveness::LostWorkerTimes;
+use perennial_core_model::own_frame::EntryFuture;
+use perennial_core_model::refusal::{
     CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal, RefusalSubject,
 };
-use crate::worker::executor::child_host::{EventHandlerRefused, EventHandlerSet};
-use crate::worker::executor::protocol::MAX_EVENT_HANDLERS;
-use crate::worker::liveness::LostWorkerTimes;
-use crate::worker::served_app::{ServedApp, ServedDefinitions};
-use crate::worker_manifest::EventHandlers;
+use perennial_core_model::worker_manifest::EventHandlers;
+use perennial_core_operations::client_calls::attempt::{AttemptApp, AttemptAppFacts};
+use perennial_core_operations::client_calls::calls::app_call::{BuiltOperation, CallTerms};
+use perennial_core_operations::client_calls::calls::ClientCalls;
+use perennial_core_operations::client_calls::checked_settings::CheckedSettings;
+use perennial_core_operations::client_calls::config::CheckedWorker;
+use perennial_core_operations::client_calls::connect_stage::{ClientStage, ConnectWait};
+use perennial_core_operations::client_calls::give_up::{CallGiveUp, RepairCountsSnapshot};
+use perennial_core_operations::client_calls::guarded_call::raise_defect;
+use perennial_core_operations::operations::caller::failure::lift_refusal;
+use perennial_core_operations::operations::commands::refusal_sets::SERVICE_CODES;
+use perennial_core_operations::operations::{CallCopy, CallName, CallerOperation, CoreOperation};
+use perennial_core_store::broker::caller_transaction::rollback_only::end_failed_call;
+use perennial_core_store::broker::connected::OwnPoolsClosed;
+use perennial_core_store::broker::pools::CloseOutcome as PoolsCloseOutcome;
+use perennial_core_store::history::rerun::CallerTransaction;
+use perennial_core_worker::worker::executor::child_host::{EventHandlerRefused, EventHandlerSet};
+use perennial_core_worker::worker::executor::protocol::MAX_EVENT_HANDLERS;
 
 /// The notice handlers of a client with a worker.
 pub(crate) enum NoticeRegistration {
@@ -83,11 +83,13 @@ impl ClientCore {
         faults: FaultSeam,
         ids: IdClock,
     ) -> ClientCore {
-        crate::refusal::install_defect_panic_hook();
-        if let crate::client::config::OtlpEndpoint::Endpoint(endpoint) =
+        perennial_core_model::refusal::install_defect_panic_hook();
+        if let perennial_core_operations::client_calls::config::OtlpEndpoint::Endpoint(endpoint) =
             &checked.config().telemetry.otlp_trace
         {
-            crate::telemetry::hierarchy::install_otlp_sink(endpoint.as_str().to_owned());
+            perennial_core_telemetry::telemetry::hierarchy::install_otlp_sink(
+                endpoint.as_str().to_owned(),
+            );
         }
         let (settings, app) = checked.into_parts();
         ClientCore {
@@ -143,7 +145,7 @@ impl ClientCore {
             .calls
             .connected_for_wire(
                 CallName::CheckLive,
-                crate::refusal::SubjectTarget::NoTarget,
+                perennial_core_model::refusal::SubjectTarget::NoTarget,
                 SERVICE_CODES,
                 form,
                 ConnectWait::ForConnectBound,
@@ -254,7 +256,7 @@ impl ClientCore {
     /// that the caller's transaction did not meet.
     ///
     /// A refusal leaves the transaction able only to roll back
-    /// ([`crate::operations::caller::rollback_only`]). The call commits and
+    /// ([`perennial_core_store::broker::caller_transaction::rollback_only`]). The call commits and
     /// rolls back nothing itself.
     pub async fn run_caller<O: CallerOperation, T: CallerTransaction>(
         &self,
@@ -278,7 +280,7 @@ impl ClientCore {
     /// Errors: the refusals of the two steps. A defect panics with a
     /// [`PerennialDefect`] payload.
     pub async fn run_caller_request<
-        O: crate::operations::wire::operation::WireCallerOperation,
+        O: perennial_core_operations::operations::wire::operation::WireCallerOperation,
         T: CallerTransaction,
     >(
         &self,
@@ -332,7 +334,7 @@ impl ClientCore {
     ) {
         let subject = RefusalSubject {
             call,
-            target: crate::refusal::SubjectTarget::NoTarget,
+            target: perennial_core_model::refusal::SubjectTarget::NoTarget,
         };
         let _confirmed = end_failed_call(caller, &subject).await;
     }
@@ -425,10 +427,10 @@ impl ClientCore {
             ClientStage::NotConnected => CloseOutcome::NeverConnected,
             ClientStage::Closed => CloseOutcome::AlreadyClosed,
             ClientStage::Connecting(attempt) => match attempt.end_by_close().await {
-                crate::client::connect_stage::AttemptEnd::NothingLeftOpen => {
+                perennial_core_operations::client_calls::connect_stage::AttemptEnd::NothingLeftOpen => {
                     CloseOutcome::NeverConnected
                 }
-                crate::client::connect_stage::AttemptEnd::ClosedByClose(pools) => {
+                perennial_core_operations::client_calls::connect_stage::AttemptEnd::ClosedByClose(pools) => {
                     CloseOutcome::Closed { pools }
                 }
             },
@@ -441,7 +443,7 @@ impl ClientCore {
                 CloseOutcome::Closed { pools }
             }
         };
-        crate::telemetry::hierarchy::flush();
+        perennial_core_telemetry::telemetry::hierarchy::flush();
         outcome
     }
 }

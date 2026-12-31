@@ -21,48 +21,50 @@ use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
 use super::harness::BaselineDatabase;
-use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
-use crate::broker::enqueue_task::{
+use perennial_core_db::db::{IsolationLevel, TypedStatement};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::defaults::LOCK_NS_LIMIT_KEY;
+use perennial_core_model::core::lifecycle::AttemptQueueState;
+use perennial_core_model::core::task::{SendOnce, TaskRunOrigin};
+use perennial_core_model::core::value_codec::{
+    encode_stored_bytes, CodecContext, CodecRole, ValueCodec, CODEC_HEADER_CUSTOM,
+};
+use perennial_core_store::broker::core_rows::{checkout_batch, roll_back, StatementLog};
+use perennial_core_store::broker::enqueue_task::{
     send_task, NoticeDrain, SendItemOutcome, SendLimitDisposition, SendMode,
 };
-use crate::broker::expiry_and_orphans::run_arrival_pass;
-use crate::broker::history_reads::{read_task_run_detail, read_task_run_input};
-use crate::broker::outbox::{
+use perennial_core_store::broker::history_reads::{read_task_run_detail, read_task_run_input};
+use perennial_core_store::broker::outbox::{
     call_answer_outbox, call_answer_perennial, ensure_app_outbox_schema,
     outbox_rerun_prepared_in_tx, AppOutbox, AppliedCommandOutcome, CallAnswerOutcome,
     CallRefusedAtApply, CallerCommandKind, DeferredCallStorage, TaskRerunCommandPayload,
 };
-use crate::broker::partition_maintenance::{
+use perennial_core_store::broker::partition_maintenance::{
     close_eligible_ranges, drop_expired_ranges, ensure_partition_coverage,
 };
-use crate::broker::pools::core_pool_for_test_url;
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::defaults::LOCK_NS_LIMIT_KEY;
-use crate::core::history::commands::{CloseOptions, CoverageOptions, DropOptions};
-use crate::core::history::ddl::runtime_names::period_leaf_name;
-use crate::core::history::enqueue::{
+use perennial_core_store::broker::pools::core_pool_for_test_url;
+use perennial_core_store::broker::run_limits::run_arrival_pass;
+use perennial_core_store::history::commands::{CloseOptions, CoverageOptions, DropOptions};
+use perennial_core_store::history::ddl::runtime_names::period_leaf_name;
+use perennial_core_store::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem, TaskSendTrace,
 };
-use crate::core::history::identity::uuid7::{mint_engine_v8_id, mint_task_id, mint_task_id_at};
-use crate::core::history::periods::aligned_range_for_date;
-use crate::core::history::reads::{
+use perennial_core_store::history::identity::uuid7::{
+    mint_engine_v8_id, mint_task_id, mint_task_id_at,
+};
+use perennial_core_store::history::periods::aligned_range_for_date;
+use perennial_core_store::history::reads::{
     DecodedValue, TaskAbsenceReason, TaskReadOutcome, TaskRunLifecycleState,
 };
-use crate::core::history::rerun::{
+use perennial_core_store::history::rerun::{
     outbox_rerun_task_in_tx, prepare_task_rerun_on_pool, rerun_task, rerun_task_in_caller_tx,
     to_rerun_command_payload, CallerRerunOutcome, OutboxRerunOutcome, PrepareTaskRerunOutcome,
     TaskRerunAnswer, TaskRerunRefusal, TaskRerunRequest, OPERATOR_COMMAND_TASK_RERUN,
 };
-use crate::core::lifecycle::AttemptQueueState;
-use crate::core::task::{SendOnce, TaskRunOrigin};
-use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, ValueCodec, CODEC_HEADER_CUSTOM,
-};
-use crate::db::{IsolationLevel, TypedStatement};
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::TestDatabase;
-use crate::worker::relay::{relay_app_outbox, relay_same_db_commands};
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::TestDatabase;
+use perennial_core_worker::worker::relay::{relay_app_outbox, relay_same_db_commands};
 
 struct ErasableXorCodec {
     key_byte: u8,
@@ -331,7 +333,7 @@ async fn setup_workflow_class_and_seed_origin_task(
         plain_input,
         &CodecContext::new(
             CodecRole::Input,
-            crate::core::value_codec::CodecRoot::workflow_run(wf_run_id),
+            perennial_core_model::core::value_codec::CodecRoot::workflow_run(wf_run_id),
         ),
         None,
     )
@@ -389,23 +391,6 @@ async fn setup_workflow_class_and_seed_origin_task(
     .execute(&fx.pool)
     .await
     .unwrap();
-
-    // The end of a step task run keeps its values in the outcome row of its step.
-    if origin == TaskRunOrigin::WorkflowStep {
-        sql::query(
-            "INSERT INTO perennial.perennial_workflow_run_step_outcomes ( \
-                 workflow_run_id, recorded_at, step_seq, error_code_id, outcome_kind, \
-                 retention_class_id, envelope \
-             ) VALUES ($1, $2, 1, $3, 2, $4, '\\x006e756c6c'::bytea)",
-        )
-        .bind(wf_run_id)
-        .bind(db_now)
-        .bind(err_code_id)
-        .bind(wf_class_id)
-        .execute(&fx.pool)
-        .await
-        .unwrap();
-    }
 
     (wf_run_id, task_run_id)
 }
@@ -867,7 +852,7 @@ async fn direct_rerun_refuses_completed_live_dropped_and_purged_sources() {
     .fetch_one(&fx.pool)
     .await
     .unwrap();
-    let lower_date = crate::core::history::periods::uuid_utc_date(lower_id).unwrap();
+    let lower_date = perennial_core_store::history::periods::uuid_utc_date(lower_id).unwrap();
     let runs_leaf =
         period_leaf_name("perennial_task_runs", fx.period_30d_class, lower_date).unwrap();
     let ends_leaf =
@@ -998,9 +983,9 @@ async fn inline_caller_tx_rerun_rolls_back_and_limited_inline_rerun_takes_no_lim
         "test_hold_limit_lock",
         "SELECT pg_advisory_xact_lock($1, perennial.perennial_run_limit_lock_key($2, $3))",
         &[
-            crate::db::ParameterType::Int4,
-            crate::db::ParameterType::Int4,
-            crate::db::ParameterType::Uuid,
+            perennial_core_db::db::ParameterType::Int4,
+            perennial_core_db::db::ParameterType::Int4,
+            perennial_core_db::db::ParameterType::Uuid,
         ],
     );
     let wait_limit_id = fx.ids.run_limits["wait_whole"];
@@ -1245,7 +1230,7 @@ async fn held_keyed_rerun_and_separate_app_outbox_rerun_apply_through_relay_and_
     ));
 
     // 2. Separate app-DB outbox rerun (kind = 4) + call_answer_outbox + relay_app_outbox.
-    let separate_db = TestDatabase::create().await;
+    let separate_db = perennial_core_store::test_support::installed_database().await;
     let app_pool = core_pool_for_test_url(separate_db.url());
     let outbox = AppOutbox::in_public_schema_without_notice(app_db.clone());
     ensure_app_outbox_schema(&app_pool, &outbox, StatementLog::Off)

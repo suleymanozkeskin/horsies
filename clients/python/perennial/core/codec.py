@@ -109,7 +109,7 @@ MAX_ENCODE_DEPTH: Final[int] = MAX_VALUE_JSON_DEPTH
 """The most levels of arrays and objects in a value that user code builds (the outermost is level 1): `MAX_VALUE_JSON_DEPTH` of the core."""
 
 MAX_STORED_JSON_DEPTH: Final[int] = 300
-"""The most levels of a stored JSON text: `STORED_JSON_NESTING_MAXIMUM`, the core `MAX_JSON_DEPTH` (core/src/core/codec/strict_read.rs)."""
+"""The most levels of a stored JSON text: `STORED_JSON_NESTING_MAXIMUM`, the core `MAX_JSON_DEPTH` (core/model/src/core/codec/strict_read.rs)."""
 
 _BUILTIN_CODE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in BuiltInCode)
 _WORKFLOW_FAILURE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in WorkflowFailureCause)
@@ -417,7 +417,7 @@ def is_none_type(tp: object) -> bool:
 
 
 ERROR_DATA_DEPTH_LIMIT: Final[int] = MAX_VALUE_JSON_DEPTH - 1
-"""The most levels of the data of a declared error: `ERROR_DATA_DEPTH_LIMIT` of the core (core/src/core/task/error.rs). The
+"""The most levels of the data of a declared error: `ERROR_DATA_DEPTH_LIMIT` of the core (core/model/src/core/task/error.rs). The
 stored error object is one of the `MAX_VALUE_JSON_DEPTH` levels, and the core stores no deeper data."""
 
 
@@ -3268,7 +3268,7 @@ def decode_error_outcome(
 # SAFETY: `member` is a member of a hook input that the core wrote: a JSON object whose values are read one by one and checked.
 def _hook_text_fact(member: Mapping[str, object], key: str, part: str) -> str:
     """The text `key` of the `part` member of a hook input. The core writes it for every end kind that reads it
-    (`core/src/workflow_engine/hooks/input_text.rs`); a missing or non-text value is a defect."""
+    (`core/store/src/workflow_engine/hooks/input_text.rs`); a missing or non-text value is a defect."""
     value = member.get(key)
     if not isinstance(value, str):
         raise PerennialDefect('hook input', f'core fact missing: the {part} member of the hook input has no text {key!r} (found {_found(value)})')

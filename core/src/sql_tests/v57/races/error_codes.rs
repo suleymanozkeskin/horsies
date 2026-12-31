@@ -14,13 +14,13 @@ use tokio_postgres::Client;
 
 use super::harness::{wait_until_blocked_by, LockWait};
 use super::support::{checkout_statement, pid_in, signals_fixture, GRAPH};
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::error::BrokerError;
-use crate::catalog::BuiltInCode;
-use crate::db::IsolationLevel;
-use crate::workflow_engine::durable::lookup_engine_error_code_id_in;
-use crate::workflow_engine::port_tests::support::GraphTestHarness;
-use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use perennial_core_db::db::IsolationLevel;
+use perennial_core_durable::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use perennial_core_durable::durable::lookup_engine_error_code_id_in;
+use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
+use perennial_core_model::catalog::BuiltInCode;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::error::BrokerError;
 
 /// Registers `first` in a transaction that commits when the registration of
 /// `second` in another transaction waits for it. Returns the id of `first`

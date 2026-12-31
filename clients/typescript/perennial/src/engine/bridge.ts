@@ -7,6 +7,7 @@ import type { LoggerName, LogLevel, LogThreshold } from "../api/types.ts";
 import type { NativeEnvelope, NativeThrown } from "../native/call/envelope.ts";
 import { thrownFacts } from "../thrown-facts.ts";
 import type { PanicRule } from "../thrown-errors.ts";
+import { BodyStarts, type StartEnd } from "./body_starts.ts";
 import { PerennialDefect } from "./results.ts";
 
 /** The largest count that the bridge reads: an unsigned number of 32 bits. The addon would cut a fraction, wrap a number
@@ -902,9 +903,37 @@ export async function unwrapAsync<T>(
 export function wrapNativeCallback<Arg, Ans>(
   fn: (arg: Arg) => Ans | PromiseLike<Ans>,
 ): (callId: bigint, arg: Arg) => void {
-  const addon = getAddon();
+  const call = settledCall(fn);
 
   return (callId: bigint, arg: Arg): void => {
+    call(callId, arg);
+  };
+}
+
+/** The starts of the bodies on the event loop of this thread. */
+const bodyStarts = new BodyStarts();
+
+/**
+ * `wrapNativeCallback` for the code of an app that the core starts for a run: `fn` starts in a turn of the event loop in which
+ * no other body starts. A call that the core ended while it waited for its turn does not run `fn`.
+ */
+export function wrapBodyCallback<Arg, Ans>(
+  fn: (arg: Arg) => Ans | PromiseLike<Ans>,
+): (callId: bigint, arg: Arg) => void {
+  const call = settledCall(fn);
+
+  return (callId: bigint, arg: Arg): void => {
+    bodyStarts.add(() => call(callId, arg));
+  };
+}
+
+/** The call of `fn` for `wrapNativeCallback`, which says whether it started `fn`. */
+function settledCall<Arg, Ans>(
+  fn: (arg: Arg) => Ans | PromiseLike<Ans>,
+): (callId: bigint, arg: Arg) => StartEnd {
+  const addon = getAddon();
+
+  return (callId: bigint, arg: Arg): StartEnd => {
     const settleErr = (cause: unknown): void => {
       // Both are texts for every thrown value: a settle call that fails would leave the core waiting with no bound.
       const { name, message } = thrownFacts(cause);
@@ -920,14 +949,14 @@ export function wrapNativeCallback<Arg, Ans>(
 
     try {
       if (unwrapSync("takeCallback", () => addon.takeCallback(callId)) === "unknownCall") {
-        return;
+        return "NOT_STARTED";
       }
 
       result = fn(arg);
     } catch (cause) {
       settleErr(cause);
 
-      return;
+      return "STARTED";
     }
 
     if (
@@ -949,7 +978,7 @@ export function wrapNativeCallback<Arg, Ans>(
         },
       );
 
-      return;
+      return "STARTED";
     }
 
     try {
@@ -957,5 +986,7 @@ export function wrapNativeCallback<Arg, Ans>(
     } catch (cause) {
       settleErr(cause);
     }
+
+    return "STARTED";
   };
 }

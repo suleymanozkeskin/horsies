@@ -63,3 +63,10 @@ def test_the_parts_of_the_rust_scenarios_build_each_test_file_once() -> None:
     assert names == sorted(file.stem for file in files)
     command = run_scenarios.rust_build(parts[0])
     assert [command[at + 1] for at, argument in enumerate(command) if argument == '--test'] == parts[0]
+
+
+@pytest.mark.parametrize('client', ['python', 'typescript', 'typescript-live', 'rust'])
+def test_the_prefix_of_a_file_with_a_number_of_three_digits_is_short_enough_for_every_scenario(client: str) -> None:
+    # 18 bytes: the longest prefix with which every scenario of the three clients made its databases.
+    prefix = run_scenarios.database_prefix(client, run_scenarios.Part(1, 1))
+    assert len(f'{prefix}999_'.encode()) <= 18

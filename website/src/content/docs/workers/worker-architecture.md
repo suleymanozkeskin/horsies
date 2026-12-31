@@ -136,6 +136,8 @@ One worker opens at most these connections to the Perennial database:
 
 Example: the `Definitions` hold a workflow, and the worker has 2 shared async child processes with 50 seats each. The worker needs 10 + 1 + 1 + 2 × 2 × 5 = 32 connections.
 
+- The table gives the most. A shared child process with async seats opens 1 connection for each 20 seats (at least 2) at once, and follows its need above that. It opens 1 more after each second in which its calls waited for a connection for more than half of the time. It closes 1 when all of them were in use for less than an eighth of the time, for 10 seconds in a row. So a worker near its database holds fewer connections than one on a slow network.
+- Behind PgBouncer in transaction mode (`pooler_session_url`) such a child opens its connections at once, up to the most: there they are connections to the pooler, and not sessions of the server.
 - An isolated child process opens one more connection while a database step runs in it for longer than a second, or sooner when a command comes for the run. It reads there whether the run is told to stop. The connection closes when the step ends.
 - `Database(pool_size=)` is the most connections of the pool for the calls of your own code (15 by default). It does not change the pools of the worker.
 - `perennial check --live` compares the number of one worker of the checked build with the limit of the server (`CONNECTIONS_ABOVE_SERVER_LIMIT`). It adds the `database_step_connections` of a group to each shared child process of the group. It does not add the other workers. Multiply the number by your count of workers, and add the pools of the producers.
@@ -171,7 +173,7 @@ See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/) for what th
 | `WorkflowPolicy(wake_up_time_limit=)` | 60 s | 1 s to 1 h | The longest wall time of one wake-up. |
 | `WorkflowPolicy(wake_up_time_slice=)` | 10 s | 1 s to 10 min | The cadence at which a wake-up flushes its steps. |
 | `WorkflowPolicy(linger=)` | 2 s | 0 to 60 s | How long a wake-up of a durable function keeps its seat while all that it waits for can answer now: a task step or a child run that runs or is ready to run, or a signal. A wait for a time or for a change of another run gives the seat back at once, and so does a wake-up whose seat another due run or task needs. It ends sooner when the run is due: at the bound of its wait, at its deadline or at the end of its end window. `wake_up_time_slice` plus `linger` stays below `wake_up_time_limit`. |
-| `Cluster(stored_value_limit_bytes=)` | 8 MiB | 1 KiB to 256 MiB | The size limit of one stored value. |
+| `Cluster(stored_value_limit=)` | 8 MiB | 1 KiB to 255 MiB, or `StoredValueLimit.LARGEST_STORABLE` | The size limit of one stored value: see [The Size Limit of a Stored Value](/perennial/internals/serialization/#the-size-limit-of-a-stored-value). |
 | `Cluster(batches_at_once=)` | 4 | 0 to 10,000 | The batches that the cluster writes at once. The live lock table size is checked against it. |
 | `Cluster(lock_entries_for_other_apps=)` | 1,000 | | The lock table entries that the check leaves for other applications on the same server. |
 
@@ -180,7 +182,7 @@ See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/) for what th
 | `Worker(parent_cpu=ParentCpu.OWN_CORE)` | `worker: { parentCpu: "OWN_CORE" }` | `Worker::new(name).parent_cpu(ParentCpu::OwnCore)` |
 | `Worker(child_preload=ChildPreload.APP)` | Not there: a child has no import to share | Not there: a child is the program itself |
 | `WorkflowPolicy(wake_up_crash_limit=, wake_up_time_limit=, wake_up_time_slice=, linger=)` | `worker: { workflows: { wakeUpCrashLimit, wakeUpTimeLimit, wakeUpTimeSlice, linger } }` | `WorkflowPolicy::new(wake_up_crash_limit).wake_up_time_limit(..).wake_up_time_slice(..).linger(..)` |
-| `Cluster(stored_value_limit_bytes=, batches_at_once=, lock_entries_for_other_apps=)` | `Definitions({ cluster: { storedValueLimitBytes, batchesAtOnce, lockEntriesForOtherApps } })` | `Cluster::new().stored_value_limit_bytes(..).batches_at_once(..).lock_entries_for_other_apps(..)` |
+| `Cluster(stored_value_limit=, batches_at_once=, lock_entries_for_other_apps=)` | `Definitions({ cluster: { storedValueLimit, batchesAtOnce, lockEntriesForOtherApps } })` | `Cluster::new().stored_value_limit(..).batches_at_once(..).lock_entries_for_other_apps(..)` |
 
 Workflows also have a wake-up time limit (`WorkflowPolicy(wake_up_time_limit=...)`, default 60 s). A wake-up that overruns it is charged to its own code: an overrun that fires inside an inline step stays charged to the step's code through the step's end write, so the step ends with `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` and the wake-up with `TIME_LIMIT_ALONE_IN_OWN_CODE` or `TIME_LIMIT_ON_SHARED_SEAT`, never `TIME_LIMIT_IN_DATABASE_CALL`. The step ends when its code has stopped. A step whose code does not stop within 5 s makes the wake-up stuck: the worker ends the child process, and the step ends with `TASK_STUCK`. Repeated attributed overruns count toward `wake_up_crash_limit`; only time inside a Perennial database call is not charged.
 
@@ -234,7 +236,7 @@ When the end of an inline step of a wake-up that ended with `DATABASE_CALL_FAILE
 ## Run the Worker under a Supervisor
 
 - Start the worker again after the exit codes 4 (`DATABASE_UNREACHABLE`), 5 (`SELF_STOPPED_BY_LIVENESS`) and 70 (`WORKER_DEFECT`), and after a crash. After 1, 2, 3, 6 and 64, a new start gives the same exit until you change the configuration, the code, the schema or the build. One case is different: after 3, a new start can help when the output names a cause of the child processes, such as `CHILD_START_HOOK_FAILED`. See [CLI Reference](/perennial/cli/).
-- Give the worker more time to stop than `shutdown_wait_limit` (300 s by default): `TimeoutStopSec=` of systemd (90 s by default), `terminationGracePeriodSeconds` of Kubernetes (30 s by default), or `stop_grace_period` of Docker Compose (10 s by default). When the time is shorter, the supervisor kills the worker in its drain, and the running attempts are lost with it (`ATTEMPT_LOST_WITH_WORKER`).
+- Give the worker at least the stop time that it logs at its start (562 s with the default times): `TimeoutStopSec=` of systemd (90 s by default), `terminationGracePeriodSeconds` of Kubernetes (30 s by default), or `stop_grace_period` of Docker Compose (10 s by default). When the time is shorter, the supervisor kills the worker in its drain, and the running attempts are lost with it (`ATTEMPT_LOST_WITH_WORKER`). By default they do not run again: see [When a Worker Is Lost](/perennial/tasks/retry-policy/#when-a-worker-is-lost).
 
 ### Out-of-Memory Kills on Linux
 
@@ -248,7 +250,7 @@ Each child process sets its own `oom_score_adj` to 1000 before its program runs.
 
 Other platforms have no `oom_score_adj`.
 
-Give the process supervisor a stop grace that is longer than the longest stop. A supervisor that kills the worker before loses its running work, and another worker recovers it only after the death span and the settle span. The longest stop is the sum of `shutdown_wait_limit`, `self_stop_after`, two times `beat_interval` and 77 s for the fixed steps: 557 s with the default times. A worker takes this long only when running work uses its whole drain time and the database does not answer. The worker logs the number at its start.
+Give the process supervisor a stop grace that is longer than the longest stop. A supervisor that kills the worker before loses its running work, and another worker recovers it only after the death span and the settle span. The longest stop is the sum of `shutdown_wait_limit`, `self_stop_after`, two times `beat_interval` and 82 s for the fixed steps: 562 s with the default times. A worker takes this long only when running work uses its whole drain time and the database does not answer. The worker logs the number at its start.
 
 | Supervisor | Setting | Its default |
 |---|---|---|

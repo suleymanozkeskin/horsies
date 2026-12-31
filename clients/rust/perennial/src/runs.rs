@@ -119,10 +119,10 @@ opaque_id! {
     FeedPosition: FeedPositionText;
 }
 
-/// The cursor of the next page of a list. Kept in its canonical text form so list pagination can pass `&str`
-/// directly to the core without re-encoding.
+/// The cursor of the next page of a list.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PageCursor {
+    // The canonical text form: a list call passes it to the core as `&str`, with no second encoding.
     text: String,
 }
 
@@ -2625,6 +2625,9 @@ pub enum WakeUpEndCode {
     /// due again after 30 seconds. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with
     /// this reason.
     ResultRefusedByValueCodec,
+    /// The database showed the wake-up begun, and its worker lived and did not hold it: a failover lost the record of
+    /// its end.
+    NotHeldByWorker,
 }
 
 /// The reason of an end request was erased: the value codec of the app no longer has the key of the run.

@@ -142,7 +142,7 @@ Rules of a graph:
 
 - Required: `NAME`, `VERSION`, the execution word, the deadline (`RunDeadline::NoDeadline` is a written choice; a workflow with a `WhenFull::Wait` run limit takes a finite deadline: `LIMITED_WORKFLOW_WITHOUT_DEADLINE`) and one check input. `GraphSpec::new(execution, deadline, check_input)` takes them. `.check_input(..)` adds more (1 to 100 in all).
   `perennial::check` runs the builder on each check input and validates the graph, with no database.
-- The builder is pure. `#[perennial::workflow]` scans the `build` body at compile time and refuses a clock read (`GRAPH_BUILDER_READS_CLOCK`). It returns `g.end(..)`.
+- The builder is pure. `#[perennial::workflow]` scans the `build` body at compile time and refuses a clock read (`GRAPH_BUILDER_READS_CLOCK`). It reads no database or other outside state either: the builder can run again later for the same run, so such a read can give another graph, and no check sees it. It returns `g.end(..)`.
 - A node id is unique in the graph (1 to 255 bytes). A graph has at most 10,000 nodes.
 - Nodes: `g.task(id, call)`, `g.task_after(id, call, join)`, `g.child(id, call)`, `g.child_after(id, call, join)`,
   `g.signal_wait(id, SIGNAL.arrival(), until)`, `g.sleep(id, until)`, `g.join(id, join)`, `g.publish_as(&node, VALUE)`.
@@ -166,6 +166,10 @@ Rules of a graph:
 
 A durable function is a type with an `async fn run(ctx: WorkflowContext, input)` body. Every call on `ctx` is recorded. A replay returns the recorded answer.
 The body must be deterministic: read no clock, randomness, environment, file, network or database directly.
+**This holds for every helper that the body calls, at every depth.** The compile-time scan reads the body of `run` only, and no helper.
+Give a helper the value from `ctx`: `make_invoice(&order, ctx.now().await)`, not `Utc::now()` inside `make_invoice`. A helper does no I/O.
+A helper that breaks this rule makes another value on each replay. The run is then quarantined: `STEP_INPUT_CHANGED` for another step input, `JOURNAL_MISMATCH` for another call. I/O in a helper happens again on each replay, and nothing reports it.
+`app.ops().replay_test(max_runs)` finds such open runs before a deploy.
 The input of a step uses ordered collections: `BTreeSet` and `BTreeMap`, not `HashSet` and `HashMap`. A `HashSet` or a `HashMap` gives its entries in another order at each replay, so the replay quarantines the run with `STEP_INPUT_CHANGED`. The same holds for the value of a child, a send, a start, a signal, a publish and a reply.
 A keyed call compares the JSON text too: use ordered collections in the input of a keyed send or start, and in the payload of a signal with a dedup key. A task output and a value of `ctx.record` are not compared.
 `#[perennial::workflow]` scans the body at compile time and gives one compile error per finding (`DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_CALLS_NETWORK`, and others).
@@ -375,6 +379,7 @@ impl DatabaseStepTask for CountSku {
 - `?` gives back a declared error or the refusal of a call of `tx` (`tx.now().send(call).await?` ends the step with `FAILED_OUTCOME_RETURNED`).
 - A failed statement gives `DatabaseStatementFailed`. Its `cause` is `RefusedByDatabase { sqlstate }`, `ConnectionLost` (the next wake-up runs the body again) or `RefusedByEngine { code }`.
 - A returned error, a panic or the timeout rolls the writes back. After a failed statement, return an error, never `Ok`: nothing of the transaction can commit. A deadlock and a serialization failure (SQLSTATE class 40) need no retry policy: they use no attempt, and the next wake-up runs the body again, whatever the body returned.
+- The step runs at READ COMMITTED, and the body cannot raise the level (PostgreSQL refuses it with `25001`). When a write depends on rows that the body read, lock them with `SELECT ... FOR UPDATE`. For rows that do not exist yet, use a unique constraint or `pg_advisory_xact_lock`.
 - The body can run again after a lost connection, so it does nothing but SQL and the calls of `tx.now()` and `tx.after_commit()`. A send or a start of `tx.now()` exists if and only if the step commits.
 
 ### Signals

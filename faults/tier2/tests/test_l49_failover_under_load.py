@@ -21,7 +21,7 @@ Covers four independent sub-case rows under ``L4/failover-under-load`` (1, 2) an
    seats 9-16 of each worker finish before the cut, and the bodies of the other 32 end in the
    outage, so the workers hold their ends. The reaper and the producer move to the promoted
    standby while the 4 workers stay cut. In 0.9.0 the end-write span equals ``self_stop_after``
-   (``core/src/worker/end_write_span.rs``), so no time lies between the end of the span and the
+   (``core/worker/src/worker/end_write_span.rs``), so no time lies between the end of the span and the
    self-stop. Claims: every worker stops with exit code 5 within the bounds of
    ``derive_l49_past_span_self_stop_window``; no held end is acknowledged in the outage; all 4
    workers are marked dead; recovery ends each cut attempt once with ``ATTEMPT_LOST_WITH_WORKER``;
@@ -92,16 +92,11 @@ from faults.tier2.app.l49_worker_instance import (
     fault_l49_payload_isolated,
 )
 from faults.tier2.harness.l49_observe import (
-    AttemptEndedRead,
-    AttemptEndedReadFailed,
-    CutEndsAllRead,
-    CutEndsNotYetRead,
     HeldEndRead,
     L49WindowMarks,
     ParentMemoryLog,
     ParentMemoryLogRead,
     ParentMemoryLogReadFailed,
-    SpanEventsPoller,
     SpanEventsRead,
     SpanEventsReadFailed,
     WorkerParentPid,
@@ -109,15 +104,10 @@ from faults.tier2.harness.l49_observe import (
     WorkerSampleTracker,
     attempt_recorder,
     claimed_parent_memory,
-    cut_end_entries,
-    cut_end_row,
-    cut_ends,
-    cut_ends_read_state,
     final_sample,
     lost_held_end_entry,
     lost_held_ends,
     parent_memory_diag,
-    read_attempt_ended_events,
     read_parent_memory_log,
     read_span_ended_events,
     release_waves_when_held,
@@ -134,48 +124,27 @@ from faults.tier2.harness.replication import (
 )
 from faults.tier2.harness.verdicts import (
     L49_BYTES_VARIANT_ENDS_PER_WORKER,
-    L49_REPOINT_BOUND_S,
-    L49AboveBudgetObservation,
-    L49CutEnd,
-    L49CutEndRow,
-    L49CutEnds,
-    L49CutEndsRead,
-    L49CutNotRepointed,
-    L49CutWindow,
     L49FailoverFacts,
     L49HeldBoundExceededObservation,
-    L49OversizedEnd,
-    L49PastSpanLayout,
-    L49PastSpanObservation,
     L49PastSpanSelfStopObservation,
     L49PastSpanWorkerStop,
     L49ShortFailoverObservation,
-    L49SpanEndedEvent,
-    L49SpanEventsNotRead,
-    L49SpanStartsNotRead,
     L49Variant,
-    L49WorkerEnd,
     L49WorkerObservation,
-    OversizedSendProof,
     Tier2VerdictReason,
     WireTapSummary,
     WorkerLifecycle,
-    decide_l49_above_budget_verdict,
     decide_l49_held_bound_exceeded_verdict,
     decide_l49_past_span_self_stop_verdict,
-    decide_l49_past_span_verdict,
     decide_l49_short_failover_verdict,
     derive_l49_bounds,
     derive_l49_past_span_self_stop_window,
     is_primary_fence_intact,
     l49_parent_memory_bounds,
-    l49_past_span_applicable,
-    l49_past_span_waves,
     l49_release_waves,
     l49_variant_shape,
     l49_worker_memory_limit_bytes,
     lost_attempt_end_wait_s,
-    prove_oversized_send,
 )
 from faults.tier2.harness.wire_tap import (
     L49WorkerMetricsSnapshot,
@@ -476,111 +445,6 @@ def _attempt_ended_path(tier2_env: Tier2FaultEnv) -> Path:
     return tier2_env.shared_dir / EVENTS_DIR_NAME / L49_ATTEMPT_ENDED_EVENTS_FILE
 
 
-def _cut_window_diag(cut: L49CutWindow | L49CutNotRepointed) -> dict[str, Any]:
-    """The ``report.json`` entry of the main-pool cut of ``L49-past-span``."""
-    match cut:
-        case L49CutWindow():
-            return {
-                'cut_start_wall': cut.cut_start_wall,
-                'repoint_start_wall': cut.repoint_start_wall,
-                'repoint_end_wall': cut.repoint_end_wall,
-                'actual_pgbouncer_outage_s': round(cut.outage_s, 3),
-            }
-        case L49CutNotRepointed():
-            return {'repointed': False}
-
-
-async def _wait_cut_ends_returning(
-    tier2_env: Tier2FaultEnv,
-    run_id: str,
-    targets: list[tuple[UUID, str, str]],
-    *,
-    deadline_mono: float,
-    bound_s: float,
-) -> dict[str, float]:
-    """Wait until every cut end has its ``_returning.json`` marker (wall time the body returned).
-
-    In 0.9.0, ``AttemptEnded`` telemetry events are removed; ``ops.on_notice`` fires only after
-    commit (so never while ``worker-pg`` is cut). The returning marker gives the exact wall time
-    each cut end finished and entered the worker end path.
-    """
-    seen: dict[str, float] = {}
-    while len(seen) < len(targets):
-        for tid, case_id, _ in targets:
-            tid_s = str(tid)
-            if tid_s in seen:
-                continue
-            path = tier2_env.marker_path(run_id, f'{case_id}_returning.json')
-            if path.exists():
-                try:
-                    data = json.loads(path.read_text(encoding='utf-8'))
-                    ts_wall = data.get('ts_wall') if isinstance(data, dict) else None
-                    if isinstance(ts_wall, (int, float)) and not isinstance(ts_wall, bool):
-                        seen[tid_s] = float(ts_wall)
-                except (OSError, json.JSONDecodeError):
-                    pass
-        if len(seen) >= len(targets):
-            return seen
-        if time.monotonic() >= deadline_mono:
-            not_read = [str(tid) for tid, _, _ in targets if str(tid) not in seen]
-            raise _L49ObservationError(
-                f'{len(not_read)} cut ends not returned {bound_s:g}s after the cut start (beat read bound): '
-                f'{not_read}',
-            )
-        await asyncio.sleep(SAMPLE_POLL_S)
-    return seen
-
-
-def _cut_ends_from_090_sources(
-    reads: list[HeldEndRead],
-    returning_walls: dict[str, float],
-    final_snaps: dict[str, tuple[L49WorkerMetricsSnapshot | None, int]],
-) -> L49CutEndsRead:
-    """Build ``L49CutEndsRead`` from 0.9.0 ``_returning.json`` markers and end-path span metrics."""
-    missing_starts = [read.task_id for read in reads if read.task_id not in returning_walls]
-    if missing_starts:
-        return L49SpanStartsNotRead(
-            cause=f'no returning marker for {len(missing_starts)} cut ends: {missing_starts}',
-        )
-    missing_snaps = [svc for svc, (snap, _) in final_snaps.items() if snap is None]
-    if missing_snaps:
-        return L49SpanEventsNotRead(cause=f'missing final /metrics scrape for {missing_snaps}')
-    ends: list[L49CutEnd] = []
-    for read in reads:
-        row = cut_end_row(read)
-        # In 0.9.0 there is no per-task AttemptRecordEndWriteSpanEnded event;
-        # SPAN_ENDED_METRIC checks exact equality between recovered cut ends
-        # and perennial_end_path_span_ended_total delta per worker.
-        span_event = (
-            L49SpanEndedEvent.ROW_UNCHANGED
-            if row is L49CutEndRow.RECOVERED_WORKER_CRASHED
-            else L49SpanEndedEvent.NOT_EMITTED
-        )
-        ends.append(
-            L49CutEnd(
-                task_id=read.task_id,
-                service=read.service,
-                span_start_wall=returning_walls[read.task_id],
-                span_event=span_event,
-                row=row,
-            ),
-        )
-    return L49CutEnds(ends=tuple(ends))
-
-
-def _past_span_layout_diag(layout: L49PastSpanLayout) -> dict[str, float]:
-    """The ``report.json`` entry of the derived timeline of ``L49-past-span``, in seconds after the cut start."""
-    return {
-        'return_allowance_s': layout.return_allowance_s,
-        'beat_read_bound_s': layout.beat_read_bound_s,
-        'wave_two_read_by_s': layout.wave_two_read_by_s,
-        'read_budget_s': layout.read_budget_s,
-        'wave_two_release_s': layout.wave_two_release_s,
-        'outage_s': layout.outage_s,
-        'session_restore_s': layout.session_restore_s,
-    }
-
-
 @dataclass(frozen=True, slots=True)
 class _HeldPeak:
     """The largest sum of held ends over the workers in one scrape round, and the failed scrapes."""
@@ -608,39 +472,6 @@ async def _sample_held_peak(stop: asyncio.Event) -> _HeldPeak:
 
 async def _sleep_until(target_mono: float) -> None:
     await asyncio.sleep(max(0.0, target_mono - time.monotonic()))
-
-
-async def _wait_cut_ends_read(
-    tier2_env: Tier2FaultEnv,
-    task_ids: tuple[str, ...],
-    *,
-    deadline_mono: float,
-    bound_s: float,
-) -> None:
-    """Wait until every cut end has an ``AttemptEnded`` event: its worker read the end.
-
-    Raises ``_L49ObservationError`` (INCONCLUSIVE) when the event file does not read, or when an
-    end is not read by ``deadline_mono``. A read after the beat read bound can let the beat
-    watchdog stop its worker: the timeline of the row did not hold, which is not a product defect.
-    """
-    path = _attempt_ended_path(tier2_env)
-    tracked = frozenset(task_ids)
-    while True:
-        match read_attempt_ended_events(path, tracked):
-            case AttemptEndedReadFailed(cause=cause):
-                raise _L49ObservationError(f'AttemptEnded events: {cause}')
-            case AttemptEndedRead() as read:
-                state = cut_ends_read_state(read, task_ids)
-        match state:
-            case CutEndsAllRead():
-                return
-            case CutEndsNotYetRead(task_ids=not_read) if time.monotonic() >= deadline_mono:
-                raise _L49ObservationError(
-                    f'{len(not_read)} cut ends not read {bound_s:g}s after the cut start (beat read bound): '
-                    f'{list(not_read)}',
-                )
-            case CutEndsNotYetRead():
-                await asyncio.sleep(SAMPLE_POLL_S)
 
 
 def _lost_held_ends_diag(tier2_env: Tier2FaultEnv, reads: list[HeldEndRead]) -> dict[str, Any]:

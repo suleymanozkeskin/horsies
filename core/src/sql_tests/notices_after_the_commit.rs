@@ -14,7 +14,7 @@ use std::time::Duration;
 use tokio_postgres::types::ToSql;
 
 use super::harness::{describe, BaselineDatabase, Session};
-use crate::test_support::commit_waits;
+use perennial_core_store::test_support::commit_waits;
 
 /// The signature of each function of the schema whose source calls
 /// `pg_notify`.

@@ -26,19 +26,19 @@ use uuid::Uuid;
 
 use super::harness::{finishes_without_waiting, wait_until_blocked_by, Holder, LockWait};
 use super::task_support::{end_row, plain_item, register_built_in_codes, sent};
-use crate::broker::claims::{
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::DeadlineScope;
+use perennial_core_store::broker::claims::{
     claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
 };
-use crate::broker::core_rows::StatementLog;
-use crate::broker::expiry_and_orphans::{run_deadline_pass, run_lease_expiry_pass};
-use crate::broker::queue_pauses::{
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::expiry_and_orphans::{run_deadline_pass, run_lease_expiry_pass};
+use perennial_core_store::broker::queue_pauses::{
     pause_queue, resume_queue, QueuePauseOutcome, QueuePauseRequest, QueueResumeOutcome,
     QueueResumeRequest,
 };
-use crate::broker::registries::ExecutionMode;
-use crate::core::history::enqueue::TaskSendDeadline;
-use crate::core::task::DeadlineScope;
-use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::history::enqueue::TaskSendDeadline;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// The queue of the plain task of the fixture.
 const QUEUE: &str = "default";
@@ -87,7 +87,8 @@ async fn claim(
     let request = ClaimAttemptsRequest {
         worker_id: fx.ids.worker_id,
         routes: vec![*route],
-        limit: crate::broker::claims::ClaimLimit::try_from(limit).expect("positive claim limit"),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::try_from(limit)
+            .expect("positive claim limit"),
         lease,
         skipped_task_name_ids: SkippedTaskNameIds::none(),
         runs_held_by_worker: Vec::new(),
@@ -167,7 +168,7 @@ async fn gate_on_command_row(fx: &TaskSendFixture, pause: &QueuePauseRequest) ->
 async fn a_claim_beside_a_pause_in_flight_claims_without_waiting_and_a_claim_after_its_commit_claims_none(
 ) {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let route = route(&fx, &observer).await;
     let before = waiting(&fx, WAITING).await;
     let pause = pause_request(&fx).await;
@@ -204,7 +205,7 @@ async fn a_claim_beside_a_pause_in_flight_claims_without_waiting_and_a_claim_aft
 async fn a_lease_that_expires_during_a_pause_returns_its_attempt_and_the_resume_claims_the_oldest_first(
 ) {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let route = route(&fx, &observer).await;
     let runs = waiting(&fx, WAITING).await;
     let leased = claim(&fx, &route, 2, SHORT_LEASE).await;
@@ -214,7 +215,7 @@ async fn a_lease_that_expires_during_a_pause_returns_its_attempt_and_the_resume_
     let returned = run_lease_expiry_pass(
         &fx.core,
         StatementLog::Off,
-        crate::broker::expiry_and_orphans::PassBatchSize::try_from(PASS_BATCH)
+        perennial_core_model::core::config::bounded::PassBatchSize::try_from(PASS_BATCH)
             .expect("positive batch"),
     )
     .await
@@ -246,7 +247,7 @@ async fn expired(fx: &TaskSendFixture, tag: &str) -> Uuid {
 async fn a_deadline_pass_whose_snapshot_is_older_than_a_pause_commit_ends_with_the_unpaused_code_and_a_later_pass_with_the_paused_one(
 ) {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     register_built_in_codes(&observer).await;
     let first = expired(&fx, "first").await;
     let gate = Holder::connect(fx.pool.url()).await;
@@ -261,7 +262,7 @@ async fn a_deadline_pass_whose_snapshot_is_older_than_a_pause_commit_ends_with_t
         run_deadline_pass(
             &fx.core,
             StatementLog::Off,
-            crate::broker::expiry_and_orphans::PassBatchSize::try_from(PASS_BATCH)
+            perennial_core_model::core::config::bounded::PassBatchSize::try_from(PASS_BATCH)
                 .expect("positive batch"),
         ),
         async {
@@ -280,7 +281,7 @@ async fn a_deadline_pass_whose_snapshot_is_older_than_a_pause_commit_ends_with_t
     let report = run_deadline_pass(
         &fx.core,
         StatementLog::Off,
-        crate::broker::expiry_and_orphans::PassBatchSize::try_from(PASS_BATCH)
+        perennial_core_model::core::config::bounded::PassBatchSize::try_from(PASS_BATCH)
             .expect("positive batch"),
     )
     .await

@@ -1,24 +1,22 @@
 """Fault Rows L1-refuse, L1-blackhole, L1-pause, L1-modes, L1-lock: DB outage/lock during task finalize.
 
-Calibrated under ``default-bounds`` (``database_outage_tolerance=tolerate(60s, 256 MiB)``,
-``fail_closed_window=150s``, ``regain_bound=95s``). One independent verdict per matrix cell
+Calibrated under ``default-bounds`` (``self_stop_after=150s``, so a worker lives through 120s). One independent verdict per matrix cell
 of the promise ``L4`` so no cell colors another:
 
 - ``L1-refuse`` (``L4/refuse``): Toxiproxy ``enabled=False`` on
   ``worker-pg`` and ``worker-session-pg`` for ``ISOLATED`` tasks across 2s (control below
-  the old 3.5s retry span), 5s, and a long refusal (``refuse_long_outage_s``: 30s inside
-  the 60s declared tolerance on ``default-bounds``, 6s inside the 8s tolerance on ``fast``)
+  the old 3.5s retry span), 5s, and a long refusal (``long_outage_s``: 30s on
+  ``default-bounds`` and 18s on ``fast``, below the outage that a worker lives through)
   proving survival past the old 3.5s span; proves both ``fault_worker`` and
   ``fault_worker_session`` backends connected before outage, dropped to 0 after disable,
   and still 0 before restore.
 - ``L1-blackhole`` (``L4/blackhole``): Toxiproxy ``timeout=0`` silent
-  packet drop on ``worker-pg`` and ``worker-session-pg`` for ``ISOLATED`` (30s = 20s child
-  ``FINALIZING_MARKER_END`` + 10s parent held-end window); proves both ``fault_worker`` and
+  packet drop on ``worker-pg`` and ``worker-session-pg`` for ``ISOLATED``
+  (``long_outage_s``); proves both ``fault_worker`` and
   ``fault_worker_session`` backends remain open in ``pg_stat_activity`` right before restore
   (distinguishing blackhole from refuse) and ``perennial_finalize_held_ends >= 1`` during the outage.
 - ``L1-pause`` (``L4/pause``): ``docker pause postgres`` (frozen server,
-  live TCP sockets) for ``ISOLATED`` (30s = 20s child ``FINALIZING_MARKER_END`` + 10s parent
-  held-end window); proves finalize survival only (statement-deadline enforcement is verified
+  live TCP sockets) for ``ISOLATED`` (``long_outage_s``); proves finalize survival only (statement-deadline enforcement is verified
   separately), with two closed-result database protocol probes
   (``PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT``) taken after returning markers and before
   unpause, and ``perennial_finalize_held_ends >= 1`` during the pause.
@@ -51,9 +49,8 @@ from __future__ import annotations
 import asyncio
 import http.client
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any, Final, assert_never
 
 import psycopg
@@ -76,14 +73,11 @@ from faults.tier1.harness.compat_api import (
 
 from faults.tier1.app import instance
 from faults.tier1.app.config import (
-    FINALIZING_MARKER_BOUND_MS,
-    FINALIZING_MARKER_END_S,
-    LIVENESS_PROBE_INTERVAL_MS,
+    END_SEND_LONGEST_WAIT_MS,
     WORST_END_AFTER_DEADLINE_MS,
     ProfileTiming,
 )
 from faults.tier1.app.instance import (
-    END_WRITE_SPAN_ENDED_EVENTS_FILE,
     EVENTS_DIR_NAME,
     fault_echo,
     fault_l1_batch_finalize,
@@ -93,7 +87,6 @@ from faults.tier1.app.instance import (
 )
 from faults.tier1.harness.db import (
     PostgresProbeResult,
-    TableLockWaiter,
     fetch_pg_clock_epoch,
     has_granted_table_lock,
     list_app_backend_pids,
@@ -123,13 +116,11 @@ from faults.tier1.harness.public_api import (
 from faults.tier1.harness.report import RowRecord, Verdict
 from faults.tier1.harness.verdicts import (
     L1FaultMode,
-    L1LockObservation,
     L1Observation,
     L1SubcaseObservation,
     TaskExecutionKind,
     _evaluate_l01_subcase,
     attempt_recorded_by_kind,
-    decide_l01_lock_verdict,
     decide_l01_verdict,
     execution_mode_matches_marker,
 )
@@ -143,15 +134,7 @@ from faults.tier1.tests.conftest import (
 # Previous end-write retry span before EndWriteSpan; outages > OLD_RETRY_SPAN_S
 # prove the prior defect is fixed, while <= OLD_RETRY_SPAN_S (2s) are controls.
 OLD_RETRY_SPAN_S: Final = 3.5
-# Core child finalizing marker bounds imported from faults/tier1/app/config.py
-# (pinned against core/src/broker/child_writes.rs in test_rubric_and_invariants.py).
-# Under silent blackhole / frozen server, the child waits inside mark_finalizing for up to
-# FINALIZING_MARKER_END_S before handing the result frame to the parent; adding
-# POST_MARKER_OUTAGE_S (10s) guarantees the parent holds and retries the end past OLD_RETRY_SPAN_S.
-FINALIZING_MARKER_BOUND_S: Final = FINALIZING_MARKER_BOUND_MS / 1_000.0
 CANCELLED_WRITE_END_S: Final = WORST_END_AFTER_DEADLINE_MS / 1_000.0
-POST_MARKER_OUTAGE_S: Final = 10.0
-SILENT_OUTAGE_S: Final = FINALIZING_MARKER_END_S + POST_MARKER_OUTAGE_S
 
 HOLD_TIMEOUT_MIN_S: Final = 60.0
 HOLD_TIMEOUT_MARGIN_S: Final = 45.0
@@ -161,13 +144,13 @@ OUTAGE_POLL_INTERVAL_S: Final = 0.25
 OUTAGE_EFFECTIVE_TOLERANCE_S: Final = 0.25
 OUTAGE_NOMINAL_OVERFLOW_MAX_S: Final = 5.0
 OUTAGE_TOLERANCE_MARGIN_S: Final = 1.0
-# The long refuse sub-case: its calibrated outage on default-bounds, shortened on a profile
-# whose declared tolerance cannot hold it with OUTAGE_TOLERANCE_MARGIN_S (the verdict margin)
-# and REFUSE_LONG_TOLERANCE_HEADROOM_S.
-REFUSE_LONG_CALIBRATED_OUTAGE_S: Final = 30.0
-# Covers the refusal before the task's return marker and the overshoot of the outage poll
-# past its deadline, which the worker sees as outage on top of the sub-case outage.
-REFUSE_LONG_TOLERANCE_HEADROOM_S: Final = 1.0
+# The long outage of the refuse, blackhole and pause sub-cases: the calibrated one, or the longest that a worker of the
+# profile lives through, less the verdict margin and LONG_OUTAGE_HEADROOM_S. The parent holds the ends all that time: an
+# end is held before its first write, and the child does no database step after its body.
+LONG_CALIBRATED_OUTAGE_S: Final = 30.0
+# What the worker sees as outage on top of the sub-case outage: the two probes of a paused server (PAUSE_PROBE_WALL_TIMEOUT_S
+# each), and 1 s for the fault before the return marker of the task and for the overshoot of the outage poll.
+LONG_OUTAGE_HEADROOM_S: Final = 5.0
 REFUSE_CONTROL_OUTAGE_S: Final = 2.0
 REFUSE_PAST_OLD_SPAN_OUTAGE_S: Final = 5.0
 DB_CLOCK_SKEW_S: Final = 0.5
@@ -199,53 +182,8 @@ ROW_CLEANUP_APP_NAMES: Final[tuple[str, ...]] = (
 L1_LOCK_HOLDER_APP_NAME: Final = 'fault_l1_lock_holder'
 L1_LOCK_ACQUIRE_TIMEOUT_MS: Final = 10_000
 L1_LOCK_HOLD_S: Final = 5.0
-# Lower slack for record_duration / held-1->0 comparison: allows up to 2x OUTAGE_POLL_INTERVAL_S
-# (0.25s) monotonic scheduling quantization when comparing against held_span_s.
-L1_LOCK_SPAN_LOWER_SLACK_S: Final = 0.5
-# Upper slack above held_span_s + E (WORST_END_AFTER_DEADLINE_S = 10s): covers post-cancel
-# settlement, Python event-handler dispatch/fsync, and Prometheus gauge update.
-L1_LOCK_SPAN_UPPER_SLACK_S: Final = 3.0
-# Extra polling quantization slack across both endpoints of the observed held_ends 1 -> 0 window
-# (first_held_ends_mono and held_ends_returned_zero_mono each polled every 0.25s + HTTP scrape).
-L1_LOCK_HELD_TO_ZERO_POLL_SLACK_S: Final = OUTAGE_POLL_INTERVAL_S * 4
-WORST_END_AFTER_DEADLINE_S: Final = WORST_END_AFTER_DEADLINE_MS / 1_000.0
-# Event upper-bound overshoot above held_span_s (E + upper slack = 13.0s).
-L1_LOCK_SPAN_UPPER_OVERSHOOT_S: Final = WORST_END_AFTER_DEADLINE_S + L1_LOCK_SPAN_UPPER_SLACK_S
-# Number of poll cycles held past the event upper bound so the lock unmistakably outlasts the span.
-L1_LOCK_POST_SPAN_POLL_CYCLES: Final = 8
-# Named margin added to held_span_s for the minimum lock hold duration:
-# FINALIZING_MARKER_BOUND (10s) + event upper overshoot (13s) + 8 * poll interval (2s) = 25s.
-# Keeps default-bounds floor (95 + 25 = 120s) strictly below fail_closed_window (150s).
-L1_LOCK_PAST_SPAN_MARGIN_S: Final = (
-    FINALIZING_MARKER_BOUND_S
-    + L1_LOCK_SPAN_UPPER_OVERSHOOT_S
-    + (L1_LOCK_POST_SPAN_POLL_CYCLES * OUTAGE_POLL_INTERVAL_S)
-)
-# Minimum additional hold time AFTER all three span-ended signals are observed, ensuring the lock
-# is never released one poll after the event even if mark_finalizing took longer than 10s.
-L1_LOCK_POST_EVENT_MIN_HOLD_S: Final = L1_LOCK_SPAN_UPPER_SLACK_S + (
-    L1_LOCK_POST_SPAN_POLL_CYCLES * OUTAGE_POLL_INTERVAL_S
-)
-L1_LOCK_EVENT_WAIT_MARGIN_S: Final = 15.0
-L1_LOCK_RECOVERY_EXTRA_S: Final = 45.0
-L1_LOCK_FOLLOWUP_TIMEOUT_S: Final = 30.0
-L1_LOCK_LIVEZ_SAMPLE_INTERVAL_S: Final = 1.0
-L1_LOCK_LIVEZ_COVERAGE_RATIO: Final = 0.5
-L1_LOCK_MIN_LIVEZ_SAMPLES_FLOOR: Final = 2
 L1_LOCK_METRICS_READY_TIMEOUT_S: Final = 5.0
 L1_LOCK_METRICS_READY_POLL_S: Final = 0.2
-# SQL function names of worker end-write and finalizing-marker statements on perennial_tasks
-# (pinned against core/src/ in faults/tier1/tests_unit/test_rubric_and_invariants.py).
-L1_LOCK_END_WRITE_SQL_FRAGMENTS: Final[tuple[str, ...]] = (
-    'perennial_complete_tasks_fused',
-    'perennial_complete_task_fused',
-)
-L1_LOCK_MARKER_WRITE_SQL_FRAGMENT: Final = 'perennial_mark_finalizing'
-L1_LOCK_WAIT_SQL_FRAGMENTS: Final[tuple[str, ...]] = (
-    *L1_LOCK_END_WRITE_SQL_FRAGMENTS,
-    L1_LOCK_MARKER_WRITE_SQL_FRAGMENT,
-)
-HTTP_OK_STATUS: Final = 200
 _L1_LOCK_PROBE_ERRORS: Final = (
     http.client.HTTPException,
     OSError,
@@ -260,17 +198,6 @@ class _PreFaultSetupError(RuntimeError):
 
 class _PreFaultSendError(_PreFaultSetupError):
     """Raised when sending a sub-case task fails before fault injection."""
-
-
-_L1_LOCK_OPERATIONAL_ERRORS: Final = (
-    _PreFaultSetupError,
-    MonitoringReadError,
-    psycopg.Error,
-    http.client.HTTPException,
-    OSError,
-    TimeoutError,
-    RuntimeError,
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -295,18 +222,18 @@ class _CollectedTaskOutcomes:
     never_terminal_statuses: dict[str, str]
 
 
-def refuse_long_outage_s(timing: ProfileTiming) -> float:
-    """The outage of the long refuse sub-case on ``timing``: the calibrated 30 s, or the
-    declared tolerance less the verdict margin and the headroom when that is shorter. Pure."""
+def long_outage_s(timing: ProfileTiming) -> float:
+    """The outage of the long sub-cases on ``timing``: the calibrated 30 s, or the outage that a worker
+    lives through less the verdict margin and the headroom when that is shorter. Pure."""
     return min(
-        REFUSE_LONG_CALIBRATED_OUTAGE_S,
-        timing.outage_tolerance_s - OUTAGE_TOLERANCE_MARGIN_S - REFUSE_LONG_TOLERANCE_HEADROOM_S,
+        LONG_CALIBRATED_OUTAGE_S,
+        timing.survivable_outage_s - OUTAGE_TOLERANCE_MARGIN_S - LONG_OUTAGE_HEADROOM_S,
     )
 
 
 def l1_refuse_subcases(timing: ProfileTiming) -> tuple[L1SubcaseSpec, ...]:
     """The ``L1-refuse`` sub-cases on ``timing``: the 2 s control, 5 s, and the long refusal. Pure."""
-    long_s = refuse_long_outage_s(timing)
+    long_s = long_outage_s(timing)
     return (
         L1SubcaseSpec(
             f'refuse_{REFUSE_CONTROL_OUTAGE_S:g}s',
@@ -324,13 +251,11 @@ def l1_refuse_subcases(timing: ProfileTiming) -> tuple[L1SubcaseSpec, ...]:
     )
 
 
-L1_BLACKHOLE_SUBCASES: Final[tuple[L1SubcaseSpec, ...]] = (
-    L1SubcaseSpec('blackhole_30s', L1FaultMode.BLACKHOLE, TaskExecutionKind.ISOLATED, SILENT_OUTAGE_S),
-)
+def l1_silent_subcase(timing: ProfileTiming, fault_mode: L1FaultMode) -> L1SubcaseSpec:
+    """The one sub-case of ``L1-blackhole`` and of ``L1-pause`` on ``timing``: the long outage. Pure."""
+    long_s = long_outage_s(timing)
+    return L1SubcaseSpec(f'{fault_mode.value}_{long_s:g}s', fault_mode, TaskExecutionKind.ISOLATED, long_s)
 
-L1_PAUSE_SUBCASES: Final[tuple[L1SubcaseSpec, ...]] = (
-    L1SubcaseSpec('pause_30s', L1FaultMode.PAUSE, TaskExecutionKind.ISOLATED, SILENT_OUTAGE_S),
-)
 
 L1_MODES_SUBCASES: Final[tuple[L1SubcaseSpec, ...]] = (
     L1SubcaseSpec(
@@ -374,17 +299,16 @@ L1_MODES_SUBCASES: Final[tuple[L1SubcaseSpec, ...]] = (
 )
 
 
-
 def _db_flush_upper_bound_s(env: FaultEnv, *, fault_mode: L1FaultMode) -> float:
-    """Derive max acceptable post-restore DB flush latency from core/profile constants.
+    """Derive max acceptable post-restore DB flush latency from the constants of the core and of the profile.
 
-    Core ``END_SEND_LONGEST_WAIT`` equals ``LIVENESS_PROBE_INTERVAL`` (5s); add one
+    The longest wait between two sends of an end (``END_SEND_LONGEST_WAIT_MS``), plus one
     single-host ``connect_timeout`` plus ``DB_FLUSH_MARGIN_S`` for TCP retransmit/SQL.
     Under silent blackhole or paused server, an end-write statement already in flight at
     restore can hold until ``runner_heartbeat_s`` + ``CANCELLED_WRITE_END_S`` before retry.
     """
     base = (
-        (LIVENESS_PROBE_INTERVAL_MS / 1_000.0)
+        (END_SEND_LONGEST_WAIT_MS / 1_000.0)
         + env.timing.effective_connect_timeout_s
         + DB_FLUSH_MARGIN_S
     )
@@ -1365,13 +1289,11 @@ async def _execute_l1_row(
     started = time.monotonic()
     timing = fault_env.timing
     is_default_bounds = timing.name == 'default-bounds'
-    outage_tolerance_s = timing.outage_tolerance_ms / 1_000.0
+    survivable_outage_s = timing.survivable_outage_s
     precondition_label = (
         f'Linux Docker Compose stack; profile={timing.name} '
-        f'(database_outage_tolerance=tolerate({outage_tolerance_s:g}s, '
-        f'{timing.held_results_budget_mib} MiB), '
-        f'fail_closed_window={timing.fail_closed_window_s:g}s, '
-        f'regain_bound={timing.liveness_regain_bound_s:g}s, '
+        f'(survivable_outage={survivable_outage_s:g}s, '
+        f'self_stop_after={timing.self_stop_after_s:g}s, '
         f'old_retry_span={OLD_RETRY_SPAN_S:g}s)'
     )
 
@@ -1421,7 +1343,7 @@ async def _execute_l1_row(
             obs,
             is_default_bounds=is_default_bounds,
             fail_closed_window_s=timing.fail_closed_window_s,
-            outage_tolerance_s=outage_tolerance_s,
+            survivable_outage_s=survivable_outage_s,
         )
         for obs in sub_obs
     }
@@ -1431,7 +1353,7 @@ async def _execute_l1_row(
         L1Observation(
             is_default_bounds=is_default_bounds,
             fail_closed_window_s=timing.fail_closed_window_s,
-            outage_tolerance_s=outage_tolerance_s,
+            survivable_outage_s=survivable_outage_s,
             cases=tuple(sub_obs),
             cleanup_failed=bool(cleanup_errors),
         ),
@@ -1440,7 +1362,7 @@ async def _execute_l1_row(
     summary_parts = [_format_subcase_summary(c) for c in cases]
     if not is_default_bounds:
         summary_parts.append(
-            f'[fast outage_tolerance={outage_tolerance_s:g}s / '
+            f'[fast survivable_outage={survivable_outage_s:g}s / '
             f'fail_closed_window={timing.fail_closed_window_s:g}s]',
         )
     if cleanup_errors:
@@ -1462,7 +1384,7 @@ async def _execute_l1_row(
         metrics={
             'profile': timing.name,
             'verdict_reason': decision.reason,
-            'outage_tolerance_s': outage_tolerance_s,
+            'survivable_outage_s': survivable_outage_s,
             'fail_closed_window_s': timing.fail_closed_window_s,
             'old_retry_span_s': OLD_RETRY_SPAN_S,
             'fast_fail_closed_confounded': not is_default_bounds,
@@ -1485,7 +1407,7 @@ async def _execute_l1_row(
 async def test_l01_refuse_at_finalize(fault_env: FaultEnv) -> None:
     """Fault Row L1-refuse (L4/refuse): 2s control, 5s, and the long refusal."""
     timing = fault_env.timing
-    long_s = refuse_long_outage_s(timing)
+    long_s = long_outage_s(timing)
     await _execute_l1_row(
         fault_env,
         row_id='L1-refuse',
@@ -1493,11 +1415,11 @@ async def test_l01_refuse_at_finalize(fault_env: FaultEnv) -> None:
         fault_label=(
             'Active DB connection refusal (Toxiproxy enabled=False) at ISOLATED finalize '
             f'(2s control below old 3.5s span; 5s and {long_s:g}s past old span inside '
-            f'{timing.outage_tolerance_s:g}s tolerance)'
+            f'the {timing.survivable_outage_s:g}s that a worker lives through)'
         ),
         invariant_label=(
             f'ISOLATED task results match expected values and survive 2s, 5s, and {long_s:g}s DB refusal '
-            'within outage tolerance with zero worker restarts, 1 attempt per task, and 1 terminal history row'
+            'with zero worker restarts, 1 attempt per task, and 1 terminal history row'
         ),
     )
 
@@ -1505,18 +1427,19 @@ async def test_l01_refuse_at_finalize(fault_env: FaultEnv) -> None:
 @pytest.mark.fault_row('L1-blackhole')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l01_blackhole_at_finalize(fault_env: FaultEnv) -> None:
-    """Fault Row L1-blackhole (L4/blackhole): 30s silent packet drop."""
+    """Fault Row L1-blackhole (L4/blackhole): a long silent packet drop."""
+    long_s = long_outage_s(fault_env.timing)
     await _execute_l1_row(
         fault_env,
         row_id='L1-blackhole',
-        specs=L1_BLACKHOLE_SUBCASES,
+        specs=(l1_silent_subcase(fault_env.timing, L1FaultMode.BLACKHOLE),),
         fault_label=(
             'Silent network blackhole (Toxiproxy timeout=0, open worker backends preserved) '
-            'at ISOLATED finalize (30s = 20s child marker end + 10s held-end window)'
+            f'at ISOLATED finalize for {long_s:g}s'
         ),
         invariant_label=(
-            'ISOLATED task result matches expected value and survives 30s silent blackhole '
-            '(past 20s child finalizing marker bound and old 3.5s span) with held_ends >= 1, '
+            f'ISOLATED task result matches expected value and survives {long_s:g}s silent blackhole '
+            '(past the old 3.5s span) with held_ends >= 1, '
             'zero worker restarts, 1 attempt, and 1 terminal history row'
         ),
     )
@@ -1525,18 +1448,19 @@ async def test_l01_blackhole_at_finalize(fault_env: FaultEnv) -> None:
 @pytest.mark.fault_row('L1-pause')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l01_pause_at_finalize(fault_env: FaultEnv) -> None:
-    """Fault Row L1-pause (L4/pause): 30s frozen PostgreSQL container."""
+    """Fault Row L1-pause (L4/pause): a long pause of the PostgreSQL container."""
+    long_s = long_outage_s(fault_env.timing)
     await _execute_l1_row(
         fault_env,
         row_id='L1-pause',
-        specs=L1_PAUSE_SUBCASES,
+        specs=(l1_silent_subcase(fault_env.timing, L1FaultMode.PAUSE),),
         fault_label=(
             'Frozen PostgreSQL server (docker pause postgres, live TCP sockets) '
-            'at ISOLATED finalize (30s = 20s child marker end + 10s held-end window; finalize survival only)'
+            f'at ISOLATED finalize for {long_s:g}s (finalize survival only)'
         ),
         invariant_label=(
-            'ISOLATED task result matches expected value and survives 30s PostgreSQL pause '
-            '(past 20s child finalizing marker bound and old 3.5s span) with held_ends >= 1, '
+            f'ISOLATED task result matches expected value and survives {long_s:g}s PostgreSQL pause '
+            '(past the old 3.5s span) with held_ends >= 1, '
             'zero worker restarts, 1 attempt, and 1 terminal history row '
             '(statement-deadline enforcement is checked separately)'
         ),
@@ -1582,166 +1506,6 @@ def _extract_error_code_str(task_err: TaskError[Any]) -> str | None:
     return str(code)
 
 
-async def _wait_single_task_read_bounded(
-    handle: TaskHandle[Any, Any],
-    *,
-    timeout_s: float,
-) -> tuple[ReadResult[Any, TaskError[Any]] | None, TaskDetail | None, bool]:
-    deadline = time.monotonic() + timeout_s
-    last_read: ReadResult[Any, TaskError[Any]] | None = None
-    while True:
-        remaining_s = deadline - time.monotonic()
-        if remaining_s <= 0.0:
-            detail = await read_task_detail(instance.app, handle.task_id)
-            if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
-                return last_read, detail, False
-            return last_read, detail, True
-        wait_ms = min(RESULT_WAIT_SLICE_MAX_MS, max(MIN_WAIT_SLICE_MS, int(remaining_s * 1_000)))
-        read = await handle.get_async(wait_ms=wait_ms)
-        last_read = read
-        match read:
-            case Ok():
-                detail = await read_task_detail(instance.app, handle.task_id)
-                return read, detail, False
-            case Err(err_value=ReadWaitTimeout()):
-                detail = await read_task_detail(instance.app, handle.task_id)
-                if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
-                    return read, detail, False
-            case Err(err_value=ReadDatabaseError()):
-                await asyncio.sleep(
-                    min(TRANSIENT_READ_RETRY_S, max(0.0, deadline - time.monotonic())),
-                )
-            case Err():
-                detail = await read_task_detail(instance.app, handle.task_id)
-                if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
-                    return read, detail, False
-                return read, detail, True
-
-
-@dataclass(frozen=True, slots=True)
-class _L1LockBounds:
-    held_span_s: float
-    min_lock_held_s: float
-    span_lower_s: float
-    span_upper_s: float
-    held_1_to_0_lower_s: float
-    held_1_to_0_upper_s: float
-    lock_poll_ceiling_s: float
-    recovery_upper_bound_s: float
-    min_livez_head_samples: int
-    min_livez_before_event: int
-    min_livez_after_event: int
-
-
-def _compute_min_livez_samples(
-    window_s: float,
-    *,
-    interval_s: float = L1_LOCK_LIVEZ_SAMPLE_INTERVAL_S,
-) -> int:
-    """Derive minimum ``/livez`` sample count from ``window_s`` and ``interval_s``. Pure."""
-    if interval_s <= 0.0:
-        raise ValueError(f'interval_s must be > 0, got {interval_s}')
-    return max(
-        L1_LOCK_MIN_LIVEZ_SAMPLES_FLOOR,
-        int((max(0.0, window_s) / interval_s) * L1_LOCK_LIVEZ_COVERAGE_RATIO),
-    )
-
-
-def _compute_l1_lock_bounds(timing: ProfileTiming) -> _L1LockBounds:
-    """Derive all L1-lock hold, event, held-1->0, recovery, and probe bounds from profile constants. Pure."""
-    held_span_s = timing.held_span_s
-    min_lock_held_s = round(held_span_s + L1_LOCK_PAST_SPAN_MARGIN_S, 3)
-    span_lower_s = round(max(0.0, held_span_s - L1_LOCK_SPAN_LOWER_SLACK_S), 3)
-    span_upper_s = round(held_span_s + L1_LOCK_SPAN_UPPER_OVERSHOOT_S, 3)
-    held_1_to_0_lower_s = round(
-        max(0.0, held_span_s - L1_LOCK_SPAN_LOWER_SLACK_S - L1_LOCK_HELD_TO_ZERO_POLL_SLACK_S),
-        3,
-    )
-    held_1_to_0_upper_s = round(span_upper_s + L1_LOCK_HELD_TO_ZERO_POLL_SLACK_S, 3)
-    lock_poll_ceiling_s = round(
-        max(min_lock_held_s, FINALIZING_MARKER_END_S + span_upper_s)
-        + L1_LOCK_EVENT_WAIT_MARGIN_S,
-        3,
-    )
-    recovery_upper_bound_s = round(
-        timing.running_stale_s + timing.check_interval_s + L1_LOCK_RECOVERY_EXTRA_S,
-        3,
-    )
-    return _L1LockBounds(
-        held_span_s=held_span_s,
-        min_lock_held_s=min_lock_held_s,
-        span_lower_s=span_lower_s,
-        span_upper_s=span_upper_s,
-        held_1_to_0_lower_s=held_1_to_0_lower_s,
-        held_1_to_0_upper_s=held_1_to_0_upper_s,
-        lock_poll_ceiling_s=lock_poll_ceiling_s,
-        recovery_upper_bound_s=recovery_upper_bound_s,
-        min_livez_head_samples=_compute_min_livez_samples(min_lock_held_s),
-        min_livez_before_event=_compute_min_livez_samples(held_span_s),
-        min_livez_after_event=_compute_min_livez_samples(L1_LOCK_POST_EVENT_MIN_HOLD_S),
-    )
-
-
-def _should_end_l1_lock_hold(
-    *,
-    lock_elapsed_s: float,
-    min_lock_held_s: float,
-    all_span_signals_seen: bool,
-    post_event_elapsed_s: float | None,
-    post_event_min_hold_s: float = L1_LOCK_POST_EVENT_MIN_HOLD_S,
-) -> bool:
-    """Return whether the L1-lock poll loop has satisfied span signals and named hold margins. Pure."""
-    return (
-        all_span_signals_seen
-        and lock_elapsed_s >= min_lock_held_s
-        and post_event_elapsed_s is not None
-        and post_event_elapsed_s >= post_event_min_hold_s
-    )
-
-
-def _classify_l1_lock_waiters(
-    waiters: Sequence[TableLockWaiter],
-) -> tuple[str | None, float | None, bool]:
-    """Identify end-write and finalizing-marker lock waiters from ``pg_stat_activity.query``. Pure."""
-    matched_end_stmt: str | None = None
-    end_wait_pg_epoch: float | None = None
-    marker_blocked = False
-    for waiter in waiters:
-        q_lower = waiter.query.lower()
-        if L1_LOCK_MARKER_WRITE_SQL_FRAGMENT in q_lower:
-            marker_blocked = True
-        if matched_end_stmt is None:
-            for frag in L1_LOCK_END_WRITE_SQL_FRAGMENTS:
-                if frag in q_lower:
-                    matched_end_stmt = frag
-                    end_wait_pg_epoch = (
-                        waiter.query_start_epoch
-                        if waiter.query_start_epoch is not None
-                        else waiter.pg_clock_epoch
-                    )
-                    break
-    return matched_end_stmt, end_wait_pg_epoch, marker_blocked
-
-
-def _parse_iso_epoch(raw: object) -> float | None:
-    """Parse an ISO-8601 timestamp string into a UTC epoch float, or ``None``. Pure."""
-    if not isinstance(raw, str) or not raw:
-        return None
-    normalized = raw[:-1] + '+00:00' if raw.endswith('Z') else raw
-    try:
-        return datetime.fromisoformat(normalized).timestamp()
-    except ValueError:
-        return None
-
-
-def _sample_livez_ok(metrics_client: WorkerMetricsClient) -> bool:
-    """Query public ``/livez`` once and return whether HTTP 200 was answered."""
-    try:
-        return metrics_client.get_livez().status == HTTP_OK_STATUS
-    except _L1_LOCK_PROBE_ERRORS:
-        return False
-
-
 async def _wait_metrics_text_ready(
     metrics_client: WorkerMetricsClient,
     *,
@@ -1761,134 +1525,6 @@ async def _wait_metrics_text_ready(
                     f'{label} /metrics not ready within {timeout_s}s: {last_err}',
                 ) from exc
             await asyncio.sleep(L1_LOCK_METRICS_READY_POLL_S)
-
-
-@dataclass(frozen=True, slots=True)
-class _TailRecoveryRead:
-    read: ReadResult[Any, TaskError[Any]] | None
-    detail: TaskDetail | None
-    timed_out: bool
-    elapsed_s: float
-    worker_running_throughout: bool
-    worker_exit_code: int | None
-    livez_attempts: int
-    livez_ok: int
-
-
-async def _wait_single_task_read_with_livez(
-    fault_env: FaultEnv,
-    handle: TaskHandle[Any, Any],
-    *,
-    metrics_client: WorkerMetricsClient,
-    timeout_s: float,
-) -> _TailRecoveryRead:
-    """Wait for terminal recovery while sampling worker container state and ``/livez``."""
-    t_start = time.monotonic()
-    deadline = t_start + timeout_s
-    slice_ms = max(MIN_WAIT_SLICE_MS, int(L1_LOCK_LIVEZ_SAMPLE_INTERVAL_S * 1_000))
-    last_read: ReadResult[Any, TaskError[Any]] | None = None
-    worker_running_throughout = True
-    worker_exit_code: int | None = None
-    livez_attempts = 0
-    livez_ok = 0
-    last_sample_mono = -1.0
-
-    async def _sample_tail() -> None:
-        nonlocal worker_running_throughout, worker_exit_code
-        nonlocal livez_attempts, livez_ok, last_sample_mono
-        st = fault_env.docker.inspect('worker')
-        if not st.running and worker_running_throughout:
-            worker_running_throughout = False
-            worker_exit_code = st.exit_code
-        ok = await asyncio.to_thread(_sample_livez_ok, metrics_client)
-        livez_attempts += 1
-        if ok:
-            livez_ok += 1
-        last_sample_mono = time.monotonic()
-
-    # Immediate sample right at unlock (tail start).
-    await _sample_tail()
-
-    while True:
-        remaining_s = deadline - time.monotonic()
-        if remaining_s <= 0.0:
-            detail = await read_task_detail(instance.app, handle.task_id)
-            await _sample_tail()
-            elapsed_s = round(time.monotonic() - t_start, 3)
-            if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
-                return _TailRecoveryRead(
-                    read=last_read,
-                    detail=detail,
-                    timed_out=False,
-                    elapsed_s=elapsed_s,
-                    worker_running_throughout=worker_running_throughout,
-                    worker_exit_code=worker_exit_code,
-                    livez_attempts=livez_attempts,
-                    livez_ok=livez_ok,
-                )
-            return _TailRecoveryRead(
-                read=last_read,
-                detail=detail,
-                timed_out=True,
-                elapsed_s=elapsed_s,
-                worker_running_throughout=worker_running_throughout,
-                worker_exit_code=worker_exit_code,
-                livez_attempts=livez_attempts,
-                livez_ok=livez_ok,
-            )
-
-        wait_ms = min(slice_ms, max(MIN_WAIT_SLICE_MS, int(remaining_s * 1_000)))
-        read = await handle.get_async(wait_ms=wait_ms)
-        last_read = read
-
-        match read:
-            case Ok():
-                detail = await read_task_detail(instance.app, handle.task_id)
-                await _sample_tail()
-                return _TailRecoveryRead(
-                    read=read,
-                    detail=detail,
-                    timed_out=False,
-                    elapsed_s=round(time.monotonic() - t_start, 3),
-                    worker_running_throughout=worker_running_throughout,
-                    worker_exit_code=worker_exit_code,
-                    livez_attempts=livez_attempts,
-                    livez_ok=livez_ok,
-                )
-            case Err(err_value=ReadWaitTimeout()):
-                await _sample_tail()
-                detail = await read_task_detail(instance.app, handle.task_id)
-                if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
-                    return _TailRecoveryRead(
-                        read=read,
-                        detail=detail,
-                        timed_out=False,
-                        elapsed_s=round(time.monotonic() - t_start, 3),
-                        worker_running_throughout=worker_running_throughout,
-                        worker_exit_code=worker_exit_code,
-                        livez_attempts=livez_attempts,
-                        livez_ok=livez_ok,
-                    )
-            case Err(err_value=ReadDatabaseError()):
-                if (time.monotonic() - last_sample_mono) >= L1_LOCK_LIVEZ_SAMPLE_INTERVAL_S:
-                    await _sample_tail()
-                await asyncio.sleep(
-                    min(TRANSIENT_READ_RETRY_S, max(0.0, deadline - time.monotonic())),
-                )
-            case Err():
-                detail = await read_task_detail(instance.app, handle.task_id)
-                await _sample_tail()
-                is_terminal = detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES
-                return _TailRecoveryRead(
-                    read=read,
-                    detail=detail,
-                    timed_out=not is_terminal,
-                    elapsed_s=round(time.monotonic() - t_start, 3),
-                    worker_running_throughout=worker_running_throughout,
-                    worker_exit_code=worker_exit_code,
-                    livez_attempts=livez_attempts,
-                    livez_ok=livez_ok,
-                )
 
 
 @pytest.mark.fault_row('L1-lock')
@@ -1932,7 +1568,7 @@ async def test_l01_lock_past_span_at_finalize(fault_env: FaultEnv) -> None:
     )
     precondition_label = (
         f'Linux Docker Compose stack; profile={timing.name} '
-        f'(lock_hold={hold_s:g}s < EndWriteSpan={timing.held_span_s:g}s)'
+        f'(lock_hold={hold_s:g}s < held_span={timing.held_span_s:g}s)'
     )
 
     fault_env.clear_fault_injected()

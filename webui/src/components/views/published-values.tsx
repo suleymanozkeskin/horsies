@@ -21,6 +21,11 @@ function hiddenValue(value: Exclude<ShownValue, { kind: 'shown' }>): { words: st
         words: 'erased',
         why: 'The encryption key of the run tree was destroyed, so nobody can read the value.',
       };
+    case 'removed':
+      return {
+        words: 'removed',
+        why: 'The value was the result of a task run, and the record of that task run is gone.',
+      };
     case 'unreadable':
       return {
         words: 'not readable',

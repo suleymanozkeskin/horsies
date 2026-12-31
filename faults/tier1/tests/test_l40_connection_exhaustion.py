@@ -7,8 +7,8 @@ PostgreSQL ``max_connections`` saturation (counted at the server via
 confirmed with ``SQLSTATE 53300``):
 
 1. ``below_w``: side connections saturate ``max_connections`` and evict
-   existing worker backends for a duration strictly below both
-   ``outage_tolerance`` and the fail-closed window ``W`` (15 s = 10% of W on
+   existing worker backends for a duration strictly below the
+   outage that a worker lives through (``W - runner_heartbeat_s``, with ``W`` = ``self_stop_after``) (15 s = 10% of W on
    ``default-bounds``; 4.5 s = 18% of W on ``fast``), topping up freed slots
    and sampling ``pg_stat_activity`` every ``HOG_TOP_UP_INTERVAL_S``:
    - Two ``ISOLATED`` tasks return (``returning.json`` markers written during
@@ -24,18 +24,13 @@ confirmed with ``SQLSTATE 53300``):
 
 2. ``past_w``: while an ``ISOLATED`` ticking task (``fault_l7_blackhole``) runs,
    side connections saturate ``max_connections`` and evict worker backends past
-   both fail-closed triggers (``W = fail_closed_window_s`` from ``runner_beats``
-   and ``RB = liveness_regain_bound_s`` from ``perennial-liveness-watch``):
-   - Lower bound derivation: either fail-closed trigger can fire first. The
-     ``runner_beats`` watchdog can fire as early as ``W - runner_heartbeat_s``
-     after the last pre-fault beat, and ``perennial-liveness-watch`` fires at
-     ``RB``. Therefore an exit before
-     ``min(W - runner_heartbeat_s, RB) - PAST_W_EARLY_EXIT_TOLERANCE_S`` is
-     a premature fail-closed failure (``RED``).
-   - Upper bound / hold derivation: the hold runs up to
-     ``max(W, RB) + PAST_W_HOLD_MARGIN_S`` (breaking once the worker exits); a
-     hold that ends without a worker exit before ``max(W, RB)`` is
-     ``INCONCLUSIVE`` because the fault was not held past ``W``.
+   ``W`` = ``self_stop_after``, after which the liveness watchdog ends the worker:
+   - Lower bound: the worker counts ``W`` from its last committed beat, which can be one beat interval older
+     than the fault. An exit before ``W - runner_heartbeat_s - PAST_W_EARLY_EXIT_TOLERANCE_S`` is a premature
+     fail-closed failure (``RED``).
+   - Upper bound / hold derivation: the hold runs up to ``W + PAST_W_HOLD_MARGIN_S`` (breaking once the worker
+     exits); a hold that ends without a worker exit before ``W`` is ``INCONCLUSIVE`` because the fault was not
+     held past ``W``.
    - The worker kills its held child (verified via closed ``ChildProcState``
      without overwriting an earlier ``GONE``/``STOPPED_OR_ZOMBIE`` sample) and
      exits fail-closed strictly before the hog is released
@@ -252,10 +247,10 @@ async def _run_below_w(
         timeout_s=BELOW_W_READY_TIMEOUT_S,
     )
 
-    outage_tol_s = env.timing.outage_tolerance_ms / 1_000.0
+    survivable_outage_s = env.timing.survivable_outage_s
     target_hold_s = min(
         BELOW_W_DEFAULT_HOLD_S if env.timing.name == 'default-bounds' else BELOW_W_FAST_HOLD_S,
-        max(BELOW_W_MIN_HOLD_S, outage_tol_s - BELOW_W_OUTAGE_SAFETY_MARGIN_S),
+        max(BELOW_W_MIN_HOLD_S, survivable_outage_s - BELOW_W_OUTAGE_SAFETY_MARGIN_S),
     )
 
     hog = ConnectionExhaustionHog(env.direct_db_url, set_worker_proxies=partial(_set_worker_proxies, env))
@@ -486,11 +481,7 @@ async def _run_past_w(
     )
     child_pid = int(initial_ticks[0]['pid'])
 
-    fail_closed_bound_s = max(
-        env.timing.fail_closed_window_s,
-        env.timing.liveness_regain_bound_s,
-    )
-    hold_budget_s = fail_closed_bound_s + PAST_W_HOLD_MARGIN_S
+    hold_budget_s = env.timing.fail_closed_window_s + PAST_W_HOLD_MARGIN_S
     child_kill_upper_bound_s = env.timing.fail_closed_window_s + PAST_W_CHILD_KILL_MARGIN_S
     worker_exit_upper_bound_s = hold_budget_s
 
@@ -702,7 +693,6 @@ async def _run_past_w(
         'worker_sessions_that_stayed': [repr(session) for session in hog.worker_sessions_that_stayed],
         'hold_duration_s': hold_duration_s,
         'fail_closed_window_s': env.timing.fail_closed_window_s,
-        'liveness_regain_bound_s': env.timing.liveness_regain_bound_s,
         'early_exit_tolerance_s': PAST_W_EARLY_EXIT_TOLERANCE_S,
         'producer_send_returned_ok_during_exhaustion': producer_returned_ok,
         'producer_send_failed_retryable': producer_retryable,
@@ -752,7 +742,6 @@ async def _run_past_w(
         hold_duration_s=hold_duration_s,
         fail_closed_window_s=env.timing.fail_closed_window_s,
         runner_heartbeat_s=env.timing.runner_heartbeat_s,
-        liveness_regain_bound_s=env.timing.liveness_regain_bound_s,
         early_exit_tolerance_s=PAST_W_EARLY_EXIT_TOLERANCE_S,
         producer_send_returned_ok_during_exhaustion=producer_returned_ok,
         producer_send_failed_retryable=producer_retryable,
@@ -841,7 +830,6 @@ async def test_l40_connection_exhaustion(fault_env: FaultEnv) -> None:
             hold_duration_s=0.0,
             fail_closed_window_s=fault_env.timing.fail_closed_window_s,
             runner_heartbeat_s=fault_env.timing.runner_heartbeat_s,
-            liveness_regain_bound_s=fault_env.timing.liveness_regain_bound_s,
             early_exit_tolerance_s=PAST_W_EARLY_EXIT_TOLERANCE_S,
             producer_send_returned_ok_during_exhaustion=False,
             producer_send_failed_retryable=False,

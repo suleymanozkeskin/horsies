@@ -193,6 +193,14 @@ def test_a_path_directly_after_a_keyword_follows_too(repository: Path) -> None:
     assert '<T as ::perennial_core_lower::host::Runs>::run(match perennial_core_lower::host::run() {})' in written
 
 
+def test_a_path_directly_after_a_range_mark_follows_too(repository: Path) -> None:
+    source = 'fn made() { for _ in 0..crate::host::LIMIT { run(Host { a: 1, ..crate::host::Host::new() }) } }\n'
+    _write(repository, {'core/src/worker.rs': source})
+    _move(repository, 'host=perennial-core-lower:host')
+    written = _text(repository, 'core/src/worker.rs')
+    assert '0..perennial_core_lower::host::LIMIT { run(Host { a: 1, ..perennial_core_lower::host::Host::new() })' in written
+
+
 def test_a_public_module_stays_public_at_its_old_place(repository: Path) -> None:
     _move(repository, 'host=perennial-core-lower:host')
     assert 'pub use perennial_core_lower::host;' in _text(repository, 'core/src/lib.rs')
@@ -275,6 +283,15 @@ def test_the_lexer_leaves_comments_and_texts_out() -> None:
     assert [token.text for token in tool.lex(source).tokens] == ['a', '"e // f"', 'r#"g"h"#', "'i'", "'life", 'j']
 
 
+def test_a_glob_is_one_leaf_with_or_without_braces() -> None:
+    def leaves(source: str) -> list[tuple[tuple[str, ...], str]]:
+        return [(leaf.path, leaf.name) for leaf in tool.use_leaves(tool.lex(source).tokens, 1)[0]]
+
+    assert leaves('use super::*;') == [(('super',), '*')]
+    assert leaves('use super::{one, *};') == [(('super', 'one'), 'one'), (('super',), '*')]
+    assert leaves('use a::{b::*, c};') == [(('a', 'b'), '*'), (('a', 'c'), 'c')]
+
+
 def test_every_source_file_of_the_core_is_a_file_of_the_world() -> None:
     """A module that the reader misses would keep its old paths."""
     world = tool.read_world(REPOSITORY)
@@ -282,16 +299,11 @@ def test_every_source_file_of_the_core_is_a_file_of_the_world() -> None:
         path.relative_to(REPOSITORY).as_posix() for crate in tomllib.loads((REPOSITORY / tool.CRATE_LIST).read_text(encoding='utf-8'))['crate']
         for path in (REPOSITORY / crate['folder'] / 'src').rglob('*.rs')
     } - world.sources.keys()
-    # No `mod` line names these three.
-    assert unread <= {
-        'core/src/worker/cli/banner.rs',
-        'core/src/worker/cli/mod.rs',
-        'core/src/worker/recovery/early_coverage/tests.rs',
-    }
+    assert not unread, 'no `mod` line names these files, so no compiler reads them'
 
 
 def test_each_program_writes_a_source_path_of_the_core_in_one_text() -> None:
-    """The tool writes the new place of `core/src/db/pool.rs`. It does not see a path that a program joins from its parts."""
+    """The tool writes the new place of `core/db/src/db/pool.rs`. It does not see a path that a program joins from its parts."""
     joined = r"""['"]core['"] *(/|,) *['"]src['"]"""
     found = subprocess.run(
         ['git', 'grep', '-lE', joined, '--', '*.py', '*.mjs', '*.ts', ':!.github/scripts/test_move_core_module.py'],

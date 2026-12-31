@@ -21,16 +21,16 @@ use super::tests::{
     app_call, definitions, idle, runtime_with, start_args, workflow_state, TASK_FLOW,
 };
 use super::*;
-use crate::broker::registries::{
-    PlaceReuseStart, RunLimitBinding, RunLimitScope, RunLimitWhenFull,
-};
-use crate::catalog::WorkflowRunState;
 use crate::check::{
     DeclaredNumber, DeclaredPlaceReuse, DeclaredRunDeadline, DeclaredRunLimit, DefinitionSite,
 };
-use crate::operations::wire::families::sends::test_support::run_of;
-use crate::operations::wire::test_support::answered;
-use crate::test_support::TestDatabase;
+use crate::client::operation_tests::wire_sends_test_support::run_of;
+use crate::client::operation_tests::wire_support::answered;
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::declarations::{
+    PlaceReuseStart, RunLimitBinding, RunLimitScope, RunLimitWhenFull,
+};
+use perennial_core_store::test_support::TestDatabase;
 
 const HOURLY_LIMIT: &str = "limit.hourly";
 const REUSE_DELAY: Duration = Duration::from_secs(3_600);

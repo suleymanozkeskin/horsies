@@ -10,12 +10,12 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::vector_file;
-use crate::core::history::enqueue::prepare_enqueue_facts;
-use crate::core::task::{
+use perennial_core_model::core::task::retry::{read_stored_options, stored_max_retries, RunPermit};
+use perennial_core_model::core::task::{
     BackoffStrategy, BuiltInTaskCode, CustomCode, ExecutionMode, RetryPolicy, TaskErrorCode,
     TaskOptions,
 };
-use crate::worker::retry::{read_stored_options, stored_max_retries, RunPermit};
+use perennial_core_store::history::enqueue::prepare_enqueue_facts;
 
 #[derive(Deserialize)]
 struct TaskOptionsForm {
@@ -129,7 +129,7 @@ fn core_options(vector: &OptionsVector) -> TaskOptions {
         timeout_micros: whole_u64(name, &options["timeout_micros"]),
         execution: execution(name, options),
         cancel_grace_micros: whole_u64(name, &options["cancel_grace_micros"]),
-        output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
+        output_limit: perennial_core_model::core::task::TaskOutputLimit::NotDeclared,
     }
 }
 

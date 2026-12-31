@@ -51,7 +51,6 @@ CREATE TABLE perennial_workflow_runs_c3x PARTITION OF perennial_workflow_runs FO
 CREATE TABLE perennial_task_runs_c5x PARTITION OF perennial_task_runs FOR VALUES IN (5);
 CREATE TABLE perennial_workflow_run_steps_c3x PARTITION OF perennial_workflow_run_steps FOR VALUES IN (5);
 CREATE TABLE perennial_workflow_run_events_c3x PARTITION OF perennial_workflow_run_events FOR VALUES IN (5);
-CREATE TABLE perennial_workflow_run_step_outcomes_c3x PARTITION OF perennial_workflow_run_step_outcomes FOR VALUES IN (5);
 CREATE TABLE perennial_workflow_run_signals_c3x PARTITION OF perennial_workflow_run_signals FOR VALUES IN (5);
 INSERT INTO perennial_retention_classes (retention_class_id, family, kind, period_days, leaf_days)
 VALUES (5, 2, 1, 7, CASE WHEN (1) = 1 THEN greatest(1, ceil((7)::numeric / 1825))::smallint END);
@@ -87,10 +86,11 @@ SELECT am_check('the health read lists the task names without a body of the live
 \echo '== the cluster settings row and the sweep mark'
 SELECT am_check('the setup registered one row', (SELECT count(*) = 1 FROM perennial_cluster_settings));
 -- one window for every side record of a request, request_record_days; the cluster cap: none here.
-INSERT INTO perennial_cluster_settings (registered_at, stored_value_limit, registered_by, cluster_cap, worker_snapshot_days,
+INSERT INTO perennial_cluster_settings (registered_at, stored_value_limit_kind, stored_value_limit, registered_by, cluster_cap, worker_snapshot_days,
     incident_record_days, request_record_days, batches_at_once)
-VALUES (perennial_now(), 1048576, 2, NULL, 30, 30, 2, 0)
-ON CONFLICT ((true)) DO UPDATE SET registered_at = excluded.registered_at, stored_value_limit = excluded.stored_value_limit,
+VALUES (perennial_now(), 1, 1048576, 2, NULL, 30, 30, 2, 0)
+ON CONFLICT ((true)) DO UPDATE SET registered_at = excluded.registered_at,
+    stored_value_limit_kind = excluded.stored_value_limit_kind, stored_value_limit = excluded.stored_value_limit,
     registered_by = excluded.registered_by, cluster_cap = excluded.cluster_cap,
     worker_snapshot_days = excluded.worker_snapshot_days, incident_record_days = excluded.incident_record_days,
     request_record_days = excluded.request_record_days;
@@ -420,8 +420,9 @@ SELECT am_check('a child whose built graph breaks a rule is quarantined with rea
     AND (SELECT state = 3 AND child_workflow_run_id = '00000000-0000-7000-8000-0000000a0042' AND ended_at IS NULL
          FROM perennial_workflow_run_steps
          WHERE workflow_run_id = '00000000-0000-7000-8000-0000000a0001' AND retention_class_id = 5 AND step_seq = 4)
-    AND NOT EXISTS (SELECT 1 FROM perennial_workflow_run_step_outcomes
-                    WHERE workflow_run_id = '00000000-0000-7000-8000-0000000a0001' AND retention_class_id = 5 AND step_seq = 4)
+    AND NOT EXISTS (SELECT 1 FROM perennial_workflow_run_steps
+                    WHERE workflow_run_id = '00000000-0000-7000-8000-0000000a0001' AND retention_class_id = 5 AND step_seq = 4
+                      AND envelope IS NOT NULL)
     AND NOT EXISTS (SELECT 1 FROM perennial_error_codes WHERE code = 'GRAPH_BUILD_REFUSED'));
 
 \echo '== a signal repeat compares its request id, then the canonical payload bytes'

@@ -27,7 +27,7 @@
 -- NULL in every column, put there before its CHECKs; a write sets columns of that row. RULENULLS writes the row of
 -- NULLs again: both copies give it the same verdict. RULEBASE writes each written base: both copies take it.
 -- RULEWITNESS writes, for each rule, a row that this rule refuses first: the smallest such row of 4, and a written
--- row where 4 has none (a value over a length bound of 256 MiB). Both copies refuse it with SQLSTATE 23514 and the
+-- row where 4 has none (a value over a length bound of 255 MiB). Both copies refuse it with SQLSTATE 23514 and the
 -- name of the rule.
 -- 7. RULEREFUSED: the rules with a refused write of 6, and the rules without one.
 \set ON_ERROR_STOP on
@@ -99,13 +99,14 @@ BEGIN
 END $$;
 
 -- the tables with a row rule function: the arguments of the function (the columns that a rule reads) with their
--- types, its source, and the stored text of the CHECK of the table that calls it
+-- types, its source with that of the function that refuses a row, and the stored text of the CHECK of the table that calls it
 CREATE TABLE rrp.tables AS
 SELECT c.relname::text AS tbl, p.proargnames::text[] AS args,
        ARRAY(SELECT format_type(u.t, NULL) FROM unnest(p.proargtypes::oid[]) WITH ORDINALITY AS u(t, o) ORDER BY u.o) AS types,
-       p.prosrc AS source, pg_get_expr(k.conbin, k.conrelid) AS call
+       p.prosrc || refusing.prosrc AS source, pg_get_expr(k.conbin, k.conrelid) AS call
 FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_proc p ON p.pronamespace = n.oid AND p.proname = c.relname || '_row_rules'
+JOIN pg_proc refusing ON refusing.pronamespace = n.oid AND refusing.proname = c.relname || '_refuse_row'
 WHERE n.nspname = 'rr' AND k.contype = 'c' AND k.conname = c.relname || '_row_rules' AND NOT c.relispartition;
 
 -- the rules: the stored CHECKs of the readable tables that have a row rule function
@@ -261,7 +262,7 @@ INSERT INTO rrp.base_rows VALUES
     ('perennial_worker_states', 'worker_with_two_children',
      $b$memory_bytes = 104857600, children_memory_bytes = 209715200, cpu_millicores = 250, attempts_running = 3, attempts_claimed = 1, wake_ups_running = 2, seats_isolated = 4, seats_shared_async = 2, seats_shared_thread = 0, seats_down = 0, child_process_count = 2, tasks_without_body_count = 1, telemetry_state = 3, handler_child_state = 1, queue_ids = '{1,2}', child_pids = '{5001,5002}', child_modes = '{2,3}', child_states = '{1,1}', child_occupants = '{12,3}', child_stuck = '{0,0}', child_drain_started_at = '{}', child_drain_deadline = '{}', tasks_without_body = '{7}', hostname = 'host-a', profile_name = 'default', app_databases_without_listen = '{orders}', app_databases_without_listen_since = '{2027-01-15 08:00:00+00}'$b$),
     ('perennial_workflow_run_steps', 'ended_step',
-     $b$ended_at = '2026-12-07 12:00+00', step_seq = 7, span_id = 1001, wake_up_span_id = 1002, ended_rank = 3, segment = 1, kind = 1, state = 5$b$),
+     $b$ended_at = '2026-12-07 12:00+00', step_seq = 7, span_id = 1001, wake_up_span_id = 1002, ended_rank = 3, segment = 1, kind = 1, state = 5, outcome_error_code_id = 19, envelope = '\x03'$b$),
     ('perennial_workflow_run_steps', 'started_step',
      $b$task_run_id = '019af000-0000-7000-8000-000000000001', started_at = '2026-12-07 12:00+00', step_seq = 1, span_id = 1001, wake_up_span_id = 1002, input_rank_bound = 5, remaining_dependencies = 0, succeeded_dependencies = 0, failed_dependencies = 0, kind = 1, state = 3$b$),
     ('perennial_workflow_runs', 'ended_run',
@@ -432,7 +433,7 @@ SELECT w.tbl, w.conname, 'generated', 'nulls',
         FROM unnest(t.args, t.types, w.first_refused) WITH ORDINALITY AS a(name, typ, val, n))
 FROM rrp.rule_rows w JOIN rrp.tables t USING (tbl) WHERE w.first_refused IS NOT NULL;
 
--- The written rows: the rules that no row of 4 breaks first. A value over a length bound of 256 MiB is not a value
+-- The written rows: the rules that no row of 4 breaks first. A value over a length bound of 255 MiB is not a value
 -- class. Each row here passes every rule before its own.
 INSERT INTO rrp.witness VALUES
     ('perennial_task_run_ends', 'perennial_task_run_ends_attempt_range', 'written', 'nulls',
@@ -442,7 +443,7 @@ INSERT INTO rrp.witness VALUES
     ('perennial_task_run_ends', 'perennial_task_run_ends_ended_how_known', 'written', 'nulls',
      $w$final_attempt = 1, claims = 1, claim_generation = 1, worker_id = 1, ended_how = 15, claimed_at = '2026-12-07 11:00+00', began_at = '2026-12-07 12:00+00'$w$),
     ('perennial_task_run_ends', 'perennial_task_run_ends_error_data_length', 'written', 'nulls',
-     $w$outcome = 2, error_code_id = 1, error_data = convert_to(repeat('a', 269484033), 'SQL_ASCII')$w$),
+     $w$outcome = 2, error_code_id = 1, error_data = convert_to(repeat('a', 268435457), 'SQL_ASCII')$w$),
     ('perennial_task_run_ends', 'perennial_task_run_ends_expiry_never_began', 'written', 'nulls',
      $w$ended_by = 5, outcome = 1$w$),
     ('perennial_task_run_ends', 'perennial_task_run_ends_outcome_known', 'written', 'nulls',
@@ -452,29 +453,29 @@ INSERT INTO rrp.witness VALUES
     ('perennial_task_run_ends', 'perennial_task_run_ends_result_by_outcome', 'written', 'nulls',
      $w$outcome = 2, error_code_id = 1, result = '\x00'$w$),
     ('perennial_task_run_ends', 'perennial_task_run_ends_result_length', 'written', 'nulls',
-     $w$outcome = 1, result = convert_to(repeat('a', 268435457), 'SQL_ASCII')$w$),
+     $w$outcome = 1, result = convert_to(repeat('a', 267386881), 'SQL_ASCII')$w$),
     ('perennial_task_run_ends', 'perennial_task_run_ends_stop_ends_cancelled', 'written', 'nulls',
      $w$ended_by = 3, outcome = 2, error_code_id = 1$w$),
     ('perennial_task_run_superseded_attempts', 'perennial_task_run_superseded_attempts_error_data_length', 'written', 'nulls',
-     $w$error_data = convert_to(repeat('a', 269484033), 'SQL_ASCII')$w$),
+     $w$error_data = convert_to(repeat('a', 268435457), 'SQL_ASCII')$w$),
     ('perennial_task_runs', 'perennial_task_runs_input_length', 'written', 'nulls',
-     $w$input = convert_to(repeat('a', 268435457), 'SQL_ASCII')$w$),
+     $w$input = convert_to(repeat('a', 267386881), 'SQL_ASCII')$w$),
     ('perennial_task_runs', 'perennial_task_runs_schedule_by_origin', 'written', 'nulls',
      $w$origin = 1, request_digest = '019af000-0000-7000-8000-000000000001', schedule_name_id = 1$w$),
     ('perennial_task_runs', 'perennial_task_runs_step_by_origin', 'written', 'nulls',
      $w$origin = 1, request_digest = '019af000-0000-7000-8000-000000000001', step_seq = 1$w$),
     ('perennial_caller_commands', 'perennial_caller_commands_payload_length', 'written', 'nulls',
-     $w$kind = 1, state = 1, payload = convert_to(repeat('a', 269484033), 'SQL_ASCII')$w$),
+     $w$kind = 1, state = 1, payload = convert_to(repeat('a', 268435457), 'SQL_ASCII')$w$),
     ('perennial_workflow_run_signals', 'perennial_workflow_run_signals_payload_length', 'written', 'nulls',
-     $w$accept_answer = 1, payload = convert_to(repeat('a', 268435457), 'SQL_ASCII')$w$),
-    ('perennial_workflow_run_step_outcomes', 'perennial_workflow_run_step_outcomes_envelope_length', 'written', 'nulls',
-     $w$error_code_id = 19, outcome_kind = 2, envelope = convert_to(repeat('a', 269484033), 'SQL_ASCII')$w$),
+     $w$accept_answer = 1, payload = convert_to(repeat('a', 267386881), 'SQL_ASCII')$w$),
+    ('perennial_workflow_run_steps', 'perennial_workflow_run_steps_envelope_length', 'written', 'nulls',
+     $w$started_at = '2026-12-07 12:00+00', ended_at = '2026-12-07 12:00+00', ended_rank = 1, step_seq = 1, span_id = 1001, wake_up_span_id = 1002, segment = 1, kind = 9, state = 4, envelope = convert_to(repeat('a', 268435457), 'SQL_ASCII')$w$),
     ('perennial_workflow_run_steps', 'perennial_workflow_run_steps_static_input_length', 'written', 'nulls',
-     $w$task_run_id = '019af000-0000-7000-8000-000000000001', started_at = '2026-12-07 12:00+00', step_seq = 1, span_id = 1001, wake_up_span_id = 1002, segment = 1, kind = 2, state = 3, static_input = convert_to(repeat('a', 268435457), 'SQL_ASCII')$w$),
+     $w$task_run_id = '019af000-0000-7000-8000-000000000001', started_at = '2026-12-07 12:00+00', step_seq = 1, span_id = 1001, wake_up_span_id = 1002, segment = 1, kind = 2, state = 3, static_input = convert_to(repeat('a', 267386881), 'SQL_ASCII')$w$),
     ('perennial_workflow_runs', 'perennial_workflow_runs_input_length', 'written', 'new_run',
-     $w$input = convert_to(repeat('a', 268435457), 'SQL_ASCII')$w$),
+     $w$input = convert_to(repeat('a', 267386881), 'SQL_ASCII')$w$),
     ('perennial_workflow_runs', 'perennial_workflow_runs_result_or_error_length', 'written', 'ended_run',
-     $w$result_or_error = convert_to(repeat('a', 269484033), 'SQL_ASCII')$w$);
+     $w$result_or_error = convert_to(repeat('a', 268435457), 'SQL_ASCII')$w$);
 
 -- a write on the base 'nulls' is the write alone; on another base, the base is written first
 CREATE TABLE rrp.witness_verdicts AS

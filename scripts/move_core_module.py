@@ -126,7 +126,7 @@ _LEXEME: Final[re.Pattern[str]] = re.compile(
       | (?P<lifetime>'[A-Za-z_]\w*)
       | (?P<word>(?:r\#)?[A-Za-z_]\w*)
       | (?P<number>\d\w*(?:\.\d\w*)?)
-      | (?P<mark>::|.)""",
+      | (?P<mark>::|\.\.=?|.)""",
     re.VERBOSE | re.DOTALL,
 )
 _BLOCK_COMMENT_MARK: Final[re.Pattern[str]] = re.compile(r'/\*|\*/')
@@ -536,6 +536,7 @@ def use_leaves(tokens: Sequence[Token], at: int) -> tuple[list[Leaf], int]:
                 path = prefixes[-1]
             case '*':
                 leaves.append(Leaf(path, '*'))
+                name = ''  # the word before the glob is a part of its path, and no leaf
             case '::':
                 # A path that starts with `::` names a crate; the empty segment keeps the mark.
                 path = path or ('',)
@@ -787,6 +788,8 @@ def _move_declarations(world: World, moves: Moves, editors: dict[str, SourceEdit
         crosses = old.crate != new.crate
         if world.modules[old].public or crosses:
             visibility = 'pub '
+        elif visibility.strip() == 'pub' or old.path[:-1] != new.path[:-1]:
+            visibility = 'pub(crate) '
         _declare(world, moves, editors, new, f'{before}{visibility}mod {new.path[-1]};')
 
 

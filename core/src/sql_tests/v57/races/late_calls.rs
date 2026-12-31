@@ -28,26 +28,30 @@ use uuid::Uuid;
 use super::harness::{count, finishes_without_waiting, wait_until_blocked_by, Holder, LockWait};
 use super::support::{caller_signal, checkout_statement, pid_in, signals_fixture, DURABLE, GO};
 use super::task_support::{entry_state, plain_item, sent, take_entry};
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode, SendTaskError};
-use crate::broker::error::BrokerError;
-use crate::broker::task_run_cancel::test_cancels::cancel_of;
-use crate::broker::task_run_cancel::{
+use perennial_core_db::db::claim_of_call::{
+    is_claim_of_call_lost, with_claim_of_call, ClaimOfCall,
+};
+use perennial_core_db::db::{
+    classify_transient_or_deploy, IsolationLevel, SqlStateClassification, StatementFailure,
+};
+use perennial_core_model::catalog::{SeatEndCode, TransientCode};
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::enqueue_task::{send_task, NoticeDrain, SendMode, SendTaskError};
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::task_run_cancel::test_cancels::cancel_of;
+use perennial_core_store::broker::task_run_cancel::{
     cancel_task_run, CancelScope, CancelTaskRunCause, CancelTaskRunOutcome,
 };
-use crate::broker::terminalization::{
+use perennial_core_store::broker::terminalization::{
     end_task_run, end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
     EndTaskRunRetry,
 };
-use crate::catalog::{SeatEndCode, TransientCode};
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, PreparedTaskSend};
-use crate::core::lifecycle::AttemptFence;
-use crate::db::claim_of_call::{is_claim_of_call_lost, with_claim_of_call, ClaimOfCall};
-use crate::db::{
-    classify_transient_or_deploy, IsolationLevel, SqlStateClassification, StatementFailure,
+use perennial_core_store::history::enqueue::{
+    prepare_task_send, PrepareSendConfig, PreparedTaskSend,
 };
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::workflow_engine::signals::{send_signal, SignalDedup, SignalSendAnswer};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::workflow_engine::signals::{send_signal, SignalDedup, SignalSendAnswer};
 
 /// A begun first attempt of a new plain task run.
 async fn begun_attempt(fx: &TaskSendFixture, observer: &Client) -> AttemptFence {
@@ -167,7 +171,7 @@ async fn send_beside_an_end(
 #[tokio::test]
 async fn a_call_that_waits_for_the_end_of_its_attempt_writes_nothing_after_it() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let fence = begun_attempt(&fx, &observer).await;
     let item = new_send(&fx);
 
@@ -180,7 +184,7 @@ async fn a_call_that_waits_for_the_end_of_its_attempt_writes_nothing_after_it() 
 #[tokio::test]
 async fn a_call_beside_an_end_that_rolls_back_writes_nothing_and_passes_when_it_is_made_again() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let fence = begun_attempt(&fx, &observer).await;
     let item = new_send(&fx);
 
@@ -197,7 +201,7 @@ async fn a_call_beside_an_end_that_rolls_back_writes_nothing_and_passes_when_it_
 #[tokio::test]
 async fn a_body_that_a_stop_request_reached_still_makes_its_calls() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let fence = begun_attempt(&fx, &observer).await;
     let stop = cancel_of(
         fence.task_run_id,
@@ -238,7 +242,7 @@ fn failed_with_a_retry(fx: &TaskSendFixture, fence: AttemptFence) -> EndTaskRunI
 #[tokio::test]
 async fn a_call_of_an_attempt_that_a_retry_replaced_writes_nothing() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let fence = begun_attempt(&fx, &observer).await;
     let ended = end_task_run(
         &fx.core,
@@ -267,7 +271,7 @@ async fn a_call_of_an_attempt_that_a_retry_replaced_writes_nothing() {
 #[tokio::test]
 async fn a_call_of_an_attempt_that_a_drain_gave_back_writes_nothing() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let fence = begun_attempt(&fx, &observer).await;
     let released: String = observer
         .query_one(

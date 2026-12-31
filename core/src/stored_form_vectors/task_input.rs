@@ -8,12 +8,14 @@
 use serde::Deserialize;
 
 use super::{refusal_name, vector_file};
-use crate::core::codec::check_json_text;
-use crate::core::history::enqueue::{
+use perennial_core_model::core::codec::check_json_text;
+use perennial_core_model::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRole, CODEC_HEADER_PLAIN,
+};
+use perennial_core_store::history::enqueue::{
     prepare_enqueue_facts, prepare_task_send, EnqueuePreparationError, PrepareSendConfig, SendPart,
     TaskSendItem,
 };
-use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole, CODEC_HEADER_PLAIN};
 
 #[derive(Deserialize)]
 struct TaskInputForm {
@@ -102,7 +104,7 @@ fn prepare_task_send_preserves_each_python_text_byte_for_byte() {
             &prep_a.encoded_input,
             &CodecContext::new(
                 CodecRole::Input,
-                crate::core::value_codec::CodecRoot::task_run(prep_a.task_run_id),
+                perennial_core_model::core::value_codec::CodecRoot::task_run(prep_a.task_run_id),
             ),
         )
         .expect("decode plain input");
@@ -112,7 +114,7 @@ fn prepare_task_send_preserves_each_python_text_byte_for_byte() {
 
 #[test]
 fn the_send_refuses_each_refused_text_with_its_refusal() {
-    let any_plan = crate::core::codec::type_plan::CompiledTypePlan::from_json(
+    let any_plan = perennial_core_model::core::codec::type_plan::CompiledTypePlan::from_json(
         r#"{"root":0,"nodes":[{"kind":"any"}]}"#,
     )
     .expect("any plan");
@@ -134,7 +136,7 @@ fn the_send_refuses_each_refused_text_with_its_refusal() {
                 let plan_err = any_plan
                     .check_bytes(
                         refused.text.as_bytes(),
-                        crate::core::codec::type_plan::CheckMode::Stored,
+                        perennial_core_model::core::codec::type_plan::CheckMode::Stored,
                     )
                     .expect_err(&refused.name);
                 assert_eq!(plan_err.reason, source.to_string(), "{}", refused.name);

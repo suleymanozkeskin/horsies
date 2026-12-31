@@ -6,12 +6,12 @@ use serde_json::{json, Value};
 use super::db_tests::get;
 use super::read_count_tests::CountedWeb;
 use super::StatusCode;
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::durable::DurableContext;
-use crate::workflow_engine::port_tests::run_end_support::durable_spec;
-use crate::workflow_engine::port_tests::support::{
+use perennial_core_durable::durable::DurableContext;
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig,
 };
+use perennial_core_durable::durable_test_support::run_end::durable_spec;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
 
 /// Publishes once and goes on in a new segment.
 fn publishes_and_goes_on(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {

@@ -1,4 +1,4 @@
-//! Database contract tests for `perennial_end_task_run` (`core/baseline/0004_task_functions.sql`).
+//! Database contract tests for `perennial_end_task_run` (`core/store/baseline/0004_task_functions.sql`).
 //!
 //! Exercises the sole SQL writer to `perennial_task_run_ends` and
 //! `perennial_task_run_superseded_attempts` directly against PostgreSQL 18.2:
@@ -16,20 +16,22 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{
+use perennial_core_model::catalog::{
+    AttemptEndedBy, BuiltInCode, ChildProcessExitKind, RunEndKind, SeatEndCode,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::{SendOnce, TaskRunOrigin};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
     send_task, send_task_with_lineage, DurableSendLineage, NoticeDrain, RerunLineage,
     SendItemOutcome, SendMode, SendTaskLineage,
 };
-use crate::broker::registries::ExecutionMode;
-use crate::catalog::{AttemptEndedBy, BuiltInCode, ChildProcessExitKind, RunEndKind, SeatEndCode};
-use crate::core::history::enqueue::{
+use perennial_core_store::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
 };
-use crate::core::history::identity::uuid7::mint_task_id;
-use crate::core::task::{SendOnce, TaskRunOrigin};
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::history::identity::uuid7::mint_task_id;
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 async fn seed_all_codes(fx: &TaskSendFixture) {
     let mut codes: Vec<&str> = BuiltInCode::ALL.iter().map(|c| c.as_str()).collect();
@@ -933,7 +935,7 @@ const DIRECT_END_CASES: [DirectEndCase; 21] = [
 #[tokio::test]
 async fn one_direct_item_ends_in_the_early_branch_as_in_a_batch() {
     let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     client
         .batch_execute(DIRECT_END_PROOF_SQL)
         .await

@@ -18,10 +18,10 @@ use uuid::Uuid;
 
 use super::common::ApiError;
 use super::time_text::{task_run, workflow_run};
-use crate::broker::workflow_reads::WorkflowRunRecord;
-use crate::catalog::WorkflowOrigin;
-use crate::core::history::reads::TaskRunRecord;
-use crate::core::task::TaskRunOrigin;
+use perennial_core_model::catalog::WorkflowOrigin;
+use perennial_core_model::core::task::TaskRunOrigin;
+use perennial_core_store::broker::workflow_reads::WorkflowRunRecord;
+use perennial_core_store::history::reads::TaskRunRecord;
 
 /// What started a run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

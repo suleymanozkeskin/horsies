@@ -14,11 +14,11 @@ use serde_json::{json, Value};
 
 use super::tests::{app_call, app_call_within, idle, runtime_on, send_echo, SHORT_GIVE_UP_MICROS};
 use super::*;
-use crate::broker::partition_maintenance::ensure_partition_coverage;
-use crate::broker::repeat::FeedPositionText;
-use crate::core::history::commands::CoverageOptions;
-use crate::operations::wire::test_support::{answered, refused};
-use crate::test_support::TestDatabase;
+use crate::client::operation_tests::wire_support::{answered, refused};
+use perennial_core_model::core::id_texts::FeedPositionText;
+use perennial_core_store::broker::partition_maintenance::ensure_partition_coverage;
+use perennial_core_store::history::commands::CoverageOptions;
+use perennial_core_store::test_support::TestDatabase;
 
 const READER: &str = "feed.reader";
 const ONE_HOUR_MICROS: i64 = 3_600_000_000;
@@ -31,8 +31,8 @@ async fn runtime_with_feed(database: &TestDatabase) -> TestRuntime {
     database
         .client()
         .batch_execute(
-            "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below) \
-             VALUES (1, 1) ON CONFLICT ((true)) DO NOTHING",
+            "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below, pending_from, open_xact_ids) \
+             VALUES (1, 1, pg_current_xact_id()::text::bigint, '{}') ON CONFLICT ((true)) DO NOTHING",
         )
         .await
         .expect("seed the feed counter");

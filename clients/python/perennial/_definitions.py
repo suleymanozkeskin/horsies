@@ -199,6 +199,7 @@ from ._generated_defaults import DEFAULT_RETENTION_DAYS as DEFAULT_RETENTION_DAY
 """The retention of a definition that names none, when the `Definitions` of the app names no other."""
 
 
+# A limit in a unit names its unit (`at_most_bytes`); a limit of a count does not (`Cap.at_most`).
 @final
 class Cap:
     """A cap on work claimed or running at once: `Cap.UNLIMITED` or `Cap.at_most(limit)` (1 to 2,147,483,647)."""
@@ -230,7 +231,7 @@ Cap.UNLIMITED = Cap(None)
 
 @final
 class OutputLimit:
-    """How much live output one attempt of a task stores: `OutputLimit.at_most(limit)` or `OutputLimit.UNLIMITED`.
+    """How much live output one attempt of a task stores: `OutputLimit.at_most_bytes(limit)` or `OutputLimit.UNLIMITED`.
     The limit counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is
     not stored: the output is cut there, and the body goes on."""
 
@@ -243,7 +244,7 @@ class OutputLimit:
         self._limit = _limit
 
     @staticmethod
-    def at_most(limit: int) -> OutputLimit:
+    def at_most_bytes(limit: int) -> OutputLimit:
         """At most `limit` (1 to 9,223,372,036,854,775,807) stored bytes for each attempt."""
         return OutputLimit(limit)
 
@@ -254,10 +255,46 @@ class OutputLimit:
         return hash(('OutputLimit', self._limit))
 
     def __repr__(self) -> str:
-        return 'OutputLimit.UNLIMITED' if self._limit is None else f'OutputLimit.at_most({self._limit!r})'
+        return 'OutputLimit.UNLIMITED' if self._limit is None else f'OutputLimit.at_most_bytes({self._limit!r})'
 
 
 OutputLimit.UNLIMITED = OutputLimit(None)
+
+
+@final
+class StoredValueLimit:
+    """The size limit of one stored value: an input, a result, a signal payload or a published value.
+    `StoredValueLimit.at_most_bytes(limit)` or `StoredValueLimit.LARGEST_STORABLE`. A call above the limit is refused with
+    `VALUE_OVER_REGISTERED_LIMIT`, and a larger result ends the run with `RESULT_TOO_LARGE`."""
+
+    __slots__ = ('_bytes',)
+    _bytes: int | None
+    LARGEST_STORABLE: ClassVar[StoredValueLimit]
+    """The largest value that Perennial can store: 255 MiB in this release. The app sets no limit of its own, and the limit
+    follows the release when a later one can store more. A large value costs memory: several copies of it exist at once in
+    the worker, in the child process and in PostgreSQL."""
+
+    def __init__(self, _bytes: int | None) -> None:
+        self._bytes = _bytes
+
+    @staticmethod
+    def at_most_bytes(limit: int) -> StoredValueLimit:
+        """At most `limit` bytes, 1,024 to 267,386,880 (1 KiB to 255 MiB). The bytes are those of the encoded value."""
+        return StoredValueLimit(limit)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, StoredValueLimit) and self._bytes == other._bytes
+
+    def __hash__(self) -> int:
+        return hash(('StoredValueLimit', self._bytes))
+
+    def __repr__(self) -> str:
+        return 'StoredValueLimit.LARGEST_STORABLE' if self._bytes is None else f'StoredValueLimit.at_most_bytes({self._bytes!r})'
+
+
+StoredValueLimit.LARGEST_STORABLE = StoredValueLimit(None)
+
+_DEFAULT_STORED_VALUE_LIMIT: Final[StoredValueLimit] = StoredValueLimit.at_most_bytes(_defaults.CLUSTER_STORED_VALUE_LIMIT_BYTES)
 
 
 @final
@@ -2065,14 +2102,14 @@ class ScheduleSet:
 @final
 class Cluster:
     """Settings of the whole database, given once in `Definitions` (all optional with defaults).
-    Defaults: `stored_value_limit_bytes` 8,388,608 (8 MiB); `repeat_records` 1 day; `worker_snapshots` 7 days;
+    Defaults: `stored_value_limit` `StoredValueLimit.at_most_bytes(8_388_608)` (8 MiB); `repeat_records` 1 day; `worker_snapshots` 7 days;
     `incident_records` 30 days; `batches_at_once` 4 (sizes live lock-table check); `lock_entries_for_other_apps` 1,000;
-    `cluster_cap` `Cap.UNLIMITED`. Bounds: `stored_value_limit_bytes` 1 KiB to 256 MiB; `repeat_records`, `worker_snapshots`
+    `cluster_cap` `Cap.UNLIMITED`. Bounds: `repeat_records`, `worker_snapshots`
     and `incident_records` are whole days, 1 to 1,825 (`perennial check` refuses a part of a day); `batches_at_once` 0 to 10,000.
     """
 
     __slots__ = (
-        '_stored_value_limit_bytes',
+        '_stored_value_limit',
         '_repeat_records',
         '_worker_snapshots',
         '_incident_records',
@@ -2081,7 +2118,7 @@ class Cluster:
         '_cluster_cap',
         '_site',
     )
-    _stored_value_limit_bytes: int
+    _stored_value_limit: StoredValueLimit
     _repeat_records: timedelta
     _worker_snapshots: timedelta
     _incident_records: timedelta
@@ -2093,7 +2130,7 @@ class Cluster:
     def __init__(
         self,
         *,
-        stored_value_limit_bytes: int = _defaults.CLUSTER_STORED_VALUE_LIMIT_BYTES,
+        stored_value_limit: StoredValueLimit = _DEFAULT_STORED_VALUE_LIMIT,
         repeat_records: timedelta = _defaults.CLUSTER_REPEAT_RECORDS,
         worker_snapshots: timedelta = _defaults.CLUSTER_WORKER_SNAPSHOTS,
         incident_records: timedelta = _defaults.CLUSTER_INCIDENT_RECORDS,
@@ -2101,7 +2138,7 @@ class Cluster:
         lock_entries_for_other_apps: int = _defaults.CLUSTER_LOCK_ENTRIES_FOR_OTHER_APPS,
         cluster_cap: Cap = Cap.UNLIMITED,
     ) -> None:
-        self._stored_value_limit_bytes = stored_value_limit_bytes
+        self._stored_value_limit = stored_value_limit
         self._repeat_records = repeat_records
         self._worker_snapshots = worker_snapshots
         self._incident_records = incident_records

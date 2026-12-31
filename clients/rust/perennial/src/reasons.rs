@@ -126,6 +126,7 @@ pub enum DeployCode {
     /// `ReasonTarget::SchemaVersions`.
     SchemaMigrationBlockedByOlderWorkers,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,
@@ -901,7 +902,7 @@ domain_reasons! {
     KeyRunEndedKeyKeptForever { ended_run: WorkflowRunId } => AfterCallChange;
     /// No run has this id, and its time-bounded id range is closed for new writes.
     RunNotFound {} => Never;
-    /// The run's id range was dropped by retention: if the run existed, its record is gone.
+    /// Retention removed the run, or a part of its record that this read needs.
     RunDroppedByRetention {} => Never;
     /// Something other than retention dropped the partition of the run; if the run existed, its record is gone.
     RunDroppedOutsideRetention {} => Never;

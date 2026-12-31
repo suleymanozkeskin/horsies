@@ -29,13 +29,13 @@ import {
 const CHILD_BOOT_ATTEMPTS = 3;
 
 /** The counted failed boots after which a worker with no other slot that can serve stops: the constant
- * `CHILD_BOOT_ATTEMPTS` of core/src/worker/executor/supervisor/boot.rs. */
+ * `CHILD_BOOT_ATTEMPTS` of core/worker/src/worker/executor/supervisor/boot.rs. */
 const EVERY_BOOT_FAILS = 100;
 
 /** A budget far above `CHILD_BOOT_ATTEMPTS`: every boot of the worker fails. */
 const WORKER_EXIT_BOUND = harness.WORKER_BOOT_BOUND;
 const DEPLOYMENT_PROBLEM_EXIT_CODE = 3;
-/** The public worker exit code `DEPLOYMENT_PROBLEM` (core/src/worker/run_end.rs; executor design, exit code partition). */
+/** The public worker exit code `DEPLOYMENT_PROBLEM` (core/worker/src/worker/run_end.rs; executor design, exit code partition). */
 
 type AnyRunRef = invariants.AnyTaskRunRef | invariants.AnyWorkflowRunRef;
 

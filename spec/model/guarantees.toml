@@ -153,7 +153,7 @@ id = "fencing-token"
 area = "Task Execution"
 promises = ["C19", "RR5"]
 guarantee = "A later attempt of a task run that is not a rerun gives a strictly greater token (the token of attempt n is n), and the run id stays the same. Each execution seat gives the token of attempt 1 for the first attempt of its run. Two reads of the token in one attempt give the same token. See [Fencing Token](/perennial/concepts/fencing-token/)."
-precondition = "You compare the tokens of one operation key only."
+precondition = "You compare the tokens of one operation key only. No failover loses the begin of an attempt."
 python.tests = [
   "clients/python/tests/e2e/test_live_worker_runtime_behaviours.py::test_live_worker_fencing_token_monotonic_and_task_timeout",
   "clients/python/tests/e2e/test_cluster_live.py::test_each_execution_seat_gives_the_fencing_token_of_the_first_attempt_of_its_run",
@@ -346,7 +346,7 @@ id = "keyed-start-once"
 area = "Graphs"
 promises = ["S4", "S5", "S6", "R03p"]
 guarantee = "A second keyed start with the same input gives the same run. Another input under the same key is a key conflict. Concurrent starts under one key give one run."
-precondition = "The key is inside its keep window."
+precondition = "The key is inside its keep window. The database clock does not step forward."
 python.tests = [
   "clients/python/tests/integration/test_flow_start_and_keys.py::test_a_second_keyed_start_with_the_same_input_gives_the_same_run_and_another_input_is_a_key_conflict",
   "clients/python/tests/integration/test_flow_start_and_keys.py::test_concurrent_starts_under_one_key_give_one_run_and_with_two_inputs_one_wins_and_the_other_conflicts",
@@ -661,7 +661,7 @@ id = "outbox-relay"
 area = "Caller Transaction and Outbox"
 promises = ["O18p", "O16p", "O17p", "O21p", "O19p"]
 guarantee = "A call in a transaction on another database is written into `perennial_app_outbox` of that database, and a relay applies it after the commit. `held_answer` answers `CallNotCommittedYet`, `CallNotYetApplied`, `CallNotCommitted`, `OutcomeUnknowable`, or the answer of the verb of the call."
-precondition = "The app declares the separate database as an app database."
+precondition = "The app declares the separate database as an app database. That database loses no commit that a worker has read."
 python.tests = [
   "clients/python/tests/e2e/scenarios/test_transactions.py::test_txn_02_storefront_on_its_own_database",
   "clients/python/tests/e2e/scenarios/test_ctl_payouts.py::test_ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_operator_or_ended_by_the_deadline",
@@ -706,7 +706,7 @@ id = "keyed-send-start-signal-in-transaction"
 area = "Caller Transaction and Outbox"
 promises = ["R07p", "O15p", "O16p"]
 guarantee = "A keyed send, a keyed start and a signal in your transaction are held in `perennial_caller_commands`, and a relay of the worker applies them after your commit."
-precondition = "The Perennial tables or a declared app database hold the call."
+precondition = "The Perennial tables or a declared app database hold the call. A separate app database loses no commit that a worker has read."
 python.tests = [
   "clients/python/tests/e2e/scenarios/test_transactions.py::test_txn_01_order_intake_in_the_applications_own_transaction",
   "clients/python/tests/e2e/test_caller_transactions_live.py::test_a_keyed_send_in_two_transactions_runs_once",
@@ -744,7 +744,7 @@ id = "key-replay-window"
 area = "Admission and Keys"
 promises = ["S4", "R03p", "P8-9"]
 guarantee = "A key replays inside its keep window after the run ended. A keep of zero frees the key at the end."
-precondition = "The key is inside its keep window."
+precondition = "The key is inside its keep window. The database clock does not step forward."
 python.tests = [
   "clients/python/tests/integration/test_execution_class_and_key_storage.py::test_a_key_replays_inside_its_keep_after_the_run_ended_and_a_keep_of_zero_frees_the_key_at_the_end",
 ]
@@ -809,10 +809,10 @@ promises = ["D07p", "D11p"]
 guarantee = "When the child process of an inline step dies while the step runs, the next turn of the function records the attempt as lost: with the code of the loss, the worker, the claim and begin times, and the signal that ended the process. The step runs again only when its retry policy names that code. Without such a policy it ends with the code after one attempt, and the function reads the failure. A step that still runs at the drain deadline of a stopping worker is recorded in the same way, as `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`."
 precondition = "A worker that serves the function runs its next turn."
 core.tests = [
-  "perennial-core --exact worker::from_manifest::loss_tests::an_inline_step_whose_child_dies_is_recorded_lost_by_the_next_wake_up_with_the_code_of_the_loss",
-  "perennial-core --exact worker::from_manifest::loss_tests::an_inline_step_lost_with_a_code_its_policy_does_not_name_ends_with_that_code_and_runs_once",
-  "perennial-core --exact worker::from_manifest::loss_tests::an_inline_step_that_holds_its_thread_at_a_worker_stop_is_lost_at_the_shutdown",
-  "perennial-core --exact worker::from_manifest::loss_tests::an_inline_step_that_holds_its_thread_on_a_shared_child_is_lost_at_the_shutdown",
+  "perennial-core-worker --exact worker::from_manifest::loss_tests::an_inline_step_whose_child_dies_is_recorded_lost_by_the_next_wake_up_with_the_code_of_the_loss",
+  "perennial-core-worker --exact worker::from_manifest::loss_tests::an_inline_step_lost_with_a_code_its_policy_does_not_name_ends_with_that_code_and_runs_once",
+  "perennial-core-worker --exact worker::from_manifest::loss_tests::an_inline_step_that_holds_its_thread_at_a_worker_stop_is_lost_at_the_shutdown",
+  "perennial-core-worker --exact worker::from_manifest::loss_tests::an_inline_step_that_holds_its_thread_on_a_shared_child_is_lost_at_the_shutdown",
 ]
 core.not_covered = "A kill of the whole worker, or a network cut, while an inline step runs."
 
@@ -823,13 +823,13 @@ promises = ["E1", "C20"]
 guarantee = "A write to the Perennial tables with a claim that is no longer held changes nothing. This holds for the end of a task, a published value, a send from the body, the end of an inline step, a database step with its SQL, and the return of a durable function. When a worker ends two tasks while recovery ends the work of that worker, each task ends once or is retried once, in every order of their statements with at most two preemptions."
 precondition = "None."
 core.tests = [
-  "perennial-core --exact broker::end_kind_tests::ended_by_worker_ends_a_begun_attempt_and_refuses_a_stale_claim_generation",
-  "perennial-core --exact broker::task_contract_tests::a_publish_with_the_fence_of_a_lost_claim_is_refused_and_writes_nothing",
+  "perennial-core-durable --exact durable::store_call_tests::end_kind::ended_by_worker_ends_a_begun_attempt_and_refuses_a_stale_claim_generation",
+  "perennial-core-store --exact broker::task_contract_tests::a_publish_with_the_fence_of_a_lost_claim_is_refused_and_writes_nothing",
   "perennial-core --exact sql_tests::v57::races::late_calls::a_call_of_an_attempt_that_a_retry_replaced_writes_nothing",
   "perennial-core --exact sql_tests::v57::races::late_calls::a_call_of_an_attempt_that_a_drain_gave_back_writes_nothing",
-  "perennial-core --exact workflow_engine::durable::claim_fence_tests::an_inline_step_whose_wake_up_lost_its_claim_stops_at_its_next_check_and_writes_nothing",
-  "perennial-core --exact workflow_engine::durable::claim_fence_tests::a_database_step_of_a_wake_up_that_lost_its_claim_rolls_back_its_sql_and_its_step",
-  "perennial-core --exact workflow_engine::durable::return_settle_tests::a_return_whose_wake_up_lost_its_claim_writes_no_ending",
+  "perennial-core-durable --exact durable::claim_fence_tests::an_inline_step_whose_wake_up_lost_its_claim_stops_at_its_next_check_and_writes_nothing",
+  "perennial-core-durable --exact durable::claim_fence_tests::a_database_step_of_a_wake_up_that_lost_its_claim_rolls_back_its_sql_and_its_step",
+  "perennial-core-durable --exact durable::return_settle_tests::a_return_whose_wake_up_lost_its_claim_writes_no_ending",
   "perennial-core --exact sql_tests::v57::races::explore::pairs::end_reap::a_task_end_batch_and_the_reap_of_its_dead_worker_end_each_task_run_once",
 ]
 core.not_covered = "A chunk of live output. A write to another system: use the [fencing token](/perennial/concepts/fencing-token/)."
@@ -841,9 +841,9 @@ promises = ["L1", "L5", "L17"]
 guarantee = "A worker that cannot confirm its heartbeat stops itself before recovery gives its attempts to another worker. Recovery declares a worker dead only after the [death span](/perennial/workers/heartbeats-recovery/#the-reaper), which is longer than `self_stop_after`. A worker that keeps beating is not declared dead."
 precondition = "The process of the worker runs. A process that is frozen as a whole, for example by a paused virtual machine, cannot stop itself. When it runs again, its late writes are refused: see `late-write-refused`."
 core.tests = [
-  "perennial-core --exact worker::liveness::tests::watchdog_self_stops_when_beats_blocked_while_main_pool_remains_healthy",
-  "perennial-core --exact worker::from_manifest::death_span_tests::the_attempt_of_a_dead_worker_ends_within_the_death_span_and_a_few_beat_intervals",
-  "perennial-core --exact worker::from_manifest::death_span_tests::a_worker_that_keeps_beating_is_not_declared_dead_at_the_short_wake_interval",
+  "perennial-core-worker --exact worker::liveness::tests::watchdog_self_stops_when_beats_blocked_while_main_pool_remains_healthy",
+  "perennial-core-worker --exact worker::from_manifest::death_span_tests::the_attempt_of_a_dead_worker_ends_within_the_death_span_and_a_few_beat_intervals",
+  "perennial-core-worker --exact worker::from_manifest::death_span_tests::a_worker_that_keeps_beating_is_not_declared_dead_at_the_short_wake_interval",
 ]
 core.not_covered = "A body that still runs when its worker stops: in the three fault rows the bodies had returned and the worker held their results."
 python.tests = [

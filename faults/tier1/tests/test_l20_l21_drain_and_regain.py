@@ -52,9 +52,8 @@ from faults.tier1.harness.compat_api import (
 from faults.tier1.app import instance
 from faults.tier1.app.config import (
     LIVENESS_LOCK_LOST_EXIT_CODE,
-    LIVENESS_PROBE_INTERVAL_MS,
-    LIVENESS_WATCH_INTERVAL_MS,
 )
+from faults.tier1.app.core_durations import CoreDuration, core_duration_ms
 from faults.tier1.app.instance import fault_l20_sigterm_finalize, fault_l21_regain_finalize
 from faults.tier1.harness.db import (
     fetch_pg_clock_epoch,
@@ -119,7 +118,7 @@ TERMINAL_WAIT_MARGIN_S: Final = 30.0
 ZERO_SECONDS_S: Final = 0.0
 MIN_EXIT_WAIT_S: Final = 1.0
 
-# Public probe text from core/src/worker/probes.rs:124,146.
+# Public probe text from core/worker/src/worker/probes.rs:124,146.
 LIVEZ_STOPPING_BODY: Final = 'live: the worker stops'
 READYZ_STOPPING_BODY: Final = 'not ready: the worker stops'
 
@@ -134,14 +133,13 @@ L20_POST_SIGTERM_OUTAGE_MIN_FAST_S: Final = 1.5
 L20_POST_SIGTERM_OUTAGE_MIN_DEFAULT_S: Final = 10.0
 L20_OUTAGE_DURATION_TOLERANCE_S: Final = 0.25
 L20_OUTAGE_OVERFLOW_MAX_S: Final = 5.0
-L20_DECLARED_TOLERANCE_MARGIN_S: Final = 1.0
+L20_SURVIVABLE_OUTAGE_MARGIN_S: Final = 1.0
 L20_OUTAGE_POLL_S: Final = 0.15
 
 # L21 timing bounds (db.refuse > RB with only held ends).
 L21_TASK_COUNT: Final = 2
 L21_TASK_NAME: Final = 'fault_l21_regain_finalize'
-L21_LIVENESS_PROBE_INTERVAL_S: Final = LIVENESS_PROBE_INTERVAL_MS / 1_000.0
-L21_LIVENESS_WATCH_INTERVAL_S: Final = LIVENESS_WATCH_INTERVAL_MS / 1_000.0
+L21_LIVENESS_WATCH_INTERVAL_S: Final = core_duration_ms(CoreDuration.LIVENESS_WATCH_INTERVAL) / 1_000.0
 # Absorbs sub-second alignment between Toxiproxy cut and the last confirmed liveness probe.
 L21_EARLY_EXIT_MARGIN_S: Final = 1.0
 # Bounds exit detection delay from L21_EXIT_POLL_S (0.25s) plus per-loop monitoring/DB reads.
@@ -151,7 +149,7 @@ L21_EXIT_UPPER_MARGIN_S: Final = 1.5
 # Ensures the outage runs past RB long enough to distinguish a stuck worker from late exit.
 L21_OUTAGE_PAST_RB_EXTRA_S: Final = 15.0
 L21_EXIT_POLL_S: Final = 0.25
-# Covers reaper pass scheduling jitter and PostgreSQL transaction commit after owner_gone_span.
+# Covers reaper pass scheduling jitter and PostgreSQL transaction commit after the death span.
 L21_RECOVERY_EXTRA_S: Final = 25.0
 # Absorbs sub-second rounding between liveness_lock_free_since and failed_at on PostgreSQL's clock.
 L21_OWNER_GONE_SPAN_TOLERANCE_S: Final = 1.0
@@ -406,7 +404,7 @@ async def test_l20_sigterm_in_outage(fault_env: FaultEnv) -> None:
         if is_default_bounds
         else L20_POST_SIGTERM_OUTAGE_MIN_FAST_S
     )
-    outage_tolerance_s = timing.outage_tolerance_s
+    survivable_outage_s = timing.survivable_outage_s
     worker_stop_bound_s = timing.worker_stop_bound_s
     sigterm_lower_s = L20_SIGTERM_DELAY_S - L20_SIGTERM_DELAY_LOWER_SLACK_S
     sigterm_upper_s = L20_SIGTERM_DELAY_S + L20_SIGTERM_DELAY_UPPER_SLACK_S
@@ -421,9 +419,8 @@ async def test_l20_sigterm_in_outage(fault_env: FaultEnv) -> None:
     )
     precondition_label = (
         f'Linux Docker Compose stack; profile={timing.name} '
-        f'(outage={nominal_outage_s:g}s < tolerate({outage_tolerance_s:g}s, '
-        f'{timing.held_results_budget_mib} MiB), '
-        f'regain_bound={timing.liveness_regain_bound_s:g}s, '
+        f'(outage={nominal_outage_s:g}s < survivable_outage={survivable_outage_s:g}s, '
+        f'self_stop_after={timing.self_stop_after_s:g}s, '
         f'worker_stop_bound={worker_stop_bound_s:g}s)'
     )
 
@@ -858,7 +855,7 @@ async def test_l20_sigterm_in_outage(fault_env: FaultEnv) -> None:
     obs = L20Observation(
         expected_tasks=L20_TASK_COUNT,
         nominal_outage_s=nominal_outage_s,
-        outage_tolerance_s=outage_tolerance_s,
+        survivable_outage_s=survivable_outage_s,
         refuse_proxies_disabled_initial=refuse_proxies_disabled_initial,
         refuse_proxies_disabled_before_restore=refuse_proxies_disabled_before_restore,
         pre_outage_backends_connected=pre_outage_backends_connected,
@@ -880,7 +877,7 @@ async def test_l20_sigterm_in_outage(fault_env: FaultEnv) -> None:
         actual_outage_s=actual_outage_s,
         outage_duration_tolerance_s=L20_OUTAGE_DURATION_TOLERANCE_S,
         outage_overflow_max_s=L20_OUTAGE_OVERFLOW_MAX_S,
-        declared_tolerance_margin_s=L20_DECLARED_TOLERANCE_MARGIN_S,
+        survivable_outage_margin_s=L20_SURVIVABLE_OUTAGE_MARGIN_S,
         worker_stayed_running_until_restore=worker_stayed_running_until_restore,
         worker_entered_stopping_during_outage=worker_entered_stopping_during_outage,
         metrics_scraped_after_sigterm=metrics_scraped_after_sigterm,
@@ -1006,34 +1003,34 @@ async def test_l21_past_regain_bound(fault_env: FaultEnv) -> None:
     is_default_bounds = timing.name == 'default-bounds'
     # The worker stops `self_stop_after` after its last confirmed beat. That beat can be up to one beat interval
     # older than the outage, so the exit can come that much earlier.
-    regain_bound_s = timing.self_stop_after_s
-    owner_gone_span_s = timing.owner_gone_span_s
+    self_stop_after_s = timing.self_stop_after_s
+    death_span_s = timing.death_span_s
     exit_lower_bound_s = max(
         ZERO_SECONDS_S,
-        regain_bound_s - timing.runner_heartbeat_s - L21_EARLY_EXIT_MARGIN_S,
+        self_stop_after_s - timing.runner_heartbeat_s - L21_EARLY_EXIT_MARGIN_S,
     )
     exit_upper_bound_s = (
-        regain_bound_s
+        self_stop_after_s
         + L21_LIVENESS_WATCH_INTERVAL_S
         + L21_EXIT_POLL_LAG_BOUND_S
         + L21_EXIT_UPPER_MARGIN_S
     )
-    outage_cutoff_s = regain_bound_s + L21_OUTAGE_PAST_RB_EXTRA_S
+    outage_cutoff_s = self_stop_after_s + L21_OUTAGE_PAST_RB_EXTRA_S
 
     fault_label = (
-        f'DB refusal (Toxiproxy enabled=False) longer than derived regain_bound={regain_bound_s:g}s '
+        f'DB refusal (Toxiproxy enabled=False) longer than self_stop_after={self_stop_after_s:g}s '
         f'with ONLY {L21_TASK_COUNT} ISOLATED held ends in the worker'
     )
     invariant_label = (
-        f'Worker exits {LIVENESS_LOCK_LOST_EXIT_CODE} within derived regain_bound '
+        f'Worker exits {LIVENESS_LOCK_LOST_EXIT_CODE} within the bounds of self_stop_after '
         f'([{exit_lower_bound_s:g}s, {exit_upper_bound_s:g}s]); peer OWNER_GONE recovery '
-        f'happens strictly after worker exit and after profile owner_gone_span={owner_gone_span_s:g}s, '
+        f'happens strictly after worker exit and after profile death_span={death_span_s:g}s, '
         'never before'
     )
     precondition_label = (
         f'Linux Docker Compose stack; profile={timing.name} '
-        f'(derived regain_bound={regain_bound_s:g}s, '
-        f'owner_gone_span={owner_gone_span_s:g}s, '
+        f'(self_stop_after={self_stop_after_s:g}s, '
+        f'death_span={death_span_s:g}s, '
         f'running_stale={timing.running_stale_s:g}s)'
     )
 
@@ -1183,7 +1180,7 @@ async def test_l21_past_regain_bound(fault_env: FaultEnv) -> None:
             for proxy_name in WORKER_PROXIES:
                 fault_env.toxiproxy.set_enabled(proxy_name, False)
             refuse_proxies_disabled_initial = _proxies_disabled(fault_env)
-            fault_env.mark_fault_injected(f'L21 db.refuse > RB={regain_bound_s:g}s (held ends only)')
+            fault_env.mark_fault_injected(f'L21 db.refuse > RB={self_stop_after_s:g}s (held ends only)')
 
             try:
                 try:
@@ -1305,7 +1302,7 @@ async def test_l21_past_regain_bound(fault_env: FaultEnv) -> None:
 
                 # Wait for peer reaper recovery via public TaskHandle.get_async and perennial.monitoring.
                 recovery_wait_s = (
-                    max(owner_gone_span_s, timing.running_stale_s)
+                    max(death_span_s, timing.running_stale_s)
                     + timing.check_interval_s
                     + L21_RECOVERY_EXTRA_S
                 )
@@ -1371,7 +1368,7 @@ async def test_l21_past_regain_bound(fault_env: FaultEnv) -> None:
                         lock_free_epoch = parse_owner_gone_lock_free_epoch(error_data)
                         if lock_free_epoch is not None:
                             owner_gone_lock_free_epochs_parsed_count += 1
-                            owner_gone_eligible_epoch = lock_free_epoch + owner_gone_span_s
+                            owner_gone_eligible_epoch = lock_free_epoch + death_span_s
                             if (
                                 pg_worker_exit_epoch is not None
                                 and owner_gone_eligible_epoch > pg_worker_exit_epoch
@@ -1435,8 +1432,8 @@ async def test_l21_past_regain_bound(fault_env: FaultEnv) -> None:
 
     obs = L21Observation(
         expected_tasks=L21_TASK_COUNT,
-        regain_bound_s=regain_bound_s,
-        owner_gone_span_s=owner_gone_span_s,
+        self_stop_after_s=self_stop_after_s,
+        death_span_s=death_span_s,
         exit_lower_bound_s=exit_lower_bound_s,
         exit_upper_bound_s=exit_upper_bound_s,
         outage_past_rb_min_extra_s=L21_OUTAGE_PAST_RB_EXTRA_S,
@@ -1492,12 +1489,12 @@ async def test_l21_past_regain_bound(fault_env: FaultEnv) -> None:
             f'(ended_bodies={ended_bodies_count_before_exit}), '
             f'exit={worker_exit_code}@{time_to_worker_exit_s}s '
             f'(docker={docker_exit_elapsed_s}s, lag={exit_poll_lag_s}s, '
-            f'bound=[{exit_lower_bound_s:g},{exit_upper_bound_s:g}]s, RB={regain_bound_s:g}s), '
+            f'bound=[{exit_lower_bound_s:g},{exit_upper_bound_s:g}]s, RB={self_stop_after_s:g}s), '
             f'peer_before_exit={peer_recovered_while_worker_alive or recovered_before_exit_count > 0} '
             f'(before={recovered_before_exit_count}, ambig={recovered_in_ambiguous_exit_slice_count}, '
             f'after={recovered_after_exit_count}), '
             f'owner_gone={owner_gone_evidence_count}/{L21_TASK_COUNT} '
-            f'(span={owner_gone_span_s:g}s, inelig={owner_gone_not_eligible_before_exit_count}, '
+            f'(span={death_span_s:g}s, inelig={owner_gone_not_eligible_before_exit_count}, '
             f'after_span={owner_gone_terminal_after_span_count}), '
             f'beat_age={beat_age_evidence_count}/{L21_TASK_COUNT}, '
             f'restarts={worker_restart_delta}'
@@ -1522,8 +1519,8 @@ async def test_l21_past_regain_bound(fault_env: FaultEnv) -> None:
             'profile': timing.name,
             'setup_error': setup_error,
             'post_fault_error': post_fault_error,
-            'regain_bound_s': regain_bound_s,
-            'owner_gone_span_s': owner_gone_span_s,
+            'self_stop_after_s': self_stop_after_s,
+            'death_span_s': death_span_s,
             'running_stale_s': timing.running_stale_s,
             'exit_lower_bound_s': exit_lower_bound_s,
             'exit_upper_bound_s': exit_upper_bound_s,

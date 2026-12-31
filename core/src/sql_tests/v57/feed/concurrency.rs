@@ -15,14 +15,14 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::session_core_pool_for_test_url;
-use crate::feed::load_support::{
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::feed::load_support::{
     check_feed_order, reader_loop, run_writers, sequencer_loop, LoadPlan,
 };
-use crate::feed::position::FeedPosition;
-use crate::feed::sequencer::{sequence_until_idle, SequenceBatch};
-use crate::feed::support::{feed_fixture, pending_groups};
+use perennial_core_store::feed::position::FeedPosition;
+use perennial_core_store::feed::sequencer::{sequence_until_idle, SequenceBatch};
+use perennial_core_store::feed::support::{feed_fixture, pending_groups};
 
 /// The writers of the check, and the iterations of each (a cycle of nine
 /// iterations holds five sends, three transactions of two statements and one
@@ -39,7 +39,7 @@ const LOAD_POOL_CONNECTIONS: u32 = 14;
 #[tokio::test]
 async fn dense_positions_hold_under_parallel_writers_rollbacks_and_two_sequencers() {
     let fx = feed_fixture().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let pool = session_core_pool_for_test_url(fx.pool.url(), LOAD_POOL_CONNECTIONS);
     let done = AtomicBool::new(false);
     let (written, moved_a, moved_b, first_trace) = {

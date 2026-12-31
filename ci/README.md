@@ -118,7 +118,7 @@ the checks in scope. The `summary` gate checks only those checks.
 
 | Job | What it runs |
 |---|---|
-| `static-checks` | `cargo fmt --all --check`, the check of the generated files of the Rust client, `cargo check --workspace --tests`, `cargo clippy --workspace --all-targets` with the core features none, `web` and `web,metrics-endpoint` and `-D warnings`, the Rust docs code blocks (`clients/rust/tests/docs-check`), the client feature checks, both codegen drift checks, the contract check and the tests of its tool |
+| `static-checks` | `cargo fmt --all --check`, the check of the generated files of the Rust client, `cargo check --workspace --tests`, `cargo clippy --workspace --all-targets` with the core features none, `web` and `web,metrics-endpoint` and `-D warnings`, the same lint of the three shipped packages without the test features, the Rust docs code blocks (`clients/rust/tests/docs-check`), the client feature checks, both codegen drift checks, the contract check and the tests of its tool |
 | `rust-core` | the core (`--features web`), its derives, `perennial-python`, both generators; PostgreSQL 16 |
 | `rust-client` | `perennial-derive`, the client with default features and with both database drivers, the test crates of the client outside the workspace (standard programs, acme-billing, held-out programs); PostgreSQL 16 |
 | `rust-e2e` | `perennial-test-worker`, `perennial-test-support`; PostgreSQL 16. The tests of a worker behind a transaction pooler run on the PgBouncer fixture |
@@ -285,11 +285,11 @@ Example entry:
 
 ```toml
 [[check]]
-id = "retry-count-fence"
-file = "core/migrations/1018_start_refusal.sql"
-find = "AND (p_retry_kind <> 'RETRY' OR t.retry_count = p_expected_retry_count)"
-replace = ""
-command = "cargo test -p perennial-core --lib -- sql_tests::terminalization_functions::charge_refused_start::"
+id = "one-direct-item-ends-in-the-early-branch-of-the-end-function"
+file = "core/store/baseline/0004_task_functions.sql"
+find = "    IF v_n = 1"
+replace = "    IF false AND v_n = 1"
+command = "cargo test -p perennial-core --lib -- sql_tests::terminalization_functions::one_direct_item_ends_in_the_early_branch_as_in_a_batch --exact"
 expect = "fail"
 timeout_minutes = 45
 ```

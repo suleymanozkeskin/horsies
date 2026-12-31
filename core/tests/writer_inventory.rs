@@ -1,22 +1,22 @@
 //! Structural inventory guard over task-run terminal and retry writers.
 //!
-//! Enforces four invariants statically across `core/baseline/*.sql` and the
+//! Enforces four invariants statically across `core/store/baseline/*.sql` and the
 //! active production module tree of `core/src/`, and verifies the installed
 //! PostgreSQL catalog on a live baseline database:
 //!
-//! 1. Only `perennial_end_task_run_batch` in `core/baseline/0004_task_functions.sql`
+//! 1. Only `perennial_end_task_run_batch` in `core/store/baseline/0004_task_functions.sql`
 //!    executes `INSERT INTO perennial_task_run_ends` in SQL, and only
-//!    `workflow_engine/durable/inline_step.rs` inserts directly into an
+//!    `durable/inline_step.rs` inserts directly into an
 //!    `ends_leaf` in production Rust (for inline step success), paired with
 //!    `perennial_feed_pending` via `perennial_feed_event(...)` in the same
 //!    statement.
-//! 2. Only `perennial_end_task_run_batch` in `core/baseline/0004_task_functions.sql`
+//! 2. Only `perennial_end_task_run_batch` in `core/store/baseline/0004_task_functions.sql`
 //!    executes `INSERT INTO perennial_task_run_superseded_attempts`.
 //! 3. `perennial_attempt_queue` CHECK admits only non-terminal states `1..7`
 //!    (`state IN (1, 2, 3, 4, 5, 6, 7)`).
 //! 4. Every `INSERT INTO perennial_task_runs`, `INSERT INTO perennial_task_run_ends`,
 //!    or `INSERT INTO perennial_task_run_superseded_attempts` in
-//!    `core/baseline/0004_task_functions.sql` pairs with
+//!    `core/store/baseline/0004_task_functions.sql` pairs with
 //!    `INSERT INTO perennial_feed_pending` in the same SQL statement.
 
 use std::collections::BTreeSet;
@@ -27,24 +27,6 @@ use std::str::FromStr;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
 use crate::core_crates::core_crates;
-use crate::test_database;
-
-/// Installs the embedded 0.9.0 compact baseline into the test template, in
-/// the schema `perennial`, as the installer does: the schema is the search path
-/// of this test connection while the baseline files run.
-pub(crate) async fn install_template(url: &str) {
-    let client = test_database::connect(url).await;
-    client
-        .batch_execute("CREATE SCHEMA perennial; SET search_path = perennial, pg_temp")
-        .await
-        .unwrap_or_else(|err| panic!("create the schema perennial: {err}"));
-    for (name, sql) in perennial_core::BASELINE_SQL_FILE_TEXTS {
-        client
-            .batch_execute(sql)
-            .await
-            .unwrap_or_else(|err| panic!("install baseline file {name}: {err}"));
-    }
-}
 
 /// Remove `-- ...` SQL single-line comments while preserving newlines.
 fn strip_sql_line_comments(sql: &str) -> String {
@@ -107,10 +89,13 @@ fn split_statements(sql: &str) -> Vec<&str> {
     sql.split(';').collect()
 }
 
-/// Check if an attribute token stream is a `#[cfg(test)]` or `#[cfg(all(test, ...))]` gate.
+/// Check if an attribute token stream is a `#[cfg(test)]` or `#[cfg(all(test, ...))]` gate, or the
+/// gate of a fixture that is open to the tests of another crate.
 fn is_cfg_test_attr(attr_tokens: &str) -> bool {
     let compact: String = attr_tokens.chars().filter(|c| !c.is_whitespace()).collect();
-    compact == "cfg(test)" || compact.starts_with("cfg(all(test,")
+    compact == "cfg(test)"
+        || compact == "cfg(any(test,feature=\"test-support\"))"
+        || compact.starts_with("cfg(all(test,")
 }
 
 /// Extract production (non-`#[cfg(test)]`) source text and active out-of-line
@@ -316,7 +301,8 @@ fn active_production_rust_files(src_dir: &Path) -> Vec<(PathBuf, Vec<String>)> {
             .expect("module file under src/")
             .to_string_lossy()
             .replace('\\', "/");
-        if rel.starts_with("sql_tests/") || rel.starts_with("test_support/") {
+        let folder = rel.split('/').next().unwrap_or_default();
+        if folder == "sql_tests" || folder.ends_with("test_support") {
             continue;
         }
         let source = fs::read_to_string(&file)
@@ -371,18 +357,18 @@ fn a_write_with_or_without_the_schema_compacts_to_one_form() {
 #[test]
 fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairing() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let baseline_dir = manifest_dir.join("baseline");
+    let baseline_dir = manifest_dir.join("store/baseline");
 
-    // 1. Scan all core/baseline/*.sql files.
+    // 1. Scan all core/store/baseline/*.sql files.
     let mut sql_files: Vec<PathBuf> = fs::read_dir(&baseline_dir)
-        .expect("read core/baseline")
+        .expect("read core/store/baseline")
         .map(|e| e.expect("dir entry").path())
         .filter(|p| p.extension().is_some_and(|ext| ext == "sql"))
         .collect();
     sql_files.sort();
     assert!(
         !sql_files.is_empty(),
-        "core/baseline must contain SQL files"
+        "core/store/baseline must contain SQL files"
     );
 
     let mut ends_writers: Vec<(String, String)> = Vec::new();
@@ -505,7 +491,7 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
 
     // 2. Verify perennial_attempt_queue and perennial_wake_up_queue CHECK constraints in 0001_schema.sql.
     let schema_sql = fs::read_to_string(baseline_dir.join("0001_schema.sql"))
-        .expect("read core/baseline/0001_schema.sql");
+        .expect("read core/store/baseline/0001_schema.sql");
     let compact_schema = compact_sql(&schema_sql);
     assert!(
         compact_schema.contains("CONSTRAINTPERENNIAL_ATTEMPT_QUEUE_STATE_KNOWNCHECK(STATEIN(1,2,3,4,5,6,7))"),
@@ -562,8 +548,8 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
     );
     assert_eq!(
         rust_ends_leaf_writers,
-        BTreeSet::from(["workflow_engine/durable/inline_step.rs".to_owned()]),
-        "only workflow_engine/durable/inline_step.rs may insert directly into an ends_leaf"
+        BTreeSet::from(["durable/inline_step.rs".to_owned()]),
+        "only durable/inline_step.rs may insert directly into an ends_leaf"
     );
     assert!(
         rust_leaf_feed_violations.is_empty(),
@@ -608,9 +594,9 @@ fn changes_a_wake_up_record(compact: &str) -> bool {
 #[test]
 fn no_statement_updates_or_deletes_a_wake_up_record() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let baseline_dir = manifest_dir.join("baseline");
+    let baseline_dir = manifest_dir.join("store/baseline");
     let mut sql_files: Vec<PathBuf> = fs::read_dir(&baseline_dir)
-        .expect("read core/baseline")
+        .expect("read core/store/baseline")
         .map(|e| e.expect("dir entry").path())
         .filter(|p| p.extension().is_some_and(|ext| ext == "sql"))
         .collect();
@@ -647,7 +633,7 @@ fn no_statement_updates_or_deletes_a_wake_up_record() {
 
 #[tokio::test]
 async fn postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_check() {
-    let database = test_database::TestDatabase::create().await;
+    let database = crate::installed_database::installed_database().await;
     let client = database.client();
 
     let rows = client
@@ -694,19 +680,19 @@ async fn postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_
         vec!["perennial_end_workflow_run".to_owned()]
     );
 
-    // Verify the live rule on perennial_attempt_queue admits only states 1..7: the row rule function of
-    // the table holds the rule, and refuses a row that breaks it under the name of its constraint.
+    // Verify the live rule on perennial_attempt_queue admits only states 1..7: the function that
+    // refuses a row of the table holds the rule, and refuses a row that breaks it under the name of its constraint.
     let state_rules: String = client
         .query_one(
             "SELECT p.prosrc AS source
              FROM pg_proc p
              JOIN pg_namespace n ON n.oid = p.pronamespace
              WHERE n.nspname = 'perennial'
-               AND p.proname = 'perennial_attempt_queue_row_rules'",
+               AND p.proname = 'perennial_attempt_queue_refuse_row'",
             &[],
         )
         .await
-        .expect("read the row rule function of perennial_attempt_queue")
+        .expect("read the refusing function of perennial_attempt_queue")
         .get("source");
 
     let compact_rules = compact_sql(&state_rules);
@@ -725,11 +711,11 @@ async fn postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_
              FROM pg_proc p
              JOIN pg_namespace n ON n.oid = p.pronamespace
              WHERE n.nspname = 'perennial'
-               AND p.proname = 'perennial_wake_up_queue_row_rules'",
+               AND p.proname = 'perennial_wake_up_queue_refuse_row'",
             &[],
         )
         .await
-        .expect("read the row rule function of perennial_wake_up_queue")
+        .expect("read the refusing function of perennial_wake_up_queue")
         .get("source");
 
     let compact_wake_rules = compact_sql(&wake_rules);

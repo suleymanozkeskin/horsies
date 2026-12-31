@@ -3,11 +3,11 @@
 ## The end of a task run
 
 One SQL function writes the end of a task run: `perennial_end_task_run_batch` in
-`core/baseline/0004_task_functions.sql`. It inserts the row of
+`core/store/baseline/0004_task_functions.sql`. It inserts the row of
 `perennial_task_run_ends`, and for an attempt that is retried the row of
 `perennial_task_run_superseded_attempts`.
 
-1. Call it through `core/src/broker/terminalization.rs`. Put a change of what
+1. Call it through `core/store/src/broker/terminalization.rs`. Put a change of what
    ends a run into the function, not into a statement beside it.
 2. Return a typed outcome for each item (`EndTaskRunItemOutcome`). An expected
    race, for example a lost claim, is an outcome and not an error.
@@ -35,6 +35,7 @@ and drop temporary `<prefix>*` databases (prefix configured via
 
 PgBouncer lanes use the same direct URL (`PERENNIAL_TEST_DATABASE_URL`) plus
 `PERENNIAL_TEST_DATABASE_URL_TRANSACTION` (and, for pool-mode contract tests,
-`PERENNIAL_TEST_DATABASE_URL_PREPARED`, `PERENNIAL_TEST_DATABASE_URL_SESSION`, and
-`PERENNIAL_TEST_DATABASE_URL_STATEMENT`). Python PgBouncer tests also require
+`PERENNIAL_TEST_DATABASE_URL_PREPARED`, `PERENNIAL_TEST_DATABASE_URL_SESSION`,
+`PERENNIAL_TEST_DATABASE_URL_STATEMENT`, and
+`PERENNIAL_TEST_DATABASE_URL_CONNECT_QUERY`). Python PgBouncer tests also require
 `PERENNIAL_PGBOUNCER_TEST=1` (omitting it skips all Python PgBouncer tests).

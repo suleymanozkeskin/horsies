@@ -30,7 +30,8 @@ database = Database(
 - `url` is the pooled URL. The ordinary statements use it.
 - `pooler_session_url` (TypeScript: `poolerSessionUrl`) is the direct or session-mode URL of the same database. The work that needs a session uses it: `LISTEN`, the installation of the schema and the maintenance of partitions.
 - The server does not tell Perennial that `url` is pooled. A deployment behind a transaction pooler must set `pooler_session_url`. Do not infer pooling from a port number.
-- With `pooler_session_url`, Perennial uses no named prepared statement on `url`. Without it, Perennial prepares named statements, and a transaction pooler can fail them.
+- With `pooler_session_url`, Perennial uses no named prepared statement on `url`. Without it, Perennial prepares named statements.
+- **Named statements behind a transaction pooler are not safe.** A pooler that does not track prepared statements can run a statement of another client in place of yours, with no error. A wrong write is then possible. Perennial checks the URL at the start of a worker and at the first call of an app, and refuses such a URL with `SESSION_URL_KEEPS_NO_SESSION_STATE`. It cannot see a pooler that you change to transaction mode later, before a statement fails. So set `pooler_session_url` and restart the processes before you change the mode.
 - With `pooler_session_url`, Perennial sends one statement in one network write on `url`. A send of one task then owes its notice in the outbox, as every other write does. Without a pooler it sends a second statement in the same write, which sends the `NOTIFY` after the commit.
 
 Managed services, such as PlanetScale Postgres, may show a pooled and a direct connection string. Check the current ports and hostnames in the dashboard of the service before you copy them.
@@ -44,6 +45,46 @@ Managed services, such as PlanetScale Postgres, may show a pooled and a direct c
 | `default_pool_size` | The transactions that run at the same time for one database and one user. A transaction that finds every server connection in use waits in PgBouncer. |
 | `max_prepared_statements` | No value is needed: 0 works. |
 
+### The Entry of Perennial
+
+Give Perennial an entry of its own in `[databases]`, with this `connect_query`:
+
+```ini
+[databases]
+perennial = host=db.internal port=5432 dbname=perennial connect_query='SET jit = off; SET plan_cache_mode = force_generic_plan; SET enable_seqscan = off; SET enable_bitmapscan = off; SET search_path = perennial, pg_temp'
+```
+
+- On a direct connection Perennial sets these planner settings and the search path itself. Through a transaction pooler it sets nothing for the session, because other clients share the server session.
+- PgBouncer runs the query one time on each server connection that it opens. A call of Perennial costs nothing more.
+- Without the query, a claim can read the index entries of tasks that ended. It is then slower. No answer changes.
+- An entry is only a name, and two entries can lead to one database. Do not use this entry for another program: the search path hides its unqualified table names.
+- PgBouncer logs an error in the query and goes on. To see whether the sessions have the settings, run `perennial check --live`. It reports `POOLED_SESSION_LACKS_PLANNER_SETTINGS` when one is missing, and a worker logs the same line at its start.
+- The query holds for new server connections. After a change of the file, run `RELOAD` and then `RECONNECT perennial` on the admin console of PgBouncer.
+- Leave `server_reset_query_always` at 0. With 1 and the default `server_reset_query`, PgBouncer removes the settings after each transaction.
+
+A pooler can lack such a query. Then set the four planner settings for a database role that only Perennial uses. Do not set `search_path` for the role.
+
+```sql
+ALTER ROLE perennial SET jit = off;
+ALTER ROLE perennial SET plan_cache_mode = force_generic_plan;
+ALTER ROLE perennial SET enable_seqscan = off;
+ALTER ROLE perennial SET enable_bitmapscan = off;
+```
+
+The settings of a role hold for the server connections that open after the change.
+
+### No Session Settings on a Shared Connection
+
+In transaction mode, PgBouncer gives the server session to the next client after each transaction, with its settings. So a `SET` of one client holds for the statements of another one.
+
+- **Run no session-level `SET`, `RESET ALL` or `set_config(name, value, false)` on a pool that Perennial shares.** Use `SET LOCAL` in a transaction. This holds for your app, for the body of a database step, and for every other program on the pool.
+- **`SET synchronous_commit = off` is the dangerous one.** The begin of an attempt can then run in that session and commit without a flush. When the server crashes or fails over in the next moments, the begin is lost while its body runs, and the body starts a second time beside the first.
+- Perennial puts back its planner settings and the role after a database step, for its own transaction. It does not put back another session setting of the body: that one stays on the shared session. On a direct connection it resets every session setting of the body.
+- `perennial check --live` reads the settings of its own session. It does not see a setting that a client left on another one.
+- The settings of the `connect_query` above are safe: they are the ones that Perennial needs, and the entry is for Perennial only.
+
+### Connections to the Session URL
+
 The connections to `pooler_session_url` reach the server directly. Count them in `max_connections` of the server.
 
 ## Refusals
@@ -51,7 +92,7 @@ The connections to `pooler_session_url` reach the server directly. Count them in
 | Code | Cause | Fix |
 |------|-------|-----|
 | `POOLER_SESSION_URL_EQUALS_DATABASE_URL` | `pooler_session_url` is the same as `url`. `AsyncPerennial.create` refuses it: the detail says that `LISTEN` and the maintenance of partitions need session affinity. | Give a direct or session-mode URL. |
-| `SESSION_URL_KEEPS_NO_SESSION_STATE` | `pooler_session_url` does not keep session state, or it names another database than `url`. A worker refuses to start. An app with no worker finds it at its first call, and each call answers this code. Nothing is written. A session URL that an app cannot reach does not give this code: the app logs a warning and goes on, and its waits poll. | Point the URL at the database or at a pooler in session mode. |
+| `SESSION_URL_KEEPS_NO_SESSION_STATE` | `pooler_session_url` does not keep session state, or it names another database than `url`. A worker refuses to start. An app with no worker finds it at its first call, and each call answers this code. Nothing is written. A `pooler_session_url` that an app cannot reach does not give this code: the app logs a warning and goes on, and its waits poll. With one URL, an app whose check cannot finish answers a `TransientError`, and its next call checks again. A URL that reaches a standby (`target_session_attrs=any`) cannot be checked: the app then reads without named statements. A process that runs already gets this code when its server session loses a prepared statement and the new check fails. | Point the URL at the database or at a pooler in session mode. |
 | `APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED` | The relay of an app database could not receive `NOTIFY` through its URL. | Use `RelayWake.listen_on_session_url(url)` or `RelayWake.poll(every)`. |
 | `LISTENER_SUBSCRIPTION_LIMIT_REACHED` | The listener connection of the worker reached its limit of subscriptions. | The detail of the refusal names the limit. |
 

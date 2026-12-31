@@ -896,8 +896,10 @@ pub mod sealed_end_run_cancelled {
 pub mod sealed_id {
     use perennial::TaskRunId;
     /// An id comes from an answer or from `parse` (E0451).
-    pub fn case(text: String) -> TaskRunId {
-        TaskRunId { text }
+    pub fn case() -> TaskRunId {
+        TaskRunId {
+            core: unreachable!(),
+        }
     }
 }
 

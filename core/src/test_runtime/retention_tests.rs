@@ -21,13 +21,15 @@ use serde_json::json;
 
 use super::tests::{app_call, idle, runtime_on, workflow_state, SEGMENT_FLOW, TASK_FLOW};
 use super::*;
-use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
-use crate::catalog::WorkflowRunState;
-use crate::core::history::commands::{CloseOptions, DropOptions};
-use crate::core::history::outcomes::RangeDropOutcome;
-use crate::operations::wire::families::sends::test_support::{run_of, whole, workflow_item};
-use crate::operations::wire::test_support::answered;
-use crate::test_support::TestDatabase;
+use crate::client::operation_tests::wire_sends_test_support::{run_of, whole, workflow_item};
+use crate::client::operation_tests::wire_support::answered;
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_store::broker::partition_maintenance::{
+    close_eligible_ranges, drop_expired_ranges,
+};
+use perennial_core_store::history::commands::{CloseOptions, DropOptions};
+use perennial_core_store::history::outcomes::RangeDropOutcome;
+use perennial_core_store::test_support::TestDatabase;
 
 const DAY: Duration = Duration::from_secs(86_400);
 

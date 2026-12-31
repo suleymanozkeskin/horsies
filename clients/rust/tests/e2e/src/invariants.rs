@@ -521,7 +521,7 @@ pub const LOSS_ATTEMPT_CODES: [BuiltInCode; 9] = [
 
 /// The end codes that a living worker recorded: it saw the child process, the seat or the body end. The next wake-up
 /// writes such a code as the end of a lost inline attempt (`lost_inline_end` in
-/// core/src/workflow_engine/durable/inline_step.rs), so the end reads `Recovery` although the worker lived on. A seat
+/// core/durable/src/durable/inline_step.rs), so the end reads `Recovery` although the worker lived on. A seat
 /// lease expires when the worker no longer renews it, so `AttemptLostSeatLeaseExpired` is not here.
 pub const WORKER_LIVED_ON_CODES: [BuiltInCode; 11] = [
     BuiltInCode::AttemptCrashedItsChildProcess,
@@ -1626,6 +1626,7 @@ pub fn is_wake_up_loss(code: WakeUpEndCode) -> bool {
         WakeUpEndCode::CrashedAloneInFreshChildProcess
         | WakeUpEndCode::TimeLimitAloneInOwnCode
         | WakeUpEndCode::WorkerLost
+        | WakeUpEndCode::NotHeldByWorker
         | WakeUpEndCode::LostWithSharedChildProcess
         | WakeUpEndCode::KilledAsNeighbourOfBlockedLoop
         | WakeUpEndCode::BlockedSharedEventLoop
@@ -1648,6 +1649,7 @@ pub fn is_wake_up_loss(code: WakeUpEndCode) -> bool {
 pub fn attempt_code_for_wake_up(code: WakeUpEndCode) -> Option<BuiltInCode> {
     match code {
         WakeUpEndCode::WorkerLost => Some(BuiltInCode::AttemptLostWithWorker),
+        WakeUpEndCode::NotHeldByWorker => Some(BuiltInCode::AttemptLostNotHeldByWorker),
         WakeUpEndCode::LostWithSharedChildProcess => {
             Some(BuiltInCode::AttemptLostWithSharedChildProcess)
         }

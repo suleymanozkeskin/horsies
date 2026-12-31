@@ -24,10 +24,10 @@ use super::run_table::{Does, ParentCommand, RunAnswer, RunEvent};
 use super::run_world::{end_of, LimitOfTheWalk, RunSubject, RunWorld, WalkWorkflow};
 use super::standing::{RunningSteps, Standing};
 use super::walk::{Gives, Machine};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::expiry_and_orphans::run_wake_up_deadline_pass;
-use crate::broker::run_limits::run_workflow_arrival_pass;
-use crate::catalog::WorkflowRunState;
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::expiry_and_orphans::run_wake_up_deadline_pass;
+use perennial_core_store::broker::run_limits::run_workflow_arrival_pass;
 
 /// Test tuning: above the open runs of the walk.
 const PASS_BATCH: i32 = 10;

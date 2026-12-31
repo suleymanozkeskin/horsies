@@ -114,7 +114,7 @@ Rules of a graph:
 
 - Required: `name`, `version`, `input`, `output`, `execution`, `deadline` (`null` is a written choice; a workflow with a `WAIT` run limit takes a finite deadline: `LIMITED_WORKFLOW_WITHOUT_DEADLINE`). Give the builder and `checkInputs` (1 to 100 sample inputs) to `implement`.
   `perennial check` runs the builder on each sample and validates the graph, with no database.
-- The builder is pure. It reads no clock, randomness or environment. `check` finds a clock read only (`GRAPH_BUILDER_READS_CLOCK`): randomness and environment are your duty. It returns `g.end(...)`.
+- The builder is pure. It reads no clock, randomness or environment. `check` finds a clock read only (`GRAPH_BUILDER_READS_CLOCK`): randomness and environment are your duty. It reads no database or other outside state either: the builder can run again later for the same run, so such a read can give another graph, and `check` does not see it. It returns `g.end(...)`.
 - A node id is unique in the graph (1 to 255 bytes). A graph has at most 10,000 nodes.
 - Nodes: `g.task(id, task, input, { waitsFor, startBy, queue, priority, publishAs, endHooks })`, `g.child(id, workflow, input, { ..., priority })`,
   `g.signalWait(id, signal, { until, matchKey, waitsFor })`, `g.sleep(id, until, { waitsFor })`, `g.join(id, join)`.
@@ -135,6 +135,10 @@ Rules of a graph:
 
 A durable function is a normal `async` body. Every call on `ctx` is recorded. A replay returns the recorded answer.
 The body must be deterministic: read no clock, randomness, environment, file, network or database directly.
+**This holds for every helper that the body calls, at every depth.** The check reads the text of the body only, and no helper.
+Give a helper the value from `ctx`: `makeInvoice(order, await ctx.now())`, not `new Date()` inside `makeInvoice`. A helper does no I/O.
+A helper that breaks this rule makes another value on each replay. The run is then quarantined: `STEP_INPUT_CHANGED` for another step input, `JOURNAL_MISMATCH` for another call. I/O in a helper happens again on each replay, and nothing reports it.
+`app.ops.replayTest({ maxRuns })` finds such open runs before a deploy.
 `perennial check` scans bodies for these (`DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_CALLS_NETWORK`, and others). Put side effects in tasks.
 Use no `Promise.all`, `Promise.race` or timer in the body (`DURABLE_BODY_CONCURRENCY_PRIMITIVE`). Use `ctx.startStep` with `ctx.waitAll`, and `ctx.sleep`.
 Do not catch and ignore what a `ctx` call throws: a swallowed suspend quarantines the run (`DURABLE_SUSPEND_SWALLOWED`).
@@ -308,6 +312,7 @@ const recordSaleBody = implement(recordSale, async (tx, input): Promise<Database
 - `tx.connection.query(text, params)` takes `$1` placeholders and gives a `StatementAnswer`, `{ rows, rowCount }`. A row is an array of its values, each with the type `unknown`. A parameter is `null`, a boolean, a `bigint`, a number, a string, a `Uint8Array`, a `Date`, or an object (`jsonb`). Cast a value or a column of another type in the SQL (`$1::uuid`, `amount::text`). One statement answers at most 10,000 rows (`ANSWER_TOO_LARGE`).
 - A failed statement throws `DatabaseStatementFailed`. Its `cause.kind` is `REFUSED_BY_DATABASE` (with `sqlstate`), `CONNECTION_LOST` (the next wake-up runs the body again) or `REFUSED_BY_ENGINE` (with `code`).
 - A returned error, a thrown error or the timeout rolls the writes back. After a failed statement, let the error leave the body or return an error, never a value: nothing of the transaction can commit. A deadlock and a serialization failure (SQLSTATE class 40) need no retry policy: they use no attempt, and the next wake-up runs the body again, whatever the body returned.
+- The step runs at READ COMMITTED, and the body cannot raise the level (PostgreSQL refuses it with `25001`). When a write depends on rows that the body read, lock them with `SELECT ... FOR UPDATE`. For rows that do not exist yet, use a unique constraint or `pg_advisory_xact_lock`.
 - The body can run again after a lost connection, so it does nothing but SQL and the calls of `tx.now` and `tx.afterCommit`. A send or a start of `tx.now` exists if and only if the step commits.
 
 ### Signals

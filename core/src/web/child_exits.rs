@@ -20,9 +20,11 @@ use super::app::WebState;
 use super::common::{ApiCode, ApiError, QueryValues};
 use super::time_text::utc;
 use super::StatusCode;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::ops::child_exits::{read_child_exits, ChildExitsError, WorkerChildExits};
-use crate::catalog::ChildProcessExitKind;
+use perennial_core_model::catalog::ChildProcessExitKind;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::ops::child_exits::{
+    read_child_exits, ChildExitsError, WorkerChildExits,
+};
 
 /// The deaths of the child processes of one worker with one exit kind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

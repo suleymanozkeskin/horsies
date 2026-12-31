@@ -220,6 +220,41 @@ pub fn steady_policy() -> Retry<ChargeError> {
 - `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` are written for Python and TypeScript bodies. A Rust body cannot end that way: the compiler refuses a body that does not look at an outcome.
 - `attempt.operation_key()` is the same in every attempt of the run and in every rerun of it. Pass it to an outside system as its idempotency key: the system then does one effect for the run and all its reruns. `attempt.fencing_token()` grows with every attempt; pass it only to a store that refuses a lower token.
 
+### When a Worker Is Lost
+
+By default, a body does not run again when its worker or its child process is lost, for example in a deploy without a drain: the attempt fails, and the run ends as failed. Perennial cannot know whether the body already had its outside effect. [When a Worker Is Lost](/perennial/tasks/retry-policy/#when-a-worker-is-lost) says why, names each code with the time when it comes, and says how to deploy without failed attempts.
+
+To run the body again, name `PROCESS_LOSS_CODES`, and give each outside effect the [operation key](/perennial/concepts/fencing-token/#the-operation-key) of the attempt:
+
+```rust
+/// The call to the payment provider. A real one sends `idempotency_key` with the request,
+/// and the provider makes one charge for each key.
+async fn charge_at_provider(order_id: &str, idempotency_key: &str) -> String {
+    format!("charge of {order_id} under the key {idempotency_key}")
+}
+
+pub struct ChargeOrder;
+
+#[perennial::task]
+impl Task for ChargeOrder {
+    const NAME: &'static str = "charge_order";
+    type Input = String;
+    type Output = String;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        let after_a_loss = Retry::exponential(5, Duration::from_secs(2), Duration::from_secs(60))
+            .jitter_pct(20)
+            .on_built_in(PROCESS_LOSS_CODES);
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30)).retry(after_a_loss)
+    }
+
+    async fn run(attempt: Attempt, order_id: String) -> Result<String, AttemptStop<NoError>> {
+        Ok(charge_at_provider(&order_id, attempt.operation_key()).await)
+    }
+}
+```
+
 ## Queues, priority, retention, run limits
 
 ```rust
@@ -270,7 +305,7 @@ The first argument of a body is the attempt: `perennial::Attempt` for `async fn`
 | `attempt.origin()` | What made this run (`Origin::SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
 | `attempt.root_origin()` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree, so every attempt in that tree reads `RerunOf` with the direct source of the rerun. |
 | `attempt.app()` | The calls that a body may make (`NoWaitApp`). They never wait for another run. A call that writes commits only while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written. In a worker child, call only `attempt.app()`: a call of the outer client is a defect. |
-| `attempt.output().write(chunk).await` | Live output chunks. A chunk is 1 to 65,536 bytes. It gives no outcome. An attempt stores at most the output limit of its task (`TaskSpec::output_limit(OutputLimit::AtMost(bytes))` or `OutputLimit::Unlimited`; 1 GiB when it names none). The limit counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is not stored, and the body goes on. When a worker gives a running attempt back at its drain, the attempt runs again, and its new chunks follow the chunks that are there. |
+| `attempt.output().write(chunk).await` | Live output chunks. A chunk is 1 to 65,536 bytes. It gives no outcome. An attempt stores at most the output limit of its task (`TaskSpec::output_limit(OutputLimit::AtMostBytes(bytes))` or `OutputLimit::Unlimited`; 1 GiB when it names none). The limit counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is not stored, and the body goes on. When a worker gives a running attempt back at its drain, the attempt runs again, and its new chunks follow the chunks that are there. |
 | `attempt.publish(VALUE, value).await` | Publish a named value that readers see. It gives no outcome. A value that does not encode, a value over the stored value limit and a name that the task does not declare are a defect (a panic) of the body. A write that fails for another cause is recorded, and the attempt goes on. |
 | `attempt.read_published(VALUE).await` | Read the latest value that this run published. |
 | `attempt.stop_request()` | `StopRequestAnswer::StopRequested(requested)` or `StopRequestAnswer::NoStopRequest`. |

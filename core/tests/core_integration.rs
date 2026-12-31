@@ -10,6 +10,7 @@ mod layer_rule;
 mod leaf_lock_order;
 mod listener_contract;
 mod log_message_errors;
+mod logger_of_each_crate;
 mod partition_seed_guard;
 mod permit_return_order;
 mod public_surface;
@@ -28,13 +29,8 @@ mod production_sources;
 #[path = "common/core_crates.rs"]
 mod core_crates;
 
-/// The test databases of the core, once for the whole program: it keeps one template for each process.
-#[allow(dead_code)]
-#[path = "../src/test_support/database.rs"]
-mod test_database;
-
-// `test_database` installs the schema of its template with the function of this name of its parent module.
-use writer_inventory::install_template;
+use perennial_core_db::db_test_support::databases as test_database;
+use perennial_core_store::test_support::installed_database;
 
 /// A test file that no program compiles would run nowhere, and nothing would be red.
 #[test]

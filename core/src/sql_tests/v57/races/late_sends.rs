@@ -21,22 +21,22 @@ use uuid::Uuid;
 
 use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
 use super::task_support::{plain_item, PLAIN_TASK};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{
+use perennial_core_model::core::defaults::{LOCK_NS_CALL, MAX_CLIENT_CLOCK_SKEW_SECS};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
     send_task_batch_with_lineage, NoticeDrain, SendMode, SendTaskBatchAnswer, SendTaskError,
 };
-use crate::broker::repeat::{
+use perennial_core_store::broker::repeat::{
     repeat_task_send_batch, NotCommittedCause, RepeatOutcome, RepeatSendError, RepeatWrite,
     UnsettledFirstCopy,
 };
-use crate::broker::send_in_one_statement::{
+use perennial_core_store::broker::send_in_one_statement::{
     send_in_one_statement, NotWritten, OneStatementRequest, OneStatementSend, StatementForm,
 };
-use crate::core::defaults::{LOCK_NS_CALL, MAX_CLIENT_CLOCK_SKEW_SECS};
-use crate::core::history::enqueue::{
+use perennial_core_store::history::enqueue::{
     prepare_task_send_batch, PrepareSendConfig, PreparedTaskSendBatch, TaskSendBatch,
 };
-use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 const LOG: StatementLog = StatementLog::Off;
 const DRAIN: NoticeDrain<'static> = NoticeDrain::LeaveInOutbox;
@@ -187,7 +187,7 @@ fn first_copy_had_committed(
 #[tokio::test]
 async fn a_repeat_beside_a_first_copy_that_runs_waits_for_it_and_gives_its_run() {
     let fx = warm_fixture().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     for (form, priority) in ROUNDS {
         let holder = Holder::connect(fx.pool.url()).await;
         let (run, batch) = call_of_one(&fx, priority).await;
@@ -229,7 +229,7 @@ async fn a_repeat_beside_a_first_copy_that_runs_waits_for_it_and_gives_its_run()
 #[tokio::test]
 async fn two_repeats_of_one_call_give_one_run_and_no_false_refusal() {
     let fx = warm_fixture().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let first = Holder::connect(fx.pool.url()).await;
     let row = Holder::connect(fx.pool.url()).await;
     let (run, batch) = call_of_one(&fx, 37).await;
@@ -286,7 +286,7 @@ async fn two_repeats_of_one_call_give_one_run_and_no_false_refusal() {
 #[tokio::test]
 async fn a_refusal_is_final_only_when_the_first_copy_is_too_old_to_start() {
     let fx = warm_fixture().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     for (form, priority) in ROUNDS {
         let (run, batch) = call_of_one(&fx, priority).await;
         let sent_at = fx.db_now().await;
@@ -338,7 +338,7 @@ async fn a_refusal_is_final_only_when_the_first_copy_is_too_old_to_start() {
 #[tokio::test]
 async fn a_repeat_whose_options_differ_says_that_a_first_copy_with_a_young_id_may_arrive() {
     let fx = warm_fixture().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let (run, batch) = call_of_one(&fx, 37).await;
 
     let answer = repeated_with_other_options(&fx, &batch).await;
@@ -360,7 +360,7 @@ async fn a_repeat_whose_options_differ_says_that_a_first_copy_with_a_young_id_ma
 #[tokio::test]
 async fn a_repeat_whose_options_differ_says_not_committed_after_the_window_of_the_id() {
     let fx = warm_fixture().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let (run, batch) = call_of_one(&fx, 37).await;
     let _now = fx.advance_clock(Duration::from_secs(301)).await;
     fx.ensure_coverage_now().await;
@@ -417,7 +417,7 @@ async fn a_repeat_whose_options_differ_answers_with_the_run_of_a_committed_first
 #[tokio::test]
 async fn a_send_by_a_transaction_holds_the_call_lock_until_it_ends() {
     let fx = warm_fixture().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     for (mode, priority) in [(SendMode::Fresh, 37), (SendMode::Repeat, 38)] {
         let holder = Holder::connect(fx.pool.url()).await;
         let (run, batch) = call_of_one(&fx, priority).await;
@@ -443,7 +443,7 @@ async fn a_send_by_a_transaction_holds_the_call_lock_until_it_ends() {
 #[tokio::test]
 async fn a_repeat_waits_for_the_call_lock_before_it_touches_a_row() {
     let fx = warm_fixture().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let holder = Holder::connect(fx.pool.url()).await;
     let (run, batch) = call_of_one(&fx, 37).await;
     holder.begin().await;

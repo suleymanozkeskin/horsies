@@ -13,22 +13,25 @@ use super::db_tests::{handler_on, post, post_bytes, ACTION_ROUTES, BOTH};
 use super::handler::GrantedAccess;
 use super::spa::MemoryAssets;
 use super::{Actions, Bytes, StatusCode, WebHandler, WebUiConfig, MAX_REQUEST_BODY_BYTES};
+use crate::client::operation_tests::wire_sends_test_support::{client_giving_up_after, client_on};
 use crate::client::Connected;
-use crate::core::config::app_databases::AppDatabasesManifest;
-use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
-use crate::operations::commands::test_kit::sweep_operator_commands;
-use crate::operations::wire::families::sends::test_support::{client_giving_up_after, client_on};
-use crate::operations::{
-    sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
-};
-use crate::refusal::WhyUnknown;
-use crate::refusal::{
+use perennial_core_db::db_test_support::own_process::OwnProcess;
+use perennial_core_model::core::config::app_databases::AppDatabasesManifest;
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::refusal::WhyUnknown;
+use perennial_core_model::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, PerennialDefect,
     RefusalCode, RefusalDetail, RefusalKind, StoredWhat, SubjectTarget,
 };
-use crate::test_support::own_process::OwnProcess;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::TestDatabase;
+use perennial_core_operations::operations::commands::refusal_sets::{
+    command_refusals, INFRASTRUCTURE_CODES,
+};
+use perennial_core_operations::operations::commands::test_kit::sweep_operator_commands;
+use perennial_core_operations::operations::{
+    CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
+};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::TestDatabase;
 
 /// The module runs in a process of its own: a client call is refused in a
 /// process that an in-process child host test marked as one that runs task
@@ -398,8 +401,8 @@ async fn a_repeat_of_a_workflow_command_whose_record_retention_deleted_answers_4
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    use crate::core::history::identity::uuid7::mint_workflow_id;
-    use crate::workflow_engine::port_tests::support::GraphTestHarness;
+    use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
+    use perennial_core_store::history::identity::uuid7::mint_workflow_id;
 
     let h = GraphTestHarness::default_harness().await;
     let handler = handler_on(h.db.url());
@@ -457,12 +460,12 @@ enum Script {
 #[derive(Clone)]
 struct ScriptedCall(Script);
 
-impl sealed::Sealed for ScriptedCall {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for ScriptedCall {}
 
 impl CoreOperation for ScriptedCall {
     const CALL: CallName = CallName::PauseQueue;
     const REFUSALS: &'static [RefusalCode] =
-        refusal_set!(INFRASTRUCTURE_CODES; RunNotFound, CommandIdReused);
+        command_refusals!(INFRASTRUCTURE_CODES; RunNotFound, CommandIdReused);
     type Answer = ();
 
     fn target(&self) -> SubjectTarget {
@@ -495,7 +498,7 @@ async fn a_refusal_of_a_call_is_its_status_and_code() {
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let state = state_on(database.url());
 
     let error = state
@@ -512,7 +515,7 @@ async fn a_stored_row_that_does_not_decode_in_a_call_answers_500() {
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let state = state_on(database.url());
     let corrupt = DefectCause::StoredValueCorrupt {
         what: StoredWhat::RowShape,
@@ -532,7 +535,7 @@ async fn a_command_id_that_the_database_holds_for_another_command_answers_409() 
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let state = state_on(database.url());
 
     let error = state
@@ -549,7 +552,7 @@ async fn a_defect_that_the_web_does_not_answer_unwinds_to_the_host() {
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let state = state_on(database.url());
 
     let unwound = std::panic::AssertUnwindSafe(state.run(ScriptedCall(Script::MeetsDefect(
@@ -590,11 +593,11 @@ async fn a_refused_command_statement_answers_by_its_sqlstate_class() {
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    use crate::db::{RefusalCause, StatementFailure};
-    use crate::operations::{CallSite, StatementAccess};
-    use crate::refusal::convert::database::database_failure;
+    use perennial_core_db::db::{RefusalCause, StatementFailure};
+    use perennial_core_operations::client_calls::refusal_of::database::database_failure;
+    use perennial_core_operations::operations::{CallSite, StatementAccess};
 
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let state = state_with_one_try(database.url());
     for call in [
         CallName::CancelRun,
@@ -658,7 +661,11 @@ async fn a_refused_command_statement_answers_by_its_sqlstate_class() {
                 ApiCode::ReadFailed,
             ),
         ] {
-            let server = crate::test_support::raised_server_error(sqlstate, "test refusal").await;
+            let server = perennial_core_db::db_test_support::errors::raised_server_error(
+                sqlstate,
+                "test refusal",
+            )
+            .await;
             let failure = database_failure(
                 &StatementFailure::StatementRefused {
                     statement: "web_command",
@@ -677,7 +684,11 @@ async fn a_refused_command_statement_answers_by_its_sqlstate_class() {
             assert_eq!(error.code(), expected_code, "{call:?} {sqlstate}");
         }
         for sqlstate in ["23514", "22023"] {
-            let server = crate::test_support::raised_server_error(sqlstate, "test defect").await;
+            let server = perennial_core_db::db_test_support::errors::raised_server_error(
+                sqlstate,
+                "test defect",
+            )
+            .await;
             let failure = database_failure(
                 &StatementFailure::StatementRefused {
                     statement: "web_command",
@@ -710,11 +721,11 @@ async fn a_task_cancel_diagnoses_running_ended_and_workflow_step_runs() {
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    use crate::test_support::sql;
-    use crate::workflow_engine::graph_runtime::{
+    use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
+    use perennial_core_store::test_support::sql;
+    use perennial_core_store::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
     };
-    use crate::workflow_engine::port_tests::support::GraphTestHarness;
 
     let fx = TaskSendFixture::new().await;
     let handler = handler_on(fx.pool.url());
@@ -766,7 +777,7 @@ async fn a_task_cancel_diagnoses_running_ended_and_workflow_step_runs() {
     });
     let wf_live = h.start_graph("wf.main", 1, b"{}").await;
     let _dispatched = h.pump_one_wake_up(None).await;
-    let wf_client = crate::test_support::connect(h.db.url()).await;
+    let wf_client = perennial_core_store::test_support::connect(h.db.url()).await;
     let step_live: uuid::Uuid = sql::query_scalar(
         "SELECT task_run_id FROM perennial.perennial_attempt_queue WHERE workflow_run_id = $1",
     )
@@ -810,11 +821,11 @@ async fn workflow_commands_answer_applied_already_applied_already_in_target_stat
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    use crate::core::history::identity::uuid7::mint_workflow_id;
-    use crate::workflow_engine::graph_runtime::{
+    use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
+    use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+    use perennial_core_store::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
     };
-    use crate::workflow_engine::port_tests::support::GraphTestHarness;
 
     let mut h = GraphTestHarness::default_harness().await;
     h.register_builder("wf.main", 1, |_| {
@@ -909,7 +920,7 @@ async fn a_version_move_of_a_graph_run_answers_its_own_conflict_code() {
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    use crate::workflow_engine::port_tests::support::GraphTestHarness;
+    use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
 
     let h = GraphTestHarness::default_harness().await;
     let handler = handler_on(h.db.url());
@@ -928,20 +939,20 @@ async fn a_version_move_of_a_graph_run_answers_its_own_conflict_code() {
 #[test]
 fn every_refusal_of_every_web_command_maps_to_its_own_status_and_code() {
     use super::refusal_answer::api_error_of_kind;
-    use crate::catalog::{DeployCode, RunEndKind, WorkflowRunStateCode};
-    use crate::operations::{LostCallRecord, LostCallText};
-    use crate::refusal::{
+    use perennial_core_model::catalog::{DeployCode, RunEndKind, WorkflowRunStateCode};
+    use perennial_core_model::core::id_texts::QuarantineId;
+    use perennial_core_model::refusal::{
         BoundedRunIds, CurrentQuarantine, RegisteredName, RunStateCode, RunsToReconcile,
         WorkflowRunId,
     };
-    use crate::workflow_engine::quarantine::QuarantineId;
+    use perennial_core_operations::operations::{LostCallRecord, LostCallText};
 
     let wf_id = WorkflowRunId::new(uuid::Uuid::nil());
     let lost = LostCallRecord::new(
         CallName::CancelRun,
         BoundedRunIds::new(vec![]).expect("empty run ids"),
         LostCallText::new("{}".to_owned()).expect("lost call text"),
-        crate::operations::LostCallKeying::Unkeyed,
+        perennial_core_operations::operations::LostCallKeying::Unkeyed,
     );
     let cases = [
         (

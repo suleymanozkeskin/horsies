@@ -322,6 +322,39 @@ Replay needs a body that makes the same calls in the same order, given the same 
 
 The body scan reads only direct calls in the body source. It cannot see a call through helpers, type aliases or renamed imports, and it cannot see a body whose source it cannot read. A body that gives its context to a helper needs `otherTargets`; a side effect in a helper that reaches no recorded context call can repeat on every replay.
 
+### The Rules Hold for Every Helper
+
+The rules hold for the body **and for every function that the body calls**, at every depth. A helper gets the time, an id or a random value as an argument, from `await ctx.now()`, `await ctx.newId()` or `await ctx.record(schema, compute)`. A helper does no I/O: a task does it.
+
+<!-- ts-check: skip partial -- shows one helper in the wrong and in the right form -->
+```ts
+// Wrong: the helper reads the clock. Each replay makes another invoice.
+function makeInvoice(order: Order): Invoice {
+  return { orderId: order.orderId, issuedAt: Instant.fromDate(new Date()) };
+}
+
+// Right: the helper gets the time, and the record of the run holds it.
+function makeInvoice(order: Order, issuedAt: Instant): Invoice {
+  return { orderId: order.orderId, issuedAt };
+}
+
+// In the body:
+const invoice = makeInvoice(order, await ctx.now());
+const sent = await ctx.runStep(sendInvoice, invoice);
+```
+
+**What the check reads.** `Perennial.create` and `perennial check` read the text of the body only. They read no helper: `makeInvoice` with the clock read passes the check. So this rule is yours to keep.
+
+**What happens when a helper breaks the rule:**
+
+- The value goes into the input of a step: the next replay finds another input, and the run is quarantined with `STEP_INPUT_CHANGED`.
+- The value decides which `ctx` call comes next: the run is quarantined with `JOURNAL_MISMATCH` at the first call that differs.
+- In both cases the run does not fail, and a step that the record holds does not run again. The run waits until you repair the code and unblock it.
+- A request, a file or a row that the helper itself writes is in no record. It happens again on each replay, and nothing reports it.
+- A value that reaches no `ctx` call is not compared either.
+
+**How to find it before a deploy.** `app.ops.replayTest({ maxRuns: 1_000 })` replays the open runs on this build and gives `REPLAY_FOUND_PROBLEMS` with the runs that would be quarantined. It needs open runs with a recorded call after the helper. A repair that adds a `ctx` call changes the order of the calls of open runs: put it behind a patch, see [Versions and Patches](#versions-and-patches).
+
 ## The Calls of the Context
 
 | Call | What it does |
@@ -359,7 +392,7 @@ The body scan reads only direct calls in the body source. It cannot see a call t
 | `ctx.runDatabaseStep` | In the seat of the wake-up, in the transaction that records the step. | Writes to your own tables in the Perennial database. See [Database Steps](#database-steps). |
 
 - Each kind keeps its result in the record of the run. A replay does not run the body again.
-- A worker that dies during a `runStep` or a `runInlineStep` ends the attempt with a code of `PROCESS_LOSS_CODES`. The step is tried again only when the `retry` policy of the task lists the code. A database step runs again without a policy: nothing of it was recorded.
+- A worker that dies during a `runStep` or a `runInlineStep` ends the attempt with a code of `PROCESS_LOSS_CODES`. The step is tried again only when the `retry` policy of the task lists the code (see [When a Worker Is Lost](/perennial/tasks/retry-policy/#when-a-worker-is-lost)). A database step runs again without a policy: nothing of it was recorded.
 - An inline step has no live output. Perennial records a call of `attempt.output.write` as a failure, and the body goes on.
 - `perennial check` refuses an inline step of an `"ISOLATED"` task, and of a `"SHARED_THREAD"` task in a `"SHARED_ASYNC"` function (`INLINE_STEP_ISOLATION_REFUSED`), of a task with a run limit (`INLINE_STEP_OF_LIMITED_TASK`), of a task that publishes a value (`INLINE_STEP_TASK_PUBLISHES_VALUE`), and of a task whose `timeout` is not below the time limit of the wake-up (`INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`).
 
@@ -481,6 +514,7 @@ The step runs in the seat of the wake-up and holds one database connection until
 | Columns of an answer | `boolean`, the integer types, `real`, `double precision`, the text types, `bytea`, `uuid`, `timestamptz`, `json` and `jsonb`. Cast a column of another type: `amount::text`. A `uuid` comes as text, a `timestamptz` as a `Date`, and an integer above 2^53 - 1 as a `bigint`. A function that returns nothing (the type `void`, as `pg_notify`) answers `null`. |
 | Rows of an answer | At most 10,000 for each statement. An `UPDATE` with no `RETURNING` answers none, and its `rowCount` is the number of rows that it wrote. |
 | Transaction control | A statement that starts with `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` or a similar word is refused. |
+| Isolation level | The transaction of the step runs at READ COMMITTED, also when the server has another default. The body cannot change the level: Perennial has run statements before it, so PostgreSQL refuses `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE` (SQLSTATE `25001`), and nothing of the transaction can commit. Two steps at once can each read rows that the other one changes. When a write depends on rows that the body read, lock them with `SELECT ... FOR UPDATE`. When it depends on rows that do not exist yet, use a unique or exclusion constraint, or `pg_advisory_xact_lock` with one key for the rule. |
 | Settings | `statement_timeout` and `lock_timeout` are the time that the step has left. `search_path` and the planner settings (`jit`, `plan_cache_mode`, `enable_seqscan`, `enable_bitmapscan`) are those of your server, your database and your role, so a table name without a schema is your table. A `SET LOCAL` of the body holds for the body only. So does a `SET`, a `RESET ALL` or a `set_config`: the session gets the settings of Perennial back with the end of the step. Behind a transaction pooler use `SET LOCAL` only, because the server session is shared and keeps a `SET`. |
 | Advisory locks | An advisory lock of the session (`pg_advisory_lock`) ends with the body, before the commit. Use `pg_advisory_xact_lock`, which holds up to the commit. Behind a transaction pooler `pg_advisory_lock` stays on the shared session. |
 | A failed statement | `query` throws a `DatabaseStatementFailed`. After a refusal of the database, nothing of the transaction can commit. Let the error leave the body, or return an error. **Do not catch it and return a value.** |

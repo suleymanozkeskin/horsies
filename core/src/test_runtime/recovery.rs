@@ -21,12 +21,13 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use super::engine::{Worker, OWNER_DEATH_SPAN, OWNER_SETTLE_SPAN};
-use crate::core::history::purge::{PurgePassReport, RangePurgeOutcome};
+use perennial_core_store::broker::terminalization::LostWorkCause;
+use perennial_core_store::history::purge::{PurgePassReport, RangePurgeOutcome};
 use tokio_util::sync::CancellationToken;
 
-use crate::worker::recovery::owner_gone::WorkerReapOutcome;
-use crate::worker::recovery::ReaperPassReport;
-use crate::worker::worker::WorkerCoordinatorError;
+use perennial_core_worker::worker::recovery::owner_gone::WorkerReapOutcome;
+use perennial_core_worker::worker::recovery::ReaperPassReport;
+use perennial_core_worker::worker::worker::WorkerCoordinatorError;
 
 /// Whether a purge pass changed a row of a range (a seal, an index, a
 /// deleted row). Pure.
@@ -116,7 +117,7 @@ pub(crate) async fn recover_dead_peers(worker: &Worker) -> Result<(), WorkerCoor
 /// Errors: as [`WorkerCoordinator::end_unsettled_attempts`]; the attempts stay
 /// for the next step.
 ///
-/// [`WorkerCoordinator::end_unsettled_attempts`]: crate::worker::worker::WorkerCoordinator::end_unsettled_attempts
+/// [`WorkerCoordinator::end_unsettled_attempts`]: perennial_core_worker::worker::worker::WorkerCoordinator::end_unsettled_attempts
 pub(crate) async fn end_left_attempts(worker: &Worker) -> Result<u64, WorkerCoordinatorError> {
     let after_the_span = Instant::now() + OWNER_DEATH_SPAN;
     worker
@@ -125,18 +126,18 @@ pub(crate) async fn end_left_attempts(worker: &Worker) -> Result<u64, WorkerCoor
         .await
 }
 
-/// Releases the wake-ups that a step left claimed or begun: each run is due
-/// again at once.
+/// Releases the wake-ups that a step left claimed or begun, as lost with their
+/// worker: each run is due again at once.
 ///
 /// Errors: as [`WorkerCoordinator::reconcile_claimed_wake_ups`]; the wake-ups
 /// stay for the next step.
 ///
-/// [`WorkerCoordinator::reconcile_claimed_wake_ups`]: crate::worker::worker::WorkerCoordinator::reconcile_claimed_wake_ups
+/// [`WorkerCoordinator::reconcile_claimed_wake_ups`]: perennial_core_worker::worker::worker::WorkerCoordinator::reconcile_claimed_wake_ups
 pub(crate) async fn release_left_wake_ups(worker: &Worker) -> Result<(), WorkerCoordinatorError> {
     let held_between_steps = HashSet::new();
     let _released = worker
         .coordinator
-        .reconcile_claimed_wake_ups(&held_between_steps)
+        .release_unheld_wake_ups(&held_between_steps, LostWorkCause::WorkerDied)
         .await?;
     Ok(())
 }
@@ -167,7 +168,7 @@ pub(crate) async fn recovery_turn_without_failed_step(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::history::purge::{PurgeEnd, PurgedCounts, RangePurged, SealOutcome};
+    use perennial_core_store::history::purge::{PurgeEnd, PurgedCounts, RangePurged, SealOutcome};
 
     fn purged_range(seal: SealOutcome, rows: u64) -> RangePurgeOutcome {
         RangePurgeOutcome::Purged(RangePurged {

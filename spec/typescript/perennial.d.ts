@@ -219,6 +219,7 @@ export type DeployCode =
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
   | "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS"
   | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT"
   | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_READ_ONLY"
@@ -388,6 +389,7 @@ export type BuiltInCode =
   | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
   | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
   | "ATTEMPT_LOST_WITH_WORKER"
+  | "ATTEMPT_LOST_NOT_HELD_BY_WORKER"
   | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
   | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
   | "ATTEMPT_LOST_SEAT_DEFECT"
@@ -410,8 +412,8 @@ export type BuiltInCode =
   | "VALUE_TOO_LARGE_TO_RECORD"
   | "VALUE_TOO_LARGE_TO_PUBLISH";
 
-/** The six `ATTEMPT_LOST_...` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`: an attempt that a process loss
- * ended and that the attempt did not cause. A retry policy names them with `on: [..., ...PROCESS_LOSS_CODES]`. */
+/** The codes of an attempt that was lost with its process and that did not cause the loss. A retry policy names them
+ * with `on: [..., ...PROCESS_LOSS_CODES]`. */
 export declare const PROCESS_LOSS_CODES: readonly RetryableBuiltInCode[];
 
 /** The codes of an attempt that ran longer than its `timeout`: `TASK_TIMEOUT`, or `TASK_STUCK` when its body did not
@@ -527,7 +529,8 @@ export interface NamedTarget {
 }
 
 /** The schema versions of a schema reason (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, `DATABASE_SCHEMA_OLDER_THAN_CLIENT`,
- * `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`). `oldestServed`: absent when the schema states none. */
+ * `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`). `oldestServed`: absent when the
+ * schema states none. */
 export interface SchemaVersions {
   readonly kind: "SCHEMA_VERSIONS";
   readonly found: number;
@@ -804,7 +807,7 @@ export interface RunLimitFull extends FlatReason<"RUN_LIMIT_FULL", "AFTER_TARGET
 }
 /** No run has this id, and its id window is closed: the run never committed and never will. */
 export interface RunNotFound extends FlatReason<"RUN_NOT_FOUND", "NEVER"> {}
-/** Retention dropped the id window; if the run existed, its record is gone. */
+/** Retention removed the run, or a part of its record that this read needs. */
 export interface RunDroppedByRetention extends FlatReason<"RUN_DROPPED_BY_RETENTION", "NEVER"> {}
 /** Something other than retention dropped the partition of the run; if the run existed, its record is gone. */
 export interface RunDroppedOutsideRetention extends FlatReason<"RUN_DROPPED_OUTSIDE_RETENTION", "NEVER"> {}
@@ -1952,7 +1955,10 @@ export type WakeUpEndCode =
   /** The value codec of the app failed on the value that ends the run: its output, or the data of its error. The run is
    * due again after 30 seconds. This end counts toward `wakeUpCrashLimit`. At the limit the run is quarantined with this
    * reason. */
-  | "RESULT_REFUSED_BY_VALUE_CODEC";
+  | "RESULT_REFUSED_BY_VALUE_CODEC"
+  /** The database showed the wake-up begun, and its worker lived and did not hold it: a failover lost the record of
+   * its end. */
+  | "NOT_HELD_BY_WORKER";
 export interface WakeUpEndedEvent {
   readonly kind: "WAKE_UP_ENDED_EVENT";
   readonly runId: WorkflowRunId;
@@ -3257,7 +3263,7 @@ export declare const Cap: {
   atMost(limit: number): Cap;
 };
 
-/** How much live output one attempt of a task stores: `OutputLimit.atMost(limit)` or `OutputLimit.UNLIMITED`. The limit
+/** How much live output one attempt of a task stores: `OutputLimit.atMostBytes(limit)` or `OutputLimit.UNLIMITED`. The limit
  * counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is not stored:
  * the output is cut there, and the body goes on. */
 export interface OutputLimit {
@@ -3267,7 +3273,22 @@ export declare const OutputLimit: {
   /** No limit. The output of an attempt then ends only before chunk number 2,147,483,647. */
   readonly UNLIMITED: OutputLimit;
   /** At most `limit` (a whole number from 1) stored bytes for each attempt. */
-  atMost(limit: number): OutputLimit;
+  atMostBytes(limit: number): OutputLimit;
+};
+
+/** The size limit of one stored value: an input, a result, a signal payload or a published value.
+ * `StoredValueLimit.atMostBytes(limit)` or `StoredValueLimit.LARGEST_STORABLE`. A call above the limit is refused with
+ * `VALUE_OVER_REGISTERED_LIMIT`, and a larger result ends the run with `RESULT_TOO_LARGE`. */
+export interface StoredValueLimit {
+  readonly [brand]: "StoredValueLimit";
+}
+export declare const StoredValueLimit: {
+  /** The largest value that Perennial can store: 255 MiB in this release. The app sets no limit of its own, and the limit
+   * follows the release when a later one can store more. A large value costs memory: several copies of it exist at once
+   * in the worker, in the child process and in PostgreSQL. */
+  readonly LARGEST_STORABLE: StoredValueLimit;
+  /** At most `limit` bytes, 1,024 to 267,386,880 (1 KiB to 255 MiB). The bytes are those of the encoded value. */
+  atMostBytes(limit: number): StoredValueLimit;
 };
 
 /** Where runs wait to be claimed. `priority` 1 is the highest (1 to 100). `cap`: the most attempts and wake-ups of the
@@ -4803,7 +4824,7 @@ export type RelayWake =
   | { readonly kind: "LISTEN_ON_SESSION_URL"; readonly url: string }
   | { readonly kind: "POLL"; readonly every: Duration };
 /** Settings of the whole database, given once in `Definitions`. Defaults:
- * - `storedValueLimitBytes`: 8,388,608 (8 MiB), max encoded size of one stored input, output, payload, or published value (1 KiB to 256 MiB).
+ * - `storedValueLimit`: `StoredValueLimit.atMostBytes(8_388_608)` (8 MiB), max encoded size of one stored input, output, payload, or published value.
  * - `repeatRecords`: 1 day, retention window for lost-reply repeat records (whole days, 1 to 1,825).
  * - `workerSnapshots`: 7 days, retention window for worker health snapshots (whole days, 1 to 1,825).
  * - `incidentRecords`: 30 days, retention window for child-process crash incident records (whole days, 1 to 1,825).
@@ -4812,7 +4833,7 @@ export type RelayWake =
  * - `lockEntriesForOtherApps`: 1,000, lock-table headroom reserved for non-perennial queries in live checks.
  * - `clusterCap`: `Cap.UNLIMITED` (default; no cluster-wide cap on concurrently claimed/running task attempts). */
 export interface Cluster {
-  readonly storedValueLimitBytes?: number | undefined;
+  readonly storedValueLimit?: StoredValueLimit | undefined;
   readonly repeatRecords?: Duration | undefined;
   readonly workerSnapshots?: Duration | undefined;
   readonly incidentRecords?: Duration | undefined;
@@ -5167,6 +5188,7 @@ export type CheckProblemCode =
   | "CHILD_PROCESS_EXIT_NOT_SEEN"
   | "SYNCHRONOUS_REPLICATION_OFF"
   | "STATEMENT_TIMEOUT_OFF"
+  | "POOLED_SESSION_LACKS_PLANNER_SETTINGS"
   | "SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED"
   | "VALUE_COMPRESSION_WITHOUT_LZ4"
   | "IDLE_TRANSACTION_TIMEOUT_OFF"

@@ -12,8 +12,9 @@
         (default: the current directory) and requires that `find` matches
         exactly once. Each failing check prints `::error::<id>: <file>: <cause>`;
         every failure is printed and nothing is written to $GITHUB_OUTPUT.
-        A check of a migration under core/migrations also fails when its `find`
-        lies inside a SQL function body that a later migration creates again
+        A check of a file of the migration chain (the baseline, then
+        LATER_MIGRATIONS of the core) also fails when its `find` lies inside a
+        SQL function body that a later file of the chain creates again
         (also under a new name after ALTER FUNCTION ... RENAME TO).
         The CI plan job runs without --matches: a failing plan there would
         skip every revert job, while a broken check otherwise fails only its
@@ -2822,9 +2823,15 @@ def render_summary(
 
 # ---------------------------------------------------------------- stale functions
 
-MIGRATION_DIRECTORY = Path('core/migrations')
-# The baseline files run before every migration of MIGRATION_DIRECTORY.
-BASELINE_DIRECTORY = Path('core/baseline')
+# The baseline files run first, in the order of their numbers.
+BASELINE_DIRECTORY = Path('core/store/baseline')
+# The source that says which migrations run after the baseline, and in which
+# order: the constant LATER_MIGRATIONS names the file of each text.
+MIGRATIONS_SOURCE = Path('core/store/src/broker/migrations.rs')
+LATER_MIGRATIONS = re.compile(
+    r'const LATER_MIGRATIONS: &\[LaterMigration\] = &\[(.*?)\];', re.DOTALL
+)
+MIGRATION_TEXT = re.compile(r'\bsql: include_str!\(\s*"([^"]+)"\s*\)')
 MIGRATION_NUMBER = re.compile(r'^(\d+)_.*\.sql$')
 _NAME = r'(?:"?\w+"?\s*\.\s*)?"?(\w+)"?'
 CREATE_FUNCTION = re.compile(
@@ -3048,23 +3055,45 @@ def read_migration(path: Path) -> Result[str, MigrationChainUnreadable]:
         return Err(MigrationChainUnreadable(path.name, str(error)))
 
 
-def live_before(
-    repository: Path, file: Path, number: int, name: str
-) -> Result[bool, MigrationChainUnreadable | MigrationChainOverBound]:
-    """Whether function `name` is live when migration `file` (number `number`)
-    starts: the baseline files and then the earlier migrations run in order.
-    Reads those files; writes nothing."""
-    earlier = sorted(
-        (found, path)
-        for folder in (BASELINE_DIRECTORY, MIGRATION_DIRECTORY)
-        for path in (repository / folder).glob('*.sql')
-        if (found := migration_number(path.name)) is not None and found < number
+def read_chain(
+    repository: Path,
+) -> Result[tuple[Path, ...], MigrationChainUnreadable | MigrationChainOverBound]:
+    """The files of the migration chain in the order in which an install runs
+    them, as paths from the repository root. A migration with its text in the
+    source has no file, so the chain cannot be judged: MigrationChainUnreadable.
+    Reads MIGRATIONS_SOURCE and the names in BASELINE_DIRECTORY; writes nothing."""
+    match read_migration(repository / MIGRATIONS_SOURCE):
+        case Err(error=unreadable):
+            return Err(unreadable)
+        case Ok(value=source):
+            pass
+    listed = LATER_MIGRATIONS.search(source)
+    if listed is None:
+        return Err(MigrationChainUnreadable(MIGRATIONS_SOURCE.name, 'it has no constant LATER_MIGRATIONS'))
+    texts = MIGRATION_TEXT.findall(listed.group(1))
+    if len(texts) != listed.group(1).count('LaterMigration {'):
+        cause = 'a migration of LATER_MIGRATIONS has no `sql: include_str!("...")`'
+        return Err(MigrationChainUnreadable(MIGRATIONS_SOURCE.name, cause))
+    baseline = sorted(
+        (found, path.name)
+        for path in (repository / BASELINE_DIRECTORY).glob('*.sql')
+        if (found := migration_number(path.name)) is not None
     )
-    if len(earlier) > MAX_MIGRATION_FILES:
-        return Err(MigrationChainOverBound(file.name, 'MAX_MIGRATION_FILES'))
+    later = (os.path.normpath(MIGRATIONS_SOURCE.parent / text) for text in texts)
+    chain = (*(BASELINE_DIRECTORY / name for _, name in baseline), *(Path(file) for file in later))
+    if len(chain) > MAX_MIGRATION_FILES:
+        return Err(MigrationChainOverBound(MIGRATIONS_SOURCE.name, 'MAX_MIGRATION_FILES'))
+    return Ok(chain)
+
+
+def live_before(
+    repository: Path, earlier: Sequence[Path], name: str
+) -> Result[bool, MigrationChainUnreadable | MigrationChainOverBound]:
+    """Whether function `name` is live after the files `earlier` of the chain
+    ran in their order. Reads those files; writes nothing."""
     live: frozenset[str] = frozenset()
-    for _, path in earlier:
-        match read_migration(path):
+    for path in earlier:
+        match read_migration(repository / path):
             case Err(error=unreadable):
                 return Err(unreadable)
             case Ok(value=text):
@@ -3108,15 +3137,22 @@ def stale_function_of(
     repository: Path, file: Path, original: str, start: int, end: int
 ) -> StaleVerdict:
     """Judges a `find` span of `original` (the text of `file`). Stale when the
-    span lies inside a function body that a later migration of the same folder
-    creates again, directly or after renames. A helper of the migration is
-    NotStale: a function that no earlier file leaves live and that `original`
-    drops in a top-level statement after its body; the later function of the
-    same name is another function. A file outside core/migrations is NotStale.
-    Reads the chain files; writes nothing."""
-    number = migration_number(file.name)
-    if file.parent != MIGRATION_DIRECTORY or number is None:
+    span lies inside a function body that a later file of the migration chain
+    creates again, directly or after renames. A helper of the file is NotStale:
+    a function that no earlier file leaves live and that `original` drops in a
+    top-level statement after its body; the later function of the same name is
+    another function. A file that is not of the chain is NotStale. Reads the
+    chain files; writes nothing."""
+    if file.suffix != '.sql':
         return NotStale()
+    match read_chain(repository):
+        case Err(error=verdict):
+            return verdict
+        case Ok(value=chain):
+            pass
+    if file not in chain:
+        return NotStale()
+    place = chain.index(file)
     match function_bodies(original):
         case Err(error=over):
             return MigrationChainOverBound(file.name, over.bound_name)
@@ -3126,33 +3162,26 @@ def stale_function_of(
     if holder is None:
         return NotStale()
     if drops_after(original, bodies, holder, end):
-        match live_before(repository, file, number, holder):
+        match live_before(repository, chain[:place], holder):
             case Err(error=verdict):
                 return verdict
             case Ok(value=was_live):
                 if not was_live:
                     return NotStale()
-    later = sorted(
-        (found, path.name)
-        for path in (repository / MIGRATION_DIRECTORY).glob('*.sql')
-        if (found := migration_number(path.name)) is not None and found > number
-    )
-    if len(later) > MAX_MIGRATION_FILES:
-        return MigrationChainOverBound(file.name, 'MAX_MIGRATION_FILES')
     names = frozenset({holder})
-    for _, name in later:
-        match read_migration(repository / MIGRATION_DIRECTORY / name):
+    for path in chain[place + 1 :]:
+        match read_migration(repository / path):
             case Err(error=unreadable):
                 return unreadable
             case Ok(value=text):
                 pass
         match names_after_migration(names, text):
             case Err(error=over):
-                return MigrationChainOverBound(name, over.bound_name)
+                return MigrationChainOverBound(path.name, over.bound_name)
             case Ok(value=(names, created)):
                 pass
         if created is not None:
-            return StaleFunction(holder, name)
+            return StaleFunction(holder, path.name)
     return NotStale()
 
 

@@ -14,8 +14,8 @@
 //! attributes of the composite types, the CHECK, UNIQUE, PRIMARY KEY and
 //! FOREIGN KEY constraints, the unique indexes that no constraint owns, the
 //! triggers and the cross-build protocol ([`protocol_items`]).
-//! [`compute_snapshot`] installs the schema in an empty database and reads the
-//! catalog.
+//! [`compute_snapshot`] runs the whole install chain of this build in an empty
+//! database, the baseline and each later migration, and reads the catalog.
 //!
 //! [`check_contract`] applies the two rules of the CI job `contract-check`
 //! (the binary `perennial-contract-snapshot`):
@@ -29,8 +29,9 @@
 //! view, nullable column or column with a default is not one: an older build
 //! does not read it. Function bodies and comments are not compared, with one
 //! exception: a table that holds its CHECKs as the rules of a row rule
-//! function (`<table>_row_rules`, `core/baseline/0002_row_rules.sql`) gives
-//! one CHECK item for each rule, with the text of the rule in the function.
+//! function (`<table>_row_rules`, `core/store/baseline/0002_row_rules.sql`) gives
+//! one CHECK item for each rule, with the text of the rule in the function that
+//! refuses a row (`<table>_refuse_row`).
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -870,8 +871,8 @@ pub enum ComputeSnapshotError {
     Connect { cause: String },
     #[error("the database is not empty: its schema holds {objects} tables, views, sequences or functions; the chain must apply to an empty database")]
     DatabaseNotEmpty { objects: i64 },
-    #[error("installing the schema failed: {cause}")]
-    Migrate { cause: String },
+    #[error("installing the schema failed at the text {text:?}: {cause}")]
+    Migrate { text: &'static str, cause: String },
     #[error("reading the catalog failed ({subject}): {cause}")]
     Catalog {
         subject: &'static str,
@@ -992,14 +993,14 @@ const CONSTRAINTS_SQL: &str = "SELECT c.relname::text,
     LIMIT $1";
 
 /// The rules of the row rule functions of the current schema
-/// (`core/baseline/0002_row_rules.sql`): the table, the name of the
+/// (`core/store/baseline/0002_row_rules.sql`): the table, the name of the
 /// constraint that the refusal of the rule names, the text of the rule, and
-/// the count of the refusals in the source of the function.
+/// the count of the refusals in the source of the function `<table>_refuse_row`.
 ///
-/// A table with a row rule function holds its rules there and has one CHECK
-/// that calls the function, so no constraint of the catalog carries the text
-/// of a rule. A function from which the read takes no rule gives one row
-/// with no name and no text.
+/// A table with row rule functions holds its rules there and has one CHECK
+/// that calls `<table>_row_rules`, so no constraint of the catalog carries the
+/// text of a rule. A table from whose refusing function the read takes no rule,
+/// and a table that has no such function, give one row with no name and no text.
 const ROW_RULES_SQL: &str = r"SELECT c.relname::text,
         r.found[2],
         r.found[1],
@@ -1007,7 +1008,7 @@ const ROW_RULES_SQL: &str = r"SELECT c.relname::text,
     FROM pg_constraint AS k
     JOIN pg_class AS c ON c.oid = k.conrelid
     JOIN pg_namespace AS n ON n.oid = c.relnamespace
-    JOIN pg_proc AS p ON p.pronamespace = n.oid AND p.proname = c.relname || '_row_rules'
+    LEFT JOIN pg_proc AS p ON p.pronamespace = n.oid AND p.proname = c.relname || '_refuse_row'
     LEFT JOIN LATERAL regexp_matches(
         p.prosrc,
         'IF NOT \((.*?)\) THEN\n\s+RAISE EXCEPTION USING ERRCODE = ''check_violation''[^\n]*\n\s+CONSTRAINT = ''([a-z0-9_]+)''',
@@ -1292,18 +1293,24 @@ async fn require_empty_schema(client: &Client) -> Result<(), ComputeSnapshotErro
 pub async fn compute_snapshot(url: &str) -> Result<Snapshot, ComputeSnapshotError> {
     let client = open_catalog_client(url).await?;
     require_empty_schema(&client).await?;
-    let mut baseline = String::from(
-        "CREATE SCHEMA IF NOT EXISTS perennial;\nSET search_path TO perennial, pg_temp;\n",
-    );
-    for (_, text) in perennial_core::BASELINE_SQL_FILE_TEXTS {
-        baseline.push_str(text);
-    }
     client
-        .batch_execute(&baseline)
+        .batch_execute(
+            "CREATE SCHEMA IF NOT EXISTS perennial;\nSET search_path TO perennial, pg_temp;\n",
+        )
         .await
         .map_err(|cause| ComputeSnapshotError::Migrate {
+            text: "the schema",
             cause: cause.to_string(),
         })?;
+    for text in perennial_core::install_chain_sql_texts() {
+        client
+            .batch_execute(text.sql)
+            .await
+            .map_err(|cause| ComputeSnapshotError::Migrate {
+                text: text.name,
+                cause: cause.to_string(),
+            })?;
+    }
     let mut items = read_catalog_items(&client).await?;
     items.extend(protocol_items());
     Snapshot::new(items).map_err(|cause| ComputeSnapshotError::Snapshot { cause })

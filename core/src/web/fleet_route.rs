@@ -28,14 +28,14 @@ use axum::extract::State;
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 
-use crate::broker::class_coverage::ExecutionClassCoverage;
-use crate::broker::class_coverage_reads::read_class_coverage;
-use crate::broker::core_rows::{ReadUnit, StatementLog};
-use crate::db::CorePool;
-use crate::telemetry::exposition::PROMETHEUS_TEXT_CONTENT_TYPE;
-use crate::telemetry::fleet::{
+use crate::cluster_gauges::fleet::{
     failed_queries, read_fleet, render_fleet, FleetErrors, FleetReading, FLEET_READ_INTERVAL,
 };
+use perennial_core_db::db::CorePool;
+use perennial_core_store::broker::class_coverage::ExecutionClassCoverage;
+use perennial_core_store::broker::class_coverage_reads::read_class_coverage;
+use perennial_core_store::broker::core_rows::{ReadUnit, StatementLog};
+use perennial_core_telemetry::telemetry::exposition::PROMETHEUS_TEXT_CONTENT_TYPE;
 
 use super::app::WebState;
 use super::common::{ApiCode, ApiError};

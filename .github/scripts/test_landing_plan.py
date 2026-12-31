@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -37,7 +38,7 @@ def checked(tests: object, repository: Path, *crates: object) -> object:
 @pytest.mark.parametrize(
     ('paths', 'checks'),
     [
-        (['core/src/lib.rs'], {'rust', 'generated', 'fault_harness'}),
+        (['core/src/lib.rs'], {'outside_crates', 'rust', 'generated', 'fault_harness', 'typescript_codegen'}),
         (['clients/python/perennial/_app.py'], {'python', 'generated'}),
         (['clients/python/bridge/src/lib.rs'], {'rust', 'python', 'generated'}),
         (['clients/typescript/perennial/src/index.ts'], {'typescript', 'generated'}),
@@ -49,9 +50,15 @@ def checked(tests: object, repository: Path, *crates: object) -> object:
         (['faults/tier1/clients/typescript/package.json'], {'typescript', 'fault_harness'}),
         (['webui/src/lib/http.ts'], {'webui', 'rust'}),
         (['webui/package.json'], {'webui'}),
-        (['core/webui-dist/index.html'], {'webui', 'rust', 'generated', 'fault_harness'}),
-        (['a_new_folder/x'], {'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness'}),
-        (['.github/workflows/tests.yml'], {'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness'}),
+        (['core/webui-dist/index.html'], {'webui', 'rust', 'generated', 'fault_harness', 'typescript_codegen'}),
+        (['a_new_folder/x'], {'outside_crates', 'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness', 'typescript_codegen'}),
+        (['.github/workflows/tests.yml'], {'outside_crates', 'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness', 'typescript_codegen'}),
+        (['core/store/src/broker/pools.rs'], {'rust', 'generated', 'fault_harness', 'typescript_codegen'}),
+        (['core/model/src/lib.rs'], {'outside_crates', 'rust', 'generated', 'fault_harness', 'typescript_codegen'}),
+        (['spec/rust/perennial/src/lib.rs'], {'outside_crates', 'generated'}),
+        (['clients/rust/perennial/src/lib.rs'], {'outside_crates', 'rust', 'generated'}),
+        (['website/src/content/docs/rust/tasks/errors.md'], {'outside_crates', 'generated'}),
+        (['clients/typescript/codegen/src/main.rs'], {'rust', 'generated', 'typescript', 'typescript_codegen'}),
     ],
 )
 def test_the_changed_paths_choose_the_checks(paths: list[str], checks: set[str]) -> None:
@@ -111,12 +118,41 @@ def test_a_change_of_rust_code_runs_the_guards_of_the_generated_files() -> None:
     assert outputs_of({}, none)['core_tests'] == ''
 
 
+def test_each_guard_of_the_generated_files_names_a_test_of_a_core_crate() -> None:
+    crates = landing_plan.read_core_crates(REPOSITORY)
+    assert not isinstance(crates, landing_plan.CrateListRefused)
+    for guard in landing_plan.GUARDS_OF_GENERATED_FILES:
+        checked_guard = landing_plan.check_filters((guard,), (), crates, REPOSITORY)
+        assert not isinstance(checked_guard, landing_plan.NameRefused), (guard, checked_guard)
+
+
 def test_a_test_file_of_the_rust_client_is_a_module_or_a_program() -> None:
     folder = 'clients/rust/perennial/tests'
     tests = landing_plan.named_tests([f'{folder}/caller_transaction_e2e.rs', f'{folder}/statement_log.rs'], REPOSITORY)
     outputs = outputs_of({}, tests)
     assert outputs['rust_client_modules'] == 'caller_transaction_e2e::'
     assert outputs['rust_client_programs'] == '--test statement_log'
+
+
+def test_a_change_of_each_crate_outside_the_workspace_and_of_what_it_is_built_from_starts_their_check() -> None:
+    listed = subprocess.run(
+        ['bash', '.github/scripts/check-outside-crates.sh', '--list'], cwd=REPOSITORY, capture_output=True, text=True, check=True
+    )
+    folders = listed.stdout.split()
+    assert folders
+    for folder in folders:
+        manifest = tomllib.loads((REPOSITORY / folder / 'Cargo.toml').read_text(encoding='utf-8'))
+        tables = [manifest.get('workspace', {}), manifest]
+        needed = [
+            given['path']
+            for table in tables
+            for kind in ('dependencies', 'dev-dependencies', 'build-dependencies')
+            for given in table.get(kind, {}).values()
+            if isinstance(given, dict) and 'path' in given
+        ]
+        for path in ('.', *needed):
+            changed = os.path.relpath((REPOSITORY / folder / path / 'src/lib.rs').resolve(), REPOSITORY)
+            assert 'outside_crates' in landing_plan.checks_of([changed]), f'{folder} is built from {changed}'
 
 
 def test_the_page_job_runs_for_the_page_and_its_committed_build_only() -> None:
@@ -133,10 +169,49 @@ def test_the_page_job_compares_the_committed_build_before_a_step_can_write_it() 
     assert 'run: bun run build' not in job
 
 
+def test_the_typescript_codegen_check_runs_for_the_inputs_of_its_generator_only() -> None:
+    none = landing_plan.named_tests(['none'], REPOSITORY)
+    for path, runs in [
+        ('core/model/src/core/codec/strict_read.rs', 'true'),
+        ('clients/typescript/codegen/model/reason-catalogs.toml', 'true'),
+        ('clients/typescript/perennial/package.json', 'true'),
+        ('clients/typescript/perennial/src/_catalog/catalog.ts', 'true'),
+        ('clients/typescript/perennial/src/engine/reason_codes.ts', 'true'),
+        ('Cargo.lock', 'true'),
+        ('clients/typescript/perennial/src/index.ts', 'false'),
+        ('clients/python/perennial/_app.py', 'false'),
+        ('website/src/content/docs/cli.md', 'false'),
+    ]:
+        assert outputs_of(landing_plan.checks_of([path]), none)['run_typescript_codegen'] == runs, path
+
+
+def test_the_generated_files_job_checks_the_typescript_files_in_a_landing_when_the_plan_says_so() -> None:
+    workflow = (REPOSITORY / '.github/workflows/tests.yml').read_text(encoding='utf-8')
+    assert 'run_typescript_codegen: ${{ steps.landing.outputs.run_typescript_codegen }}' in workflow
+    job = workflow.partition('\n  generated-files:\n')[2].partition('\n  landing-core-tests:\n')[0]
+    step = job.partition('- name: Check the generated TypeScript files\n')[2].partition('\n\n')[0]
+    assert "if: inputs.scope == 'landing' && needs.scope.outputs.run_typescript_codegen == 'true'" in step
+    assert 'run: cargo run -p perennial-typescript-codegen -- check clients/typescript/perennial' in step
+
+
+def test_the_python_generators_with_no_rust_build_are_checked_in_both_scopes() -> None:
+    workflow = (REPOSITORY / '.github/workflows/tests.yml').read_text(encoding='utf-8')
+    job = workflow.partition('\n  generated-files:\n')[2].partition('\n  landing-core-tests:\n')[0]
+    script = (REPOSITORY / '.github/scripts/check-generated-files.sh').read_text(encoding='utf-8')
+    for command in (
+        'python3 -I clients/python/tools/gen_init.py --check spec/python/perennial clients/python/perennial',
+        'python3 -I scripts/gen_build_text.py --check',
+    ):
+        step = job.partition(f'run: {command}')[0].rpartition('- name:')[2]
+        assert "if: inputs.scope != 'landing'" in step, command
+        assert command in script, command
+    assert 'for page in metric-reference outbox-ddl changelog llms-txt; do' in script
+
+
 def test_a_change_of_a_core_crate_or_of_the_faults_runs_the_unit_tests_of_the_fault_harness() -> None:
     none = landing_plan.named_tests(['none'], REPOSITORY)
     for path, runs in [
-        ('core/src/worker/liveness.rs', 'true'),
+        ('core/worker/src/worker/liveness.rs', 'true'),
         ('core/store/src/broker/pools.rs', 'true'),
         ('faults/tier1/harness/verdicts.py', 'true'),
         ('clients/rust/perennial/src/lib.rs', 'false'),
@@ -283,6 +358,10 @@ def run_plan(repository: Path, tests: str) -> subprocess.CompletedProcess[str]:
     crate_list = repository / 'core/tests/fixtures/crates.toml'
     crate_list.parent.mkdir(parents=True)
     shutil.copy2(REPOSITORY / 'core/tests/fixtures/crates.toml', crate_list)
+    listed = landing_plan.read_core_crates(REPOSITORY)
+    assert isinstance(listed, tuple), listed
+    for lower in (each for each in listed if each.root_file != CORE.root_file):
+        crate(repository, lower.root_file, '')
     crate(repository, CORE.root_file, MACRO_OF_TESTS + 'mod walks { cases!(a_walk_ends); }')
     crate(repository, landing_plan.RUST_CLIENT_LIBRARY, 'mod calls { #[test] fn a() {} }')
     (repository / 'clients/rust/perennial/Cargo.toml').write_text('[[test]]\nname = "a_program"\n', encoding='utf-8')

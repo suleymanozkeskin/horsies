@@ -1,5 +1,5 @@
 //! PostgreSQL verification suites for the 0.9.0 baseline schema
-//! (`core/baseline/0001_schema.sql` and `core/baseline/0002_row_rules.sql`).
+//! (`core/store/baseline/0001_schema.sql` and `core/store/baseline/0002_row_rules.sql`).
 //!
 //! Each test creates an isolated empty database ([`TestDatabase::create_empty`]),
 //! applies the baseline schema (plus the generated row rule functions and the
@@ -14,15 +14,15 @@ use std::collections::HashMap;
 use tokio_postgres::SimpleQueryMessage;
 
 use super::harness::{describe, Session};
-use crate::db::PERENNIAL_SCHEMA;
-use crate::test_support::TestDatabase;
+use perennial_core_db::db::PERENNIAL_SCHEMA;
+use perennial_core_store::test_support::TestDatabase;
 
 mod feed;
 mod purge;
 mod races;
 
-const SCHEMA_SQL: &str = include_str!("../../baseline/0001_schema.sql");
-const ROW_RULES_SQL: &str = include_str!("../../baseline/0002_row_rules.sql");
+const SCHEMA_SQL: &str = include_str!("../../store/baseline/0001_schema.sql");
+const ROW_RULES_SQL: &str = include_str!("../../store/baseline/0002_row_rules.sql");
 
 // Setup fixtures and shared helper libraries.
 const V57_SETUP_SQL: &str = include_str!("cases/v57/v57_setup.sql");
@@ -47,7 +47,7 @@ const ALTERNATIVES_SQL: &str = include_str!("cases/v57/alternatives_v57.sql");
 const ROW_RULES_PROOF_SQL: &str = include_str!("cases/v57/row_rules_proof.sql");
 
 /// Expected case counts for every baseline SQL suite.
-const EXPECTED_DDL_CASES: usize = 1409;
+const EXPECTED_DDL_CASES: usize = 1415;
 const EXPECTED_DDL_WIDTH_CASES: usize = 122;
 const EXPECTED_DDL_WIDTH_ROWS: usize = 94;
 const EXPECTED_CORRECTNESS_CHECKS: usize = 166;
@@ -63,16 +63,16 @@ const EXPECTED_ALTERNATIVES_CHECKS: usize = 52;
 /// The CHECKs of `0001_schema.sql`, and its tables that have a CHECK. Each of
 /// these tables holds its CHECKs as the rules of one row rule function
 /// (`0002_row_rules.sql`).
-const EXPECTED_TOTAL_CHECKS: usize = 294;
-const EXPECTED_ROW_RULE_TABLES: usize = 58;
+const EXPECTED_TOTAL_CHECKS: usize = 295;
+const EXPECTED_ROW_RULE_TABLES: usize = 57;
 /// Objects of the schema `perennial` after the baseline files `0001` and `0002`,
 /// counted from the catalog by `v57_baseline_object_counts`: the foreign keys,
 /// the tables with the partitioned parents, the indexes with the partitioned
 /// ones, and every relation (the tables, the indexes and the sequences).
 const EXPECTED_FOREIGN_KEYS: i64 = 33;
-const EXPECTED_TABLES: i64 = 67;
+const EXPECTED_TABLES: i64 = 66;
 const EXPECTED_INDEXES: i64 = 126;
-const EXPECTED_RELATIONS: i64 = 204;
+const EXPECTED_RELATIONS: i64 = 203;
 
 /// Compatibility `uuidv7()` polyfill installed only on PostgreSQL < 18
 /// (PostgreSQL 18 provides built-in `uuidv7()`).
@@ -679,7 +679,7 @@ async fn prepare_v57_database_on(
         )
         .await;
     session
-        .run_script("core/baseline/0001_schema.sql", SCHEMA_SQL)
+        .run_script("core/store/baseline/0001_schema.sql", SCHEMA_SQL)
         .await;
     let row_rules = match mode {
         SetupMode::Bare { row_rules } => row_rules,
@@ -687,7 +687,7 @@ async fn prepare_v57_database_on(
     };
     if row_rules {
         session
-            .run_script("core/baseline/0002_row_rules.sql", ROW_RULES_SQL)
+            .run_script("core/store/baseline/0002_row_rules.sql", ROW_RULES_SQL)
             .await;
     }
 
@@ -815,8 +815,10 @@ async fn prepare_row_rules_proof_database() -> (TestDatabase, Session) {
         .run_script("search_path=rr", "SET search_path = rr;")
         .await;
     session.run_script("rr 0001_schema.sql", SCHEMA_SQL).await;
+    // The first test of a table calls its refusing function in the schema perennial by name.
+    let row_rules_of_rr = ROW_RULES_SQL.replace("RETURN perennial.", "RETURN rr.");
     session
-        .run_script("rr 0002_row_rules.sql", ROW_RULES_SQL)
+        .run_script("rr 0002_row_rules.sql", &row_rules_of_rr)
         .await;
     (database, session)
 }

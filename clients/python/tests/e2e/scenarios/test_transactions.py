@@ -391,13 +391,13 @@ async def test_txn_01_an_open_application_transaction_stops_no_command_on_the_ru
 HOLD_OUTBOX_DELETE: Final = """
 CREATE OR REPLACE FUNCTION e2e_hold_outbox_delete() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    PERFORM pg_sleep(30);
+    PERFORM pg_sleep(600);
     RETURN OLD;
 END $$;
 CREATE TRIGGER e2e_hold_outbox_delete BEFORE DELETE ON public.perennial_app_outbox
 FOR EACH ROW EXECUTE FUNCTION e2e_hold_outbox_delete();
 """
-"""Holds the delete of every outbox row after the relay committed its apply on the Perennial database."""
+"""Holds the delete of every outbox row after the relay committed its apply on the Perennial database, for longer than all waits of phase 1."""
 
 
 @dataclass(frozen=True)
@@ -527,6 +527,16 @@ async def test_txn_02_storefront_on_its_own_database(scenario: Scenario) -> None
             first_end = await app.wait(first[0].started.run, max_wait=STEP_BOUND)
             # guarantee: O18p
             assert first_end == perennial.Completed(storefront.Done(effect='checkout', cart_id='c00')), first_end
+            # The relay gives the held delete up at its work deadline and applies the email row next. The kill takes an
+            # email that runs, and an email has no retry. So its end comes first.
+
+            async def c00_email_found() -> bool | None:
+                state = await app.state(first[0].sent.run)
+                return True if isinstance(state, perennial.Found) else None
+
+            await wait_until(c00_email_found, bound=STEP_BOUND, what='c00: the poll relay applied the email send')
+            first_email = await app.wait(first[0].sent.run, max_wait=STEP_BOUND)
+            assert first_email == perennial.Completed(storefront.Done(effect='email', cart_id='c00')), first_email
             # guarantee: O19p
             assert _outbox_count(app_db_url) == 30, 'the applied rows were not deleted: the trigger holds the delete'
             for held in first[1:]:
@@ -615,7 +625,7 @@ ANSWER_READ_PAUSE: Final = timedelta(milliseconds=20)
 longer by as much; every time that the test compares holds for any pause."""
 SAFETY_PASS_EVERY: Final = timedelta(seconds=5)
 """The wait of a listening relay after a pass when no notice comes (`RELAY_LISTEN_SAFETY_PASS_EVERY` of
-core/src/worker/relay/wake.rs)."""
+core/worker/src/worker/relay/wake.rs)."""
 PASS_MARGIN: Final = timedelta(seconds=1)
 """What one pass over one row and the reads around it may take on a loaded machine (the relay tests of the core use the
 same margin). The longest measured time from the commit of a call until it was applied, with three test processes at once
@@ -626,7 +636,7 @@ ROUNDS: Final = 3
 """Engine tuning: the calls that the test measures for each relay wake. Each one alone decides."""
 WORKER_SESSIONS: Final = 'e2e_relay_worker'
 """The application name of the sessions that the worker under test opens on the app database. Its relay holds one session
-for its passes, and one more when it listens (core/src/worker/connection_fit/app_database_relays.rs)."""
+for its passes, and one more when it listens (core/worker/src/worker/connection_fit/app_database_relays.rs)."""
 
 
 @contextlib.asynccontextmanager

@@ -193,7 +193,7 @@ services:
       # The reaper loop's records at DEBUG (the recovery module only), so a
       # run of intervals in which another worker holds the reaper gate shows
       # in the reaper's log.
-      RUST_LOG: info,perennial_core::worker::recovery=debug
+      RUST_LOG: info,perennial_core_worker::worker::recovery=debug
     volumes:
       - fault_shared:/fault-shared
     command:
@@ -308,25 +308,6 @@ services:
     networks:
       - fault_net
 
-  metrics-python:
-    image: perennial-fault-tier1:local
-    init: true
-    restart: "no"
-    environment:
-      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_WEB_MODE: "1"
-      FAULT_DB_URL: postgresql://perennial:perennial@toxiproxy:15435/perennial_faults?application_name=fault_metrics_python
-      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults?application_name=fault_metrics_python_direct
-      FAULT_SHARED_DIR: /fault-shared
-    command:
-      - perennial
-      - metrics
-      - faults.tier1.app.web_mount:observe_app
-      - --metrics-listen
-      - 0.0.0.0:9101
-    networks:
-      - fault_net
-
   web-rust:
     image: perennial-fault-tier1-rust:local
     init: true
@@ -344,24 +325,6 @@ services:
       - 0.0.0.0
       - --port
       - "8081"
-    networks:
-      - fault_net
-
-  metrics-rust:
-    image: perennial-fault-tier1-rust:local
-    init: true
-    restart: "no"
-    environment:
-      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_WEB_MODE: "1"
-      FAULT_DB_URL: postgresql://perennial:perennial@toxiproxy:15435/perennial_faults_rust?application_name=fault_metrics_rust
-      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults_rust?application_name=fault_metrics_rust_direct
-      FAULT_SHARED_DIR: /fault-shared
-    command:
-      - perennial-fault-rust
-      - metrics
-      - --metrics-listen
-      - 0.0.0.0:9102
     networks:
       - fault_net
 
@@ -383,25 +346,6 @@ services:
       - 0.0.0.0
       - --port
       - "8082"
-    networks:
-      - fault_net
-
-  metrics-ts:
-    image: perennial-fault-tier1-ts:local
-    init: true
-    restart: "no"
-    environment:
-      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_WEB_MODE: "1"
-      FAULT_DB_URL: postgresql://perennial:perennial@toxiproxy:15435/perennial_faults_ts?application_name=fault_metrics_ts
-      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults_ts?application_name=fault_metrics_ts_direct
-      FAULT_SHARED_DIR: /fault-shared
-    command:
-      - node
-      - /workspace/faults/tier1/clients/typescript/main.ts
-      - metrics
-      - --metrics-listen
-      - 0.0.0.0:9103
     networks:
       - fault_net
 
@@ -432,8 +376,7 @@ services:
       - fault_shared:/fault-shared
       - ./out:/fault-out
       - ../../website/src/content/docs:/workspace/website/src/content/docs:ro
-      - ../../core/src:/workspace/core/src:ro
-      - ../../core/baseline:/workspace/core/baseline:ro
+      - ../../core:/workspace/core:ro
     depends_on:
       postgres:
         condition: service_healthy

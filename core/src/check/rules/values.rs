@@ -11,17 +11,21 @@
 )]
 
 use super::found::Found;
-use crate::broker::registries::{
-    HookTargetSpec, QueueDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec,
-    StoredLengthError, WorkflowRunDeadline, BATCHES_AT_ONCE_MAXIMUM, HOOKS_PER_SUBJECT_MAXIMUM,
-    MAX_CLUSTER_WINDOW_DAYS, MAX_PERMIT_STRIPES, MAX_PRIORITY, MAX_SIGNAL_BUFFER_LIMIT,
-    MIN_PRIORITY, RUN_LIMIT_MAXIMUM, STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES,
-};
-use crate::check::declared::{DeclaredDefinitions, DeclaredRunDeadline, DeclaredScheduleTarget};
 use crate::check::{CheckProblem, CheckProblemCode, ProblemLocation};
-use crate::worker::scheduler::calculator::{
+use perennial_core_model::check_words::declared::DeclaredStoredValueLimit;
+use perennial_core_model::check_words::declared::{
+    DeclaredDefinitions, DeclaredRunDeadline, DeclaredScheduleTarget,
+};
+use perennial_core_model::core::declarations::{
+    HookTargetSpec, QueueDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec,
+    StoredLengthError, WorkflowRunDeadline, BATCHES_AT_ONCE_MAXIMUM, MAX_CLUSTER_WINDOW_DAYS,
+    MAX_PRIORITY, MAX_SIGNAL_BUFFER_LIMIT, MIN_PRIORITY, RUN_LIMIT_MAXIMUM, STORED_VALUE_MIN_BYTES,
+};
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_model::core::schedule_times::{
     parse_schedule_pattern, parse_timezone, SCHEDULE_TIMEZONE_MAX_BYTES,
 };
+use perennial_core_store::broker::registries::{HOOKS_PER_SUBJECT_MAXIMUM, MAX_PERMIT_STRIPES};
 
 /// The code of a length that cannot be stored: zero is
 /// `DURATION_NOT_ABOVE_ZERO`, a part of a microsecond is
@@ -102,9 +106,11 @@ pub(crate) fn time_zone_problems(defs: &DeclaredDefinitions, found: &mut Found) 
 /// A limit outside its bound is `VALUE_OUT_OF_BOUND`, and no size is judged by
 /// it. Pure.
 pub(super) fn usable_stored_value_limit(defs: &DeclaredDefinitions) -> Option<usize> {
-    defs.cluster_settings
-        .stored_value_limit
-        .whole()
+    let declared = match &defs.cluster_settings.stored_value_limit {
+        DeclaredStoredValueLimit::AtMostBytes(bytes) => bytes.whole(),
+        DeclaredStoredValueLimit::LargestStorable => Some(STORED_VALUE_MAXIMUM as i64),
+    };
+    declared
         .filter(|limit| (STORED_VALUE_MIN_BYTES..=STORED_VALUE_MAXIMUM as i64).contains(limit))
         .and_then(|limit| usize::try_from(limit).ok())
 }
@@ -117,14 +123,11 @@ pub(crate) fn size_and_count_problems(defs: &DeclaredDefinitions, found: &mut Fo
     let cap = usable_stored_value_limit(defs);
     for schedule in defs.code_schedules.listed() {
         let size = schedule.input.len();
-        if cap.is_some_and(|cap| size > cap) {
+        if let Some(cap) = cap.filter(|cap| size > *cap) {
             found.add(
                 CheckProblemCode::ScheduleInputTooLarge,
                 &format!("schedule {}", schedule.name),
-                &format!(
-                    "the input has {size} bytes; the cluster stored value limit is {}",
-                    defs.cluster_settings.stored_value_limit
-                ),
+                &format!("the input has {size} bytes; the cluster stored value limit is {cap}"),
                 schedule.site.location(),
             );
         }
@@ -220,8 +223,8 @@ fn schedule_limit_key_problems(defs: &DeclaredDefinitions, found: &mut Found) {
 }
 
 fn check_schedule_key_text(text: &str, key_field: &str, limit_name: &str) -> Option<String> {
-    use crate::core::codec::check_json_text;
-    use crate::core::history::identity::key_text::canonical_key_text;
+    use perennial_core_model::core::codec::check_json_text;
+    use perennial_core_model::core::keys::key_text::canonical_key_text;
     use std::collections::HashMap;
 
     if let Err(refusal) = check_json_text(text) {

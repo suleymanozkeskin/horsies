@@ -179,7 +179,7 @@ async def test_a_durable_body_whose_value_is_too_large_ends_result_too_large(
     mebibytes: int,
 ) -> None:
     """One code for a value that the core refuses (over the limit of 8 MiB) and for one that the client does not send
-    (above the maximum of 256 MiB)."""
+    (above the maximum of 255 MiB)."""
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:
         started = await runtime.app.start(body, (which, mebibytes))

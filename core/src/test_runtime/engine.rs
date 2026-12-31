@@ -25,36 +25,38 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::connection::{ConnectionRefused, DirectConnection};
-use crate::broker::claims::{ClaimRouteInput, WakeUpClaimRouteInput};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::partition_maintenance::ensure_partition_coverage;
-use crate::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
-use crate::broker::registries::{
-    register_worker, register_worker_with_codec, ExecutionMode, QueueDeclaration, RegisteredIds,
-    RegistrationError, RegistrationRequest, TaskKind, WorkerIdentity,
+use crate::HistoryError;
+use perennial_core_db::db::{ConnectPlan, CorePool, LoopWork};
+use perennial_core_durable::durable::wake_up::WakeUpPolicy;
+use perennial_core_model::catalog::engine_written_error_codes;
+use perennial_core_model::core::config::payload::PayloadPolicy;
+use perennial_core_model::core::declarations::AppDefinitions;
+use perennial_core_model::core::declarations::{QueueDeclaration, TaskKind};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::PostgresConfig;
+use perennial_core_store::broker::claims::{ClaimRouteInput, WakeUpClaimRouteInput};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::partition_maintenance::ensure_partition_coverage;
+use perennial_core_store::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
+use perennial_core_store::broker::registries::{
+    register_worker, register_worker_with_codec, RegisteredIds, RegistrationError,
+    RegistrationRequest, WorkerIdentity,
 };
-use crate::broker::terminalization::EndBatchOptions;
-use crate::catalog::engine_written_error_codes;
-use crate::core::config::payload::PayloadPolicy;
-use crate::core::history::commands::CoverageOptions;
-use crate::core::PostgresConfig;
-use crate::db::{ConnectPlan, CorePool, LoopWork};
-use crate::worker::cancel_router::LiveWakeUps;
-use crate::worker::claim_pass::{
+use perennial_core_store::broker::terminalization::EndBatchOptions;
+use perennial_core_store::history::commands::CoverageOptions;
+use perennial_core_worker::worker::cancel_router::LiveWakeUps;
+use perennial_core_worker::worker::claim_pass::{
     ClaimedAheadAttempt, RegisteredTaskBodies, RegisteredWorkflowVersions,
 };
-use crate::worker::executor::slots::in_process::InProcessSlots;
-use crate::worker::executor::slots::OutcomeWriter;
-use crate::worker::from_manifest::claimed::QueueNames;
-use crate::worker::from_manifest::AppDefinitions;
-use crate::worker::held_ends::{HeldEnds, HeldEndsCapacity};
-use crate::worker::liveness::LivenessState;
-use crate::worker::reconnect_flush::LockRegains;
-use crate::worker::recovery::ReaperPassOptions;
-use crate::worker::relay::AppOutboxRelays;
-use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
-use crate::workflow_engine::wake_up::WakeUpPolicy;
-use crate::HistoryError;
+use perennial_core_worker::worker::executor::slots::in_process::InProcessSlots;
+use perennial_core_worker::worker::executor::slots::OutcomeWriter;
+use perennial_core_worker::worker::from_manifest::claimed::QueueNames;
+use perennial_core_worker::worker::held_ends::{HeldEnds, HeldEndsCapacity};
+use perennial_core_worker::worker::liveness::LivenessState;
+use perennial_core_worker::worker::reconnect_flush::LockRegains;
+use perennial_core_worker::worker::recovery::ReaperPassOptions;
+use perennial_core_worker::worker::relay::AppOutboxRelays;
+use perennial_core_worker::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
 
 /// The `capabilities` of the in-process worker: the three execution modes.
 const WORKER_CAPABILITIES: [u8; 3] = [1, 2, 3];
@@ -121,7 +123,7 @@ pub(crate) struct BootInputs<'a> {
     pub(crate) queues: &'a [QueueDeclaration],
     pub(crate) wake_up_crash_limit: i16,
     /// The codec that the claim decodes inputs with; none for plain values.
-    pub(crate) codec: Option<Arc<dyn crate::core::value_codec::ValueCodec>>,
+    pub(crate) codec: Option<Arc<dyn perennial_core_model::core::value_codec::ValueCodec>>,
 }
 
 /// One in-process worker.
@@ -153,7 +155,8 @@ impl Worker {
         let ids =
             register_worker_with_codec(direct.client_mut(), &request, inputs.codec.as_deref())
                 .await
-                .map_err(WorkerBootRefused::Registration)?;
+                .map_err(WorkerBootRefused::Registration)?
+                .ids;
         let pool = pools.pools().main_shared();
         ensure_partition_coverage(&pool, StatementLog::Off, &CoverageOptions::default())
             .await
@@ -249,7 +252,8 @@ pub(super) fn registration_of(inputs: &BootInputs<'_>) -> RegistrationRequest {
             death_span: OWNER_DEATH_SPAN,
             settle_span: OWNER_SETTLE_SPAN,
             claim_lease: CLAIM_LEASE,
-            configuration: crate::broker::registries::StartedConfiguration::NoProfile,
+            configuration:
+                perennial_core_store::broker::registries::StartedConfiguration::NoProfile,
         },
         prefetch_buffer: 0,
         retention_classes: definitions.retention_classes.clone(),
@@ -334,7 +338,7 @@ fn held_ends_of(regains: LockRegains) -> HeldEnds {
         SELF_STOP_AFTER,
         LivenessState::new(CancellationToken::new()).gate(),
         regains,
-        crate::telemetry::worker::WorkerTelemetry::Off,
+        perennial_core_worker::worker::telemetry::WorkerTelemetry::Off,
     )
 }
 
@@ -344,7 +348,7 @@ fn held_ends_of(regains: LockRegains) -> HeldEnds {
 /// Defect: a limit below zero; the registration of the worker refuses it
 /// before the options are made.
 fn end_options_of(definitions: &AppDefinitions) -> EndBatchOptions {
-    let limit = u64::try_from(definitions.cluster_settings.stored_value_limit)
+    let limit = u64::try_from(definitions.cluster_settings.stored_value_limit.bytes())
         .expect("the registration kept the stored value limit above zero");
     EndBatchOptions::of_declared_limit(limit)
 }
@@ -401,7 +405,9 @@ fn coordinator_of(
             registered_workflow_versions: versions,
             segment_limits,
             wake_up_policy: Some(policy),
-            claim_limit: crate::broker::claims::ClaimLimit::from_constant(CLAIM_LIMIT as u32),
+            claim_limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(
+                CLAIM_LIMIT as u32,
+            ),
             claim_lease: CLAIM_LEASE,
             max_claim_renew_age: MAX_CLAIM_RENEW_AGE,
             end_batch_flushers: END_BATCH_FLUSHERS,

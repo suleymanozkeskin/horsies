@@ -193,8 +193,8 @@ cache-keys = [
     { file = "bridge/Cargo.toml" },
     { file = "bridge/**/*.rs" },
     { file = "../../core/Cargo.toml" },
-    { file = "../../core/derive/Cargo.toml" },
+    { file = "../../core/*/Cargo.toml" },
     { file = "../../core/**/*.rs" },
-    { file = "../../core/baseline/*.sql" },
+    { file = "../../core/store/baseline/*.sql" },
     { file = "../../core/webui-dist/**/*" },
 ]

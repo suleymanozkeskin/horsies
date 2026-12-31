@@ -27,7 +27,7 @@ use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, Row};
 use uuid::Uuid;
 
-use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
 
 /// The longest time a test waits to see a backend blocked by a holder.
 pub(super) const BLOCKED_WAIT_LIMIT: Duration = Duration::from_secs(20);
@@ -73,7 +73,7 @@ pub(super) struct Holder {
 impl Holder {
     /// Connects a new session to `url` and reads its backend pid.
     pub(super) async fn connect(url: &str) -> Self {
-        let client = crate::test_support::connect(url).await;
+        let client = perennial_core_store::test_support::connect(url).await;
         let pid: i32 = client
             .query_one("SELECT pg_backend_pid()", &[])
             .await

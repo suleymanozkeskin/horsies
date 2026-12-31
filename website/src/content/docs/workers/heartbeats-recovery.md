@@ -95,6 +95,8 @@ A claim that a worker does not renew expires after `claim_lease` (default 60 s).
 
 The reaper does not touch the work of a live worker. A live worker ends a running attempt that it can no longer settle itself, for example when the database refused the end of the attempt for good. It ends the attempt `ATTEMPT_LOST_WITH_WORKER` one death span after it lost sight of it. The retry policy decides whether a new attempt follows.
 
+A failover to a standby can lose the record of an end. The new primary then shows an attempt begun that its worker does not hold any more. The worker looks for such attempts after its listener connects again, once in each death span, and at its stop. It ends an attempt that two looks find with `ATTEMPT_LOST_NOT_HELD_BY_WORKER`. An inline step that ran in a turn of this kind gets the same code. The body has normally run to its end, so `PROCESS_LOSS_CODES` does not hold this code: name it in the retry policy only when a second run of finished work is right.
+
 ## Settings
 
 The Python names are in the first column. For the TypeScript and Rust forms, see [Client Forms](#client-forms).
@@ -111,22 +113,7 @@ Shorter times find a dead worker sooner and make a slow database more likely to 
 
 ## What a Lost Run Does with a Retry Policy
 
-A run lost with its worker or its child process is retried only when its `Retry` names the code in `on=`. `PROCESS_LOSS_CODES` lists the codes of a lost process:
-
-```text
-ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS
-ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED
-ATTEMPT_LOST_WITH_WORKER
-ATTEMPT_LOST_AT_WORKER_SHUTDOWN
-ATTEMPT_LOST_SEAT_LEASE_EXPIRED
-ATTEMPT_LOST_SEAT_DEFECT
-ATTEMPT_LOST_SEAT_START_TIMED_OUT
-ATTEMPT_LOST_SEAT_START_FAILED
-NEIGHBOUR_BLOCKED_LOOP
-NEIGHBOUR_STUCK
-```
-
-`ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `TASK_TIMEOUT`, `TASK_STUCK` and `TASK_BLOCKED_EVENT_LOOP` name a culprit. They are not in that list. Name them in `on=` only when the task should retry after its own crash or timeout. `*TIMEOUT_CODES` names the two codes of a timeout. A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` must also name every code of `PROCESS_LOSS_CODES`: `perennial check` refuses it otherwise (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
+By default, a running attempt that was lost with its worker or its child process ends its run as failed. It runs again only when the retry policy of its task names the code, for example with `on=PROCESS_LOSS_CODES`. [When a Worker Is Lost](/perennial/tasks/retry-policy/#when-a-worker-is-lost) on the retry page says why, lists each code with the time when it comes, and shows the safe way to run again.
 
 A task that is not idempotent should use `attempt.operation_key` as the equality key at the outside system and `attempt.fencing_token` where the outside system can refuse a lower token. See [Fencing Token](/perennial/concepts/fencing-token/).
 

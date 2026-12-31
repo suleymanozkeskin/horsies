@@ -41,6 +41,7 @@ import {
   type PlainTime,
   type TaskDefinition,
   type Uuid,
+  StoredValueLimit,
 } from "../../../../perennial/src/index.ts";
 import type { NodeOutcome } from "../../../../perennial/src/sets.ts";
 
@@ -56,7 +57,7 @@ import {
 
 export const STORED_VALUE_LIMIT_BYTES = 64 * 1024;
 
-/** The registered limit of the scenario. The setting allows 1 KiB to 256 MiB; 64 KiB is far above every record of the
+/** The registered limit of the scenario. The setting allows 1 KiB to 255 MiB; 64 KiB is far above every record of the
  * scenario (about 2 KiB) and small enough that a value near the limit is a few tens of KiB. */
 export const NEAR_LIMIT_MARGIN_BYTES = 1024;
 
@@ -917,7 +918,7 @@ export function program(): Program {
       inflateTextBody,
     ],
     workflows: [echoAllBody, rejectFlowBody, blobSessionBody, customerImportBody, blobRelayBody],
-    cluster: { storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES },
+    cluster: { storedValueLimit: StoredValueLimit.atMostBytes(STORED_VALUE_LIMIT_BYTES) },
   });
 
   cached = {

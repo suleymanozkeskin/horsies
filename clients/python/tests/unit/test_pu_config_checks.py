@@ -201,18 +201,18 @@ def test_a_cluster_cap_of_one_is_accepted_and_a_cap_of_zero_is_one_problem_of_th
 
 
 @pytest.mark.parametrize(
-    ('setting', 'accepted', 'refused', 'bound'),
+    ('cluster_with', 'accepted', 'refused', 'bound'),
     [
-        pytest.param('stored_value_limit_bytes', (1024, 256 * 1024 * 1024), (1023, 256 * 1024 * 1024 + 1), '1024..=268435456', id='stored_value_limit'),
-        pytest.param('batches_at_once', (0, 10_000), (10_001,), '0..=10000', id='batches_at_once'),
+        pytest.param(
+            lambda n: perennial.Cluster(stored_value_limit=perennial.StoredValueLimit.at_most_bytes(n)), (1024, 255 * 1024 * 1024), (1023, 255 * 1024 * 1024 + 1), '1024..=267386880',
+            id='stored_value_limit',
+        ),
+        pytest.param(lambda n: perennial.Cluster(batches_at_once=n), (0, 10_000), (10_001,), '0..=10000', id='batches_at_once'),
     ],
 )
 def test_a_number_of_the_cluster_settings_at_its_bounds_is_accepted_and_outside_them_is_refused_with_the_bound(
-    setting: str, accepted: tuple[int, ...], refused: tuple[int, ...], bound: str
+    cluster_with: Callable[[int], perennial.Cluster], accepted: tuple[int, ...], refused: tuple[int, ...], bound: str
 ) -> None:
-    def cluster_with(value: int) -> perennial.Cluster:
-        return perennial.Cluster(**{setting: value})  # pyright: ignore[reportArgumentType]  # SAFETY: `setting` names the cluster setting of the case; the checker cannot match a dict of keyword arguments to the parameters of `Cluster`
-
     for value in accepted:
         assert isinstance(_create(worker=_shared_worker(), cluster=cluster_with(value)), perennial.Ok)
     for value in refused:

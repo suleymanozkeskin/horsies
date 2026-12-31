@@ -15,7 +15,7 @@ inputs = [
   { name = "retry", type = "Retry", default = "Retry.none(): at most one attempt" },
   { name = "retention", type = "Retention", default = "the default_retention of Definitions" },
   { name = "cancel_grace", type = "duration", default = "5 s", bound = "> 0, no maximum; an async body or ISOLATED only (CANCEL_GRACE_ON_BLOCKING_SHARED_TASK)" },
-  { name = "output_limit", type = "OutputLimit", default = "1 GiB for each attempt", bound = "OutputLimit.at_most(1..9,223,372,036,854,775,807 bytes) or OutputLimit.UNLIMITED" },
+  { name = "output_limit", type = "OutputLimit", default = "1 GiB for each attempt", bound = "OutputLimit.at_most_bytes(1..9,223,372,036,854,775,807 bytes) or OutputLimit.UNLIMITED" },
   { name = "on_stop_request", type = "OnStopRequest", default = "KILL_AFTER_GRACE", bound = "ISOLATED only" },
   { name = "published", type = "list of PublishedValue", default = "none" },
   { name = "run_limit", type = "RunLimit or KeyedRunLimit", default = "none" },
@@ -192,7 +192,7 @@ inputs = [{ name = "name", type = "text", bound = "[a-z][a-z0-9_]{0,62}" }, { na
 [config.cluster]
 capability = ["CFG-4"]
 inputs = [
-  { name = "stored_value_limit_bytes", type = "count", default = "8 MiB", bound = "1 KiB..256 MiB" },
+  { name = "stored_value_limit", type = "StoredValueLimit", default = "8 MiB", bound = "StoredValueLimit.at_most_bytes(1 KiB..255 MiB) or StoredValueLimit.LARGEST_STORABLE" },
   { name = "repeat_records", type = "duration", default = "1 day", bound = "whole days 1..1,825" },
   { name = "worker_snapshots", type = "duration", default = "7 days" }, { name = "incident_records", type = "duration", default = "30 days" },
   { name = "batches_at_once", type = "count", default = "4", bound = "0..10,000" },

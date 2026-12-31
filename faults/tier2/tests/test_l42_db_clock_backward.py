@@ -205,18 +205,6 @@ def _claimed_at_epochs(db_url: str, task_ids: list[str]) -> list[float]:
     return epochs
 
 
-def _no_dead_workers(db_url: str, *, booted_after_epoch: float) -> bool:
-    with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                'SELECT COUNT(*) FROM perennial.perennial_workers '
-                'WHERE EXTRACT(EPOCH FROM booted_at) >= %s AND dead_at IS NOT NULL',
-                (booted_after_epoch,),
-            )
-            row = cur.fetchone()
-    return int(row[0]) == 0 if row is not None else False
-
-
 @pytest.mark.fault_row('L42')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l42_db_clock_backward(tier2_env: Tier2FaultEnv) -> None:

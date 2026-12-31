@@ -2,13 +2,13 @@ mod attempt_scope
 mod body_end
 mod call_name
 mod callback_bound
-mod callback_mark
 mod code
 mod context_calls
 mod context_handle
 mod end_above_stored_maximum
 mod hosted_steps
 mod returned_output
+mod running_body
 mod step_statements
 mod task_body_built_in_end
 mod unhandled_failed_outcome
@@ -170,6 +170,7 @@ use HostSeat
 use HostSeatRefused
 use HostSeatStart
 use HostStopState
+use HostWait
 use HostWork
 use HostWorkRefused
 use HostedCode
@@ -183,6 +184,7 @@ use Keeping
 use KeptUntil
 use KeyTextKind
 use KeyTextRefusal
+use LeaseEndLog
 use LoopSpanDefect
 use MAX_RESULT_VALUE_BYTES
 use MAX_RUN_WORK
@@ -325,6 +327,7 @@ use WorkflowStartItem
 use WorkflowStartTrace
 use WorkflowVersionNumber
 use answer_step_statement
+use callback_mark
 use canonical_key_text
 use child_command
 use child_mode

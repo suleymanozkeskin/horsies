@@ -62,6 +62,8 @@ def build_app() -> Ok[AsyncPerennial] | Err[InvalidConfig]:
   An interactive interpreter, `-c` or a script from standard input is refused (`WORKER_ENTRY_NOT_RERUNNABLE`).
 - `Database(url=..., pool_size=15, acquire_timeout=30 s, recycle_after=30 min, close_idle_after=IdleClose.after(10 min), tcp_user_timeout=30 s, pooler_session_url=None, log_statements=False)`.
   Behind a transaction pooler, give `pooler_session_url`: a direct session URL for listeners.
+  The live check reads two settings of such a pooler and reports a finding for each that is wrong: `STATEMENT_TIMEOUT_OFF` (set `statement_timeout` for the role of Perennial, or nothing ends a statement whose caller waits no more) and `POOLED_SESSION_LACKS_PLANNER_SETTINGS` (a claim can be slower; the detail has the `connect_query` for `pgbouncer.ini`).
+  Run no session-level `SET` on a pool in transaction mode that Perennial shares, also not in a database step: it stays on the server session for the next client. `SET synchronous_commit = off` there can lose the begin of an attempt in a crash, and its body runs twice. Use `SET LOCAL`.
 - Other `create` arguments: `scheduler=`, `app_databases=(...)`, `telemetry=`, `value_codec=`, `refuse_sends_and_starts=` (a rolling deploy), `give_up_after=` (5 s).
 - `async with app:` closes the connections at the end of the block. `await app.close()` does it by hand. A call after close is a defect.
 - `perennial.Perennial.create(...)` is the blocking twin with the same arguments (`with app:`, `app.serve()`).
@@ -77,6 +79,7 @@ A worker profile has up to three groups of child processes. A task needs the gro
 | `IsolatedProcesses` | `Execution.ISOLATED` | `count` 1 to 1,024 |
 
 Each group also takes `recycle_after_count=` and `recycle_above_memory_bytes=`: the worker replaces a child process after that many attempts, or above that memory. With no setting it replaces none for these reasons.
+The child reads its resident memory when a run ends (no timer). A run in progress is not stopped: an isolated child retires after that run, and a shared child takes no new run and retires when its runs end. A size that the child cannot read never recycles it.
 `max_drain_time`: when a body does not stop, its child process takes no new run, and the worker kills the child after this time at the latest. It kills it earlier when only stuck runs remain.
 
 `database_step_connections` is the number of database connections of each shared child for database steps (`ctx.run_database_step`). Not set, a child has as many as its pool for wake-ups when a workflow of the mode runs a database step. 0 disables database steps, and the check refuses a workflow that runs one (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`).
@@ -105,13 +108,14 @@ FULL_WORKER = Worker(
   It needs `workflows=WorkflowPolicy(...)` when `Definitions.workflows` is not empty (`WORKFLOW_POLICY_MISSING`).
 - Worker timing, all with defaults: `claim_lease` 60 s, `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 300 s, `prefetch_buffer=None`.
   `prefetch_buffer` is not compatible with `Cluster(cluster_cap=...)`.
+- Give the process supervisor (systemd, Docker, Kubernetes) a stop time of at least the one that the worker logs at its start: 562 s with the default times. A supervisor that kills the worker earlier loses its running attempts.
 - `child_preload` (Linux): `ChildPreload.LIBRARY` (default) forks each child from a process that imported Perennial once; each child imports the app itself.
   `APP` shares the imported app too: module code runs once, so make clients, connections and threads in `child_process_start` and not at import. An import that fails or leaves a thread or a socket is refused (`APP_PRELOAD_REFUSED`), and so is a worker that your own program starts.
   `NO_PRELOAD` starts each child as a new process.
 - `WorkflowPolicy`: `wake_up_crash_limit` (required, 1 to 1,000: the count of failed wake-ups that quarantines a run. These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run, a body that does not stop, a statement that the database refuses for a cause that stays, a stored row or an answer of the database that breaks its contract, a value codec that fails on the value that ends the run. A stop, a lost worker and a database failure that can clear do not count. A wake-up that ran well sets the count to 0), `wake_up_time_limit` 60 s,
   `wake_up_time_slice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
   `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
-- `Definitions(cluster=Cluster(...))` holds the settings of the whole database: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days,
+- `Definitions(cluster=Cluster(...))` holds the settings of the whole database: `stored_value_limit` (8 MiB; `StoredValueLimit.at_most_bytes(n)` with `n` from 1,024 to 267,386,880 (255 MiB), or `StoredValueLimit.LARGEST_STORABLE` for no limit of your own), `repeat_records` 1 day, `worker_snapshots` 7 days,
   `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000, `cluster_cap`. A live worker with other settings is a finding of the live check.
 - `await app.serve()` runs the worker until a stop signal or a drain. It gives `Ok(WorkerStopped(cause, stopped_at))` or `Err(...)`.
   Start it from the CLI: `perennial worker module:attr`.
@@ -141,6 +145,7 @@ WITH_SCHEDULE = Definitions(tasks=(ping,), schedules=ScheduleSet('monitoring', (
   `create` refuses an unknown zone (`TIME_ZONE_UNKNOWN`), a malformed cron expression (`CRON_EXPRESSION_MALFORMED`) and an interval that is not a whole number of seconds (`DURATION_NOT_WHOLE_SECONDS`).
 - `catch_up` (1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a past UTC day fires too. Only when retention deletes that day, or deleted it, is the fire refused (`ID_RANGE_CLOSED`), and the schedule goes on.
 - A schedule fires a task, a durable function or a graph. A task target may take `priority=` and `start_within=`. A workflow target starts the version that the schedule names.
+  A schedule takes no `queue=`: each fire runs on the queue of its task (issue #3118 tracks a queue for a schedule). A send takes `queue=`.
 - Give the app `scheduler=Scheduler()` (or `check_interval=`) to make its worker fire schedules: the ones of the code and the ones of the database. A worker without it fires none; `perennial check` gives the finding `WORKER_HAS_NO_SCHEDULER` when its definitions list one, and `create` does not refuse it. Every worker of a service must still list every schedule of its set, because its start deletes the others. Several schedulers never fire one slot twice.
 - The set name says which service owns the schedules. A worker that starts deletes only schedules of its own set. An empty set removes all of them, and definitions with no set delete nothing. A name of another set refuses the start (`SCHEDULE_NAME_OWNED_BY_OTHER_SET`). The pause of a deleted schedule stays stored under its name, and a later deploy that lists the schedule again gets it back.
 - The list of the worker of the set that started last counts while that worker lives. After its stop, a live worker of the set writes its own list again. `perennial check --live` reports a live worker with another list (`WORKERS_DISAGREE_ON_SCHEDULES`).
@@ -180,7 +185,7 @@ async def run_fire_times_example(url: str) -> None:
 perennial worker  myapp.setup:app            # serve the worker profile of the app; blocks until a stop signal
 perennial check   myapp.setup:DEFINITIONS    # static checks, no database
 perennial check   myapp.setup:app --live     # static checks plus the live checks against the database
-perennial installation reset myapp.setup:app --current <uuid>   # a new installation id after a database copy is restored
+perennial installation reset myapp.setup:app --current <uuid>   # a new installation id for a copy: a restored dump, or CREATE DATABASE ... TEMPLATE
 perennial skills install --target DIR        # copy these skill files to <DIR>/perennial/ (--force replaces a changed copy)
 perennial get-docs                           # download the docs of the installed version (--output DIR sets the folder, --ref main takes the main branch)
 ```
@@ -248,6 +253,10 @@ and a database that another live runtime holds (`TEST_DATABASE_IN_USE`). `async 
 | `runtime.lose_next_reply(CallName.SEND)` | Commit the next call and lose its reply. The library repairs it inside the call. |
 | `runtime.lose_reply_until_give_up(CallName.SEND)` | Commit the next call and lose the reply of every try until `give_up_after` passes. The app sees the `Maybe...` outcome. A fault that is armed and never happens is a defect at the end of the runtime. |
 | `runtime.with_body(task, stand_in)` | Replace a task body in this runtime with a stand-in function. |
+
+Test the work of a body with no runtime: put it in a plain function of the input whose return type is `Ok[T] | Err[E]`, call it from the body, and test the function. A test cannot call the body itself: `AsyncAttempt` and `Attempt` have no public constructor, and only a worker or the test runtime makes one.
+
+The schema of a test runtime lives for one `async with` block. A database that keeps its schema between tests gets it from a worker of the app (`perennial worker`, then stop it). No command installs the schema alone (issue #3120), and `create` refuses that database (`TEST_DATABASE_IS_PRODUCTION`).
 
 A crash point is a place where the engine can die: after a send commit, after a claim, in the body (`CHILD_PROCESS_DIES_IN_BODY`),
 before or after the end commit, in the commits of a wake-up, after a quarantine, and others. See `CrashPoint`.

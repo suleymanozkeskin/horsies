@@ -1,13 +1,15 @@
 //! The derives that `perennial-core` uses for its own facts: the static data of
 //! its closed code enums (`CodeCatalog`), the schema of its manifest types
 //! (`ManifestSchema`), and the wire codec and schema of its event
-//! types (`EventSchema`). The task and workflow macros of the Rust client
+//! types (`EventSchema`); and the form of an async function whose body is compiled
+//! in one crate (`compiled_once`). The task and workflow macros of the Rust client
 //! are in `perennial-derive`.
 
 use proc_macro::TokenStream;
-use syn::{parse_macro_input, DeriveInput};
+use syn::{parse_macro_input, DeriveInput, ImplItemFn};
 
 mod code_catalog;
+mod compiled_once;
 mod event_schema;
 mod manifest_schema;
 
@@ -25,7 +27,7 @@ mod manifest_schema;
 /// }
 /// ```
 ///
-/// Emits `impl perennial_core::catalog::CodeEnum for DatabaseErrorCode`.
+/// Emits `impl perennial_core_model::catalog::CodeEnum for DatabaseErrorCode`.
 ///
 /// The name of a member is the variant name in SCREAMING_SNAKE_CASE.
 /// Its wire value is the same text, unless the variant sets
@@ -48,7 +50,7 @@ pub fn derive_code_catalog(item: TokenStream) -> TokenStream {
 /// A struct of named fields is a record; an enum with a serde `tag` is one
 /// record per variant and a union; an enum of unit variants is a set of
 /// names. Each field type implements
-/// `perennial_core::manifest_schema::ManifestValue`, or the field names its
+/// `perennial_core_model::manifest_schema::ManifestValue`, or the field names its
 /// integer bound with `#[manifest_schema(int_bound = <IntBound constant>)]`.
 /// A generic type lists its uses with `#[manifest_schema(uses(A, B))]` and
 /// is recorded once per use. See the `manifest_schema` module for the serde
@@ -64,8 +66,8 @@ pub fn derive_code_catalog(item: TokenStream) -> TokenStream {
 /// }
 /// ```
 ///
-/// Emits `impl perennial_core::manifest_schema::ManifestValue` and
-/// `impl perennial_core::manifest_schema::ManifestItem` for the type.
+/// Emits `impl perennial_core_model::manifest_schema::ManifestValue` and
+/// `impl perennial_core_model::manifest_schema::ManifestItem` for the type.
 #[proc_macro_derive(ManifestSchema, attributes(manifest_schema))]
 pub fn derive_manifest_schema(item: TokenStream) -> TokenStream {
     let input = parse_macro_input!(item as DeriveInput);
@@ -76,13 +78,13 @@ pub fn derive_manifest_schema(item: TokenStream) -> TokenStream {
 }
 
 /// Derive the wire codec and the schema of a type of the event
-/// contract (`perennial_core::events`).
+/// contract (`perennial_core_model::events`).
 ///
 /// A struct of named fields is an event type: wire form `[tag, field, ...]`.
 /// An enum of unit variants is a choice: wire form the variant name in
 /// SCREAMING_SNAKE_CASE. An enum with a variant of named fields is a
 /// variant type: wire form `[variant name, field, ...]`. Each field type
-/// implements `perennial_core::events::EventValue`.
+/// implements `perennial_core_model::events::EventValue`.
 ///
 /// ```ignore
 /// /// When the attempt started.
@@ -95,14 +97,44 @@ pub fn derive_manifest_schema(item: TokenStream) -> TokenStream {
 /// }
 /// ```
 ///
-/// Emits `impl perennial_core::events::EventRecord` for a struct, and
-/// `impl perennial_core::events::EventValue` and
-/// `impl perennial_core::events::EventNamedValue` for an enum. A field with
+/// Emits `impl perennial_core_model::events::EventRecord` for a struct, and
+/// `impl perennial_core_model::events::EventValue` and
+/// `impl perennial_core_model::events::EventNamedValue` for an enum. A field with
 /// `#[event_schema(internal)]` is read only by the handler child.
 #[proc_macro_derive(EventSchema, attributes(event_schema))]
 pub fn derive_event_schema(item: TokenStream) -> TokenStream {
     let input = parse_macro_input!(item as DeriveInput);
     match event_schema::derive_event_schema(input) {
+        Ok(tokens) => tokens.into(),
+        Err(err) => err.to_compile_error().into(),
+    }
+}
+
+/// An async function whose body is compiled in the crate that has it, and in no crate that awaits it.
+///
+/// rustc compiles the body of an `async fn` again in each crate that awaits it, with the bodies of
+/// all that it awaits. This attribute gives the function the form that
+/// `perennial_core_model::compiled_once` describes: it allocates nothing, and each poll goes through a
+/// pointer. A caller awaits the function as before.
+///
+/// ```ignore
+/// #[compiled_once]
+/// pub async fn read_run(tx: &mut Transaction<'_>, run: Uuid) -> Result<Run, BrokerError> { .. }
+/// ```
+///
+/// Put it on a function that another crate awaits and whose body is large. It refuses a generic
+/// function, because the crate that calls such a function compiles it. The same holds for a method
+/// of a generic `impl` block, which the attribute cannot see.
+///
+/// The future is `Send`, and the function does not compile when it is not: a crate above takes that
+/// as stated and does not look into the body.
+///
+/// In an `impl` block with a lifetime, the attribute names it: `#[compiled_once('conn)]` in
+/// `impl<'conn> Transaction<'conn>`.
+#[proc_macro_attribute]
+pub fn compiled_once(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(item as ImplItemFn);
+    match compiled_once::compiled_once(attribute.into(), input) {
         Ok(tokens) => tokens.into(),
         Err(err) => err.to_compile_error().into(),
     }

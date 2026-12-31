@@ -18,17 +18,6 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::*;
-use crate::broker::client_family::ClientFamily;
-use crate::broker::registries::{
-    test_durable_body, ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration,
-    EndHookDeadline, ExecutionMode, HookTargetSpec, PlaceReuseStart, QueueDeclaration,
-    RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
-    RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec, SignalDeclaration,
-    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration,
-    WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
-    RESERVED_END_REQUEST_SIGNAL,
-};
-use crate::catalog::BuiltInCode;
 use crate::client::SchedulerSettings;
 use crate::client::{
     ChildLaunchSettings, DatabaseStepConnectionsSetting, IsolatedProcessesSettings,
@@ -38,27 +27,42 @@ use crate::client::{
 use crate::client::{
     ClientConfigData, LogFormat, MetricsEndpoint, OtlpEndpoint, OtlpEndpointText, SendsAndStarts,
 };
-use crate::core::config::app_databases::{AppDatabaseManifest, OutboxSchema, RelayWakeManifest};
-use crate::core::defaults::GRAPH_NODE_COUNT_MAXIMUM;
-use crate::core::task::fn_trait::{
-    AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, TaskMetadata,
-};
-use crate::core::workflow::WorkflowVersionNumber;
-use crate::core::{PostgresConfig, TaskRegistry};
-use crate::host::{
+use perennial_core_durable::durable::DurableBodyResult;
+use perennial_core_durable::host::{
     AppCode, AppCodeParts, DurableBody, DurableBodyFuture, WorkflowCode, WorkflowCodeKey,
 };
-use crate::refusal::RegisteredName;
-use crate::worker::executor::child_host::ChildStartHook;
-use crate::worker::from_manifest::{AppCodec, AppDefinitions};
-use crate::workflow_engine::args_merge::NodeInputBinding;
-use crate::workflow_engine::durable::DurableBodyResult;
-use crate::workflow_engine::graph_blueprint_data::{
+use perennial_core_model::catalog::BuiltInCode;
+use perennial_core_model::core::child_start::ChildStartHook;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::config::app_databases::{
+    AppDatabaseManifest, OutboxSchema, RelayWakeManifest,
+};
+use perennial_core_model::core::declarations::{
+    test_durable_body, ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration,
+    EndHookDeadline, HookTargetSpec, PlaceReuseStart, QueueDeclaration, RetentionClassDeclaration,
+    RetentionFamily, RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope,
+    RunLimitWhenFull, ScheduleTargetSpec, SignalDeclaration, TaskDeclaration, TaskKind,
+    TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm,
+    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+    RESERVED_END_REQUEST_SIGNAL,
+};
+use perennial_core_model::core::declarations::{AppCodec, AppDefinitions};
+use perennial_core_model::core::defaults::GRAPH_NODE_COUNT_MAXIMUM;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::fn_trait::{
+    AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, TaskMetadata,
+};
+use perennial_core_model::core::workflow::WorkflowVersionNumber;
+use perennial_core_model::core::{PostgresConfig, TaskRegistry};
+use perennial_core_model::refusal::RegisteredName;
+use perennial_core_store::workflow_engine::args_merge::NodeInputBinding;
+use perennial_core_store::workflow_engine::graph_blueprint_data::{
     GraphBlueprintDataRefused, GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM,
 };
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphBuildContext, GraphBuilder, GraphEdge, GraphEndRule, GraphNodeSpec,
-    GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget, GraphValidationProblem,
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphBuildContext, GraphBuilder, GraphChildNodeSpec, GraphEdge, GraphEndRule,
+    GraphNodeSpec, GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
+    GraphValidationProblem,
 };
 
 struct Echo;
@@ -68,7 +72,11 @@ impl AsyncTaskFn for Echo {
         &self,
         _args: &[u8],
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RawTaskResult> + Send + '_>> {
-        Box::pin(async { RawTaskResult::Ok(crate::core::task::ResultBlocks::from_vec(Vec::new())) })
+        Box::pin(async {
+            RawTaskResult::Ok(perennial_core_model::core::task::ResultBlocks::from_vec(
+                Vec::new(),
+            ))
+        })
     }
 }
 
@@ -76,7 +84,9 @@ struct Blocking;
 
 impl BlockingTaskFn for Blocking {
     fn execute(&self, _args: &[u8]) -> RawTaskResult {
-        RawTaskResult::Ok(crate::core::task::ResultBlocks::from_vec(Vec::new()))
+        RawTaskResult::Ok(perennial_core_model::core::task::ResultBlocks::from_vec(
+            Vec::new(),
+        ))
     }
 }
 
@@ -117,13 +127,13 @@ fn version(name: &str, steps: Vec<WaitTarget>, signals: &[&str]) -> WorkflowVers
 /// definitions.
 fn clean_worker() -> WorkerSettings {
     let launch = ChildLaunchSettings {
-        command: crate::host::ChildCommand {
+        command: perennial_core_model::core::child_command::ChildCommand {
             program: "/usr/bin/true".into(),
             args: Vec::new(),
         },
-        program: crate::worker_manifest::ChildProgram::Host,
+        program: perennial_core_model::worker_manifest::ChildProgram::Host,
         preload: PreloadSettings::NoPreload,
-        log_level: crate::worker_manifest::WorkerLogLevel::Info,
+        log_level: perennial_core_model::worker_manifest::WorkerLogLevel::Info,
     };
     WorkerSettings {
         isolated: IsolatedProcessesSettings::Processes {
@@ -140,7 +150,7 @@ fn clean_worker() -> WorkerSettings {
     }
 }
 
-pub(super) fn clean_definitions() -> AppDefinitions {
+pub(crate) fn clean_definitions() -> AppDefinitions {
     let mut durable = version("wf.d", vec![WaitTarget::Task("t.a".to_owned())], &[]);
     durable.body = test_durable_body();
     AppDefinitions {
@@ -168,7 +178,7 @@ pub(super) fn clean_definitions() -> AppDefinitions {
                 signals: vec![SignalDeclaration {
                     name: "go".to_owned(),
                     buffer_limit: 2,
-                    match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+                    match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
                 }],
                 published_value_names: vec!["out".to_owned()],
             },
@@ -183,15 +193,19 @@ pub(super) fn clean_definitions() -> AppDefinitions {
             version("wf.g", vec![WaitTarget::Task("t.a".to_owned())], &["go"]),
             durable,
         ],
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
-            stored_value_limit: 1_048_576,
+            stored_value_limit:
+                perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(
+                    1_048_576,
+                ),
             cluster_cap: None,
             worker_snapshot_days: 7,
             incident_record_days: 7,
             request_record_days: 7,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }
@@ -216,7 +230,7 @@ fn key(name: &str) -> WorkflowCodeKey {
 }
 
 /// The code that implements every definition of `defs`.
-pub(super) fn code_of(defs: &AppDefinitions) -> AppCode {
+pub(crate) fn code_of(defs: &AppDefinitions) -> AppCode {
     let mut tasks = TaskRegistry::new();
     for declared in &defs.tasks {
         let body = match declared.execution_mode() {
@@ -381,12 +395,12 @@ impl Fixture {
             database: crate::client::DatabaseSettings {
                 session: match self.session_url {
                     Some(session) => crate::client::SessionConnection::PoolerSessionUrl(
-                        crate::manifest::core_database_url(&session),
+                        perennial_core_model::manifest::core_database_url(&session),
                     ),
                     None => crate::client::SessionConnection::SameAsDatabaseUrl,
                 },
                 ..crate::client::DatabaseSettings::with_defaults(
-                    crate::manifest::core_database_url(&self.database_url),
+                    perennial_core_model::manifest::core_database_url(&self.database_url),
                 )
             },
             app_databases: self.app_databases,
@@ -399,7 +413,7 @@ impl Fixture {
             },
             codec: AppCodec::PlainValues,
             sends_and_starts: SendsAndStarts::Allowed,
-            process_exit: crate::process_exit::ProcessExit::default(),
+            process_exit: perennial_core_model::process_exit::ProcessExit::default(),
             give_up_after: crate::client::GiveUpAfter::default(),
             sites: self.config_sites.clone(),
         };
@@ -435,11 +449,11 @@ fn a_client_with_a_worker_parses_its_database_settings_for_the_app_connect() {
         .unwrap_or_else(|invalid| panic!("the clean fixture passes: {:?}", invalid.problems));
     assert!(matches!(
         checked.config().worker(),
-        crate::client::config::CheckedWorker::Worker(_)
+        perennial_core_operations::client_calls::config::CheckedWorker::Worker(_)
     ));
     assert_eq!(
         checked.config().connect().profile(),
-        crate::broker::PoolProfile::Producer
+        perennial_core_store::broker::PoolProfile::Producer
     );
 }
 
@@ -518,7 +532,9 @@ rule_case!(
     NodeInputNotADependency,
     |f| {
         let mut second = GraphNodeSpec::task(2, "b", GraphTaskNodeSpec::new("t.a"), vec![]);
-        if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut second.kind {
+        if let perennial_core_store::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) =
+            &mut second.kind
+        {
             spec.input_bindings = vec![NodeInputBinding::NodeOutcome {
                 field: "x".to_owned(),
                 source_step_seq: 1,
@@ -605,8 +621,8 @@ rule_case!(
             "w",
             GraphSignalWaitNodeSpec {
                 signal_name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
-                match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-                match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+                match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
+                match_key: perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
                 publish_as: None,
             },
@@ -631,8 +647,8 @@ rule_case!(
             "w",
             GraphSignalWaitNodeSpec {
                 signal_name: "go".to_owned(),
-                match_key_rule: crate::workflow_engine::signals::MatchKeyRule::Required,
-                match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+                match_key_rule: perennial_core_model::core::keys::MatchKeyRule::Required,
+                match_key: perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
                 publish_as: None,
             },
@@ -657,8 +673,8 @@ rule_case!(
             "w",
             GraphSignalWaitNodeSpec {
                 signal_name: "go".to_owned(),
-                match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-                match_key: crate::workflow_engine::signals::WaitMatchKey::Given {
+                match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
+                match_key: perennial_core_store::workflow_engine::signals::WaitMatchKey::Given {
                     digest: uuid::Uuid::from_u128(7),
                 },
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
@@ -685,8 +701,10 @@ rule_case!(
             "w",
             GraphSignalWaitNodeSpec {
                 signal_name: "go".to_owned(),
-                match_key_rule: crate::workflow_engine::signals::MatchKeyRule::Required,
-                match_key: crate::workflow_engine::signals::WaitMatchKey::of_text(&"k".repeat(256)),
+                match_key_rule: perennial_core_model::core::keys::MatchKeyRule::Required,
+                match_key: perennial_core_store::workflow_engine::signals::WaitMatchKey::of_text(
+                    &"k".repeat(256),
+                ),
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
                 publish_as: None,
             },
@@ -712,7 +730,9 @@ rule_case!(
             GraphTaskNodeSpec::new("t.a"),
             vec![GraphEdge::succeeded(1)],
         );
-        if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut second.kind {
+        if let perennial_core_store::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) =
+            &mut second.kind
+        {
             spec.run_limit_key_field = Some("x".to_owned());
             spec.input_bindings = vec![NodeInputBinding::NodeValue {
                 field: "x".to_owned(),
@@ -753,11 +773,12 @@ rule_case!(
     a_node_task_outside_the_among_list_of_its_call_is_node_definition_not_in_candidates,
     NodeDefinitionNotInCandidates,
     |f| {
-        let picked = crate::workflow_engine::graph_runtime::GraphTaskNodeSpec {
-            candidates: crate::workflow_engine::durable::CallCandidates::Among(vec![
-                "another.task".to_owned(),
-            ]),
-            ..crate::workflow_engine::graph_runtime::GraphTaskNodeSpec::new("t.a")
+        let picked = perennial_core_store::workflow_engine::graph_runtime::GraphTaskNodeSpec {
+            candidates:
+                perennial_core_store::workflow_engine::call_candidates::CallCandidates::Among(vec![
+                    "another.task".to_owned(),
+                ]),
+            ..perennial_core_store::workflow_engine::graph_runtime::GraphTaskNodeSpec::new("t.a")
         };
         set_blueprint(
             &mut f,
@@ -812,7 +833,9 @@ rule_case!(
     NodeInputTooLarge,
     |f| {
         let mut big = GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]);
-        if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut big.kind {
+        if let perennial_core_store::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) =
+            &mut big.kind
+        {
             let mut input = vec![0];
             input.extend_from_slice(b"{\"a\":\"");
             input.extend(vec![b'x'; 2_000_000]);
@@ -858,8 +881,8 @@ rule_case!(
             "w",
             GraphSignalWaitNodeSpec {
                 signal_name: "nope".to_owned(),
-                match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-                match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+                match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
+                match_key: perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
                 publish_as: None,
             },
@@ -880,7 +903,7 @@ rule_case!(
     PublishedValueNotDeclared,
     |f| {
         let mut publishing = GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]);
-        if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) =
+        if let perennial_core_store::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) =
             &mut publishing.kind
         {
             spec.publish_as = Some("other".to_owned());
@@ -1079,7 +1102,7 @@ rule_case!(
         f.defs.workflows[1].signals = vec![SignalDeclaration {
             name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
             buffer_limit: 1,
-            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+            match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
         }];
     }
 );
@@ -1091,7 +1114,7 @@ rule_case!(
         f.defs.workflows[0].signals.push(SignalDeclaration {
             name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
             buffer_limit: 1,
-            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+            match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
         });
     }
 );
@@ -1171,7 +1194,7 @@ fn attempts_problems(max_attempts: i64) -> Vec<CheckProblemCode> {
 
 #[test]
 fn retry_attempts_outside_2_to_32767_are_value_out_of_bound() {
-    use crate::core::task::options::{
+    use perennial_core_model::core::task::options::{
         RETRY_POLICY_ATTEMPTS_MAXIMUM, RETRY_POLICY_ATTEMPTS_MINIMUM,
     };
     for refused in [
@@ -1372,7 +1395,7 @@ rule_case!(
         f.defs.workflows[0].signals.push(SignalDeclaration {
             name: "go".to_owned(),
             buffer_limit: 2,
-            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+            match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
         });
     }
 );
@@ -1384,7 +1407,7 @@ rule_case!(
         f.defs.workflows[0].signals.push(SignalDeclaration {
             name: "go".to_owned(),
             buffer_limit: 3,
-            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+            match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
         });
     }
 );
@@ -1396,7 +1419,7 @@ rule_case!(
         f.defs.workflows[0].signals.push(SignalDeclaration {
             name: "go".to_owned(),
             buffer_limit: 2,
-            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::Required,
+            match_key_rule: perennial_core_model::core::keys::MatchKeyRule::Required,
         });
     }
 );
@@ -1431,9 +1454,11 @@ fn schedule(name: &str, input: Vec<u8>) -> CodeScheduleDeclaration {
             deadline_after: None,
             retention: RetentionKind::Forever,
         },
-        pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
-            every: std::time::Duration::from_secs(60),
-        }),
+        pattern: perennial_core_model::core::SchedulePattern::Interval(
+            perennial_core_model::core::IntervalSchedule {
+                every: std::time::Duration::from_secs(60),
+            },
+        ),
         time_zone: "UTC".to_owned(),
         catch_up: 1,
         input,
@@ -1444,10 +1469,11 @@ rule_case!(
     a_schedule_declared_twice_is_schedule_name_repeated,
     ScheduleNameRepeated,
     |f| {
-        f.defs.code_schedules = crate::CodeSchedules::test_set(vec![
-            schedule("s", Vec::new()),
-            schedule("s", Vec::new()),
-        ]);
+        f.defs.code_schedules =
+            perennial_core_model::core::declarations::CodeSchedules::test_set(vec![
+                schedule("s", Vec::new()),
+                schedule("s", Vec::new()),
+            ]);
         f.scheduler = SchedulerSettings::RunScheduler {
             check_interval: std::time::Duration::from_secs(5),
         };
@@ -1457,23 +1483,25 @@ rule_case!(
 /// The findings of the config of `fixture`, and whether its worker runs the
 /// scheduler. A fixture with no worker runs none.
 fn config_findings_of(fixture: Fixture) -> (Vec<crate::check::CheckProblem>, bool) {
-    use crate::worker_manifest::SchedulerChoice;
+    use perennial_core_model::worker_manifest::SchedulerChoice;
     let checked = fixture
         .checked()
         .unwrap_or_else(|invalid| panic!("a finding refuses nothing: {:?}", invalid.problems));
     let runs_the_scheduler = match checked.config().worker() {
-        crate::client::config::CheckedWorker::Worker(manifest) => match manifest.scheduler {
-            SchedulerChoice::RunScheduler { .. } => true,
-            SchedulerChoice::NoScheduler => false,
-        },
-        crate::client::config::CheckedWorker::NoWorker => false,
+        perennial_core_operations::client_calls::config::CheckedWorker::Worker(manifest) => {
+            match manifest.scheduler {
+                SchedulerChoice::RunScheduler { .. } => true,
+                SchedulerChoice::NoScheduler => false,
+            }
+        }
+        perennial_core_operations::client_calls::config::CheckedWorker::NoWorker => false,
     };
     (checked.config_findings().to_vec(), runs_the_scheduler)
 }
 
 /// Two schedules in the set `test-set`.
-fn two_schedules() -> crate::CodeSchedules {
-    crate::CodeSchedules::test_set(vec![
+fn two_schedules() -> perennial_core_model::core::declarations::CodeSchedules {
+    perennial_core_model::core::declarations::CodeSchedules::test_set(vec![
         schedule("s", b"{}".to_vec()),
         schedule("t", b"{}".to_vec()),
     ])
@@ -1507,11 +1535,17 @@ fn a_worker_with_schedules_and_no_scheduler_is_the_finding_worker_has_no_schedul
 fn a_worker_with_a_scheduler_or_with_no_schedule_and_an_app_with_no_worker_have_no_finding() {
     use WorkerPresence::{Absent, Present};
     let scheduler = SchedulerSettings::with_defaults();
-    let empty = || crate::CodeSchedules::test_set(Vec::new());
+    let empty = || perennial_core_model::core::declarations::CodeSchedules::test_set(Vec::new());
     let none = SchedulerSettings::NoScheduler;
     let cases = [
         ("a scheduler", two_schedules(), scheduler, Present, true),
-        ("no set", crate::CodeSchedules::NoSet, none, Present, false),
+        (
+            "no set",
+            perennial_core_model::core::declarations::CodeSchedules::NoSet,
+            none,
+            Present,
+            false,
+        ),
         ("an empty set", empty(), none, Present, false),
         ("no worker", two_schedules(), none, Absent, false),
     ];
@@ -1551,10 +1585,12 @@ fn a_schedule_set_name_outside_its_bound_is_one_name_invalid() {
         (String::new(), vec![CheckProblemCode::NameInvalid]),
     ] {
         let mut fixture = Fixture::clean();
-        fixture.defs.code_schedules = crate::CodeSchedules::Set(crate::ScheduleSetDeclaration {
-            name: name.clone(),
-            schedules: Vec::new(),
-        });
+        fixture.defs.code_schedules = perennial_core_model::core::declarations::CodeSchedules::Set(
+            perennial_core_model::core::declarations::ScheduleSetDeclaration {
+                name: name.clone(),
+                schedules: Vec::new(),
+            },
+        );
         assert_eq!(
             fixture.problems(),
             expected,
@@ -1574,7 +1610,8 @@ fn a_schedule_time_zone_that_is_no_iana_name_is_time_zone_unknown() {
         let mut f = Fixture::clean();
         let mut declared = schedule("s", Vec::new());
         declared.time_zone = time_zone.to_owned();
-        f.defs.code_schedules = crate::CodeSchedules::test_set(vec![declared]);
+        f.defs.code_schedules =
+            perennial_core_model::core::declarations::CodeSchedules::test_set(vec![declared]);
         f.scheduler = SchedulerSettings::RunScheduler {
             check_interval: std::time::Duration::from_secs(5),
         };
@@ -1590,11 +1627,13 @@ fn a_schedule_time_zone_that_is_no_iana_name_is_time_zone_unknown() {
 fn a_schedule_interval_with_a_part_below_a_second_is_duration_not_whole_seconds() {
     let mut f = Fixture::clean();
     let mut declared = schedule("s", Vec::new());
-    declared.pattern =
-        crate::core::config::SchedulePattern::Interval(crate::core::config::IntervalSchedule {
+    declared.pattern = perennial_core_model::core::config::SchedulePattern::Interval(
+        perennial_core_model::core::config::IntervalSchedule {
             every: std::time::Duration::from_millis(1500),
-        });
-    f.defs.code_schedules = crate::CodeSchedules::test_set(vec![declared]);
+        },
+    );
+    f.defs.code_schedules =
+        perennial_core_model::core::declarations::CodeSchedules::test_set(vec![declared]);
     f.scheduler = SchedulerSettings::RunScheduler {
         check_interval: std::time::Duration::from_secs(5),
     };
@@ -1644,7 +1683,9 @@ fn a_schedule_pattern_text_that_parses_has_no_problem() {
 /// The problems of definitions with one schedule of the pattern `text`.
 fn problems_of_a_pattern(text: String) -> Vec<CheckProblemCode> {
     let mut f = Fixture::clean();
-    f.defs.code_schedules = crate::CodeSchedules::test_set(vec![schedule("s", Vec::new())]);
+    f.defs.code_schedules = perennial_core_model::core::declarations::CodeSchedules::test_set(
+        vec![schedule("s", Vec::new())],
+    );
     f.declared_edits.push(Box::new(move |declared| {
         for schedule in declared.code_schedules.listed_mut() {
             schedule.pattern_text = text.clone();
@@ -1676,7 +1717,7 @@ fn a_pattern_whose_stored_form_the_registration_refuses_is_a_problem_of_its_sche
     let text = format!(
         r#"{{"kind":"cron","minute":[{ranges}],"hour":{every},"month":{every},"day":{{"kind":"every_day"}}}}"#
     );
-    assert!(text.len() < crate::worker::scheduler::calculator::STORED_PATTERN_MAX_BYTES);
+    assert!(text.len() < perennial_core_model::core::schedule_times::STORED_PATTERN_MAX_BYTES);
     assert_eq!(
         problems_of_a_pattern(text),
         vec![CheckProblemCode::ValueOutOfBound]
@@ -1689,7 +1730,8 @@ fn a_schedule_time_zone_that_is_an_iana_name_passes_the_check() {
         let mut f = Fixture::clean();
         let mut declared = schedule("s", Vec::new());
         declared.time_zone = time_zone.to_owned();
-        f.defs.code_schedules = crate::CodeSchedules::test_set(vec![declared]);
+        f.defs.code_schedules =
+            perennial_core_model::core::declarations::CodeSchedules::test_set(vec![declared]);
         f.scheduler = SchedulerSettings::RunScheduler {
             check_interval: std::time::Duration::from_secs(5),
         };
@@ -1707,7 +1749,7 @@ rule_case!(
             version: 30_000,
             retention: RetentionKind::Forever,
         };
-        f.defs.code_schedules = crate::CodeSchedules::test_set(vec![declared]);
+        f.defs.code_schedules = perennial_core_model::core::declarations::CodeSchedules::test_set(vec![declared]);
         f.scheduler = SchedulerSettings::RunScheduler {
             check_interval: std::time::Duration::from_secs(5),
         };
@@ -1718,8 +1760,9 @@ rule_case!(
     a_schedule_input_above_the_stored_limit_is_schedule_input_too_large,
     ScheduleInputTooLarge,
     |f| {
-        f.defs.code_schedules =
-            crate::CodeSchedules::test_set(vec![schedule("s", vec![0; 2_000_000])]);
+        f.defs.code_schedules = perennial_core_model::core::declarations::CodeSchedules::test_set(
+            vec![schedule("s", vec![0; 2_000_000])],
+        );
     }
 );
 
@@ -1729,8 +1772,9 @@ fn fixture_with_keyed_schedule(input: &[u8]) -> Fixture {
     lim.key_field = Some("tenant".to_owned());
     f.defs.run_limits.push(lim);
     if let Some(task) = f.defs.tasks.iter_mut().find(|t| t.name == "t.b") {
-        if let crate::broker::registries::TaskPlacement::Queued { run_limit, .. } =
-            &mut task.placement
+        if let perennial_core_model::core::declarations::TaskPlacement::Queued {
+            run_limit, ..
+        } = &mut task.placement
         {
             *run_limit = Some(RunLimitBinding {
                 limit_name: "lim.tenant".to_owned(),
@@ -1738,7 +1782,9 @@ fn fixture_with_keyed_schedule(input: &[u8]) -> Fixture {
             });
         }
     }
-    f.defs.code_schedules = crate::CodeSchedules::test_set(vec![schedule("s", input.to_vec())]);
+    f.defs.code_schedules = perennial_core_model::core::declarations::CodeSchedules::test_set(
+        vec![schedule("s", input.to_vec())],
+    );
     f.scheduler = SchedulerSettings::RunScheduler {
         check_interval: std::time::Duration::from_secs(5),
     };
@@ -1799,6 +1845,162 @@ rule_case!(
         }];
     }
 );
+
+fn workflow_hook(workflow_name: &str) -> HookTargetSpec {
+    HookTargetSpec::WorkflowVersion {
+        workflow_name: workflow_name.to_owned(),
+        version: 1,
+    }
+}
+
+/// The subject and the detail of each `END_HOOK_CYCLE` of `fixture`.
+fn end_hook_cycles(fixture: Fixture) -> Vec<(String, String)> {
+    match fixture.checked() {
+        Ok(_) => Vec::new(),
+        Err(invalid) => invalid
+            .problems
+            .problems()
+            .iter()
+            .filter(|problem| problem.code == CheckProblemCode::EndHookCycle)
+            .map(|problem| {
+                (
+                    problem.subject.as_str().to_owned(),
+                    problem.detail.as_str().to_owned(),
+                )
+            })
+            .collect(),
+    }
+}
+
+/// Gives the graph `wf.g` one node that starts `wf.d` with `spec`.
+fn start_the_durable_child(fixture: &mut Fixture, spec: GraphChildNodeSpec) {
+    fixture.defs.workflow_versions[0]
+        .step_definitions
+        .push(WaitTarget::Workflow("wf.d".to_owned()));
+    set_blueprint(
+        fixture,
+        bp(
+            vec![GraphNodeSpec::child(1, "child", spec, vec![])],
+            GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
+        ),
+    );
+}
+
+#[test]
+fn run_hooks_that_lead_back_name_the_way_for_each_version() {
+    let mut fixture = Fixture::clean();
+    fixture.defs.workflow_versions[0].run_hooks = vec![workflow_hook("wf.d")];
+    fixture.defs.workflow_versions[1].run_hooks = vec![workflow_hook("wf.g")];
+    let (graph, durable) = ("workflow wf.g version 1", "workflow wf.d version 1");
+    // The order of every check report (`merge_problems`): the code, then the subject. It is
+    // not the order of the definitions, where the graph stands first.
+    assert_eq!(
+        end_hook_cycles(fixture),
+        vec![
+            (
+                durable.to_owned(),
+                format!("its end hooks lead back to it: {durable} -> {graph} -> {durable}"),
+            ),
+            (
+                graph.to_owned(),
+                format!("its end hooks lead back to it: {graph} -> {durable} -> {graph}"),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_hook_of_a_task_node_that_leads_back_is_end_hook_cycle() {
+    let mut fixture = Fixture::clean();
+    let mut spec = GraphTaskNodeSpec::new("t.a");
+    spec.end_hooks = vec![workflow_hook("wf.g")];
+    set_blueprint(
+        &mut fixture,
+        bp(
+            vec![GraphNodeSpec::task(1, "a", spec, vec![])],
+            GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
+        ),
+    );
+    assert_eq!(
+        end_hook_cycles(fixture),
+        vec![(
+            "workflow wf.g version 1".to_owned(),
+            "its end hooks lead back to it: workflow wf.g version 1 -> workflow wf.g version 1"
+                .to_owned(),
+        )]
+    );
+}
+
+#[test]
+fn a_hook_of_a_child_node_that_leads_back_is_end_hook_cycle() {
+    let mut fixture = Fixture::clean();
+    let mut spec = GraphChildNodeSpec::new("wf.d");
+    spec.end_hooks = vec![workflow_hook("wf.g")];
+    start_the_durable_child(&mut fixture, spec);
+    assert_eq!(
+        end_hook_cycles(fixture),
+        vec![(
+            "workflow wf.g version 1".to_owned(),
+            "its end hooks lead back to it: workflow wf.g version 1 -> workflow wf.g version 1"
+                .to_owned(),
+        )]
+    );
+}
+
+#[test]
+fn a_run_hook_of_a_child_that_starts_its_parent_is_end_hook_cycle() {
+    for version in [None, Some(1)] {
+        let mut fixture = Fixture::clean();
+        let mut spec = GraphChildNodeSpec::new("wf.d");
+        spec.version = version;
+        start_the_durable_child(&mut fixture, spec);
+        fixture.defs.workflow_versions[1].run_hooks = vec![workflow_hook("wf.g")];
+        assert_eq!(
+            end_hook_cycles(fixture),
+            vec![(
+                "workflow wf.d version 1".to_owned(),
+                "its end hooks lead back to it: workflow wf.d version 1 -> \
+                 workflow wf.g version 1 -> workflow wf.d version 1"
+                    .to_owned(),
+            )],
+            "the child node names the version {version:?}",
+        );
+    }
+}
+
+#[test]
+fn a_child_node_with_no_version_makes_no_edge_to_an_older_version() {
+    let mut fixture = Fixture::clean();
+    start_the_durable_child(&mut fixture, GraphChildNodeSpec::new("wf.d"));
+    let mut newer = fixture.defs.workflow_versions[1].clone();
+    newer.version = 2;
+    fixture.defs.workflow_versions[1].run_hooks = vec![workflow_hook("wf.g")];
+    fixture.defs.workflow_versions.push(newer);
+    assert_eq!(end_hook_cycles(fixture), vec![]);
+}
+
+#[test]
+fn a_hook_that_does_not_lead_back_is_not_reported() {
+    let mut fixture = Fixture::clean();
+    fixture.defs.workflow_versions[0].run_hooks = vec![workflow_hook("wf.d"), hook("t.b")];
+    assert_eq!(end_hook_cycles(fixture), vec![]);
+}
+
+#[test]
+fn a_cycle_of_child_nodes_only_is_not_end_hook_cycle() {
+    let fixture = self_starting_child(&plain_json("{\"n\":1}"), vec![]);
+    assert_eq!(end_hook_cycles(fixture), vec![]);
+}
+
+#[test]
+fn a_target_that_a_durable_function_may_start_makes_no_end_hook_cycle() {
+    let mut fixture = Fixture::clean();
+    fixture.defs.workflow_versions[0].run_hooks = vec![workflow_hook("wf.d")];
+    fixture.defs.workflow_versions[1]
+        .step_definitions
+        .push(WaitTarget::Workflow("wf.g".to_owned()));
+    assert_eq!(end_hook_cycles(fixture), vec![]);
+}
 
 rule_case!(
     a_hook_on_a_task_keyed_by_a_field_is_run_limit_key_on_end_hook_target,
@@ -1992,7 +2194,9 @@ rule_case!(
 
 fn value_reader(dependencies: Vec<GraphEdge>) -> GraphNodeSpec {
     let mut reader = GraphNodeSpec::task(2, "b", GraphTaskNodeSpec::new("t.a"), dependencies);
-    if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut reader.kind {
+    if let perennial_core_store::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) =
+        &mut reader.kind
+    {
         spec.input_bindings = vec![NodeInputBinding::NodeValue {
             field: "x".to_owned(),
             source_step_seq: 1,
@@ -2118,7 +2322,7 @@ fn a_join_node_without_members_is_graph_join_without_members() {
     let empty_join = GraphNodeSpec::join(
         2,
         "j",
-        crate::workflow_engine::graph_runtime::GraphJoinRule::AllOf,
+        perennial_core_store::workflow_engine::graph_runtime::GraphJoinRule::AllOf,
         vec![],
     );
     let found = blueprint_problems_of(bp(vec![node(1, "a", vec![]), empty_join], both_end()));
@@ -2202,17 +2406,20 @@ fn a_step_number_that_is_no_node_of_the_graph_is_a_defect_of_the_client() {
 #[test]
 fn a_binding_of_a_step_number_that_is_no_node_is_binding_source_not_found() {
     let mut reader = value_reader(vec![GraphEdge::succeeded(1)]);
-    if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut reader.kind {
+    if let perennial_core_store::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) =
+        &mut reader.kind
+    {
         spec.input_bindings = vec![NodeInputBinding::NodeValue {
             field: "x".to_owned(),
             source_step_seq: 9,
         }];
     }
-    let problems = crate::workflow_engine::graph_runtime::validate_graph_blueprint(&bp(
-        vec![node(1, "a", vec![]), reader],
-        GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
-    ))
-    .expect_err("a binding of step 9 is refused");
+    let problems =
+        perennial_core_store::workflow_engine::graph_runtime::validate_graph_blueprint(&bp(
+            vec![node(1, "a", vec![]), reader],
+            GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+        ))
+        .expect_err("a binding of step 9 is refused");
     assert_eq!(
         problems,
         vec![GraphValidationProblem::BindingSourceNotFound {
@@ -2244,7 +2451,9 @@ rule_case!(
 
 fn set_node_hooks(f: &mut Fixture, hooks: Vec<HookTargetSpec>) {
     let mut only = GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]);
-    if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut only.kind {
+    if let perennial_core_store::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) =
+        &mut only.kind
+    {
         spec.end_hooks = hooks;
     }
     set_blueprint(
@@ -2291,11 +2500,15 @@ rule_case!(
 /// The graph of one task node whose first attempt starts within `duration`.
 fn set_node_deadline(f: &mut Fixture, duration: Duration) {
     let mut only = GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]);
-    if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut only.kind {
-        spec.deadline = Some(crate::core::history::enqueue::TaskSendDeadline::AfterDue {
-            duration,
-            scope: crate::core::task::DeadlineScope::BeforeFirstAttempt,
-        });
+    if let perennial_core_store::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) =
+        &mut only.kind
+    {
+        spec.deadline = Some(
+            perennial_core_store::history::enqueue::TaskSendDeadline::AfterDue {
+                duration,
+                scope: perennial_core_model::core::task::DeadlineScope::BeforeFirstAttempt,
+            },
+        );
     }
     set_blueprint(
         f,
@@ -2344,7 +2557,7 @@ rule_case!(
 
 /// The stored form of a plain JSON input: the plain codec header and the text.
 fn plain_json(text: &str) -> Vec<u8> {
-    let mut stored = vec![crate::core::value_codec::CODEC_HEADER_PLAIN];
+    let mut stored = vec![perennial_core_model::core::value_codec::CODEC_HEADER_PLAIN];
     stored.extend_from_slice(text.as_bytes());
     stored
 }
@@ -2354,7 +2567,8 @@ fn self_starting_child(check_input: &[u8], dependencies: Vec<GraphEdge>) -> Fixt
     fixture.defs.workflow_versions[0]
         .step_definitions
         .push(WaitTarget::Workflow("wf.g".to_owned()));
-    let mut spec = crate::workflow_engine::graph_runtime::GraphChildNodeSpec::new("wf.g");
+    let mut spec =
+        perennial_core_store::workflow_engine::graph_runtime::GraphChildNodeSpec::new("wf.g");
     spec.version = Some(1);
     spec.static_input = Some(check_input.to_vec());
     let child = GraphNodeSpec::child(1, "again", spec, dependencies);
@@ -2380,7 +2594,8 @@ fn a_graph_that_starts_itself_with_its_input_and_waits_for_nothing_is_graph_nest
 fn a_graph_that_starts_itself_after_a_node_is_not_reported() {
     let mut fixture = self_starting_child(&plain_json("{\"n\":1}"), vec![]);
     let first = node(1, "first", vec![]);
-    let mut spec = crate::workflow_engine::graph_runtime::GraphChildNodeSpec::new("wf.g");
+    let mut spec =
+        perennial_core_store::workflow_engine::graph_runtime::GraphChildNodeSpec::new("wf.g");
     spec.version = Some(1);
     spec.static_input = Some(plain_json("{\"n\":1}"));
     let child = GraphNodeSpec::child(2, "again", spec, vec![GraphEdge::succeeded(1)]);
@@ -2414,8 +2629,9 @@ fn a_graph_that_starts_another_graph_is_not_reported() {
     let BuilderAnswer::Graph(graph) = &mut fixture.blueprints[0].answer else {
         panic!("the fixture holds a graph");
     };
-    if let crate::workflow_engine::graph_runtime::GraphNodeKind::ChildWorkflow(spec) =
-        &mut graph.nodes[0].kind
+    if let perennial_core_store::workflow_engine::graph_runtime::GraphNodeKind::ChildWorkflow(
+        spec,
+    ) = &mut graph.nodes[0].kind
     {
         spec.workflow_name = "wf.d".to_owned();
     }
@@ -2547,11 +2763,28 @@ fn a_slice_and_linger_not_below_the_limit_is_reported_with_no_workflow_in_the_de
 }
 
 #[test]
+fn the_largest_storable_value_is_no_problem_and_bounds_a_schedule_input_by_the_ceiling() {
+    let mut fixture = Fixture::clean();
+    fixture.defs.cluster_settings.stored_value_limit =
+        perennial_core_model::core::declarations::StoredValueLimitDeclaration::LargestStorable;
+    // An input that the default limit of 8 MiB refuses.
+    let above_the_default = vec![0; 8 * 1024 * 1024 + 1];
+    fixture.defs.code_schedules = perennial_core_model::core::declarations::CodeSchedules::test_set(
+        vec![schedule("s", above_the_default)],
+    );
+    let found = fixture.problems();
+    assert!(!found.contains(&CheckProblemCode::ValueOutOfBound));
+    assert!(!found.contains(&CheckProblemCode::ScheduleInputTooLarge));
+}
+
+#[test]
 fn a_stored_value_limit_outside_its_bound_makes_no_size_problem() {
     let mut fixture = Fixture::clean();
-    fixture.defs.cluster_settings.stored_value_limit = 1;
-    fixture.defs.code_schedules =
-        crate::CodeSchedules::test_set(vec![schedule("s", vec![0; 2_000])]);
+    fixture.defs.cluster_settings.stored_value_limit =
+        perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(1);
+    fixture.defs.code_schedules = perennial_core_model::core::declarations::CodeSchedules::test_set(
+        vec![schedule("s", vec![0; 2_000])],
+    );
     let found = fixture.problems();
     assert!(found.contains(&CheckProblemCode::ValueOutOfBound));
     assert!(!found.contains(&CheckProblemCode::ScheduleInputTooLarge));
@@ -2566,7 +2799,7 @@ fn a_retry_policy_of_declared_and_retryable_codes_with_every_loss_code_is_clean(
         RetryCodeDeclaration::BuiltIn(BuiltInCode::AttemptCrashedItsChildProcess),
     ];
     codes.extend(
-        crate::catalog::PROCESS_LOSS_CODES
+        perennial_core_model::catalog::PROCESS_LOSS_CODES
             .iter()
             .copied()
             .map(RetryCodeDeclaration::BuiltIn),
@@ -2690,7 +2923,7 @@ rule_case!(
     a_served_queue_with_a_name_above_the_bound_is_name_invalid,
     NameInvalid,
     |f| {
-        let name = "q".repeat(crate::broker::registries::QUEUE_NAME_MAX_BYTES + 1);
+        let name = "q".repeat(perennial_core_model::core::defaults::QUEUE_NAME_MAX_BYTES + 1);
         f.defs.queues = vec![queue_of(&name, 5, None)];
     }
 );
@@ -2714,7 +2947,8 @@ rule_case!(
             deadline_after: None,
             retention: RetentionKind::Forever,
         };
-        f.defs.code_schedules = crate::CodeSchedules::test_set(vec![declared]);
+        f.defs.code_schedules =
+            perennial_core_model::core::declarations::CodeSchedules::test_set(vec![declared]);
         f.scheduler = SchedulerSettings::RunScheduler {
             check_interval: std::time::Duration::from_secs(5),
         };
@@ -2742,7 +2976,8 @@ rule_case!(
             deadline_after: None,
             retention: RetentionKind::Forever,
         };
-        f.defs.code_schedules = crate::CodeSchedules::test_set(vec![declared]);
+        f.defs.code_schedules =
+            perennial_core_model::core::declarations::CodeSchedules::test_set(vec![declared]);
         f.scheduler = SchedulerSettings::RunScheduler {
             check_interval: std::time::Duration::from_secs(5),
         };
@@ -3049,7 +3284,10 @@ fn definition_number_fields() -> Vec<(&'static str, NumberEdit)> {
             });
         }),
         ("stored value limit", |d, n| {
-            d.cluster_settings.stored_value_limit = n;
+            d.cluster_settings.stored_value_limit =
+                perennial_core_model::check_words::declared::DeclaredStoredValueLimit::AtMostBytes(
+                    n,
+                );
         }),
         ("worker snapshot days", |d, n| {
             d.cluster_settings.worker_snapshot_days = n;
@@ -3321,7 +3559,7 @@ fn a_task_duration_of_zero_or_a_fraction_is_one_problem_of_its_cause() {
 /// declared values.
 #[test]
 fn the_check_builds_the_stored_options_of_the_declared_task() {
-    use crate::core::task::declared_options::{
+    use perennial_core_model::core::task::declared_options::{
         DeclaredMicroseconds, DeclaredRetry, DeclaredTaskOptions, RetryCodeScope,
     };
     let mut fixture = Fixture::clean();
@@ -3343,7 +3581,7 @@ fn the_check_builds_the_stored_options_of_the_declared_task() {
             retry_for: vec!["UNHANDLED_EXCEPTION".to_owned()],
         },
         retry_codes: RetryCodeScope::Declared(Vec::new()),
-        output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
+        output_limit: perennial_core_model::core::task::TaskOutputLimit::NotDeclared,
     })
     .expect("the expected options build");
     let stored = &checked.definitions().tasks[0].options;
@@ -3355,8 +3593,8 @@ fn the_check_builds_the_stored_options_of_the_declared_task() {
 /// it. An isolated task that is killed after its grace stores the grace.
 #[test]
 fn an_isolated_task_left_to_its_body_stores_no_cancel_grace() {
-    use crate::check::declared::DeclaredOnStopRequest;
-    use crate::core::task::declared_options::{
+    use perennial_core_model::check_words::declared::DeclaredOnStopRequest;
+    use perennial_core_model::core::task::declared_options::{
         DeclaredMicroseconds, DeclaredRetry, DeclaredTaskOptions, RetryCodeScope,
     };
     let stored_grace_of = |on_stop: DeclaredOnStopRequest| -> DeclaredMicroseconds {
@@ -3386,7 +3624,7 @@ fn an_isolated_task_left_to_its_body_stores_no_cancel_grace() {
                 cancel_grace_micros: grace,
                 retry: DeclaredRetry::NoRetry,
                 retry_codes: RetryCodeScope::Declared(Vec::new()),
-                output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
+                output_limit: perennial_core_model::core::task::TaskOutputLimit::NotDeclared,
             })
             .expect("the expected options build")
         };
@@ -3412,7 +3650,7 @@ fn an_isolated_task_left_to_its_body_stores_no_cancel_grace() {
 /// names one of the two is a problem, and a task that names none is not.
 #[test]
 fn a_stop_request_choice_on_a_shared_task_is_a_problem() {
-    use crate::check::declared::DeclaredOnStopRequest;
+    use perennial_core_model::check_words::declared::DeclaredOnStopRequest;
     let problems_of = |mode: ExecutionMode, on_stop: DeclaredOnStopRequest| {
         let mut fixture = Fixture::clean();
         fixture.defs.tasks[0] = task("t.a", mode);
@@ -3493,11 +3731,13 @@ fn a_queue_priority_outside_its_bound_is_one_problem_with_a_worker() {
 /// their cap.
 #[test]
 fn the_worker_serves_the_queues_of_the_definitions() {
-    use crate::worker_manifest::{QueueConcurrency, Queues};
+    use perennial_core_model::worker_manifest::{QueueConcurrency, Queues};
     let checked = Fixture::clean()
         .checked()
         .expect("the clean fixture passes");
-    let crate::client::config::CheckedWorker::Worker(manifest) = checked.config().worker() else {
+    let perennial_core_operations::client_calls::config::CheckedWorker::Worker(manifest) =
+        checked.config().worker()
+    else {
         panic!("the clean fixture has a worker");
     };
     let Queues::Custom { queues } = &manifest.claim.queues else {
@@ -3646,7 +3886,9 @@ fn codes_of(fixture: Fixture) -> Vec<CheckProblemCode> {
 /// A fixture with one schedule `s` of the task `t.b` and a scheduler.
 fn with_one_schedule() -> Fixture {
     let mut fixture = Fixture::clean();
-    fixture.defs.code_schedules = crate::CodeSchedules::test_set(vec![schedule("s", Vec::new())]);
+    fixture.defs.code_schedules = perennial_core_model::core::declarations::CodeSchedules::test_set(
+        vec![schedule("s", Vec::new())],
+    );
     fixture.scheduler = SchedulerSettings::RunScheduler {
         check_interval: Duration::from_secs(5),
     };
@@ -3788,7 +4030,7 @@ fn every_declared_deadline_length_is_one_problem_of_its_cause() {
         }),
         ("hook deadline", |d, n| {
             d.workflow_versions[0].run_hooks.push(
-                crate::check::declared::DeclaredHookTarget::Task {
+                perennial_core_model::check_words::declared::DeclaredHookTarget::Task {
                     task_name: "t.b".to_owned(),
                     deadline: DeclaredHookDeadline::AfterEndMicros(n),
                 },
@@ -3959,7 +4201,7 @@ fn a_refused_worker_name_is_at_the_site_of_the_worker_beside_its_other_problems(
 /// A separate app database at `url` whose relay waits as `relay_wake`.
 fn separate_at(url: &str, relay_wake: RelayWakeManifest) -> AppDatabaseManifest {
     AppDatabaseManifest::Separate {
-        database_url: crate::manifest::core_database_url(url),
+        database_url: perennial_core_model::manifest::core_database_url(url),
         schema: OutboxSchema::public(),
         relay_wake,
     }
@@ -3992,7 +4234,7 @@ fn an_app_database_url_that_no_relay_can_read_is_a_problem_of_its_entry() {
                 separate_at(
                     "postgresql://u@h/sales",
                     RelayWakeManifest::ListenOnSessionUrl {
-                        session_url: crate::manifest::core_database_url(refused),
+                        session_url: perennial_core_model::manifest::core_database_url(refused),
                     },
                 ),
             ),
@@ -4292,7 +4534,8 @@ fn a_command_part_that_is_not_utf8_is_text_not_utf8() {
 #[test]
 fn a_database_length_with_a_part_below_a_microsecond_is_duration_not_whole_microseconds() {
     let refusal = crate::client::ConnectInputsRefused::Duration {
-        field: crate::client::config::DatabaseDurationField::AcquireTimeout,
+        field:
+            perennial_core_operations::client_calls::config::DatabaseDurationField::AcquireTimeout,
         cause: crate::client::DurationSettingRefused::NotWholeUnits,
     };
     assert_eq!(
@@ -4306,7 +4549,8 @@ fn a_database_length_with_a_part_below_a_microsecond_is_duration_not_whole_micro
 #[test]
 fn a_wait_of_zero_for_a_connection_is_duration_not_above_zero() {
     let refusal = crate::client::ConnectInputsRefused::Duration {
-        field: crate::client::config::DatabaseDurationField::AcquireTimeout,
+        field:
+            perennial_core_operations::client_calls::config::DatabaseDurationField::AcquireTimeout,
         cause: crate::client::DurationSettingRefused::NotAboveZero,
     };
     assert_eq!(
@@ -4563,7 +4807,9 @@ fn a_problem_of_the_join_of_a_node_names_the_node_and_points_at_the_call_that_ma
     let site = source_location("app/flows.ts", 34, 7);
     let mut fixture = Fixture::clean();
     let waiting = node(2, "b", vec![GraphEdge::succeeded(1)]).with_join_rule(
-        crate::workflow_engine::graph_runtime::GraphJoinRule::QuorumOf { min_met: 2 },
+        perennial_core_store::workflow_engine::graph_runtime::GraphJoinRule::QuorumOf {
+            min_met: 2,
+        },
     );
     set_blueprint(
         &mut fixture,
@@ -4684,7 +4930,7 @@ fn an_otlp_endpoint_that_is_an_absolute_http_url_has_no_problem() {
 
 #[test]
 fn a_live_finding_about_a_definition_carries_its_site_and_a_server_finding_names_its_cause() {
-    use crate::broker::ops::check_live::{live_problems_of, LiveFinding, LiveSites};
+    use crate::live_check::findings::{live_problems_of, LiveFinding, LiveSites};
     let site = source_location("app/app.py", 30, 1);
     let mut defs = clean_definitions();
     defs.run_limits.push(RunLimitDeclaration {

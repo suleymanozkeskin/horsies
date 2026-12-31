@@ -208,8 +208,17 @@ pub fn steady_policy() -> Retry<ChargeError> {
 - `FailedOutcomeReturned` retries only when listed. `create` refuses a policy that names `UnhandledMaybeOutcome` (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`).
   `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` are written for Python and TypeScript bodies. A Rust body cannot end that way: the compiler refuses a body that does not look at an outcome (`#[perennial::task]` denies `unused_must_use` on the task body `run`, and `#[perennial::workflow]` denies it on the `run` and `build` bodies it owns).
 - A policy that retries `AttemptCrashedItsChildProcess` must also name `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
+- `AttemptLostNotHeldByWorker` is not in `PROCESS_LOSS_CODES`: the body has normally run to its end, and a failover of the database lost only the record of it. Name the code with `.on_built_in(..)` only when a second run of finished work is right.
 - `attempt.operation_key()` is the same in every attempt of the run and in every rerun of it. Pass it to an outside system as its idempotency key: the system then does one effect for the run and all its reruns.
-- `attempt.fencing_token()` grows with every attempt. Pass it only to a store that refuses a lower token.
+- `attempt.fencing_token()` grows with every attempt. Pass it only to a store that refuses a lower token. After a database failover that lost the begin of an attempt (asynchronous replication), two runs of the body can have one token: the operation key still names one operation.
+
+### When a Worker Is Lost
+
+- **By default a body does not run again when its process is lost.** With `Retry::none()`, the run ends as failed. Perennial cannot know whether the body already had its outside effect, so it repeats nothing by itself.
+- This holds for a worker that dies or is killed (a crash, a lost machine, a deploy without a drain), a body that still runs at the end of the drain, a lost child process, and a database outage that stops the worker.
+- To run again, name `PROCESS_LOSS_CODES` in the policy, and pass `attempt.operation_key()` to each outside system as its idempotency key. Without such a key the effect can happen twice: ask the user before you add the codes.
+- A deploy without a drain fails the running attempts, unless their policy names the codes. Stop a worker with `SIGTERM` or `app.ops().drain_worker(&worker_id, reason)`: it waits for its running bodies up to `shutdown_wait_limit` (300 s).
+- Each code, and when it comes: https://suleymanozkeskin.github.io/perennial/tasks/retry-policy/#when-a-worker-is-lost .
 
 ## Queues, priority, retention, run limits
 
@@ -264,7 +273,7 @@ The first argument of a body is the attempt: `perennial::Attempt` for `async fn`
 | `attempt.origin()` | What made this run (`Origin::SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
 | `attempt.root_origin()` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree: every attempt in it reads `RerunOf` with the direct source of the rerun. |
 | `attempt.app()` | The calls that a body may make (`NoWaitApp`). They never wait for another run. A call that writes commits only while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written. In a worker child, call only `attempt.app()`: a call of the outer client is a defect. |
-| `attempt.output().write(chunk).await` | Live output chunks. A chunk is 1 to 65,536 bytes. Another size is a defect. It gives no outcome. One attempt stores at most 1 GiB of live output by default. The output is cut there, and the body goes on. `.output_limit(..)` in the spec sets another limit: `OutputLimit::AtMost(bytes)` or `OutputLimit::Unlimited`. |
+| `attempt.output().write(chunk).await` | Live output chunks. A chunk is 1 to 65,536 bytes. Another size is a defect. It gives no outcome. One attempt stores at most 1 GiB of live output by default. The output is cut there, and the body goes on. `.output_limit(..)` in the spec sets another limit: `OutputLimit::AtMostBytes(bytes)` or `OutputLimit::Unlimited`. |
 | `attempt.publish(VALUE, value).await` | Publish a named value that readers see (see below). It gives no outcome. A value that does not encode, a value over the stored value limit and a name that the task does not declare are a defect (a panic) of the body. A write that fails for another cause is recorded, and the attempt goes on. |
 | `attempt.read_published(VALUE).await` | Read the latest value that this run published. |
 | `attempt.stop_request()` | `StopRequestAnswer::StopRequested(requested)` or `StopRequestAnswer::NoStopRequest`. |
@@ -510,7 +519,7 @@ A new run with no key is written in that transaction; every other call is held. 
 |------|------|------|------|
 | Yes | `send`, `start`, `send_batch`, `start_batch` or `rerun`, with no key | `tx.now()` | The run exists if and only if your transaction commits. |
 | Yes | A call with a key, or a signal | `tx.after_commit()` | Perennial applies the call after your commit. The apply can refuse it: read its answer. |
-| No, in a separate app database | Any call | `tx.after_commit()`, through the outbox table of that database | The same as in the row above. |
+| No, in a separate app database | Any call | `tx.after_commit()`, through the outbox table of that database | The same as in the row above, while the app database keeps each commit that a worker has read: use synchronous replication on it, and promote its synchronous standby. `check --live` does not read its replication settings. |
 
 - `tx.now()` writes the call in that transaction: `send`, `start`, `send_batch`, `start_batch`, `rerun`. The run exists if and only if the caller commits.
 - `tx.after_commit()` holds the call: `send_keyed`, `send_batch_keyed`, `start_keyed`, `start_batch_keyed`, `signal`, `signal_or_start`, `rerun_keyed`. Perennial applies it after the commit, and the apply can refuse it.

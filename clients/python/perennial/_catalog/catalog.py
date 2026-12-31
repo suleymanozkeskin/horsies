@@ -349,6 +349,8 @@ class RefusalCode(Enum):
     DATABASE_SCHEMA_NOT_OWN_CHAIN = 'DATABASE_SCHEMA_NOT_OWN_CHAIN'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
+    DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH = 'DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH'
+
     DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT = 'DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
@@ -1428,6 +1430,9 @@ class CheckProblemCode(Enum):
     STATEMENT_TIMEOUT_OFF = 'STATEMENT_TIMEOUT_OFF'
     """The check problem `STATEMENT_TIMEOUT_OFF`."""
 
+    POOLED_SESSION_LACKS_PLANNER_SETTINGS = 'POOLED_SESSION_LACKS_PLANNER_SETTINGS'
+    """The check problem `POOLED_SESSION_LACKS_PLANNER_SETTINGS`."""
+
     SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED = 'SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED'
     """The check problem `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED`."""
 
@@ -1631,6 +1636,8 @@ class BuiltInCode(Enum):
 
     ATTEMPT_LOST_WITH_WORKER = 'ATTEMPT_LOST_WITH_WORKER'
 
+    ATTEMPT_LOST_NOT_HELD_BY_WORKER = 'ATTEMPT_LOST_NOT_HELD_BY_WORKER'
+
     ATTEMPT_LOST_AT_WORKER_SHUTDOWN = 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN'
 
     ATTEMPT_LOST_SEAT_LEASE_EXPIRED = 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED'
@@ -1744,6 +1751,8 @@ class DeployCode(Enum):
     SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS = 'SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS'
 
     DATABASE_SCHEMA_NOT_OWN_CHAIN = 'DATABASE_SCHEMA_NOT_OWN_CHAIN'
+
+    DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH = 'DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH'
 
     DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT = 'DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT'
 
@@ -2231,6 +2240,8 @@ class SeatEndCode(Enum):
 
     RESULT_REFUSED_BY_VALUE_CODEC = 'RESULT_REFUSED_BY_VALUE_CODEC'
 
+    NOT_HELD_BY_WORKER = 'NOT_HELD_BY_WORKER'
+
 
 class WakeUpEndCode(Enum):
     """How a workflow wake-up ended."""
@@ -2309,6 +2320,9 @@ class WakeUpEndCode(Enum):
 
     RESULT_REFUSED_BY_VALUE_CODEC = 'RESULT_REFUSED_BY_VALUE_CODEC'
     """The value codec of the app failed on the value that ends the run: its output, or the data of its error. The run is due again after 30 seconds. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
+
+    NOT_HELD_BY_WORKER = 'NOT_HELD_BY_WORKER'
+    """The database showed the wake-up begun, and its worker lived and did not hold it: a failover lost the record of its end."""
 
 
 class StateChangeCause(Enum):

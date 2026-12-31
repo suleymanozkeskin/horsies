@@ -238,6 +238,9 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> perennial_core::catalog:
         DeployCode::DatabaseSchemaNotOwnChain => {
             perennial_core::catalog::DeployCode::DatabaseSchemaNotOwnChain
         }
+        DeployCode::DatabaseSchemaHasNoUpgradePath => {
+            perennial_core::catalog::DeployCode::DatabaseSchemaHasNoUpgradePath
+        }
         DeployCode::DatabaseSchemaVersionDiffersFromClient => {
             perennial_core::catalog::DeployCode::DatabaseSchemaVersionDiffersFromClient
         }
@@ -457,6 +460,9 @@ pub(crate) fn deploy_code_of_core(value: perennial_core::catalog::DeployCode) ->
         }
         perennial_core::catalog::DeployCode::DatabaseSchemaNotOwnChain => {
             DeployCode::DatabaseSchemaNotOwnChain
+        }
+        perennial_core::catalog::DeployCode::DatabaseSchemaHasNoUpgradePath => {
+            DeployCode::DatabaseSchemaHasNoUpgradePath
         }
         perennial_core::catalog::DeployCode::DatabaseSchemaVersionDiffersFromClient => {
             DeployCode::DatabaseSchemaVersionDiffersFromClient
@@ -996,6 +1002,9 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> perennial_core::catal
         BuiltInCode::AttemptLostWithWorker => {
             perennial_core::catalog::BuiltInCode::AttemptLostWithWorker
         }
+        BuiltInCode::AttemptLostNotHeldByWorker => {
+            perennial_core::catalog::BuiltInCode::AttemptLostNotHeldByWorker
+        }
         BuiltInCode::AttemptLostAtWorkerShutdown => {
             perennial_core::catalog::BuiltInCode::AttemptLostAtWorkerShutdown
         }
@@ -1101,6 +1110,9 @@ pub(crate) fn built_in_code_of_core(value: perennial_core::catalog::BuiltInCode)
         }
         perennial_core::catalog::BuiltInCode::AttemptLostWithWorker => {
             BuiltInCode::AttemptLostWithWorker
+        }
+        perennial_core::catalog::BuiltInCode::AttemptLostNotHeldByWorker => {
+            BuiltInCode::AttemptLostNotHeldByWorker
         }
         perennial_core::catalog::BuiltInCode::AttemptLostAtWorkerShutdown => {
             BuiltInCode::AttemptLostAtWorkerShutdown
@@ -2167,6 +2179,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::StatementTimeoutOff => {
             perennial_core::check::CheckProblemCode::StatementTimeoutOff
         }
+        CheckProblemCode::PooledSessionLacksPlannerSettings => {
+            perennial_core::check::CheckProblemCode::PooledSessionLacksPlannerSettings
+        }
         CheckProblemCode::ServerDefaultIsolationNotReadCommitted => {
             perennial_core::check::CheckProblemCode::ServerDefaultIsolationNotReadCommitted
         }
@@ -2629,6 +2644,9 @@ pub(crate) fn check_problem_code_of_core(
         perennial_core::check::CheckProblemCode::StatementTimeoutOff => {
             Some(CheckProblemCode::StatementTimeoutOff)
         }
+        perennial_core::check::CheckProblemCode::PooledSessionLacksPlannerSettings => {
+            Some(CheckProblemCode::PooledSessionLacksPlannerSettings)
+        }
         perennial_core::check::CheckProblemCode::ServerDefaultIsolationNotReadCommitted => {
             Some(CheckProblemCode::ServerDefaultIsolationNotReadCommitted)
         }
@@ -2996,6 +3014,9 @@ pub(crate) fn reason_code_to_core(
         ReasonCode::DatabaseSchemaNotOwnChain => {
             Some(perennial_core::refusal::RefusalCode::DatabaseSchemaNotOwnChain)
         }
+        ReasonCode::DatabaseSchemaHasNoUpgradePath => {
+            Some(perennial_core::refusal::RefusalCode::DatabaseSchemaHasNoUpgradePath)
+        }
         ReasonCode::DatabaseSchemaVersionDiffersFromClient => {
             Some(perennial_core::refusal::RefusalCode::DatabaseSchemaVersionDiffersFromClient)
         }
@@ -3359,6 +3380,7 @@ pub(crate) fn reason_code_to_core(
         ReasonCode::AttemptLostWithSharedChildProcess => None,
         ReasonCode::AttemptLostWhenReusedChildProcessDied => None,
         ReasonCode::AttemptLostWithWorker => None,
+        ReasonCode::AttemptLostNotHeldByWorker => None,
         ReasonCode::AttemptLostAtWorkerShutdown => None,
         ReasonCode::AttemptLostSeatLeaseExpired => None,
         ReasonCode::AttemptLostSeatDefect => None,
@@ -3521,6 +3543,9 @@ pub(crate) fn reason_code_of_core(
         }
         perennial_core::refusal::RefusalCode::DatabaseSchemaNotOwnChain => {
             Some(ReasonCode::DatabaseSchemaNotOwnChain)
+        }
+        perennial_core::refusal::RefusalCode::DatabaseSchemaHasNoUpgradePath => {
+            Some(ReasonCode::DatabaseSchemaHasNoUpgradePath)
         }
         perennial_core::refusal::RefusalCode::DatabaseSchemaVersionDiffersFromClient => {
             Some(ReasonCode::DatabaseSchemaVersionDiffersFromClient)

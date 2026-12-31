@@ -1,9 +1,4 @@
 //! What a dispatched operation runs on. The types are in
-//! [`broker::connected`](crate::broker::connected).
+//! [`broker::connected`](perennial_core_store::broker::connected).
 
-pub use crate::broker::connected::Connected;
-#[cfg(test)]
-pub(crate) use crate::broker::connected::SCHEMA_CHECK_INTERVAL;
-pub(crate) use crate::broker::connected::{
-    ConnectedScope, ListenerAccess, OwnPoolsClosed, SchemaCheckRefused,
-};
+pub use perennial_core_store::broker::connected::Connected;

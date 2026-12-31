@@ -15,8 +15,8 @@ use chrono::{DateTime, Datelike, TimeDelta, Timelike, Utc};
 use serde::{Serialize, Serializer};
 use uuid::Uuid;
 
-use crate::core::id_texts::{write_run_id_text, RUN_ID_TEXT_LEN};
-use crate::text_forms::TextFormKind;
+use perennial_core_model::core::id_texts::TextFormKind;
+use perennial_core_model::core::id_texts::{write_run_id_text, RUN_ID_TEXT_LEN};
 
 /// Fixed-capacity ASCII buffer on the stack for zero-allocation serde formatting.
 struct StackAscii<const N: usize> {
@@ -123,13 +123,17 @@ impl Serialize for RunIdView {
 }
 
 /// The API text form of a task run id. Reads no state. Pure.
-pub(crate) fn task_run_text(id: Uuid) -> Result<String, crate::text_forms::TextFormError> {
-    crate::text_forms::TaskRunIdText(id).to_text()
+pub(crate) fn task_run_text(
+    id: Uuid,
+) -> Result<String, perennial_core_model::core::id_texts::TextFormError> {
+    perennial_core_model::core::id_texts::TaskRunIdText(id).to_text()
 }
 
 /// The API text form of a workflow run id. Reads no state. Pure.
-pub(crate) fn workflow_run_text(id: Uuid) -> Result<String, crate::text_forms::TextFormError> {
-    crate::text_forms::WorkflowRunIdText(id).to_text()
+pub(crate) fn workflow_run_text(
+    id: Uuid,
+) -> Result<String, perennial_core_model::core::id_texts::TextFormError> {
+    perennial_core_model::core::id_texts::WorkflowRunIdText(id).to_text()
 }
 
 /// Microseconds in one second.
@@ -394,9 +398,11 @@ mod tests {
             })
             .collect();
         let mut out = Vec::with_capacity(256 * 1024);
-        let before = crate::test_support::allocator::alloc_count_of_this_thread();
+        let before =
+            perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread();
         serde_json::to_writer(&mut out, &rows).expect("serialize");
-        let after = crate::test_support::allocator::alloc_count_of_this_thread();
+        let after =
+            perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread();
         assert_eq!(
             after - before,
             0,

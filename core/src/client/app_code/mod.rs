@@ -19,26 +19,31 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::check::CheckedApp;
-use crate::client::checked_settings::CheckedSettings;
-use crate::client::client_calls::app_call::{CallTerms, OperationOfCall, OperationSource};
-use crate::client::client_calls::ClientCalls;
 use crate::client::{CallForm, CallGiveUp, ClientCore, ConnectWait, Connected};
-use crate::operations::call_list::AppCodeName;
-use crate::operations::operation::EarlierCall;
-use crate::operations::ops::check_live::CheckLive;
-use crate::operations::ops::replay_test::ReplayTest;
-use crate::operations::wire::families::feed_ops::{NoArguments, ReplayTestRequest};
-use crate::operations::wire::operation::{
+use crate::live_check::call::CheckLive;
+use crate::live_check::replay_test::ReplayTest;
+use perennial_core_model::own_frame::in_own_frame;
+use perennial_core_model::refusal::{Failure, Refusal, SubjectTarget};
+use perennial_core_model::wire::read::{ReadWire, ValueArea};
+use perennial_core_model::wire::shape::WireShape;
+use perennial_core_model::wire::write::WriteWire;
+use perennial_core_operations::client_calls::calls::app_call::{
+    BuildOfCall, CallTerms, OperationSource,
+};
+use perennial_core_operations::client_calls::calls::ClientCalls;
+use perennial_core_operations::client_calls::checked_settings::CheckedSettings;
+use perennial_core_operations::operations::call_list::AppCodeName;
+use perennial_core_operations::operations::operation::EarlierCall;
+use perennial_core_operations::operations::wire::families::feed_ops::ReplayTestRequest;
+use perennial_core_operations::operations::wire::operation::{
     BuildFailure, DefaultsFrom, ReachedFrom, WireAnswer, WireCallKind,
 };
-use crate::operations::wire::read::{ReadWire, ValueArea};
-use crate::operations::wire::run::{encode_answer, read_back, read_request, refusal_of_build};
-use crate::operations::wire::schema::{OperationSchema, WireEntry};
-use crate::operations::wire::shape::WireShape;
-use crate::operations::wire::write::WriteWire;
-use crate::operations::{CallCopy, CoreOperation};
-use crate::own_frame::in_own_frame;
-use crate::refusal::{Failure, Refusal, SubjectTarget};
+use perennial_core_operations::operations::wire::run::{
+    encode_answer, read_back, read_request, refusal_of_build,
+};
+use perennial_core_operations::operations::wire::schema::{OperationSchema, WireEntry};
+use perennial_core_operations::operations::{CallCopy, CoreOperation};
+use perennial_core_store::broker::wire_forms::feed_ops_kit::NoArguments;
 
 /// An operation of the app that is made from the checked settings of the client and
 /// the code of the app.
@@ -123,27 +128,41 @@ pub(crate) const SCHEMAS: &[OperationSchema] = &[
 
 /// The rewrite of the request of every operation of the app code, by wire name.
 #[cfg(test)]
-pub(crate) const REWRITES: &[(&str, crate::operations::wire::schema::Rewrite)] = &[
+pub(crate) const REWRITES: &[(
+    &str,
+    perennial_core_operations::operations::wire::schema::Rewrite,
+)] = &[
     (
         <ReplayTest as AppCodeOperation>::NAME,
-        crate::operations::wire::schema::rewrite::<<ReplayTest as AppCodeOperation>::Request>,
+        perennial_core_operations::operations::wire::schema::rewrite::<
+            <ReplayTest as AppCodeOperation>::Request,
+        >,
     ),
     (
         <CheckLive as AppCodeOperation>::NAME,
-        crate::operations::wire::schema::rewrite::<<CheckLive as AppCodeOperation>::Request>,
+        perennial_core_operations::operations::wire::schema::rewrite::<
+            <CheckLive as AppCodeOperation>::Request,
+        >,
     ),
 ];
 
 /// The rewrite of the answer of every operation of the app code, by wire name.
 #[cfg(test)]
-pub(crate) const ANSWER_REWRITES: &[(&str, crate::operations::wire::schema::Rewrite)] = &[
+pub(crate) const ANSWER_REWRITES: &[(
+    &str,
+    perennial_core_operations::operations::wire::schema::Rewrite,
+)] = &[
     (
         <ReplayTest as AppCodeOperation>::NAME,
-        crate::operations::wire::schema::rewrite::<<ReplayTest as CoreOperation>::Answer>,
+        perennial_core_operations::operations::wire::schema::rewrite::<
+            <ReplayTest as CoreOperation>::Answer,
+        >,
     ),
     (
         <CheckLive as AppCodeOperation>::NAME,
-        crate::operations::wire::schema::rewrite::<<CheckLive as CoreOperation>::Answer>,
+        perennial_core_operations::operations::wire::schema::rewrite::<
+            <CheckLive as CoreOperation>::Answer,
+        >,
     ),
 ];
 
@@ -228,14 +247,16 @@ impl<O: AppCodeOperation> OperationSource for AppCodeSource<'_, O> {
 
     /// The operation takes no option from the registry, so `_defaults` names
     /// nothing that this source reads.
-    fn operation_on<'a>(
+    fn build_into<'a>(
         &'a mut self,
         core: &'a ClientCalls,
         _connected: &'a Connected,
         _defaults: DefaultsFrom,
-    ) -> OperationOfCall<'a, O> {
-        let operation =
-            O::of_request(&self.request, core.settings(), self.app).map_err(|failure| {
+        operation: &'a mut Option<O>,
+    ) -> BuildOfCall<'a> {
+        let built = O::of_request(&self.request, core.settings(), self.app)
+            .map(|built| *operation = Some(built))
+            .map_err(|failure| {
                 refusal_of_build(
                     O::CALL,
                     SubjectTarget::NoTarget,
@@ -243,7 +264,7 @@ impl<O: AppCodeOperation> OperationSource for AppCodeSource<'_, O> {
                     O::REFUSALS,
                 )
             });
-        Box::pin(std::future::ready(operation))
+        Box::pin(std::future::ready(built))
     }
 }
 
@@ -253,7 +274,7 @@ impl ClientCore {
     /// [`ClientCore::run_request`] is for the others.
     ///
     /// Errors: the refusal of the call. A defect panics with a
-    /// [`PerennialDefect`](crate::refusal::PerennialDefect) payload.
+    /// [`PerennialDefect`](perennial_core_model::refusal::PerennialDefect) payload.
     pub async fn run_app_code_request<O: AppCodeOperation>(
         &self,
         request: O::Request,

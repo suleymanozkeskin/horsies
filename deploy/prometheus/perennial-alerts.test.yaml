@@ -436,6 +436,29 @@ tests:
               summary: "A reaper pass stopped at a failure in lease_expiry."
               description: "Recovery of lost work waits until a pass finishes. The log of the worker has the cause."
 
+  - name: PerennialRunsWaitForPartition fires once for two workers that count the same runs and stays quiet for a partition that maintenance made again
+    interval: 1m
+    input_series:
+      - series: 'perennial_recovery_runs_waiting_for_partition{job="perennial-worker", instance="worker-1:9464", step="task_deadlines"}'
+        values: '0 3 3 3 3 3'
+      - series: 'perennial_recovery_runs_waiting_for_partition{job="perennial-worker", instance="worker-2:9464", step="task_deadlines"}'
+        values: '0 3 3 3 3 3'
+      - series: 'perennial_recovery_runs_waiting_for_partition{job="perennial-worker", instance="worker-1:9464", step="wake_up_deadlines"}'
+        values: '0 2 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PerennialRunsWaitForPartition
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: PerennialRunsWaitForPartition
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              step: task_deadlines
+            exp_annotations:
+              summary: "3 runs whose timer passed wait for a missing partition (task_deadlines)."
+              description: "A partition of these runs is missing in the database, and partition maintenance did not make it again. They do not end before it is there. The log of the worker names the partition: restore it."
+
   - name: PerennialSeriesDropped fires for the metric that dropped series and stays quiet for a metric that did not
     interval: 1m
     input_series:

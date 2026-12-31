@@ -463,7 +463,7 @@ def test_codec_encode_rejects_excessive_nesting_depth() -> None:
     assert isinstance(result, Err) and isinstance(result.error, NestingTooDeep), result
 
 
-# `MAX_VALUE_JSON_DEPTH` of the core (core/src/core/codec/user_value.rs): the one definition of the value bound.
+# `MAX_VALUE_JSON_DEPTH` of the core (core/model/src/core/codec/user_value.rs): the one definition of the value bound.
 CORE_MAX_VALUE_LEVELS = 200
 
 

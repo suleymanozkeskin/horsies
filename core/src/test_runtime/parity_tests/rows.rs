@@ -13,14 +13,16 @@
     clippy::unused_result_ok
 )]
 
+use perennial_core_store::test_support::step_values::step_values;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use tokio_postgres::{Client, Row};
 use uuid::Uuid;
 
-use crate::catalog::{QuarantineReason, RunEndKind, SeatEndCode, WorkflowRunState};
-use crate::feed::packed::{decode_group, FeedEventKind, PackedEvent};
+use perennial_core_model::catalog::{QuarantineReason, RunEndKind, SeatEndCode, WorkflowRunState};
+use perennial_core_model::events::feed_codes::FeedEventKind;
+use perennial_core_store::feed::packed::{decode_group, PackedEvent};
 
 /// The kinds of rows that the test compares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -251,13 +253,16 @@ async fn workflow_runs(client: &Client, run: Uuid) -> Vec<String> {
 }
 
 async fn steps(client: &Client, run: Uuid) -> Vec<String> {
-    let sql = "SELECT r.name, s.step_seq, s.kind, s.state, o.outcome_kind, c.code \
+    let sql = concat!(
+        "SELECT r.name, s.step_seq, s.kind, s.state, o.outcome_kind, c.code \
                FROM runs r \
                JOIN perennial.perennial_workflow_run_steps s ON s.workflow_run_id = r.id \
-               LEFT JOIN perennial.perennial_workflow_run_step_outcomes o \
-                   ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
+               LEFT JOIN ",
+        step_values!(),
+        " o ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
                LEFT JOIN perennial.perennial_error_codes c ON c.error_code_id = o.error_code_id \
-               ORDER BY r.depth, r.name, s.step_seq";
+               ORDER BY r.depth, r.name, s.step_seq"
+    );
     lines(client, run, sql, |row| {
         format!(
             "{} step {}: kind {}, state {}, outcome {:?}, code {}",

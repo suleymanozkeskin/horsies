@@ -15,25 +15,27 @@ use super::{
     fixture, step_through_the_lock_of, step_through_the_run_lock, turn_under_the_lock, HeldRun,
     HELD, PEER, RETRIED_CODE, STATE_CHANGE,
 };
-use crate::broker::claims::{
-    begin_attempt_batch, claim_attempts, BeginAttemptItem, BeginAttemptOutcome,
-    ClaimAttemptsRequest, ClaimLimit, ClaimedAttempt, SkippedTaskNameIds,
+use perennial_core_durable::durable::inline_step::InlineStepConfig;
+use perennial_core_durable::durable::wake_up::{
+    record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
 };
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::NoticeDrain;
-use crate::catalog::{EndingTaskPolicy, SeatEndCode};
-use crate::workflow_engine::durable::inline_step::InlineStepConfig;
-use crate::workflow_engine::durable::{
+use perennial_core_durable::durable::{
     run_durable_wake_up, DurableBodyResult, DurableChildRequest, DurableContext, DurableRunOptions,
     DurableTaskRequest, DurableTurnOutcome,
 };
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::port_tests::support::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, TaskHandlerOutcome,
 };
-use crate::workflow_engine::wake_up::{
-    record_wake_up_crash_or_quarantine, StepsRecorded, WakeUpCrashRecordRequest, WakeUpFailureKind,
+use perennial_core_model::catalog::{EndingTaskPolicy, SeatEndCode};
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_store::broker::claims::{
+    begin_attempt_batch, claim_attempts, BeginAttemptItem, BeginAttemptOutcome,
+    ClaimAttemptsRequest, ClaimedAttempt, SkippedTaskNameIds,
 };
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use perennial_core_store::workflow_engine::unbegun_wake_up::StepsRecorded;
 
 fn starts_a_task(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {
@@ -264,7 +266,7 @@ async fn a_lost_inline_attempt_ends_at_a_time_read_under_the_run_lock() {
     let h = fixture().await;
     let run = h.start_graph(HELD, 1, b"{}").await;
     lose_a_worker_in_an_inline_step(&h).await;
-    let expected = ["task end ", "step ended_at 1", "outcome of step 1"];
+    let expected = ["task end ", "step ended_at 1"];
     let outcome = turn_under_the_lock(&h, run, "the recovery", &expected, |ctx| {
         Box::pin(async move {
             let config = InlineStepConfig::default();

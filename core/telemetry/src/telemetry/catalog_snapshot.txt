@@ -1,0 +1,526 @@
+perennial.task.attempts
+  prometheus: perennial_task_attempts_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Attempts that ended with a known outcome, by task, execution class, outcome and error code. A stopped attempt (outcome CANCELLED) has no error code.
+  label task (perennial.task.name): declared task names, fallback "(unregistered)"
+  label execution (perennial.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
+  label outcome (perennial.task.outcome): "COMPLETED" "FAILED" "WORKER_FAILURE" "CANCELLED"
+  label error_code (error.type): "" "UNHANDLED_EXCEPTION" "RETURN_TYPE_MISMATCH" "RETURN_NOT_A_TASK_RESULT" "RESULT_DOES_NOT_READ_BACK" "RETURN_VALUE_NOT_STORABLE" "RETURN_TEXT_NOT_JSON" "STORED_INPUT_UNREADABLE" "TASK_RUN_RECORD_UNREADABLE" "TASK_RUN_BEGIN_REFUSED" "RESULT_TOO_LARGE" "TASK_TIMEOUT" "TASK_STUCK" "TASK_STUCK_AFTER_RETURN" "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" "STEP_TRANSACTION_ABORTED" "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" "ATTEMPT_LOST_WITH_WORKER" "ATTEMPT_LOST_NOT_HELD_BY_WORKER" "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" "ATTEMPT_LOST_SEAT_DEFECT" "ATTEMPT_LOST_SEAT_START_TIMED_OUT" "ATTEMPT_LOST_SEAT_START_FAILED" "NEIGHBOUR_BLOCKED_LOOP" "NEIGHBOUR_STUCK" "TASK_BLOCKED_EVENT_LOOP" "STEP_INPUT_REFUSED" "RUN_LIMIT_FULL" "CHILD_DEPTH_LIMIT_REACHED" "SIGNAL_WAIT_TIMED_OUT" "UNHANDLED_FAILED_OUTCOME" "FAILED_OUTCOME_RETURNED" "UNHANDLED_MAYBE_OUTCOME" "WORKER_RESOLUTION_ERROR" "RESULT_REFUSED_BY_VALUE_CODEC" "RESULT_REFUSED_BY_DATABASE" "TASK_CANCELLED" "VALUE_TOO_LARGE_TO_RECORD" "VALUE_TOO_LARGE_TO_PUBLISH" then declared custom error codes, fallback "undeclared"
+perennial.task.attempts.end_not_known
+  prometheus: perennial_task_attempts_end_not_known_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Attempts whose child was killed before its exit was seen; recovery decides the row.
+  label task (perennial.task.name): declared task names, fallback "(unregistered)"
+  label queue (perennial.queue): declared queue names, fallback "(unknown)"
+  label execution (perennial.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
+perennial.task.run.duration
+  prometheus: perennial_task_run_duration_seconds
+  kind: histogram
+  unit: s
+  recorder: worker
+  help: Time from the placement of an attempt on a child to the end that the worker saw, with the frame transit.
+  buckets: 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 30 60 120 300 600 1800 3600 7200 21600 86400
+  label task (perennial.task.name): declared task names, fallback "(unregistered)"
+  label execution (perennial.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
+  label outcome (perennial.task.outcome): "COMPLETED" "FAILED" "WORKER_FAILURE" "CANCELLED"
+perennial.task.queue.duration
+  prometheus: perennial_task_queue_duration_seconds
+  kind: histogram
+  unit: s
+  recorder: worker
+  help: Time from the due time of a task to its claim, both from the database.
+  buckets: 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 30 60 120 300 600 1800 3600 7200 21600 86400
+  label queue (perennial.queue): declared queue names, fallback "(unknown)"
+  label execution (perennial.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
+perennial.task.slot_wait.duration
+  prometheus: perennial_task_slot_wait_duration_seconds
+  kind: histogram
+  unit: s
+  recorder: worker
+  help: Time from the claim result in the worker to the placement of the attempt on a child.
+  buckets: 0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 5 60
+  label execution (perennial.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
+perennial.task.record.duration
+  prometheus: perennial_task_record_duration_seconds
+  kind: histogram
+  unit: s
+  recorder: worker
+  help: Time from the end that the worker saw to the end of the outcome write.
+  buckets: 0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 5 60
+  label execution (perennial.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
+perennial.task.retries
+  prometheus: perennial_task_retries_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Attempts whose outcome write scheduled a retry, by the error code that ended the attempt. A retry always has a code.
+  label task (perennial.task.name): declared task names, fallback "(unregistered)"
+  label queue (perennial.queue): declared queue names, fallback "(unknown)"
+  label error_code (error.type): "UNHANDLED_EXCEPTION" "RETURN_TYPE_MISMATCH" "RETURN_NOT_A_TASK_RESULT" "RESULT_DOES_NOT_READ_BACK" "RETURN_VALUE_NOT_STORABLE" "RETURN_TEXT_NOT_JSON" "STORED_INPUT_UNREADABLE" "TASK_RUN_RECORD_UNREADABLE" "TASK_RUN_BEGIN_REFUSED" "RESULT_TOO_LARGE" "TASK_TIMEOUT" "TASK_STUCK" "TASK_STUCK_AFTER_RETURN" "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" "STEP_TRANSACTION_ABORTED" "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" "ATTEMPT_LOST_WITH_WORKER" "ATTEMPT_LOST_NOT_HELD_BY_WORKER" "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" "ATTEMPT_LOST_SEAT_DEFECT" "ATTEMPT_LOST_SEAT_START_TIMED_OUT" "ATTEMPT_LOST_SEAT_START_FAILED" "NEIGHBOUR_BLOCKED_LOOP" "NEIGHBOUR_STUCK" "TASK_BLOCKED_EVENT_LOOP" "STEP_INPUT_REFUSED" "RUN_LIMIT_FULL" "CHILD_DEPTH_LIMIT_REACHED" "SIGNAL_WAIT_TIMED_OUT" "UNHANDLED_FAILED_OUTCOME" "FAILED_OUTCOME_RETURNED" "UNHANDLED_MAYBE_OUTCOME" "WORKER_RESOLUTION_ERROR" "RESULT_REFUSED_BY_VALUE_CODEC" "RESULT_REFUSED_BY_DATABASE" "TASK_CANCELLED" "VALUE_TOO_LARGE_TO_RECORD" "VALUE_TOO_LARGE_TO_PUBLISH" then declared custom error codes, fallback "undeclared"
+perennial.task.claims.released
+  prometheus: perennial_task_claims_released_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Claimed tasks that the worker released or dropped before they ran, by reason.
+  label reason (perennial.reason): "pool_stopping" "pool_failed" "queue_full" "no_child_of_its_kind" "runner_beats_failed_closed" "source_state_conflict" "task_absent" "no_body" "no_seat" "moved_to_isolated_route" "value_codec_refused" "record_unreadable" "claim_pass_ended_early" "database_refused" "not_due" "not_begun_in_time" "partition_missing"
+perennial.task.begins.refused
+  prometheus: perennial_task_begins_refused_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Begins of claimed attempts that the database refused with nothing counted for their run, by SQLSTATE: the cause is not of the run, or no begin of the same claim pass showed that it is. The attempt waits again after the release delay and uses no attempt, so a count that keeps rising needs an operator.
+  label sqlstate (db.response.status_code): "42501" "42P01" "42703" "42883" "3F000" "25006" "22001" "22003" "22P02" "23502" "23503" "23505" "23514" "23P01" "40001" "40P01" "53000" "53100" "53200" "53300" "55000" "55006" "55P03" "57014" "58030" "XX000" "XX001" "P0001" "other"
+perennial.end_path.retries
+  prometheus: perennial_end_path_retries_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: End writes of attempts and of wake-ups that were sent again, by cause: a send that failed in a way that may clear, a full queue of the end batcher, or a lock that another transaction holds.
+  label cause (perennial.end_path.resend_cause): "send_failed" "queue_full" "lock_held"
+perennial.end_path.held_bytes
+  prometheus: perennial_end_path_held_bytes
+  kind: gauge
+  unit: By
+  recorder: worker
+  help: Bytes of attempt ends and wake-up ends that the worker holds while their writes run. The ends among them that wait for a resend take at most the byte bound of its held end store.
+perennial.end_path.held_ends
+  prometheus: perennial_end_path_held_ends
+  kind: gauge
+  unit: 1
+  recorder: worker
+  help: Attempt ends and wake-up ends that the worker holds while their writes run. The worker claims no more while they are as many as its seats.
+perennial.end_path.held_ends.refused
+  prometheus: perennial_end_path_held_ends_refused_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Ends whose send failed and that the held end store did not keep for a resend because the byte bound of the store was reached. The worker stops by the liveness rule and recovery writes the rows.
+perennial.end_path.span_ended
+  prometheus: perennial_end_path_span_ended_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Ends whose end-write span ended before a send applied; stale recovery decides each row.
+perennial.recovery.rows
+  prometheus: perennial_recovery_rows_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Rows that a reaper pass of the worker changed, by action.
+  label action (perennial.recovery.action): "worker_declared_dead" "worker_reaped" "dead_worker_claim_released" "claim_lease_expired" "task_run_expired_before_attempt" "task_run_expired_while_queue_paused" "task_run_expired_waiting_for_place" "workflow_run_expired_waiting_for_place" "workflow_run_cancelled_by_end_window_waiting_for_place" "workflow_run_ending_by_end_window_while_queue_paused" "workflow_run_ending_by_deadline_while_queue_paused" "arrival_admitted" "arrival_queued" "arrival_refused" "workflow_arrival_admitted" "workflow_arrival_queued" "workflow_arrival_refused" "limit_waiter_promoted" "idle_limit_key_swept" "change_waiter_woken" "purged_workflow_runs" "purged_workflow_owned_task_runs" "purged_plain_task_runs" "purged_fact_rows"
+perennial.recovery.pass.failures
+  prometheus: perennial_recovery_pass_failures_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Recovery pass steps of the worker that failed, by step
+  label step (perennial.recovery.step): "declare_dead" "reap_dead_workers" "lease_expiry" "task_deadlines" "wake_up_deadlines" "task_arrivals" "workflow_arrivals" "limit_grow" "idle_limit_keys" "partition_coverage" "partition_close" "partition_drop" "partition_analyze" "operational_sweeps" "relay" "change_waiters" "purge"
+perennial.recovery.runs.waiting_for_partition
+  prometheus: perennial_recovery_runs_waiting_for_partition
+  kind: gauge
+  unit: 1
+  recorder: worker
+  help: Runs whose timer passed and that the last pass of the worker did not settle, because a partition of the run is missing, by recovery step. Each worker counts the same runs: take the maximum over the workers.
+  label step (perennial.recovery.step): "task_deadlines" "wake_up_deadlines"
+perennial.workflow.wake_ups
+  prometheus: perennial_workflow_wake_ups_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Wake-ups of workflow runs whose end this worker saw, by workflow and seat end. The seat end tells if the run waits, ended, or was quarantined. This worker wrote the end, or settled the child exit that owed it.
+  label workflow (perennial.workflow.name): declared workflow names, fallback "(unregistered)"
+  label seat_end (perennial.workflow.seat_end): "SUSPENDED" "RE_ARMED" "YIELDED" "WORKFLOW_RUN_ENDED" "QUARANTINED_WORKFLOW_RUN" "NEW_SEGMENT" "WORKER_SHUTDOWN_DRAIN_BOUND" "CRASHED_ALONE_IN_FRESH_CHILD_PROCESS" "TIME_LIMIT_ALONE_IN_OWN_CODE" "WORKER_LOST" "LOST_WITH_SHARED_CHILD_PROCESS" "KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP" "BLOCKED_SHARED_EVENT_LOOP" "STUCK_CHILD_KILLED" "END_NOT_RECORDED" "LOST_IN_REUSED_CHILD_PROCESS" "TIME_LIMIT_ON_SHARED_SEAT" "TIME_LIMIT_IN_DATABASE_CALL" "BODY_ENDED" "STOPPED_AT_STOP_REQUEST" "KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT" "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" "STORED_INPUT_UNREADABLE" "SEAT_OCCUPANT_LEASE_EXPIRED" "SEAT_DEFECT" "DATABASE_CALL_FAILED" "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" "DATABASE_STATEMENT_REFUSED" "RECORD_UNREADABLE" "RESULT_REFUSED_BY_VALUE_CODEC" "NOT_HELD_BY_WORKER"
+perennial.workflow.wake_ups.unwritten
+  prometheus: perennial_workflow_wake_ups_unwritten_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Wake-ups for which this worker holds no written end; recovery decides each run. By cause: the end is not known, the wake-up was not dispatched, or it was not begun.
+  label cause (perennial.workflow.wake_up.cause): "end_unknown" "not_dispatched" "not_begun" "write_failed"
+perennial.workflow.wake_up.begins.refused
+  prometheus: perennial_workflow_wake_up_begins_refused_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Begins of claimed wake-ups that the database refused for a cause that stays, by SQLSTATE. The wake-up waits again after a delay that grows. In a pass that began another wake-up the refusal also counts toward the quarantine of its run, so a count that keeps rising needs an operator.
+  label sqlstate (db.response.status_code): "42501" "42P01" "42703" "42883" "3F000" "25006" "22001" "22003" "22P02" "23502" "23503" "23505" "23514" "23P01" "40001" "40P01" "53000" "53100" "53200" "53300" "55000" "55006" "55P03" "57014" "58030" "XX000" "XX001" "P0001" "other"
+perennial.workflow.wake_up.duration
+  prometheus: perennial_workflow_wake_up_duration_seconds
+  kind: histogram
+  unit: s
+  recorder: worker
+  help: Time from the placement of a wake-up on a child to its end that the worker saw, by workflow and execution class.
+  buckets: 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 30 60 120 300 600 1800 3600 7200 21600 86400
+  label workflow (perennial.workflow.name): declared workflow names, fallback "(unregistered)"
+  label execution (perennial.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
+perennial.workflow.steps.recorded
+  prometheus: perennial_workflow_steps_recorded_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Steps that the wake-ups of this worker recorded.
+perennial.schedule.fires.refused
+  prometheus: perennial_schedule_fires_refused_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Fire times of schedules that the scheduler of this worker refused, by schedule and cause. A schedule that data owns counts under (data_schedule). The schedule moves on and never fires the slot again.
+  label schedule (perennial.schedule): declared schedule names, fallback "(unknown)", then "(data_schedule)"
+  label cause (perennial.schedule.refusal.cause): "ID_RANGE_CLOSED" "RUN_LIMIT_FULL" "QUEUE_NOT_SERVED_FOR_TASK_MODE" "VALUE_OVER_REGISTERED_LIMIT" "FIRE_TIME_TAKEN_BY_ANOTHER_RUN" "LIMIT_KEY_INVALID" "STORED_INPUT_UNREADABLE" "TARGET_IS_NOT_A_QUEUED_TASK"
+perennial.relay.commands
+  prometheus: perennial_relay_commands_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Caller commands that a relay pass of this worker handled, by source database and result. A command that its apply refused counts in perennial.held_calls.refused, not here.
+  label source (perennial.relay.source): "perennial_database" "app_database"
+  label result (perennial.result): "applied" "replayed" "already_applied_cleaned" "deferred" "failed"
+perennial.held_calls.refused
+  prometheus: perennial_held_calls_refused_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Calls of tx.after_commit and of an app outbox that a relay pass of this worker refused at their apply, by call and refusal code. The caller transaction committed, and the call never applies. A batch counts once.
+  label call (perennial.held_call): "SEND" "SEND_BATCH" "START" "START_BATCH" "SIGNAL" "SIGNAL_OR_START" "RERUN"
+  label code (perennial.held_call.refusal.code): "KEY_CONFLICT" "RUN_LIMIT_FULL" "ID_RANGE_CLOSED" "VALUE_ERASED" "RERUN_REFUSED_SOURCE_COMPLETED" "RERUN_REFUSED_SOURCE_NOT_ENDED" "RERUN_SOURCE_IS_CHILD" "RUN_NOT_FOUND" "RUN_DROPPED_BY_RETENTION" "RUN_DROPPED_OUTSIDE_RETENTION" "RUN_NOT_FOUND_MAY_STILL_COMMIT" "RUN_OF_ANOTHER_DEFINITION" "RUN_ALREADY_ENDED" "SIGNAL_REFUSED_WORKFLOW_RUN_ENDING" "SIGNAL_BUFFER_FULL" "SIGNAL_DEDUP_KEY_CONFLICT" "KEY_RUN_ENDING" "KEY_RUN_ENDED_INSIDE_WINDOW" "KEY_RUN_ENDED_KEY_KEPT_FOREVER" "RUN_ID_TAKEN" "CALL_NOT_READABLE" "DATABASE_AUTHENTICATION_REFUSED" "DATABASE_SCHEMA_NEWER_THAN_CLIENT" "DATABASE_SCHEMA_OLDER_THAN_CLIENT" "DATABASE_SCHEMA_NOT_OWN_CHAIN" "DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH" "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" "DATABASE_OF_OTHER_CLIENT_FAMILY" "TASK_NOT_REGISTERED" "WORKFLOW_VERSION_NOT_REGISTERED" "QUEUE_NOT_REGISTERED" "QUEUE_NOT_SERVED_FOR_TASK_MODE" "RETENTION_CLASS_NOT_REGISTERED" "RUN_LIMIT_NOT_REGISTERED" "RUN_LIMIT_OF_DEFINITION_DIFFERS" "CLUSTER_SETTINGS_NOT_REGISTERED" "SENDS_AND_STARTS_TURNED_OFF" "CLIENT_CLOCK_SKEW_TOO_LARGE" "VALUE_OVER_REGISTERED_LIMIT" "BATCH_TOO_LARGE" "RUN_VALUE_UNREADABLE" "VALUE_CODEC_REFUSED" "DATABASE_CONNECTION_SETTINGS_UNREADABLE" "DATABASE_INSTALLATION_NOT_RECORDED" "DATABASE_INSTALLATION_TABLE_MISSING" "WAKE_UP_ROUTE_NOT_REGISTERED" "TASK_NOT_QUEUED" "DATABASE_CONNECTION_VARIABLE_REFUSED" "SESSION_URL_KEEPS_NO_SESSION_STATE" "DATABASE_PASSWORD_MISSING" "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT" "INPUT_REFUSED" "PAYLOAD_REFUSED" "VALUE_TOO_LARGE" "DEADLINE_NOT_AFTER_DUE_TIME" "DUE_TIME_OVER_MAXIMUM" "NAME_INVALID" "SIGNAL_NOT_DECLARED" "SIGNAL_NAME_RESERVED" "INPUT_NOT_JSON" "(unlisted)"
+perennial.worker.children.started
+  prometheus: perennial_worker_children_started_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Child processes that sent their ready frame, by execution class.
+  label execution (perennial.child.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
+perennial.worker.children.replaced
+  prometheus: perennial_worker_children_replaced_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Child processes that ended and were replaced, by execution class and reason.
+  label execution (perennial.child.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
+  label reason (perennial.reason): "child_died" "channel_lost" "protocol_violation" "protocol_mismatch" "killed_by_parent" "slot_defect" "spawner_stopped" "task_count" "memory_limit" "second_cancel" "loop_blocked" "leftover_work" "at_deadline" "core_stopped" "claim_lost" "fresh_child" "drain_time_reached" "wake_up_stuck"
+perennial.worker.child.boot.duration
+  prometheus: perennial_worker_child_boot_duration_seconds
+  kind: histogram
+  unit: s
+  recorder: worker
+  help: Time from the start of a child process to its ready frame, by execution class.
+  buckets: 0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 5 60
+  label execution (perennial.child.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
+perennial.worker.seats
+  prometheus: perennial_worker_seats
+  kind: gauge
+  unit: 1
+  recorder: worker
+  help: Seats that the worker runs, by execution class.
+  label execution (perennial.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
+perennial.worker.seats.in_use
+  prometheus: perennial_worker_seats_in_use
+  kind: gauge
+  unit: 1
+  recorder: worker
+  help: Seats that hold a task or a workflow wake-up, by execution class.
+  label execution (perennial.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
+perennial.worker.slots.down
+  prometheus: perennial_worker_slots_down
+  kind: gauge
+  unit: 1
+  recorder: worker
+  help: Child slots that are down, by execution class.
+  label execution (perennial.child.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
+perennial.worker.claim.passes
+  prometheus: perennial_worker_claim_passes_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Passes of the claim loop, by result.
+  label result (perennial.result): "claimed" "empty" "failed"
+perennial.worker.beats.failed
+  prometheus: perennial_worker_beats_failed_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Beats of this worker that failed to commit. The worker stops itself when no beat commits for its self-stop time.
+perennial.worker.listener.events
+  prometheus: perennial_worker_listener_events_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Events of the notice listener of the claim wakes, by event. After a reconnect, notices may be lost and the claim loop polls until the listener serves again; after a stop, the worker stops.
+  label event (perennial.listener.event): "reconnected" "stopped"
+perennial.worker.memory.rss
+  prometheus: perennial_worker_memory_rss_bytes
+  kind: gauge
+  unit: By
+  recorder: worker
+  help: Resident memory of the worker parent, of the task children together, and of the handler child.
+  label process (perennial.process): "parent" "children" "handler_child"
+perennial.db.pool.oversized_evictions
+  prometheus: perennial_db_pool_oversized_evictions_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Pooled database connections of the worker parent that were closed when they were given back, because a statement on them sent more than 8 MiB of parameters or read a row of more than 8 MiB.
+perennial.feed.events
+  prometheus: perennial_feed_events_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Feed events that the sequencer of this worker moved into the feed, by kind. Only the sequencer that holds the sequencer lock moves events, so the sum over the workers is each event once.
+  label kind (perennial.feed.kind): "TASK_RUN_SENT" "TASK_RUN_ENDED" "ATTEMPT_SUPERSEDED" "WORKFLOW_RUN_STARTED" "SIGNAL_RECEIVED" "WAKE_UP_ENDED" "WORKFLOW_RUN_EVENT" "CHILD_PROCESS_INCIDENT" "SCHEDULE_FIRE_REFUSED" "HELD_CALL_REFUSED"
+perennial.feed.sequencer.groups
+  prometheus: perennial_feed_sequencer_groups_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Groups of feed events (one per writing statement) that the sequencer of this worker moved into the feed.
+perennial.feed.sequencer.stalled_for
+  prometheus: perennial_feed_sequencer_stalled_for_seconds
+  kind: gauge
+  unit: s
+  recorder: worker
+  help: Time since the oldest pending feed group last changed while groups wait to be sequenced; 0 when none waits or the oldest one moved at the last read.
+perennial.feed.pending.groups
+  prometheus: perennial_feed_pending_groups
+  kind: gauge
+  unit: 1
+  recorder: worker
+  help: Feed groups that wait to be sequenced at the last read of this worker; the count stops at 100000.
+perennial.runs.ended
+  prometheus: perennial_runs_ended_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Runs that ended, by family and end kind, counted by the worker whose sequencer moved the event. The sum over the workers is each end once.
+  label family (perennial.run.family): "task" "workflow"
+  label end (perennial.run.end): "COMPLETED" "FAILED" "CANCELLED" "DEADLINE_PASSED"
+perennial.workflow.quarantines
+  prometheus: perennial_workflow_quarantines_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Workflow runs that were quarantined, by reason, counted by the worker whose sequencer moved the event. The sum over the workers is each quarantine once.
+  label reason (perennial.reason): "WORKFLOW_CODE_RAISED" "JOURNAL_MISMATCH" "STEP_INPUT_CHANGED" "WAKE_UP_CRASH_LIMIT_REACHED" "STEP_NOT_IN_DEFINITIONS" "SENT_RUN_NOT_IN_DEFINITIONS" "OBSERVED_RUN_NOT_IN_DEFINITIONS" "SEGMENT_FULL" "RECORD_UNREADABLE" "GRAPH_BUILD_REFUSED" "WAKE_UP_END_NOT_RECORDED" "END_HOOK_TARGET_NOT_IN_DEFINITIONS" "NEW_SEGMENT_VERSION_NOT_REGISTERED" "DURABLE_SUSPEND_SWALLOWED" "STEP_START_DEPLOYMENT_PROBLEM" "DATABASE_STATEMENT_REFUSED" "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL" "NEW_SEGMENT_CHANGES_RUN_LIMIT" "RETURN_TYPE_MISMATCH" "RETURN_NOT_A_TASK_RESULT" "RETURN_VALUE_NOT_STORABLE" "RETURN_TEXT_NOT_JSON" "RESULT_DOES_NOT_READ_BACK" "RESULT_REFUSED_BY_VALUE_CODEC"
+perennial.workflow.hooks.started
+  prometheus: perennial_workflow_hooks_started_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: End hooks that started a run, by the family of that run, counted by the worker whose sequencer moved the event. The sum over the workers is each hook once.
+  label family (perennial.run.family): "task" "workflow"
+perennial.workflow.hooks.not_started
+  prometheus: perennial_workflow_hooks_not_started_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: End hooks that started no run, by cause, counted by the worker whose sequencer moved the event. The sum over the workers is each hook once.
+  label cause (perennial.workflow.hook.cause): "DEPTH_LIMIT_REACHED" "RUN_LIMIT_FULL" "TARGET_IS_NOT_A_QUEUED_TASK"
+perennial.workflow.signals
+  prometheus: perennial_workflow_signals_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Accepted signals that a wait took, or that no wait had taken when the run ended, by outcome. An end request is a stored signal and counts too. Counted by the worker whose sequencer moved the event. The sum over the workers is each signal once.
+  label outcome (perennial.workflow.signal.outcome): "CONSUMED" "NOT_CONSUMED_AT_END"
+perennial.retention.pinned.ranges
+  prometheus: perennial_retention_pinned_ranges
+  kind: gauge
+  unit: 1
+  recorder: worker
+  help: Id ranges that an open run keeps past the period of their retention class, at the last read of this worker.
+perennial.retention.pinned.oldest_open_age
+  prometheus: perennial_retention_pinned_oldest_open_age_seconds
+  kind: gauge
+  unit: s
+  recorder: worker
+  help: Age of the oldest open run that pins a range, from the time in its id; 0 when no range is pinned by an open run.
+perennial.telemetry.events.dropped
+  prometheus: perennial_telemetry_events_dropped_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Notices (on_notice) that did not reach the handler child, by cause.
+  label cause (perennial.drop.cause): "queue_full" "child_down" "forwarder_queue_full" "undecodable_group" "name_read_failed"
+perennial.telemetry.series.dropped
+  prometheus: perennial_telemetry_series_dropped_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Samples that were dropped because their metric holds its greatest number of series, by metric.
+  label metric (perennial.metric): "perennial.task.attempts" "perennial.task.attempts.end_not_known" "perennial.task.run.duration" "perennial.task.queue.duration" "perennial.task.slot_wait.duration" "perennial.task.record.duration" "perennial.task.retries" "perennial.task.claims.released" "perennial.task.begins.refused" "perennial.end_path.retries" "perennial.end_path.held_bytes" "perennial.end_path.held_ends" "perennial.end_path.held_ends.refused" "perennial.end_path.span_ended" "perennial.recovery.rows" "perennial.recovery.pass.failures" "perennial.recovery.runs.waiting_for_partition" "perennial.workflow.wake_ups" "perennial.workflow.wake_ups.unwritten" "perennial.workflow.wake_up.begins.refused" "perennial.workflow.wake_up.duration" "perennial.workflow.steps.recorded" "perennial.schedule.fires.refused" "perennial.relay.commands" "perennial.held_calls.refused" "perennial.worker.children.started" "perennial.worker.children.replaced" "perennial.worker.child.boot.duration" "perennial.worker.seats" "perennial.worker.seats.in_use" "perennial.worker.slots.down" "perennial.worker.claim.passes" "perennial.worker.beats.failed" "perennial.worker.listener.events" "perennial.worker.memory.rss" "perennial.db.pool.oversized_evictions" "perennial.feed.events" "perennial.feed.sequencer.groups" "perennial.feed.sequencer.stalled_for" "perennial.feed.pending.groups" "perennial.runs.ended" "perennial.workflow.quarantines" "perennial.workflow.hooks.started" "perennial.workflow.hooks.not_started" "perennial.workflow.signals" "perennial.retention.pinned.ranges" "perennial.retention.pinned.oldest_open_age" "perennial.telemetry.events.dropped" "perennial.telemetry.series.dropped" "perennial.telemetry.handler.errors" "perennial.telemetry.handler.dropped" "perennial.worker.info" "perennial.task.sent" "perennial.task.send.duration" "perennial.workflow.started" "perennial.workflow.start.duration" "perennial.queue.tasks" "perennial.queue.waiting.more_than" "perennial.queue.oldest_waiting.age" "perennial.workflow.wake_ups.waiting" "perennial.workflow.wake_ups.oldest_waiting.age" "perennial.fleet.workers" "perennial.fleet.workers.telemetry_down" "perennial.fleet.seats" "perennial.fleet.seats.in_use" "perennial.fleet.unserved_classes" "perennial.workflows" "perennial.workflow.open_waits" "perennial.schedule.last_run.age" "perennial.fleet.query.duration" "perennial.fleet.query.errors" "perennial.fleet.query.failed"
+perennial.telemetry.handler.errors
+  prometheus: perennial_telemetry_handler_errors_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Notices for which an on_notice handler failed.
+perennial.telemetry.handler.dropped
+  prometheus: perennial_telemetry_handler_dropped_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Notices that the full queue of an on_notice handler dropped.
+perennial.worker.info
+  prometheus: perennial_worker_info
+  kind: gauge
+  unit: 1
+  recorder: worker
+  help: Always 1. version is the Perennial version of the process; profile is the name of the Worker that the process runs.
+  label version (perennial.version): the version of the process
+  label profile (perennial.worker.profile): the Worker name of the process
+perennial.task.sent
+  prometheus: perennial_task_sent_total
+  kind: counter
+  unit: 1
+  recorder: producer
+  help: Send calls from this producer, by task, queue and result. A call counts once, so a batch of tasks adds 1.
+  label task (perennial.task.name): declared task names, fallback "(unregistered)"
+  label queue (perennial.queue): declared queue names, fallback "(unknown)"
+  label result (perennial.result): "ok" "KEY_CONFLICT" "RUN_LIMIT_FULL" "LOST_REPLY" "INVALID_CALL" "DEPLOY_ERROR" "TRANSIENT_ERROR" "ATTEMPT_LOST_CLAIM"
+perennial.task.send.duration
+  prometheus: perennial_task_send_duration_seconds
+  kind: histogram
+  unit: s
+  recorder: producer
+  help: Time of one send from this producer.
+  buckets: 0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 5 60
+  label queue (perennial.queue): declared queue names, fallback "(unknown)"
+perennial.workflow.started
+  prometheus: perennial_workflow_started_total
+  kind: counter
+  unit: 1
+  recorder: producer
+  help: Starts of workflow runs from this producer, by workflow and result. A call counts once, so a batch of starts adds 1.
+  label workflow (perennial.workflow.name): declared workflow names, fallback "(unregistered)"
+  label result (perennial.result): "ok" "KEY_CONFLICT" "RUN_LIMIT_FULL" "LOST_REPLY" "INVALID_CALL" "DEPLOY_ERROR" "TRANSIENT_ERROR" "ATTEMPT_LOST_CLAIM"
+perennial.workflow.start.duration
+  prometheus: perennial_workflow_start_duration_seconds
+  kind: histogram
+  unit: s
+  recorder: producer
+  help: Time of one start of a workflow run from this producer.
+  buckets: 0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 5 60
+  label workflow (perennial.workflow.name): declared workflow names, fallback "(unregistered)"
+perennial.queue.tasks
+  prometheus: perennial_queue_tasks
+  kind: gauge
+  unit: 1
+  recorder: fleet collector
+  help: Live task runs, by queue, execution class and state; a WAITING count past the count limit is in perennial.queue.waiting.more_than instead.
+  label queue (perennial.queue): declared queue names, fallback "(unknown)"
+  label execution (perennial.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
+  label status (perennial.status): "WAITING" "WAITS_FOR_WORKFLOW_RUN" "CLAIMED" "RUNNING" "CANCELLING"
+perennial.queue.waiting.more_than
+  prometheus: perennial_queue_waiting_more_than
+  kind: gauge
+  unit: 1
+  recorder: fleet collector
+  help: WAITING tasks of a queue and execution class whose count passed the count limit: the count is more than this value.
+  label queue (perennial.queue): declared queue names, fallback "(unknown)"
+  label execution (perennial.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
+perennial.queue.oldest_waiting.age
+  prometheus: perennial_queue_oldest_waiting_age_seconds
+  kind: gauge
+  unit: s
+  recorder: fleet collector
+  help: Age of the oldest due WAITING task, by queue and execution class.
+  label queue (perennial.queue): declared queue names, fallback "(unknown)"
+  label execution (perennial.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
+perennial.workflow.wake_ups.waiting
+  prometheus: perennial_workflow_wake_ups_waiting
+  kind: gauge
+  unit: 1
+  recorder: fleet collector
+  help: Due workflow wake-ups that wait to be claimed, by queue and execution class; the count stops at 100000. A run that sleeps has no due wake-up.
+  label queue (perennial.queue): declared queue names, fallback "(unknown)"
+  label execution (perennial.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
+perennial.workflow.wake_ups.oldest_waiting.age
+  prometheus: perennial_workflow_wake_ups_oldest_waiting_age_seconds
+  kind: gauge
+  unit: s
+  recorder: fleet collector
+  help: Age of the oldest due workflow wake-up that waits to be claimed, by queue and execution class.
+  label queue (perennial.queue): declared queue names, fallback "(unknown)"
+  label execution (perennial.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
+perennial.fleet.workers
+  prometheus: perennial_fleet_workers
+  kind: gauge
+  unit: 1
+  recorder: fleet collector
+  help: Live workers at the last read, by state; a stopped worker and a worker that the reaper declared dead are not counted. serving: no slot is down, or the worker sent no snapshot yet; degraded: one or more slots are down; draining: a drain was requested. A state with no worker is 0.
+  label state (perennial.worker.state): "serving" "degraded" "draining"
+perennial.fleet.workers.telemetry_down
+  prometheus: perennial_fleet_workers_telemetry_down
+  kind: gauge
+  unit: 1
+  recorder: fleet collector
+  help: Live workers whose metrics endpoint is down.
+perennial.fleet.seats
+  prometheus: perennial_fleet_seats
+  kind: gauge
+  unit: 1
+  recorder: fleet collector
+  help: Seats of the live workers, by execution class.
+  label execution (perennial.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
+perennial.fleet.seats.in_use
+  prometheus: perennial_fleet_seats_in_use
+  kind: gauge
+  unit: 1
+  recorder: fleet collector
+  help: Seats of the live workers that hold a task or a workflow wake-up, by execution class.
+  label execution (perennial.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
+perennial.fleet.unserved_classes
+  prometheus: perennial_fleet_unserved_classes
+  kind: gauge
+  unit: 1
+  recorder: fleet collector
+  help: 1 for each queue and execution class with a due WAITING task or a due workflow wake-up that no live worker can claim, 0 when one can. A worker with every seat down or with a drain request claims nothing.
+  label queue (perennial.queue): declared queue names, fallback "(unknown)"
+  label execution (perennial.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
+perennial.workflows
+  prometheus: perennial_workflows
+  kind: gauge
+  unit: 1
+  recorder: fleet collector
+  help: Workflow runs that have not ended, by state.
+  label status (perennial.status): "ACTIVE" "PAUSED" "QUARANTINED" "QUARANTINED_WHILE_PAUSED" "ENDING" "QUARANTINED_WHILE_ENDING"
+perennial.workflow.open_waits
+  prometheus: perennial_workflow_open_waits
+  kind: gauge
+  unit: 1
+  recorder: fleet collector
+  help: Open waits of the workflow runs, by the kind of the step that waits. A kind with no open wait is 0.
+  label kind (perennial.workflow.wait.kind): "SLEEP" "SIGNAL_WAIT" "WAIT_FOR_FIRST" "WAIT_FOR_ALL" "STOP_STEPS"
+perennial.schedule.last_run.age
+  prometheus: perennial_schedule_last_run_age_seconds
+  kind: gauge
+  unit: s
+  recorder: fleet collector
+  help: Time since the last run of a schedule, by schedule. The schedules that data owns count together under (data_schedule), with the age of the newest run among them.
+  label schedule (perennial.schedule): declared schedule names, fallback "(unknown)", then "(data_schedule)"
+perennial.fleet.query.duration
+  prometheus: perennial_fleet_query_duration_seconds
+  kind: histogram
+  unit: s
+  recorder: fleet collector
+  help: Time of one database query of the fleet collector, by query. class_coverage runs no query of its own and has no series.
+  buckets: 0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 5 60
+  label query (perennial.collector.query): "queue_tasks" "oldest_waiting" "wake_up_backlog" "workers" "class_coverage" "workflows" "open_waits" "schedules"
+perennial.fleet.query.errors
+  prometheus: perennial_fleet_query_errors_total
+  kind: counter
+  unit: 1
+  recorder: fleet collector
+  help: Database queries of the fleet collector that failed or passed their time limit, by query. class_coverage runs no query of its own and stays 0.
+  label query (perennial.collector.query): "queue_tasks" "oldest_waiting" "wake_up_backlog" "workers" "class_coverage" "workflows" "open_waits" "schedules"
+perennial.fleet.query.failed
+  prometheus: perennial_fleet_query_failed
+  kind: gauge
+  unit: 1
+  recorder: fleet collector
+  help: 1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query. class_coverage is derived from oldest_waiting, wake_up_backlog and workers, and is 1 when one of them failed.
+  label query (perennial.collector.query): "queue_tasks" "oldest_waiting" "wake_up_backlog" "workers" "class_coverage" "workflows" "open_waits" "schedules"

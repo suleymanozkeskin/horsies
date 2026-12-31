@@ -15,6 +15,7 @@
 )]
 
 mod config;
+mod end_hook_cycle;
 mod found;
 mod graphs;
 mod modes;
@@ -36,17 +37,17 @@ pub(crate) use wait_cycle::closing_limit_edges;
 #[cfg(test)]
 pub(crate) use config::database_problem_code as database_problem_code_for_test;
 
-use crate::broker::client_family::ClientFamily;
-use crate::check::declared::DeclaredDefinitions;
 use crate::check::{
     BuiltBlueprint, CheckProblem, CheckSeverity, DurableBodyScan, RecordUnionDeclaration,
     WakeUpTimeLimit,
 };
-use crate::client::config::CheckedWorker;
 use crate::client::{ClientConfigData, ConnectInputs};
-use crate::core::config::app_databases::AppDatabasesManifest;
-use crate::host::AppCode;
-use crate::worker::from_manifest::AppDefinitions;
+use perennial_core_durable::host::AppCode;
+use perennial_core_model::check_words::declared::DeclaredDefinitions;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::config::app_databases::AppDatabasesManifest;
+use perennial_core_model::core::declarations::AppDefinitions;
+use perennial_core_operations::client_calls::config::CheckedWorker;
 
 /// What the definition rules read.
 pub(crate) struct DefinitionsUnderCheck<'a> {
@@ -93,7 +94,7 @@ pub(crate) fn definition_problems(input: &DefinitionsUnderCheck<'_>) -> Definiti
     references::listed_problems(defs, &mut found);
     references::signal_problems(defs, &mut found);
     references::run_limit_scope_problems(defs, &mut found);
-    references::end_hook_cycle_problems(defs, &mut found);
+    end_hook_cycle::end_hook_cycle_problems(defs, input.blueprints, &mut found);
     wait_cycle::run_limit_wait_cycle_problems(defs, &mut found);
     references::execution_mode_problems(defs, input.code, input.family, &mut found);
     references::implementation_problems(defs, input.code, &mut found);

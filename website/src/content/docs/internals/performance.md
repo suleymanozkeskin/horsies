@@ -39,7 +39,7 @@ Each ceiling below is the most round trips that one call of its path takes on a 
 | First read of a wait for a live workflow run | 7 | `BEGIN`; the wake-up queue probe; the leaf read in a savepoint; the leaves of the run; `ROLLBACK` |
 | First read of a wait for an ended workflow run | 9 | The class list read, and the end cause of the run |
 
-Source: `core/src/broker/round_trip_ceilings.rs`.
+Source: `core/store/src/broker/round_trip_ceilings.rs`.
 
 ## Claim Loop
 
@@ -93,12 +93,12 @@ A leaf partition of a fact table gets one of four profiles when the partition ma
 
 | Profile | Tables | Parameters |
 |---------|--------|------------|
-| Append only | The task fact tables, `perennial_workflow_run_step_outcomes`, `perennial_workflow_run_signal_replies`, `perennial_workflow_run_published_values`, `perennial_workflow_run_wake_ups`, `perennial_workflow_run_events` | `fillfactor = 100`, `autovacuum_vacuum_insert_scale_factor = 0`, `autovacuum_vacuum_insert_threshold = 100000`, `autovacuum_freeze_min_age = 0` |
+| Append only | The task fact tables, `perennial_workflow_run_signal_replies`, `perennial_workflow_run_published_values`, `perennial_workflow_run_wake_ups`, `perennial_workflow_run_events` | `fillfactor = 100`, `autovacuum_vacuum_insert_scale_factor = 0`, `autovacuum_vacuum_insert_threshold = 100000`, `autovacuum_freeze_min_age = 0` |
 | Workflow runs | `perennial_workflow_runs` | `fillfactor = 70`, `autovacuum_vacuum_insert_scale_factor = 0` |
 | Workflow run steps | `perennial_workflow_run_steps` | `fillfactor = 63`, `autovacuum_vacuum_insert_scale_factor = 0` |
 | Workflow run signals | `perennial_workflow_run_signals` | `fillfactor = 90`, `autovacuum_vacuum_insert_scale_factor = 0` |
 
-Source: `LeafStorageProfile` in `core/src/db/ddl.rs`. See [Autovacuum Tuning](/perennial/operations/autovacuum-tuning/).
+Source: `LeafStorageProfile` in `core/db/src/db/ddl.rs`. See [Autovacuum Tuning](/perennial/operations/autovacuum-tuning/).
 
 ## Retention Cost
 
@@ -123,14 +123,15 @@ A drain commits with `synchronous_commit` off. It does not wait for a synchronou
 
 | Bound | Value |
 |-------|-------|
-| Pending transactions that one sequencer transaction moves | 1,000 |
+| Writing transactions that one sequencer transaction moves | 100,000 |
+| Packed events after which one sequencer transaction takes no further writing transaction | 32 MiB |
 | Cadence of the sequencer | 100 ms |
 | Events in one group | 1,000 |
 | Positions in one leaf of `perennial_feed_events` | 67,108,864 |
 | Empty leaves created ahead of the counter | 2 |
 | Minimum retention of a feed leaf | 7 days |
 
-Source: `core/src/core/defaults.rs`.
+Source: `core/model/src/core/defaults.rs`.
 
 ## Prepared Statements of a Connection
 
@@ -173,7 +174,7 @@ This memory is private to the server process of the connection: it is not part o
 
 A connection through PgBouncer in transaction mode prepares none of these statements.
 
-Source: `core/src/db/leaf_statements.rs`.
+Source: `core/db/src/db/leaf_statements.rs`.
 
 ## Deployment Consequences
 

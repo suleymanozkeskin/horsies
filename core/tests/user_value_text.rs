@@ -152,7 +152,7 @@ struct Known {
 /// with its reason.
 const KNOWN_SITES: &[Known] = &[
     Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
+        file: "core/durable/src/durable/journal_state.rs",
         item: "ObservedFactMeta",
         kind: SiteKind::DeserializeField,
         count: 7,
@@ -161,7 +161,7 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
+        file: "core/durable/src/durable/journal_state.rs",
         item: "RecordedReadMeta",
         kind: SiteKind::DeserializeField,
         count: 2,
@@ -170,7 +170,7 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
+        file: "core/durable/src/durable/journal_state.rs",
         item: "TaskStateMeta",
         kind: SiteKind::DeserializeField,
         count: 5,
@@ -179,7 +179,7 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
+        file: "core/durable/src/durable/journal_state.rs",
         item: "WorkflowEndMeta",
         kind: SiteKind::DeserializeField,
         count: 3,
@@ -188,7 +188,7 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
+        file: "core/durable/src/durable/journal_state.rs",
         item: "WorkflowStateMeta",
         kind: SiteKind::DeserializeField,
         count: 2,
@@ -197,35 +197,35 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/core/config/broker.rs",
+        file: "core/model/src/core/config/broker.rs",
         item: "PostgresConfig::deserialize",
         kind: SiteKind::FromValue,
         count: 1,
         allowed: Allowed::NotUserValue("the broker config"),
     },
     Known {
-        file: "core/src/core/config/broker.rs",
+        file: "core/model/src/core/config/broker.rs",
         item: "PostgresConfig::deserialize",
         kind: SiteKind::ValueDeserialize,
         count: 1,
         allowed: Allowed::NotUserValue("the broker config"),
     },
     Known {
-        file: "core/src/core/config/retention.rs",
+        file: "core/model/src/core/config/retention.rs",
         item: "RetentionConfig::deserialize",
         kind: SiteKind::FromValue,
         count: 1,
         allowed: Allowed::NotUserValue("the retention config"),
     },
     Known {
-        file: "core/src/core/config/retention.rs",
+        file: "core/model/src/core/config/retention.rs",
         item: "RetentionConfig::deserialize",
         kind: SiteKind::ValueDeserialize,
         count: 1,
         allowed: Allowed::NotUserValue("the retention config"),
     },
     Known {
-        file: "core/src/core/history/enqueue.rs",
+        file: "core/store/src/history/enqueue.rs",
         item: "parse_optional_object",
         kind: SiteKind::ValueDeserialize,
         count: 1,
@@ -234,7 +234,7 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/core/keys/key_text.rs",
+        file: "core/model/src/core/keys/key_text.rs",
         item: "canonical_key_text",
         kind: SiteKind::TypedLetParse,
         count: 1,
@@ -243,7 +243,7 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/core/history/rerun/input_envelope.rs",
+        file: "core/store/src/history/rerun/input_envelope.rs",
         item: "decode_input_envelope",
         kind: SiteKind::TypedLetParse,
         count: 1,
@@ -254,21 +254,21 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/core/task/error.rs",
+        file: "core/model/src/core/task/error.rs",
         item: "TaskErrorCode::deserialize",
         kind: SiteKind::FromValue,
         count: 1,
         allowed: Allowed::NotUserValue("the code of an error"),
     },
     Known {
-        file: "core/src/core/task/error.rs",
+        file: "core/model/src/core/task/error.rs",
         item: "TaskErrorCode::deserialize",
         kind: SiteKind::ValueDeserialize,
         count: 1,
         allowed: Allowed::NotUserValue("the code of an error"),
     },
     Known {
-        file: "core/src/worker/executor/protocol/metadata.rs",
+        file: "core/worker/src/worker/executor/protocol/metadata.rs",
         item: "parse_metadata",
         kind: SiteKind::TurbofishValue,
         count: 1,
@@ -277,35 +277,35 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/broker/caller_transaction/values.rs",
+        file: "core/store/src/broker/caller_transaction/values.rs",
         item: "read",
         kind: SiteKind::FromValue,
         count: 1,
         allowed: Allowed::NotUserValue("not a serde_json Value: `from_value` of a statement field decodes the core's own `StatementValue` of a caller row"),
     },
     Known {
-        file: "core/src/broker/caller_transaction/values.rs",
+        file: "core/store/src/broker/caller_transaction/values.rs",
         item: "read_opt",
         kind: SiteKind::FromValue,
         count: 1,
         allowed: Allowed::NotUserValue("not a serde_json Value: `from_value` of a statement field decodes the core's own `StatementValue` of a caller row"),
     },
     Known {
-        file: "core/src/operations/wire/families/attempts/relayed.rs",
+        file: "core/operations/src/operations/wire/families/attempts/relayed.rs",
         item: "read_reply",
         kind: SiteKind::TypedLetParse,
         count: 2,
         allowed: Allowed::NotUserValue("the metadata document of the reply of an attempt call: a user value is a slot of the value area and is read from its bytes"),
     },
     Known {
-        file: "core/src/operations/wire/families/commands/schedules.rs",
+        file: "core/operations/src/operations/wire/families/commands/schedules.rs",
         item: "PatternDocument::read",
         kind: SiteKind::FromValue,
         count: 1,
         allowed: Allowed::NotUserValue("the schedule pattern is a document of the core, decoded into its own `SchedulePattern`"),
     },
     Known {
-        file: "core/src/operations/wire/run.rs",
+        file: "core/operations/src/operations/wire/run.rs",
         item: "parse_meta",
         kind: SiteKind::TurbofishValue,
         count: 1,
@@ -471,8 +471,9 @@ fn is_single_colon(tokens: &[Token], index: usize) -> bool {
 // Attributes and items
 // ---------------------------------------------------------------------------
 
-/// Whether the attribute `tokens` (inside `#[...]`) is `cfg(test)` or
-/// `cfg(all(test, ...))`.
+/// Whether the attribute `tokens` (inside `#[...]`) is `cfg(test)`,
+/// `cfg(all(test, ...))`, or the gate `cfg(any(test, feature = "test-support"))` of a
+/// fixture that is open to the tests of another crate.
 fn is_test_cfg(tokens: &[Token]) -> bool {
     let (true, Some(predicate)) = (
         tokens.len() == 2 && is_ident(tokens.first(), "cfg"),
@@ -486,6 +487,14 @@ fn is_test_cfg(tokens: &[Token]) -> bool {
             delim: Delim::Paren,
             tokens: inner,
         }] if name == "all" => inner.iter().any(|token| is_ident(Some(token), "test")),
+        [Token::Ident(name), Token::Group {
+            delim: Delim::Paren,
+            tokens: inner,
+        }] if name == "any" => matches!(
+            inner.as_slice(),
+            [Token::Ident(test), Token::Punct { ch: ',', .. }, Token::Ident(feature), Token::Punct { ch: '=', .. }, Token::Literal(value)]
+                if test == "test" && feature == "feature" && value == "\"test-support\""
+        ),
         _ => false,
     }
 }
@@ -1226,14 +1235,14 @@ fn scan_crates(root: &Path) -> (BTreeSet<String>, BTreeMap<SiteKey, usize>) {
 fn every_read_into_value_of_active_core_modules_is_listed() {
     let (scanned_files, found) = scan_crates(&repository());
     assert!(
-        scanned_files.contains("core/src/core/value_codec.rs"),
-        "core/src/core/value_codec.rs must be reachable from core/src/lib.rs and scanned"
+        scanned_files.contains("core/model/src/core/value_codec.rs"),
+        "core/model/src/core/value_codec.rs must be reachable from core/src/lib.rs and scanned"
     );
     assert!(
         !found
             .keys()
-            .any(|k| k.file == "core/src/core/value_codec.rs"),
-        "core/src/core/value_codec.rs must never route user values through serde_json::Value"
+            .any(|k| k.file == "core/model/src/core/value_codec.rs"),
+        "core/model/src/core/value_codec.rs must never route user values through serde_json::Value"
     );
     let known: BTreeMap<SiteKey, usize> = KNOWN_SITES
         .iter()

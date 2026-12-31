@@ -34,17 +34,17 @@ use uuid::Uuid;
 
 use super::harness::{wait_until_blocked_by, Holder, LockWait};
 use super::support::{caller_signal, durable};
-use crate::broker::core_rows::StatementLog;
-use crate::workflow_engine::durable::{DurableBodyError, DurableContext, DurableTurnOutcome};
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_durable::durable::{DurableBodyError, DurableContext, DurableTurnOutcome};
+use perennial_core_durable::durable_test_support::graph_harness::{
+    retrying_task_options, DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::workflow_engine::graph_runtime::{
     ChildAtParentEnd, GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
     GraphTaskNodeSpec, GraphTimerTarget,
 };
-use crate::workflow_engine::port_tests::support::{
-    retrying_task_options, DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
-};
-use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
-use crate::workflow_engine::signals::{send_signal, SignalDedup};
+use perennial_core_store::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
+use perennial_core_store::workflow_engine::signals::{send_signal, SignalDedup};
 
 /// The durable function whose runs the tests hold: versions 1 and 2.
 const HELD: &str = "dur.held";
@@ -97,8 +97,6 @@ const STORED_TIMES: &str = "SELECT fact, at FROM ( \
                LATERAL (VALUES ('recorded_at', s.recorded_at), ('started_at', s.started_at), ('ended_at', s.ended_at), \
                                ('inline_attempt_began_at', s.inline_attempt_began_at)) t(name, at) \
         WHERE s.workflow_run_id = $1 \
-        UNION ALL SELECT 'outcome of step ' || step_seq, recorded_at \
-        FROM perennial.perennial_workflow_run_step_outcomes WHERE workflow_run_id = $1 \
         UNION ALL SELECT 'published value ' || publish_count, set_at \
         FROM perennial.perennial_workflow_run_published_values WHERE workflow_run_id = $1 \
         UNION ALL SELECT 'quarantine row ' || quarantine_event_seq, quarantined_at \

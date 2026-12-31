@@ -17,7 +17,7 @@ with default ``Perennial`` ``PostgresConfig`` socket settings imported from
      ``pool_pre_ping=False``, ``pool_timeout_seconds=PROBE_WRITE_POOL_TIMEOUT_S``)
      warmed via a public ``list_schedules`` call. ``list_schedules`` runs a
      single ``broker.query_main`` statement with no client retry loop
-     (``outage_tolerance`` governs worker held ends and liveness, not
+     (``self_stop_after`` governs worker held ends and liveness, not
      monitoring queries). Because ``query_main`` uses
      ``WorkDeadline::caller_work(pool_timeout_seconds)`` as its statement
      deadline, ``PROBE_WRITE_POOL_TIMEOUT_S`` is set strictly ABOVE the ~30 s
@@ -56,7 +56,6 @@ GATE_POLL_S: Final = 0.05
 SOCKET_POLL_S: Final = 0.2
 DEFAULT_GATE_TIMEOUT_S: Final = 60.0
 DEFAULT_DETECT_TIMEOUT_S: Final = 65.0
-PROBE_OUTAGE_TOLERANCE_S: Final = 8
 # WorkDeadline::caller_work(pool_timeout_seconds) bounds monitoring query_main
 # statements, so set acquire_timeout strictly ABOVE DATABASE_TCP_USER_TIMEOUT
 # so the statement deadline never preempts TCP_USER_TIMEOUT.
@@ -67,7 +66,7 @@ WRITE_APP_NAME: Final = 'fault_l44_client_write'
 DEFAULT_TCP_USER_TIMEOUT_S: Final = DATABASE_TCP_USER_TIMEOUT.total_seconds()
 DEFAULT_TCP_USER_TIMEOUT_MS: Final = int(DEFAULT_TCP_USER_TIMEOUT_S * 1_000)
 DEFAULT_POOL_RECYCLE_S: Final = DATABASE_RECYCLE_AFTER.total_seconds()
-# Client socket defaults fixed by core/src/core/config/socket.rs DEFAULT_SOCKET_SETTINGS.
+# Client socket defaults fixed by core/model/src/core/config/socket.rs DEFAULT_SOCKET_SETTINGS.
 DEFAULT_KEEPALIVE_IDLE_SECONDS: Final = 30
 DEFAULT_KEEPALIVE_INTERVAL_SECONDS: Final = 10
 DEFAULT_KEEPALIVE_PROBES: Final = 3

@@ -63,6 +63,20 @@ CHECKS: Final[dict[str, tuple[str, ...]]] = {
     ),
     # The page and its committed build, which the core embeds.
     'webui': ('webui/', 'core/webui-dist/'),
+    # The inputs of perennial-typescript-codegen: the core crates that it depends on, its own crate with its model, the
+    # version in package.json, and the files that it writes (a hand edit of one).
+    'typescript_codegen': (
+        '.cargo/', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'core/', 'clients/typescript/codegen/',
+        'clients/typescript/perennial/package.json', 'clients/typescript/perennial/src/_catalog/',
+        'clients/typescript/perennial/src/engine/reason_codes.ts',
+    ),
+    # The crates that are workspaces of their own (check-outside-crates.sh lists them), and what they are built from. No command
+    # on the root workspace compiles them. Of the core: its model and its root, whose names they use. The full run has every change.
+    'outside_crates': (
+        '.cargo/', 'Cargo.toml', 'rust-toolchain.toml', 'core/model/', 'core/src/lib.rs', 'core/Cargo.toml', 'clients/rust/',
+        'spec/rust/', 'spec/programs/rust/', 'spec/tests/rust/', 'crossclient/cross_language/rust/', 'faults/tier1/clients/rust/', 'tools/end-path-bench/rust/',
+        'website/src/content/docs/rust/',  # clients/rust/tests/docs-check compiles the examples of these pages
+    ),
     # The unit tests of the fault harness compare its numbers with the constants in the sources of the core.
     'fault_harness': ('core/', 'faults/', '.github/workflows/fault-suite.yml'),
 }
@@ -83,7 +97,7 @@ READ_BY_NO_CHECK: Final[tuple[str, ...]] = (
 
 # The core tests that compare a generated or recorded file with the code. They run with every change of Rust code.
 GUARDS_OF_GENERATED_FILES: Final[tuple[str, ...]] = (
-    'operations::wire::tests::answer_fixtures::the_',
+    'client::operation_tests::wire_forms::answer_fixtures::the_',
     'events::tests::the_contract_is_the_snapshot_of_its_version',
     'web::page_contract_tests::',
     'telemetry::catalog::tests::the_catalog_is_its_snapshot',
@@ -236,6 +250,7 @@ def outputs_of(checks: dict[str, str], tests: NamedTests, core: CoreRun) -> dict
         'landing_python': str('python' in checks or bool(tests.python)).lower(),
         'landing_typescript': str('typescript' in checks or bool(tests.typescript)).lower(),
         'run_webui': str('webui' in checks).lower(),
+        'run_typescript_codegen': str('typescript_codegen' in checks).lower(),
         'run_fault_harness': str('fault_harness' in checks).lower(),
         'core_tests': ' '.join(core.filters),
         'core_test_crates': unit_test_arguments(core.crates) if core.crates else '',

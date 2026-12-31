@@ -102,7 +102,8 @@ Rules of a graph:
 
 - Required: `name`, `version`, `execution`, `deadline` (`None` is a written choice) and `check_inputs` (1 to 100 sample inputs).
   `perennial check` runs the builder on each sample and validates the graph, with no database.
-- The builder is pure. It reads no clock, randomness or environment (`GRAPH_BUILDER_READS_CLOCK`). It returns `g.end(...)`.
+- The builder is pure. It reads no clock, randomness, environment, database or other outside state: it can run again later for the same run, so such a read can give another graph. Put such values in the input. It returns `g.end(...)`.
+  `perennial check` runs the builder with no database and finds only a call of a clock function (`GRAPH_BUILDER_READS_CLOCK`): `time.time`, `time.time_ns`, `time.monotonic`, `time.monotonic_ns`, `time.perf_counter`, `time.perf_counter_ns`, `datetime.datetime.now`, `datetime.datetime.utcnow`, `datetime.datetime.today`, `datetime.date.today`. It does not find randomness, the environment or a database read: when the database is reachable from the check, the read passes with no finding.
 - A node id is unique in the graph (1 to 255 bytes). A graph has at most 10,000 nodes.
 - Nodes: `g.task(id, task, input, waits_for=, start_by=, queue=, priority=, publish_as=, end_hooks=)`, `g.child(id, workflow, input, ..., priority=)`,
   `g.signal_wait(id, SignalClass, until=, match_key=)`, `g.sleep(id, until, waits_for=)`, `g.join(id, join)`.
@@ -110,6 +111,7 @@ Rules of a graph:
 - A node with no `waits_for` runs at once. A node whose join can never hold is skipped.
 - Data flows through inputs: `node.value()` stands for the output of a node that completes; `node.outcome()` stands for its outcome.
   `values_of(nodes)` and `outcomes_of(nodes)` stand for a tuple in order. Use them only inside the input of a later node.
+  A stand-in is the whole value of one top-level field of the input; `node.value()` can also be the whole input. One field can hold a stand-in in one node and a static value in another. A stand-in inside a list, a mapping or a nested record, or one that the builder reads (`.field`, `bool()`, `len()`, an index), is refused (`NODE_VALUE_USED_OUTSIDE_INPUT`).
   A node that reads `value()` of another node needs a `waits_for` that requires that node to complete (`NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`). A node that reads `outcome()` must wait for that node (`NODE_INPUT_NOT_A_DEPENDENCY`): use `node.ended()`, or a failure skips the reader.
   A static input that does not fit the input type of its task is refused at `check` (`NODE_INPUT_TYPE_MISMATCH`).
 - Joins: `AllOf(*members)`, `AnyOf(*members)`, `QuorumOf(min, *members)`. A member is a node (needs it to complete), `node.ended()` (any end) or a join.
@@ -122,6 +124,10 @@ Rules of a graph:
 
 A durable function is a normal `async def` or `def` body. Every call on `ctx` is recorded. A replay returns the recorded answer.
 The body must be deterministic: read no clock, randomness, environment, file, network or database directly.
+**This holds for every helper that the body calls, at every depth.** The check reads the body, and a plain function that gets `ctx`. It reads no other helper.
+Give a helper the value from `ctx`: `make_invoice(order, await ctx.now())`, not `datetime.now()` inside `make_invoice`. A helper does no I/O.
+A helper that breaks this rule makes another value on each replay. The run is then quarantined: `STEP_INPUT_CHANGED` for another step input, `JOURNAL_MISMATCH` for another call. I/O in a helper happens again on each replay, and nothing reports it.
+`app.ops.replay_test(max_runs=...)` finds such open runs before a deploy.
 `perennial check` scans bodies for these (`DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_CALLS_NETWORK`, and others). Put side effects in tasks.
 
 ```python
@@ -245,6 +251,7 @@ async def record_sale(tx: AsyncCallerTransaction, input: Item) -> DatabaseStepRe
 - `tx.connection.execute(sql, params)` takes `$1` placeholders and gives a `StatementAnswer`: `rows` (a tuple for each row, with untyped columns) and `row_count` (`None` for a command with no count). It is not psycopg: `%s` and a cursor belong to the connection of your own transaction. A parameter is `None`, `bool`, `int`, `float`, `str`, `bytes`, `UUID`, an aware `datetime`, a `dict` or a `list` (`jsonb`). Cast a value or a column of another type in the SQL (`$1::numeric`, `amount::text`).
 - A failed statement raises `DatabaseStatementFailed`. Its `cause` is `StatementRefusedByDatabase(sqlstate)`, `StatementConnectionLost()` (the next wake-up runs the body again) or `StatementRefusedByEngine(code)`.
 - A returned error, an exception or the timeout rolls the writes back. After a failed statement, let the exception leave the body or return an error, never a value: nothing of the transaction can commit. A deadlock and a serialization failure (SQLSTATE class 40) need no retry policy: they use no attempt, and the next wake-up runs the body again, whatever the body returned.
+- The step runs at READ COMMITTED, and the body cannot raise the level (PostgreSQL refuses it with `25001`). When a write depends on rows that the body read, lock them with `SELECT ... FOR UPDATE`. For rows that do not exist yet, use a unique constraint or `pg_advisory_xact_lock`.
 - The body can run again after a lost connection, so it does nothing but SQL and the calls of `tx.now` and `tx.after_commit`. A send or a start of `tx.now` exists if and only if the step commits.
 
 ### Signals

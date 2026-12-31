@@ -2499,6 +2499,24 @@
       ]
     },
     {
+      "name": "code_BuiltInCode_ATTEMPT_LOST_NOT_HELD_BY_WORKER",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "ATTEMPT_LOST_NOT_HELD_BY_WORKER"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
       "name": "code_BuiltInCode_ATTEMPT_LOST_SEAT_DEFECT",
       "wire": [
         "FeedNotice",
@@ -4409,6 +4427,36 @@
           [
             "Deploy",
             "DATABASE_READ_ONLY"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH"
           ],
           1700000000123456789
         ]
@@ -7970,6 +8018,25 @@
       ]
     },
     {
+      "name": "code_SeatEndCode_NOT_HELD_BY_WORKER",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "AttemptSuperseded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "NOT_HELD_BY_WORKER",
+            [
+              "BuiltIn",
+              "UNHANDLED_EXCEPTION"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
       "name": "code_SeatEndCode_QUARANTINED_WORKFLOW_RUN",
       "wire": [
         "FeedNotice",
@@ -8513,6 +8580,31 @@
             1,
             1,
             "NEW_SEGMENT",
+            [
+              "Absent"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_WakeUpEndCode_NOT_HELD_BY_WORKER",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "WakeUpEnded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1700000000123456789,
+            1700000000123456789,
+            1,
+            1,
+            "NOT_HELD_BY_WORKER",
             [
               "Absent"
             ],

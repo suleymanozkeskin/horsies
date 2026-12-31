@@ -23,8 +23,9 @@ use std::sync::Arc;
 use perennial_core::check::{
     DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings, DeclaredDefinitions,
     DeclaredOnStopRequest, DeclaredOutputLimit, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
-    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredTask, DeclaredTaskPlacement,
-    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
+    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredStoredValueLimit, DeclaredTask,
+    DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
+    DeclaredWorkflowVersion,
 };
 use perennial_core::client::{
     ChildLaunchSettings, ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat,
@@ -403,7 +404,7 @@ fn db_send_step_task() -> DeclaredTask {
 /// The cluster settings of the app.
 fn app_cluster_settings() -> DeclaredClusterSettings {
     DeclaredClusterSettings {
-        stored_value_limit: STORED_VALUE_LIMIT.into(),
+        stored_value_limit: DeclaredStoredValueLimit::AtMostBytes(STORED_VALUE_LIMIT.into()),
         cluster_cap: DeclaredClusterCap::Unlimited,
         worker_snapshot_days: 7.into(),
         incident_record_days: 30.into(),
@@ -517,6 +518,7 @@ pub fn child_app(served_app: ServedApp) -> Result<ChildApp, OutsideAppRefused> {
         host: ChildHostFacts {
             hostname: "outside-client-child".to_owned(),
             log_setup: ChildLogSetup::NoSetup,
+            lease_end_log: perennial_core::host::LeaseEndLog::TracingEvent,
             body_scope: BodyScopeSource::WorkerSetting,
             handler_child: HandlerChildApp {
                 handlers: EventHandlerSet::new(),

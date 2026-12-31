@@ -67,7 +67,7 @@ Rules of a definition:
 - Required: `name`, `input`, `output`, `execution`, `timeout`.
   Defaults: `queue: Queue.DEFAULT`, `retry: Retry.none()` (at most one attempt), retention from `Definitions` (7 days), `cancelGrace` 5 s, `outputLimit` 1 GiB.
   Bounds: `timeout` 1 s to 49.7 days. `maxAttempts` 2 to 32,767. `jitterPct` 0 to 100.
-  One attempt stores at most 1 GiB of live output by default. The output is cut there, and the body goes on. `outputLimit` sets another limit: `OutputLimit.atMost(bytes)` or `OutputLimit.UNLIMITED`.
+  One attempt stores at most 1 GiB of live output by default. The output is cut there, and the body goes on. `outputLimit` sets another limit: `OutputLimit.atMostBytes(bytes)` or `OutputLimit.UNLIMITED`.
 - A name is unique in the app (`TASK_NAME_REPEATED`). Never change the name or the code of a stored declared error: stored runs keep them.
 - Wire schemas (`h`): each kind has one value type and one stored form. A value that does not fit its schema is refused at the call (`INPUT_REFUSED`).
   An object member that the schema does not name is refused too, at a send and at a read. The type check accepts such an object when it is not a literal: build the input with exactly the fields of the schema.
@@ -166,9 +166,18 @@ const STEADY = Retry.fixed({ maxAttempts: 3, delay: Duration.seconds(5), on: [Ca
 
 - `maxAttempts` counts every attempt. The delay before attempt `n` is `min(base * 2^(n-2), maxDelay)`, moved by up to `jitterPct` percent. The delay never exceeds `maxDelay`, with its jitter too. A delay and a maximum delay are at least 1 second.
 - `on` lists declared errors of this task and built-in codes. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause. `TIMEOUT_CODES` are `TASK_TIMEOUT` and `TASK_STUCK`: a body that does not stop after its timeout ends with the second one, so write `on: [...TIMEOUT_CODES]` to retry after every timeout.
+- `ATTEMPT_LOST_NOT_HELD_BY_WORKER` is not in `PROCESS_LOSS_CODES`: the body has normally run to its end, and a failover of the database lost only the record of it. Name the code in `on` only when a second run of finished work is right.
 - `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: the type of `on` refuses it, and `create` refuses a policy that names it. The same holds for `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `TASK_RUN_BEGIN_REFUSED`, `RESULT_TOO_LARGE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
 - `attempt.operationKey` is the same in every attempt of the run and in every rerun of it. Pass it to an outside system as its idempotency key: the system then does one effect for the run and all its reruns.
-- `attempt.fencingToken` grows with every attempt. Pass it only to a store that refuses a lower token.
+- `attempt.fencingToken` grows with every attempt. Pass it only to a store that refuses a lower token. After a database failover that lost the begin of an attempt (asynchronous replication), two runs of the body can have one token: the operation key still names one operation.
+
+### When a Worker Is Lost
+
+- **By default a body does not run again when its process is lost.** With `Retry.none()`, the run ends as failed. Perennial cannot know whether the body already had its outside effect, so it repeats nothing by itself.
+- This holds for a worker that dies or is killed (a crash, a lost machine, a deploy without a drain), a body that still runs at the end of the drain, a lost child process, and a database outage that stops the worker.
+- To run again, name `PROCESS_LOSS_CODES` in the policy, and pass `attempt.operationKey` to each outside system as its idempotency key. Without such a key the effect can happen twice: ask the user before you add the codes.
+- A deploy without a drain fails the running attempts, unless their policy names the codes. Stop a worker with `SIGTERM` or `app.ops.drainWorker(workerId, { reason })`: it waits for its running bodies up to `shutdownWaitLimit` (300 s).
+- Each code, and when it comes: https://suleymanozkeskin.github.io/perennial/tasks/retry-policy/#when-a-worker-is-lost .
 
 ## Queues, priority, retention, run limits
 
@@ -458,7 +467,7 @@ Perennial sends `BEGIN` and `COMMIT`. A new run with no key is written in that t
 |------|------|------|------|
 | Yes | `send`, `start`, `sendBatch`, `startBatch` or `rerun`, with no key | `tx.now` | The run exists if and only if your transaction commits. |
 | Yes | A call with a key, or a signal | `tx.afterCommit` | Perennial applies the call after your commit. The apply can refuse it: read its answer. |
-| No, in a separate app database | Any call | `tx.afterCommit`, through the outbox table of that database | The same as in the row above. |
+| No, in a separate app database | Any call | `tx.afterCommit`, through the outbox table of that database | The same as in the row above, while the app database keeps each commit that a worker has read: use synchronous replication on it, and promote its synchronous standby. `check --live` does not read its replication settings. |
 
 - `tx.now` writes the call in that transaction: `send`, `start`, `sendBatch`, `startBatch`, `rerun`. The run exists if and only if the transaction commits.
 - `tx.afterCommit` holds the call: `sendKeyed`, `sendBatchKeyed`, `startKeyed`, `startBatchKeyed`, `signal`, `signalOrStart`, `rerunKeyed`. Perennial applies it after the commit, and the apply can refuse it.

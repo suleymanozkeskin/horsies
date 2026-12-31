@@ -64,10 +64,15 @@ export type Cap = T.Cap;
 /** When a pool closes a connection that no call takes: `IdleClose.after(wait)` or `IdleClose.NEVER`. */
 export type IdleClose = T.IdleClose;
 
-/** How much live output one attempt of a task stores: `OutputLimit.atMost(limit)` or `OutputLimit.UNLIMITED`. The limit
+/** How much live output one attempt of a task stores: `OutputLimit.atMostBytes(limit)` or `OutputLimit.UNLIMITED`. The limit
  * counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is not stored:
  * the output is cut there, and the body goes on. */
 export type OutputLimit = T.OutputLimit;
+
+/** The size limit of one stored value: an input, a result, a signal payload or a published value.
+ * `StoredValueLimit.atMostBytes(limit)` or `StoredValueLimit.LARGEST_STORABLE`. A call above the limit is refused with
+ * `VALUE_OVER_REGISTERED_LIMIT`, and a larger result ends the run with `RESULT_TOO_LARGE`. */
+export type StoredValueLimit = T.StoredValueLimit;
 
 /** Where runs wait to be claimed. `priority` 1 is the highest (1 to 100). `cap`: the most attempts and wake-ups of the
  * queue claimed or running at once (default `Cap.UNLIMITED`). */
@@ -177,6 +182,7 @@ import { HeldCall as engine_HeldCall } from "../engine/ids.ts";
 import { Cap as engine_Cap } from "../engine/definitions.ts";
 import { IdleClose as engine_IdleClose } from "../engine/definitions.ts";
 import { OutputLimit as engine_OutputLimit } from "../engine/definitions.ts";
+import { StoredValueLimit as engine_StoredValueLimit } from "../engine/definitions.ts";
 import { PlaceReuseDelay as engine_PlaceReuseDelay } from "../engine/definitions.ts";
 import { DEFAULT_QUEUE, Queue as engine_Queue } from "../engine/definitions.ts";
 import { Retention as engine_Retention } from "../engine/definitions.ts";
@@ -223,8 +229,8 @@ export const Instant: T.InstantApi = engine_Instant;
 export const ok: T.okApi = engine_ok;
 export const err: T.errApi = engine_err;
 
-/** The six `ATTEMPT_LOST_...` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`: an attempt that a process loss
- * ended and that the attempt did not cause. A retry policy names them with `on: [..., ...PROCESS_LOSS_CODES]`. */
+/** The codes of an attempt that was lost with its process and that did not cause the loss. A retry policy names them
+ * with `on: [..., ...PROCESS_LOSS_CODES]`. */
 export const PROCESS_LOSS_CODES: T.PROCESS_LOSS_CODESApi = engine_PROCESS_LOSS_CODES;
 
 /** The codes of an attempt that ran longer than its `timeout`: `TASK_TIMEOUT`, or `TASK_STUCK` when its body did not
@@ -248,6 +254,7 @@ export const HeldCall: T.HeldCallApi = engine_HeldCall;
 export const Cap: T.CapApi = engine_Cap;
 export const IdleClose: T.IdleCloseApi = engine_IdleClose;
 export const OutputLimit: T.OutputLimitApi = engine_OutputLimit;
+export const StoredValueLimit: T.StoredValueLimitApi = engine_StoredValueLimit;
 export const PlaceReuseDelay: T.PlaceReuseDelayApi = engine_PlaceReuseDelay;
 
 export const Queue: T.QueueWithDefault = Object.assign(engine_Queue, { DEFAULT: DEFAULT_QUEUE });

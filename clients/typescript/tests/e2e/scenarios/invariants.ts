@@ -500,7 +500,7 @@ export const LOSS_ATTEMPT_CODES: ReadonlySet<H.BuiltInCode | H.DeadlineCause> = 
 
 /** The end codes that a living worker recorded: it saw the child process, the seat or the body end. The next wake-up
  * writes such a code as the end of a lost inline attempt (`lost_inline_end` in
- * core/src/workflow_engine/durable/inline_step.rs), so the end reads RECOVERY although the worker lived on. A seat lease
+ * core/durable/src/durable/inline_step.rs), so the end reads RECOVERY although the worker lived on. A seat lease
  * expires when the worker no longer renews it, so ATTEMPT_LOST_SEAT_LEASE_EXPIRED is not here. */
 export const WORKER_LIVED_ON_CODES: ReadonlySet<H.BuiltInCode | H.DeadlineCause> = new Set<
   H.BuiltInCode | H.DeadlineCause
@@ -1282,6 +1282,8 @@ export function attemptCodeForWakeUp(code: H.WakeUpEndCode): H.BuiltInCode | und
   switch (code) {
     case "WORKER_LOST":
       return "ATTEMPT_LOST_WITH_WORKER";
+    case "NOT_HELD_BY_WORKER":
+      return "ATTEMPT_LOST_NOT_HELD_BY_WORKER";
     case "LOST_WITH_SHARED_CHILD_PROCESS":
       return "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS";
     case "CRASHED_ALONE_IN_FRESH_CHILD_PROCESS":

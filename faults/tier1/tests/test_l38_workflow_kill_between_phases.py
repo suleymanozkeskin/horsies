@@ -92,7 +92,7 @@ STEP_A_BASE_SLEEP_MS: Final = 3_000
 # checkout deadline and retry on the end-send schedule instead of committing phase 1. A stagger of
 # this many latencies lets the earliest end after the toxic lands commit phase 1 alone.
 STEP_A_STAGGER_LATENCIES: Final = 4
-# Core end-send waits (``core/src/worker/end_write_span.rs``): ``END_SEND_FIRST_WAIT`` doubled
+# Core end-send waits (``core/worker/src/worker/end_write_span.rs``): ``END_SEND_FIRST_WAIT`` doubled
 # per failed send. A phase-1 send that misses a window is repeated on this schedule.
 END_SEND_FIRST_WAIT_MS: Final = 500
 END_SEND_RETRIES_IN_BOUND: Final = 3

@@ -27,6 +27,7 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type TaskDefinition,
+  StoredValueLimit,
 } from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
@@ -376,7 +377,7 @@ export function program(mode: Mode): Program {
   const definitions = scenarioDefinitions({
     tasks: [quoteFeedBody, persistBody],
     workflows: [priceWatchBody, peerBody],
-    cluster: { storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES },
+    cluster: { storedValueLimit: StoredValueLimit.atMostBytes(STORED_VALUE_LIMIT_BYTES) },
   });
 
   const result: Program = {

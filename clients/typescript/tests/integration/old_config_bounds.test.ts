@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
 import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
-import { check, Definitions, defineTask, Perennial, implement, Retention, type Cluster } from "../../perennial/src/index.ts";
+import { check, Definitions, defineTask, Perennial, implement, Retention, type Cluster, StoredValueLimit } from "../../perennial/src/index.ts";
 import { ok } from "../../perennial/src/engine/results.ts";
 import { h } from "../../perennial/src/engine/schema.ts";
 import { Duration } from "../../perennial/src/engine/units.ts";
@@ -59,7 +59,7 @@ interface ClusterBound {
 }
 
 const CLUSTER_BOUNDS: readonly ClusterBound[] = [
-  { field: "cluster.storedValueLimitBytes", make: (v) => ({ storedValueLimitBytes: v }), accepted: [1024, 268_435_456], refused: [1023, 268_435_457] },
+  { field: "cluster.storedValueLimit", make: (v) => ({ storedValueLimit: StoredValueLimit.atMostBytes(v) }), accepted: [1024, 267_386_880], refused: [1023, 268_435_457] },
   { field: "cluster.repeatRecords days", make: (v) => ({ repeatRecords: Duration.days(v) }), accepted: [1, 1825], refused: [0, 1826] },
   { field: "cluster.workerSnapshots days", make: (v) => ({ workerSnapshots: Duration.days(v) }), accepted: [1, 1825], refused: [0, 1826] },
   { field: "cluster.incidentRecords days", make: (v) => ({ incidentRecords: Duration.days(v) }), accepted: [1, 1825], refused: [0, 1826] },

@@ -544,7 +544,7 @@ async def test_surface_ending_run_refuses_fail_and_resume_and_cancel_widens_poli
 
 REPOLL_SLICE: Final = timedelta(seconds=1)
 """The time between two reads of a `wait_change` that hears no notice (`DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE` of
-core/src/broker/workflow_waits.rs). It reads the run when it begins, and then at each notice or slice."""
+core/store/src/broker/workflow_waits.rs). It reads the run when it begins, and then at each notice or slice."""
 WAIT_BEGINS: Final = timedelta(milliseconds=100)
 """Engine tuning: the pause between the call of `wait_change` and the signal, so that the wait has read the run at its
 begin. A shorter pause makes more rounds in which that read finds the quarantine: such a round shows nothing and passes. It

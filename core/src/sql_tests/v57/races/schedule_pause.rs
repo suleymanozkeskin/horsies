@@ -18,15 +18,15 @@ use chrono::{DateTime, Utc};
 
 use super::harness::{count, wait_until_blocked_by, LockWait};
 use super::support::{checkout_statement, pid_in};
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::schedules::{
+use perennial_core_db::db::IsolationLevel;
+use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::schedules::{
     create_data_schedule, fire_schedule_slot_in_tx, get_schedule, pause_schedule,
     CreateDataScheduleOutcome, CreateDataScheduleRequest, FireScheduleSlotOutcome, FireSlotOutcome,
     PauseScheduleOutcome, PauseScheduleRequest, ScheduleFiringState, ScheduleTarget,
 };
-use crate::core::config::{IntervalSchedule, SchedulePattern};
-use crate::db::IsolationLevel;
-use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// The schedule of the race.
 const SCHEDULE: &str = "pause.race";
@@ -84,7 +84,7 @@ fn fired_time(outcome: &FireScheduleSlotOutcome) -> DateTime<Utc> {
 async fn a_pause_that_waits_for_a_held_fire_applies_after_it_and_the_schedule_names_that_fire_last()
 {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let schedule = minute_schedule(&fx).await;
     let _now = fx.advance_clock(Duration::from_secs(90)).await;
     let deadline = fx.core.caller_work_deadline();

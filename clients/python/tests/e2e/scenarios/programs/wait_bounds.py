@@ -10,7 +10,7 @@ text. `awaited` names the event of the first wait:
 
 Nothing comes before the test sends it or opens the gate, so only its bound can end the first wait. The second wait is for
 the same event, but the PUBLISHED_VALUE desk waits for the signal `Call`: a worker looks for the changes of other runs
-only in its recovery turn (every 30 s, `check_interval_micros` of `core/src/core/config/recovery.rs`), and that delay says
+only in its recovery turn (every 30 s, `check_interval_micros` of `core/model/src/core/config/recovery.rs`), and that delay says
 nothing about a bound.
 
 The task `tick` does nothing: the test sends it while the first waits run, because its notice starts a claim pass of the
@@ -49,7 +49,7 @@ SHORT_BOUND: Final = timedelta(seconds=3)
 """The bound of the first wait. It is above `DEFAULT_LINGER`, so on the worker of `app_<mode>` the wake-up of the desk
 with an open step ends before the bound."""
 DEFAULT_LINGER: Final = timedelta(seconds=2)
-"""The linger time of a worker that names none (`DEFAULT_WAKE_UP_LINGER_MICROS` of `core/src/core/defaults.rs`)."""
+"""The linger time of a worker that names none (`DEFAULT_WAKE_UP_LINGER_MICROS` of `core/model/src/core/defaults.rs`)."""
 LONG_LINGER: Final = timedelta(seconds=20)
 """A linger time (0 to 60 s by the configuration) that is far above the first bound and the time to the next claim."""
 FAR_BOUND: Final = timedelta(minutes=10)

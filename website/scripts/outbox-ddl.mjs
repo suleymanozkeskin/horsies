@@ -3,7 +3,7 @@
  * The app outbox SQL page of the docs, generated from the outbox install
  * statements of the core.
  *
- * Source: `core/src/broker/outbox/app_outbox_install.sql`, the DDL snapshot
+ * Source: `core/store/src/broker/outbox/app_outbox_install.sql`, the DDL snapshot
  * for the default schema `public`. The core test `the_install_sql_is_its_snapshot`
  * fails when the install statements and the snapshot differ, so the page
  * follows the core through the snapshot.
@@ -31,7 +31,7 @@ export const MAX_SNAPSHOT_BYTES = 1_000_000;
 const WEBSITE_DIRECTORY = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** The committed DDL text of the core. */
-export const SNAPSHOT_PATH = join(WEBSITE_DIRECTORY, '..', 'core/src/broker/outbox/app_outbox_install.sql');
+export const SNAPSHOT_PATH = join(WEBSITE_DIRECTORY, '..', 'core/store/src/broker/outbox/app_outbox_install.sql');
 
 /** The page that the generator writes. */
 export const PAGE_PATH = join(WEBSITE_DIRECTORY, 'src', 'content', 'docs', 'operations', 'app-outbox-ddl.md');

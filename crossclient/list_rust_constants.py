@@ -2,7 +2,9 @@
 
 Run from the repository root: `python3 crossclient/list_rust_constants.py > crossclient/bounds_core_inventory.tsv`.
 
-A row is one `const` or `static` item of non-test code whose initializer holds a number. The column `registered` is
+A row is one `const` or `static` item of non-test code whose initializer holds a number. An item behind `cfg(test)`, or behind the
+gate that also opens it to the tests of another crate (`cfg(any(test, feature = "test-support"))`), is left out, and nothing else of
+its file: a gated `mod name;` leaves out the file of the module and the files below it. The column `registered` is
 `yes` when `crossclient/bounds.toml` lists the constant as a use of a bound. This is a listing: it does not fail. The
 Rust check that fails on an unregistered bound is a later package.
 
@@ -18,18 +20,29 @@ import tomllib
 from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPOSITORY_ROOT / 'scripts'))
+
+from rust_gates import gated_places, without_places  # noqa: E402  # the folder of the module is no package
+
 # The source folders besides those of the core, which core/tests/fixtures/crates.toml names.
 OTHER_ROOTS = ('clients/rust/perennial/src', 'clients/rust/macros/src', 'clients/python/bridge/src', 'clients/typescript/bridge/src')
 CONSTANT = re.compile(r'^\s*(?:pub(?:\([a-z]+\))?\s+)?(?:const|static)\s+([A-Z][A-Z0-9_]*)\s*:\s*([^=]+?)\s*=\s*(.+?);?\s*$')
 # `scripts/gen_build_text.py` writes it: a digest is no bound, and it changes with each change of a bridge.
 BUILD_TEXT_FILE = 'build_text.rs'
 HAS_NUMBER =re.compile(r'(?<![A-Za-z_])\d')
-TEST_MARKER = re.compile(r'^\s*#\[cfg\(test\)\]')
 
 
 def is_test_file(path: Path) -> bool:
     parts = path.relative_to(REPOSITORY_ROOT).parts
     return any(part == 'tests' or part.endswith('_tests') for part in parts) or path.name.endswith('_tests.rs') or path.name in {'tests.rs', 'test_support.rs'}
+
+
+def files_of_a_module(parent: Path, module: str) -> tuple[Path, ...]:
+    """The file and the folder that `mod <module>;` of the file `parent` can name; `module` is a name or a `path` text."""
+    if module.endswith('.rs'):
+        return (parent.parent / module,)
+    folder = parent.parent if parent.stem in {'lib', 'main', 'mod'} else parent.with_suffix('')
+    return (folder / f'{module}.rs', folder / module)
 
 
 def roots() -> tuple[str, ...]:
@@ -46,13 +59,22 @@ def main() -> int:
     registered = registered_uses()
     rows: list[tuple[str, str, str, str, str]] = []
     for root in roots():
+        texts: dict[Path, str] = {}
+        of_tests: set[Path] = set()
         for path in sorted((REPOSITORY_ROOT / root).rglob('*.rs')):
             if is_test_file(path) or path.name == BUILD_TEXT_FILE:
                 continue
+            source = path.read_text(encoding='utf-8')
+            gated = gated_places(source)
+            texts[path] = without_places(source, gated)
+            for place in gated:
+                if place.module_file is not None:
+                    of_tests.update(files_of_a_module(path, place.module_file))
+        for path, text in texts.items():
+            if path in of_tests or not of_tests.isdisjoint(path.parents):
+                continue
             relative = path.relative_to(REPOSITORY_ROOT).as_posix()
-            for line in path.read_text(encoding='utf-8').splitlines():
-                if TEST_MARKER.match(line):
-                    break
+            for line in text.splitlines():
                 match = CONSTANT.match(line)
                 if match is None or not HAS_NUMBER.search(match.group(3)):
                     continue

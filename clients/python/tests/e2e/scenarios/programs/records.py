@@ -49,7 +49,7 @@ from tests.e2e.scenarios.programs.common import (
 )
 
 STORED_VALUE_LIMIT_BYTES: Final = 64 * 1024
-"""The registered limit of the scenario. The setting allows 1 KiB to 256 MiB; 64 KiB is far above every record of the
+"""The registered limit of the scenario. The setting allows 1 KiB to 255 MiB; 64 KiB is far above every record of the
 scenario (about 2 KiB) and small enough that a value near the limit is a few tens of KiB."""
 NEAR_LIMIT_MARGIN_BYTES: Final = 1024
 """The catalog entry: the near-limit value is the limit minus 1 KiB."""
@@ -425,7 +425,7 @@ def program() -> Program:
     definitions = perennial.Definitions(
         tasks=(*steps, text_length, inflate_text),
         workflows=(echo_all, reject_flow, blob_session, customer_import, blob_relay),
-        cluster=perennial.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
+        cluster=perennial.Cluster(stored_value_limit=perennial.StoredValueLimit.at_most_bytes(STORED_VALUE_LIMIT_BYTES)),
     )
     return Program(
         definitions=definitions, customer_import=customer_import, blob_relay=blob_relay, echo_all=echo_all,

@@ -13,25 +13,30 @@ use futures::future::join_all;
 use futures::FutureExt;
 
 use super::*;
-use crate::broker::migrations::install_lock_key;
-use crate::broker::registries::ClusterSettingsDeclaration;
-use crate::broker::PoolProfile;
 use crate::client::SchedulerSettings;
 use crate::client::{
     CallGiveUp, ClientConfig, ClientConfigData, ConnectInputs, Connected, HostLoopOnThread,
     LogFormat, MetricsEndpoint, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
-use crate::core::config::app_databases::AppDatabases;
-use crate::core::history::rerun::caller::OwedAtCommit;
-use crate::core::history::rerun::{CallerCommit, CallerResult, CallerStatement, SqlStateOf};
-use crate::core::PostgresConfig;
-use crate::host::{with_host_callback_mark, AppCode, AppCodeParts, WorkflowCode};
-use crate::operations::{sealed, CallCopy, CallMode, CallOrigin, LostReplyRepair, OperationFuture};
-use crate::refusal::WhyUnknown;
-use crate::refusal::{Failure, RefusalCode, RefusalKind, SubjectTarget};
-use crate::test_support::TestDatabase;
-use crate::worker::executor::child_host::ChildStartHook;
-use crate::worker::from_manifest::{AppCodec, AppDefinitions};
+use perennial_core_durable::host::{with_host_callback_mark, AppCode, AppCodeParts, WorkflowCode};
+use perennial_core_model::core::child_start::ChildStartHook;
+use perennial_core_model::core::config::app_databases::AppDatabases;
+use perennial_core_model::core::declarations::ClusterSettingsDeclaration;
+use perennial_core_model::core::declarations::{AppCodec, AppDefinitions};
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::core::sql_state::SqlStateOf;
+use perennial_core_model::core::PostgresConfig;
+use perennial_core_model::refusal::WhyUnknown;
+use perennial_core_model::refusal::{Failure, RefusalCode, RefusalKind, SubjectTarget};
+use perennial_core_operations::operations::{
+    CallCopy, CallMode, CallOrigin, LostReplyRepair, OperationFuture,
+};
+use perennial_core_store::broker::migrations::expected_schema_version;
+use perennial_core_store::broker::migrations::install_lock_key;
+use perennial_core_store::broker::PoolProfile;
+use perennial_core_store::history::rerun::caller::OwedAtCommit;
+use perennial_core_store::history::rerun::{CallerCommit, CallerResult, CallerStatement};
+use perennial_core_store::test_support::TestDatabase;
 
 /// The refusals that the test operations may answer: the refusals of a
 /// connect, and the refusal of turned-off sends and starts.
@@ -52,7 +57,7 @@ pub(crate) fn small_config(url: &str) -> PostgresConfig {
     let mut config = PostgresConfig::from_database_url(url);
     config.pool_size = 4;
     config.max_overflow = 0;
-    config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(5);
+    config.pool_timeout = perennial_core_model::manifest::WholeMicroseconds::from_secs(5);
     config
 }
 
@@ -65,22 +70,26 @@ pub(crate) fn empty_definitions() -> AppDefinitions {
         tasks: Vec::new(),
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
-            stored_value_limit: 8_388_608,
+            stored_value_limit:
+                perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(
+                    8_388_608,
+                ),
             cluster_cap: None,
             worker_snapshot_days: 7,
             incident_record_days: 30,
             request_record_days: 1,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }
 
 pub(crate) fn app_code() -> AppCode {
     AppCode::new(AppCodeParts {
-        tasks: crate::core::TaskRegistry::new(),
+        tasks: perennial_core_model::core::TaskRegistry::new(),
         database_steps: BTreeMap::new(),
         workflows: WorkflowCode::new(),
         value_types: BTreeMap::new(),
@@ -141,7 +150,7 @@ fn checked_with_telemetry(
 ) -> CheckedClient {
     let data = ClientConfigData {
         database: crate::client::DatabaseSettings::with_defaults(
-            crate::manifest::core_database_url(&config.database_url),
+            perennial_core_model::manifest::core_database_url(&config.database_url),
         ),
         app_databases: BTreeMap::new(),
         // The check builds the worker of the settings; this test helper
@@ -155,7 +164,7 @@ fn checked_with_telemetry(
         },
         codec: AppCodec::PlainValues,
         sends_and_starts: sends,
-        process_exit: crate::process_exit::ProcessExit::default(),
+        process_exit: perennial_core_model::process_exit::ProcessExit::default(),
         give_up_after,
         sites: crate::client::ConfigSites::not_captured(),
     };
@@ -172,7 +181,7 @@ fn checked_with_telemetry(
 /// The test installs a span sink, which is one for the whole process, so it runs in its own.
 mod span_sink_tests {
     use super::*;
-    use crate::test_support::own_process::OwnProcess;
+    use perennial_core_db::db_test_support::own_process::OwnProcess;
 
     const OWN_PROCESS: OwnProcess =
         OwnProcess::of_module("client::client_core::tests::span_sink_tests", "sc_");
@@ -187,8 +196,11 @@ mod span_sink_tests {
         if !OWN_PROCESS.runs_here() {
             return;
         }
-        let _captured = crate::telemetry::hierarchy::capture_into();
-        assert_eq!(crate::telemetry::hierarchy::installed_endpoint(), None);
+        let _captured = perennial_core_telemetry::telemetry::hierarchy::capture_into();
+        assert_eq!(
+            perennial_core_telemetry::telemetry::hierarchy::installed_endpoint(),
+            None
+        );
         let endpoint =
             crate::client::OtlpEndpointText::new("http://127.0.0.1:1/v1/traces".to_owned())
                 .expect("an endpoint");
@@ -201,7 +213,7 @@ mod span_sink_tests {
             OtlpEndpoint::Endpoint(endpoint.clone()),
         ));
         assert_eq!(
-            crate::telemetry::hierarchy::installed_endpoint().as_deref(),
+            perennial_core_telemetry::telemetry::hierarchy::installed_endpoint().as_deref(),
             Some(endpoint.as_str())
         );
         let _closed = client.close().await;
@@ -224,7 +236,7 @@ macro_rules! probe_operation {
         #[derive(Clone)]
         struct $name;
 
-        impl sealed::Sealed for $name {}
+        impl perennial_core_model::core::operation_form::sealed::Sealed for $name {}
 
         impl CoreOperation for $name {
             const CALL: CallName = $call;
@@ -260,7 +272,7 @@ probe_operation!(ProbeRerun, CallName::Rerun);
 #[derive(Clone)]
 struct ProbeStatement;
 
-impl sealed::Sealed for ProbeStatement {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for ProbeStatement {}
 
 impl CoreOperation for ProbeStatement {
     const CALL: CallName = CallName::Wait;
@@ -280,7 +292,7 @@ impl CoreOperation for ProbeStatement {
             let pools = on.open_pools().expect("the pools of the client are open");
             let _connection = pools
                 .main()
-                .checkout(crate::db::CheckoutClass::Batch)
+                .checkout(perennial_core_db::db::CheckoutClass::Batch)
                 .await
                 .expect("the schema check of the call met the full pool first");
             Ok(())
@@ -293,7 +305,7 @@ macro_rules! probe_caller_operation {
         /// A call in the caller's transaction that answers nothing.
         struct $name;
 
-        impl sealed::Sealed for $name {}
+        impl perennial_core_model::core::operation_form::sealed::Sealed for $name {}
 
         impl CallerOperation for $name {
             const CALL: CallName = $call;
@@ -351,7 +363,7 @@ impl CallerTransaction for NoStatements {
 #[derive(Clone)]
 struct WaitsForClose;
 
-impl sealed::Sealed for WaitsForClose {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for WaitsForClose {}
 
 impl CoreOperation for WaitsForClose {
     const CALL: CallName = CallName::Wait;
@@ -383,7 +395,7 @@ struct SlowWrite {
     ended: Arc<AtomicBool>,
 }
 
-impl sealed::Sealed for SlowWrite {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for SlowWrite {}
 
 impl CoreOperation for SlowWrite {
     const CALL: CallName = CallName::Send;
@@ -416,7 +428,7 @@ where
 {
     match AssertUnwindSafe(call).catch_unwind().await {
         Ok(_answered) => None,
-        Err(payload) => Some(crate::refusal::defect_of_panic(
+        Err(payload) => Some(perennial_core_model::refusal::defect_of_panic(
             payload,
             DefectSubject::Component(CoreComponent::ClientHandle),
         )),
@@ -497,7 +509,7 @@ async fn until(what: &str, mut reached: impl FnMut() -> bool) {
 
 #[tokio::test]
 async fn a_first_call_connects_and_a_later_call_runs_on_the_same_connection() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let client = client_on(database.url());
     assert!(is_not_connected(&client));
 
@@ -515,7 +527,7 @@ async fn a_first_call_connects_and_a_later_call_runs_on_the_same_connection() {
 
 #[tokio::test]
 async fn fifty_concurrent_first_calls_run_one_connect() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let client = Arc::new(client_on(database.url()));
 
     let answers = join_all((0..50).map(|_| {
@@ -539,7 +551,7 @@ async fn fifty_concurrent_first_calls_run_one_connect() {
 
 #[tokio::test]
 async fn a_first_caller_that_drops_its_future_does_not_stop_the_connect() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let holder = InstallLockHolder::take(&database).await;
     let client = Arc::new(client_on(database.url()));
 
@@ -561,10 +573,10 @@ async fn a_first_caller_that_drops_its_future_does_not_stop_the_connect() {
 
 #[tokio::test]
 async fn every_waiter_of_a_failed_attempt_answers_its_refusal_and_the_next_call_connects_again() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let holder = InstallLockHolder::take(&database).await;
     let mut config = small_config(database.url());
-    config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(1);
+    config.pool_timeout = perennial_core_model::manifest::WholeMicroseconds::from_secs(1);
     let client = Arc::new(ClientCore::create(checked_on(
         config,
         SendsAndStarts::Allowed,
@@ -595,7 +607,7 @@ async fn every_waiter_of_a_failed_attempt_answers_its_refusal_and_the_next_call_
 /// when the row is right again.
 #[tokio::test]
 async fn a_connect_that_panicked_is_not_kept() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     database
         .client()
         .batch_execute(
@@ -638,7 +650,7 @@ async fn a_connect_that_panicked_is_not_kept() {
 #[tokio::test]
 async fn a_call_with_its_own_bound_shorter_than_the_connect_answers_pool_wait_timed_out_at_its_bound(
 ) {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let holder = InstallLockHolder::take(&database).await;
     let client = client_on(database.url());
 
@@ -690,7 +702,7 @@ async fn an_app_on_an_empty_database_is_refused_as_a_missing_schema_and_writes_n
 
 #[tokio::test]
 async fn an_app_on_a_database_of_another_family_is_refused() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     database
         .client()
         .execute(
@@ -713,15 +725,15 @@ async fn an_app_on_a_database_of_another_family_is_refused() {
 
 #[tokio::test]
 async fn an_app_on_a_newer_chain_is_refused_through_a_call() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     database
         .client()
         .execute(
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (2, 'a later version', now(), '\\x00'::bytea, 0, 2)",
-            &[],
+             VALUES ($1, 'a later version', now(), '\\x00'::bytea, 0, $1)",
+            &[&(expected_schema_version() + 1)],
         )
         .await
         .expect("record a later version of the chain");
@@ -748,7 +760,7 @@ fn connected_of(client: &ClientCore) -> Arc<Connected> {
 /// numbers, and it stays.
 #[tokio::test]
 async fn a_breaking_migration_after_the_connect_refuses_the_app_after_the_interval() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let client = client_on(database.url());
     client
         .run(ProbeWait, CallForm::Async)
@@ -760,8 +772,8 @@ async fn a_breaking_migration_after_the_connect_refuses_the_app_after_the_interv
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (2, 'breaking', now(), '\\x00'::bytea, 0, 2)",
-            &[],
+             VALUES ($1, 'breaking', now(), '\\x00'::bytea, 0, $1)",
+            &[&(expected_schema_version() + 1)],
         )
         .await
         .expect("record a breaking version after the connect");
@@ -771,7 +783,8 @@ async fn a_breaking_migration_after_the_connect_refuses_the_app_after_the_interv
         .await
         .expect("inside the interval the app makes no read and goes on");
 
-    connected_of(&client).age_schema_check(crate::client::connected::SCHEMA_CHECK_INTERVAL);
+    connected_of(&client)
+        .age_schema_check(perennial_core_store::broker::connected::SCHEMA_CHECK_INTERVAL);
     let refused = client
         .run(ProbeWait, CallForm::Async)
         .await
@@ -779,10 +792,10 @@ async fn a_breaking_migration_after_the_connect_refuses_the_app_after_the_interv
     assert_eq!(refused.code(), RefusalCode::DatabaseSchemaNewerThanClient);
     assert_eq!(
         refused.subject.target,
-        SubjectTarget::SchemaVersions(crate::refusal::SchemaVersions {
-            found: 2,
-            build: 1,
-            oldest_served: Some(2),
+        SubjectTarget::SchemaVersions(perennial_core_model::refusal::SchemaVersions {
+            found: 3,
+            build: 2,
+            oldest_served: Some(3),
         })
     );
     let again = client
@@ -805,7 +818,7 @@ async fn client_of_one_connection_with_a_due_check(url: &str) -> ClientCore {
     let mut config = small_config(url);
     config.pool_size = 1;
     config.pool_timeout =
-        crate::manifest::WholeMicroseconds::from_secs(SHORT_ACQUIRE_TIMEOUT_SECONDS);
+        perennial_core_model::manifest::WholeMicroseconds::from_secs(SHORT_ACQUIRE_TIMEOUT_SECONDS);
     let client = ClientCore::create(checked_giving_up_after(
         config,
         SendsAndStarts::Allowed,
@@ -817,17 +830,18 @@ async fn client_of_one_connection_with_a_due_check(url: &str) -> ClientCore {
         .run(ProbeWait, CallForm::Async)
         .await
         .expect("the client connects");
-    connected_of(&client).age_schema_check(crate::client::connected::SCHEMA_CHECK_INTERVAL);
+    connected_of(&client)
+        .age_schema_check(perennial_core_store::broker::connected::SCHEMA_CHECK_INTERVAL);
     client
 }
 
 /// The one connection of the pool of `client`.
-async fn only_connection_of(client: &ClientCore) -> crate::db::PooledConnection {
+async fn only_connection_of(client: &ClientCore) -> perennial_core_db::db::PooledConnection {
     connected_of(client)
         .open_pools()
         .expect("the pools of the client are open")
         .main()
-        .checkout(crate::db::CheckoutClass::Batch)
+        .checkout(perennial_core_db::db::CheckoutClass::Batch)
         .await
         .expect("the one connection of the pool")
 }
@@ -837,7 +851,7 @@ async fn only_connection_of(client: &ClientCore) -> crate::db::PooledConnection 
 /// free connection the next call goes on.
 #[tokio::test]
 async fn a_call_with_a_due_schema_read_waits_one_time_for_a_connection() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let client = client_of_one_connection_with_a_due_check(database.url()).await;
     let held = only_connection_of(&client).await;
 
@@ -865,10 +879,10 @@ async fn a_call_with_a_due_schema_read_waits_one_time_for_a_connection() {
 /// call waits one time too.
 #[tokio::test]
 async fn a_replay_test_with_a_due_schema_read_waits_one_time_for_a_connection() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let client = client_of_one_connection_with_a_due_check(database.url()).await;
     let held = only_connection_of(&client).await;
-    let operation = crate::operations::ops::replay_test::ReplayTest::new(
+    let operation = crate::live_check::replay_test::ReplayTest::new(
         Arc::new(app_code()),
         Arc::new(empty_definitions()),
         10,
@@ -894,7 +908,7 @@ async fn a_replay_test_with_a_due_schema_read_waits_one_time_for_a_connection() 
 /// A migration that every build serves does not stop the app.
 #[tokio::test]
 async fn a_compatible_migration_after_the_connect_does_not_stop_the_app() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let client = client_on(database.url());
     client
         .run(ProbeWait, CallForm::Async)
@@ -906,13 +920,14 @@ async fn a_compatible_migration_after_the_connect_does_not_stop_the_app() {
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (2, 'compatible', now(), '\\x00'::bytea, 0, 1)",
-            &[],
+             VALUES ($1, 'compatible', now(), '\\x00'::bytea, 0, 1)",
+            &[&(expected_schema_version() + 1)],
         )
         .await
         .expect("record a compatible version after the connect");
 
-    connected_of(&client).age_schema_check(crate::client::connected::SCHEMA_CHECK_INTERVAL);
+    connected_of(&client)
+        .age_schema_check(perennial_core_store::broker::connected::SCHEMA_CHECK_INTERVAL);
     client
         .run(ProbeWait, CallForm::Async)
         .await
@@ -925,15 +940,15 @@ async fn a_compatible_migration_after_the_connect_does_not_stop_the_app() {
 /// compatible minimum is admitted at the connect.
 #[tokio::test]
 async fn an_app_connects_to_a_compatible_newer_chain() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     database
         .client()
         .execute(
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (2, 'compatible', now(), '\\x00'::bytea, 0, 1)",
-            &[],
+             VALUES ($1, 'compatible', now(), '\\x00'::bytea, 0, 1)",
+            &[&(expected_schema_version() + 1)],
         )
         .await
         .expect("record a compatible later version");
@@ -952,7 +967,7 @@ async fn an_app_connects_to_a_compatible_newer_chain() {
 #[tokio::test]
 async fn a_close_of_a_client_that_never_connected_opens_nothing_and_a_second_close_answers_already_closed(
 ) {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let client = client_on(database.url());
 
     assert_eq!(client.close().await, CloseOutcome::NeverConnected);
@@ -963,7 +978,7 @@ async fn a_close_of_a_client_that_never_connected_opens_nothing_and_a_second_clo
 
 #[tokio::test]
 async fn a_call_after_close_is_the_client_used_after_close_defect() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let client = client_on(database.url());
     let _closed = client.close().await;
 
@@ -978,7 +993,7 @@ async fn a_call_after_close_is_the_client_used_after_close_defect() {
 
 #[tokio::test]
 async fn a_close_of_a_connected_client_closes_its_pools_and_answers_closed() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let client = client_on(database.url());
     client
         .run(ProbeWait, CallForm::Async)
@@ -1006,7 +1021,7 @@ async fn a_close_of_a_connected_client_closes_its_pools_and_answers_closed() {
 
 #[tokio::test]
 async fn a_write_in_flight_ends_before_the_pools_close() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let client = Arc::new(client_on(database.url()));
     client
         .run(ProbeWait, CallForm::Async)
@@ -1042,7 +1057,7 @@ async fn a_write_in_flight_ends_before_the_pools_close() {
 
 #[tokio::test]
 async fn a_wait_in_flight_at_close_ends_with_the_client_closed_during_call_defect() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let client = Arc::new(client_on(database.url()));
     client
         .run(ProbeWait, CallForm::Async)
@@ -1070,7 +1085,7 @@ async fn a_wait_in_flight_at_close_ends_with_the_client_closed_during_call_defec
 #[tokio::test]
 async fn a_close_during_a_connect_stops_it_leaves_no_connection_and_ends_the_waiting_call_with_the_defect(
 ) {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let holder = InstallLockHolder::take(&database).await;
     let before = other_backends(&database).await;
     let client = Arc::new(client_on(database.url()));
@@ -1115,7 +1130,7 @@ async fn a_close_during_a_connect_stops_it_leaves_no_connection_and_ends_the_wai
 
 #[tokio::test]
 async fn a_blocking_call_where_the_host_loop_runs_is_a_defect_before_any_connect() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let client = client_on(database.url());
 
     let defect = defect_of(client.run(ProbeWait, CallForm::Blocking(HostLoopOnThread::LoopRuns)))
@@ -1133,7 +1148,7 @@ async fn a_blocking_call_where_the_host_loop_runs_is_a_defect_before_any_connect
 
 #[tokio::test]
 async fn a_blocking_call_on_the_own_runtime_of_a_client_runs_where_a_runtime_is_current() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let client = client_on(database.url());
 
     let answer = client
@@ -1147,7 +1162,7 @@ async fn a_blocking_call_on_the_own_runtime_of_a_client_runs_where_a_runtime_is_
 
 #[tokio::test]
 async fn a_call_inside_a_host_callback_is_a_defect_before_any_connect() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let client = client_on(database.url());
 
     let panicked = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -1155,7 +1170,7 @@ async fn a_call_inside_a_host_callback_is_a_defect_before_any_connect() {
     }));
 
     let payload = panicked.expect_err("the guard raises on the first poll");
-    let defect = crate::refusal::defect_of_panic(
+    let defect = perennial_core_model::refusal::defect_of_panic(
         payload,
         DefectSubject::Component(CoreComponent::ClientHandle),
     );
@@ -1194,7 +1209,7 @@ macro_rules! turned_off_through_run_caller {
 
 #[tokio::test]
 async fn each_creating_call_is_refused_through_run_when_sends_and_starts_are_turned_off() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let client = ClientCore::create(checked_on(
         small_config(database.url()),
         SendsAndStarts::TurnedOff,
@@ -1247,7 +1262,7 @@ fn an_attempt_of_a_client_that_turned_off_sends_and_starts_is_refused_a_creating
 
 #[tokio::test]
 async fn each_creating_call_is_refused_through_run_caller_before_any_connect() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let client = ClientCore::create(checked_on(
         small_config(database.url()),
         SendsAndStarts::TurnedOff,
@@ -1278,7 +1293,7 @@ async fn each_creating_call_is_refused_through_run_caller_before_any_connect() {
 async fn a_run_gives_its_operation_the_first_copy_of_a_call_of_the_app() {
     #[derive(Clone)]
     struct ReadsMode;
-    impl sealed::Sealed for ReadsMode {}
+    impl perennial_core_model::core::operation_form::sealed::Sealed for ReadsMode {}
     impl CoreOperation for ReadsMode {
         const CALL: CallName = CallName::Wait;
         const REFUSALS: &'static [RefusalCode] = CONNECT_REFUSALS;
@@ -1297,7 +1312,7 @@ async fn a_run_gives_its_operation_the_first_copy_of_a_call_of_the_app() {
             Box::pin(async move { Ok((mode.origin, mode.copy)) })
         }
     }
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let client = client_on(database.url());
 
     let (origin, copy) = client.run(ReadsMode, CallForm::Async).await.expect("runs");
@@ -1311,7 +1326,7 @@ async fn a_run_gives_its_operation_the_first_copy_of_a_call_of_the_app() {
 // ---- The notice handlers ----
 
 fn worker_choice() -> CheckedWorker {
-    use crate::worker_manifest::tests::{manifest, named, parsed};
+    use perennial_core_model::model_test_support::worker_manifests::{manifest, named, parsed};
     let profile = serde_json::json!({
         "shared_async": {"kind": "NO_CHILDREN"},
         "isolated": {"kind": "NO_CHILDREN"},
@@ -1343,7 +1358,7 @@ fn names_of(handlers: &EventHandlers) -> Vec<String> {
 
 #[tokio::test]
 async fn a_notice_handler_on_a_client_with_no_worker_is_the_no_worker_defect() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let client = client_on(database.url());
 
     let defect = defect_of(async { client.register_notice_handler(|_set| Ok(())) })
@@ -1356,14 +1371,16 @@ async fn a_notice_handler_on_a_client_with_no_worker_is_the_no_worker_defect() {
 
 #[tokio::test]
 async fn a_notice_handler_after_serve_took_the_handlers_is_the_after_serve_started_defect() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let client = ClientCore::create(checked_on(
         small_config(database.url()),
         SendsAndStarts::Allowed,
         worker_choice(),
     ));
     let registered = client.register_notice_handler(|set| {
-        set.add_blocking::<crate::events::FeedNotice>("first".to_owned(), |_event| Ok(()))
+        set.add_blocking::<perennial_core_model::events::FeedNotice>("first".to_owned(), |_event| {
+            Ok(())
+        })
     });
     assert_eq!(registered, Ok(()));
     assert_eq!(names_of(&client.handlers_of_served_worker()), ["first"]);
@@ -1387,7 +1404,9 @@ async fn each_serve_of_a_client_gives_its_worker_the_same_notice_handlers() {
         worker_choice(),
     ));
     let registered = client.register_notice_handler(|set| {
-        set.add_blocking::<crate::events::FeedNotice>("audit".to_owned(), |_event| Ok(()))
+        set.add_blocking::<perennial_core_model::events::FeedNotice>("audit".to_owned(), |_event| {
+            Ok(())
+        })
     });
     assert_eq!(registered, Ok(()));
 
@@ -1400,7 +1419,7 @@ async fn each_serve_of_a_client_gives_its_worker_the_same_notice_handlers() {
 
 #[tokio::test]
 async fn the_notice_handler_past_the_most_that_an_app_takes_is_the_limit_defect() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let client = ClientCore::create(checked_on(
         small_config(database.url()),
         SendsAndStarts::Allowed,
@@ -1408,9 +1427,10 @@ async fn the_notice_handler_past_the_most_that_an_app_takes_is_the_limit_defect(
     ));
     for position in 0..MAX_EVENT_HANDLERS {
         let registered = client.register_notice_handler(|set| {
-            set.add_blocking::<crate::events::FeedNotice>(format!("handler_{position}"), |_event| {
-                Ok(())
-            })
+            set.add_blocking::<perennial_core_model::events::FeedNotice>(
+                format!("handler_{position}"),
+                |_event| Ok(()),
+            )
         });
         assert_eq!(registered, Ok(()));
     }
@@ -1427,14 +1447,16 @@ async fn the_notice_handler_past_the_most_that_an_app_takes_is_the_limit_defect(
 
 #[tokio::test]
 async fn a_refused_notice_handler_registers_nothing_and_a_repeated_name_is_refused() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let client = ClientCore::create(checked_on(
         small_config(database.url()),
         SendsAndStarts::Allowed,
         worker_choice(),
     ));
     let add = |set: &mut EventHandlerSet| {
-        set.add_blocking::<crate::events::FeedNotice>("same".to_owned(), |_event| Ok(()))
+        set.add_blocking::<perennial_core_model::events::FeedNotice>("same".to_owned(), |_event| {
+            Ok(())
+        })
     };
     assert_eq!(client.register_notice_handler(add), Ok(()));
 
@@ -1505,15 +1527,15 @@ async fn a_refused_call_whose_abort_statement_gets_no_server_answer_raises_the_n
     assert_eq!(defect.subject, DefectSubject::Call(CallName::Send));
     assert_eq!(
         defect.cause,
-        crate::refusal::DefectCause::CallerTransactionNotAborted {
-            cause: crate::refusal::AbortNotConfirmed::NoServerAnswer
+        perennial_core_model::refusal::DefectCause::CallerTransactionNotAborted {
+            cause: perennial_core_model::refusal::AbortNotConfirmed::NoServerAnswer
         }
     );
 }
 
 #[tokio::test]
 async fn an_answered_call_in_the_callers_transaction_leaves_the_transaction_alone() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let client = client_on(database.url());
     let mut caller = RecordsStatements::default();
     client
@@ -1529,7 +1551,7 @@ async fn an_answered_call_in_the_callers_transaction_leaves_the_transaction_alon
 /// connected value that it ran on.
 struct OutboxProbe;
 
-impl sealed::Sealed for OutboxProbe {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for OutboxProbe {}
 
 impl CallerOperation for OutboxProbe {
     const CALL: CallName = CallName::Send;
@@ -1561,9 +1583,11 @@ async fn every_outbox_call_of_a_client_runs_on_its_one_detached_value() {
     let detached = client.calls().detached_connected();
     let expected = Arc::as_ptr(&detached) as usize;
 
-    let held_before = crate::test_support::allocator::held_bytes_of_this_thread();
+    let held_before =
+        perennial_core_model::model_test_support::allocator::held_bytes_of_this_thread();
     let again = client.calls().detached_connected();
-    let held_after = crate::test_support::allocator::held_bytes_of_this_thread();
+    let held_after =
+        perennial_core_model::model_test_support::allocator::held_bytes_of_this_thread();
     assert!(Arc::ptr_eq(&detached, &again));
     assert_eq!(held_after - held_before, 0, "a later call builds no value");
 
@@ -1581,11 +1605,11 @@ async fn every_outbox_call_of_a_client_runs_on_its_one_detached_value() {
 
 #[tokio::test]
 async fn a_call_of_the_app_retries_a_transient_fault_inside_give_up_after() {
-    use crate::operations::repair::tests::{FaultScript, Step};
-    let database = TestDatabase::create().await;
+    use perennial_core_durable::durable::operation_tests::repair::{FaultScript, Step};
+    let database = perennial_core_store::test_support::installed_database().await;
     let script = FaultScript::new(
         vec![Step::TransientBeforeWrite],
-        crate::operations::repair::tests::record(),
+        perennial_core_durable::durable::operation_tests::repair::record(),
     );
     let client = ClientCore::create_with(
         checked_on(
@@ -1640,9 +1664,9 @@ fn client_of_an_unreachable_server(app_bound: crate::client::GiveUpAfter) -> Cli
 #[tokio::test]
 async fn a_repeat_whose_connect_is_refused_until_give_up_after_answers_that_its_lost_call_is_unknown(
 ) {
-    use crate::core::history::enqueue::{PrepareSendConfig, TaskSendItem};
-    use crate::operations::repeat::Repeat;
-    use crate::operations::sends::task_send::SendTask;
+    use perennial_core_operations::operations::repeat::Repeat;
+    use perennial_core_operations::operations::sends::task_send::SendTask;
+    use perennial_core_store::history::enqueue::{PrepareSendConfig, TaskSendItem};
     let item = TaskSendItem::new("plain_task", 1, b"{}".to_vec());
     let send = SendTask::prepare(&item, &PrepareSendConfig::default()).expect("a valid send");
     let LostReplyRepair::Repeat(lost) = send.lost_reply() else {
@@ -1716,7 +1740,7 @@ async fn a_call_with_its_own_give_up_after_longer_than_the_app_bound_keeps_tryin
 async fn a_replay_test_on_a_database_that_was_never_installed_reports_no_run() {
     let database = TestDatabase::create_empty().await;
     let client = client_on(database.url());
-    let operation = crate::operations::ops::replay_test::ReplayTest::new(
+    let operation = crate::live_check::replay_test::ReplayTest::new(
         Arc::new(app_code()),
         Arc::new(empty_definitions()),
         10,

@@ -15,23 +15,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
-use crate::broker::client_family::ClientFamily;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::{main_pool_plan, open_pools_for_test_url};
-use crate::broker::registries::ClusterSettingsDeclaration;
-use crate::broker::PoolProfile;
 use crate::check::CheckedClient;
-use crate::client::config::CheckedWorker;
 use crate::client::SchedulerSettings;
-use crate::core::config::app_databases::AppDatabases;
-use crate::core::value_codec::NoValueCodec;
-use crate::core::{PostgresConfig, PostgresConfigError};
-use crate::db::{PoolRole, PoolSizingError};
-use crate::host::{AppCode, AppCodeParts, WorkflowCode};
-use crate::refusal::NameKind;
-use crate::refusal::RefusalKind;
-use crate::worker::executor::child_host::ChildStartHook;
-use crate::worker::from_manifest::{AppCodec, AppDefinitions};
+use perennial_core_db::db::{PoolRole, PoolSizingError};
+use perennial_core_durable::host::{AppCode, AppCodeParts, WorkflowCode};
+use perennial_core_model::core::child_start::ChildStartHook;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::config::app_databases::AppDatabases;
+use perennial_core_model::core::declarations::ClusterSettingsDeclaration;
+use perennial_core_model::core::declarations::{AppCodec, AppDefinitions};
+use perennial_core_model::core::value_codec::NoValueCodec;
+use perennial_core_model::core::{PostgresConfig, PostgresConfigError};
+use perennial_core_model::refusal::NameKind;
+use perennial_core_model::refusal::RefusalKind;
+use perennial_core_operations::client_calls::config::CheckedWorker;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::pools::{main_pool_plan, open_pools_for_test_url};
+use perennial_core_store::broker::PoolProfile;
 
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
@@ -149,7 +149,7 @@ fn a_url_that_the_statement_layer_refuses_is_refused_with_its_pool_role() {
 #[test]
 fn a_session_url_that_the_statement_layer_refuses_is_refused_with_the_session_role() {
     let mut config = url("postgresql://u@h/d");
-    config.session_database = crate::core::config::SessionDatabase::Separate {
+    config.session_database = perennial_core_model::core::config::SessionDatabase::Separate {
         url: "postgresql://u@h:notaport/d".to_owned(),
     };
     let refused =
@@ -230,7 +230,7 @@ fn a_wake_up_child_scope_has_no_listener_and_its_pools_open() {
 
 #[tokio::test]
 async fn a_client_scope_has_its_listener_its_pools_and_its_token() {
-    let url = crate::test_support::migrated_database_url().await;
+    let url = perennial_core_store::test_support::migrated_database_url().await;
     let connected = Connected::for_test_url(&url).await;
     assert!(matches!(connected.listener(), ListenerAccess::Listener(_)));
     assert!(connected.open_pools().is_ok());
@@ -256,15 +256,19 @@ fn empty_definitions() -> AppDefinitions {
         tasks: Vec::new(),
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
-            stored_value_limit: 8_388_608,
+            stored_value_limit:
+                perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(
+                    8_388_608,
+                ),
             cluster_cap: None,
             worker_snapshot_days: 7,
             incident_record_days: 30,
             request_record_days: 1,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }
@@ -272,7 +276,7 @@ fn empty_definitions() -> AppDefinitions {
 fn config_data(sends_and_starts: SendsAndStarts) -> ClientConfigData {
     ClientConfigData {
         database: crate::client::DatabaseSettings::with_defaults(
-            crate::manifest::core_database_url("postgresql://u@h/d"),
+            perennial_core_model::manifest::core_database_url("postgresql://u@h/d"),
         ),
         app_databases: BTreeMap::new(),
         worker: WorkerChoice::NoWorker,
@@ -284,7 +288,7 @@ fn config_data(sends_and_starts: SendsAndStarts) -> ClientConfigData {
         },
         codec: AppCodec::PlainValues,
         sends_and_starts,
-        process_exit: crate::process_exit::ProcessExit::default(),
+        process_exit: perennial_core_model::process_exit::ProcessExit::default(),
         give_up_after: crate::client::GiveUpAfter::default(),
         sites: crate::client::ConfigSites::not_captured(),
     }
@@ -302,7 +306,7 @@ fn checked_inputs_give_back_the_config_the_family_and_the_code() {
         CheckedWorker::NoWorker,
     );
     let code = AppCode::new(AppCodeParts {
-        tasks: crate::core::TaskRegistry::new(),
+        tasks: perennial_core_model::core::TaskRegistry::new(),
         database_steps: BTreeMap::new(),
         workflows: WorkflowCode::new(),
         value_types: BTreeMap::new(),
@@ -335,15 +339,20 @@ fn unconnected_client() -> ClientCore {
 }
 
 /// The typed request of a send of `t.echo` with `priority`.
-fn echo_send(priority: i64) -> crate::operations::wire::families::sends::requests::SendTaskRequest {
-    use crate::operations::wire::families::sends::requests::{
+fn echo_send(
+    priority: i64,
+) -> perennial_core_operations::operations::wire::families::sends::requests::SendTaskRequest {
+    use perennial_core_model::wire::scalars::{Int, SmallInt, UserJson};
+    use perennial_core_operations::operations::wire::families::sends::requests::{
         SendTaskRequest, TaskItem, TaskTarget,
     };
-    use crate::operations::wire::families::sends::values::{DueWire, RetentionWire, TaskSendDue};
-    use crate::operations::wire::scalars::{Int, SmallInt, UserJson};
+    use perennial_core_operations::operations::wire::families::sends::values::{
+        DueWire, RetentionWire, TaskSendDue,
+    };
     SendTaskRequest {
         task: TaskTarget {
-            name: crate::refusal::RegisteredName::new("t.echo".to_owned()).expect("a short name"),
+            name: perennial_core_model::refusal::RegisteredName::new("t.echo".to_owned())
+                .expect("a short name"),
         },
         trace: None,
         item: TaskItem {
@@ -366,7 +375,7 @@ fn echo_send(priority: i64) -> crate::operations::wire::families::sends::request
 /// argument, before any connect.
 #[tokio::test]
 async fn a_typed_send_with_a_priority_outside_its_bound_is_refused_before_any_connect() {
-    use crate::operations::sends::task_send::SendTask;
+    use perennial_core_operations::operations::sends::task_send::SendTask;
     let client = unconnected_client();
     let refused = client
         .run_request::<SendTask>(echo_send(500), CallForm::Async, CallGiveUp::AppDefault)
@@ -375,8 +384,8 @@ async fn a_typed_send_with_a_priority_outside_its_bound_is_refused_before_any_co
     assert_eq!(
         refused.kind,
         RefusalKind::InvalidCall {
-            code: crate::catalog::InvalidCallCode::CountOutOfRange,
-            field: crate::refusal::CallField::Priority,
+            code: perennial_core_model::catalog::InvalidCallCode::CountOutOfRange,
+            field: perennial_core_model::refusal::CallField::Priority,
         }
     );
     assert_eq!(client.close().await, CloseOutcome::NeverConnected);
@@ -386,9 +395,9 @@ async fn a_typed_send_with_a_priority_outside_its_bound_is_refused_before_any_co
 /// `ClientCore::run_request` does.
 #[tokio::test]
 async fn a_typed_caller_send_with_a_priority_outside_its_bound_is_refused_before_any_connect() {
-    use crate::operations::caller::task_send::SendTaskInCaller;
-    use crate::operations::wire::families::caller::database::CallerDatabaseWire;
-    use crate::operations::wire::families::caller::InCaller;
+    use perennial_core_operations::operations::caller::task_send::SendTaskInCaller;
+    use perennial_core_operations::operations::wire::families::caller::database::CallerDatabaseWire;
+    use perennial_core_operations::operations::wire::families::caller::InCaller;
     let client = unconnected_client();
     let request = InCaller {
         database: CallerDatabaseWire::Engine,
@@ -402,7 +411,7 @@ async fn a_typed_caller_send_with_a_priority_outside_its_bound_is_refused_before
         matches!(
             refused.kind,
             RefusalKind::InvalidCall {
-                code: crate::catalog::InvalidCallCode::CountOutOfRange,
+                code: perennial_core_model::catalog::InvalidCallCode::CountOutOfRange,
                 ..
             }
         ),
@@ -416,15 +425,16 @@ async fn a_typed_caller_send_with_a_priority_outside_its_bound_is_refused_before
 /// request, on the app path and in the caller's transaction.
 #[tokio::test]
 async fn a_typed_build_refusal_names_its_subject_target() {
-    use crate::operations::caller::task_send::SendTaskInCaller;
-    use crate::operations::sends::task_send::SendTask;
-    use crate::operations::wire::families::caller::database::CallerDatabaseWire;
-    use crate::operations::wire::families::caller::InCaller;
-    use crate::refusal::SubjectTarget;
+    use perennial_core_model::refusal::SubjectTarget;
+    use perennial_core_operations::operations::caller::task_send::SendTaskInCaller;
+    use perennial_core_operations::operations::sends::task_send::SendTask;
+    use perennial_core_operations::operations::wire::families::caller::database::CallerDatabaseWire;
+    use perennial_core_operations::operations::wire::families::caller::InCaller;
     let client = unconnected_client();
     let expected = SubjectTarget::named(
         NameKind::Task,
-        &crate::refusal::RegisteredName::new("t.echo".to_owned()).expect("a short name"),
+        &perennial_core_model::refusal::RegisteredName::new("t.echo".to_owned())
+            .expect("a short name"),
     );
     let app_refused = client
         .run_request::<SendTask>(echo_send(500), CallForm::Async, CallGiveUp::AppDefault)
@@ -455,9 +465,9 @@ async fn a_typed_build_refusal_names_its_subject_target() {
 #[tokio::test]
 async fn a_typed_caller_request_that_fails_to_build_runs_the_abort_statement_once() {
     use crate::client::client_core::tests::RecordsStatements;
-    use crate::operations::caller::task_send::SendTaskInCaller;
-    use crate::operations::wire::families::caller::database::CallerDatabaseWire;
-    use crate::operations::wire::families::caller::InCaller;
+    use perennial_core_operations::operations::caller::task_send::SendTaskInCaller;
+    use perennial_core_operations::operations::wire::families::caller::database::CallerDatabaseWire;
+    use perennial_core_operations::operations::wire::families::caller::InCaller;
     let client = unconnected_client();
     let request = InCaller {
         database: CallerDatabaseWire::Engine,
@@ -478,7 +488,9 @@ async fn a_typed_caller_request_that_fails_to_build_runs_the_abort_statement_onc
 
 /// The database settings of v9 `Database(url)` with no other value.
 fn default_database_settings() -> DatabaseSettings {
-    DatabaseSettings::with_defaults(crate::manifest::core_database_url("postgresql://u@h/d"))
+    DatabaseSettings::with_defaults(perennial_core_model::manifest::core_database_url(
+        "postgresql://u@h/d",
+    ))
 }
 
 #[test]
@@ -497,9 +509,9 @@ fn log_statements_sets_the_statement_log_of_the_config() {
 #[test]
 fn the_default_database_settings_give_the_pool_config_of_their_values() {
     let settings = DatabaseSettings {
-        session: SessionConnection::PoolerSessionUrl(crate::manifest::core_database_url(
-            "postgresql://u@h:6432/d",
-        )),
+        session: SessionConnection::PoolerSessionUrl(
+            perennial_core_model::manifest::core_database_url("postgresql://u@h:6432/d"),
+        ),
         pool_size: 7,
         acquire_timeout: Duration::from_secs(12),
         recycle_after: Duration::from_secs(600),
@@ -512,21 +524,21 @@ fn the_default_database_settings_give_the_pool_config_of_their_values() {
     assert_eq!(config.pool_size, 7);
     assert_eq!(
         config.pool_timeout,
-        crate::manifest::WholeMicroseconds::from_secs(12)
+        perennial_core_model::manifest::WholeMicroseconds::from_secs(12)
     );
     assert_eq!(
         config.pool_recycle,
-        crate::manifest::PoolRecycle::after_seconds(600)
+        perennial_core_model::manifest::PoolRecycle::after_seconds(600)
     );
     assert_eq!(
         config.tcp_user_timeout,
-        crate::core::config::socket::input::TcpUserTimeoutConfig::After {
+        perennial_core_model::core::config::socket::input::TcpUserTimeoutConfig::After {
             microseconds: 15_000_000
         }
     );
     assert_eq!(
         config.session_database,
-        crate::core::SessionDatabase::Separate {
+        perennial_core_model::core::SessionDatabase::Separate {
             url: "postgresql://u@h:6432/d".to_owned()
         }
     );
@@ -538,7 +550,9 @@ fn database_durations_with_a_part_below_one_millisecond_keep_their_microseconds_
     let settings = DatabaseSettings {
         acquire_timeout: Duration::from_micros(500),
         recycle_after: Duration::from_micros(1_500),
-        close_idle_after: crate::db::IdleClose::After(Duration::from_micros(2_500)),
+        close_idle_after: perennial_core_model::core::config::idle_close::IdleClose::After(
+            Duration::from_micros(2_500),
+        ),
         tcp_user_timeout: Duration::from_micros(250),
         ..default_database_settings()
     };
@@ -550,22 +564,24 @@ fn database_durations_with_a_part_below_one_millisecond_keep_their_microseconds_
     );
     assert_eq!(
         config.pool_recycle,
-        crate::manifest::PoolRecycle::after_micros(1_500)
+        perennial_core_model::manifest::PoolRecycle::after_micros(1_500)
     );
     assert_eq!(
         config.pool_idle_close,
-        crate::manifest::PoolIdleClose::after_micros(2_500)
+        perennial_core_model::manifest::PoolIdleClose::after_micros(2_500)
     );
     assert_eq!(
         config.tcp_user_timeout,
-        crate::core::config::socket::input::TcpUserTimeoutConfig::After { microseconds: 250 }
+        perennial_core_model::core::config::socket::input::TcpUserTimeoutConfig::After {
+            microseconds: 250
+        }
     );
-    let plan = crate::broker::pools::main_pool_plan(config, PoolProfile::Producer)
+    let plan = perennial_core_store::broker::pools::main_pool_plan(config, PoolProfile::Producer)
         .expect("pool plan builds");
     assert_eq!(plan.checkout_wait, Duration::from_micros(500));
     assert_eq!(
         plan.max_age,
-        crate::db::ConnectionAge::ReplaceAfter(Duration::from_micros(1_500))
+        perennial_core_db::db::ConnectionAge::ReplaceAfter(Duration::from_micros(1_500))
     );
 }
 

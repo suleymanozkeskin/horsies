@@ -15,23 +15,23 @@ use super::found::Found;
 use super::parse::version_number;
 use super::references::NodeHookRules;
 use super::values::{length_code, usable_stored_value_limit};
-use crate::broker::registries::WaitTarget;
-use crate::check::declared::DeclaredRunDeadline;
-use crate::check::declared::{
-    DeclaredDefinitions, DeclaredHookTarget, DeclaredWorkflow, DeclaredWorkflowVersion,
-};
 use crate::check::{
     BuilderAnswer, BuiltBlueprint, CheckProblemCode, DefinitionSite, ProblemLocation,
 };
-use crate::workflow_engine::ended_members::ended_members_without_effect;
-use crate::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused;
-use crate::workflow_engine::graph_problem_text::NodeNames;
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_model::check_words::declared::DeclaredRunDeadline;
+use perennial_core_model::check_words::declared::{
+    DeclaredDefinitions, DeclaredHookTarget, DeclaredWorkflow, DeclaredWorkflowVersion,
+};
+use perennial_core_model::core::declarations::WaitTarget;
+use perennial_core_model::core::keys::MatchKeyRefused;
+use perennial_core_store::workflow_engine::ended_members::ended_members_without_effect;
+use perennial_core_store::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused;
+use perennial_core_store::workflow_engine::graph_problem_text::NodeNames;
+use perennial_core_store::workflow_engine::graph_runtime::{
     validate_graph_blueprint, GraphBlueprint, GraphNodeKind, GraphNodeSpec, GraphTimerTarget,
     GraphValidationProblem, JoinPlace,
 };
-use crate::workflow_engine::hooks::target_ids::EndHookDeclarationRefusal;
-use crate::workflow_engine::signals::MatchKeyRefused;
+use perennial_core_store::workflow_engine::hooks::target_ids::EndHookDeclarationRefusal;
 
 /// What a structural problem of a blueprint means to the check.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -460,14 +460,13 @@ fn input_size_problem(
     let Some(input) = node.kind.static_input() else {
         return;
     };
-    if limit.is_some_and(|limit| input.len() > limit) {
+    if let Some(limit) = limit.filter(|limit| input.len() > *limit) {
         found.add(
             CheckProblemCode::NodeInputTooLarge,
             owner,
             &format!(
-                "the static input has {} bytes; the cluster stored value limit is {}",
-                input.len(),
-                facts.defs.cluster_settings.stored_value_limit
+                "the static input has {} bytes; the cluster stored value limit is {limit}",
+                input.len()
             ),
             location,
         );

@@ -12,14 +12,15 @@ use super::{
     AccessGrant, Actions, Bytes, Method, RequestParts, StatusCode, Verdict, WebHandler,
     WebHandlerConfig, WebUiConfig,
 };
-use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
-use crate::operations::wire::families::sends::test_support::client_on;
-use crate::operations::CallName;
-use crate::refusal::{
+use crate::client::operation_tests::wire_sends_test_support::client_on;
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use perennial_core_model::refusal::{
     CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal,
     RefusalDetail, RefusalKind, RefusalSubject, SchemaVersions, StoredWhat, SubjectTarget,
 };
-use crate::test_support::TestDatabase;
+use perennial_core_operations::operations::CallName;
+use perennial_core_store::broker::migrations::expected_schema_version;
+use perennial_core_store::test_support::TestDatabase;
 
 const GRANT: AccessGrant = AccessGrant {
     view: Verdict::Allowed,
@@ -74,6 +75,10 @@ fn every_schema_cause_of_the_connect_answers_409_with_its_own_code() {
         (
             DeployCode::DatabaseSchemaNotOwnChain,
             "DATABASE_SCHEMA_NOT_OWN_CHAIN",
+        ),
+        (
+            DeployCode::DatabaseSchemaHasNoUpgradePath,
+            "DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH",
         ),
         (
             DeployCode::DatabaseSchemaNewerThanClient,
@@ -311,7 +316,7 @@ fn a_stored_row_that_does_not_read_back_answers_500_with_the_code_of_its_site() 
 #[test]
 fn a_command_id_used_for_another_command_answers_409() {
     let answer = super::refusal_answer::api_error_of_kind(
-        &crate::refusal::RefusalKind::CommandIdReused,
+        &perennial_core_model::refusal::RefusalKind::CommandIdReused,
         "the command id was used for another command",
     );
 
@@ -347,23 +352,25 @@ fn any_other_defect_and_any_other_panic_unwinds_on() {
 /// this version works on the database.
 const NEWER_ROW: &str = "INSERT INTO perennial.perennial_migrations \
     (version, description, installed_on, checksum, execution_time, min_compatible_version) \
-    VALUES (2, 'later', now(), '\\x00'::bytea, 0, 2)";
+    SELECT max(version) + 1, 'later', now(), '\\x00'::bytea, 0, max(version) + 1 \
+    FROM perennial.perennial_migrations";
 
 /// A row above this build's version, with a minimum that this build meets: the
 /// later migration changed the schema in a way that every build of the line
 /// serves.
 const LATER_ROW_THIS_BUILD_SERVES: &str = "INSERT INTO perennial.perennial_migrations \
     (version, description, installed_on, checksum, execution_time, min_compatible_version) \
-    VALUES (2, 'later', now(), '\\x01'::bytea, 0, 1)";
+    SELECT max(version) + 1, 'later', now(), '\\x01'::bytea, 0, 1 \
+    FROM perennial.perennial_migrations";
 
-/// The baseline row moved below the baseline version (the range CHECK that
+/// The baseline row, moved to a version that no release has (the range CHECK that
 /// keeps real rows at 1 or above is dropped first).
 const VERSION_BELOW_THE_BASELINE: &str = "ALTER TABLE perennial.perennial_migrations \
     DROP CONSTRAINT perennial_migrations_min_compatible_range; \
-    UPDATE perennial.perennial_migrations SET version = version - 1";
+    UPDATE perennial.perennial_migrations SET version = 0";
 
 async fn code_after_ledger_edit(edit: &str) -> (StatusCode, serde_json::Value) {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     database
         .client()
         .batch_execute(edit)
@@ -378,7 +385,7 @@ async fn code_after_ledger_edit(edit: &str) -> (StatusCode, serde_json::Value) {
 /// above this build is the case of `a_ledger_above_this_build_answers_409_newer_than_client`.
 #[tokio::test]
 async fn the_schema_probe_matches_beside_a_later_migration_that_this_build_serves() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     database
         .client()
         .batch_execute(LATER_ROW_THIS_BUILD_SERVES)
@@ -403,7 +410,7 @@ async fn a_ledger_above_this_build_answers_409_newer_than_client() {
     assert_eq!(body["code"], "DATABASE_SCHEMA_NEWER_THAN_CLIENT");
 }
 
-/// The chain of this build holds one migration, so a ledger below it is not a
+/// A ledger with a version below the baseline is not a
 /// prefix of the chain: it is not the chain of this build. `OLDER_THAN_CLIENT`
 /// is the answer for a prefix of a longer chain; the mapping test above holds
 /// its code.
@@ -447,7 +454,11 @@ async fn a_database_of_another_client_family_answers_409_other_client_family() {
 #[tokio::test]
 async fn the_meta_route_reports_each_schema_state_of_the_page_with_200() {
     for (edit, state, found) in [
-        (NEWER_ROW, "NEWER", serde_json::json!(2)),
+        (
+            NEWER_ROW,
+            "NEWER",
+            serde_json::json!(expected_schema_version() + 1),
+        ),
         (
             VERSION_BELOW_THE_BASELINE,
             "LEDGER_EMPTY",
@@ -459,7 +470,7 @@ async fn the_meta_route_reports_each_schema_state_of_the_page_with_200() {
             serde_json::Value::Null,
         ),
     ] {
-        let database = TestDatabase::create().await;
+        let database = perennial_core_store::test_support::installed_database().await;
         database
             .client()
             .batch_execute(edit)
@@ -472,7 +483,11 @@ async fn the_meta_route_reports_each_schema_state_of_the_page_with_200() {
         assert_eq!(status, StatusCode::OK, "{meta}");
         assert_eq!(meta["schema"]["state"], state, "{meta}");
         assert_eq!(meta["schema"]["version"], found, "{meta}");
-        assert_eq!(meta["schema"]["expected_version"], 1, "{meta}");
+        assert_eq!(
+            meta["schema"]["expected_version"],
+            expected_schema_version(),
+            "{meta}"
+        );
         assert_eq!(meta["actions"], "DISABLED", "{meta}");
         assert_eq!(meta["actions_disabled_reason"], "SCHEMA_INCOMPATIBLE");
     }
@@ -480,7 +495,7 @@ async fn the_meta_route_reports_each_schema_state_of_the_page_with_200() {
 
 #[tokio::test]
 async fn the_meta_route_of_a_ledger_text_of_another_build_answers_the_refusal() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     database
         .client()
         .batch_execute("UPDATE perennial.perennial_migrations SET checksum = '\\x00'::bytea")
@@ -496,7 +511,7 @@ async fn the_meta_route_of_a_ledger_text_of_another_build_answers_the_refusal() 
 
 #[tokio::test]
 async fn every_action_route_inherits_the_schema_gate() {
-    let database = TestDatabase::create().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     database
         .client()
         .batch_execute(NEWER_ROW)

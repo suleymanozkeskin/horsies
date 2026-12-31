@@ -18,17 +18,20 @@
 #[cfg(test)]
 mod tests;
 
-use crate::broker::client_family::{admit_family_on, ClientFamily};
-use crate::broker::connect::{family_error, ProcessConnectError};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::installation::{reset_installation_on, InstallationQueryFailure};
-pub use crate::broker::installation::{InstallationId, InstallationReset, ResetAfterFailure};
-use crate::broker::migrations::shipped_chain;
-use crate::broker::pools::{CoreHandle, PoolProfile, PoolSettingsError};
-use crate::catalog::DeployCode;
 use crate::client::ConnectInputs;
-use crate::db::LoopWork;
-use crate::own_frame::EntryFuture;
+use perennial_core_db::db::LoopWork;
+use perennial_core_model::catalog::DeployCode;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::own_frame::EntryFuture;
+use perennial_core_store::broker::client_family::admit_family_on;
+use perennial_core_store::broker::connect::{family_error, ProcessConnectError};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::installation::{reset_installation_on, InstallationQueryFailure};
+pub use perennial_core_store::broker::installation::{
+    InstallationId, InstallationReset, ResetAfterFailure,
+};
+use perennial_core_store::broker::migrations::shipped_chain;
+use perennial_core_store::broker::pools::{CoreHandle, PoolProfile, PoolSettingsError};
 
 /// Why a reset has no answer.
 #[derive(Debug, thiserror::Error)]
@@ -72,6 +75,9 @@ impl ResetInstallationError {
                 ProcessConnectError::NoClientFamily
                 | ProcessConnectError::SchemaNotOwnChain { .. } => {
                     Some(DeployCode::DatabaseSchemaNotOwnChain.as_str())
+                }
+                ProcessConnectError::SchemaHasNoUpgradePath { .. } => {
+                    Some(DeployCode::DatabaseSchemaHasNoUpgradePath.as_str())
                 }
                 ProcessConnectError::SchemaMissing => {
                     Some(DeployCode::DatabaseSchemaObjectMissing.as_str())

@@ -23,9 +23,11 @@ use std::any::Any;
 
 use axum::http::StatusCode;
 
-use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
-use crate::operations::CallName;
-use crate::refusal::{ContractDefect, DefectCause, PerennialDefect, Refusal, RefusalKind};
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use perennial_core_model::refusal::{
+    ContractDefect, DefectCause, PerennialDefect, Refusal, RefusalKind,
+};
+use perennial_core_operations::operations::CallName;
 
 use super::common::{ApiCode, ApiError};
 
@@ -196,6 +198,9 @@ macro_rules! deploy_answer_arms {
             | DeployCode::DatabaseSchemaMissing => (CONFLICT, ApiCode::DatabaseSchemaObjectMissing),
             DeployCode::DatabasePartitionMissing => (CONFLICT, ApiCode::DatabasePartitionMissing),
             DeployCode::DatabaseSchemaNotOwnChain => (CONFLICT, ApiCode::DatabaseSchemaNotOwnChain),
+            DeployCode::DatabaseSchemaHasNoUpgradePath => {
+                (CONFLICT, ApiCode::DatabaseSchemaHasNoUpgradePath)
+            }
             DeployCode::DatabaseSchemaNewerThanClient => {
                 (CONFLICT, ApiCode::DatabaseSchemaNewerThanClient)
             }

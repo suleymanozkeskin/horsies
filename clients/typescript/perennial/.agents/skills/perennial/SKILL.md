@@ -167,11 +167,12 @@ Pass a definition to a call (`app.send(greet, ...)`), and its implementation (`i
 ## Rules for code that you write
 
 - Give each task one job and a typed input. Pass an outside system the `attempt.operationKey` as its idempotency key: it is the same in every attempt of the run and in every rerun of it.
+- A lost worker ends its running attempts as failed: by default no body runs again. A retry policy opts in with `PROCESS_LOSS_CODES`. See `tasks.md`, `When a Worker Is Lost`.
 - Write a declared error for every failure that the caller must branch on. Return it with `err(...)`. Do not throw it.
 - Write the return type of every body (`Promise<TaskResult<O, E>>`, `Promise<WorkflowResult<O, E>>`): a declared error that the task does not list fails the type check.
 - Use `sendKeyed(..., { key: Once(...) })` when a caller can repeat a request. The key makes the second call return the first run.
 - Never call `send` again after a `MAYBE_SENT`. Call `app.repeat(maybe)`.
-- Use a durable function for control flow that depends on results, signals or time. Put every side effect in a task. The body reads no clock, randomness or network.
+- Use a durable function for control flow that depends on results, signals or time. Put every side effect in a task. The body **and every helper that it calls** read no clock, randomness or network: the time, ids and random values come from `ctx`, and a task does the I/O. The check reads no helper (see `workflows.md`).
 - Use a graph for a shape that the input decides. Make every node id unique. Give `checkInputs` that cover the empty case and a large case.
 - Test failure paths on `TestRuntime` before the happy path: a crash with `crashAt`, a lost worker, a lost reply (`loseNextReply`), a retry after `clock.advance`.
 - Run `perennial check ./setup.ts` in CI, and `perennial check ./setup.ts --live` before a deploy. Each problem prints its code, its place in the code (`-->`) and a suggested fix (`= fix:`).
@@ -188,5 +189,6 @@ Pass a definition to a call (`app.send(greet, ...)`), and its implementation (`i
 - A transaction pooler is not usable for listeners. Give `database: { poolerSessionUrl }` a direct session URL.
 - Keep the clock of each sender within 5 minutes of the database clock. A send outside that range is refused (`CLIENT_CLOCK_SKEW_TOO_LARGE`).
 - Start a worker with the same `Definitions` before the first send. The worker installs the schema and registers the definitions. Its database role needs `CREATE` on the database, and every worker uses that same role. A send before that gives `NOT_SENT` with a `DEPLOY_ERROR`: `DATABASE_SCHEMA_OBJECT_MISSING`, `TASK_NOT_REGISTERED` or `RETENTION_CLASS_NOT_REGISTERED`. A send while the first worker still makes its id ranges gives a `TRANSIENT_ERROR` with `ID_RANGE_NOT_OPEN`: repeat it later. The app is ready for sends when `app.ops.health()` has the worker as `WORKER_FACTS` and its check `FUTURE_ID_RANGES` passes. Before a worker has registered its definitions, that check passes too, with 0 classes.
+- 0.10.0 needs a new database. A worker or an app refuses a database that 0.9.0 installed (`DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`), and nothing changes in it.
 - The docs site is https://suleymanozkeskin.github.io/perennial/ . The TypeScript section is https://suleymanozkeskin.github.io/perennial/typescript/ .
 - `npx perennial get-docs [--output DIR]` fetches the docs pages of this release. `npx perennial skills install --target DIR` copies these skill files into `DIR/perennial/`.

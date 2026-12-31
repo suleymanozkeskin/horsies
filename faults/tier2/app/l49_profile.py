@@ -29,11 +29,6 @@ L49_PGBOUNCER_CLIENTS_PER_WORKER: Final = (
     L49_PARENT_POOL_CONNECTIONS + RUNNER_HEARTBEAT_POOL_CONNECTIONS + L49_CHILD_POOL_CONNECTIONS
 )
 L49_PGBOUNCER_MAX_CLIENTS: Final = L49_WORKER_COUNT * L49_PGBOUNCER_CLIENTS_PER_WORKER
-# Mirrors of faults/tier2/pgbouncer/pgbouncer-l49.ini: a server login waits at most
-# server_connect_timeout, and after a failed one PgBouncer refuses client logins for
-# server_login_retry.
-L49_PGBOUNCER_SERVER_CONNECT_TIMEOUT_S: Final = 3
-L49_PGBOUNCER_SERVER_LOGIN_RETRY_S: Final = 1
 
 # The parent memory log (faults.tier2.app.l49_parent_memory): the worker app starts the sampler when
 # this variable is "1" (only the L49 worker services of faults/tier2/compose.yaml set it), in the
@@ -92,8 +87,8 @@ def _parse_rust_int(pattern: re.Pattern[str], text: str, *, label: str, path: Pa
 def read_core_held_end_byte_bounds(repo_root: Path | None = None) -> CoreHeldEndByteBounds:
     """Parse ``HELD_ENDS_BYTE_BOUND``, ``STORED_VALUE_MAXIMUM``, and ``STORED_VALUE_WRAPPER_MARGIN`` from ``core/src``."""
     root = repo_root if repo_root is not None else Path(__file__).resolve().parents[3]
-    held_ends_rs = root / 'core/src/worker/held_ends.rs'
-    defaults_rs = root / 'core/src/core/defaults.rs'
+    held_ends_rs = root / 'core/worker/src/worker/held_ends.rs'
+    defaults_rs = root / 'core/model/src/core/defaults.rs'
 
     held_mib = _parse_rust_int(
         _HELD_ENDS_MIB_RE,

@@ -255,7 +255,7 @@ def test_compile_worker_parent_cpu_and_byte_memory_limits(parent_cpu: ParentCpu,
 def test_compile_cluster_settings_and_cap(cap: Cap, expected_cap: int | None) -> None:
     """`Cluster` compiles byte value limits, retention horizons, batch bounds, and cluster cap."""
     cluster = Cluster(
-        stored_value_limit_bytes=2 * 1024 * 1024,
+        stored_value_limit=perennial.StoredValueLimit.at_most_bytes(2 * 1024 * 1024),
         cluster_cap=cap,
         repeat_records=timedelta(hours=12),
         worker_snapshots=timedelta(days=2),
@@ -265,7 +265,7 @@ def test_compile_cluster_settings_and_cap(cap: Cap, expected_cap: int | None) ->
     )
     app_defs = compile_mod.compile_app_definitions(Definitions(tasks=_sample_defs()._tasks, cluster=cluster))  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
     cl_cfg: Any = app_defs['cluster_settings']
-    assert cl_cfg['stored_value_limit'] == 2 * 1024 * 1024
+    assert cl_cfg['stored_value_limit'] == {'kind': 'AT_MOST_BYTES', 'bytes': 2 * 1024 * 1024}
     if expected_cap is None:
         assert cl_cfg['cluster_cap'] is None
     else:

@@ -171,7 +171,7 @@ BEGIN
 END $$;
 
 -- Every rule of the schema with the name of its constraint and its text: a CHECK of a table, and a rule that lives
--- in the row rule function of a table (0002_row_rules.sql), read from the refusal of that rule in the function. So a
+-- in the refusing function of a table (0002_row_rules.sql), read from the refusal of that rule in the function. So a
 -- case that reads the text of a rule finds it in each form of the schema.
 CREATE FUNCTION ddl_check_rules() RETURNS TABLE (conname text, definition text) LANGUAGE sql STABLE AS $$
     SELECT c.conname::text, pg_get_constraintdef(c.oid)
@@ -183,7 +183,7 @@ CREATE FUNCTION ddl_check_rules() RETURNS TABLE (conname text, definition text) 
     CROSS JOIN LATERAL regexp_matches(p.prosrc,
         'IF NOT \((.*?)\) THEN\n\s+RAISE EXCEPTION USING ERRCODE = ''check_violation''[^\n]*\n\s+CONSTRAINT = ''([a-z0-9_]+)''',
         'g') m
-    WHERE p.pronamespace = current_schema()::regnamespace AND p.proname ~ '_row_rules$'
+    WHERE p.pronamespace = current_schema()::regnamespace AND p.proname ~ '_refuse_row$'
 $$;
 
 -- A workflow run with the given state columns; every other column fixed (a durable function, class 3).
@@ -705,8 +705,10 @@ SELECT ddl_case('E', 'wake-up: a refused statement (28)', 'ACCEPT',
     $q$INSERT INTO perennial_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 28, NULL, 3, perennial_mint_span_id())$q$);
 SELECT ddl_case('E', 'wake-up: an unreadable record (29)', 'ACCEPT',
     $q$INSERT INTO perennial_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 29, NULL, 3, perennial_mint_span_id())$q$);
-SELECT ddl_case('E', 'wake-up: an unknown seat end code (31)', 'REFUSE perennial_workflow_run_wake_ups_how_known',
+SELECT ddl_case('E', 'wake-up: seat end code 31 (the living worker does not hold the wake-up)', 'ACCEPT',
     $q$INSERT INTO perennial_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 31, NULL, 3, perennial_mint_span_id())$q$);
+SELECT ddl_case('E', 'wake-up: an unknown seat end code (32)', 'REFUSE perennial_workflow_run_wake_ups_how_known',
+    $q$INSERT INTO perennial_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 32, NULL, 3, perennial_mint_span_id())$q$);
 
 -- Inline and database steps record their attempts like a queued attempt: the attempt
 -- group holds the facts of the wake-up that ran the attempt; seat end code 22 (an inline step stopped by its wake-up's
@@ -799,7 +801,6 @@ SELECT ddl_case('E', 'queue permit stripe: a second return of one permit (free a
 -- Part F: the CHECKs of the amendments for the API, and the CHECKs
 -- that the attack on adds. Inserted by
 -- before the summary. Each case names its amendment or finding (F1 to F3).
-CREATE TABLE perennial_workflow_run_step_outcomes_c3 PARTITION OF perennial_workflow_run_step_outcomes FOR VALUES IN (3);
 
 -- an attempt entry with every column named, the two columns included. p_state 3 or 5 (begun facts set);
 -- p_cause and p_stop_at are SQL texts; p_origin 1 (plain), 4 (a step), 5 or 6; origins 4 to 6
@@ -911,10 +912,10 @@ SELECT ddl_case('F', 'run: quarantined while paused, reason 9', 'ACCEPT',
     ddl_run_sql(6, '1', '9', 'NULL', 'NULL', 'NULL', 'NULL', 'NULL'));
 
 -- a step that fails before its task run or child run exists (state 5, no task run, no child id), with its
--- outcome row
+-- error on its row
 CREATE FUNCTION ddl_failed_step_sql(p_kind int) RETURNS text LANGUAGE sql AS $$
-SELECT format($f$INSERT INTO perennial_workflow_run_steps (workflow_run_id, span_id, wake_up_span_id, task_run_id, child_workflow_run_id, input_digest, target_workflow_run_id, due_at, started_at, ended_at, inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, step_seq, ended_rank, input_rank_bound, segment, remaining_members, remaining_dependencies, succeeded_dependencies, failed_dependencies, kind, state, retention_class_id, static_input, signal_name_ids, wait_member_step_seqs, hook_target_ids)
-    VALUES (uuidv7(), perennial_mint_span_id(), perennial_mint_span_id(), NULL, NULL, uuidv7(), NULL, NULL, NULL, now(), NULL, NULL, NULL, 7, 3, NULL, 1, NULL, NULL, NULL, NULL, %s, 5, 3, NULL, NULL, NULL, NULL)$f$, p_kind)
+SELECT format($f$INSERT INTO perennial_workflow_run_steps (workflow_run_id, span_id, wake_up_span_id, task_run_id, child_workflow_run_id, input_digest, target_workflow_run_id, due_at, started_at, ended_at, inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, step_seq, ended_rank, input_rank_bound, segment, remaining_members, remaining_dependencies, succeeded_dependencies, failed_dependencies, kind, state, retention_class_id, static_input, signal_name_ids, wait_member_step_seqs, hook_target_ids, outcome_error_code_id, envelope)
+    VALUES (uuidv7(), perennial_mint_span_id(), perennial_mint_span_id(), NULL, NULL, uuidv7(), NULL, NULL, NULL, now(), NULL, NULL, NULL, 7, 3, NULL, 1, NULL, NULL, NULL, NULL, %s, 5, 3, NULL, NULL, NULL, NULL, 19, '\x03'::bytea)$f$, p_kind)
 $$;
 SELECT ddl_case('F', 'step: a queued task call refused at the call (STEP_INPUT_REFUSED): state 5, no task run', 'ACCEPT',
     ddl_failed_step_sql(1));
@@ -922,9 +923,12 @@ SELECT ddl_case('F', 'step: a child that cannot start (CHILD_DEPTH_LIMIT_REACHED
     ddl_failed_step_sql(4));
 SELECT ddl_case('F', 'step: a publish over the stored-value limit (VALUE_TOO_LARGE_TO_PUBLISH): state 5', 'ACCEPT',
     ddl_failed_step_sql(8));
-SELECT ddl_case('F', 'outcome: the failed outcome row of such a step, with its envelope', 'ACCEPT',
-    $q$INSERT INTO perennial_workflow_run_step_outcomes (workflow_run_id, recorded_at, signal_seq, step_seq, error_code_id,
-       outcome_kind, retention_class_id, envelope) VALUES (uuidv7(), now(), NULL, 7, 19, 2, 3, '\x03'::bytea)$q$);
+SELECT ddl_case('F', 'step: a failed step with no error on its row and no task run', 'REFUSE perennial_workflow_run_steps_failed_has_error',
+    replace(ddl_failed_step_sql(1), $x$, 19, '\x03'::bytea)$x$, ', NULL, NULL)'));
+SELECT ddl_case('F', 'step: an envelope with no error code on a failed step', 'REFUSE perennial_workflow_run_steps_value_home',
+    replace(ddl_failed_step_sql(1), $x$, 19, '\x03'::bytea)$x$, $x$, NULL, '\x03'::bytea)$x$));
+SELECT ddl_case('F', 'step: an error on the row of a step whose task run holds it', 'REFUSE perennial_workflow_run_steps_value_home',
+    replace(ddl_failed_step_sql(1), 'perennial_mint_span_id(), NULL, NULL, uuidv7()', 'perennial_mint_span_id(), uuidv7(), NULL, uuidv7()'));
 
 -- operator commands
 SELECT ddl_case('F', 'operator command: pause, applied', 'ACCEPT',
@@ -1087,19 +1091,25 @@ SELECT ddl_case('G', 'worker snapshot: child processes at the caps of API (measu
 -- the one registered row of cluster settings. Columns: registered_at, stored_value_limit,
 -- registered_by, cluster_cap, worker_snapshot_days, incident_record_days, request_record_days.
 SELECT ddl_case('G', 'cluster settings: one row', 'ACCEPT',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 1, NULL, 30, 30, 30, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 1, NULL, 30, 30, 30, 30)$q$);
 SELECT ddl_case('G', 'cluster settings: a second row', 'REFUSE perennial_cluster_settings_one_row',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 2, NULL, 30, 30, 30, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 2, NULL, 30, 30, 30, 30)$q$);
 SELECT ddl_case('G', 'cluster settings: a stored-value limit of 1,023 bytes', 'REFUSE perennial_cluster_settings_stored_value_limit_range',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1023, 1, NULL, 30, 30, 30, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1023, 1, NULL, 30, 30, 30, 30)$q$);
 SELECT ddl_case('G', 'cluster settings: a stored-value limit above STORED_VALUE_MAXIMUM', 'REFUSE perennial_cluster_settings_stored_value_limit_range',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 268435457, 1, NULL, 30, 30, 30, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 268435457, 1, NULL, 30, 30, 30, 30)$q$);
+SELECT ddl_case('G', 'cluster settings: at most, with no bytes', 'REFUSE perennial_cluster_settings_stored_value_limit_with_its_kind',
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, NULL, 1, NULL, 30, 30, 30, 30)$q$);
+SELECT ddl_case('G', 'cluster settings: the largest storable value, with bytes', 'REFUSE perennial_cluster_settings_stored_value_limit_with_its_kind',
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 2, 1048576, 1, NULL, 30, 30, 30, 30)$q$);
+SELECT ddl_case('G', 'cluster settings: a kind of the stored-value limit that no build knows', 'REFUSE perennial_cluster_settings_stored_value_limit_kind_known',
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 3, NULL, 1, NULL, 30, 30, 30, 30)$q$);
 SELECT ddl_case('G', 'cluster settings: a request record window of 0 days', 'REFUSE perennial_cluster_settings_windows_range',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 1, NULL, 30, 30, 0, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 1, NULL, 30, 30, 0, 30)$q$);
 SELECT ddl_case('G', 'cluster settings: a request record window of 1,826 days', 'REFUSE perennial_cluster_settings_windows_range',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 1, NULL, 30, 30, 1826, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 1, NULL, 30, 30, 1826, 30)$q$);
 SELECT ddl_case('G', 'cluster settings: no registrant', 'REFUSE not_null:registered_by',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, NULL, NULL, 30, 30, 30, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, NULL, NULL, 30, 30, 30, 30)$q$);
 
 -- the one row of the caller command sweep mark
 SELECT ddl_case('G', 'sweep mark: one row (removed: the two sweep mark tables)', 'REFUSE undefined_table:perennial_caller_command_sweep_mark',
@@ -1263,16 +1273,16 @@ SELECT ddl_case('G', 'every stored-value column has its length CHECK with its bo
                 (c.conname IN ('perennial_task_runs_input_length', 'perennial_task_run_ends_result_length',
                                'perennial_workflow_runs_input_length', 'perennial_workflow_run_signals_payload_length',
                                'perennial_task_run_published_values_shape', 'perennial_workflow_run_steps_static_input_length')
-                 AND c.definition LIKE '%<= 268435456)%')
+                 AND c.definition LIKE '%<= 267386880)%')
                 OR (c.conname IN ('perennial_task_run_ends_error_data_length',
                                   'perennial_task_run_superseded_attempts_error_data_length',
                                   'perennial_workflow_runs_result_or_error_length',
-                                  'perennial_workflow_run_step_outcomes_envelope_length',
+                                  'perennial_workflow_run_steps_envelope_length',
                                   'perennial_caller_commands_payload_length')
-                    AND c.definition LIKE '%<= 269484032)%'))) <> 11
+                    AND c.definition LIKE '%<= 268435456)%'))) <> 11
            OR (SELECT count(DISTINCT c.conname) FROM ddl_check_rules() c
                WHERE c.conname = 'perennial_cluster_settings_stored_value_limit_range'
-                 AND c.definition LIKE '%268435456%') <> 1 THEN
+                 AND c.definition LIKE '%267386880%') <> 1 THEN
             RAISE check_violation USING CONSTRAINT = 'a34_bounds_missing';
         END IF;
     END $d$$q$);
@@ -1348,7 +1358,8 @@ CREATE FUNCTION ddl_step53_sql(p_kind int, p_state int, p_segment text DEFAULT '
 LANGUAGE sql AS $$
 SELECT format($f$INSERT INTO perennial_workflow_run_steps (workflow_run_id, span_id, wake_up_span_id, task_run_id, child_workflow_run_id, input_digest, target_workflow_run_id, due_at, started_at, ended_at, inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, step_seq, ended_rank, input_rank_bound, segment, remaining_members, remaining_dependencies, succeeded_dependencies, failed_dependencies, kind, state, retention_class_id, static_input, signal_name_ids, wait_member_step_seqs, hook_target_ids%s)
     VALUES (%s)$f$,
-    CASE WHEN coalesce(p_bounded_by, 'NULL') <> 'NULL' THEN ', bounded_start_step_seq' ELSE '' END || CASE WHEN coalesce(p_member_count, 'NULL') <> 'NULL' THEN ', member_count' ELSE '' END || CASE WHEN coalesce(p_open_at_most, 'NULL') <> 'NULL' THEN ', open_at_most' ELSE '' END || CASE WHEN coalesce(p_members_started, 'NULL') <> 'NULL' THEN ', members_started' ELSE '' END || CASE WHEN coalesce(p_deadlines, 'NULL') <> 'NULL' THEN ', hook_deadlines' ELSE '' END,
+    CASE WHEN coalesce(p_bounded_by, 'NULL') <> 'NULL' THEN ', bounded_start_step_seq' ELSE '' END || CASE WHEN coalesce(p_member_count, 'NULL') <> 'NULL' THEN ', member_count' ELSE '' END || CASE WHEN coalesce(p_open_at_most, 'NULL') <> 'NULL' THEN ', open_at_most' ELSE '' END || CASE WHEN coalesce(p_members_started, 'NULL') <> 'NULL' THEN ', members_started' ELSE '' END || CASE WHEN coalesce(p_deadlines, 'NULL') <> 'NULL' THEN ', hook_deadlines' ELSE '' END
+        || CASE WHEN p_state = 5 AND NOT (p_kind IN (1, 2, 3) AND p_task) THEN ', outcome_error_code_id, envelope' ELSE '' END,
     concat_ws(', ',
     'uuidv7()',
     'perennial_mint_span_id()',
@@ -1371,7 +1382,8 @@ SELECT format($f$INSERT INTO perennial_workflow_run_steps (workflow_run_id, span
     p_kind::text, p_state::text, '3', p_static,
     CASE WHEN p_names_end = 'true' THEN CASE WHEN p_signals = 'NULL' THEN 'ARRAY[901]'
                                              ELSE p_signals || '::integer[] || 901' END
-         ELSE p_signals END, p_members, p_hooks) || CASE WHEN coalesce(p_bounded_by, 'NULL') <> 'NULL' THEN ', ' || p_bounded_by ELSE '' END || CASE WHEN coalesce(p_member_count, 'NULL') <> 'NULL' THEN ', ' || p_member_count ELSE '' END || CASE WHEN coalesce(p_open_at_most, 'NULL') <> 'NULL' THEN ', ' || p_open_at_most ELSE '' END || CASE WHEN coalesce(p_members_started, 'NULL') <> 'NULL' THEN ', ' || p_members_started ELSE '' END || CASE WHEN coalesce(p_deadlines, 'NULL') <> 'NULL' THEN ', ' || p_deadlines ELSE '' END)
+         ELSE p_signals END, p_members, p_hooks) || CASE WHEN coalesce(p_bounded_by, 'NULL') <> 'NULL' THEN ', ' || p_bounded_by ELSE '' END || CASE WHEN coalesce(p_member_count, 'NULL') <> 'NULL' THEN ', ' || p_member_count ELSE '' END || CASE WHEN coalesce(p_open_at_most, 'NULL') <> 'NULL' THEN ', ' || p_open_at_most ELSE '' END || CASE WHEN coalesce(p_members_started, 'NULL') <> 'NULL' THEN ', ' || p_members_started ELSE '' END || CASE WHEN coalesce(p_deadlines, 'NULL') <> 'NULL' THEN ', ' || p_deadlines ELSE '' END
+        || CASE WHEN p_state = 5 AND NOT (p_kind IN (1, 2, 3) AND p_task) THEN $x$, 19, '\x03'::bytea$x$ ELSE '' END)
 $$;
 
 -- A task run with the columns as parameters (class 1, invocation 1, route 1). Origins 4, 5 and 6 name their
@@ -1663,11 +1675,11 @@ SELECT ddl_case('H', 'run: quarantined without its quarantine time', 'REFUSE per
 -- incident_record_days, request_record_days. The row of part G goes first (one row at most).
 DELETE FROM perennial_cluster_settings;
 SELECT ddl_case('H', 'cluster settings: one request record window and a cluster cap of 50', 'ACCEPT',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 1, 50, 7, 30, 7, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 1, 50, 7, 30, 7, 30)$q$);
 SELECT ddl_case('H', 'cluster settings: a cluster cap of 0', 'REFUSE perennial_cluster_settings_cluster_cap_range',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 1, 0, 7, 30, 7, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 1, 0, 7, 30, 7, 30)$q$);
 SELECT ddl_case('H', 'cluster settings: a request record window of 0 days #2', 'REFUSE perennial_cluster_settings_windows_range',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 1, NULL, 7, 30, 0, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 1, NULL, 7, 30, 0, 30)$q$);
 SELECT ddl_case('H', 'signal: with its request id and its first answer (1 delivered)', 'ACCEPT',
     ddl_signal53_sql('uuidv7()', '1'));
 SELECT ddl_case('H', 'signal: with no request id', 'REFUSE not_null:request_id',
@@ -2248,12 +2260,12 @@ SELECT ddl_case('I', 'removed: fire record: two records of one fire time', 'REFU
 SELECT ddl_case('I', 'cluster settings: batches_at_once 1,825 in the place of the removed fire record window (the one row replaced)', 'ACCEPT',
     $q$DO $d$ BEGIN
         DELETE FROM perennial_cluster_settings;
-        INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 7, NULL, 30, 30, 30, 1825);
+        INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 7, NULL, 30, 30, 30, 1825);
     END $d$$q$);
 SELECT ddl_case('I', 'removed: the fire record window: no column schedule_fire_record_days', 'REFUSE undefined_column:schedule_fire_record_days',
     $q$INSERT INTO perennial_cluster_settings (schedule_fire_record_days) VALUES (30)$q$);
 SELECT ddl_case('I', 'cluster settings: batches_at_once 10,001 (the bound is 10,000)', 'REFUSE perennial_cluster_settings_batches_range',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 7, NULL, 30, 30, 30, 10001)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 7, NULL, 30, 30, 30, 10001)$q$);
 SELECT ddl_case('I', '/schedule state: a resumed schedule (resumed_at) with 4 fire times skipped since its last fire', 'ACCEPT',
     $q$INSERT INTO perennial_schedule_state VALUES (1, now(), now(), now(), NULL, uuidv7(), NULL, 1, 4, 1, decode(repeat('ab', 32), 'hex'), now(), false)$q$);
 SELECT ddl_case('I', 'schedule state: a negative skipped count', 'REFUSE perennial_schedule_state_skipped_nonnegative',
@@ -2752,7 +2764,7 @@ SELECT ddl_case('J', 'refused fire: cause 9 (unknown; 8 is TARGET_IS_NOT_A_QUEUE
 SELECT ddl_case('J', 'refused fire: a negative skipped count', 'REFUSE perennial_schedule_fire_refusals_shape',
     $q$INSERT INTO perennial_schedule_fire_refusals VALUES ('2026-12-06 12:00+00', now(), 1, -1, 1)$q$);
 SELECT ddl_case('J', 'cluster settings: no batches_at_once', 'REFUSE not_null:batches_at_once',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 7, NULL, 30, 30, 30, NULL)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 7, NULL, 30, 30, 30, NULL)$q$);
 
 -- Part K of the DDL check of the CHECKs that
 -- adds or changes,
@@ -2777,9 +2789,11 @@ CREATE FUNCTION k_step(p_kind int, p_state int, p_cols text DEFAULT '', p_vals t
 LANGUAGE sql AS $$
 SELECT format($f$INSERT INTO perennial_workflow_run_steps (workflow_run_id, span_id, wake_up_span_id, step_seq, kind, state, retention_class_id, segment,
     started_at, ended_at, ended_rank%s) VALUES (uuidv7(), perennial_mint_span_id(), perennial_mint_span_id(), 60, %s, %s, 3, 1, %s, %s, %s%s)$f$,
-    CASE WHEN p_cols = '' THEN '' ELSE ', ' || p_cols END, p_kind, p_state,
+    CASE WHEN p_cols = '' THEN '' ELSE ', ' || p_cols END
+        || CASE WHEN p_state = 5 THEN ', outcome_error_code_id, envelope' ELSE '' END, p_kind, p_state,
     CASE WHEN p_state >= 3 THEN 'now()' ELSE 'NULL' END, CASE WHEN p_state >= 4 THEN 'now()' ELSE 'NULL' END,
-    CASE WHEN p_state >= 4 THEN '1' ELSE 'NULL' END, CASE WHEN p_vals = '' THEN '' ELSE ', ' || p_vals END)
+    CASE WHEN p_state >= 4 THEN '1' ELSE 'NULL' END, CASE WHEN p_vals = '' THEN '' ELSE ', ' || p_vals END
+        || CASE WHEN p_state = 5 THEN $x$, 19, '\x03'::bytea$x$ ELSE '' END)
 $$;
 
 -- A plain task run (origin 1, queued), with extra columns and values.
@@ -3578,8 +3592,8 @@ SELECT ddl_case('L', 'L16 feed group: one event over maximum packed size (1,024-
     l_group(1, 8, 1024, 1025));
 SELECT ddl_case('L', 'L16 feed group: no column kinds (packed bytea = B replaces parallel arrays)', 'REFUSE undefined_column:kinds',
     $q$INSERT INTO perennial_feed_pending (kinds) VALUES ('{1}')$q$);
-SELECT ddl_case('L', 'L16 feed counter: the first row', 'ACCEPT', $q$INSERT INTO perennial_feed_counter VALUES (1, 1) ON CONFLICT ((true)) DO NOTHING$q$);
-SELECT ddl_case('L', 'L16 feed counter: a second row', 'REFUSE perennial_feed_counter_one_row', $q$INSERT INTO perennial_feed_counter VALUES (1, 1)$q$);
+SELECT ddl_case('L', 'L16 feed counter: the first row', 'ACCEPT', $q$INSERT INTO perennial_feed_counter VALUES (1, 1, 0, '{}') ON CONFLICT ((true)) DO NOTHING$q$);
+SELECT ddl_case('L', 'L16 feed counter: a second row', 'REFUSE perennial_feed_counter_one_row', $q$INSERT INTO perennial_feed_counter VALUES (1, 1, 0, '{}')$q$);
 SELECT ddl_case('L', 'L16 feed counter: dropped_below above next_position', 'REFUSE perennial_feed_counter_positions',
     $q$UPDATE perennial_feed_counter SET dropped_below = 5, next_position = 4$q$);
 SELECT ddl_case('L', 'L16 feed counter: next_position 0', 'REFUSE perennial_feed_counter_positions',
@@ -3593,7 +3607,7 @@ SELECT ddl_case('L', 'L16 feed leaf: state 4', 'REFUSE perennial_feed_leaves_sha
     $q$INSERT INTO perennial_feed_leaves VALUES (5000001, 6000001, now(), 4)$q$);
 SELECT ddl_case('L', 'L16 feed sequencer: the pending groups move with dense positions', 'ACCEPT',
     $q$DO $d$ DECLARE v_moved integer; BEGIN
-        v_moved := perennial_feed_sequence(1000);
+        SELECT moved INTO v_moved FROM perennial_feed_sequence(1000, 1000000, false);
         IF v_moved < 2 OR (SELECT count(*) FROM perennial_feed_pending) <> 0
            OR (SELECT max(position) - min(position) + 1 <> count(*) FROM perennial_feed_events)
            OR (SELECT next_position - 1 FROM perennial_feed_counter) <> (SELECT max(position) FROM perennial_feed_events) THEN
@@ -3932,7 +3946,7 @@ INSERT INTO perennial_task_names VALUES (601, 1, 7, NULL, 1, 1, 2, NULL, 'bench.
 SELECT CASE kind WHEN 1 THEN 'task name: a queued task, a 10-byte name (kind, queue, options, registrant)'
                  ELSE 'task name: a database step task, a 12-byte name' END AS row,
        pg_column_size(n.*) AS bytes FROM perennial_task_names n ORDER BY kind;
-INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 7, NULL, 30, 30, 30, 30);
+INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 7, NULL, 30, 30, 30, 30);
 SELECT 'cluster settings: the one row (request_record_days, no cluster cap)' AS row, pg_column_size(s.*) AS bytes FROM perennial_cluster_settings s;
 INSERT INTO perennial_task_runs (id, workflow_run_id, request_digest, key_digest, rerun_of_task_run_id, rerun_root_task_run_id, trace_id, sent_at, due_at, deadline, deadline_scope, task_name_id, route_id, options_id, step_seq, priority, max_attempts, retention_class_id, origin, invocation, input, trace_carrier, key_text, schedule_name_id, hook_index, sent_by_workflow_run_id, limit_key_digest, sent_by_step_seq, run_limit_id)
 VALUES (uuidv7(), NULL, uuidv7(), NULL, NULL, NULL, NULL, now(), now(), NULL, NULL, 1, 1, 1, NULL, 50, 3, 1, 1, 1, decode(repeat('ab', 200), 'hex'), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
@@ -4022,10 +4036,10 @@ SELECT ddl_case('W', 'w25 signal with its request id and first answer, 100-byte 
 SELECT ddl_width('signal: dedup digest, request_id, accept_answer, 100-byte payload', 'perennial_workflow_run_signals');
 -- Cluster settings: the one row, with no cluster cap and with one
 SELECT ddl_case('W', 'w26 cluster settings, no cluster cap', 'ACCEPT',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 7, NULL, 30, 30, 30, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 7, NULL, 30, 30, 30, 30)$q$);
 SELECT ddl_width('cluster settings: the one row, no cluster cap', 'perennial_cluster_settings');
 SELECT ddl_case('W', 'w27 cluster settings with a cluster cap', 'ACCEPT',
-    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1048576, 7, 50, 30, 30, 30, 30)$q$);
+    $q$INSERT INTO perennial_cluster_settings VALUES (now(), 1, 1048576, 7, 50, 30, 30, 30, 30)$q$);
 SELECT ddl_width('cluster settings: the one row, a cluster cap', 'perennial_cluster_settings');
 -- the rows that the durable reach design and the operations design add or
 -- change, and the rows of the attack fixes. Each row is stored alone and printed as one
@@ -4299,7 +4313,7 @@ SELECT ddl_width('feed group: one event, a task run sent (packed bytea; = B)', '
 SELECT ddl_case('W', 'w107 feed group: ten events (task runs ended in one end batch, packed bytea)', 'ACCEPT',
     $q$INSERT INTO perennial_feed_pending (xact_id, seq, event_count, events) VALUES (pg_current_xact_id()::text::bigint, 2, 10, (SELECT string_agg(perennial_feed_event(2::smallint, uuidv7(), NULL, 1::smallint, 1::smallint, 0::bigint, now(), NULL, NULL), ''::bytea) FROM generate_series(1, 10)))$q$);
 SELECT ddl_width('feed group: ten events, task runs ended (packed bytea; = B)', 'perennial_feed_pending');
-SELECT ddl_case('W', 'w108 feed counter: the one row', 'ACCEPT', $q$INSERT INTO perennial_feed_counter VALUES (1, 1)$q$);
+SELECT ddl_case('W', 'w108 feed counter: the one row', 'ACCEPT', $q$INSERT INTO perennial_feed_counter VALUES (1, 1, 0, '{}')$q$);
 SELECT ddl_case('W', 'w109 feed group: one event, sequenced (packed bytea)', 'ACCEPT',
     $q$INSERT INTO perennial_feed_events (position, xact_id, sequenced_at, event_count, events) VALUES (1, 100, now(), 1, perennial_feed_event(1::smallint, uuidv7(), NULL, 1::smallint, 1::smallint, 1::bigint, now(), NULL, NULL))$q$);
 SELECT ddl_width('feed event group: one event, sequenced (position, sequenced_at, packed bytea; = B)', 'perennial_feed_events');

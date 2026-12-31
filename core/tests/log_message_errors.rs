@@ -651,15 +651,19 @@ const NAMES_ITS_TASK_RUN_ALONE: [(&str, &str); 6] = [
 ];
 
 /// The events that name a workflow run and are about no wake-up of it: a wait
-/// of a client, a background pass over runs, a caller command, a replay test, and the
+/// of a client, a background pass over runs, a caller command, a start, a replay test, and the
 /// spans of a run and of a step.
-const NAMES_NO_WAKE_UP: [(&str, &str); 8] = [
+const NAMES_NO_WAKE_UP: [(&str, &str); 9] = [
     (
-        "operations/ops/replay_test.rs",
+        "workflow_engine/start_statement/one_statement.rs",
+        "the statement that rings the doorbell of a start failed",
+    ),
+    (
+        "live_check/replay_test.rs",
         "the replay test changed nothing and found: the run",
     ),
     (
-        "operations/ops/replay_test.rs",
+        "live_check/replay_test.rs",
         "the replay test could not read the run",
     ),
     (
@@ -670,22 +674,13 @@ const NAMES_NO_WAKE_UP: [(&str, &str); 8] = [
         "worker/relay/app_databases.rs",
         "the signal of caller command {command_id}",
     ),
+    ("db/commit_spans.rs", "the run has more signal events than"),
     (
-        "telemetry/hierarchy/commit.rs",
-        "the run has more signal events than",
-    ),
-    (
-        "telemetry/hierarchy/commit.rs",
+        "db/commit_spans.rs",
         "the wait step has more signal events than",
     ),
-    (
-        "telemetry/hierarchy/commit.rs",
-        "a run span could not be built",
-    ),
-    (
-        "telemetry/hierarchy/commit.rs",
-        "a step span could not be built",
-    ),
+    ("db/commit_spans.rs", "a run span could not be built"),
+    ("db/commit_spans.rs", "a step span could not be built"),
 ];
 
 /// The events of one file under `src/`.
@@ -704,9 +699,8 @@ fn is_test_file(relative: &Path) -> bool {
     name == "tests.rs"
         || name.ends_with("_tests.rs")
         || relative.components().any(|component| {
-            ["tests", "test_support"]
-                .iter()
-                .any(|directory| component.as_os_str() == *directory)
+            let folder = component.as_os_str().to_str().unwrap_or_default();
+            folder == "tests" || folder.ends_with("test_support")
         })
 }
 
@@ -1179,7 +1173,7 @@ fn the_files_of_the_tests_are_not_scanned() {
         "worker/execution/finalize_spec_tests.rs",
         "worker/executor/slots/tests.rs",
         "worker/executor/slots/tests/settle_tests.rs",
-        "test_support/log_capture.rs",
+        "model_test_support/log_capture.rs",
     ] {
         assert!(is_test_file(Path::new(test)), "{test}");
     }

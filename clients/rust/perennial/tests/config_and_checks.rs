@@ -94,7 +94,7 @@ impl Task for HighQueueTask {
         TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
             .queue(Q_HIGH)
             .cancel_grace(Duration::from_secs(2))
-            .output_limit(OutputLimit::AtMost(1_073_741_824))
+            .output_limit(OutputLimit::AtMostBytes(1_073_741_824))
             .retry(Retry::none())
             .retention(Retention::days(7))
     }
@@ -2664,7 +2664,7 @@ fn a_segment_limit_outside_its_bound_is_one_core_problem_at_check_and_create() {
 // One cause, one code: the core's check owns every repeated name, the workflow merge, every duration and every
 // schedule pattern; this client sends each declaration as given and reports none of these problems itself. The
 // expected problems are the core's: its codes (spec `spec/model/catalog.toml`), its subjects and its texts
-// (`core/src/check/rules/names.rs`, `parse.rs`, `parse_task.rs`, `core/src/worker/scheduler/calculator.rs`), in the
+// (`core/src/check/rules/names.rs`, `parse.rs`, `parse_task.rs`, `core/model/src/core/schedule_times.rs`), in the
 // order of the catalog, then subject.
 // ---------------------------------------------------------------------------------------------------------------------
 

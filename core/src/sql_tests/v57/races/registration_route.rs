@@ -19,20 +19,23 @@ use uuid::Uuid;
 use super::harness::{finishes_without_waiting, wait_until_blocked_by, LockWait};
 use super::support::{checkout_statement, pid_in};
 use super::task_support::{plain_item, sent, PLAIN_TASK};
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::enqueue_task::{
+use perennial_core_db::db::{IsolationLevel, RollbackOutcome};
+use perennial_core_model::core::declarations::{
+    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::SendOnce;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::enqueue_task::{
     apply_send_items_on_tx, send_task, NoticeDrain, SendItemOutcome, SendMode,
 };
-use crate::broker::registries::{
-    register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
-    RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity, TEST_CLAIM_LEASE,
-    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+use perennial_core_store::broker::registries::{
+    register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    TEST_SETTLE_SPAN,
 };
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig};
-use crate::core::task::SendOnce;
-use crate::db::{IsolationLevel, RollbackOutcome};
-use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// The key of the two keyed sends.
 const KEY: &str = "route-race";
@@ -51,7 +54,8 @@ fn moving_deploy() -> RegistrationRequest {
             death_span: TEST_DEATH_SPAN,
             settle_span: TEST_SETTLE_SPAN,
             claim_lease: TEST_CLAIM_LEASE,
-            configuration: crate::broker::registries::StartedConfiguration::NoProfile,
+            configuration:
+                perennial_core_store::broker::registries::StartedConfiguration::NoProfile,
         },
         prefetch_buffer: 0,
         retention_classes: vec![RetentionClassDeclaration {
@@ -79,15 +83,19 @@ fn moving_deploy() -> RegistrationRequest {
         }],
         workflows: vec![],
         workflow_versions: vec![],
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
-            stored_value_limit: 1_048_576,
+            stored_value_limit:
+                perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(
+                    1_048_576,
+                ),
             cluster_cap: None,
             worker_snapshot_days: 7,
             incident_record_days: 30,
             request_record_days: 7,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }
@@ -118,7 +126,7 @@ fn sent_run(outcome: &SendItemOutcome) -> Uuid {
 async fn a_send_that_waits_for_a_key_row_while_a_registration_commits_keeps_the_route_it_read_and_a_later_send_takes_the_new_one(
 ) {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let (before, _unlimited) = sent(&fx, &plain_item(&fx, "the route pair exists")).await;
     let old_route = route_and_options(&observer, before).await;
     let mut keyed = plain_item(&fx, "keyed");
@@ -143,7 +151,7 @@ async fn a_send_that_waits_for_a_key_row_while_a_registration_commits_keeps_the_
     )
     .await
     .expect("a keyed send that holds the key row");
-    let mut deploy_client = crate::test_support::connect(fx.pool.url()).await;
+    let mut deploy_client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let (waited, ()) = tokio::join!(
         send_task(
             &fx.core,

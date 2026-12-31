@@ -22,23 +22,23 @@ use super::tests::{
     APPROVAL, SLEEP_FLOW,
 };
 use super::*;
-use crate::broker::registries::{
-    PlaceReuseStart, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull,
-};
-use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
 use crate::check::{
     DeclaredNumber, DeclaredPlaceReuse, DeclaredRunDeadline, DeclaredRunLimit, DefinitionSite,
 };
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::operations::wire::families::sends::test_support::run_of;
-use crate::operations::wire::test_support::answered;
-use crate::test_support::TestDatabase;
-use crate::workflow_engine::lifecycle::{
+use crate::client::operation_tests::wire_sends_test_support::run_of;
+use crate::client::operation_tests::wire_support::answered;
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
+use perennial_core_model::core::declarations::{
+    PlaceReuseStart, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull,
+};
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::test_support::TestDatabase;
+use perennial_core_store::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
     WorkflowRunCommandAction,
 };
-use crate::workflow_engine::signals::{
+use perennial_core_store::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
 };
 
@@ -136,9 +136,10 @@ impl NotDue {
     async fn signal(&self) {
         let request = SignalSendRequest {
             target: self.location().await,
-            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
-                SLEEP_FLOW.to_owned(),
-            ),
+            expected:
+                perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+                    SLEEP_FLOW.to_owned(),
+                ),
             signal_name: APPROVAL.to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,

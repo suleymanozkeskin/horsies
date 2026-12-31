@@ -13,20 +13,20 @@
 
 use std::time::Duration;
 
-use crate::broker::client_family::ClientFamily;
-use crate::check::client_problem::ClientCheckProblem;
-use crate::check::declared::DeclaredDefinitions;
-use crate::check::defaults::used_defaults;
-use crate::check::merge::merge_problems;
 use crate::check::rules::{config_problems, definition_problems, DefinitionsUnderCheck};
 use crate::check::{
     BuiltBlueprint, CheckPassed, CheckProblem, CheckSeverity, CheckedClient, ClientInputs,
     DurableBodyScan, InvalidConfig, ProblemList, RecordUnionDeclaration, WakeUpTimeLimit,
     CHECK_PROBLEM_LIST_MAXIMUM,
 };
-use crate::client::config::CheckedWorker;
 use crate::client::ClientConfig;
-use crate::host::AppCode;
+use perennial_core_durable::host::AppCode;
+use perennial_core_model::check_words::client_problem::ClientCheckProblem;
+use perennial_core_model::check_words::declared::DeclaredDefinitions;
+use perennial_core_model::check_words::defaults::used_defaults;
+use perennial_core_model::check_words::merge::merge_problems;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_operations::client_calls::config::CheckedWorker;
 
 /// What `check_definitions` reads.
 pub struct DefinitionInputs<'a> {

@@ -16,7 +16,7 @@ The repository holds a Grafana dashboard and a set of Prometheus alert rules for
 | `deploy/prometheus/perennial-alerts.yaml` | The alert rules, group `perennial` |
 | `deploy/prometheus/perennial-alerts.test.yaml` | The unit tests of the rules |
 
-A test of the repository (`core/src/telemetry/deploy_names_tests.rs`) checks that each metric name and each label in the three files resolves in the [Metric Reference](/perennial/observability/metric-reference/). A unit test of the Python client (`clients/python/tests/unit/test_deploy_files_against_catalog.py`) checks the label values of the dashboard queries, of the rule expressions, of the input series of the promtool file and of the labels that its cases expect.
+A test of the repository (`core/telemetry/src/telemetry/deploy_names_tests.rs`) checks that each metric name and each label in the three files resolves in the [Metric Reference](/perennial/observability/metric-reference/). A unit test of the Python client (`clients/python/tests/unit/test_deploy_files_against_catalog.py`) checks the label values of the dashboard queries, of the rule expressions, of the input series of the promtool file and of the labels that its cases expect.
 
 ## The Dashboard
 
@@ -59,6 +59,7 @@ rule_files:
 | `PerennialHeldCallRefused` | A held call was refused at its apply in the last 10 minutes, with a code that is no normal race | none | warning |
 | `PerennialHeldEndsRefused` | The held end store of a worker refused an end at its byte bound; the worker stops | none | critical |
 | `PerennialReaperPassFailing` | A reaper pass stopped at a failure in the last 10 minutes | none | warning |
+| `PerennialRunsWaitForPartition` | Runs whose timer passed wait for a missing partition | 2m | warning |
 | `PerennialSeriesDropped` | A metric of a worker holds its greatest number of series | none | warning |
 | `PerennialFeedSequencerStalled` | The oldest pending feed group waits more than 60 s | 1m | critical |
 | `PerennialWorkerBeatsFailing` | A beat of a worker failed in the last 5 minutes | none | warning |
@@ -89,6 +90,8 @@ rule_files:
 **`PerennialHeldEndsRefused`**: the worker stops by the liveness rule, and recovery writes the rows. Check the database and the size of the results.
 
 **`PerennialReaperPassFailing`**: recovery of lost work waits until a pass finishes. The log of the worker has the cause.
+
+**`PerennialRunsWaitForPartition`**: a partition of these runs is missing in the database, for example after a `DROP TABLE`, and partition maintenance did not make it again. The runs do not end before it is there; other runs go on. The log of the worker names the partition: restore it.
 
 **`PerennialFeedSequencerStalled`**: no worker moves the pending feed groups into the feed, so every reader of the feed waits. Check that a worker runs and that the database answers.
 

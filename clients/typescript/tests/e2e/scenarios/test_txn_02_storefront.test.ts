@@ -31,10 +31,11 @@ import {
 
 const STEP_BOUND = harness.STEP_BOUND;
 
+/** Holds each delete of an outbox row for longer than all waits of phase 1; `releaseOutboxDeletes` ends the hold. */
 const HOLD_OUTBOX_DELETE = `
 CREATE OR REPLACE FUNCTION e2e_hold_outbox_delete() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    PERFORM pg_sleep(30);
+    PERFORM pg_sleep(600);
     RETURN OLD;
 END $$;
 CREATE TRIGGER e2e_hold_outbox_delete BEFORE DELETE ON public.perennial_app_outbox
@@ -287,6 +288,25 @@ describe("TXN-02 the storefront on its own database", () => {
             { kind: "COMPLETED", value: { effect: "checkout", cartId: "c00" } },
             JSON.stringify(firstEnd),
           );
+
+          // The relay gives the held delete up at its work deadline and applies the email row next. The kill takes an
+          // email that runs, and an email has no retry. So its end comes first.
+          await harness.waitUntil(
+            async () => {
+              const state = await app.state(c00.sent.run);
+
+              return state.kind === "FOUND" ? true : undefined;
+            },
+            { bound: STEP_BOUND, what: "c00: the poll relay applied the email send" },
+          );
+
+          const firstEmail = await helpers.waitForEnd(app, c00.sent.run, { bound: STEP_BOUND });
+
+          assert.deepEqual(
+            firstEmail,
+            { kind: "COMPLETED", value: { effect: "email", cartId: "c00" } },
+            JSON.stringify(firstEmail),
+          );
           assert.equal(await outboxRows(appUrl), 30, "the applied rows were not deleted: the trigger holds the delete");
 
           for (const held of first.slice(1)) {
@@ -428,7 +448,7 @@ const ANSWER_READ_PAUSE_MS = 20;
 
 const SAFETY_PASS_EVERY_MS = 5_000;
 /** The wait of a listening relay after a pass when no notice comes (`RELAY_LISTEN_SAFETY_PASS_EVERY` of
- * core/src/worker/relay/wake.rs). */
+ * core/worker/src/worker/relay/wake.rs). */
 
 const PASS_MARGIN_MS = 1_000;
 /** What one pass over one row and the reads around it may take on a loaded machine (the relay tests of the core use the
@@ -444,7 +464,7 @@ const ROUNDS = 3;
 
 const WORKER_SESSIONS = "e2e_relay_worker";
 /** The application name of the sessions that the worker under test opens on the app database. Its relay holds one session
- * for its passes, and one more when it listens (core/src/worker/connection_fit/app_database_relays.rs). */
+ * for its passes, and one more when it listens (core/worker/src/worker/connection_fit/app_database_relays.rs). */
 
 const LISTENING: H.RelayWake = { kind: "LISTEN_ON_DATABASE_URL" };
 const POLLING: H.RelayWake = { kind: "POLL", every: POLL_EVERY };

@@ -1875,6 +1875,9 @@ pub enum WakeUpEndCode {
     /// due again after 30 seconds. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with
     /// this reason.
     ResultRefusedByValueCodec,
+    /// The database showed the wake-up begun, and its worker lived and did not hold it: a failover lost the record of
+    /// its end.
+    NotHeldByWorker,
 }
 
 /// The reason of an end request was erased: the value codec of the app no longer has the key of the run.

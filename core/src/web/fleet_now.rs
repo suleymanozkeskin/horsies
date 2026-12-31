@@ -25,15 +25,17 @@ use super::due_history::DueHistoryView;
 use super::fleet_route::KeptReading;
 use super::routes::{queue_error, PausedQueueView};
 use super::time_text::utc;
-use crate::broker::class_coverage::{ExecutionClassCoverage, StreamCoverageState};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::queue_pauses::list_paused_queues;
-use crate::core::task::ExecutionMode;
-use crate::telemetry::fleet::{
+use crate::cluster_gauges::fleet::{
     CapUse, CapsRead, ClassKey, ClusterCap, DueWork, FleetReading, QueryOutcome, QueueTasksRead,
     WaitingCount, FLEET_COUNT_LIMIT,
 };
-use crate::telemetry::labels::{LiveTaskStatus, LiveWorkflowStatus, OpenWaitKind};
+use perennial_core_model::core::task::ExecutionMode;
+use perennial_core_store::broker::class_coverage::{ExecutionClassCoverage, StreamCoverageState};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::queue_pauses::list_paused_queues;
+use perennial_core_telemetry::telemetry::labels::{
+    LiveTaskStatus, LiveWorkflowStatus, OpenWaitKind,
+};
 
 /// What one part of the reading gave. A part that fails fails alone; its cause
 /// is in the log of the server.

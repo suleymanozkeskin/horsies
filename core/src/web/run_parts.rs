@@ -19,14 +19,16 @@ use chrono::{DateTime, Utc};
 use serde::de::IgnoredAny;
 use serde::Serialize;
 
-use crate::broker::ops::workflow_view::{OpenWaitFacts, SignalFacts};
-use crate::broker::published_values::{NamedPublishedValue, StoredPublishedForm};
-use crate::core::value_codec::{
+use perennial_core_model::core::value_codec::{
     decode_stored_bytes, ValueCodec, ValueCodecError, VALUE_CODEC_HEADER_LENGTH,
 };
-use crate::workflow_engine::hooks::model::HookRun;
-use crate::workflow_engine::hooks::outcomes::{HookTargetName, RunHook, RunHookOutcome};
-use crate::workflow_engine::signals::SignalDelivery;
+use perennial_core_store::broker::ops::workflow_view::{OpenWaitFacts, SignalFacts};
+use perennial_core_store::broker::published_values::{NamedPublishedValue, StoredPublishedForm};
+use perennial_core_store::workflow_engine::hooks::model::HookRun;
+use perennial_core_store::workflow_engine::hooks::outcomes::{
+    HookTargetName, RunHook, RunHookOutcome,
+};
+use perennial_core_store::workflow_engine::signals::SignalDelivery;
 
 use super::ops_routes::RunKindView;
 use super::time_text::{optional_utc, utc, RunIdView};
@@ -56,6 +58,8 @@ pub(crate) enum ShownValueView {
     Erased,
     /// The codec of this app does not read the stored form.
     Unreadable,
+    /// The value was the result of a task run whose record is gone.
+    Removed,
 }
 
 impl ShownValueView {
@@ -64,6 +68,7 @@ impl ShownValueView {
             StoredPublishedForm::AboveAskedSize { stored_bytes } => {
                 return Self::too_large(*stored_bytes)
             }
+            StoredPublishedForm::WorkEndGone { .. } => return Self::Removed,
             StoredPublishedForm::Loaded { stored, context } => (stored, context),
         };
         match decode_stored_bytes(Some(codec), stored, context) {
@@ -249,7 +254,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::core::value_codec::{
+    use perennial_core_model::core::value_codec::{
         encode_stored_bytes, CodecContext, CodecRole, CodecRoot, NoValueCodec,
     };
 

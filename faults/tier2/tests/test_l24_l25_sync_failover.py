@@ -19,12 +19,10 @@ Per-cell manifest rows produced by this module:
   ``SIGKILL`` before ``D_above`` elapses, and completes the task once after standby promotion with
   zero worker restarts.
 - ``L24-regain`` (``L4/regain``): proves worker and reaper survive and
-  regain strictly newer liveness generations within ``RB`` across an outage in ``(O + margin, T)``.
-  On ``fast`` (``T=8s <= O=17s``), reports ``INCONCLUSIVE`` when healthy because ``T`` cannot
-  separate from ``O``.
+  regain strictly newer liveness generations within ``self_stop_after`` across an outage longer than a
+  beat interval (a beat had to fail) and below ``self_stop_after - beat_interval`` (the worker lives through it).
 - ``L24-owner-gone`` (``L1/failover``): repoints ``reaper`` + producer first while
-  keeping ``worker`` partitioned past ``check_interval + margin`` (and inside ``(O + margin, T)``
-  on ``default-bounds``), proves ``public.perennial_unheld_worker_owners`` executed on the promoted
+  keeping ``worker`` partitioned past ``check_interval + margin`` (inside the same outage bounds), proves ``public.perennial_unheld_worker_owners`` executed on the promoted
   standby (``delta >= 1`` from a verified zero baseline with zero prior clients), and confirms
   zero ``OWNER_GONE`` recovery and worker liveness regain with a newer generation.
 - ``L25-no-loss`` (``P13/long-failover``): paired async control + profile-derived
@@ -119,12 +117,10 @@ from faults.tier2.harness.held_ends import (
 )
 from faults.tier2.harness.observations import wait_task_read_bounded as _harness_wait_task_read_bounded
 from faults.tier2.harness.replication import (
-    PUBLIC_SCHEMA_NAME,
     REQUIRED_SYNC_STANDBY_NAMES,
     SYNC_STANDBY_APP_NAME,
     fetch_app_backend_pids,
     fetch_node_role_and_timeline,
-    fetch_schema_plpgsql_function_calls,
     fetch_sync_replication_snapshot,
     fetch_worker_liveness_rows,
     find_replica_status,
@@ -139,7 +135,7 @@ from faults.tier2.harness.replication import (
 )
 from faults.tier2.harness.verdicts import (
     L24_REAPER_PROBES_MINIMUM,
-    L24_TOLERANCE_MARGIN_S,
+    L24_SURVIVABLE_OUTAGE_MARGIN_S,
     AsyncControlObservation,
     L24DeadlineBelowRttObservation,
     L24Observation,
@@ -187,7 +183,6 @@ REAPER_AND_PRODUCER_PROXIES: Final[tuple[str, ...]] = (
 
 REPL_PROXY_NAME: Final = 'pg-repl'
 REPL_LATENCY_TOXIC_NAME: Final = 'tier2_repl_latency'
-UNHELD_OWNERS_FUNC_NAME: Final = 'perennial_unheld_worker_owners'
 
 PRIMARY_KILL_WAIT_S: Final = 15.0
 STANDBY_PROMOTE_WAIT_S: Final = 30
@@ -1785,7 +1780,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
             # 5. Mark fault injected BEFORE installing latency toxic D / killing primary.
             tier2_env.mark_fault_injected(
                 f'L24 sync failover (nominal={window.nominal_outage_s:g}s, '
-                f'O={window.regain_overhead_s:g}s, T={window.outage_tolerance_s:g}s)',
+                f'survivable={window.survivable_outage_s:g}s)',
             )
             try:
                 assert wf_staged is not None
@@ -1901,7 +1896,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                 )
 
                 assert pre_worker_generation is not None and pre_reaper_generation is not None
-                regain_wait_s = window.regain_bound_s + L24_REGAIN_WAIT_EXTRA_S
+                regain_wait_s = window.self_stop_after_s + L24_REGAIN_WAIT_EXTRA_S
                 try:
                     r_after_row = await tier2_env.wait_worker_liveness_held(
                         reaper_id,
@@ -1922,9 +1917,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                 reaper_stayed_running = True
                 nominal_restore_target = t_outage_start_mono + window.nominal_outage_s
                 max_restore_target = (
-                    t_outage_start_mono + window.outage_tolerance_s - L24_TOLERANCE_MARGIN_S
-                    if window.tolerance_separable
-                    else nominal_restore_target
+                    t_outage_start_mono + window.survivable_outage_s - L24_SURVIVABLE_OUTAGE_MARGIN_S
                 )
                 last_stats_poll_mono = 0.0
                 calls_during_cut = calls_before
@@ -1950,7 +1943,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                             calls_during_cut = max(calls_during_cut, calls_now)
 
                     if now_mono >= nominal_restore_target:
-                        if not window.tolerance_separable or (calls_during_cut - calls_before) >= L24_REAPER_PROBES_MINIMUM:
+                        if (calls_during_cut - calls_before) >= L24_REAPER_PROBES_MINIMUM:
                             break
                         if now_mono >= max_restore_target:
                             break
@@ -2201,12 +2194,10 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
     held_ends_label = describe_held_ends_during_outage(held_ends_during_outage)
     obs = L24Observation(
         expected_held_tasks=L24_HELD_TASK_COUNT,
-        regain_overhead_s=window.regain_overhead_s,
-        outage_tolerance_s=window.outage_tolerance_s,
+        survivable_outage_s=window.survivable_outage_s,
         outage_lower_bound_s=window.outage_lower_bound_s,
         outage_upper_bound_s=window.outage_upper_bound_s,
-        regain_bound_s=window.regain_bound_s,
-        tolerance_separable=window.tolerance_separable,
+        self_stop_after_s=window.self_stop_after_s,
         actual_outage_s=actual_outage_s,
         pre_sync_primary_ready=pre_sync_primary_ready,
         pre_primary_timeline=pre_primary_timeline,
@@ -2276,8 +2267,8 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
         f'Linux Docker host (Docker socket); PostgreSQL sync streaming '
         f'(fsync=on, synchronous_commit=on, synchronous_standby_names={REQUIRED_SYNC_STANDBY_NAMES!r}, '
         f'track_functions=pl); profile={timing.name} '
-        f'(O={window.regain_overhead_s:g}s, T={window.outage_tolerance_s:g}s, '
-        f'RB={window.regain_bound_s:g}s, check_interval={timing.check_interval_s:g}s)'
+        f'(beat_interval={window.beat_interval_s:g}s, survivable={window.survivable_outage_s:g}s, '
+        f'self_stop_after={window.self_stop_after_s:g}s, check_interval={timing.check_interval_s:g}s)'
     )
     shared_metrics: dict[str, Any] = {
         'profile': timing.name,
@@ -2288,10 +2279,9 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
         'post_standby_timeline': post_standby_timeline,
         'primary_remained_fenced': primary_remained_fenced,
         'actual_outage_s': actual_outage_s,
-        'regain_overhead_s': window.regain_overhead_s,
-        'outage_tolerance_s': window.outage_tolerance_s,
-        'regain_bound_s': window.regain_bound_s,
-        'tolerance_separable': window.tolerance_separable,
+        'beat_interval_s': window.beat_interval_s,
+        'survivable_outage_s': window.survivable_outage_s,
+        'self_stop_after_s': window.self_stop_after_s,
         'held_ends_during_outage': held_ends_label,
         **held_ends_wait_record(held_ends_wait),
         'pre_worker_generation': pre_worker_generation,
@@ -2390,10 +2380,10 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
         if err_prefix is not None
         else (
             f'timeline={pre_primary_timeline}->{post_standby_timeline} '
-            f'outage={actual_outage_s}s(O={window.regain_overhead_s:g}s,T={window.outage_tolerance_s:g}s,sep={window.tolerance_separable}) '
+            f'outage={actual_outage_s}s(survivable={window.survivable_outage_s:g}s) '
             f'worker_gen={pre_worker_generation}->{post_worker_generation} '
             f'reaper_gen={pre_reaper_generation}->{post_reaper_generation} '
-            f'regain={liveness_regain_elapsed_s}s(<=RB={window.regain_bound_s:g}s) hc={followup_healthcheck_ok} '
+            f'regain={liveness_regain_elapsed_s}s(<={window.self_stop_after_s:g}s) hc={followup_healthcheck_ok} '
             f'[reason={dec_regain.reason}]{cleanup_suffix}'
         )
     )
@@ -2402,7 +2392,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
         if err_prefix is not None
         else (
             f'timeline={pre_primary_timeline}->{post_standby_timeline} '
-            f'outage={actual_outage_s}s(O={window.regain_overhead_s:g}s,T={window.outage_tolerance_s:g}s,sep={window.tolerance_separable}) '
+            f'outage={actual_outage_s}s(survivable={window.survivable_outage_s:g}s) '
             f'reaper_probe={reaper_probe_window_s}s '
             f'unheld_owners_delta={reaper_unheld_owners_calls_delta}(>={L24_REAPER_PROBES_MINIMUM}) owner_gone={held_tasks_owner_gone_count} '
             f'worker_gen={pre_worker_generation}->{post_worker_generation} '
@@ -2439,12 +2429,11 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
         row='L24-regain',
         fault=(
             f'SIGKILL sync primary (fenced), promote pg_standby, switch worker proxies after '
-            f'derived {window.nominal_outage_s:g}s (O={window.regain_overhead_s:g}s, T={window.outage_tolerance_s:g}s)'
+            f'derived {window.nominal_outage_s:g}s (survivable={window.survivable_outage_s:g}s)'
         ),
         invariant=(
             'Worker and reaper survive without restart and regain liveness locks with strictly '
-            'greater generations within derived RB; fast profile reports INCONCLUSIVE when healthy '
-            'because T <= O'
+            'greater generations within self_stop_after'
         ),
         clients='Python',
         precondition=precondition_label,
@@ -2466,7 +2455,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
         invariant=(
             'Reaper reads perennial.perennial_workers (scans >= 1 on promoted standby) while '
             'worker is cut yet recovers none of its tasks; worker regains with a newer '
-            'generation; fast profile reports INCONCLUSIVE when healthy because T <= O'
+            'generation'
         ),
         clients='Python',
         precondition=precondition_label,
@@ -2897,7 +2886,7 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                         reaper_id,
                         db_url=tier2_env.standby_direct_db_url,
                         min_generation=pre_reaper_generation + 1,
-                        timeout_s=window.regain_bound_s,
+                        timeout_s=window.self_stop_after_s,
                     )
                     post_reaper_generation = r_after_row.generation
                     reaper_repointed_and_regained_lock = (
@@ -2976,7 +2965,7 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
 
                 # 6. Wait for peer reaper OWNER_GONE recovery on promoted standby.
                 recovery_wait_s = (
-                    max(window.owner_gone_span_s, timing.running_stale_s)
+                    max(window.death_span_s, timing.running_stale_s)
                     + timing.check_interval_s
                     + L25_RECOVERY_EXTRA_S
                 )
@@ -3070,7 +3059,7 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                                 term_epoch=term_epoch,
                                 pg_promoted_epoch=pg_promoted_epoch,
                                 pg_worker_exit_epoch=pg_worker_exit_epoch,
-                                owner_gone_span_s=window.owner_gone_span_s,
+                                death_span_s=window.death_span_s,
                             )
                             lock_free_to_terminal_s = round(dead_at_epoch - pg_promoted_epoch, 3)
                             promoted_to_terminal_s = round(term_epoch - pg_promoted_epoch, 3)
@@ -3097,7 +3086,7 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                                     term_epoch=term_epoch,
                                     pg_promoted_epoch=pg_promoted_epoch,
                                     pg_worker_exit_epoch=pg_worker_exit_epoch,
-                                    owner_gone_span_s=window.owner_gone_span_s,
+                                    death_span_s=window.death_span_s,
                                 )
                                 lock_free_to_terminal_s = round(term_epoch - lock_free_epoch, 3)
                                 promoted_to_terminal_s = round(term_epoch - pg_promoted_epoch, 3)
@@ -3258,8 +3247,8 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
     )
     obs = L25Observation(
         expected_held_tasks=L25_HELD_TASK_COUNT,
-        regain_bound_s=window.regain_bound_s,
-        owner_gone_span_s=window.owner_gone_span_s,
+        self_stop_after_s=window.self_stop_after_s,
+        death_span_s=window.death_span_s,
         exit_lower_bound_s=window.exit_lower_bound_s,
         exit_upper_bound_s=window.exit_upper_bound_s,
         actual_worker_outage_s=actual_worker_outage_s,
@@ -3331,8 +3320,8 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
     precondition_label = (
         f'Linux Docker host (Docker socket); PostgreSQL sync streaming '
         f'(fsync=on, synchronous_commit=on, synchronous_standby_names={REQUIRED_SYNC_STANDBY_NAMES!r}); '
-        f'profile={timing.name} (RB={window.regain_bound_s:g}s, '
-        f'owner_gone_span={window.owner_gone_span_s:g}s, '
+        f'profile={timing.name} (self_stop_after={window.self_stop_after_s:g}s, '
+        f'death_span={window.death_span_s:g}s, '
         f'exit_bounds=[{window.exit_lower_bound_s:g},{window.exit_upper_bound_s:g}]s)'
     )
     shared_metrics: dict[str, Any] = {
@@ -3345,8 +3334,8 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
         'pg_promoted_epoch': pg_promoted_epoch,
         'primary_remained_fenced': primary_remained_fenced,
         'actual_worker_outage_s': actual_worker_outage_s,
-        'regain_bound_s': window.regain_bound_s,
-        'owner_gone_span_s': window.owner_gone_span_s,
+        'self_stop_after_s': window.self_stop_after_s,
+        'death_span_s': window.death_span_s,
         'exit_lower_bound_s': window.exit_lower_bound_s,
         'exit_upper_bound_s': window.exit_upper_bound_s,
         'worker_exit_code': worker_exit_code,

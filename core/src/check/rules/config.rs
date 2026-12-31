@@ -13,29 +13,31 @@
 use std::collections::BTreeMap;
 
 use super::found::Found;
-use crate::broker::PoolProfile;
-use crate::check::declared::{DeclaredCodeSchedules, DeclaredDefinitions};
 use crate::check::CheckProblemCode;
 use crate::check::DefinitionSite;
-use crate::client::config::{CheckedWorker, DurationSettingRefused};
 use crate::client::{
     ClientConfigData, ConfigSites, ConnectInputs, ConnectInputsRefused, OtlpEndpoint,
     SchedulerSettings, WorkerChoice,
 };
-use crate::core::config::app_databases::{
+use perennial_core_db::db::{parse_connection_url, ConnectionEnvironment};
+use perennial_core_model::check_words::declared::{DeclaredCodeSchedules, DeclaredDefinitions};
+use perennial_core_model::core::config::app_databases::{
     AppDatabaseManifest, AppDatabaseName, AppDatabaseNameRefused, AppDatabasesManifest,
     RelayWakeManifest, APP_DATABASE_NAME_MAX_BYTES, MAX_APP_DATABASES,
 };
-use crate::core::config::worker_profile::{is_valid_profile_name, PROFILE_NAME_MAX_BYTES};
-use crate::core::PostgresConfigError;
-use crate::db::{parse_connection_url, ConnectionEnvironment};
-use crate::telemetry::otlp::check_endpoint;
-use crate::worker_manifest::{
+use perennial_core_model::core::config::worker_profile::{
+    is_valid_profile_name, PROFILE_NAME_MAX_BYTES,
+};
+use perennial_core_model::core::PostgresConfigError;
+use perennial_core_model::worker_manifest::{
     scheduler_refusals, BeatAndSelfStopAfter, ClaimSection, ClusterWideCap, CustomQueueManifest,
     Isolated, Queues, RecoveryManifest, SharedAsync, SharedThread, WakeUpCrashLimitChoice,
     WorkerClaimManifest, WorkerManifest, WorkerManifestParts, WorkerProfileManifest,
     WorkerSections, WorkerSettingCause, WorkerSettingField, WorkerSettingRefused,
 };
+use perennial_core_operations::client_calls::config::{CheckedWorker, DurationSettingRefused};
+use perennial_core_store::broker::PoolProfile;
+use perennial_core_worker::worker::otlp::check_endpoint;
 
 /// The code of a refusal of the database settings. A URL that cannot be parsed
 /// has `DATABASE_URL_MALFORMED`; a session URL that is the database URL has

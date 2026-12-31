@@ -1501,7 +1501,14 @@ dependencies = [
  "opentelemetry_sdk",
  "owo-colors",
  "percent-encoding",
+ "perennial-core-db",
  "perennial-core-derive",
+ "perennial-core-durable",
+ "perennial-core-model",
+ "perennial-core-operations",
+ "perennial-core-store",
+ "perennial-core-telemetry",
+ "perennial-core-worker",
  "rand 0.10.4",
  "rustls",
  "rustls-native-certs",
@@ -1525,12 +1532,178 @@ dependencies = [
 ]
 
 [[package]]
+name = "perennial-core-db"
+version = "0.9.0"
+dependencies = [
+ "bytes",
+ "chrono",
+ "deadpool",
+ "deadpool-postgres",
+ "futures-core",
+ "itoa",
+ "opentelemetry",
+ "perennial-core-model",
+ "perennial-core-telemetry",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+ "tokio-postgres-rustls",
+ "tokio-util",
+ "tracing",
+ "uuid",
+ "whoami",
+]
+
+[[package]]
 name = "perennial-core-derive"
 version = "0.9.0"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "perennial-core-durable"
+version = "0.9.0"
+dependencies = [
+ "chrono",
+ "perennial-core-db",
+ "perennial-core-model",
+ "perennial-core-operations",
+ "perennial-core-store",
+ "perennial-core-telemetry",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "perennial-core-model"
+version = "0.9.0"
+dependencies = [
+ "bytes",
+ "chrono",
+ "chrono-tz",
+ "itoa",
+ "libc",
+ "memchr",
+ "perennial-core-derive",
+ "rand 0.10.4",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "serde_plain",
+ "sha2 0.10.9",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+ "zmij",
+]
+
+[[package]]
+name = "perennial-core-operations"
+version = "0.9.0"
+dependencies = [
+ "chrono",
+ "perennial-core-db",
+ "perennial-core-model",
+ "perennial-core-store",
+ "rand 0.10.4",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+ "tokio-util",
+ "toml",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "perennial-core-store"
+version = "0.9.0"
+dependencies = [
+ "chrono",
+ "perennial-core-db",
+ "perennial-core-derive",
+ "perennial-core-model",
+ "perennial-core-telemetry",
+ "rand 0.10.4",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "sha2 0.10.9",
+ "sysinfo",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "perennial-core-telemetry"
+version = "0.9.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "hyper",
+ "hyper-util",
+ "opentelemetry",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
+ "perennial-core-derive",
+ "perennial-core-model",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "perennial-core-worker"
+version = "0.9.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "gethostname",
+ "http",
+ "libc",
+ "opentelemetry",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
+ "perennial-core-db",
+ "perennial-core-durable",
+ "perennial-core-model",
+ "perennial-core-operations",
+ "perennial-core-store",
+ "perennial-core-telemetry",
+ "rand 0.10.4",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+ "tokio-util",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
