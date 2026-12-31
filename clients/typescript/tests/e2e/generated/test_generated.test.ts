@@ -146,7 +146,7 @@ describe("generated programs: canonical JSON and views", () => {
       cause: "operator",
     });
     assert.deepEqual(endOfOutcome({ kind: "STILL_OPEN" }), { end: "OPEN" });
-    assert.deepEqual(valueJson({ path: "r.s0" }), valueJson({ path: "r.s0" }));
+    assert.deepEqual(valueJson({ path: "r.s0" }), { path: "r.s0" });
     assert.equal(valueJson({ text: "p0" }), "p0");
     assert.equal(valueJson({ word: "w0" }), "w0");
     assert.equal((valueJson({ path: "p", extra: 1 }) as { readonly class?: string }).class, "unmodelled");
