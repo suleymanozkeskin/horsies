@@ -302,6 +302,19 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **`app.wait_reply` finds the receiver of a signal that a workflow sent**, in Python and
+  TypeScript. The answer of `ctx.signal` and `ctx.signal_or_start` now has the retention
+  class of the receiver. Before, a wait outside the workflow with that signal gave
+  `RUN_NOT_FOUND` for a receiver that exists, unless its class had the id 1.
+- **After a failover that lost commits, a process that keeps running no longer uses the
+  retry options, the end hook target or the retention of another row.** The new primary
+  can give the id of a lost registration to another one. A worker now compares the text
+  of the retry options, and a workflow turn finds its end hook targets again. A retention
+  class has an id that only this class can have, so a run never goes into the class of
+  another period (two periods above 16,000 days can still share an id). A send that names
+  a lost class is refused with `ID_RANGE_NOT_OPEN` until a worker registers it again.
+  The ids of `perennial_retention_classes`, which the names of the partitions hold, are
+  no longer 1, 2, 3: the 14 day class of the tasks is 29.
 - **Two log lines of a worker and its children no longer stand in one line.** Each line
   went to stderr in two writes, the text and then the line break, and a line of another
   process could come between. A JSON line was then no JSON. Each line and its line break
@@ -315,7 +328,7 @@ marked **Breaking** below.
   operator of another schema of that path when its argument types fit better, for
   example `cardinality(integer[])` before `pg_catalog.cardinality(anyarray)`. So a
   role that may create objects in a schema of the search path could run its own
-  code as the writer. PostgreSQL 15 and later give no such right on the schema
+  code as the role of Perennial. PostgreSQL 15 and later give no such right on the schema
   `public` by default. Each such call now names `pg_catalog`, or a cast or
   `OPERATOR(pg_catalog.<@)` gives it the form of `pg_catalog`. 0.9.0 has this
   fault. No result changes.

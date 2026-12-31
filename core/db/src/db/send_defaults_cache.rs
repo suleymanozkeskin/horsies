@@ -12,7 +12,8 @@
 //! [`SendDefaultsCache::forget_workflow_class`]) and is built again from a read of the
 //! registry. No other path may use a remembered default.
 //!
-//! The id of a retention class never changes. An absent row is never remembered: the
+//! The id of a retention class means that class only, also after a failover that lost its
+//! row (`RetentionClassDeclaration::id_of_a_new_class`). An absent row is never remembered: the
 //! next registration can write it. So the size is bounded by the rows of the registry.
 
 #![deny(

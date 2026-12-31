@@ -209,6 +209,7 @@ The keys differ between steps and are equal between the attempts of one step.
 |---------------|--------------|
 | A step that had ended | Nothing. The record holds its outcome. |
 | A step in flight | The attempt ends with a process-loss code. The retry policy decides: with `PROCESS_LOSS_CODES` in `on`, a new attempt runs on a live worker with the same operation key. |
+| The end of a step, in a failover that lost commits | An attempt that the database shows as begun, and that its living worker does not hold, ends with `ATTEMPT_LOST_NOT_HELD_BY_WORKER`. `PROCESS_LOSS_CODES` does not list this code, so the step fails unless its retry policy names the code. Restart the workers after such a failover. |
 | The wake-up of the workflow | The next wake-up replays the record and goes on. |
 | A run whose own code ends its wake-ups `wake_up_crash_limit` times, with no wake-up between them that ran well | It is quarantined with `WAKE_UP_CRASH_LIMIT_REACHED`. An operator decides. A refused statement and a stored row that breaks its contract count too. A stop, a lost worker and a database failure that can clear do not count. See [What Counts Toward the Crash Limit](/perennial/workers/worker-architecture/#what-counts-toward-the-crash-limit). |
 

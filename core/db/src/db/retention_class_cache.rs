@@ -2,7 +2,9 @@
 //!
 //! A class row never changes after it is written (the width of its leaves is
 //! fixed when the class is written, and nothing updates or deletes a class),
-//! so a pool reads each class once. A pool belongs to one database, so its
+//! so a pool reads each class once. A failover can lose a row; its id then
+//! goes to no other class, except among the periods above 16,000 days
+//! (`RetentionClassDeclaration::id_of_a_new_class`). A pool belongs to one database, so its
 //! cache holds the classes of that database only.
 //!
 //! The cache answers a read of classes by id. It answers a read of the

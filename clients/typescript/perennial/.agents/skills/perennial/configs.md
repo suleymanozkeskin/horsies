@@ -71,7 +71,9 @@ function buildApp(): Ok<Perennial> | Err<InvalidConfig> {
   `logStatements: true` makes one INFO record for each SQL statement of the client on the `perennial.sql` logger. A process that only sends writes these records only with the threshold INFO on `perennial.sql` (`configureLogging`; see `monitoring.md`, `Telemetry`).
   Behind a transaction pooler, give `poolerSessionUrl`: a direct session URL for listeners.
   The live check reads two settings of such a pooler and reports a finding for each that is wrong: `STATEMENT_TIMEOUT_OFF` (set `statement_timeout` for the role of Perennial, or nothing ends a statement whose caller waits no more) and `POOLED_SESSION_LACKS_PLANNER_SETTINGS` (a claim can be slower; the detail has the `connect_query` for `pgbouncer.ini`).
-  Run no session-level `SET` on a pool in transaction mode that Perennial shares, also not in a database step: it stays on the server session for the next client. `SET synchronous_commit = off` in a transaction of the app can lose the begin of an attempt in a crash, and its body runs twice. After a database step Perennial resets this setting, but not every one. Use `SET LOCAL`.
+  Run no session-level `SET` on a pool in transaction mode that Perennial shares, also not in a database step: it stays on the server session for the next client. Use `SET LOCAL`. `SET synchronous_commit = off` in a transaction of the app can lose the begin of an attempt in a crash, and its body runs twice.
+  After a database step Perennial resets the user and the role, `synchronous_commit`, `client_min_messages`, `default_transaction_isolation`, `default_transaction_read_only`, `statement_timeout`, `lock_timeout` and `session_replication_role`. Another session setting of the body stays on the shared session.
+  The commit of a database step takes the `synchronous_commit` of the server, also after `SET LOCAL synchronous_commit = off` in the body. For an asynchronous commit, write in a transaction of your own, outside the step.
 - For a database that is not on the same machine, set `sslmode=verify-full` in the URL, with `sslrootcert=system` or the file of the authority. The default `prefer` can go on in plain text. `require` does not check the host name, and checks the certificate only when a root certificate file exists. `channel_binding=require` proves the server too. For a remote server with neither, the live check gives the finding `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`, and a worker logs it at its start.
 - Other `create` options: `scheduler`, `appDatabases`, `telemetry`, `valueCodec`, `refuseSendsAndStarts` (a rolling deploy), `giveUpAfter` (5 s).
 - `await app.close()` closes the connections. `await using app = ...` closes them at the end of the block. A call after close is a defect.
@@ -108,12 +110,12 @@ const FULL_WORKER: Worker = {
   A worker with `databaseStepConnections: 0` refuses a workflow that calls `runDatabaseStep` (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`). With no setting the worker runs the step.
 - Worker timing, all with defaults: `claimLease` 60 s, `beatInterval` 30 s, `selfStopAfter` 120 s, `livenessMargin` 30 s, `shutdownWaitLimit` 300 s, `prefetchBuffer` absent.
   `prefetchBuffer` is not compatible with `cluster: { clusterCap }` (`CLUSTER_CAP_WITH_PREFETCH`).
-- Give the process supervisor (systemd, Docker, Kubernetes) a stop time of at least the one that the worker logs at its start: 562 s with the default times. A supervisor that kills the worker earlier loses its running attempts. On a platform with a shorter stop time, set `shutdownWaitLimit` so that it and the steps after the drain (the kill of the children, the writes of the ends and of the stop, the close of the pools) fit inside that time: the worker then ends a body that still runs with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN` before the kill.
+- Give the process supervisor (systemd, Docker, Kubernetes) a stop time of at least the one that the worker logs at its start: 562 s with the default times. A supervisor that kills the worker earlier loses its running attempts. On a platform with a shorter stop time, set `shutdownWaitLimit` so that it and the steps after the drain (the kill of the children, the writes of the ends and of the stop, the close of the pools) fit inside that time: the worker then ends a body that still runs with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN` before the kill. In TypeScript, add `shutdownWaitLimit` when the module has a cleanup at the stop signals or at `beforeExit`: the cleanup has that time after the worker stopped.
 - `workflows`: `wakeUpCrashLimit` (required, 1 to 1,000: the count of failed wake-ups that quarantines a run. These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run, a body that does not stop, a statement that the database refuses for a cause that stays, a stored row or an answer of the database that breaks its contract, a value codec that fails on the value that ends the run. A stop, a lost worker and a database failure that can clear do not count. A wake-up that ran well sets the count to 0), `wakeUpTimeLimit` 60 s,
   `wakeUpTimeSlice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
   `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
 - `Definitions({ cluster })` holds the settings of the whole database: `storedValueLimit` (8 MiB; `StoredValueLimit.atMostBytes(n)` with `n` from 1,024 to 267,386,880 (255 MiB), or `StoredValueLimit.LARGEST_STORABLE` for no limit of your own), `repeatRecords` 1 day, `workerSnapshots` 7 days,
-  `incidentRecords` 30 days, `batchesAtOnce` 4, `lockEntriesForOtherApps` 1,000, `suspectedTasks` `"TEST_ALONE"`, `clusterCap`. A live worker with other settings is a finding of the live check.
+  `incidentRecords` 30 days, `batchesAtOnce` 4, `lockEntriesForOtherApps` 1,000, `suspectedTasks` `"TEST_ALONE"` (after a shared child process dies with no known cause, the next attempts of each task in it run alone; `"KEEP_SHARED"` lets only the retry of such a run run alone, as in 0.9.0), `clusterCap`. A live worker with other settings is a finding of the live check.
 - `await app.serve()` runs the worker until a stop signal or a drain. It gives `OK` with `{ cause, stoppedAt }`, or `ERR`.
 - Run the deployed worker and the sender from the same `Definitions`. A worker serves every queue of its definitions.
 
@@ -233,7 +235,7 @@ A problem with no place in the code prints `--> no source:` and its cause, for e
 | 5 | `SELF_STOPPED_BY_LIVENESS` | The worker stopped itself after it lost its liveness. |
 | 6 | `MODULE_IMPORT_FAILED` | The module raised on import. |
 | 64 | `USAGE_INVALID` | The command line is wrong. |
-| 70 | `WORKER_DEFECT` | A defect ended the worker, for example a service loop that died. Start it again. |
+| 70 | `WORKER_DEFECT` | A defect ended the worker, for example a service loop that died. Start it again. When it ends the same way again, a restart does not repair it: read the log. |
 
 `perennial worker ./setup.ts:buildApp` and `app.serve()` in a program both start child processes that run the same command again.
 `serve()` refuses an entry that no child can run again (`WORKER_ENTRY_NOT_RERUNNABLE`).
@@ -279,7 +281,9 @@ export async function runCheckExample(_url: string): Promise<void> {
 - A dropped outcome is a lint error, not a check problem: turn on `perennial/no-dropped-result` of `eslint-plugin-perennial`, and `@typescript-eslint/switch-exhaustiveness-check` for a `switch` that misses an outcome.
 - Turn on `perennial/implement-return-type` too: it asks for the return type of each `implement` body, so that a new declared error of a step is reported on its `return`.
 - `await app.ops.checkLive()` reads the database: the connections of one worker against the server limit, workers that disagree on settings or modes, waiting work on an unserved route,
+  the settings of a transaction pooler (`STATEMENT_TIMEOUT_OFF`, `POOLED_SESSION_LACKS_PLANNER_SETTINGS`), the identity of a remote server (`DATABASE_SERVER_IDENTITY_NOT_VERIFIED`), tasks that run alone (`TASK_RUNS_ALONE`),
   synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LIVE_CHECK_PASSED`, `LIVE_CHECK_REPORT` (with `problems` and `findings`; `problems` can be empty) or `NOT_CHECKED`.
+  Each of these four codes is a finding: a check that gave the exit code 0 on 0.9.0 can give 7 now, for example with the database in another container.
 - `await app.ops.replayTest({ maxRuns: 1_000 })` replays the open durable-function runs on this build with no side effects. It gives `REPLAY_CLEAN`, `REPLAY_FOUND_PROBLEMS` (runs that would quarantine, grouped by first difference), `REPLAY_INCOMPLETE` or `NOT_TESTED`. Run it before a deploy.
 
 ## Test runtime
@@ -319,6 +323,7 @@ const square = defineTask({
   retry: Retry.fixed({
     maxAttempts: 2,
     delay: Duration.seconds(1),
+    // A crash can come after an effect of the body: name these codes only for a body that can run twice.
     on: ["ATTEMPT_CRASHED_ITS_CHILD_PROCESS", ...PROCESS_LOSS_CODES],
   }),
 });

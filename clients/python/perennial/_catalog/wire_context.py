@@ -1847,6 +1847,7 @@ type CtxSignalAnsAcceptedSentReceiverRetention = CtxSignalAnsAcceptedSentReceive
 class CtxSignalAnsAcceptedSentReceiver(WireRecord):
     workflow_run_id: uuid.UUID
     retention: CtxSignalAnsAcceptedSentReceiverRetention
+    retention_class_id: int
 
 
 class CtxSignalAnsAcceptedSent(WireRecord):
@@ -5550,9 +5551,14 @@ def _dec_CtxSignalAnsAcceptedSentReceiver(raw: object, dec: WireDecoder) -> CtxS
         raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsAcceptedSentReceiver.retention'))
     raw_v = obj['retention']
     f_retention = _dec_CtxSignalAnsAcceptedSentReceiverRetention(raw_v, dec)
+    if 'retention_class_id' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsAcceptedSentReceiver.retention_class_id'))
+    raw_v = obj['retention_class_id']
+    f_retention_class_id = dec.expect_int(raw_v, 'CtxSignalAnsAcceptedSentReceiver.retention_class_id')
     return CtxSignalAnsAcceptedSentReceiver(
         workflow_run_id=f_workflow_run_id,
         retention=f_retention,
+        retention_class_id=f_retention_class_id,
     )
 
 

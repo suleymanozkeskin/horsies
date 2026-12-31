@@ -242,7 +242,7 @@ When the end of an inline step of a wake-up that ended with `DATABASE_CALL_FAILE
 
 ### Restart Settings
 
-The worker exits with the code 5 after an outage of the database that is longer than it rides through ([The Outage That a Worker Rides Through](/perennial/workers/heartbeats-recovery/#the-outage-that-a-worker-rides-through)). A new start tries the database again by itself: 16 times, with waits from 0.5 s to 30 s, 331.5 s in all before a jitter of up to 25 %. A start that still fails then exits with the code 4. So the supervisor must start the worker again for as long as the outage lasts. A worker that is in a start when the database is back connects within one wait: at most 30 s with its jitter, about 38 s.
+The worker exits with the code 5 after an outage of the database that is longer than it rides through ([The Outage That a Worker Rides Through](/perennial/workers/heartbeats-recovery/#the-outage-that-a-worker-rides-through)). A new start tries the database again by itself: 16 times, with waits from 0.5 s to 30 s, 331.5 s in all before a jitter of up to 25 %. A start that still fails then exits with the code 4. So the supervisor must start the worker again for as long as the outage lasts. A worker that is in a start when the database is back connects within one wait: at most 30 s before its jitter, 37.5 s with it, and the time of one connect.
 
 The longest stop is the sum of `shutdown_wait_limit` (300 s by default), `self_stop_after`, two times `beat_interval` and 82 s for the fixed steps: 562 s with the default times. A worker takes this long only when running work uses its whole drain time and the database does not answer. The worker logs the number at its start. One of two rules must hold for the stop time of the supervisor:
 
