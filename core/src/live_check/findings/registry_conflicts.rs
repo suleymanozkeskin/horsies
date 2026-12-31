@@ -194,6 +194,14 @@ pub(super) enum NotAConflict {
 }
 
 impl RegistryConflict {
+    /// The conflict of the run limit of the task `task`. Pure.
+    fn of_task_run_limit(task: String) -> Self {
+        Self::TaskRunLimit {
+            detail: "the run limit or its scope differs from the stored name row".to_owned(),
+            task,
+        }
+    }
+
     /// The conflict of a refusal of the compare functions.
     ///
     /// Errors: [`NotAConflict`] for a refusal that is none of the seven.
@@ -210,10 +218,9 @@ impl RegistryConflict {
                 stored,
                 declared,
             }),
-            RegistrationError::TaskRunLimitConflict { task_name, .. } => Ok(Self::TaskRunLimit {
-                detail: "the run limit or its scope differs from the stored name row".to_owned(),
-                task: task_name,
-            }),
+            RegistrationError::TaskRunLimitConflict { task_name, .. } => {
+                Ok(Self::of_task_run_limit(task_name))
+            }
             RegistrationError::ScheduleNameOwnedByData { name } => {
                 Ok(Self::ScheduleNameOwnedByData { schedule: name })
             }
