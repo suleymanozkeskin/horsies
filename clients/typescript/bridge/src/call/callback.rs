@@ -35,7 +35,8 @@
 //!   table under its call id; Rust gets `Threw { call_id, name, message }`.
 //! - The answer is read with its `FromNapiValue` on the JavaScript thread,
 //!   in the settle call. An answer that does not read is `AnswerRefused`, a
-//!   defect of the package.
+//!   defect of the package. JavaScript goes on after the settle call, so an
+//!   answer keeps no pointer into its memory (`values::answer_bytes`).
 //! - The package's wrapper calls `takeCallback(callId)` when the JavaScript
 //!   thread takes a call, before it runs the function. A call that ended
 //!   before (its caller left while the thread was busy) finds `unknownCall`
