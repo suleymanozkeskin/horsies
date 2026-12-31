@@ -135,6 +135,17 @@ def test_a_test_file_of_the_rust_client_is_a_module_or_a_program() -> None:
     assert outputs['rust_client_programs'] == '--test statement_log'
 
 
+def test_each_rust_client_program_without_a_harness_reads_the_command_line_with_checks() -> None:
+    crate = REPOSITORY / 'clients/rust/perennial'
+    manifest = tomllib.loads((crate / 'Cargo.toml').read_text(encoding='utf-8'))
+    without_harness = [target for target in manifest['test'] if target.get('harness') is False]
+    assert without_harness
+    for target in without_harness:
+        path = crate / target.get('path', f"tests/{target['name']}.rs")
+        source = path.read_text(encoding='utf-8')
+        assert 'Checks::of_command_line' in source, f"{target['name']} ({path.name}) does not read the command line with Checks"
+
+
 def test_a_change_of_each_crate_outside_the_workspace_and_of_what_it_is_built_from_starts_their_check() -> None:
     listed = subprocess.run(
         ['bash', '.github/scripts/check-outside-crates.sh', '--list'], cwd=REPOSITORY, capture_output=True, text=True, check=True

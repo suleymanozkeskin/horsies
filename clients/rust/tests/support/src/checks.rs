@@ -3,8 +3,9 @@
 //!
 //! The program prints each result as the harness prints it, and takes the words of the command line as the harness
 //! takes them: it runs the checks whose name holds one of them, and leaves out those whose name holds a word after
-//! `--skip`. With `--exact` a word is a whole name. With `--list` the program prints the names and runs no check. The
-//! other options of the harness change nothing.
+//! `--skip`. With `--exact` a word is a whole name. With `--list` the program prints the names and runs no check. With
+//! `--ignored` it selects no check, for a program of `Checks` has no ignored check. The other options of the harness
+//! change nothing.
 
 /// The options of the test harness that take the next word as their value.
 const OPTIONS_WITH_A_VALUE: [&str; 4] = ["--test-threads", "--format", "--color", "--logfile"];
@@ -26,6 +27,7 @@ struct Words {
     skipped: Vec<String>,
     match_of: MatchOf,
     mode: Mode,
+    ignored: Ignored,
 }
 
 /// How a word selects a check.
@@ -44,6 +46,15 @@ enum Mode {
     Run,
     /// `--list`: it prints their names.
     List,
+}
+
+/// Whether the command line asks only for ignored checks. A program of `Checks` has none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Ignored {
+    #[default]
+    Any,
+    /// `--ignored`: only ignored checks, so none.
+    Only,
 }
 
 impl Checks {
@@ -75,14 +86,23 @@ impl Checks {
 
     /// Whether the words of the command line select the check `name`. Pure.
     fn selects(&self, name: &str) -> bool {
-        let holds = |word: &String| match self.words.match_of {
+        let Words {
+            wanted,
+            skipped,
+            match_of,
+            mode: _,
+            ignored,
+        } = &self.words;
+        let holds = |word: &String| match match_of {
             MatchOf::PartOfTheName => name.contains(word.as_str()),
             MatchOf::WholeName => name == word,
         };
-        let Words {
-            wanted, skipped, ..
-        } = &self.words;
-        (wanted.is_empty() || wanted.iter().any(holds)) && !skipped.iter().any(holds)
+        match ignored {
+            Ignored::Only => false,
+            Ignored::Any => {
+                (wanted.is_empty() || wanted.iter().any(holds)) && !skipped.iter().any(holds)
+            }
+        }
     }
 
     /// Runs the check `name` when the command line asks for it, and prints its result.
@@ -135,6 +155,7 @@ fn words_of(arguments: impl Iterator<Item = String>) -> Words {
             "--skip" => words.skipped.extend(arguments.next()),
             "--exact" => words.match_of = MatchOf::WholeName,
             "--list" => words.mode = Mode::List,
+            "--ignored" => words.ignored = Ignored::Only,
             option if OPTIONS_WITH_A_VALUE.contains(&option) => {
                 let _value = arguments.next();
             }
@@ -193,6 +214,17 @@ mod tests {
         checks.run("a_body_returns", || panic!("the check ran"));
         assert_eq!((checks.passed, checks.failed), (0, 0));
         checks.finish();
+    }
+
+    #[test]
+    fn with_ignored_no_check_is_selected() {
+        let mut listed = checks("--list --ignored");
+        assert!(!listed.selects("a_body_returns"));
+        listed.run("a_body_returns", || panic!("the check ran"));
+        assert_eq!((listed.passed, listed.failed), (0, 0));
+        listed.finish();
+        assert!(!checks("--ignored").wants("a_body_returns"));
+        assert!(checks("--include-ignored").wants("a_body_returns"));
     }
 
     #[test]
