@@ -30,8 +30,8 @@ clients/python/bridge/src/logging/mod.rs	LOG_CHANNEL_CAPACITY	usize	8_192	no
 clients/python/bridge/src/logging/mod.rs	MAX_RECORD_FIELDS	usize	32	no
 clients/python/bridge/src/logging/mod.rs	MAX_RECORD_TEXT_BYTES	usize	16 * 1024	no
 clients/python/bridge/src/logging/names.rs	COUNT	usize	18	no
-clients/python/bridge/src/loop_turns.rs	PIECE_EACH	Duration	Duration::from_millis(20)	no
-clients/python/bridge/src/loop_turns.rs	PROGRESS_EACH	Duration	Duration::from_millis(250)	no
+clients/python/bridge/src/loop_turns.rs	PIECE_EACH	Duration	Duration::from_millis(20)	yes
+clients/python/bridge/src/loop_turns.rs	PROGRESS_EACH	Duration	Duration::from_millis(250)	yes
 clients/python/bridge/src/process_core.rs	ABORT_LOG_DRAIN_BOUND	std::time::Duration	std::time::Duration::from_secs(2)	no
 clients/python/bridge/src/process_core.rs	MAX_BLOCKING_THREADS	usize	16	yes
 clients/python/bridge/src/process_core.rs	PRODUCER_RUNTIME_WORKER_THREADS	usize	2	no

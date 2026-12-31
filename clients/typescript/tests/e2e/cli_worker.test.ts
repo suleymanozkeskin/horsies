@@ -224,8 +224,8 @@ describe("the worker command: a module that raises when it is imported", () => {
 /** A module whose function `buildApp` creates an app with one SHARED_THREAD task on the queue `queue`. */
 function functionModuleSource(queue: string): string {
   return [
-    `import { Definitions, defineTask, Duration, h, implement, ok, Perennial, Retention } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
-    `const task = defineTask({ name: "cli_function_task", input: h.int(), output: h.int(), execution: "SHARED_THREAD", timeout: Duration.seconds(10), retention: Retention.days(1), queue: { name: ${JSON.stringify(queue)} } });`,
+    `import { Definitions, defineTask, Duration, h, implement, ok, Perennial, Queue, Retention } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
+    `const task = defineTask({ name: "cli_function_task", input: h.int(), output: h.int(), execution: "SHARED_THREAD", timeout: Duration.seconds(10), retention: Retention.days(1), queue: Queue(${JSON.stringify(queue)}, { priority: 50 }) });`,
     `const definitions = Definitions({ tasks: [implement(task, async (_attempt, value) => ok(value + 1))] });`,
     `export function buildApp() {`,
     `  return Perennial.create(definitions, {`,
