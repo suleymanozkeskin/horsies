@@ -167,6 +167,7 @@ Pass a definition to a call (`app.send(greet, ...)`), and its implementation (`i
 ## Rules for code that you write
 
 - Give each task one job and a typed input. Pass an outside system the `attempt.operationKey` as its idempotency key: it is the same in every attempt of the run and in every rerun of it.
+- A lost worker ends its running attempts as failed: by default no body runs again. A retry policy opts in with `PROCESS_LOSS_CODES`. See `tasks.md`, `When a Worker Is Lost`.
 - Write a declared error for every failure that the caller must branch on. Return it with `err(...)`. Do not throw it.
 - Write the return type of every body (`Promise<TaskResult<O, E>>`, `Promise<WorkflowResult<O, E>>`): a declared error that the task does not list fails the type check.
 - Use `sendKeyed(..., { key: Once(...) })` when a caller can repeat a request. The key makes the second call return the first run.

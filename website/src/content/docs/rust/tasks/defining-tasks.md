@@ -220,6 +220,41 @@ pub fn steady_policy() -> Retry<ChargeError> {
 - `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` are written for Python and TypeScript bodies. A Rust body cannot end that way: the compiler refuses a body that does not look at an outcome.
 - `attempt.operation_key()` is the same in every attempt of the run and in every rerun of it. Pass it to an outside system as its idempotency key: the system then does one effect for the run and all its reruns. `attempt.fencing_token()` grows with every attempt; pass it only to a store that refuses a lower token.
 
+### When a Worker Is Lost
+
+By default, a body does not run again when its worker or its child process is lost, for example in a deploy without a drain: the attempt fails, and the run ends as failed. Perennial cannot know whether the body already had its outside effect. [When a Worker Is Lost](/perennial/tasks/retry-policy/#when-a-worker-is-lost) says why, names each code with the time when it comes, and says how to deploy without failed attempts.
+
+To run the body again, name `PROCESS_LOSS_CODES`, and give each outside effect the [operation key](/perennial/concepts/fencing-token/#the-operation-key) of the attempt:
+
+```rust
+/// The call to the payment provider. A real one sends `idempotency_key` with the request,
+/// and the provider makes one charge for each key.
+async fn charge_at_provider(order_id: &str, idempotency_key: &str) -> String {
+    format!("charge of {order_id} under the key {idempotency_key}")
+}
+
+pub struct ChargeOrder;
+
+#[perennial::task]
+impl Task for ChargeOrder {
+    const NAME: &'static str = "charge_order";
+    type Input = String;
+    type Output = String;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        let after_a_loss = Retry::exponential(5, Duration::from_secs(2), Duration::from_secs(60))
+            .jitter_pct(20)
+            .on_built_in(PROCESS_LOSS_CODES);
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30)).retry(after_a_loss)
+    }
+
+    async fn run(attempt: Attempt, order_id: String) -> Result<String, AttemptStop<NoError>> {
+        Ok(charge_at_provider(&order_id, attempt.operation_key()).await)
+    }
+}
+```
+
 ## Queues, priority, retention, run limits
 
 ```rust
