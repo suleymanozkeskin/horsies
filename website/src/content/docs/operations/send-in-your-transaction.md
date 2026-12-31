@@ -100,6 +100,8 @@ At REPEATABLE READ or SERIALIZABLE, PostgreSQL can refuse a call with the SQLSTA
 
 `perennial check --live` gives the finding `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED` when a transaction that names no level gets another one.
 
+Behind a pooler in transaction mode, change a setting with `SET LOCAL` only. A session-level `SET`, for example of `synchronous_commit`, stays on the server session and holds for the next client, which can be a worker of Perennial. See [No Session Settings on a Shared Connection](/perennial/troubleshooting/pgbouncer/#no-session-settings-on-a-shared-connection).
+
 ## Example: The Order and Its Receipt Commit Together
 
 `place_order` inserts an order and sends the task that issues the receipt, in one transaction. `place_order_once` sends with a key, which is held, and reads the answer after the commit.

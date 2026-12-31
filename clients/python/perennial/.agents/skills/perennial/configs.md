@@ -63,6 +63,7 @@ def build_app() -> Ok[AsyncPerennial] | Err[InvalidConfig]:
 - `Database(url=..., pool_size=15, acquire_timeout=30 s, recycle_after=30 min, close_idle_after=IdleClose.after(10 min), tcp_user_timeout=30 s, pooler_session_url=None, log_statements=False)`.
   Behind a transaction pooler, give `pooler_session_url`: a direct session URL for listeners.
   The live check reads two settings of such a pooler and reports a finding for each that is wrong: `STATEMENT_TIMEOUT_OFF` (set `statement_timeout` for the role of Perennial, or nothing ends a statement whose caller waits no more) and `POOLED_SESSION_LACKS_PLANNER_SETTINGS` (a claim can be slower; the detail has the `connect_query` for `pgbouncer.ini`).
+  Run no session-level `SET` on a pool in transaction mode that Perennial shares, also not in a database step: it stays on the server session for the next client. `SET synchronous_commit = off` there can lose the begin of an attempt in a crash, and its body runs twice. Use `SET LOCAL`.
 - Other `create` arguments: `scheduler=`, `app_databases=(...)`, `telemetry=`, `value_codec=`, `refuse_sends_and_starts=` (a rolling deploy), `give_up_after=` (5 s).
 - `async with app:` closes the connections at the end of the block. `await app.close()` does it by hand. A call after close is a defect.
 - `perennial.Perennial.create(...)` is the blocking twin with the same arguments (`with app:`, `app.serve()`).
