@@ -25,14 +25,14 @@ use perennial_core_store::broker::error::BrokerError;
 /// sessions of other roles, so its answer would not be the oldest one.
 static OLDEST_OPEN_TRANSACTION: TypedStatement = TypedStatement::new(
     "check_live_oldest_open_transaction",
-    "SELECT pg_has_role(current_user, 'pg_read_all_stats', 'USAGE') AS sees_every_session, \
+    "SELECT pg_catalog.pg_has_role(current_user, 'pg_read_all_stats', 'USAGE') AS sees_every_session, \
             o.database, \
             o.open_microseconds \
      FROM (SELECT 1) AS one \
      LEFT JOIN LATERAL ( \
          SELECT a.datname::text AS database, \
                 (extract(epoch FROM greatest(clock_timestamp() - a.xact_start, interval '0')) \
-                     * 1000000)::bigint AS open_microseconds \
+                     * 1000000::numeric)::bigint AS open_microseconds \
          FROM pg_stat_activity a \
          WHERE a.backend_type = 'client backend' \
            AND a.xact_start IS NOT NULL \

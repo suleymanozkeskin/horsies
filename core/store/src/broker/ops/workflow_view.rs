@@ -418,7 +418,7 @@ impl ViewedRun<'_> {
         let sql = format!(
             "SELECT ow.step_seq, ow.kind, ow.due_at, \
                     ARRAY(SELECT n.name \
-                          FROM unnest(s.signal_name_ids) WITH ORDINALITY AS member(name_id, place) \
+                          FROM pg_catalog.unnest(s.signal_name_ids) WITH ORDINALITY AS member(name_id, place) \
                           JOIN perennial.perennial_signal_names n ON n.signal_name_id = member.name_id \
                           ORDER BY member.place) AS signal_names \
              FROM perennial.perennial_workflow_run_open_waits ow \

@@ -67,7 +67,7 @@ static LIST_BUSIEST_KEYS: TypedStatement = TypedStatement::new(
            SELECT count(*) FILTER (WHERE c.taken_from <= perennial.perennial_now())::int4 AS held, \
                   count(*) FILTER (WHERE coalesce(c.taken_from, c.reuse_from) \
                                          > perennial.perennial_now())::int4 AS cooling, \
-                  (array_agg(c.holder_id ORDER BY c.place) \
+                  (pg_catalog.array_agg(c.holder_id ORDER BY c.place) \
                       FILTER (WHERE c.holder_id IS NOT NULL))[1] AS holder_id \
              FROM perennial.perennial_run_limit_places c \
             WHERE c.run_limit_id = r.run_limit_id AND c.key_digest = r.key_digest) p \
@@ -83,13 +83,13 @@ static READ_MEMBER_INPUTS: TypedStatement = TypedStatement::new(
             (SELECT o.root_workflow_run_id FROM perennial.perennial_workflow_runs o \
               WHERE o.id = t.workflow_run_id LIMIT 1) AS root_workflow_run_id, \
             CASE WHEN octet_length(t.input) <= $2 THEN t.input END AS input \
-       FROM unnest($1::uuid[]) AS m(id) \
+       FROM pg_catalog.unnest($1::uuid[]) AS m(id) \
        JOIN LATERAL (SELECT r.rerun_root_task_run_id, r.workflow_run_id, r.input \
                        FROM perennial.perennial_task_runs r WHERE r.id = m.id LIMIT 1) t ON true \
      UNION ALL \
      SELECT m.id, NULL, w.root_workflow_run_id, \
             CASE WHEN octet_length(w.input) <= $2 THEN w.input END \
-       FROM unnest($1::uuid[]) AS m(id) \
+       FROM pg_catalog.unnest($1::uuid[]) AS m(id) \
        JOIN LATERAL (SELECT r.root_workflow_run_id, r.input \
                        FROM perennial.perennial_workflow_runs r WHERE r.id = m.id LIMIT 1) w ON true",
     &[ParameterType::UuidArray, ParameterType::Int4],

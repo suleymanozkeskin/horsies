@@ -90,7 +90,7 @@ pub(crate) static READ_REFUSED_CALLS: TypedStatement = TypedStatement::new(
     "SELECT c.kind, c.answer_detail, c.applied_at, perennial.perennial_now() AS read_at \
      FROM perennial.perennial_caller_commands c \
      WHERE c.answer = 3 \
-       AND c.applied_at >= perennial.perennial_now() - ($1::bigint * interval '1 second') \
+       AND c.applied_at >= perennial.perennial_now() - ($1::bigint::float8 * interval '1 second') \
      ORDER BY c.applied_at DESC \
      LIMIT $2",
     &[ParameterType::Int8, ParameterType::Int8],

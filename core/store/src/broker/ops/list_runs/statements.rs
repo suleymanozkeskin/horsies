@@ -81,7 +81,7 @@ macro_rules! open_entries {
         concat!(
             "(SELECT q.task_run_id AS run_id, q.retention_class_id AS class \
               FROM perennial.perennial_attempt_queue q \
-              WHERE cardinality(",
+              WHERE pg_catalog.cardinality(",
             $states,
             "::smallint[]) > 0 AND ",
             $predicate,
@@ -151,7 +151,7 @@ pub static ENDED_TASK_RUNS: TypedStatement = TypedStatement::new(
                   ended.retention_class_id AS class, ended.xact_id AS key_xact, \
                   NULL::integer AS key_seq \
            FROM perennial.perennial_task_names n \
-           CROSS JOIN unnest($2::smallint[]) AS o(outcome) \
+           CROSS JOIN pg_catalog.unnest($2::smallint[]) AS o(outcome) \
            CROSS JOIN LATERAL ( \
              SELECT e.task_run_id, e.retention_class_id, e.xact_id, e.ended_at \
              FROM perennial.perennial_task_run_ends e \
@@ -197,7 +197,7 @@ pub static ENDED_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
                   NULL::integer AS key_seq \
            FROM perennial.perennial_workflow_versions v \
            JOIN perennial.perennial_workflows f ON f.workflow_id = v.workflow_id \
-           CROSS JOIN unnest($3::smallint[]) AS o(state) \
+           CROSS JOIN pg_catalog.unnest($3::smallint[]) AS o(state) \
            CROSS JOIN (VALUES (false), (true)) AS c(is_child) \
            CROSS JOIN LATERAL ( \
              SELECT w.id, w.retention_class_id, w.ended_xact_id, w.ended_at \
@@ -352,7 +352,7 @@ macro_rules! open_runs_of_version {
         concat!(
             "(SELECT w.id, w.retention_class_id \
               FROM perennial.perennial_workflow_runs w \
-              WHERE cardinality(",
+              WHERE pg_catalog.cardinality(",
             $states,
             "::smallint[]) > 0 AND w.workflow_version_id = v.workflow_version_id AND (",
             $predicate,
