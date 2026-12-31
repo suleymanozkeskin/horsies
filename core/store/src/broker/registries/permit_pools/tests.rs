@@ -675,29 +675,34 @@ async fn a_registration_that_makes_two_pools_waits_for_an_end_batch_of_both_queu
         // An id starts with its millisecond, so the next one is higher.
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
-    let mut holder = connect(&fx).await;
-    let claimed = holder
-        .query(
-            "UPDATE perennial.perennial_attempt_queue \
-             SET state = 2, worker_id = $1, claimed_at = perennial.perennial_now(), \
-                 claim_generation = nextval('perennial.perennial_claim_generation'), \
-                 lease_until = perennial.perennial_now() + interval '1 hour' \
-             RETURNING task_run_id, \
-                 (SELECT n.name FROM perennial.perennial_task_names n \
-                  WHERE n.task_name_id = perennial_attempt_queue.task_name_id)",
-            &[&ids.worker_id],
-        )
-        .await
-        .expect("the claims");
-    let mut named: Vec<(Uuid, String)> =
-        claimed.iter().map(|row| (row.get(0), row.get(1))).collect();
-    named.sort_unstable();
-    assert_eq!(named.len(), 2);
+    let route_of = |queue: &str| {
+        let queue_id = ids.queues[queue];
+        ClaimRouteInput {
+            route_id: ids.attempt_routes[&(queue_id, ExecutionMode::Isolated)],
+            queue_id,
+            queue_priority: 50,
+            execution_mode: ExecutionMode::Isolated,
+        }
+    };
+    let request = ClaimAttemptsRequest {
+        worker_id: ids.worker_id,
+        routes: TWO_QUEUES.map(route_of).to_vec(),
+        limit: CLAIM_LIMIT,
+        lease: Duration::from_secs(60),
+        skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
+    };
+    let answer = claim_attempts(&fx.core, StatementLog::Off, &request).await;
+    let mut claimed = answer.expect("the claims").claimed;
+    claimed.sort_unstable_by_key(|attempt| attempt.task_run_id);
+    let runs: Vec<Uuid> = claimed.iter().map(|attempt| attempt.task_run_id).collect();
+    assert_eq!(runs.len(), 2);
     assert_eq!(
-        named[0].1, high_queue,
+        claimed[0].route_id,
+        route_of(high_queue).route_id,
         "the lower id is of the higher queue"
     );
-    let runs: Vec<Uuid> = named.into_iter().map(|(run, _name)| run).collect();
+    let mut holder = connect(&fx).await;
     let items: Vec<EndTaskRunItem> = runs
         .iter()
         .map(|&run| {
