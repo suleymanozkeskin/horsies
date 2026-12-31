@@ -124,7 +124,7 @@ SECOND_NEW_ID: Final = 'inv1'
 NODE_ID_MAX_BYTES: Final = 255
 """`GRAPH_NODE_ID_MAX_BYTES` of the core (`graph_runtime.rs`): the longest node id."""
 MATCH_KEY_MAXIMUM_BYTES: Final = 255
-"""`MATCH_KEY_PLAIN_MAXIMUM` of the core (`core/model/src/core/value_codec.rs`)."""
+"""`MATCH_KEY_PLAIN_MAXIMUM` of the core (`core/model/src/core/defaults.rs`)."""
 NODE_COUNT_MAXIMUM: Final = 10_000
 """`GRAPH_NODE_COUNT_MAXIMUM` of the core (`core/model/src/core/defaults.rs`)."""
 STORED_VALUE_LIMIT_BYTES: Final = 8_388_608
