@@ -12,7 +12,7 @@
 --   OUTPUT_CHUNK_BYTES_MAXIMUM         = 65536 bytes (stored: 65537 with the codec header)
 --   BATCHES_AT_ONCE_MAXIMUM            = 10000
 --   MONITORING_LIST_CAP                = 64
---   FEED_REASON_BYTES_MAXIMUM          = 1024 bytes
+--   FEED_REASON_MAXIMUM                = 1024 bytes
 --   STORED_VALUE_MAXIMUM               = 267386880 bytes (255 MiB)
 --   STORED_VALUE_WRAPPER_MARGIN        = 1048576 bytes (1 MiB)
 --
@@ -366,8 +366,8 @@ CREATE TABLE perennial_workflow_versions (
 -- operational fact. The first registration of the limit writes the code's value; a later registration never changes
 -- it; only the operator command set_max_open (kind 19) changes it, and the grow pass (perennial_run_limit_growths)
 -- gives new places to the oldest waiters. the code's value is the seed and has that name, initial_max_open; a
--- registration that finds a live value other than its seed reports the finding
--- RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_SEED (a worker notice and a check_live finding) and refuses nothing. An
+-- registration that finds a live value other than its seed refuses nothing; perennial check --live reports it as
+-- RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL. An
 -- arrival takes a place only when its key's wait line is empty, so no value of max_open lets an arrival pass a
 -- waiter. place_reuse_after and place_reuse_from stay part of the limit's definition: a registration that finds the
 -- limit with another value is refused (RUN_LIMIT_DEFINITION_CONFLICT); a change is a new limit name. when_full is the declared choice of
@@ -691,7 +691,7 @@ CREATE TABLE perennial_graph_shapes (
     shape_digest uuid NOT NULL,
     created_at timestamptz NOT NULL,
     node_count smallint NOT NULL,
-    nodes bytea NOT NULL,                 -- per node: kind, the node id text (checked at the build; E2), task name,
+    nodes bytea NOT NULL,                 -- per node: kind, the node id text (checked at the build), task name,
                                           -- route, priority, join rule, the node's hook list, the input sources, the
                                           -- match key digest of a signal-wait node,...
     edges bytea NOT NULL,                 -- successors per node with the edge tolerance
@@ -727,8 +727,8 @@ CREATE TABLE perennial_workers (
     reaped_at timestamptz NULL,           -- written once, by a reaper that found no claimed or begun entry of this
                                           -- dead worker, as greatest(perennial_now, dead_at); after it no entry of the
                                           -- worker can exist
-    drain_requested_at timestamptz NULL,  -- a drain request (the API's WorkerHandle.request_stop; the data word is
-                                          -- "drain request", "stop request" names the request to a running attempt);
+    drain_requested_at timestamptz NULL,  -- a drain request (the operator command drain_worker; "stop request"
+                                          -- names the request to a running attempt);
                                           -- the beat returns it, and the worker runs the drain of SIGTERM
     drain_command_id uuid NULL,           -- its operator command row (kind 13)
     pid integer NOT NULL,
@@ -865,7 +865,7 @@ CREATE TABLE perennial_cluster_settings (
     request_record_days smallint NOT NULL,        -- the window of every side record of a request:
                                                   -- perennial_operator_commands, applied perennial_caller_commands and
                                                   -- perennial_idempotency_keys whose keep window passed
-    batches_at_once integer NOT NULL,             -- 0 to 10,000 (ClusterSettings.batches_at_once)
+    batches_at_once integer NOT NULL,             -- 0 to 10,000
     suspected_tasks smallint NOT NULL DEFAULT 1,  -- a task that stood in a child process incident: 1 its next attempts
                                                   -- are tested alone, 2 it keeps sharing a process
     CONSTRAINT perennial_cluster_settings_stored_value_limit_kind_known CHECK (stored_value_limit_kind IN (1, 2)),
@@ -893,10 +893,10 @@ CREATE UNIQUE INDEX perennial_cluster_settings_one_row ON perennial_cluster_sett
 -- call's id time minus MAX_CLIENT_CLOCK_SKEW at or above deleted_below, proves that the call did not commit, whatever
 -- the window was and however it changed. the mark applies to held calls only (an inline call's record is its run row,
 -- kept by its retention class); an id whose range is detaching or dropped (state 3 or 4) answers
--- REQUEST_RECORD_LOST_TO_RETENTION before this test; on the separate app database the outbox call lock proves "not
+-- that retention deleted the request record, before this test; on the separate app database the outbox call lock proves "not
 -- committed" first. record_kind 2: the operator commands: every command record with applied_at below deleted_below
 -- may be gone; a repeated command that finds no record reads it in the statement of its probe: the command id's time
--- minus MAX_CLIENT_CLOCK_SKEW below the mark answers REQUEST_RECORD_LOST_TO_RETENTION; at or above it, the first call
+-- minus MAX_CLIENT_CLOCK_SKEW_SECS below the mark answers that its record is deleted; at or above it, the first call
 -- did not commit, and the repeat applies the command now. Each sweep (request_record_days, read in its statement)
 -- raises its own row, never lowers it, in the transaction of its delete. The two rows are written once, by the first
 -- registration.
@@ -1008,7 +1008,7 @@ CREATE TABLE perennial_attempt_queue (
     CONSTRAINT perennial_attempt_queue_worker_by_state CHECK ((state IN (2, 3, 5)) = (worker_id IS NOT NULL)),
     CONSTRAINT perennial_attempt_queue_generation_by_state CHECK ((state IN (2, 3, 5)) = (claim_generation IS NOT NULL)),
     CONSTRAINT perennial_attempt_queue_begun_at_by_state CHECK ((state IN (3, 5)) = (begun_at IS NOT NULL)),
-    -- B2: the lease is set for claimed, begun and stop-requested attempts
+    -- the lease is set for claimed, begun and stop-requested attempts
     CONSTRAINT perennial_attempt_queue_lease_by_state CHECK (
         (state IN (2, 3, 5)) = (lease_until IS NOT NULL) AND (lease_until IS NULL OR lease_until > claimed_at)
     ),
@@ -1072,7 +1072,7 @@ CREATE INDEX perennial_attempt_queue_deadline ON perennial_attempt_queue (deadli
     WHERE deadline IS NOT NULL AND claimed_at IS NULL;
 -- the arrival pass: attempts in state 7 whose due time passed, oldest first (a range with both ends); and a direct
 -- arrival's probe of the due state-7 attempts of its own key, under its key lock. Only state 7 rows. The key index
--- states run_limit_id IS NOT NULL too (every state-7 entry has it, the CHECK limit_pair): the arrival pass does not
+-- states run_limit_id IS NOT NULL too (every state-7 entry has it): the arrival pass does not
 -- name run_limit_id, so no plan of the pass can take the key index.
 CREATE INDEX perennial_attempt_queue_arrival_due ON perennial_attempt_queue (arrives_at, task_run_id)
     WHERE arrives_at IS NOT NULL;
@@ -1083,8 +1083,7 @@ CREATE INDEX perennial_attempt_queue_arrival_by_key ON perennial_attempt_queue
 -- table names a column that it changes, also an index whose predicate leaves the entry out.
 CREATE INDEX perennial_attempt_queue_parked ON perennial_attempt_queue (route_id)
     WHERE parked_at IS NOT NULL;
--- no index serves the run list LiveTaskRuns(task). The list reads the live attempts by a bounded scan; a cheaper path
--- is work of.
+-- no index serves the list of the live runs of one task. The list reads the live attempts by a bounded scan.
 
 -- One wake-up entry: the next wake-up of a live workflow run. States 1 waiting, 2 claimed, 6 waits for a limit place,
 -- 7 arrives when due. A claimed wake-up that never began goes back when the claim lease of its worker ended; a begun one
@@ -1358,12 +1357,12 @@ CREATE TABLE perennial_run_limit_growths (
 -- one durable function run that waits for a change of another run, a ChangeOf member of a wait for first or a wait
 -- for all: its end (fact 1; a task run or a workflow run), its state (fact 2; a workflow run) or one published value
 -- (fact 3; a workflow run or a task run). A reply wait (ChangeOf.reply) registers fact 1 on the receiving run, so
--- the receiver's end wakes it when no reply came (E1 writes no inbox item per unreplied signal). The frontier that
+-- the receiver's end wakes it when no reply came (the end writes no inbox item per unreplied signal). The frontier that
 -- records the wait inserts it (ON CONFLICT updates waiter_step_seq and the token) under the lock of the target:
 -- S(target) for a workflow run, in the frontier's ascending order of workflow run locks; the target's attempt entry
 -- FOR SHARE for a task run of invocation 1. A task run of invocation 2 or 3 (an inline or a database step) is the
--- member's recorded refusal WAIT_TARGET_RUNS_INSIDE_A_WAKE_UP, by its invocation, ended or not. The change-waiter
--- pass deletes a row when it writes the waiter's inbox item (kind 5); the waiter's E1 and the frontier that records
+-- member's recorded refusal WAIT_TARGET_RUNS_INSIDE_WAKE_UP, by its invocation, ended or not. The change-waiter
+-- pass deletes a row when it writes the waiter's inbox item (kind 5); the waiter's end and the frontier that records
 -- the answer of the wait delete the waiter's own rows (the index waiter). Only a durable function run registers a
 -- row: a caller's wait (app.wait_change, app.wait_published) writes none; it listens for the notice run_change.
 CREATE TABLE perennial_run_change_waiters (
@@ -1422,15 +1421,14 @@ CREATE TABLE perennial_run_change_notices (
 ) WITH (fillfactor = 100, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
 CREATE INDEX perennial_run_change_notices_oldest ON perennial_run_change_notices (noticed_at, target_id);
 
--- One idempotency key: of a task run send (S4 to S11) or of a workflow run start (R02p to R06p, S20). one window
--- after the end, keep (the caller's keep=, zero allowed): inside it the same request answers KEY_REPLAYED with the
--- ended run and another request refuses KEY_CONFLICT; after it a keyed call makes a new run and moves the key to it.
--- 7 takes the window per call and allows 0.
+-- One idempotency key: of a task run send or of a workflow run start. one window after the end, keep (each call gives
+-- its own, and zero is allowed): inside it the same request is answered with the ended run and another request is
+-- refused KEY_CONFLICT; after it a keyed call makes a new run and moves the key to it.
 CREATE TABLE perennial_idempotency_keys (
     key_digest uuid NOT NULL,             -- 128-bit digest of (subject kind, scope name, key text)
     subject_id uuid NOT NULL,             -- the newest task run or workflow run of the key (a key moves to a new run
                                           -- after the end of its run and its keep window)
-    request_digest uuid NOT NULL,         -- S5, R03p, R04p: the same request or another request:
+    request_digest uuid NOT NULL,         -- tells the same request from another request:
                                           -- the target, the plain input and the options that the caller gave
     expires_at timestamptz NULL,          -- set when the subject ends: end + keep, or 'infinity' when keep IS NULL
     keep interval NULL,                   -- post-end window (>= 0), or NULL for indefinite retention (Once.forever)
@@ -1469,15 +1467,15 @@ CREATE TABLE perennial_task_runs (
                                           -- whose attempt sent it (lineage, not ownership: its own family and class;
                                           -- a run's end never stops it)
     limit_key_digest uuid NULL,           -- a limited task run: its limit key
-    request_digest uuid NULL,             -- origins 1, 2, 3, 8: the request fingerprint (S5, S12)
+    request_digest uuid NULL,             -- origins 1, 2, 3, 8: the request fingerprint
     key_digest uuid NULL,                 -- a keyed send or rerun: its idempotency key
-    rerun_of_task_run_id uuid NULL,       -- E11: the source of a rerun (the lineage)
+    rerun_of_task_run_id uuid NULL,       -- origin 3: the source of a rerun (the lineage)
     rerun_root_task_run_id uuid NULL,     -- origin 3: the first task run of its operation chain; the operation key is
                                           -- made from coalesce(rerun_root_task_run_id, id). A rerun always takes the
                                           -- source's chain root
     fire_command_id uuid NULL,            -- origin 2, fired_by 2: the fire_slot command row (kind 16)
-    trace_id uuid NULL,                   -- the 16-byte trace id of the producer span (O16)
-    sent_at timestamptz NOT NULL,         -- S12: the send call time, compared by an exact-id resend
+    trace_id uuid NULL,                   -- the 16-byte trace id of the producer span
+    sent_at timestamptz NOT NULL,         -- the send call time, compared by an exact-id resend
     due_at timestamptz NOT NULL,          -- when the first attempt became claimable (a delayed send: later than
                                           -- sent_at); the queue wait of attempt 1 starts here
     deadline timestamptz NULL,            -- good_until
@@ -1515,8 +1513,8 @@ CREATE TABLE perennial_task_runs (
                                           -- run, class, step number), core-encoded; the attempt's begin reads the
                                           -- referenced rows by primary key
     trace_carrier text NULL,              -- the carrier of the producer propagator, canonical JSON text
-    key_text bytea NULL,                  -- the idempotency key text, set exactly with key_digest; the API's
-                                          -- IdempotencyKey is 1 to 255 bytes of plain text; the stored bytes of the
+    key_text bytea NULL,                  -- the idempotency key text, set exactly with key_digest: 1 to 255
+                                          -- bytes of plain text from the caller; the stored bytes of the
                                           -- value codec (role key text), 1 to 1,024 bytes, so bytea
     CONSTRAINT perennial_task_runs_pkey PRIMARY KEY (id, retention_class_id),
     CONSTRAINT perennial_task_runs_origin_known CHECK (origin BETWEEN 1 AND 8),
@@ -1564,7 +1562,7 @@ CREATE TABLE perennial_task_runs (
         AND (rerun_epoch IS NULL OR rerun_epoch >= 1)
     ),
     CONSTRAINT perennial_task_runs_trace_pair CHECK ((trace_carrier IS NULL) = (trace_id IS NULL)),
-    -- TRACE_CARRIER_MAXIMUM; a larger carrier is not stored (the run gets NoTraceRecorded)
+    -- TRACE_CARRIER_MAXIMUM; a larger carrier is not stored, and the run has no trace of its sender
     CONSTRAINT perennial_task_runs_trace_carrier_length CHECK (octet_length(trace_carrier) <= 4096),
     CONSTRAINT perennial_task_runs_priority_range CHECK (priority BETWEEN 1 AND 100),
     CONSTRAINT perennial_task_runs_max_attempts_range CHECK (max_attempts BETWEEN 1 AND 32767),
@@ -1579,7 +1577,7 @@ CREATE TABLE perennial_task_runs (
     ),
     CONSTRAINT perennial_task_runs_input_length CHECK (octet_length(input) <= 267386880)
 ) PARTITION BY LIST (retention_class_id);
--- the run list FiresOf(schedule, from, to): the fires of one schedule by fire time. A fire id is a uuid of its fire
+-- the list of the fires of one schedule by fire time. A fire id is a uuid of its fire
 -- time, so a fire time window is an id window: one index range per leaf of the window. Only scheduled runs have
 -- entries.
 CREATE INDEX perennial_task_runs_fires ON perennial_task_runs (schedule_name_id, id) WHERE origin = 2;
@@ -1597,8 +1595,8 @@ CREATE INDEX perennial_task_runs_reruns ON perennial_task_runs (rerun_of_task_ru
 -- the time CHECKs. The time is perennial_now, and for a workflow step the run-locked time.
 CREATE TABLE perennial_task_run_ends (
     task_run_id uuid NOT NULL,
-    xact_id bigint NOT NULL,              -- pg_current_xact_id of the writing transaction: the end order of the run
-                                          -- list NotCompletedTaskRuns
+    xact_id bigint NOT NULL,              -- pg_current_xact_id of the writing transaction: the end order of the
+                                          -- list of the runs that ended without completing
     ended_at timestamptz NOT NULL,
     claimed_at timestamptz NULL,          -- the latest claim of the final attempt
     began_at timestamptz NULL,            -- the final attempt began; NULL exactly when no attempt ended it
@@ -1724,8 +1722,7 @@ CREATE TABLE perennial_task_run_output (
 ) PARTITION BY LIST (retention_class_id);
 
 -- the published values of a task run, one row per task run and value name: the latest value of a named slot, as
--- perennial_workflow_run_published_values is for a workflow run. It replaces perennial_task_run_progress (one slot,
--- deleted at every end). A fact table of the task run's family and class: it lives as long as the task run's record
+-- perennial_workflow_run_published_values is for a workflow run. A fact table of the task run's family and class: it lives as long as the task run's record
 -- and drops with its partition. The publish is one statement fenced by the attempt: it locks the attempt entry FOR NO
 -- KEY UPDATE by the task run, the attempt and the claim generation, in state begun or stop requested (no stale
 -- attempt writes; the lock conflicts with a change waiter's registration, FOR SHARE, so no wake is lost), then
@@ -1839,7 +1836,7 @@ CREATE TABLE perennial_workflow_runs (
     id uuid NOT NULL,
     root_workflow_run_id uuid NOT NULL,
     parent_workflow_run_id uuid NULL,
-    request_digest uuid NOT NULL,         -- R04p: the workflow, the typed input and the options that the caller gave
+    request_digest uuid NOT NULL,         -- the workflow, the typed input and the options that the caller gave
     key_digest uuid NULL,                 -- the idempotency key of the workflow run
     limit_key_digest uuid NULL,           -- a limited workflow run: its limit key
     rerun_of_workflow_run_id uuid NULL,   -- origin 4: the source of a rerun (the lineage)
@@ -1849,14 +1846,14 @@ CREATE TABLE perennial_workflow_runs (
     fire_command_id uuid NULL,            -- origin 2, fired_by 2: the fire_slot command row (kind 16)
     hook_of_workflow_run_id uuid NULL,    -- origin 6: the subject run of the end hook (this run is in the subject's
                                           -- tree at depth + 1, with no parent)
-    trace_id uuid NULL,                   -- the 16-byte trace id of the caller span that started the run (O16)
+    trace_id uuid NULL,                   -- the 16-byte trace id of the caller span that started the run
     run_trace_id uuid NOT NULL, -- the trace of this run's span tree
     started_at timestamptz NOT NULL,
     due_at timestamptz NOT NULL,          -- when the first wake-up may run (the start time with no delay); the
                                           -- workflow run deadline counts from it
     ended_at timestamptz NULL,
     ending_started_at timestamptz NULL,   -- set when the run entered ending; kept after the end
-    deadline timestamptz NULL,            -- R52p: the workflow run deadline; applies in states 1, 2, 3 and 6
+    deadline timestamptz NULL,            -- the workflow run deadline; applies in states 1, 2, 3 and 6
     end_window_ends_at timestamptz NULL,  -- with an end request: the end of its end window (never shortened); a timer
                                           -- in states 1, 2, 3 and 6; kept after the end. durable function runs only;
                                           -- the request itself is the signal row of the reserved name (who, when, why
@@ -1875,7 +1872,7 @@ CREATE TABLE perennial_workflow_runs (
     quarantined_at timestamptz NULL,      -- states 3, 5 and 6: the run-locked time of the current quarantine: the
                                           -- order of the quarantine list
     ended_xact_id bigint NULL,            -- pg_current_xact_id of the transaction that wrote the end: the end order
-                                          -- of NotCompletedWorkflowRuns
+                                          -- of the list of the runs that ended without completing
     wake_up_generation bigint NULL,       -- the claim generation of the last wake-up that began (the workflow run
                                           -- fence)
     wake_up_began_at timestamptz NULL,    -- set exactly while a wake-up runs
@@ -2165,7 +2162,7 @@ CREATE INDEX perennial_workflow_runs_shape ON perennial_workflow_runs (shape_id)
 CREATE INDEX perennial_workflow_runs_ended
     ON perennial_workflow_runs (workflow_version_id, state, (origin = 3), ended_at, ended_xact_id, id)
     WHERE ended_xact_id IS NOT NULL;
--- the fires of one schedule by fire time (FiresOf), as for task runs; only scheduled runs have entries.
+-- the fires of one schedule by fire time, as for task runs; only scheduled runs have entries.
 CREATE INDEX perennial_workflow_runs_fires ON perennial_workflow_runs (schedule_name_id, id) WHERE origin = 2;
 -- the reruns of a workflow run; only reruns have entries.
 CREATE INDEX perennial_workflow_runs_reruns ON perennial_workflow_runs (rerun_of_workflow_run_id)
@@ -2420,19 +2417,19 @@ CREATE TABLE perennial_workflow_run_steps (
 -- One accepted signal. The row is the dedup record (until its partition drops), the record of its request and the
 -- payload store. arrived_at is perennial_clock_timestamp taken while the sender holds the workflow run lock in
 -- exclusive mode. an end request is one signal of the reserved name 'perennial.end_request': its dedup digest is the
--- digest of the domain "end request" and the run id (one per run: a second request finds it and answers
--- EndAlreadyRequested), its payload the canonical EndRequest (requested_at, window_ends_at, command_id, reason), its
+-- digest of the domain "end request" and the run id (one per run: a second request finds it and is
+-- answered with the window of the first), its payload the canonical EndRequest (requested_at, window_ends_at, command_id, reason), its
 -- request id the command id.
 CREATE TABLE perennial_workflow_run_signals (
     workflow_run_id uuid NOT NULL,
-    dedup_digest uuid NOT NULL,           -- 128-bit digest of the dedup key (R53p: key at most 255 bytes); with no
+    dedup_digest uuid NOT NULL,           -- 128-bit digest of the dedup key (key at most 255 bytes); with no
                                           -- dedup key, the digest of the request id, so every signal has one (NOT
                                           -- NULL). The digest input carries its domain (dedup key or request id), so
                                           -- a dedup key never meets a request id
     request_id uuid NOT NULL,             -- the request id of the accepted send
     payload_digest uuid NOT NULL,         -- the 128-bit digest of the plain canonical payload, made by the client
                                           -- before the value codec; a send of the same dedup digest compares it with
-                                          -- the name and the match key digest (SignalDuplicate or
+                                          -- the name and the match key digest (a duplicate, or
                                           -- SIGNAL_DEDUP_KEY_CONFLICT), never the stored bytes
     sent_by_workflow_run_id uuid NULL,    -- a recorded signal: the durable function run that sent it
     match_key_digest uuid NULL,           -- the digest of the signal's match key; NULL: no match key
@@ -2468,7 +2465,7 @@ CREATE TABLE perennial_workflow_run_signals (
 -- here.
 CREATE UNIQUE INDEX perennial_workflow_run_signals_dedup ON perennial_workflow_run_signals
     (workflow_run_id, dedup_digest, retention_class_id);
--- Buffered signals per name, oldest first (R14p BufferFull, R15p first in, first out). per name and match key: a
+-- Buffered signals per name, oldest first: first in, first out. per name and match key: a
 -- signal with key K matches only a wait of the same name with key K, a signal with no key only a wait with no key;
 -- the matching statement names match_key_digest = $k or match_key_digest IS NULL (both index conditions). The buffer
 -- limit counts per name, over every key. IS NULL makes no equivalence class, so a statement that orders by signal_seq
@@ -2627,7 +2624,7 @@ CREATE TABLE perennial_workflow_run_events (
     code smallint NULL,                   -- a state, reason or command code, by kind
     retention_class_id smallint NOT NULL,
     data bytea NULL,                      -- ids, codes, numbers and times only; bounded
-    operator_reason text NULL,            -- R53p: at most 1,024 bytes
+    operator_reason text NULL,            -- at most 1,024 bytes
     CONSTRAINT perennial_workflow_run_events_pkey PRIMARY KEY (workflow_run_id, seq, retention_class_id),
     -- the kinds 1 to 11 with no gap
     CONSTRAINT perennial_workflow_run_events_kind_known CHECK (kind BETWEEN 1 AND 11),
@@ -2650,7 +2647,7 @@ CREATE TABLE perennial_workflow_run_events (
 
 -- One id range of one retention class. A range covers one leaf partition in each fact table of the class's family.
 -- Rows are kept after the drop (state 4): they name the dropped ranges for absence reasons. A range drops by
--- its period alone (the fact tables are not feed sources), so it holds no xact_id_max.
+-- its period alone (the fact tables are not feed sources).
 CREATE TABLE perennial_partition_ranges (
     lower_id uuid NOT NULL,
     upper_id uuid NOT NULL,
@@ -2680,13 +2677,13 @@ CREATE TABLE perennial_partition_ranges (
 );
 
 -- One registered reader of the feed. a feed leaf is dropped only when every reader passed it, or when that reader's
--- declared maximum lag passed since the leaf's newest group, and never before FEED_KEEP: a reader that falls behind
+-- declared maximum lag passed since the leaf's newest group, and never before FEED_KEEP_DAYS: a reader that falls behind
 -- its own lag gets FEED_GAP at its next read, never a silent loss. Unregister deletes the row under the feed registry
 -- lock in exclusive mode.
 CREATE TABLE perennial_feed_readers (
     reader_id integer NOT NULL,
     position bigint NOT NULL,             -- the reader's next feed position (it has processed every group below it);
-                                          -- saved at most every FEED_POSITION_SAVE_INTERVAL
+                                          -- saved at most every FEED_POSITION_SAVE_INTERVAL_SECS
     moved_at timestamptz NOT NULL,
     max_lag interval NOT NULL,            -- declared at registration, at least 1 minute
     name text NOT NULL,
@@ -2708,9 +2705,9 @@ CREATE TABLE perennial_feed_readers (
 -- range of a retention class drops by its period alone. Named constants: FEED_GROUP_EVENTS_MAXIMUM 1,000 events in
 -- one group row, FEED_EVENT_DATA_MAXIMUM 1,024 bytes per event data element, FEED_REASON_MAXIMUM 1,024 bytes,
 -- FEED_SEQUENCE_BATCH 100,000 writing transactions and FEED_SEQUENCE_BYTES 32 MiB of packed events per sequencer
--- transaction, FEED_SEQUENCE_INTERVAL 100 ms,
--- FEED_LEAF_POSITIONS 67,108,864, FEED_LEAVES_AHEAD 2, FEED_PAGE_ROWS 1,000, FEED_POSITION_SAVE_INTERVAL 10 s,
--- FEED_KEEP 7 days.
+-- transaction, FEED_SEQUENCE_INTERVAL_MS 100,
+-- FEED_LEAF_POSITIONS 67,108,864, FEED_LEAVES_AHEAD 2, FEED_PAGE_ROWS 1,000, FEED_POSITION_SAVE_INTERVAL_SECS 10,
+-- FEED_KEEP_DAYS 7.
 ------------------------------------------------------------------------------------------------------------------------
 
 -- The place of a group row inside its transaction. A session takes its values in increasing order (a cache only gives
@@ -2832,8 +2829,7 @@ CREATE TABLE perennial_feed_leaves (
 ------------------------------------------------------------------------------------------------------------------------
 
 -- One command that Perennial applies after the caller's commit: a workflow run start or a signal written in the
--- caller's transaction (R07p, O15, O16), or a send or rerun that a relay carried from a separate app database (O17,
--- O18). one rule: a call in a caller's transaction is written inline only when it writes rows that no other writer
+-- caller's transaction, or a send or rerun that a relay carried from a separate app database. one rule: a call in a caller's transaction is written inline only when it writes rows that no other writer
 -- can name (an unkeyed send or send batch, an unkeyed rerun: new rows with fresh client ids); every other call is
 -- held here and applied after the caller's commit: a keyed send, a keyed send batch, a keyed rerun (kinds 3, 4, 7, 8
 -- with an idempotency key), a start, a start batch, a signal, a signal or start. The relay applies each in its own
@@ -2843,7 +2839,7 @@ CREATE TABLE perennial_feed_leaves (
 -- limit key lock. every call of a caller's transaction admits the id range of its call id (shared id range lock, held
 -- to the caller's commit; the close tries it and never waits), so its answer read tells "not committed yet" (the
 -- range is open) from "not committed" (the range is closed); an id whose range is detaching or dropped answers
--- REQUEST_RECORD_LOST_TO_RETENTION. States: 1 queued (written in the caller's transaction; same database only), 2
+-- that retention deleted the record. States: 1 queued (written in the caller's transaction; same database only), 2
 -- applied (the answer is stored). A relayed command is inserted already applied, in the transaction that applies it.
 CREATE TABLE perennial_caller_commands (
     command_id uuid NOT NULL,             -- client-minted uuid; for a start, a send and a rerun also the id of the
@@ -2985,8 +2981,7 @@ CREATE INDEX perennial_child_process_incidents_at ON perennial_child_process_inc
 -- counts with units in their names, and bounded typed lists. The queues, their priorities and permit caps, and the
 -- cluster settings are registry rows, so a snapshot does not copy them. Not on a hot path: one insert per snapshot
 -- interval per worker; no statement updates a snapshot; the worker-state retention statement deletes the rows older
--- than its cutoff (worker_snapshot_days). The insert trigger that owes the perennial_worker_state notice is installed
--- separately and, like the notice functions, is not repeated here. A list holds its first MONITORING_LIST_CAP items
+-- than its cutoff (worker_snapshot_days). A list holds its first MONITORING_LIST_CAP items
 -- (64 here) and its total count. The child process list has one element per child process, in parallel arrays: its
 -- pid, its execution mode, its state (1 serving, 2 draining with stuck seat occupants, 3 killed with its exit not
 -- seen, 4 closing with healthy occupants), its seat occupants and its stuck seat occupants. The drain clock list has
@@ -3142,7 +3137,7 @@ CREATE TABLE perennial_schedule_state (
         AND (firing_state = 2) = (pause_command_id IS NOT NULL)
     )
 );
--- the due scan of a scheduler tick: the state rows by next_fire_at, SCHEDULE_FIRE_BATCH rows per tick (a fire changes
+-- the due scan of a scheduler tick: the state rows by next_fire_at, at most MAX_DUE_SCAN_BATCH rows per read (a fire changes
 -- next_fire_at, so the fire's update is not HOT: one index entry per fire).
 CREATE INDEX perennial_schedule_state_due ON perennial_schedule_state (next_fire_at, schedule_name_id);
 
@@ -3150,7 +3145,7 @@ CREATE INDEX perennial_schedule_state_due ON perennial_schedule_state (next_fire
 -- run is that run, origin 2); its insert writes the feed event ScheduleFireRefusedEvent (kind 10) in the same
 -- statement. The fire's transaction writes it under the schedule's state row lock; the scheduler never fires a
 -- refused fire time again, so the key is the schedule and the fire time. A fire_slot that is refused answers
--- its caller and writes no row. The sweep deletes a row older than SCHEDULE_REFUSAL_KEEP, oldest first, in bounded
+-- its caller and writes no row. The sweep deletes a row older than SCHEDULE_REFUSAL_KEEP_DAYS, oldest first, in bounded
 -- batches by the time index.
 CREATE TABLE perennial_schedule_fire_refusals (
     fire_time timestamptz NOT NULL,
@@ -3653,7 +3648,7 @@ END $$;
 
 -- the drop decision of the oldest attached feed leaf, under the feed registry lock in exclusive mode. A leaf drops
 -- when it is full (its upper position is at or below the counter), its newest group was sequenced at least p_keep
--- (FEED_KEEP) ago, and every registered reader passed it (its next position is at or above the upper position) or
+-- (FEED_KEEP_DAYS) ago, and every registered reader passed it (its next position is at or above the upper position) or
 -- that reader's max_lag has passed since the leaf's newest group. The decision raises dropped_below to the upper
 -- position and sets the leaf to detaching in the same transaction; the caller then runs DETACH PARTITION...
 -- CONCURRENTLY (with a session lock_timeout; a timeout is finished by DETACH... FINALIZE at the next pass) and DROP
@@ -3694,7 +3689,7 @@ END $$;
 --   FROM c LEFT JOIN LATERAL (
 --       SELECT * FROM perennial_feed_events WHERE position >= $1 AND NOT (c.dropped_below > $1)
 --       ORDER BY position LIMIT 1000) e ON true
--- A registered reader saves its next position at most every FEED_POSITION_SAVE_INTERVAL, with an asynchronous commit
+-- A registered reader saves its next position at most every FEED_POSITION_SAVE_INTERVAL_SECS, with an asynchronous commit
 -- (a lost save leaves an older position: a drop waits longer and the reader reads some groups again)
 --   UPDATE perennial_feed_readers SET position = $2, moved_at = perennial_now WHERE reader_id = $1 AND position < $2
 

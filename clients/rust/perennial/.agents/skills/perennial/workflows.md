@@ -340,7 +340,7 @@ impl DurableFunction for ParallelSizes {
 }
 ```
 
-A database step task writes your tables and the record of the step in one transaction. The tables are in the Perennial database. `tx.connection()` runs a statement in that transaction. Set the timeout below the wake-up time limit (`check` does not compare them):
+A database step task writes your tables and the record of the step in one transaction. The tables are in the Perennial database. `tx.connection()` runs a statement in that transaction. Set the timeout below the wake-up time limit (`check` does not compare them). The commit of the step takes the `synchronous_commit` of the server, also after `SET LOCAL synchronous_commit = off` in the body:
 
 ```rust
 use perennial::{CallerTransaction, DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask};
@@ -513,7 +513,7 @@ impl Graph for WrappedOrder {
 ```
 
 A child outcome adds `EndJoinNotMet` when the child is a graph whose end join was not met (`GraphChildEndReason`, `GraphNodeEndReason`). A child runs the version of its type, and it has the retention of the root run of its tree.
-`check` refuses three things that never end. `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`: a graph node starts the same graph with the same input and waits for nothing. `CHILD_NESTING_CANNOT_END`: child graphs that wait for nothing start each other in a chain that comes back to the same graph and input, or that is deeper than 32. `RUN_LIMIT_WAIT_CYCLE`: definitions that hold run limits wait for each other in a cycle.
+`check` refuses four things that never end. `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`: a graph node starts the same graph with the same input and waits for nothing. `CHILD_NESTING_CANNOT_END`: child graphs that wait for nothing start each other in a chain that comes back to the same graph and input, or that is deeper than 32. `RUN_LIMIT_WAIT_CYCLE`: definitions that hold run limits wait for each other in a cycle. `END_HOOK_CYCLE`: an end hook of a run or of a graph node starts a workflow that leads back to its own workflow, also through a child node of a graph. A target that a durable function may start at run time makes no such cycle.
 A step, child or node call that picks its target at run time lists the candidates in the argument of the call: `ctx.run_step(picked.among([TaskA::definition(), TaskB::definition()]))`, also in `g.task` and `g.child`. Without that list `check` refuses the call (`WAIT_TARGETS_NOT_DECLARED`), also beside an `.other_target`. A pick outside the list quarantines the run (`STEP_NOT_IN_DEFINITIONS`; a graph: `GRAPH_BUILD_REFUSED`). `.other_target(Definition::definition())` is for calls that the scan cannot see: a context or a builder that goes to a helper needs one for every target, also when the calls in the helper have an `.among`. The wait edges are the named targets, `.among` and `.other_target`.
 A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf`) declares the definition of that run in `.other_target` too. `check` refuses a body with no `.other_target` at all, and a call that writes a definition that no `.other_target` names. A missing one behind any other ref quarantines the run at the read or the wait (`OBSERVED_RUN_NOT_IN_DEFINITIONS`).
 List every child and step (`STEP_CALL_NOT_IN_DEFINITIONS`), the definition of every node (`NODE_DEFINITION_NOT_IN_DEFINITIONS`) and every hook target (`DEFINITION_REFERENCED_NOT_LISTED`) in `Definitions`.

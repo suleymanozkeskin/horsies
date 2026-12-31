@@ -11,13 +11,13 @@ The `perennial` bin of the package has two commands for a module, and two tool c
 
 | Command | Does |
 |---------|------|
-| `perennial check <module> [--live]` | Validates the definitions that the module exports. With `--live`, also checks the database. |
+| `perennial check <module> [--live]` | Validates the definitions of the module. With `--live`, also checks the database. |
 | `perennial worker <module>` | Runs `app.serve()` on the app that the module exports. |
 | `perennial get-docs [--output DIR] [--ref main]` | Fetches the docs of this release. It writes into a new or empty folder, or replaces a copy that it made before. It refuses each other folder and changes nothing there. |
 | `perennial skills install --target DIR [--force]` | Copies the agent skill folder of this release to `DIR/perennial/`. |
 | `perennial --version`, `perennial -V` | Prints `perennial <version>`. |
 
-`<module>` is the path of a TypeScript or JavaScript module. The command imports it. The runtime that starts the bin must run the module: Bun runs `.ts` files, and Node 26 strips the types of `.ts` files.
+`<module>` is the path of a TypeScript or JavaScript module, or such a path with [an export](#name-an-export-of-the-module): `app.ts:buildApp`. The command imports it. The runtime that starts the bin must run the module: Bun runs `.ts` files, and Node 26 strips the types of `.ts` files.
 
 `perennial --help` and `perennial -h` print the usage. No command, a missing module path, a second module path, an unknown command and an unknown option print the usage and exit with 64. The command then imports no module.
 
@@ -32,9 +32,9 @@ A number has one meaning, whichever command gives it. A supervisor or a CI job c
 | Exit code | Meaning | Commands |
 |-----------|---------|----------|
 | 0 | The command did its work: the worker stopped by a stop signal or a drain request (`STOPPED`), the check listed nothing, the copy is done. | all |
-| 1 | `worker`: it was refused for its configuration (`CONFIG_INVALID`). The other commands: they failed. | `worker`, `get-docs`, `skills install`, `--version` |
+| 1 | `worker`: it was refused for its configuration, or the function of the module refused the app (`CONFIG_INVALID`). The other commands: they failed. | `worker`, `get-docs`, `skills install`, `--version` |
 | 2 | The module has no `app`, or the app has no `worker` (`WORKER_CONFIG_MISSING`). | `worker` |
-| 3 | The deployment refused the command (a `DeployError`), for example a database with no schema, child processes that cannot start, or a stored schema that serves only newer builds, at start or while the worker runs (`DEPLOYMENT_PROBLEM`). | `worker`, `check --live` |
+| 3 | The deployment refused the command (a `DeployError`, `DEPLOYMENT_PROBLEM`). For `worker`: for example child processes that cannot start, or a stored schema that serves only newer builds, at start or while the worker runs. For `check --live`: for example a database with no schema (`DATABASE_SCHEMA_OBJECT_MISSING`), because no worker installed it yet. | `worker`, `check --live` |
 | 4 | A transient cause stopped the command, for example a database that could not be reached (`DATABASE_UNREACHABLE`). The same command again can succeed. | `worker`, `check --live` |
 | 5 | The worker stopped itself because its liveness check failed (`SELF_STOPPED_BY_LIVENESS`). | `worker` |
 | 6 | Importing the module raised (`MODULE_IMPORT_FAILED`). For `check` also: the module has no app and no `definitions`. | `worker`, `check` |
@@ -44,7 +44,8 @@ A number has one meaning, whichever command gives it. A supervisor or a CI job c
 | 70 | A defect ended the command, for example a service loop of the worker that died. The stack and `WORKER_DEFECT: <error>` or `CHECK_CRASHED: <error>` are on stderr. | `worker`, `check` |
 
 - `check` never exits with 1. The runtime itself exits with 1 after an error that nobody caught, so a CI job that accepts findings (7) does not accept such a crash. A module that calls `process.exit` itself ends the command with its own code.
-- Start `perennial worker` again after 4, 5 and 70. After the other codes a restart alone ends in the same way (systemd: `RestartPreventExitStatus=1 2 3 6 64`).
+- Start `perennial worker` again after 4, 5 and 70. After the other codes, except 3, a restart alone ends in the same way.
+- After 3, look at the code in the output. A schema, a registration or a setting needs a change of the deployment, and a restart alone ends in the same way. Child processes that cannot start any more (`CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`) can have a cause that passes, such as a short outage of the service that a start hook calls: a restart then helps. With systemd, do not put 3 in the prevent list: `RestartPreventExitStatus=1 2 6 64`.
 
 A panic in a background thread of the core is a defect of Perennial. `perennial worker` then writes one line on stderr and ends with the signal `SIGABRT`, not with a code of this table.
 
@@ -68,6 +69,34 @@ Each command reads the export of the name above, and then the `default` export. 
 A module that throws when it is imported writes its stack, and then the line `APP_IMPORT_RAISED: <message>`, on stderr. The exit code is 6.
 
 `tasks.ts` and `app.ts` of [Getting Started](/perennial/typescript/quick-start/getting-started/) show a module with both exports.
+
+## Name an Export of the Module
+
+`<module>` can end with a colon and the name of an export. The export is an app, a `Definitions` value, or a function that returns the result of `Perennial.create`. The command calls the function with no argument:
+
+<!-- ts-check: skip partial -- uses the definitions of tasks.ts -->
+```ts
+import { Duration, Perennial } from "perennial-engine";
+
+import { definitions } from "./tasks.ts";
+
+export function buildApp() {
+  return Perennial.create(definitions, {
+    database: { url: process.env["DATABASE_URL"] ?? "" },
+    worker: { name: "docs-worker", sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) } },
+  });
+}
+```
+
+```bash
+perennial check app.ts:buildApp
+perennial worker app.ts:buildApp
+```
+
+- Use the function when the configuration can be refused. The module does not throw, so `check` and `worker` print each problem with its place and its fix. `check` then exits with 8, and `worker` exits with 1.
+- Each child process and each thread seat of the worker calls the function too.
+- A function that returns another value, or a promise, is refused: 64 for `check`, 1 for `worker`. An error that the function throws is an error of the import.
+- A path with no export name reads `app`, `definitions` and `default` as before. It calls no function.
 
 ## `perennial check`
 

@@ -253,6 +253,7 @@ async def record_sale(tx: AsyncCallerTransaction, input: Item) -> DatabaseStepRe
 - A returned error, an exception or the timeout rolls the writes back. After a failed statement, let the exception leave the body or return an error, never a value: nothing of the transaction can commit. A deadlock and a serialization failure (SQLSTATE class 40) need no retry policy: they use no attempt, and the next wake-up runs the body again, whatever the body returned.
 - The step runs at READ COMMITTED, and the body cannot raise the level (PostgreSQL refuses it with `25001`). When a write depends on rows that the body read, lock them with `SELECT ... FOR UPDATE`. For rows that do not exist yet, use a unique constraint or `pg_advisory_xact_lock`.
 - The body can run again after a lost connection, so it does nothing but SQL and the calls of `tx.now` and `tx.after_commit`. A send or a start of `tx.now` exists if and only if the step commits.
+- The commit of the step takes the `synchronous_commit` of the server, also after `SET LOCAL synchronous_commit = off` in the body.
 
 ### Signals
 

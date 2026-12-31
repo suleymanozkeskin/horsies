@@ -21,7 +21,7 @@ The core serves its metrics as Prometheus endpoints and pushes nothing. For an O
 
 Change the targets to fit your deployment:
 
-- The worker endpoint binds `localhost` only. The Collector must run on the same host as the worker, or in the same network namespace (a sidecar container). A target on the address of another host or of a pod cannot reach the endpoint. See [Metrics](/perennial/observability/metrics/).
+- With the default host `localhost`, the worker endpoint serves only its own host or network namespace: run the Collector there (a sidecar container). With the host `0.0.0.0` in its `MetricsEndpoint`, a Collector on another host or in another pod reaches the endpoint at `<address>:<port>`. See [Where a Worker Binds](/perennial/observability/deployment/#where-a-worker-binds) and [Metrics](/perennial/observability/metrics/).
 - `localhost` can resolve to `::1` first, and the worker then binds `::1`. So the target of a worker is `localhost:<port>`, not `127.0.0.1:<port>`.
 - The fleet job scrapes the path `/metrics` of its target. A web UI mounted at `/ops` serves the fleet metrics at `/ops/metrics`: add `metrics_path: /ops/metrics` to the job.
 
@@ -50,7 +50,7 @@ docker run --rm --network host \
 | Part | Value |
 |------|-------|
 | Receiver `prometheus` | Static targets, scrape interval 15 s, timeout 10 s |
-| Receiver `prometheus/kubernetes` | Pod discovery of fleet collector pods by the label `app.kubernetes.io/component: perennial-metrics` and a container port named `metrics`. The worker endpoint binds `localhost`, so the worker is scraped by a Collector in its pod with the static receiver. |
+| Receiver `prometheus/kubernetes` | Pod discovery of fleet collector pods by the label `app.kubernetes.io/component: perennial-metrics` and a container port named `metrics`. With the default host `localhost`, a worker is scraped by a Collector in its pod with the static receiver. A worker with the host `0.0.0.0`, this label and a container port named `metrics` is found by this receiver too. |
 | Processor `memory_limiter` | Refuses data while the Collector is above its memory limit (`limit_percentage: 80`, `spike_limit_percentage: 20`, checked each second), so a burst does not end the process |
 | Exporter `otlp_grpc` | OTLP over gRPC with TLS, to `${env:OTLP_ENDPOINT}` |
 

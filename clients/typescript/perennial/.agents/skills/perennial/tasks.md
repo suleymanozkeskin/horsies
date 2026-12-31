@@ -58,7 +58,7 @@ Rules of a definition:
 - Write the return type of the body: `Promise<TaskResult<O, E>>`. `O` is the output. `E` is the union of the declared errors. Leave `E` out when there are none.
   With the written type, a declared error that the task does not list fails the type check on that line.
 - A body returns `ok(value)` or `err(declaredError)`. It does not throw for an expected failure.
-  A body that throws ends the attempt with `UNHANDLED_EXCEPTION`. The attempt retries only when the retry policy lists that code.
+  A body that throws ends the attempt with `UNHANDLED_EXCEPTION`. A statement of a database step that the database refuses for a cause that does not pass (for example a missing right) gives this code too. So read the text of the error before you add the code to a retry policy: such a cause stays, and the body can have run. The attempt retries only when the retry policy lists that code.
 - A returned value belongs to Perennial until the end of the run is stored. Other code must not change it: a large value is encoded in pieces, and other code of the process runs between them. Return a copy when other code keeps the object.
 - A declared error comes from `defineError(code, dataSchema?)`. Call the definition to make a value: `CardDeclined({ declineCode: "X" })`.
   The value has `kind` (its code) and its data fields beside it. Match it by `kind`.
@@ -176,7 +176,7 @@ const STEADY = Retry.fixed({ maxAttempts: 3, delay: Duration.seconds(5), on: [Ca
 - **By default a body does not run again when its process is lost.** With `Retry.none()`, the run ends as failed. Perennial cannot know whether the body already had its outside effect, so it repeats nothing by itself.
 - This holds for a worker that dies or is killed (a crash, a lost machine, a deploy without a drain), a body that still runs at the end of the drain, a lost child process, and a database outage that stops the worker.
 - To run again, name `PROCESS_LOSS_CODES` in the policy, and pass `attempt.operationKey` to each outside system as its idempotency key. Without such a key the effect can happen twice: ask the user before you add the codes.
-- A deploy without a drain fails the running attempts, unless their policy names the codes. Stop a worker with `SIGTERM` or `app.ops.drainWorker(workerId, { reason })`: it waits for its running bodies up to `shutdownWaitLimit` (300 s).
+- A deploy without a drain fails the running attempts, unless their policy names the codes. Stop a worker with `SIGTERM` or `app.ops.drainWorker(workerId, { reason })`: it waits for its running bodies up to `shutdownWaitLimit` (300 s). systemd with `KillMode=control-group` (the default) and Heroku send `SIGTERM` to each process of the worker: the child processes go on, and the worker drains them. A process that a body started itself ends at once, unless it handles the signal. Give the supervisor the stop time of `configs.md`: 562 s with the default times, less with a smaller `shutdownWaitLimit`.
 - Each code, and when it comes: https://suleymanozkeskin.github.io/perennial/tasks/retry-policy/#when-a-worker-is-lost .
 
 ## Queues, priority, retention, run limits
@@ -390,7 +390,7 @@ A reply can be lost after the commit. The outcome is then `MAYBE_SENT`, `MAYBE_S
 | `"SAME_CALL_AGAIN"` | The call had a key (or a signal dedup key). Call it again, or call `app.repeat(maybe)`. |
 | `"ONLY_AS_REPEAT"` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
 | `"SAME_CALL_READS_THE_STATE"` | A command, a schedule write or a schedule fire. Make the same call again: its answer says which state it found (a second `pause` answers `ALREADY_IN_TARGET_STATE`). `app.repeat` does not take it. |
-| `"RECONCILE_BY_IDS"` | `app.repeat` and `app.heldAnswer` give it: retention removed the record of the first call, so no call can tell whether it committed. The `MAYBE_COMMITTED` of `app.inTransaction` has it too: the reply of the `COMMIT` was lost. Read the runs that `reason.runIds` names. |
+| `"RECONCILE_BY_IDS"` | `app.repeat` and `app.heldAnswer` give it: retention removed the record of the first call, so no call can tell whether it committed. The `MAYBE_COMMITTED` of `app.inTransaction` has it too: no answer to the `COMMIT` came, for example after a lost connection or a timeout of the driver. Read the runs that `reason.runIds` names. |
 
 ```ts
 async function sendAndRepair(app: Perennial, input: ChargeInput): Promise<string> {

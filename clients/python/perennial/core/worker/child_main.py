@@ -25,14 +25,14 @@ import sys
 import threading
 from types import FrameType
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Final, Literal, NoReturn
+from typing import TYPE_CHECKING, Final, Literal, NoReturn, assert_never
 
 import perennial._core as _core
 from perennial._reasons import PerennialDefect
 from perennial.core.compile import compile_app_code
 from perennial.core.exception_text import exception_message
 from perennial.core.settings import forget_app_locator
-from perennial.core.worker import load_app_object
+from perennial.core.worker import AppRefused, LoadedObject, NoCreateResult, app_of, load_app_object
 from perennial.core.worker.arguments import BadArguments, parse_process_arguments
 from perennial.core.worker.child_loop import LoopOfTheChild, set_executor_and_task_factory
 
@@ -285,6 +285,25 @@ def write_bad_arguments_line(cause: str) -> None:
     sys.stderr.flush()
 
 
+class AppFunctionFailed(Exception):
+    """The function of the locator gave no app to this child. The worker reports the name and the text."""
+
+
+# SAFETY: a locator names an object of any type; `extract_app_parts` refuses one that is no app.
+def _app_of_the_child(locator: str) -> object:
+    """The app of the locator. Raises `AppFunctionFailed` when its function gave none, and what the module or the function
+    raised."""
+    match app_of(load_app_object(locator)):
+        case LoadedObject(value=app):
+            return app
+        case AppRefused(refusal=refusal):
+            raise AppFunctionFailed(refusal.detail)
+        case NoCreateResult() as wrong:
+            raise AppFunctionFailed(wrong.text)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def main(argv: list[str] | None = None) -> None:
     """CLI entry point invoked by the worker supervisor to start a child process."""
     install_child_signal_handlers()
@@ -300,7 +319,7 @@ def main(argv: list[str] | None = None) -> None:
         os._exit(nums.bad_arguments_exit_code)
     forget_app_locator()
     try:
-        app_obj = load_app_object(app_locator)
+        app_obj = _app_of_the_child(app_locator)
     except BaseException as exc:
         sys.stderr.write(f'Perennial child boot failed loading {app_locator!r}: {exception_message(exc)}\n')
         report_boot_failure(socket_fd, exc, 'APP_LOAD_FAILED')

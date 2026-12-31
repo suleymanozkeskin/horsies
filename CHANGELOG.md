@@ -21,6 +21,14 @@ Every change that can break code, a configuration or a definition of 0.9.0 is
 marked **Breaking** below.
 
 ### Added
+- **`perennial check` and `perennial worker` take a function that creates the app**, in
+  Python and TypeScript: `perennial check app:build_app` and
+  `perennial check app.ts:buildApp`. The function returns the result of `create`. A
+  refused app then prints each problem with its place and its fix: `check` exits with 8
+  and `worker` with 1. Before, the documented module raised at its import, so the
+  commands gave `APP_IMPORT_RAISED` and 6, and never the problems. The Python command
+  `perennial installation reset` takes the function too. A locator to a created app
+  works as before. In TypeScript, a colon after the module path can name any export.
 - **Seven alert rules in `deploy/prometheus/perennial-alerts.yaml`, for metrics that had
   none:** `PerennialWorkerDeclaredDead`, `PerennialChildrenCrashLoop`,
   `PerennialOldestWaitingWakeUpTooOld`, `PerennialClaimLatencyHigh`,
@@ -301,6 +309,10 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **A TypeScript value codec can write each value into one buffer that it keeps.** Perennial
+  copies the answer of `encode` and `decode` before the codec can run again. Before, a call
+  could store the bytes of another call when a codec used its output buffer again. The same
+  holds for the bytes that a task, a workflow or a driver of your transaction gives back.
 - **`app.wait_reply` finds the receiver of a signal that a workflow sent**, in Python and
   TypeScript. The answer of `ctx.signal` and `ctx.signal_or_start` now has the retention
   class of the receiver. Before, a wait outside the workflow with that signal gave
@@ -327,7 +339,7 @@ marked **Breaking** below.
   operator of another schema of that path when its argument types fit better, for
   example `cardinality(integer[])` before `pg_catalog.cardinality(anyarray)`. So a
   role that may create objects in a schema of the search path could run its own
-  code as the writer. PostgreSQL 15 and later give no such right on the schema
+  code as the role of Perennial. PostgreSQL 15 and later give no such right on the schema
   `public` by default. Each such call now names `pg_catalog`, or a cast or
   `OPERATOR(pg_catalog.<@)` gives it the form of `pg_catalog`. 0.9.0 has this
   fault. No result changes.

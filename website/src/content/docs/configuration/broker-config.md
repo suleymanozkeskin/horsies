@@ -32,7 +32,7 @@ database = Database(
 | `acquire_timeout` | 30 s | How long a call waits for a free connection of the pool. It is above zero: zero is refused with `DURATION_NOT_ABOVE_ZERO`. The wait counts against the time of the statements after it: both have 30 s together, or `acquire_timeout` when that is longer. |
 | `recycle_after` | 30 min | The age after which the pool replaces a connection. |
 | `close_idle_after` | `IdleClose.after(timedelta(minutes=10))` | How long a connection may wait in the pool with no call before the pool closes it. The close frees the memory that the session holds on the server. A child process of a worker keeps the `min_size` connections of its pool open. `IdleClose.NEVER` closes no idle connection. |
-| `tcp_user_timeout` | 30 s | How long unacknowledged data may stay on a connection before the operating system closes it. It ends a connection to a database that vanished. |
+| `tcp_user_timeout` | 30 s | On Linux: how long unacknowledged data may stay on a TCP connection before the operating system closes it. It ends a connection to a database that vanished. On another operating system, and on a Unix socket, it has no effect. |
 | `pooler_session_url` | none | The direct, session-capable URL, for a `url` that goes through a transaction pooler. |
 | `log_statements` | `False` | Each SQL statement as one INFO record on the logger `perennial.sql`, with its name and its SQL text, never its bound values. |
 
@@ -82,6 +82,8 @@ database = Database(url=os.environ["DATABASE_URL"])
 
 **A pooler or a tunnel on the same machine** counts as a local server. Perennial sees only its own connection to the pooler. The way from the pooler to the database has its own TLS settings, for example `server_tls_sslmode` of PgBouncer: set them there.
 
+**TLS inputs that Perennial refuses.** Where libpq would act and Perennial cannot, Perennial refuses the connection and names the cause. It refuses the URL parameters `sslpassword`, `sslcrl`, `sslcrldir`, `sslsni`, `sslcompression`, `sslcertmode`, `ssl_min_protocol_version`, `ssl_max_protocol_version` and `requiressl` ("Perennial does not support this libpq parameter"). It also refuses an encrypted client key, a file that the URL names and that cannot be read, and a file `~/.postgresql/root.crl` beside the root certificate file that the connection uses: libpq would apply that file, and Perennial does not support certificate revocation lists. Remove the parameter or the file.
+
 ## Behind a Transaction Pooler
 
 A transaction pooler (PgBouncer in transaction mode, or a managed pooled endpoint) gives a connection per transaction. Some work needs one session for a longer time: `LISTEN`, the schema installation and partition maintenance. Give such a deployment two URLs:
@@ -120,6 +122,7 @@ A schema that serves only newer builds refuses a worker of an older build with `
 
 - The first worker creates the schema `perennial`. Its role needs the right `CREATE` on the database. Or an administrator creates an empty schema `perennial` in which this role can create objects. The worker then installs into that schema.
 - A worker creates, attaches, detaches and drops partitions while it runs. PostgreSQL gives these rights to the owner of a table. So connect all workers with the role that installed the schema.
+- Another role that may create objects in a schema of the search path of a Perennial connection cannot change what Perennial runs. Each function of Perennial binds `search_path` to `perennial, pg_temp`, or it names each object with `perennial.` and each built-in that another schema could take over with `pg_catalog.`. So do the statements that Perennial sends behind a transaction pooler and in your own transaction. See [Database Schema](/perennial/internals/database-schema/). 0.9.0 does not do this: on 0.9.0, take the right `CREATE` on each schema of that path from the other roles.
 - A statement that the server refuses for a missing right gives a `DeployError` with the code `DATABASE_PERMISSION_DENIED`.
 - An error with the statement name `create_and_attach_period_leaf` or `create_and_attach_class_partition` comes from the creation of a partition. The rest of the error names the cause that the server gave, for example a missing right.
 

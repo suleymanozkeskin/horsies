@@ -63,7 +63,7 @@ The command exits with 8 when it prints a problem, with 7 when it prints finding
 
 ## Dead Connections
 
-A connection to a host that vanished (a failover, a cable, a NAT table that dropped it) stays open on the client until the operating system gives up. `Database.tcp_user_timeout` (30 s by default) bounds the time that unacknowledged data stays on a connection, and `Database.recycle_after` (30 min by default) replaces old connections. Lower `tcp_user_timeout` for a network that drops connections.
+A connection to a host that vanished (a failover, a cable, a NAT table that dropped it) stays open on the client until the operating system gives up. On Linux, `Database.tcp_user_timeout` (30 s by default) bounds the time that unacknowledged data stays on a TCP connection (on another operating system it has no effect), and `Database.recycle_after` (30 min by default) replaces old connections. Lower `tcp_user_timeout` for a network that drops connections.
 
 ## Several Hosts in One URL
 
