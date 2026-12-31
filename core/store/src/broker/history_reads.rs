@@ -2517,7 +2517,7 @@ async fn list_task_runs_within(
 /// The page of `rows`, which hold one run more than `size` when there is a next page.
 fn page_of_runs<'a>(
     rows: impl ExactSizeIterator<Item = &'a Row>,
-    stmt: &TypedStatement,
+    stmt: &'static TypedStatement,
     size: usize,
 ) -> Result<TaskListPage, TaskReadError> {
     let has_more = rows.len() > size;
@@ -2544,7 +2544,7 @@ fn page_of_runs<'a>(
 /// it looked at.
 fn page_within_a_scan(
     rows: &[Row],
-    stmt: &TypedStatement,
+    stmt: &'static TypedStatement,
     size: usize,
 ) -> Result<TaskListPage, TaskReadError> {
     let Some(first) = rows.first() else {
