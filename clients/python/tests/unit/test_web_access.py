@@ -5,12 +5,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import MutableMapping
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
 import perennial
-from perennial import WebAccess, WebAccessLevel, WebAccessRequest
+from perennial import AccessRuleFailed, Err, Ok, WebAccess, WebAccessLevel, WebAccessRequest
 
 COMMAND = '/api/queues/reports/pause'
 LOCALHOST = (b'Host', b'localhost:8000')
@@ -66,8 +66,8 @@ async def test_an_open_mount_serves_its_hosts_and_refuses_another_host_and_none(
 async def test_a_command_runs_only_with_its_level_and_with_the_commands_on(
     level: WebAccessLevel, allow_commands: bool, code: str
 ) -> None:
-    async def rule(_request: WebAccessRequest) -> WebAccessLevel:
-        return level
+    async def rule(_request: WebAccessRequest) -> Ok[WebAccessLevel]:
+        return Ok(level)
 
     web = _mount(WebAccess.checked_by(rule), allow_commands=allow_commands)
     assert await _call(web, 'POST', COMMAND) == (403, code)
@@ -77,9 +77,9 @@ async def test_a_command_runs_only_with_its_level_and_with_the_commands_on(
 async def test_a_rule_sees_each_read_and_command_and_not_the_page() -> None:
     asked: list[WebAccessRequest] = []
 
-    async def rule(request: WebAccessRequest) -> WebAccessLevel:
+    async def rule(request: WebAccessRequest) -> Ok[WebAccessLevel]:
         asked.append(request)
-        return WebAccessLevel.NO_ACCESS
+        return Ok(WebAccessLevel.NO_ACCESS)
 
     web = _mount(WebAccess.checked_by(rule))
     assert await _call(web, 'GET', '/') == (200, '')
@@ -89,18 +89,33 @@ async def test_a_rule_sees_each_read_and_command_and_not_the_page() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_rule_that_raises_or_answers_no_level_gives_the_caller_nothing() -> None:
-    async def fails(_request: WebAccessRequest) -> WebAccessLevel:
+async def test_a_rule_that_raises_gives_the_caller_nothing() -> None:
+    async def fails(_request: WebAccessRequest) -> Ok[WebAccessLevel]:
         raise LookupError('the session store is down')
-
-    async def answers_a_boolean(_request: WebAccessRequest) -> bool:
-        return True
 
     with pytest.raises(LookupError, match='the session store is down'):
         await _call(_mount(WebAccess.checked_by(fails)), 'GET', '/api/tasks')
-    with pytest.raises(perennial.PerennialDefect, match='answered True, which is no WebAccessLevel'):
-        # SAFETY: an app with no type check can give a rule of any answer
-        await _call(_mount(WebAccess.checked_by(cast('Any', answers_a_boolean))), 'GET', '/api/tasks')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('answer', [True, None, WebAccessLevel.VIEW, Ok(True), Err('down')])
+async def test_a_rule_that_answers_another_value_gives_the_caller_nothing(answer: Any) -> None:  # SAFETY: an app with no type check can answer any value
+    async def rule(_request: WebAccessRequest) -> Ok[WebAccessLevel]:
+        return answer
+
+    with pytest.raises(perennial.PerennialDefect, match='it answers Ok\\(WebAccessLevel\\) or Err'):
+        await _call(_mount(WebAccess.checked_by(rule)), 'GET', '/api/tasks')
+
+
+@pytest.mark.asyncio
+async def test_a_rule_that_fails_answers_503_on_each_guarded_route_and_keeps_its_cause_from_the_caller() -> None:
+    async def rule(_request: WebAccessRequest) -> Err[AccessRuleFailed]:
+        return Err(AccessRuleFailed('the session store is down'))
+
+    web = _mount(WebAccess.checked_by(rule))
+    assert await _call(web, 'GET', '/') == (200, ''), 'the page asks no rule'
+    for method, path in (('GET', '/api/meta'), ('GET', '/api/tasks'), ('GET', '/metrics'), ('POST', COMMAND)):
+        assert await _call(web, method, path) == (503, 'ACCESS_RULE_FAILED'), path
 
 
 def test_a_mount_with_no_access_or_with_another_value_is_refused_where_it_is_made() -> None:

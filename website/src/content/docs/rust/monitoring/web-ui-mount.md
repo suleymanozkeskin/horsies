@@ -15,7 +15,7 @@ The mount needs `access`. It has two forms:
 
 | `access` | Who gets in |
 |----------|-------------|
-| `WebAccess::checked_by(rule)` | Your async rule answers for each read and each command: `WebAccessLevel::NoAccess` (the answer is 403), `View`, or `ViewAndCommand`. It gets the method, the path below the mount, and the headers with lower-case names. When the rule panics, the panic goes to your server and the caller gets nothing. |
+| `WebAccess::checked_by(rule)` | Your async rule answers for each read and each command with `Ok(level)`: `WebAccessLevel::NoAccess` (the answer is 403), `View`, or `ViewAndCommand`. It gets the method, the path below the mount, and the headers with lower-case names. When the rule cannot decide, for example because a session store is down, it gives `Err(AccessRuleFailed { cause })`: the answer is 503 `ACCESS_RULE_FAILED`, the log gets the cause once, and the caller does not. A panic of the rule is a defect of the rule: the panic goes to your server and the caller gets nothing. |
 | `WebAccess::open_to_every_caller(hosts)` | Each caller that reaches the server. Use it for a server that checks its callers before the mount, or that only trusted callers reach. |
 
 - **`hosts` is the list of names under which the page is served**, such as `["ops.example.com"]` or `["localhost"]`, with no port. A request with another `Host`, or with none, gets 421 `HOST_NOT_SERVED`. Without this check, a page of another site in the browser of a person near the server can point its own name at the address of the server and read the web UI (DNS rebinding). A server that listens on `localhost` only needs the check too. Behind a proxy, list the name that the proxy puts in `Host`. `X-Forwarded-Host` is not read.
@@ -166,7 +166,7 @@ fn readers_with(token: &str) -> WebAccess {
             true => WebAccessLevel::View,
             false => WebAccessLevel::NoAccess,
         };
-        async move { level }
+        async move { Ok(level) }
     })
 }
 

@@ -824,7 +824,9 @@ async fn obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_hooks_o
     let app = producer(observed_metrics::receiver_definitions(), &url).expect("the app");
     let _worker = live_worker_id(&app, worker_pid).await;
     let web = app.ops().web_ui(
-        perennial::WebAccess::checked_by(|_| async { perennial::WebAccessLevel::ViewAndCommand }),
+        perennial::WebAccess::checked_by(|_| async {
+            Ok(perennial::WebAccessLevel::ViewAndCommand)
+        }),
         false,
     );
 

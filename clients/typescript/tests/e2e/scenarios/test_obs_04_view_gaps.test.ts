@@ -105,7 +105,7 @@ test("obs_04_durable_detail_warns_near_the_segment_fill_level", async () => {
       assert.equal(end.kind, "COMPLETED", JSON.stringify(end));
 
       const detail = await getJson(
-        app.ops.webUi({ access: H.WebAccess.checkedBy(async () => "VIEW_AND_COMMAND"), allowCommands: false }),
+        app.ops.webUi({ access: H.WebAccess.checkedBy(async () => H.ok("VIEW_AND_COMMAND")), allowCommands: false }),
         `/api/workflows/${workflowRunIdToUuid(started.run.id)}`,
       );
 
@@ -141,7 +141,7 @@ test("obs_04_durable_detail_warns_at_the_fill_level_and_not_below_it", async () 
         const end = await helpers.waitForEnd(app, run, { bound: stepBoundPlus(0) });
 
         assert.equal(end.kind, "COMPLETED", JSON.stringify(end));
-        const detail = await getJson(app.ops.webUi({ access: H.WebAccess.checkedBy(async () => "VIEW_AND_COMMAND"), allowCommands: false }), `/api/workflows/${workflowRunIdToUuid(run.id)}`);
+        const detail = await getJson(app.ops.webUi({ access: H.WebAccess.checkedBy(async () => H.ok("VIEW_AND_COMMAND")), allowCommands: false }), `/api/workflows/${workflowRunIdToUuid(run.id)}`);
 
         warnings.push(jsonObject(detail["run"], "run")["segment_fill_warning"] ?? undefined);
       }
@@ -172,7 +172,7 @@ test("obs_04_durable_view_names_the_wake_up_state", async () => {
 
     await harness.openApp(prog.definitions, url, async (app) => {
       await helpersH.liveWorkerId(app, worker.pid);
-      const web = app.ops.webUi({ access: H.WebAccess.checkedBy(async () => "VIEW_AND_COMMAND"), allowCommands: false });
+      const web = app.ops.webUi({ access: H.WebAccess.checkedBy(async () => H.ok("VIEW_AND_COMMAND")), allowCommands: false });
 
       const wakeUpOf = async (run: { readonly id: H.WorkflowRunId }): Promise<JsonObject | undefined> => {
         const detail = await getJson(web, `/api/workflows/${workflowRunIdToUuid(run.id)}`);
@@ -261,7 +261,7 @@ test("obs_04_workflow_detail_shows_the_run_key", async () => {
 
     await harness.openApp(prog.definitions, url, async (app) => {
       await helpersH.liveWorkerId(app, worker.pid);
-      const web = app.ops.webUi({ access: H.WebAccess.checkedBy(async () => "VIEW_AND_COMMAND"), allowCommands: false });
+      const web = app.ops.webUi({ access: H.WebAccess.checkedBy(async () => H.ok("VIEW_AND_COMMAND")), allowCommands: false });
       const key = H.Once("obs04-run-key", { keep: H.Duration.hours(1) });
 
       const started = await harness.whenRangeOpen(() =>
@@ -379,7 +379,7 @@ test("obs_04_durable_detail_shows_recorded_steps_wake_up_turns_and_mismatch_diff
       assert.equal(held.reason, "JOURNAL_MISMATCH", JSON.stringify(held));
 
       const detail = await getJson(
-        app.ops.webUi({ access: H.WebAccess.checkedBy(async () => "VIEW_AND_COMMAND"), allowCommands: false }),
+        app.ops.webUi({ access: H.WebAccess.checkedBy(async () => H.ok("VIEW_AND_COMMAND")), allowCommands: false }),
         `/api/workflows/${workflowRunIdToUuid(run.id)}`,
       );
 
@@ -453,7 +453,7 @@ test("obs_04_a_parent_waiting_on_a_quarantined_child_names_that_wait", async () 
 
     await harness.openApp(prog.definitions, url, async (app) => {
       await helpersH.liveWorkerId(app, worker.pid);
-      const web = app.ops.webUi({ access: H.WebAccess.checkedBy(async () => "VIEW_AND_COMMAND"), allowCommands: false });
+      const web = app.ops.webUi({ access: H.WebAccess.checkedBy(async () => H.ok("VIEW_AND_COMMAND")), allowCommands: false });
       const started = await harness.whenRangeOpen(() => app.start(prog.waitBad, { label: "wait-bad" }));
 
       assert.equal(started.kind, "STARTED", JSON.stringify(started));
