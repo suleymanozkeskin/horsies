@@ -116,7 +116,7 @@ function checkoutOnePage(call: ToolCall): void {
 
 /** The copy of the page that `make` wrote below `fetched`, to `docs`. */
 function fetchedCopy(root: string): DocsCopy {
-  return { docs: join(root, "fetched"), llms: join(root, "no-llms.txt"), output: join(root, "docs"), docsName: "v0.9.0" };
+  return { checkout: root, docs: "fetched", llms: "no-llms.txt", output: join(root, "docs"), docsName: "v0.9.0" };
 }
 
 function diskRefusal(): Error {
@@ -257,4 +257,41 @@ describe("get-docs and what is already at the output path", () => {
         `The old copy is at ${oldCopy}. Move it to ${docs} by hand.`,
     );
   });
+});
+
+describe("a download that holds a symbolic link", () => {
+  const PAGES = "website/src/content/docs";
+  const cases = [
+    { name: "a page", link: `${PAGES}/typescript/key.md`, to: "secret/key" },
+    { name: "a folder of the docs", link: `${PAGES}/typescript/keys`, to: "secret" },
+    { name: "the docs folder itself", link: PAGES, to: "secret" },
+    { name: "a folder above the docs", link: "website/src", to: "secret" },
+    { name: "llms.txt", link: "website/public/llms.txt", to: "secret/key" },
+  ] as const;
+
+  for (const { name, link, to } of cases) {
+    test(`is refused with its name, and nothing is copied: ${name}`, () => {
+      const root = newFolder();
+      const page: readonly EntryBefore[] = link.startsWith(`${PAGES}/`) || link.endsWith("llms.txt") ? [{ file: `checkout/${PAGES}/index.md`, text: PAGE }] : [];
+
+      make(root, [
+        { file: "secret/key", text: "a private key" },
+        { file: "secret/content/docs/typescript/key.md", text: "a private key" },
+        ...page,
+        { link: `checkout/${link}`, to: join(root, to) },
+      ]);
+
+      const before = entriesOf(root);
+      const refused = assembleOutput({
+        checkout: join(root, "checkout"),
+        docs: PAGES,
+        llms: "website/public/llms.txt",
+        output: join(root, "docs"),
+        docsName: "v0.9.0",
+      });
+
+      assert.deepEqual(refused, err({ kind: "sourceHoldsLink", link }));
+      assert.deepEqual(entriesOf(root), before);
+    });
+  }
 });

@@ -309,6 +309,52 @@ async fn the_page_is_served_with_no_verdict_and_names_its_mount() {
     assert!(page.contains("<base href=\"/ops/\">"), "{page}");
 }
 
+/// A host can take the base path from a request header. A text that a browser reads as
+/// another origin makes no page.
+#[tokio::test]
+async fn a_base_path_that_is_no_path_of_the_site_answers_400_and_no_page() {
+    let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
+    let public = AccessGrant {
+        view: Verdict::NotAsked,
+        act: Verdict::NotAsked,
+    };
+    let answer = |base_path: &str| {
+        let mut request = get_request("/");
+        request.base_path = base_path.to_owned();
+        handler.handle(request, public)
+    };
+    for refused in [
+        "//attacker.example",
+        "https://attacker.example",
+        "attacker.example",
+        "/\\attacker.example",
+        "/\t/attacker.example",
+        "/ops//x",
+        "//",
+        "/../x",
+        "/ops/.",
+        "/ops?x",
+        "/ops#x",
+    ] {
+        let parts = answer(refused).await;
+        assert_eq!(parts.status, StatusCode::BAD_REQUEST, "{refused:?}");
+        let body = String::from_utf8(parts.body.to_vec()).expect("the answer is text");
+        assert!(!body.contains("<base"), "{refused:?}: {body}");
+    }
+    for taken in [
+        "",
+        "/",
+        "/ops",
+        "/ops/",
+        "/a/b-c_d.e/~f",
+        "/betrieb/%C3%BC",
+        "/ü",
+    ] {
+        let status = answer(taken).await.status;
+        assert_ne!(status, StatusCode::BAD_REQUEST, "{taken:?}");
+    }
+}
+
 fn post_request(path: &str, intent: bool, body: &str) -> RequestParts {
     RequestParts {
         method: Method::POST,

@@ -240,7 +240,8 @@ pub const DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS: u32 = 1_000;
 /// Maximum attempt ends committed in a single end-batch transaction.
 pub const END_BATCH_MAXIMUM: usize = 64;
 
-/// Maximum open entries scanned per `live_task_runs` page.
+/// The most entries that one page of a list of task runs looks at: the open entries of a live
+/// list, and the runs of a list with a filter.
 pub const LIVE_SCAN_MAXIMUM: usize = 10_000;
 
 /// Delay in seconds before releasing a claimed entry whose task body is absent on the worker.
