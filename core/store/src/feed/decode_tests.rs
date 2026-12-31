@@ -493,7 +493,8 @@ fn decoded_call(refused: &PackedEvent) -> HeldCallRefused {
         other @ (FeedEvent::TaskRun(_)
         | FeedEvent::WorkflowRun(_)
         | FeedEvent::ChildProcessIncident(_)
-        | FeedEvent::ScheduleFireRefused(_)) => panic!("not a refused held call: {other:?}"),
+        | FeedEvent::ScheduleFireRefused(_)
+        | FeedEvent::TaskPlacementChanged(_)) => panic!("not a refused held call: {other:?}"),
     }
 }
 
@@ -585,7 +586,8 @@ fn a_refused_held_call_reads_the_code_of_every_stored_refusal_and_refuses_an_unk
             other @ (FeedEvent::TaskRun(_)
             | FeedEvent::WorkflowRun(_)
             | FeedEvent::ChildProcessIncident(_)
-            | FeedEvent::ScheduleFireRefused(_)) => panic!("not a refused held call: {other:?}"),
+            | FeedEvent::ScheduleFireRefused(_)
+            | FeedEvent::TaskPlacementChanged(_)) => panic!("not a refused held call: {other:?}"),
         })
     };
     for (tag, text, code) in [
@@ -1448,7 +1450,7 @@ fn a_hook_run_of_a_run_packs_no_step_and_a_hook_run_of_a_step_packs_its_step() {
 #[test]
 fn the_retired_kind_6_is_no_kind_of_the_feed() {
     assert_eq!(FeedEventKind::from_db_code(6), None);
-    assert_eq!(FeedEventKind::ALL.len(), 10);
+    assert_eq!(FeedEventKind::ALL.len(), 11);
 }
 
 #[test]

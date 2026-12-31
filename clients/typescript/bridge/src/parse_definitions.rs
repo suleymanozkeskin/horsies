@@ -28,7 +28,7 @@ use perennial_core::check::{
 };
 use perennial_core::definitions::{
     ExecutionMode, PlaceReuseStart, RetentionFamily, RunLimitBinding, RunLimitScope,
-    RunLimitWhenFull, WaitTarget, WorkflowForm,
+    RunLimitWhenFull, SuspectedTasks, WaitTarget, WorkflowForm,
 };
 use perennial_core::host::MatchKeyRule;
 use serde::Deserialize;
@@ -478,6 +478,7 @@ pub struct ClusterSettingsDto {
     pub incident_record_days: WideNumber,
     pub request_record_days: WideNumber,
     pub batches_at_once: WideNumber,
+    pub suspected_tasks: String,
     pub lock_entries_for_other_apps: WideNumber,
     #[serde(default)]
     pub site: Option<SiteDto>,
@@ -1139,6 +1140,8 @@ fn convert_cluster_settings(dto: ClusterSettingsDto) -> Result<DeclaredClusterSe
         incident_record_days: dto.incident_record_days.declared(),
         request_record_days: dto.request_record_days.declared(),
         batches_at_once: dto.batches_at_once.declared(),
+        suspected_tasks: SuspectedTasks::from_text(&dto.suspected_tasks)
+            .ok_or_else(|| format!("unknown suspected_tasks {:?}", dto.suspected_tasks))?,
         lock_entries_for_other_apps: dto.lock_entries_for_other_apps.declared(),
         site: convert_site(dto.site)?,
     })

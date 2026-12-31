@@ -112,6 +112,7 @@ fn cluster() -> ClusterSettingsDeclaration {
         request_record_days: 1,
         batches_at_once: 4,
         lock_entries_for_other_apps: 1_000,
+        suspected_tasks: perennial_core_model::core::declarations::SuspectedTasks::TestAlone,
     }
 }
 

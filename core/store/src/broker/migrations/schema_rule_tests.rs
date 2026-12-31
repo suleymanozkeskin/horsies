@@ -429,6 +429,7 @@ fn minimal_worker_registration_request() -> crate::broker::registries::Registrat
             request_record_days: 7,
             batches_at_once: 4,
             lock_entries_for_other_apps: 1_000,
+            suspected_tasks: perennial_core_model::core::declarations::SuspectedTasks::TestAlone,
         },
         queues: Vec::new(),
         retention_classes: Vec::new(),

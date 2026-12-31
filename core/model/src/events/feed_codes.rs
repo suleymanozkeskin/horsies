@@ -26,11 +26,12 @@ pub enum FeedEventKind {
     ChildProcessIncident,
     ScheduleFireRefused,
     HeldCallRefused,
+    TaskPlacementChanged,
 }
 
 impl FeedEventKind {
     /// Every kind, in code order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::TaskRunSent,
         Self::TaskRunEnded,
         Self::AttemptSuperseded,
@@ -41,6 +42,7 @@ impl FeedEventKind {
         Self::ChildProcessIncident,
         Self::ScheduleFireRefused,
         Self::HeldCallRefused,
+        Self::TaskPlacementChanged,
     ];
 
     /// The stored code of the kind (the first two bytes of an event). Pure.
@@ -56,6 +58,7 @@ impl FeedEventKind {
             Self::ChildProcessIncident => 9,
             Self::ScheduleFireRefused => 10,
             Self::HeldCallRefused => 11,
+            Self::TaskPlacementChanged => 12,
         }
     }
 
@@ -72,6 +75,7 @@ impl FeedEventKind {
             9 => Some(Self::ChildProcessIncident),
             10 => Some(Self::ScheduleFireRefused),
             11 => Some(Self::HeldCallRefused),
+            12 => Some(Self::TaskPlacementChanged),
             _ => None,
         }
     }

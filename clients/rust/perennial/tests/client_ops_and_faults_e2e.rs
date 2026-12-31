@@ -13,9 +13,9 @@ use perennial::{
     Attempt, AttemptStop, CallName, CancelScope, Config, CrashPoint, Database, Definitions,
     DurableFunction, DurableFunctionSpec, DurableRunRef, Execution, KeyedRerunOutcome, LimitKey,
     NoError, Once, PageRequest, PerennialDefect, Queue, QueueStateCode, Reason, RerunOutcome,
-    Retention, Retry, RunFilter, RunLimit, RunRef, RunStop, RunningSteps, Schedule,
-    SchedulePattern, ScheduleSet, ScheduleStateCode, Task, TaskRunRef, TaskSpec, TestRuntime,
-    TestSettings, WaitAnswer, WhenFull, WorkflowContext, sets::TestRuntimeReason,
+    Retention, Retry, RunFilter, RunLimit, RunRef, RunStop, RunningSteps, RunsAloneCause, Schedule,
+    SchedulePattern, ScheduleSet, ScheduleStateCode, Task, TaskRunRef, TaskSpec, TaskState,
+    TestRuntime, TestSettings, WaitAnswer, WhenFull, WorkflowContext, sets::TestRuntimeReason,
 };
 use perennial_test_support::database::TestDatabase;
 
@@ -179,6 +179,26 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
             assert_applied(app.queues().resume("ops_q", "ops test resume").await);
             let q_active = app.queues().state("ops_q").await.expect("queue state");
             assert_eq!(q_active.state, QueueStateCode::Claiming);
+
+            // Tasks: state -> run_alone -> state -> share_again -> state
+            let shares = app.tasks().state("ops_double").await.expect("task state");
+            assert_eq!(shares, TaskState::SharesProcess);
+            assert_applied(app.tasks().run_alone("ops_double", "it crashes").await);
+            let alone = app.tasks().state("ops_double").await.expect("task state");
+            assert!(
+                matches!(
+                    &alone,
+                    TaskState::RunsAlone {
+                        cause: RunsAloneCause::SetByOperator { reason },
+                        runs_without_crash: 0,
+                        ..
+                    } if reason == "it crashes"
+                ),
+                "{alone:?}"
+            );
+            assert_applied(app.tasks().share_again("ops_double", "repaired").await);
+            let shares = app.tasks().state("ops_double").await.expect("task state");
+            assert_eq!(shares, TaskState::SharesProcess);
 
             // Limits: state -> set_max_open -> state -> list_runs
             let lim_before = app.limits().state("ops_limit").await.expect("limit state");

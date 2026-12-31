@@ -112,7 +112,7 @@ const FULL_WORKER: Worker = {
   `wakeUpTimeSlice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
   `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
 - `Definitions({ cluster })` holds the settings of the whole database: `storedValueLimit` (8 MiB; `StoredValueLimit.atMostBytes(n)` with `n` from 1,024 to 267,386,880 (255 MiB), or `StoredValueLimit.LARGEST_STORABLE` for no limit of your own), `repeatRecords` 1 day, `workerSnapshots` 7 days,
-  `incidentRecords` 30 days, `batchesAtOnce` 4, `lockEntriesForOtherApps` 1,000, `clusterCap`. A live worker with other settings is a finding of the live check.
+  `incidentRecords` 30 days, `batchesAtOnce` 4, `lockEntriesForOtherApps` 1,000, `suspectedTasks` `"TEST_ALONE"`, `clusterCap`. A live worker with other settings is a finding of the live check.
 - `await app.serve()` runs the worker until a stop signal or a drain. It gives `OK` with `{ cause, stoppedAt }`, or `ERR`.
 - Run the deployed worker and the sender from the same `Definitions`. A worker serves every queue of its definitions.
 

@@ -2199,6 +2199,64 @@ pub struct QueueState {
     pub claimed: u64,
 }
 
+/// Why each attempt of a task runs alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RunsAloneCause {
+    /// This run was alone in a new child process, and the process died.
+    CrashedAlone { run_id: TaskRunId },
+    /// This run held the event loop of its child process.
+    BlockedEventLoop { run_id: TaskRunId },
+    /// The body of this run did not stop.
+    Stuck { run_id: TaskRunId },
+    /// An operator decided it, with this reason. Only `share_again` ends it.
+    SetByOperator { reason: String },
+}
+
+/// Where the attempts of a task run (`tasks().state`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TaskState {
+    /// On the seats of its declared execution.
+    SharesProcess,
+    /// The task stood in an incident of a shared child process. `runs_left` of its attempts still have to end alone
+    /// without a crash; its other attempts share a process.
+    OnTest { runs_left: u32, since: Timestamp },
+    /// Each attempt runs alone. A task that the engine found shares a process again when `runs_without_crash` reaches
+    /// 100; for `SetByOperator` it is 0 and is not counted.
+    RunsAlone {
+        cause: RunsAloneCause,
+        since: Timestamp,
+        runs_without_crash: u32,
+    },
+}
+
+/// Where the attempts of a task run since a [`FeedEvent::TaskPlacementChanged`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TaskPlacementCode {
+    /// Each attempt runs alone.
+    RunsAlone,
+    /// The attempts share a process again.
+    SharesProcess,
+}
+
+/// Why the placement of a task changed ([`FeedEvent::TaskPlacementChanged`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TaskPlacementCause {
+    /// This run was alone in a new child process, and the process died.
+    CrashedAlone { run_id: TaskRunId },
+    /// This run held the event loop of its child process.
+    BlockedEventLoop { run_id: TaskRunId },
+    /// The body of this run did not stop.
+    Stuck { run_id: TaskRunId },
+    /// An operator decided it, with this reason.
+    SetByOperator { reason: String },
+    /// 100 attempts of the task in sequence ran alone and ended without a crash.
+    RanWithoutCrash,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct RunLimitState {
@@ -2853,6 +2911,13 @@ pub enum FeedEvent {
         item: Option<u32>,
         code: HeldCallRefusalCode,
         refused_at: Timestamp,
+    },
+    /// The attempts of a task began to run alone, or share a process again. A test alone gives no event: the
+    /// `ChildProcessIncident` before it names the suspects.
+    TaskPlacementChanged {
+        task: String,
+        placement: TaskPlacementCode,
+        cause: TaskPlacementCause,
     },
 }
 

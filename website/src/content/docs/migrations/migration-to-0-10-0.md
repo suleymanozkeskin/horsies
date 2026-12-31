@@ -23,7 +23,7 @@ A database of 0.9.0 holds the version 1. A database of 0.10.0 holds the version 
 1. Change the code for 0.10.0 while 0.9.0 still runs, and check it:
    - Change the range of the package: `perennial-engine~=0.10.0` in Python, `"~0.10.0"` in TypeScript and Rust.
    - Write the two limits in bytes with their new names. See [The Limit of a Stored Value](#the-limit-of-a-stored-value) and [The Names of the Limits in Bytes](#the-names-of-the-limits-in-bytes).
-   - Add the new codes where your code lists every built-in code, every wake-up end code or every deployment code. See [The New Codes](#the-new-codes).
+   - Add the new codes where your code lists every built-in code, every wake-up end code or every deployment code, and the new event where it lists every feed event. See [The New Codes](#the-new-codes).
    - Run `perennial check` with 0.10.0 on your definitions, for example in CI. It needs no database. It refuses what `create` of 0.10.0 refuses, so a definition that 0.10.0 does not take shows before the stop of 0.9.0. See [Definitions That the Check Now Refuses](#definitions-that-the-check-now-refuses).
 2. Let the open runs of 0.9.0 end, and save what you need of its results. 0.10.0 does not read them.
 3. Stop every 0.9.0 process: each worker, and each app that sends, starts, waits or reads. To drain the workers, see [Drain the Workers of the Old Build](/perennial/operations/upgrading-the-release-line/#drain-the-workers-of-the-old-build).
@@ -70,6 +70,12 @@ The wake-up end code `NOT_HELD_BY_WORKER` says the same of a turn of a workflow 
 ### A New Deployment Code of `serve` and of a Test Runtime
 
 `VALUE_OVER_REGISTERED_LIMIT` is a new member of the deployment codes of `serve` and of the creation of a test runtime: `ServeDeploy` and `TestCreateDeploy` of `perennial.sets` in Python, of `perennial-engine/sets` in TypeScript and of `perennial::sets` in Rust. A worker gives it when a value codec makes the stored input of a code schedule larger than the stored value limit (see the third rule of [Definitions That the Check Now Refuses](#definitions-that-the-check-now-refuses)). A match over every member needs the new case.
+
+### The Feed Event of a Task That Runs Alone
+
+`TaskPlacementChangedEvent` is a new member of `FeedEvent` in the three clients (Rust: `FeedEvent::TaskPlacementChanged`). It says that the attempts of a task began to run alone, or share a process again. A match over every feed event needs the new case. See [A Task That Crashes Shared Child Processes](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes).
+
+The three calls of `app.tasks` add `TASK_STATE`, `RUN_TASK_ALONE` and `SHARE_TASK_AGAIN` to `CallName` in the three clients (Rust: `CallName::TaskState`, `CallName::RunTaskAlone`, `CallName::ShareTaskAgain`). A match over every call name needs the new cases.
 
 ## Definitions That the Check Now Refuses
 

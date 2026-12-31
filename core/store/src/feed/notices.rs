@@ -28,8 +28,8 @@ use crate::feed::event::{
     AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, EndRequestReason,
     FeedEvent, FireRefusalCode, HeldCallDefinition, HeldCallRefused, InboxItemKind,
     IncidentExecutionMode, IncidentSuspects, RunOrigin, ScheduleFireRefused, SignalDelivery,
-    SuspectGroup, TaskRunEndCause, TaskRunEvent, WakeUpEndFacts, WorkflowRunEndCause,
-    WorkflowRunEvent,
+    SuspectGroup, TaskPlacementChange, TaskPlacementChanged, TaskRunEndCause, TaskRunEvent,
+    WakeUpEndFacts, WorkflowRunEndCause, WorkflowRunEvent,
 };
 use perennial_core_model::core::bounded_values::BoundedText;
 use perennial_core_model::core::config::bounded::BoundedU32;
@@ -41,8 +41,9 @@ use perennial_core_model::events::feed_values::{
     InboxItemNotice, IncidentModeNotice, IncidentSuspectsNotice, NoticeName, OptionalCount,
     OptionalExitKind, OptionalItem, OptionalReason, OptionalStep, OriginNotice, ReasonText,
     RunRefNotice, SignalDeliveryNotice, SmallNumber, StepKindNotice, StepNumber, StepStateNotice,
-    SuspectGroupList, SuspectGroupNotice, SuspectRunIds, TaskEndCauseNotice, TaskRunNotice,
-    WorkflowEndCauseNotice, WorkflowRunNotice, MAX_EVENT_HOOK,
+    SuspectGroupList, SuspectGroupNotice, SuspectRunIds, TaskEndCauseNotice,
+    TaskPlacementChangeNotice, TaskRunNotice, WorkflowEndCauseNotice, WorkflowRunNotice,
+    MAX_EVENT_HOOK,
 };
 use perennial_core_model::events::records::FeedNotice;
 use perennial_core_model::events::schema::ListRefusal;
@@ -83,6 +84,7 @@ pub fn notice_of(event: &FeedEvent) -> Result<FeedNotice, NoticeRefusal> {
         FeedEvent::ChildProcessIncident(incident) => incident_notice(incident)?,
         FeedEvent::ScheduleFireRefused(refused) => fire_refused(refused)?,
         FeedEvent::HeldCallRefused(refused) => held_call_refused(refused)?,
+        FeedEvent::TaskPlacementChanged(changed) => task_placement_changed(changed)?,
     };
     Ok(FeedNotice { event: notice })
 }
@@ -655,6 +657,35 @@ fn fire_refused(source: &ScheduleFireRefused) -> Result<FeedEventNotice, NoticeR
         },
         refused_at: source.refused_at,
         skipped_before: number("skipped_before", source.skipped_before)?,
+    })
+}
+
+fn task_placement_changed(source: &TaskPlacementChanged) -> Result<FeedEventNotice, NoticeRefusal> {
+    Ok(FeedEventNotice::TaskPlacementChanged {
+        task: name("task", &source.task)?,
+        change: match &source.change {
+            TaskPlacementChange::CrashedAlone { task_run_id } => {
+                TaskPlacementChangeNotice::CrashedAlone { run: *task_run_id }
+            }
+            TaskPlacementChange::BlockedEventLoop { task_run_id } => {
+                TaskPlacementChangeNotice::BlockedEventLoop { run: *task_run_id }
+            }
+            TaskPlacementChange::Stuck { task_run_id } => {
+                TaskPlacementChangeNotice::Stuck { run: *task_run_id }
+            }
+            TaskPlacementChange::SetAloneByOperator { reason } => {
+                TaskPlacementChangeNotice::SetAloneByOperator {
+                    reason: text("change.reason", reason)?,
+                }
+            }
+            TaskPlacementChange::RanWithoutCrash => TaskPlacementChangeNotice::RanWithoutCrash,
+            TaskPlacementChange::SharedAgainByOperator { reason } => {
+                TaskPlacementChangeNotice::SharedAgainByOperator {
+                    reason: text("change.reason", reason)?,
+                }
+            }
+        },
+        changed_at: source.changed_at,
     })
 }
 

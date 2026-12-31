@@ -12,6 +12,7 @@ import type {
   FeedEventNotice,
   HeldCallDefinitionNotice,
   HeldCallRunNotice,
+  TaskPlacementChangeNotice,
   OriginNotice,
   RunRefNotice,
   StepKindNotice,
@@ -51,6 +52,7 @@ import type {
   FeedEvent,
   HeldCallDefinition,
   HeldCallRun,
+  TaskPlacementChangedEvent,
   Origin,
   RunEndKind,
   StepKind,
@@ -846,6 +848,25 @@ export function convertFeedEventNotice(notice: FeedEventNotice): FeedEvent {
         code: notice.refusal.code,
         refusedAt: nanosToInstant(notice.refusedAt),
       };
+    case "TaskPlacementChanged":
+      return { kind: "TASK_PLACEMENT_CHANGED_EVENT", task: notice.task, ...placementChangeOf(notice.change) };
+  }
+}
+
+function placementChangeOf(change: TaskPlacementChangeNotice): Pick<TaskPlacementChangedEvent, "placement" | "cause"> {
+  switch (change.tag) {
+    case "CrashedAlone":
+      return { placement: "RUNS_ALONE", cause: { kind: "CRASHED_ALONE", runId: makeTaskRunIdFromUuid(change.run) } };
+    case "BlockedEventLoop":
+      return { placement: "RUNS_ALONE", cause: { kind: "BLOCKED_EVENT_LOOP", runId: makeTaskRunIdFromUuid(change.run) } };
+    case "Stuck":
+      return { placement: "RUNS_ALONE", cause: { kind: "STUCK", runId: makeTaskRunIdFromUuid(change.run) } };
+    case "SetAloneByOperator":
+      return { placement: "RUNS_ALONE", cause: { kind: "SET_BY_OPERATOR", reason: change.reason } };
+    case "RanWithoutCrash":
+      return { placement: "SHARES_PROCESS", cause: { kind: "RAN_WITHOUT_CRASH" } };
+    case "SharedAgainByOperator":
+      return { placement: "SHARES_PROCESS", cause: { kind: "SET_BY_OPERATOR", reason: change.reason } };
   }
 }
 
