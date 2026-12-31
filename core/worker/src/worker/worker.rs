@@ -528,6 +528,14 @@ pub enum WorkerCoordinatorError {
     },
 }
 
+impl WorkerCoordinatorError {
+    /// Whether a statement waited in the server until its end
+    /// ([`BrokerError::waited_in_the_server`]). Pure.
+    pub(crate) fn waited_in_the_server(&self) -> bool {
+        matches!(self, Self::Broker(error) if error.waited_in_the_server())
+    }
+}
+
 /// Cohesive worker parent coordinator wiring claim -> parent batch begin
 /// -> the one settle of a child exit -> unified 64-item end batch -> recovery.
 mod attempt_confirmations;
@@ -1494,6 +1502,22 @@ impl WorkerCoordinator {
     ) -> Result<ReconciledWorkerWakeUps, WorkerCoordinatorError> {
         self.release_unheld_wake_ups(booted_at, held_runs, LostWorkCause::NotHeldByWorker)
             .await
+    }
+
+    /// [`Self::reconcile_claimed_wake_ups`] of a worker that serves. It also leaves the
+    /// claims whose give-back failed: another session can hold their runs, a release
+    /// waits for that session until its deadline, and the claim loop waits with it. Each
+    /// of them has tries of its own, which wait 1 s at most
+    /// ([`Self::give_back_kept_wake_up_claims`]).
+    ///
+    /// Errors: as [`Self::reconcile_claimed_wake_ups`].
+    pub(crate) async fn reconcile_claimed_wake_ups_while_serving(
+        &self,
+        booted_at: DateTime<Utc>,
+        mut held_runs: HashSet<Uuid>,
+    ) -> Result<ReconciledWorkerWakeUps, WorkerCoordinatorError> {
+        held_runs.extend(self.kept_claims.runs());
+        self.reconcile_claimed_wake_ups(booted_at, &held_runs).await
     }
 
     /// [`Self::reconcile_claimed_wake_ups`], where a begun wake-up ends for

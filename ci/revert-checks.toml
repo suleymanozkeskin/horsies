@@ -3437,3 +3437,12 @@ replace = """    let coordinator = Arc::clone(coordinator);
 command = 'cargo test -p perennial-core-worker --lib -- worker::from_manifest::loss_tests::the_regular_look_releases_the_wake_ups_that_another_process_left_under_the_number --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-serving-worker-waits-for-no-kept-claim"
+file = "core/worker/src/worker/worker.rs"
+find = "        held_runs.extend(self.kept_claims.runs());"
+replace = "        held_runs.extend(std::iter::empty::<Uuid>());"
+command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::kept_claim_tests::a_reconcile_of_a_serving_worker_does_not_wait_for_the_run_of_a_kept_claim --exact'
+expect = "fail"
+timeout_minutes = 45

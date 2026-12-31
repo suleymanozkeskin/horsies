@@ -689,7 +689,7 @@ async fn try_reconcile_claimed_wake_ups(
     let held = serving.dispatched.wake_ups.held_runs();
     let reconciled = serving
         .coordinator
-        .reconcile_claimed_wake_ups(serving.booted_at, &held)
+        .reconcile_claimed_wake_ups_while_serving(serving.booted_at, held)
         .await;
     // Also after an error: some of the releases can have committed.
     serving.coordinator.poke_owed_notices();
@@ -726,7 +726,8 @@ async fn reconcile_claimed_wake_ups_after_reconnect(serving: &Serving) {
 /// Reconciles the claimed-but-unheld wake-ups at the start of a claim pass
 /// after an error that followed a committed wake-up claim, and once for each look for lost
 /// ends ([`look_for_lost_ends`]). A failed
-/// reconcile keeps the flag set so the next claim pass tries again.
+/// reconcile keeps the flag set so the next claim pass tries again, but for one that waited
+/// for a lock: the claim pass waited with it, so the next look asks again.
 async fn reconcile_claimed_wake_ups_after_failed_claim(serving: &Serving) {
     match try_reconcile_claimed_wake_ups(serving).await {
         Ok((_, 0, 0)) => {}
@@ -737,11 +738,13 @@ async fn reconcile_claimed_wake_ups_after_failed_claim(serving: &Serving) {
             "the claimed wake-ups of the worker were reconciled at the start of a claim pass"
         ),
         Err(error) => {
-            serving.coordinator.note_wake_up_claim_reconcile_needed();
+            if !error.waited_in_the_server() {
+                serving.coordinator.note_wake_up_claim_reconcile_needed();
+            }
             tracing::warn!(
                 %error,
                 "the claimed wake-ups of the worker were not reconciled at the start of a claim \
-                 pass ({error}); the next claim pass reconciles them"
+                 pass ({error}); a later claim pass reconciles them"
             );
         }
     }
