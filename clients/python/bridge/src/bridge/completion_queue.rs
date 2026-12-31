@@ -496,7 +496,7 @@ where
 /// [`call_async`] for a call whose answer never waits for a turn of the loop:
 ///
 /// - A stop request must reach its body also while many answers wait.
-/// - A call inside an open transaction: a wait would hold the transaction and its
+/// - A call on an open transaction: a wait would hold the transaction and its
 ///   connection. The connections bound how many such answers come together.
 pub fn call_async_at_once<'py, T, F>(
     py: Python<'py>,

@@ -41,20 +41,20 @@ async def in_turns[T](pieces: Pieces[T], returned: _core.CoreAttempt | None) -> 
 
 async def in_later_turns[T](pieces: Pieces[T], returned: _core.CoreAttempt | None) -> T:
     """`in_turns` for the work on a value that a body returned. Many bodies can return at once, and each piece holds the loop: so
-    before each next piece the bodies that wait to begin or to go on have their turns. Each turn of the loop until then counts as
-    progress too: the loop goes on."""
+    before each next piece the bodies that wait to begin or to go on have their turns. While the work waits, the queue of the turns
+    counts its progress."""
     while True:
         try:
             next(pieces)
         except StopIteration as end:
             # SAFETY: a `StopIteration` holds the value that the generator returned, and `Pieces` names its type.
             return cast('T', end.value)
-        turn = _core.later_loop_turn()
-        while True:
-            _tell_progress(returned)
+        _tell_progress(returned)
+        turn = _core.later_loop_turn(returned)
+        if turn is None:
             await asyncio.sleep(0)
-            if turn is None or turn.came:
-                break
+        else:
+            await turn
 
 
 def _tell_progress(returned: _core.CoreAttempt | None) -> None:

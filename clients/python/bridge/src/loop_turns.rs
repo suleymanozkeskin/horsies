@@ -28,10 +28,13 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
+
+use crate::attempt::CoreAttempt;
 
 /// What a step did with its turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,12 +51,58 @@ pub trait LoopStep: Send {
     fn run(&self, py: Python<'_>) -> TurnUse;
 }
 
+/// While bodies wait for a turn, one piece of the work on returned values runs in
+/// this time. Engine tuning: a piece holds the loop for about 5 ms, so all of this
+/// work together takes about a quarter of a busy loop. A smaller value ends large
+/// values sooner and makes the bodies wait longer. The results are the same.
+const PIECE_EACH: Duration = Duration::from_millis(20);
+
+/// How often the work that waits for its turn counts as progress. Engine tuning,
+/// below the second in which the core reports the progress of an end path
+/// (`END_PROGRESS_INTERVAL`): a smaller value only makes more calls.
+const PROGRESS_EACH: Duration = Duration::from_millis(250);
+
+/// Work in pieces that waits for its next turn.
+struct WaitingPiece {
+    /// The asyncio future that the work awaits.
+    turn: Py<PyAny>,
+    /// The attempt whose body returned; `None` for work that shows no progress.
+    returned: Option<Py<CoreAttempt>>,
+}
+
+/// The work in pieces of one loop: at most one entry for each body that returned.
+struct Pieces {
+    waiting: VecDeque<WaitingPiece>,
+    last_at: Option<Instant>,
+    progress_shown_at: Instant,
+}
+
+impl Pieces {
+    fn is_due(&self, now: Instant) -> bool {
+        self.last_at
+            .is_none_or(|last| now.saturating_duration_since(last) >= PIECE_EACH)
+    }
+
+    /// The attempts that must show progress now.
+    fn progress_due(&mut self, py: Python<'_>, now: Instant) -> Vec<Py<CoreAttempt>> {
+        if now.saturating_duration_since(self.progress_shown_at) < PROGRESS_EACH {
+            return Vec::new();
+        }
+        self.progress_shown_at = now;
+        self.waiting
+            .iter()
+            .filter_map(|piece| piece.returned.as_ref().map(|run| run.clone_ref(py)))
+            .collect()
+    }
+}
+
 /// The steps that wait for a turn of `event_loop`, in the order in which they
 /// came. The core bounds them: each one is the start of an open attempt or
 /// wake-up of the child, or a call in flight of its loop.
 struct Waiting {
     event_loop: Py<PyAny>,
     steps: Mutex<VecDeque<Box<dyn LoopStep>>>,
+    pieces: Mutex<Pieces>,
 }
 
 impl Waiting {
@@ -70,12 +119,59 @@ impl Waiting {
             .unwrap_or_else(PoisonError::into_inner)
             .pop_front()
     }
+
+    fn pieces(&self) -> MutexGuard<'_, Pieces> {
+        self.pieces.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Gives the next turn: to the work in pieces when it is due, else to the first
+    /// body that waits, else to the work in pieces.
+    ///
+    /// Errors: the future of a piece took no result.
+    fn run_next(&self, py: Python<'_>) -> PyResult<TurnUse> {
+        let now = Instant::now();
+        let (is_due, progress) = {
+            let mut pieces = self.pieces();
+            (pieces.is_due(now), pieces.progress_due(py, now))
+        };
+        for attempt in progress {
+            attempt.get().end_path_step();
+        }
+        if is_due && self.run_piece(py, now)? == TurnUse::Taken {
+            return Ok(TurnUse::Taken);
+        }
+        while let Some(step) = self.first() {
+            match step.run(py) {
+                TurnUse::Taken => return Ok(TurnUse::Taken),
+                TurnUse::NotTaken => {}
+            }
+        }
+        self.run_piece(py, now)
+    }
+
+    /// Gives the turn to the work that waits longest and was not cancelled.
+    fn run_piece(&self, py: Python<'_>, now: Instant) -> PyResult<TurnUse> {
+        loop {
+            let Some(piece) = self.pieces().waiting.pop_front() else {
+                return Ok(TurnUse::NotTaken);
+            };
+            let turn = piece.turn.bind(py);
+            if turn.call_method0("done")?.is_truthy()? {
+                continue;
+            }
+            self.pieces().last_at = Some(now);
+            let _none = turn.call_method1("set_result", (py.None(),))?;
+            return Ok(TurnUse::Taken);
+        }
+    }
 }
 
 /// The turns of one event loop. Only the loop thread adds to it.
 #[derive(Clone, Default)]
 pub struct LoopTurns {
-    /// The steps that wait while a turn is taken. Empty when the turn is free.
+    /// The steps that wait while a turn is taken. Empty when the turn is free. The
+    /// callback of the next turn holds the list, so a loop that closes drops it with
+    /// the steps and the futures in it.
     taken: Arc<Mutex<Weak<Waiting>>>,
 }
 
@@ -97,22 +193,34 @@ impl LoopTurns {
         }
     }
 
-    /// Gives a later turn of `event_loop`, behind the steps that wait now: for work
-    /// in pieces, which holds the loop again and again. A step that comes later
-    /// waits behind it, so both the steps and the work go on. On the thread of
-    /// `event_loop`.
+    /// Gives an asyncio future of a later turn of `event_loop`, for work in pieces,
+    /// which holds the loop again and again. A piece goes after the bodies that wait,
+    /// but the work ends also when bodies come without end: one piece has its turn in
+    /// each [`PIECE_EACH`]. The work that waits is served in its order. Until its turn
+    /// comes, the work counts as progress of `returned`: the loop goes on. On the
+    /// thread of `event_loop`.
     ///
-    /// Errors: the loop took no callback for its next turn.
-    pub fn later(&self, event_loop: &Bound<'_, PyAny>) -> PyResult<LoopTurnWait> {
-        let came = Arc::new(AtomicBool::new(false));
-        let step = Box::new(LaterTurn {
-            came: Arc::clone(&came),
-        });
-        match self.taken_now() {
-            Some(waiting) => waiting.push(step),
-            None => self.take_turn(event_loop)?.push(step),
+    /// Errors: the loop gave no future, or took no callback for its next turn.
+    pub fn later<'py>(
+        &self,
+        event_loop: &Bound<'py, PyAny>,
+        returned: Option<Py<CoreAttempt>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let turn = event_loop.call_method0("create_future")?;
+        let waiting = match self.taken_now() {
+            Some(waiting) => waiting,
+            None => self.take_turn(event_loop)?,
+        };
+        let mut pieces = waiting.pieces();
+        if pieces.waiting.is_empty() {
+            pieces.progress_shown_at = Instant::now();
         }
-        Ok(LoopTurnWait { came })
+        pieces.waiting.push_back(WaitingPiece {
+            turn: turn.clone().unbind(),
+            returned,
+        });
+        drop(pieces);
+        Ok(turn)
     }
 
     /// The steps that wait while a turn is taken; `None` when the
@@ -129,6 +237,11 @@ impl LoopTurns {
         let waiting = Arc::new(Waiting {
             event_loop: event_loop.clone().unbind(),
             steps: Mutex::new(VecDeque::new()),
+            pieces: Mutex::new(Pieces {
+                waiting: VecDeque::new(),
+                last_at: None,
+                progress_shown_at: Instant::now(),
+            }),
         });
         *self.taken.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&waiting);
         let next = NextTurn {
@@ -136,32 +249,6 @@ impl LoopTurns {
         };
         let _handle = event_loop.call_method1("call_soon", (next,))?;
         Ok(waiting)
-    }
-}
-
-/// The turn of a piece of work, which comes later.
-#[pyclass(module = "perennial._core", name = "LoopTurnWait", frozen)]
-pub struct LoopTurnWait {
-    came: Arc<AtomicBool>,
-}
-
-#[pymethods]
-impl LoopTurnWait {
-    /// Whether the turn came.
-    #[getter]
-    fn came(&self) -> bool {
-        self.came.load(Ordering::Relaxed)
-    }
-}
-
-struct LaterTurn {
-    came: Arc<AtomicBool>,
-}
-
-impl LoopStep for LaterTurn {
-    fn run(&self, _py: Python<'_>) -> TurnUse {
-        self.came.store(true, Ordering::Relaxed);
-        TurnUse::Taken
     }
 }
 
@@ -181,18 +268,15 @@ impl NextTurn {
         let Some(waiting) = slf.get().take() else {
             return Ok(());
         };
-        while let Some(step) = waiting.first() {
-            match step.run(py) {
-                TurnUse::NotTaken => {}
-                TurnUse::Taken => {
-                    let event_loop = waiting.event_loop.clone_ref(py);
-                    slf.get().keep(waiting);
-                    let _handle = event_loop.bind(py).call_method1("call_soon", (slf,))?;
-                    return Ok(());
-                }
+        match waiting.run_next(py)? {
+            TurnUse::NotTaken => Ok(()),
+            TurnUse::Taken => {
+                let event_loop = waiting.event_loop.clone_ref(py);
+                slf.get().keep(waiting);
+                let _handle = event_loop.bind(py).call_method1("call_soon", (slf,))?;
+                Ok(())
             }
         }
-        Ok(())
     }
 }
 
@@ -278,18 +362,20 @@ pub fn turns_of_answers(event_loop: &Bound<'_, PyAny>) -> PyResult<Option<LoopTu
     })
 }
 
-/// A later turn of the running loop, behind the bodies that wait to begin or to go
-/// on ([`LoopTurns::later`]); `None` on a loop that no child serves. Raises
-/// `RuntimeError` when no loop runs.
+/// A future of a later turn of the running loop ([`LoopTurns::later`]); `None` on a
+/// loop that no child serves. Raises `RuntimeError` when no loop runs.
 #[pyfunction]
-pub fn later_loop_turn(py: Python<'_>) -> PyResult<Option<LoopTurnWait>> {
+pub fn later_loop_turn<'py>(
+    py: Python<'py>,
+    returned: Option<Py<CoreAttempt>>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
     static GET_RUNNING_LOOP: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
     let event_loop = GET_RUNNING_LOOP
         .import(py, "asyncio", "get_running_loop")?
         .call0()?;
     match turns_of_answers(&event_loop)? {
         None => Ok(None),
-        Some(turns) => turns.later(&event_loop).map(Some),
+        Some(turns) => turns.later(&event_loop, returned).map(Some),
     }
 }
 

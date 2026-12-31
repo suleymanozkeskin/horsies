@@ -19,11 +19,31 @@ export type LoopStep = () => TurnUse;
  * timers of a body count as its own work. */
 const nextTurn = timers.setImmediate;
 
+/** While bodies wait for a turn, one piece of the work on returned values runs in this time. Engine tuning: a piece holds the loop
+ * for about 5 ms, so all of this work together takes about a quarter of a busy loop. A smaller value ends large values sooner and
+ * makes the bodies wait longer. The results are the same. */
+const PIECE_EACH_MS = 20;
+
+/** How often the work that waits for its turn counts as progress. Engine tuning, below the second in which the core reports the
+ * progress of an end path (`END_PROGRESS_INTERVAL`): a smaller value only makes more calls. */
+const PROGRESS_EACH_MS = 250;
+
+/** Work in pieces that waits for its next turn. */
+interface WaitingPiece {
+  readonly comes: () => void;
+  readonly fails: (cause: unknown) => void;
+  readonly showProgress: (() => void) | undefined;
+}
+
 /** The steps of one event loop, in the order in which they came. A step that finds no other step in its turn runs at once, so a
  * body that comes alone waits for nothing. */
 export class LoopTurns {
   /** The steps that wait for a turn. The core bounds them: each one is a pending call of its table or an open call of a body. */
   readonly #waiting = new Set<LoopStep>();
+  /** The work in pieces that waits for its next turn: at most one entry for each body that returned. */
+  readonly #pieces = new Set<WaitingPiece>();
+  #lastPieceAt = Number.NEGATIVE_INFINITY;
+  #progressShownAt = 0;
   /** `TAKEN` from a step that took its turn until the next turn found no waiting step. */
   #turn: "FREE" | "TAKEN" = "FREE";
 
@@ -59,19 +79,20 @@ export class LoopTurns {
     return undefined;
   }
 
-  /** Gives a promise of a later turn, behind the steps that wait now: for work in pieces, which holds the loop again and again.
-   * A step that comes later waits behind it, so both the steps and the work go on. */
-  later(): Promise<void> {
+  /** Gives a promise of a later turn for work in pieces, which holds the loop again and again. A piece goes after the bodies that
+   * wait, but the work ends also when bodies come without end: one piece has its turn in each `PIECE_EACH_MS`. The work that waits
+   * is served in its order. `showProgress` runs now and again until the turn comes: the loop goes on. */
+  later(showProgress?: () => void): Promise<void> {
     if (this.#turn === "FREE") {
       this.#run(() => "TAKEN");
     }
 
-    return new Promise((resolve) => {
-      this.#waiting.add(() => {
-        resolve();
+    if (this.#pieces.size === 0) {
+      this.#progressShownAt = performance.now();
+    }
 
-        return "TAKEN";
-      });
+    return new Promise((resolve, reject) => {
+      this.#pieces.add({ comes: resolve, fails: reject, showProgress });
     });
   }
 
@@ -98,11 +119,57 @@ export class LoopTurns {
   #runNext(): void {
     this.#turn = "FREE";
 
+    if (this.#pieces.size > 0) {
+      const now = performance.now();
+
+      this.#showProgress(now);
+
+      if (now - this.#lastPieceAt >= PIECE_EACH_MS && this.#runPiece(now)) {
+        return;
+      }
+    }
+
     for (const step of this.#waiting) {
       this.#waiting.delete(step);
 
       if (this.#run(step) === "TAKEN") {
         return;
+      }
+    }
+
+    this.#runPiece(performance.now());
+  }
+
+  /** Gives the turn to the work that waits longest, when there is any. */
+  #runPiece(now: number): boolean {
+    for (const piece of this.#pieces) {
+      this.#pieces.delete(piece);
+      this.#lastPieceAt = now;
+      this.#run(() => {
+        piece.comes();
+
+        return "TAKEN";
+      });
+
+      return true;
+    }
+
+    return false;
+  }
+
+  #showProgress(now: number): void {
+    if (now - this.#progressShownAt < PROGRESS_EACH_MS) {
+      return;
+    }
+
+    this.#progressShownAt = now;
+
+    for (const piece of this.#pieces) {
+      try {
+        piece.showProgress?.();
+      } catch (cause) {
+        this.#pieces.delete(piece);
+        piece.fails(cause);
       }
     }
   }

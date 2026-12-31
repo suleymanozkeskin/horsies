@@ -670,11 +670,11 @@ impl DatabaseStepBody for PyDatabaseStepBody {
                             format!("the body of the database step did not start: {refused}")
                         })?;
                         let joined = tokio::task::spawn_blocking(move || {
-                            // The body has its thread: it begins.
-                            drop(host_wait);
                             // Ends with the body, also when its call panics.
                             let _held = held;
                             Python::try_attach(|py| {
+                                // The body has its thread and the interpreter: it begins.
+                                drop(host_wait);
                                 call_step_body(py, &callable, step_tx, &plain_input)
                                     .map(Bound::unbind)
                                     .map_err(|e| format_py_err(py, &e))

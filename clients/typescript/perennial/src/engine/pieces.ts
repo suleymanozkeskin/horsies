@@ -72,25 +72,17 @@ export async function inTurns<T>(pieces: Pieces<T>, afterPiece?: () => void): Pr
 
 /**
  * `inTurns` for the work on a value that a body returned. Many bodies can return at once, and each piece holds the loop: so before
- * each next piece the bodies that wait to begin or to go on have their turns. `laterTurn` gives the turn behind them. `afterPiece`
- * runs at each turn of the loop until then too: a run whose body returned must show progress, and the loop goes on.
+ * each next piece the bodies that wait to begin or to go on have their turns. `laterTurn` gives the turn behind them (`LoopTurns.later`).
+ * `afterPiece` runs after each piece, and `laterTurn` runs it while the work waits: a run whose body returned must show progress.
  */
-export async function inLaterTurns<T>(pieces: Pieces<T>, laterTurn: () => Promise<void>, afterPiece?: () => void): Promise<T> {
+export async function inLaterTurns<T>(pieces: Pieces<T>, laterTurn: (showProgress?: () => void) => Promise<void>, afterPiece?: () => void): Promise<T> {
   for (let step = pieces.next(); ; step = pieces.next()) {
     if (step.done === true) {
       return step.value;
     }
 
-    const wait = { came: false };
-
-    void laterTurn().then(() => {
-      wait.came = true;
-    });
-
-    do {
-      afterPiece?.();
-      await aTurn();
-    } while (!wait.came);
+    afterPiece?.();
+    await laterTurn(afterPiece);
   }
 }
 

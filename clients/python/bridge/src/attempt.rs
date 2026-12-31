@@ -408,7 +408,7 @@ impl CoreAttempt {
     /// whose encode takes long keeps its seat. A stop of the run changes nothing
     /// here: the core drops what the encode gives. A stand-in of a queued task
     /// has no run, and nothing is counted.
-    fn end_path_step(&self) {
+    pub(crate) fn end_path_step(&self) {
         const ONE_PIECE: u64 = 1;
         let _stop_or_no_run = match &self.async_run {
             Some(run) => Ok(run.end_path_step(ONE_PIECE)),

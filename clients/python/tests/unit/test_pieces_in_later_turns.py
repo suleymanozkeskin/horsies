@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from typing import cast
 
 import pytest
@@ -30,44 +31,53 @@ class _Returned:
         self.steps += 1
 
 
-class _TurnAfter:
-    """A turn that comes when the loop has turned `turns` times."""
+def _turns(
+    seen: list[str], asked_for: list[_core.CoreAttempt | None]
+) -> Callable[[_core.CoreAttempt | None], asyncio.Future[None]]:
+    """A queue that gives each turn after two turns of the loop."""
 
-    def __init__(self, turns: int, seen: list[str]) -> None:
-        self._left = turns
-        self._seen = seen
+    def later(returned: _core.CoreAttempt | None) -> asyncio.Future[None]:
+        asked_for.append(returned)
+        loop = asyncio.get_running_loop()
+        turn: asyncio.Future[None] = loop.create_future()
 
-    @property
-    def came(self) -> bool:
-        self._left -= 1
-        self._seen.append('turn')
-        return self._left <= 0
+        def comes() -> None:
+            seen.append('turn')
+            turn.set_result(None)
+
+        loop.call_soon(loop.call_soon, comes)
+        return turn
+
+    return later
 
 
-def test_the_next_piece_waits_for_its_turn_and_each_turn_of_the_loop_counts(
+def test_the_next_piece_waits_for_its_turn_and_the_queue_knows_whose_progress_it_counts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seen: list[str] = []
+    asked_for: list[_core.CoreAttempt | None] = []
     returned = _Returned()
-    monkeypatch.setattr(_core, 'later_loop_turn', lambda: _TurnAfter(3, seen))
+    monkeypatch.setattr(_core, 'later_loop_turn', _turns(seen, asked_for))
     # SAFETY: the driver only calls `end_path_step`, which `_Returned` has.
     attempt = cast('_core.CoreAttempt', returned)
     assert asyncio.run(in_later_turns(_work(3, seen), attempt)) == 'done'
-    turns = ['turn', 'turn', 'turn']
-    assert seen == ['piece 1', *turns, 'piece 2', *turns, 'piece 3']
-    assert returned.steps == 6
+    assert seen == ['piece 1', 'turn', 'piece 2', 'turn', 'piece 3']
+    assert asked_for == [attempt, attempt]
+    assert returned.steps == 2
 
 
 def test_work_of_one_piece_asks_for_no_turn(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[str] = []
-    monkeypatch.setattr(_core, 'later_loop_turn', lambda: _TurnAfter(3, seen))
+    asked_for: list[_core.CoreAttempt | None] = []
+    monkeypatch.setattr(_core, 'later_loop_turn', _turns(seen, asked_for))
     assert asyncio.run(in_later_turns(_work(1, seen), None)) == 'done'
     assert seen == ['piece 1']
+    assert asked_for == []
 
 
 def test_a_loop_that_no_child_serves_has_no_turns() -> None:
-    async def asked() -> _core.LoopTurnWait | None:
-        return _core.later_loop_turn()
+    async def asked() -> asyncio.Future[None] | None:
+        return _core.later_loop_turn(None)
 
     assert asyncio.run(asked()) is None
     seen: list[str] = []

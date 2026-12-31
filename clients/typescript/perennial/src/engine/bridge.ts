@@ -893,7 +893,7 @@ export async function unwrapAsync<T>(
 }
 
 /** `unwrapAsync` for an answer that never waits for a turn: a stop request, the end of a body, the end of the serve, and a call
- * inside an open transaction. A wait would hold that transaction and its connection; the connections bound how many of these
+ * on an open transaction. A wait would hold that transaction and its connection; the connections bound how many of these
  * answers come together. */
 export async function unwrapAsyncAtOnce<T>(
   subject: string,
@@ -941,8 +941,8 @@ export function wrapNativeCallback<Arg, Ans>(
 const loopTurns = new LoopTurns();
 
 /** A later turn of the event loop of this thread, behind the bodies that wait to begin or to go on. */
-export function laterLoopTurn(): Promise<void> {
-  return loopTurns.later();
+export function laterLoopTurn(showProgress?: () => void): Promise<void> {
+  return loopTurns.later(showProgress);
 }
 
 /** Whether the answers of calls take turns of the loop: only on the main thread of a served child, where the worker watches the

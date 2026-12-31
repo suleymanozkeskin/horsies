@@ -5,7 +5,7 @@ use std::ffi::CStr;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use super::{turns_of, LoopStep, LoopTurnWait, TurnUse};
+use super::{turns_of, LoopStep, TurnUse};
 
 /// A start that calls a Python function, which says whether it started a body.
 struct CalledStart {
@@ -41,8 +41,8 @@ impl Starts {
         turns_of(event_loop)?.add(event_loop, Box::new(CalledStart { function }))
     }
 
-    fn later(&self, event_loop: &Bound<'_, PyAny>) -> PyResult<LoopTurnWait> {
-        turns_of(event_loop)?.later(event_loop)
+    fn later<'py>(&self, event_loop: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+        turns_of(event_loop)?.later(event_loop, None)
     }
 }
 
@@ -158,23 +158,67 @@ second.close()
 ");
 }
 
+/// The first piece is due at once. The next one waits while bodies wait, and has its
+/// turn when no body does.
 #[test]
-fn work_in_pieces_goes_behind_the_steps_that_wait_and_before_the_ones_that_come_later() {
+fn a_piece_goes_after_the_bodies_that_wait_and_the_work_goes_in_its_order() {
     run(c"
 import asyncio
 
+async def work(starts, loop, name, seen):
+    for number in range(3):
+        await starts.later(loop)
+        seen.append(f'{name}{number}')
+
 async def main():
     starts, seen, loop = Starts(), [], asyncio.get_running_loop()
-    for name in 'abc':
-        starts.add(loop, lambda name=name: seen.append(name) or True)
-    turn = starts.later(loop)
-    starts.add(loop, lambda: seen.append('d') or True)
-    assert not turn.came
-    while not turn.came:
-        await asyncio.sleep(0)
-    assert seen == ['a', 'b', 'c'], seen
-    while len(seen) < 4:
-        await asyncio.sleep(0)
+    works = [asyncio.create_task(work(starts, loop, name, seen)) for name in 'xy']
+    await asyncio.sleep(0)
+    for number in range(5):
+        starts.add(loop, lambda number=number: seen.append(number) or True)
+    await asyncio.gather(*works)
+    bodies = [name for name in seen if isinstance(name, int)]
+    pieces = [name for name in seen if isinstance(name, str)]
+    assert bodies == [0, 1, 2, 3, 4], seen
+    assert pieces == ['x0', 'y0', 'x1', 'y1', 'x2', 'y2'], seen
+    assert seen.index(4) < seen.index('x1'), seen
+
+asyncio.run(main())
+");
+}
+
+/// Bodies come without end: each one waits again as soon as it went on. The work
+/// still ends, and its time does not depend on their number.
+#[test]
+fn the_work_ends_while_a_thousand_bodies_wait_all_the_time() {
+    run(c"
+import asyncio, time
+
+PIECES, BODIES = 10, 1_000
+
+async def main():
+    starts, loop, ended, ran = Starts(), asyncio.get_running_loop(), False, 0
+    def body():
+        nonlocal ran
+        ran += 1
+        until = time.perf_counter() + 0.001
+        while time.perf_counter() < until:
+            pass
+        if not ended:
+            loop.call_soon(starts.add, loop, body)
+        return True
+    for _ in range(BODIES):
+        starts.add(loop, body)
+    began, pieces_at = time.perf_counter(), []
+    for _ in range(PIECES):
+        await starts.later(loop)
+        pieces_at.append(time.perf_counter())
+    ended, took = True, time.perf_counter() - began
+    # One round of the bodies alone takes a second, and each piece waited for one before.
+    assert took < 1.0, took
+    gaps = [after - before for before, after in zip(pieces_at, pieces_at[1:])]
+    assert min(gaps) >= 0.019, gaps
+    assert ran >= 5 * PIECES, ran
 
 asyncio.run(main())
 ");
@@ -187,13 +231,46 @@ import asyncio
 
 async def main():
     starts, loop = Starts(), asyncio.get_running_loop()
-    for _ in range(3):
+    for _ in range(20):
         turn = starts.later(loop)
-        assert not turn.came, 'the loop has not turned'
+        assert not turn.done(), 'the loop has not turned'
         await asyncio.sleep(0)
-        assert turn.came
+        assert turn.done()
 
 asyncio.run(main())
+");
+}
+
+/// Work that its run cancelled leaves its turn to the work behind it.
+#[test]
+fn cancelled_work_takes_no_turn() {
+    run(c"
+import asyncio
+
+async def main():
+    starts, loop = Starts(), asyncio.get_running_loop()
+    first, second = starts.later(loop), starts.later(loop)
+    first.cancel()
+    await asyncio.sleep(0)
+    assert second.done()
+
+asyncio.run(main())
+");
+}
+
+/// The list goes away with the loop, also when work waits in it.
+#[test]
+fn a_loop_that_closes_while_work_waits_is_freed() {
+    run(c"
+import asyncio, gc, weakref
+
+starts, loop = Starts(), asyncio.new_event_loop()
+turn = starts.later(loop)
+gone = weakref.ref(loop)
+loop.close()
+del loop, turn
+gc.collect()
+assert gone() is None
 ");
 }
 
