@@ -21,10 +21,7 @@ fn a_number_that_the_core_gives_for_a_worker_means_the_same_for_a_check() {
                 CheckExitCode::DeploymentProblem,
                 WorkerExitCode::DeploymentProblem
             ),
-            (
-                CheckExitCode::Transient,
-                WorkerExitCode::TransientError
-            ),
+            (CheckExitCode::Transient, WorkerExitCode::TransientError),
         ]
     );
 }
