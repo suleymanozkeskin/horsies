@@ -296,6 +296,30 @@ async fn the_children_of_a_worker_whose_parent_is_killed_while_a_task_runs_stop_
     );
 }
 
+/// A supervisor can send its stop signal to every process of the worker.
+#[tokio::test]
+#[serial]
+async fn a_running_task_finishes_after_sigterm_to_every_process_of_its_worker() {
+    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut worker = suite.worker(Profile::Isolated1).await;
+    let sent = suite
+        .app
+        .send(Slow::call(DurationInput { duration_ms: 3_000 }))
+        .await
+        .must("send e2e_slow");
+    wait_running(&suite.app, &sent.run, RESULT_WAIT).await;
+
+    worker.terminate_with_children();
+
+    let _done = succeeded(&suite.app, &sent.run, RESULT_WAIT).await;
+    let exit = worker.wait_exit(RESULT_WAIT).await;
+    assert!(
+        exit.is_some_and(|status| status.success()),
+        "the worker ended with {exit:?}\n{}",
+        worker.report()
+    );
+}
+
 #[tokio::test]
 #[serial]
 async fn a_drain_past_its_timeout_ends_the_task_and_the_worker() {
@@ -316,12 +340,8 @@ async fn a_drain_past_its_timeout_ends_the_task_and_the_worker() {
 
     let end = system_failure(&failed(&suite.app, &sent.run, RESULT_WAIT).await);
     assert!(
-        matches!(
-            end,
-            TaskRunEndFailure::AttemptLostAtWorkerShutdown
-                | TaskRunEndFailure::AttemptCrashedItsChildProcess
-        ),
-        "expected shutdown/crash code when drain deadline expires, got {end:?}"
+        matches!(end, TaskRunEndFailure::AttemptLostAtWorkerShutdown),
+        "the task ended at the drain deadline with {end:?}"
     );
     assert!(
         matches!(

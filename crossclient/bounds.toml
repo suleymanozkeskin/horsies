@@ -1551,6 +1551,13 @@ reason = "The HTTP status `413 Content Too Large`."
 
 [[structural]]
 language = "python"
+file = "clients/python/perennial/core/web.py"
+scopes = ["AsgiWebUi._refuse_websocket"]
+values = [1008]
+reason = "The close code of a WebSocket for a request against the policy of the server (RFC 6455 section 7.4.1)."
+
+[[structural]]
+language = "python"
 file = "clients/python/perennial/core/worker/arguments.py"
 scopes = ["parse_process_arguments"]
 values = [2]

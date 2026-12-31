@@ -9,7 +9,7 @@
 // the bridge, which has the rule for both ends of a worker process).
 
 /** The signals that stop a worker. */
-const STOP_SIGNALS = ["SIGINT", "SIGTERM"] as const;
+export const STOP_SIGNALS = ["SIGINT", "SIGTERM"] as const;
 
 /** The longest time for what the module left open and no cleanup announced. In a child it is the time for a cleanup too: it
  * is the flush bound of `serveChild`, and the bridge ends a child that is still there one second after it. */
