@@ -217,6 +217,7 @@ impl CheckProblemCode {
             | C::ValueCodecCannotDecode
             | C::AppDatabaseIsEngineDatabase
             | C::AppDatabaseUnreadable
+            | C::DatabaseServerIdentityNotVerified
             | C::WorkerHasNoSeatForTaskMode
             | C::WorkerHasNoDatabaseStepConnections
             | C::WorkerHasNoScheduler
@@ -384,6 +385,7 @@ impl CheckProblemCode {
             CheckProblemCode::SynchronousReplicationOff => CheckOrigin::Live,
             CheckProblemCode::StatementTimeoutOff => CheckOrigin::Live,
             CheckProblemCode::PooledSessionLacksPlannerSettings => CheckOrigin::Live,
+            CheckProblemCode::DatabaseServerIdentityNotVerified => CheckOrigin::Live,
             CheckProblemCode::ServerDefaultIsolationNotReadCommitted => CheckOrigin::Live,
             CheckProblemCode::ValueCompressionWithoutLz4 => CheckOrigin::Live,
             CheckProblemCode::IdleTransactionTimeoutOff => CheckOrigin::Live,

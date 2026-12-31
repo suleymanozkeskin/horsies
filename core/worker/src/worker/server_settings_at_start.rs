@@ -6,6 +6,9 @@
 //!   time limit, gets a warning.
 //! - The planner settings behind a transaction pooler: without them a claim can be slower.
 //!
+//! It also warns of a server that is not local and that no connection verifies, from the URLs
+//! alone.
+//!
 //! It refuses nothing: the operator of the server and of the pooler sets the values.
 
 #![deny(
@@ -19,9 +22,15 @@
 
 use perennial_core_db::db::CorePool;
 use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
+use perennial_core_model::check_words::problem::{NoSourceCause, ProblemLocation};
 use perennial_core_model::check_words::report::format_warning_line;
+use perennial_core_model::core::config::app_databases::AppDatabases;
+use perennial_core_model::core::config::broker::PostgresConfig;
 use perennial_core_operations::client_calls::idle_timeout::idle_timeout_problem;
 use perennial_core_operations::client_calls::planner_settings::planner_settings_problem;
+use perennial_core_operations::client_calls::server_identity::{
+    server_identity_problem, unverified_servers,
+};
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::ops::server_settings::{
     read_server_settings, IdleTimeoutFinding, ServerSettings,
@@ -49,6 +58,24 @@ fn warnings_of(settings: &ServerSettings, wake_up_time_limit: WakeUpTimeLimit) -
         .chain(&planner)
         .map(format_warning_line)
         .collect()
+}
+
+/// Logs a warning for each URL of the worker whose server is not local and is not verified:
+/// the line of the finding that the live check gives, and its remedy. Reads the URLs only,
+/// and refuses nothing. Returns what it logged.
+pub(crate) fn log_unverified_servers_at_start(
+    database: &PostgresConfig,
+    app_databases: &AppDatabases,
+) -> Vec<String> {
+    let not_captured = || ProblemLocation::no_source(NoSourceCause::NotCaptured);
+    let warnings: Vec<String> = unverified_servers(database, app_databases)
+        .iter()
+        .map(|server| format_warning_line(&server_identity_problem(server, not_captured())))
+        .collect();
+    for text in &warnings {
+        tracing::warn!("{text}");
+    }
+    warnings
 }
 
 /// Reads the settings on `main`, the main pool of the connected worker process, and logs a
@@ -85,6 +112,32 @@ mod tests {
     use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
     const LIMIT: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn a_start_warns_of_a_remote_server_that_no_connection_verifies() {
+        let logged = |url: &str| {
+            log_unverified_servers_at_start(
+                &PostgresConfig::from_database_url(url),
+                &AppDatabases::none(),
+            )
+        };
+        assert_eq!(logged("postgresql://u@localhost/d"), Vec::<String>::new());
+        assert_eq!(
+            logged("postgresql://u@db.example.com/d?sslmode=verify-full"),
+            Vec::<String>::new()
+        );
+        let warnings = logged("postgresql://u@db.example.com/d");
+        let [warning] = warnings.as_slice() else {
+            panic!("one warning, not {warnings:?}");
+        };
+        assert!(
+            warning.starts_with(
+                "[FINDING] DATABASE_SERVER_IDENTITY_NOT_VERIFIED (database URL): "
+            ),
+            "{warning}"
+        );
+        assert!(warning.contains("sslmode=prefer"), "{warning}");
+    }
 
     /// What a start logs on the database of `fx` when its sessions have `timeout`.
     async fn logged_with(fx: &TaskSendFixture, timeout: &str) -> ServerSettingsAtStart {

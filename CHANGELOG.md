@@ -45,6 +45,11 @@ and there is no migration contract between pre-1.0 versions.
   Perennial sets on a direct connection. A claim can then be slower. The finding
   gives the `connect_query` for the entry in `pgbouncer.ini`, and a worker logs it
   at its start.
+- **`perennial check --live` reports `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`**, a
+  finding, when a URL of the app names a server that is not local and its
+  `sslmode` is below `verify-full`. A worker logs the same line when it starts.
+  The default stays that of libpq: a URL with no `sslmode` has `prefer`, which
+  does not check the server. The page Database Config has a new section, TLS.
 - **The metric `perennial.recovery.runs.waiting_for_partition`.** A gauge of the
   runs whose timer passed and that a recovery pass could not settle, because a
   partition of the run is missing. Its label `step` is `task_deadlines` or

@@ -899,6 +899,7 @@ pub enum CheckProblemCode {
     SynchronousReplicationOff,
     StatementTimeoutOff,
     PooledSessionLacksPlannerSettings,
+    DatabaseServerIdentityNotVerified,
     ServerDefaultIsolationNotReadCommitted,
     ValueCompressionWithoutLz4,
     IdleTransactionTimeoutOff,

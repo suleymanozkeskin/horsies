@@ -29,6 +29,9 @@ use perennial_core_model::check_words::declared::{
 use perennial_core_model::events::held_call_codes::code_text;
 use perennial_core_operations::client_calls::idle_timeout::idle_timeout_problem;
 use perennial_core_operations::client_calls::planner_settings::planner_settings_problem;
+use perennial_core_operations::client_calls::server_identity::{
+    server_identity_problem, UrlOfTheApp,
+};
 use perennial_core_store::broker::ops::health::whole_seconds;
 use perennial_core_store::broker::ops::refused_calls::RefusedHeldCalls;
 use perennial_core_store::broker::ops::server_settings::IdleTimeoutFinding;
@@ -121,6 +124,15 @@ impl<'a> LiveSites<'a> {
     fn codec(&self) -> ProblemLocation {
         self.config
             .map_or_else(Self::not_captured, |config| config.codec.location())
+    }
+
+    fn url_of_the_app(&self, url: &UrlOfTheApp) -> ProblemLocation {
+        match url {
+            UrlOfTheApp::Database | UrlOfTheApp::Session => self
+                .config
+                .map_or_else(Self::not_captured, |config| config.database.location()),
+            UrlOfTheApp::AppDatabase(name) => self.app_database(name.as_str()),
+        }
     }
 
     fn app_database(&self, name: &str) -> ProblemLocation {
@@ -502,6 +514,9 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
         ),
         LiveFinding::PooledSessionLacksPlannerSettings { lacking } => {
             planner_settings_problem(lacking)
+        }
+        LiveFinding::DatabaseServerIdentityNotVerified { server } => {
+            server_identity_problem(server, sites.url_of_the_app(&server.url))
         }
         LiveFinding::ValueCompressionWithoutLz4 { cause } => advice(
             CheckProblemCode::ValueCompressionWithoutLz4,

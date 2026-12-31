@@ -1369,6 +1369,29 @@ fn a_pooled_session_without_a_planner_setting_of_the_core_has_a_finding() {
     assert!(none.is_empty(), "{none:?}");
 }
 
+/// The URLs alone decide this finding: a local server and a verified one have none.
+#[test]
+fn a_remote_server_that_no_connection_verifies_has_a_finding_for_its_url() {
+    let codes = |url: &str| -> Vec<(CheckProblemCode, String)> {
+        super::servers::server_identity_findings(&config_of(url))
+            .map(|finding| super::live_problems_of(&finding, &super::LiveSites::empty()))
+            .map(|problem| (problem.code, problem.subject.as_str().to_owned()))
+            .collect()
+    };
+    assert_eq!(codes("postgresql://u@127.0.0.1/d"), []);
+    assert_eq!(
+        codes("postgresql://u@db.example.com/d?sslmode=verify-full"),
+        []
+    );
+    assert_eq!(
+        codes("postgresql://u@db.example.com/d?sslmode=prefer"),
+        [(
+            CheckProblemCode::DatabaseServerIdentityNotVerified,
+            "database URL".to_owned()
+        )]
+    );
+}
+
 #[test]
 fn a_server_with_no_synchronous_standby_has_the_synchronous_replication_off_finding() {
     let none = ServerSettings {

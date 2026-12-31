@@ -50,6 +50,39 @@ from perennial import Database
 database = Database(url=os.environ["DATABASE_URL"])
 ```
 
+## TLS
+
+The parameter `sslmode` of the URL says what a connection checks. The meaning is that of libpq, and so is the default: a URL with no `sslmode` has `prefer`.
+
+| `sslmode` | Encryption | Check of the server |
+|-----------|------------|---------------------|
+| `disable` | None. | None. |
+| `allow` | TLS only when the server refuses plain text. | None without a root certificate file. |
+| `prefer` (default) | TLS when the server offers it. After a refused or failed TLS attempt the connection goes on in plain text. | None without a root certificate file. |
+| `require` | Always TLS. | None without a root certificate file. |
+| `verify-ca` | Always TLS. | A trusted authority signed the certificate. The host name is not checked. |
+| `verify-full` | Always TLS. | A trusted authority signed the certificate, and it is a certificate for the host name of the URL. |
+
+**Set `verify-full` for each server that is not on the same machine.** With every other mode a machine in the network path can take the place of the server. It then reads the password, and it reads and changes the inputs and the results of your runs. `require` encrypts the connection, and it does not show who is at the other end.
+
+The parameter `sslrootcert` names the trusted authorities:
+
+- `sslrootcert=system`: the authorities that the operating system trusts. Use it when a public authority signed the certificate of the server. It makes `verify-full` the default, and each weaker `sslmode` is refused.
+- `sslrootcert=/path/to/ca.pem`: the file of your own authority, or the file that your database provider gives you.
+- Not set: `~/.postgresql/root.crt`. When `verify-ca` or `verify-full` finds no such file, the connection is refused.
+
+```python
+import os
+from perennial import Database
+
+# DATABASE_URL=postgresql://perennial:<password>@db.example.com/perennial?sslmode=verify-full&sslrootcert=/etc/perennial/ca.pem
+database = Database(url=os.environ["DATABASE_URL"])
+```
+
+`channel_binding=require` ties the login to the certificate of the server. The client then refuses a server that asks for the password in clear text or as MD5, and a machine in the network path cannot pass the login on. The server must use the login method `scram-sha-256` over TLS and offer channel binding. The default is `prefer`: it uses channel binding when the server offers it. Use `channel_binding=require` beside `verify-full`, not in its place.
+
+**The warning.** When a URL names a server that is not local and its `sslmode` is below `verify-full`, `perennial check --live` gives the finding `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`, and a worker logs the same line when it starts. Both look at `url`, at `pooler_session_url` and at the URL of each separate app database. A Unix socket, `localhost` and a loopback address are local. Nothing is refused. `channel_binding=require` does not end the warning.
+
 ## Behind a Transaction Pooler
 
 A transaction pooler (PgBouncer in transaction mode, or a managed pooled endpoint) gives a connection per transaction. Some work needs one session for a longer time: `LISTEN`, the schema installation and partition maintenance. Give such a deployment two URLs:

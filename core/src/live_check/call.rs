@@ -306,6 +306,7 @@ fn app_config_of(
     };
     let mut config = AppConfig::from_database_url(settings.database.database_url.clone(), horizon);
     config.database = settings.database.clone();
+    config.app_databases = settings.app_databases.clone();
     config.worker_profiles = profiles;
     config.batches_at_once = batches_at_once;
     config.lock_entries_for_other_apps = definitions.cluster_settings.lock_entries_for_other_apps;

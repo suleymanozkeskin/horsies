@@ -340,7 +340,7 @@ members = [
   "WORKERS_DISAGREE_ON_SCHEDULES",
   "RUN_LIMIT_DEFINITION_CONFLICT", "RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL", "TASK_RUN_LIMIT_CONFLICT",
   "SCHEDULE_NAME_OWNED_BY_DATA", "SCHEDULE_NAME_OWNED_BY_OTHER_SET", "CHILD_PROCESS_EXIT_NOT_SEEN", "SYNCHRONOUS_REPLICATION_OFF", "STATEMENT_TIMEOUT_OFF",
-  "POOLED_SESSION_LACKS_PLANNER_SETTINGS",
+  "POOLED_SESSION_LACKS_PLANNER_SETTINGS", "DATABASE_SERVER_IDENTITY_NOT_VERIFIED",
   "SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED", "VALUE_COMPRESSION_WITHOUT_LZ4", "IDLE_TRANSACTION_TIMEOUT_OFF", "SHARED_LOCK_TABLE_SMALL_FOR_BATCHES", "VALUE_CODEC_CANNOT_DECODE",
   "TASK_RUNS_WITHOUT_LIVE_WORKER", "SCHEDULE_STORED_INPUT_DOES_NOT_FIT",
   "GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS", "APP_DATABASE_IS_ENGINE_DATABASE", "APP_DATABASE_UNREADABLE", "APP_DATABASE_RELAY_WITHOUT_LISTEN",
@@ -1634,6 +1634,7 @@ CHILD_PROCESS_EXIT_NOT_SEEN = "Check the worker host: a child process was killed
 SYNCHRONOUS_REPLICATION_OFF = "Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover."
 STATEMENT_TIMEOUT_OFF = "Set `statement_timeout` for the role that Perennial connects with: through a transaction pooler Perennial sets no limit of its own."
 POOLED_SESSION_LACKS_PLANNER_SETTINGS = "Give the entry of Perennial in `pgbouncer.ini` the `connect_query` that the detail names, or set the four planner settings for a role that only Perennial uses."
+DATABASE_SERVER_IDENTITY_NOT_VERIFIED = "Set `sslmode=verify-full` in the URL: with `sslrootcert=system` for a certificate of a public authority, or with `sslrootcert` and the file of your own authority."
 SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED = "Set `default_transaction_isolation` to `read committed` for the server, the database or the role, or begin each transaction that you give to `app.transaction` at READ COMMITTED."
 VALUE_COMPRESSION_WITHOUT_LZ4 = "Use a PostgreSQL server that is built with lz4. If the server has it, give the columns of the Perennial schema the lz4 setting: a restored schema can lack it."
 IDLE_TRANSACTION_TIMEOUT_OFF = "Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit."

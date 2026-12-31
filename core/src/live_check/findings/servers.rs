@@ -13,9 +13,11 @@
 use super::{CheckLiveError, LiveCheckInputs, LiveFinding, SeparateAppDatabaseConnection};
 use perennial_core_db::db::{CorePool, TypedStatement};
 use perennial_core_model::core::config::worker_profile::checked_worker_profiles;
+use perennial_core_model::core::config::AppConfig;
 use perennial_core_model::core::defaults::{
     BATCH_ITEM_MAXIMUM, FRONTIER_TARGETS_MAXIMUM, GROW_BATCH,
 };
+use perennial_core_operations::client_calls::server_identity::unverified_servers;
 use perennial_core_store::broker::core_rows::{
     checkout_batch, column, count_column, one_row, read_on, StatementLog,
 };
@@ -61,6 +63,15 @@ pub(super) async fn database_findings(
     findings.extend(connection_findings(pool, log, inputs).await);
     findings.extend(lock_table_findings(pool, log, inputs, worker_facts).await?);
     Ok(findings)
+}
+
+/// One finding for each URL of `config` whose server is not local and is not verified. Pure.
+pub(super) fn server_identity_findings(
+    config: &AppConfig,
+) -> impl Iterator<Item = LiveFinding> + use<> {
+    unverified_servers(&config.database, &config.app_databases)
+        .into_iter()
+        .map(|server| LiveFinding::DatabaseServerIdentityNotVerified { server })
 }
 
 /// One finding for each separate app database that is the Perennial database,
