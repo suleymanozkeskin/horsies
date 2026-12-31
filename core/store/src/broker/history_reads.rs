@@ -2671,6 +2671,7 @@ mod tests {
     use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use crate::history::identity::uuid7::mint_task_id_at;
     use crate::history::periods::aligned_range_for_date;
+    use crate::test_support::partitions::covered_task_range;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
     use perennial_core_model::core::lifecycle::AttemptFence;
@@ -3525,20 +3526,31 @@ mod tests {
     }
 
     /// Copies the first run `count` times, with newer ids, as runs of the task `task_name_id`.
-    async fn copy_runs(client: &tokio_postgres::Client, count: i64, task_name_id: i32) {
+    /// The partition range and the ids are of one instant.
+    async fn copy_runs(
+        fx: &TaskSendFixture,
+        client: &tokio_postgres::Client,
+        count: usize,
+        task_name_id: i32,
+    ) {
+        let now = Utc::now();
+        let covered = covered_task_range(&fx.core, fx.period_14d_class, now).await;
+        assert_eq!(covered.retention_class_id, fx.period_14d_class);
+        let ids: Vec<Uuid> = (0..count)
+            .map(|_| mint_task_id_at(now.timestamp_millis()).expect("an id of now"))
+            .collect();
         let columns = columns_but(client, "perennial_task_runs", &["id", "task_name_id"]).await;
         let sql = format!(
             "INSERT INTO perennial.perennial_task_runs (id, task_name_id, {columns}) \
-             SELECT (left(first.id::text, 18) || '-bfff-' || lpad(to_hex(n), 12, '0'))::uuid, $2, \
-                    {columns} \
+             SELECT made.new_id, $2, {columns} \
              FROM (SELECT * FROM perennial.perennial_task_runs ORDER BY id LIMIT 1) first, \
-                  generate_series(1, $1::bigint) n"
+                  unnest($1::uuid[]) AS made(new_id)"
         );
         let copied = client
-            .execute(&sql, &[&count, &task_name_id])
+            .execute(&sql, &[&ids, &task_name_id])
             .await
             .expect("copy the run");
-        assert_eq!(i64::try_from(copied).ok(), Some(count));
+        assert_eq!(usize::try_from(copied).ok(), Some(count));
     }
 
     /// Registers the task `name` with the options of `plain_task`, and gives its id.
@@ -3612,7 +3624,7 @@ mod tests {
         .await;
         let client = crate::test_support::connect(fx.pool.url()).await;
         let other = copy_task_name(&client, "another_task").await;
-        copy_runs(&client, 500, other).await;
+        copy_runs(&fx, &client, 500, other).await;
         client
             .batch_execute("ANALYZE perennial.perennial_task_runs")
             .await
@@ -3663,7 +3675,7 @@ mod tests {
         .await;
         let client = crate::test_support::connect(fx.pool.url()).await;
         let other = copy_task_name(&client, "another_task").await;
-        copy_runs(&client, 200, other).await;
+        copy_runs(&fx, &client, 200, other).await;
         let entries = columns_but(
             &client,
             "perennial_attempt_queue",
@@ -3753,7 +3765,7 @@ mod tests {
             .await
             .expect("the name of the run")
             .get(0);
-        copy_runs(&client, 500, name).await;
+        copy_runs(&fx, &client, 500, name).await;
         client
             .batch_execute("ANALYZE perennial.perennial_task_runs")
             .await
