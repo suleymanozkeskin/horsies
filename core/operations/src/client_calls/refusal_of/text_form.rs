@@ -80,6 +80,9 @@ const fn field_of(call: CallName) -> CallField {
         | CallName::QueueState
         | CallName::PauseQueue
         | CallName::ResumeQueue
+        | CallName::TaskState
+        | CallName::RunTaskAlone
+        | CallName::ShareTaskAgain
         | CallName::SetMaxOpen
         | CallName::LimitState
         | CallName::LimitRuns

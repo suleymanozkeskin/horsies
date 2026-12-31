@@ -133,6 +133,7 @@ from perennial.core.wire_reads import (
     decode_replay_test_reply,
     decode_request_end_reply,
     decode_schedule_changed_reply,
+    decode_task_state_reply,
     decode_schedule_fires_reply,
     decode_schedule_state_reply,
     decode_set_max_open_reply,
@@ -823,7 +824,7 @@ def create(
             raise PerennialDefect('AsyncPerennial.create', 'core fact missing: the core gave neither a client nor an error')
         return _Err(decode_invalid_config(required_field(err_dict, 'problems', 'AsyncPerennial.create'), CallName.CREATE))
     return _Ok(AsyncPerennial(core_client, definitions, database, worker, value_codec))'''
-for _name, _attr in (('schedules', '_schedules'), ('queues', '_queues'), ('limits', '_limits'), ('feed', '_feed'), ('ops', '_ops')):
+for _name, _attr in (('schedules', '_schedules'), ('queues', '_queues'), ('tasks', '_tasks'), ('limits', '_limits'), ('feed', '_feed'), ('ops', '_ops')):
     APP_BODIES[(_H, _name)] = f'return self.{_attr}'
 APP_BODIES[(_H, 'rerun')] = '''\
 async def rerun(self, source: Any, *, reason: str) -> Any:
@@ -1110,6 +1111,14 @@ return decode_queue_state_reply(answered, ans_meta, ans_values)'''
 APP_BODIES[(_Q, 'pause')] = _plain('encode_pause_queue', 'PauseQueueReq', 'decode_pause_queue_answer')
 APP_BODIES[(_Q, 'resume')] = _plain('encode_resume_queue', 'ResumeQueueReq', 'decode_resume_queue_answer')
 
+_T = 'AsyncTasks'
+APP_BODIES[(_T, 'state')] = '''\
+meta, values = wo.encode_read_task_placement(wo.ReadTaskPlacementReq(name=name))
+answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
+return decode_task_state_reply(answered, ans_meta, ans_values)'''
+APP_BODIES[(_T, 'run_alone')] = _plain('encode_run_task_alone', 'RunTaskAloneReq', 'decode_run_task_alone_answer')
+APP_BODIES[(_T, 'share_again')] = _plain('encode_share_task_again', 'ShareTaskAgainReq', 'decode_share_task_again_answer')
+
 _L = 'AsyncLimits'
 APP_BODIES[(_L, 'set_max_open')] = '''\
 meta, values = wo.encode_set_max_open(wo.SetMaxOpenReq(name=name, max_open=max_open, reason=reason))
@@ -1225,6 +1234,9 @@ _TEXT_GUARDS: dict[tuple[str, str], tuple[str, str, tuple[str, ...]]] = {
     (_Q, 'state'): ('QUEUE_STATE', 'NotRead', ('name',)),
     (_Q, 'pause'): ('PAUSE_QUEUE', 'NotApplied', ('name', 'reason')),
     (_Q, 'resume'): ('RESUME_QUEUE', 'NotApplied', ('name', 'reason')),
+    (_T, 'state'): ('TASK_STATE', 'NotRead', ('name',)),
+    (_T, 'run_alone'): ('RUN_TASK_ALONE', 'NotApplied', ('name', 'reason')),
+    (_T, 'share_again'): ('SHARE_TASK_AGAIN', 'NotApplied', ('name', 'reason')),
     (_L, 'set_max_open'): ('SET_MAX_OPEN', 'NotApplied', ('name', 'reason')),
     (_L, 'state'): ('LIMIT_STATE', 'NotRead', ('name',)),
     (_L, 'list_runs'): ('LIMIT_RUNS', 'NotRead', ('name', 'key')),
@@ -1284,7 +1296,7 @@ __slots__ = ('_core',)
 def __init__(self, core: _AsyncWire) -> None:
     self._core = core''',
     'AsyncPerennial': '''\
-__slots__ = ('_definitions', '_database', '_worker', '_value_codec', '_notice_handlers', '_schedules', '_queues', '_limits', '_feed', '_ops')
+__slots__ = ('_definitions', '_database', '_worker', '_value_codec', '_notice_handlers', '_schedules', '_queues', '_tasks', '_limits', '_feed', '_ops')
 
 def __init__(
     self,
@@ -1303,6 +1315,7 @@ def __init__(
     self._notice_handlers: list[tuple[str, Callable[[object], None]]] = []
     self._schedules = AsyncSchedules(core_client)
     self._queues = AsyncQueues(core_client)
+    self._tasks = AsyncTasks(core_client)
     segment_limits = _workflow_segment_limits(definitions)
     self._limits = AsyncLimits(core_client)
     self._feed = AsyncFeed(core_client)
@@ -1319,6 +1332,11 @@ __slots__ = ('_core',)
 def __init__(self, core_client: _core.CoreClient) -> None:
     self._core = core_client''',
     'AsyncQueues': '''\
+__slots__ = ('_core',)
+
+def __init__(self, core_client: _core.CoreClient) -> None:
+    self._core = core_client''',
+    'AsyncTasks': '''\
 __slots__ = ('_core',)
 
 def __init__(self, core_client: _core.CoreClient) -> None:
@@ -1415,6 +1433,7 @@ ASYNC_CLASSES = [
     'AsyncOutboxTransaction',
     'AsyncSchedules',
     'AsyncQueues',
+    'AsyncTasks',
     'AsyncLimits',
     'AsyncFeed',
     'AsyncOps',
@@ -1433,6 +1452,7 @@ BLOCKING_NAMES: dict[str, str] = {
     'OutboxTransaction': 'AsyncOutboxTransaction',
     'Schedules': 'AsyncSchedules',
     'Queues': 'AsyncQueues',
+    'Tasks': 'AsyncTasks',
     'Limits': 'AsyncLimits',
     'Feed': 'AsyncFeed',
     'Ops': 'AsyncOps',
@@ -1617,7 +1637,7 @@ __slots__ = ('_core',)
 def __init__(self, core: _BlockingWire) -> None:
     self._core = core''',
     'Perennial': '''\
-__slots__ = ('_definitions', '_database', '_worker', '_value_codec', '_notice_handlers', '_schedules', '_queues', '_limits', '_feed', '_ops')
+__slots__ = ('_definitions', '_database', '_worker', '_value_codec', '_notice_handlers', '_schedules', '_queues', '_tasks', '_limits', '_feed', '_ops')
 
 def __init__(
     self,
@@ -1637,6 +1657,7 @@ def __init__(
     self._notice_handlers: list[tuple[str, Callable[[object], None]]] = []
     self._schedules = Schedules(wire)
     self._queues = Queues(wire)
+    self._tasks = Tasks(wire)
     segment_limits = _workflow_segment_limits(definitions)
     self._limits = Limits(wire)
     self._feed = Feed(wire)
@@ -1653,6 +1674,11 @@ __slots__ = ('_core',)
 def __init__(self, core_client: _ClientWire) -> None:
     self._core = core_client''',
     'Queues': '''\
+__slots__ = ('_core',)
+
+def __init__(self, core_client: _ClientWire) -> None:
+    self._core = core_client''',
+    'Tasks': '''\
 __slots__ = ('_core',)
 
 def __init__(self, core_client: _ClientWire) -> None:

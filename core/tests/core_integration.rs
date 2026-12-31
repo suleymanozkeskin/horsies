@@ -14,6 +14,7 @@ mod logger_of_each_crate;
 mod partition_seed_guard;
 mod permit_return_order;
 mod public_surface;
+mod queue_entry_deletes;
 mod stop_look_places;
 mod user_value_text;
 #[cfg(feature = "web")]

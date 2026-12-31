@@ -290,7 +290,8 @@ async fn a_names_form_outbox_send_of_an_unknown_task_is_refused_at_apply_and_rea
                 FeedEvent::TaskRun(_)
                 | FeedEvent::WorkflowRun(_)
                 | FeedEvent::ChildProcessIncident(_)
-                | FeedEvent::ScheduleFireRefused(_) => None,
+                | FeedEvent::ScheduleFireRefused(_)
+                | FeedEvent::TaskPlacementChanged(_) => None,
             })
             .collect();
     assert_eq!(

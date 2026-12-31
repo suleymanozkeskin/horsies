@@ -63,6 +63,8 @@ waits for both: the entry of the worker is `WorkerEntry::Reported`, and the chec
 - `app.ops().registered_workflow(name, None).await` lists every registered version of a workflow; `Some(version)` reads one.
 - `app.queues().state(name)`, `app.queues().pause(name, reason)` and `app.queues().resume(name, reason)` read and
   control the claim state of a queue. See [Monitoring and Operations](/perennial/rust/monitoring/monitoring-queries/).
+- `app.tasks().state(name)`, `app.tasks().run_alone(name, reason)` and `app.tasks().share_again(name, reason)` read
+  and change where the attempts of a task run. See [A Task That Crashes Shared Child Processes](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes).
 
 ## Live Check and Replay
 

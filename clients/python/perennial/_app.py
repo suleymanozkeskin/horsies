@@ -1305,5 +1305,6 @@ from perennial._app_calls import (  # noqa: E402
     AsyncOutboxCallsAfterCommit as AsyncOutboxCallsAfterCommit,
     AsyncOutboxTransaction as AsyncOutboxTransaction,
     AsyncQueues as AsyncQueues,
+    AsyncTasks as AsyncTasks,
     AsyncSchedules as AsyncSchedules,
 )

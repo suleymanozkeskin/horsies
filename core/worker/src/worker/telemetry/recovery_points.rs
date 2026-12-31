@@ -3,7 +3,7 @@
 //!
 //! | Point | Metrics |
 //! |---|---|
-//! | [`WorkerTelemetry::reaper_pass`] | `perennial.recovery.rows{action}`, `perennial.recovery.pass.failures{step}`, `perennial.recovery.runs.waiting_for_partition{step}` |
+//! | [`WorkerTelemetry::reaper_pass`] | `perennial.recovery.rows{action}`, `perennial.recovery.pass.failures{step}`, `perennial.recovery.runs.waiting_for_partition{step}`, `perennial.tasks.not_shared{task,placement}` |
 
 #![deny(
     clippy::too_many_lines,
@@ -17,9 +17,10 @@
 use super::{TelemetryOn, WorkerTelemetry};
 use crate::worker::recovery::{ReaperPassReport, RecoveryStep};
 use perennial_core_model::core::width::u64_of_usize;
+use perennial_core_store::broker::task_placements::{NotSharedPlacement, TaskNotShared};
 use perennial_core_store::history::purge::PurgePassReport;
 use perennial_core_telemetry::telemetry::labels::{
-    DeadlineStep, PassFailure, ReaperAction, RelaySource,
+    DeadlineStep, PassFailure, PlacementLabel, ReaperAction, RelaySource,
 };
 
 /// The metric label of a failed step. Pure.
@@ -34,6 +35,7 @@ pub(crate) fn failed_step_of(step: RecoveryStep) -> PassFailure {
         RecoveryStep::WorkflowArrivals => PassFailure::WorkflowArrivals,
         RecoveryStep::LimitGrow => PassFailure::LimitGrow,
         RecoveryStep::IdleLimitKeys => PassFailure::IdleLimitKeys,
+        RecoveryStep::TaskPlacements => PassFailure::TaskPlacements,
         RecoveryStep::PartitionCoverage => PassFailure::PartitionCoverage,
         RecoveryStep::PartitionClose => PassFailure::PartitionClose,
         RecoveryStep::PartitionDrop => PassFailure::PartitionDrop,
@@ -218,6 +220,33 @@ impl WorkerTelemetry {
 }
 
 impl TelemetryOn {
+    /// Sets the series of each task of `tasks` to 1, and the series that were 1
+    /// and are not in `tasks` to 0.
+    fn tasks_not_shared(&self, tasks: &[TaskNotShared]) {
+        let now: Vec<_> = tasks
+            .iter()
+            .map(|task| {
+                let placement = match task.placement {
+                    NotSharedPlacement::OnTest => PlacementLabel::OnTest,
+                    NotSharedPlacement::RunsAlone => PlacementLabel::RunsAlone,
+                };
+                (self.task_label(&task.task_name), placement)
+            })
+            .collect();
+        // A poisoned lock means a panic while it was held; the list is valid at each step.
+        let mut before = self
+            .not_shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for series in before.iter().filter(|series| !now.contains(series)) {
+            let _recorded = self.metrics.tasks_not_shared.set(*series, 0.0);
+        }
+        for series in &now {
+            let _recorded = self.metrics.tasks_not_shared.set(*series, 1.0);
+        }
+        *before = now;
+    }
+
     fn reaper_pass(&self, report: &ReaperPassReport) {
         for failure in report.failures() {
             let _recorded = self
@@ -233,6 +262,9 @@ impl TelemetryOn {
                 .metrics
                 .runs_waiting_for_partition
                 .set((step,), runs as f64);
+        }
+        if let Some(tasks) = report.tasks_not_shared.done() {
+            self.tasks_not_shared(tasks);
         }
         if let Some(relay) = report.relay.done() {
             self.relay_pass(RelaySource::PerennialDatabase, relay);

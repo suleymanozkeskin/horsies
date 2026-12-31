@@ -83,8 +83,10 @@ use perennial_core_store::broker::ops::server_settings::{
 use perennial_core_store::broker::ops::value_compression::PglzCause;
 use perennial_core_store::broker::outbox::AppOutbox;
 use perennial_core_store::broker::registries::RegistrationRequest;
+use perennial_core_store::broker::task_placements::FoundBy;
 #[cfg(test)]
 pub use servers::{LOCK_ENTRIES_PER_WAKE_UP_SEAT, LOCK_ENTRIES_PER_WORKER_BASE};
+use uuid::Uuid;
 
 use perennial_core_model::core::keys::MatchKeyRule;
 use perennial_core_worker::worker::connection_fit::{
@@ -171,6 +173,15 @@ pub enum SynchronousReplicationGap {
     NoStandbyNames,
     /// A standby is named, and `synchronous_commit` makes a commit not wait for it.
     CommitDoesNotWait { commit: SynchronousCommit },
+}
+
+/// Why the attempts of a task run alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AloneBecause {
+    /// The engine found it, in this task run.
+    Found { by: FoundBy, run: Uuid },
+    /// An operator set it, with this reason.
+    SetByOperator { reason: String },
 }
 
 /// What a problem of a deploy is about, one variant per problem.
@@ -330,6 +341,12 @@ pub enum LiveFinding {
     },
     /// Task runs wait for a task whose registering worker is dead.
     TaskRunsWithoutLiveWorker { task: String, task_runs: u64 },
+    /// Each attempt of a shared task runs alone.
+    TaskRunsAlone {
+        task: String,
+        because: AloneBecause,
+        since: DateTime<Utc>,
+    },
     /// Held calls were refused at their apply in a recent window.
     HeldCallsRefused { refused: RefusedHeldCalls },
     /// A registration of this build would meet a conflict with the registry.
@@ -500,6 +517,7 @@ pub async fn check_live(
     );
     findings.extend(workers::snapshot_findings_of(&worker_facts));
     findings.extend(workers::orphaned_task_run_findings(pool, log).await?);
+    findings.extend(workers::tasks_alone_findings(pool, log).await?);
     findings.extend(refused_call_finding(pool, log).await?);
     findings.extend(routes::unserved_route_findings(pool, log).await?);
     let installation = read_installation_on(pool).await?;

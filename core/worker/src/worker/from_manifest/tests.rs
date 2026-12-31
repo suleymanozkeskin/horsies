@@ -172,6 +172,7 @@ pub(super) fn definitions() -> AppDefinitions {
             batches_at_once: 4,
             lock_entries_for_other_apps:
                 perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            suspected_tasks: perennial_core_model::core::declarations::SuspectedTasks::TestAlone,
         },
     }
 }
@@ -982,6 +983,8 @@ fn begun_attempt() -> PreparedBegunAttempt {
         priority: 50,
         claims: 1,
         suspect_count: 0,
+        sent_alone: perennial_core_store::broker::claims::SentAlone::NotSent,
+        placement: perennial_core_store::broker::claims::ClaimedPlacement::SharesProcess,
         due_at: at,
         claimed_at: at,
         begun_at: at,

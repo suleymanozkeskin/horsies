@@ -12,7 +12,7 @@
 -- only when a row breaks a rule, so it does not hold the texts of the refusals. Apply after 0001_schema.sql and
 -- before any leaf partition is made.
 
--- perennial_task_names: 4 rules
+-- perennial_task_names: 6 rules
 CREATE FUNCTION perennial_task_names_refuse_row(
     "run_limit_id" integer,
     "queue_id" smallint,
@@ -20,7 +20,16 @@ CREATE FUNCTION perennial_task_names_refuse_row(
     "execution_mode" smallint,
     "run_limit_scope" smallint,
     "name" text,
-    "retention_class_id" smallint
+    "retention_class_id" smallint,
+    "placement" smallint,
+    "tests_owed" smallint,
+    "tests_open" integer,
+    "incident_streak" smallint,
+    "runs_without_crash" smallint,
+    "found_by" smallint,
+    "found_in_task_run_id" uuid,
+    "placed_at" timestamptz,
+    "placed_reason" text
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
@@ -34,6 +43,16 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_names',
             CONSTRAINT = 'perennial_task_names_name_length',
             MESSAGE = 'new row for relation "perennial_task_names" violates check constraint "perennial_task_names_name_length"';
+    END IF;
+    IF NOT (tests_owed BETWEEN 0 AND 32 AND (placement = 2 OR tests_owed = 0) AND tests_open >= 0 AND incident_streak BETWEEN 0 AND 6 AND runs_without_crash >= 0 AND (placement = 3 OR runs_without_crash = 0)) THEN
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_names',
+            CONSTRAINT = 'perennial_task_names_placement_counts',
+            MESSAGE = 'new row for relation "perennial_task_names" violates check constraint "perennial_task_names_placement_counts"';
+    END IF;
+    IF NOT (placement IN (1, 2, 3, 4) AND (placement = 1 OR kind = 1) AND (placement = 1) = (placed_at IS NULL) AND (placement = 3) = (found_by IS NOT NULL) AND (placement = 3) = (found_in_task_run_id IS NOT NULL) AND (found_by IS NULL OR found_by IN (1, 2, 3)) AND (placement = 4) = (placed_reason IS NOT NULL) AND (placed_reason IS NULL OR octet_length(placed_reason) BETWEEN 1 AND 1024)) THEN
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_names',
+            CONSTRAINT = 'perennial_task_names_placement_facts',
+            MESSAGE = 'new row for relation "perennial_task_names" violates check constraint "perennial_task_names_placement_facts"';
     END IF;
     IF NOT ((run_limit_id IS NULL) = (run_limit_scope IS NULL) AND (run_limit_scope IS NULL OR (run_limit_scope IN (1, 2, 3) AND kind = 1))) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_names',
@@ -56,29 +75,42 @@ CREATE FUNCTION perennial_task_names_row_rules(
     "execution_mode" smallint,
     "run_limit_scope" smallint,
     "name" text,
-    "retention_class_id" smallint
+    "retention_class_id" smallint,
+    "placement" smallint,
+    "tests_owed" smallint,
+    "tests_open" integer,
+    "incident_streak" smallint,
+    "runs_without_crash" smallint,
+    "found_by" smallint,
+    "found_in_task_run_id" uuid,
+    "placed_at" timestamptz,
+    "placed_reason" text
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
     IF (execution_mode IN (1, 2, 3)) IS NOT FALSE
        AND (octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
+       AND (tests_owed BETWEEN 0 AND 32 AND (placement = 2 OR tests_owed = 0) AND tests_open >= 0 AND incident_streak BETWEEN 0 AND 6 AND runs_without_crash >= 0 AND (placement = 3 OR runs_without_crash = 0)) IS NOT FALSE
+       AND (placement IN (1, 2, 3, 4) AND (placement = 1 OR kind = 1) AND (placement = 1) = (placed_at IS NULL) AND (placement = 3) = (found_by IS NOT NULL) AND (placement = 3) = (found_in_task_run_id IS NOT NULL) AND (found_by IS NULL OR found_by IN (1, 2, 3)) AND (placement = 4) = (placed_reason IS NOT NULL) AND (placed_reason IS NULL OR octet_length(placed_reason) BETWEEN 1 AND 1024)) IS NOT FALSE
        AND ((run_limit_id IS NULL) = (run_limit_scope IS NULL) AND (run_limit_scope IS NULL OR (run_limit_scope IN (1, 2, 3) AND kind = 1))) IS NOT FALSE
        AND (kind IN (1, 2) AND (kind = 1) = (queue_id IS NOT NULL) AND (kind = 1) = (execution_mode IS NOT NULL) AND (kind = 1) = (retention_class_id IS NOT NULL)) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
-    RETURN perennial.perennial_task_names_refuse_row("run_limit_id", "queue_id", "kind", "execution_mode", "run_limit_scope", "name", "retention_class_id");
+    RETURN perennial.perennial_task_names_refuse_row("run_limit_id", "queue_id", "kind", "execution_mode", "run_limit_scope", "name", "retention_class_id", "placement", "tests_owed", "tests_open", "incident_streak", "runs_without_crash", "found_by", "found_in_task_run_id", "placed_at", "placed_reason");
 END
 $rules$;
 ALTER TABLE perennial_task_names
     DROP CONSTRAINT perennial_task_names_mode_known,
     DROP CONSTRAINT perennial_task_names_name_length,
+    DROP CONSTRAINT perennial_task_names_placement_counts,
+    DROP CONSTRAINT perennial_task_names_placement_facts,
     DROP CONSTRAINT perennial_task_names_run_limit_shape,
     DROP CONSTRAINT perennial_task_names_shape_by_kind,
-    ADD CONSTRAINT perennial_task_names_row_rules CHECK (perennial_task_names_row_rules(run_limit_id, queue_id, kind, execution_mode, run_limit_scope, name, retention_class_id));
+    ADD CONSTRAINT perennial_task_names_row_rules CHECK (perennial_task_names_row_rules(run_limit_id, queue_id, kind, execution_mode, run_limit_scope, name, retention_class_id, placement, tests_owed, tests_open, incident_streak, runs_without_crash, found_by, found_in_task_run_id, placed_at, placed_reason));
 COMMENT ON CONSTRAINT perennial_task_names_row_rules ON perennial_task_names IS
-    'the 4 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
+    'the 6 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
 -- perennial_queues: 3 rules
 CREATE FUNCTION perennial_queues_refuse_row(
@@ -1180,7 +1212,7 @@ ALTER TABLE perennial_queue_permit_pools
 COMMENT ON CONSTRAINT perennial_queue_permit_pools_row_rules ON perennial_queue_permit_pools IS
     'the 4 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- perennial_cluster_settings: 6 rules
+-- perennial_cluster_settings: 7 rules
 CREATE FUNCTION perennial_cluster_settings_refuse_row(
     "stored_value_limit_kind" smallint,
     "stored_value_limit" bigint,
@@ -1188,7 +1220,8 @@ CREATE FUNCTION perennial_cluster_settings_refuse_row(
     "worker_snapshot_days" smallint,
     "incident_record_days" smallint,
     "request_record_days" smallint,
-    "batches_at_once" integer
+    "batches_at_once" integer,
+    "suspected_tasks" smallint
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
@@ -1218,6 +1251,11 @@ BEGIN
             CONSTRAINT = 'perennial_cluster_settings_stored_value_limit_with_its_kind',
             MESSAGE = 'new row for relation "perennial_cluster_settings" violates check constraint "perennial_cluster_settings_stored_value_limit_with_its_kind"';
     END IF;
+    IF NOT (suspected_tasks IN (1, 2)) THEN
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_cluster_settings',
+            CONSTRAINT = 'perennial_cluster_settings_suspected_tasks_known',
+            MESSAGE = 'new row for relation "perennial_cluster_settings" violates check constraint "perennial_cluster_settings_suspected_tasks_known"';
+    END IF;
     IF NOT (request_record_days BETWEEN 1 AND 1825 AND worker_snapshot_days BETWEEN 1 AND 1825 AND incident_record_days BETWEEN 1 AND 1825) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_cluster_settings',
             CONSTRAINT = 'perennial_cluster_settings_windows_range',
@@ -1234,7 +1272,8 @@ CREATE FUNCTION perennial_cluster_settings_row_rules(
     "worker_snapshot_days" smallint,
     "incident_record_days" smallint,
     "request_record_days" smallint,
-    "batches_at_once" integer
+    "batches_at_once" integer,
+    "suspected_tasks" smallint
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
@@ -1244,11 +1283,12 @@ BEGIN
        AND (stored_value_limit_kind IN (1, 2)) IS NOT FALSE
        AND (stored_value_limit BETWEEN 1024 AND 267386880) IS NOT FALSE
        AND ((stored_value_limit_kind = 1) = (stored_value_limit IS NOT NULL)) IS NOT FALSE
+       AND (suspected_tasks IN (1, 2)) IS NOT FALSE
        AND (request_record_days BETWEEN 1 AND 1825 AND worker_snapshot_days BETWEEN 1 AND 1825 AND incident_record_days BETWEEN 1 AND 1825) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
-    RETURN perennial.perennial_cluster_settings_refuse_row("stored_value_limit_kind", "stored_value_limit", "cluster_cap", "worker_snapshot_days", "incident_record_days", "request_record_days", "batches_at_once");
+    RETURN perennial.perennial_cluster_settings_refuse_row("stored_value_limit_kind", "stored_value_limit", "cluster_cap", "worker_snapshot_days", "incident_record_days", "request_record_days", "batches_at_once", "suspected_tasks");
 END
 $rules$;
 ALTER TABLE perennial_cluster_settings
@@ -1257,10 +1297,11 @@ ALTER TABLE perennial_cluster_settings
     DROP CONSTRAINT perennial_cluster_settings_stored_value_limit_kind_known,
     DROP CONSTRAINT perennial_cluster_settings_stored_value_limit_range,
     DROP CONSTRAINT perennial_cluster_settings_stored_value_limit_with_its_kind,
+    DROP CONSTRAINT perennial_cluster_settings_suspected_tasks_known,
     DROP CONSTRAINT perennial_cluster_settings_windows_range,
-    ADD CONSTRAINT perennial_cluster_settings_row_rules CHECK (perennial_cluster_settings_row_rules(stored_value_limit_kind, stored_value_limit, cluster_cap, worker_snapshot_days, incident_record_days, request_record_days, batches_at_once));
+    ADD CONSTRAINT perennial_cluster_settings_row_rules CHECK (perennial_cluster_settings_row_rules(stored_value_limit_kind, stored_value_limit, cluster_cap, worker_snapshot_days, incident_record_days, request_record_days, batches_at_once, suspected_tasks));
 COMMENT ON CONSTRAINT perennial_cluster_settings_row_rules ON perennial_cluster_settings IS
-    'the 6 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
+    'the 7 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
 -- perennial_sweep_marks: 2 rules
 CREATE FUNCTION perennial_sweep_marks_refuse_row(
@@ -1306,7 +1347,7 @@ ALTER TABLE perennial_sweep_marks
 COMMENT ON CONSTRAINT perennial_sweep_marks_row_rules ON perennial_sweep_marks IS
     'the 2 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- perennial_attempt_queue: 16 rules
+-- perennial_attempt_queue: 17 rules
 CREATE FUNCTION perennial_attempt_queue_refuse_row(
     "workflow_run_id" uuid,
     "limit_key_digest" uuid,
@@ -1331,7 +1372,8 @@ CREATE FUNCTION perennial_attempt_queue_refuse_row(
     "failed_begins" smallint,
     "stop_cause" smallint,
     "queue_stripe" smallint,
-    "cluster_stripe" smallint
+    "cluster_stripe" smallint,
+    "sent_alone" smallint
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
@@ -1396,6 +1438,11 @@ BEGIN
             CONSTRAINT = 'perennial_attempt_queue_priority_range',
             MESSAGE = 'new row for relation "perennial_attempt_queue" violates check constraint "perennial_attempt_queue_priority_range"';
     END IF;
+    IF NOT (sent_alone IN (1, 2)) THEN
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_attempt_queue',
+            CONSTRAINT = 'perennial_attempt_queue_sent_alone_known',
+            MESSAGE = 'new row for relation "perennial_attempt_queue" violates check constraint "perennial_attempt_queue_sent_alone_known"';
+    END IF;
     IF NOT (state IN (1, 2, 3, 4, 5, 6, 7)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_attempt_queue',
             CONSTRAINT = 'perennial_attempt_queue_state_known',
@@ -1444,7 +1491,8 @@ CREATE FUNCTION perennial_attempt_queue_row_rules(
     "failed_begins" smallint,
     "stop_cause" smallint,
     "queue_stripe" smallint,
-    "cluster_stripe" smallint
+    "cluster_stripe" smallint,
+    "sent_alone" smallint
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
@@ -1461,6 +1509,7 @@ BEGIN
        AND ((state IN (4, 6, 7)) = (parked_at IS NOT NULL)) IS NOT FALSE
        AND (state IN (2, 3, 5) OR (queue_stripe IS NULL AND cluster_stripe IS NULL)) IS NOT FALSE
        AND (priority BETWEEN 1 AND 100) IS NOT FALSE
+       AND (sent_alone IN (1, 2)) IS NOT FALSE
        AND (state IN (1, 2, 3, 4, 5, 6, 7)) IS NOT FALSE
        AND ((origin = 4) = (step_seq IS NOT NULL)) IS NOT FALSE
        AND ((state = 5) = (stop_cause IS NOT NULL) AND (state = 5) = (stop_requested_at IS NOT NULL) AND (stop_cause IS NULL OR (stop_cause IN (3, 7) AND origin IN (1, 2, 3, 5, 6, 7, 8)) OR (stop_cause IN (4, 6) AND origin = 4)) AND (stop_requested_at IS NULL OR stop_requested_at >= begun_at)) IS NOT FALSE
@@ -1468,7 +1517,7 @@ BEGIN
     THEN
         RETURN true;
     END IF;
-    RETURN perennial.perennial_attempt_queue_refuse_row("workflow_run_id", "limit_key_digest", "due_at", "arrives_at", "lease_until", "claimed_at", "parked_at", "claim_generation", "limit_wait_seq", "begun_at", "stop_requested_at", "worker_id", "run_limit_id", "step_seq", "priority", "state", "attempt", "claims", "origin", "suspect_count", "failed_begins", "stop_cause", "queue_stripe", "cluster_stripe");
+    RETURN perennial.perennial_attempt_queue_refuse_row("workflow_run_id", "limit_key_digest", "due_at", "arrives_at", "lease_until", "claimed_at", "parked_at", "claim_generation", "limit_wait_seq", "begun_at", "stop_requested_at", "worker_id", "run_limit_id", "step_seq", "priority", "state", "attempt", "claims", "origin", "suspect_count", "failed_begins", "stop_cause", "queue_stripe", "cluster_stripe", "sent_alone");
 END
 $rules$;
 ALTER TABLE perennial_attempt_queue
@@ -1484,13 +1533,14 @@ ALTER TABLE perennial_attempt_queue
     DROP CONSTRAINT perennial_attempt_queue_parked_by_state,
     DROP CONSTRAINT perennial_attempt_queue_permits_only_when_claimed_or_begun,
     DROP CONSTRAINT perennial_attempt_queue_priority_range,
+    DROP CONSTRAINT perennial_attempt_queue_sent_alone_known,
     DROP CONSTRAINT perennial_attempt_queue_state_known,
     DROP CONSTRAINT perennial_attempt_queue_step_by_origin,
     DROP CONSTRAINT perennial_attempt_queue_stop_by_state,
     DROP CONSTRAINT perennial_attempt_queue_worker_by_state,
-    ADD CONSTRAINT perennial_attempt_queue_row_rules CHECK (perennial_attempt_queue_row_rules(workflow_run_id, limit_key_digest, due_at, arrives_at, lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, stop_requested_at, worker_id, run_limit_id, step_seq, priority, state, attempt, claims, origin, suspect_count, failed_begins, stop_cause, queue_stripe, cluster_stripe));
+    ADD CONSTRAINT perennial_attempt_queue_row_rules CHECK (perennial_attempt_queue_row_rules(workflow_run_id, limit_key_digest, due_at, arrives_at, lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, stop_requested_at, worker_id, run_limit_id, step_seq, priority, state, attempt, claims, origin, suspect_count, failed_begins, stop_cause, queue_stripe, cluster_stripe, sent_alone));
 COMMENT ON CONSTRAINT perennial_attempt_queue_row_rules ON perennial_attempt_queue IS
-    'the 16 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
+    'the 17 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
 -- perennial_wake_up_queue: 11 rules
 CREATE FUNCTION perennial_wake_up_queue_refuse_row(
@@ -4093,7 +4143,7 @@ CREATE FUNCTION perennial_operator_commands_refuse_row(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF NOT ((kind BETWEEN 1 AND 5 AND answer = 1) OR (kind = 9 AND answer IN (1, 2)) OR (kind IN (10, 12, 16) AND answer = 3 AND answer_detail IS NOT NULL) OR (kind IN (6, 7, 8, 11, 13, 14, 15, 17, 18, 19, 20) AND answer = 1)) THEN
+    IF NOT ((kind BETWEEN 1 AND 5 AND answer = 1) OR (kind = 9 AND answer IN (1, 2)) OR (kind IN (10, 12, 16) AND answer = 3 AND answer_detail IS NOT NULL) OR (kind IN (6, 7, 8, 11, 13, 14, 15, 17, 18, 19, 20, 21, 22) AND answer = 1)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_operator_commands',
             CONSTRAINT = 'perennial_operator_commands_answer_by_kind',
             MESSAGE = 'new row for relation "perennial_operator_commands" violates check constraint "perennial_operator_commands_answer_by_kind"';
@@ -4113,7 +4163,7 @@ BEGIN
             CONSTRAINT = 'perennial_operator_commands_reason_length',
             MESSAGE = 'new row for relation "perennial_operator_commands" violates check constraint "perennial_operator_commands_reason_length"';
     END IF;
-    IF NOT ((kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_number IS NOT NULL) AND (kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_id IS NULL)) THEN
+    IF NOT ((kind IN (7, 8) OR kind BETWEEN 13 AND 22) = (subject_number IS NOT NULL) AND (kind IN (7, 8) OR kind BETWEEN 13 AND 22) = (subject_id IS NULL)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_operator_commands',
             CONSTRAINT = 'perennial_operator_commands_subject_by_kind',
             MESSAGE = 'new row for relation "perennial_operator_commands" violates check constraint "perennial_operator_commands_subject_by_kind"';
@@ -4135,11 +4185,11 @@ CREATE FUNCTION perennial_operator_commands_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF ((kind BETWEEN 1 AND 5 AND answer = 1) OR (kind = 9 AND answer IN (1, 2)) OR (kind IN (10, 12, 16) AND answer = 3 AND answer_detail IS NOT NULL) OR (kind IN (6, 7, 8, 11, 13, 14, 15, 17, 18, 19, 20) AND answer = 1)) IS NOT FALSE
+    IF ((kind BETWEEN 1 AND 5 AND answer = 1) OR (kind = 9 AND answer IN (1, 2)) OR (kind IN (10, 12, 16) AND answer = 3 AND answer_detail IS NOT NULL) OR (kind IN (6, 7, 8, 11, 13, 14, 15, 17, 18, 19, 20, 21, 22) AND answer = 1)) IS NOT FALSE
        AND (octet_length(answer_detail) <= 1024) IS NOT FALSE
        AND ((issued_by_step_seq IS NULL OR issued_by_run_id IS NOT NULL) AND (issued_by_run_id IS NULL OR kind IN (1, 2, 3, 4, 5, 6, 9, 11))) IS NOT FALSE
        AND (octet_length(operator_reason) BETWEEN 1 AND 1024) IS NOT FALSE
-       AND ((kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_number IS NOT NULL) AND (kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_id IS NULL)) IS NOT FALSE
+       AND ((kind IN (7, 8) OR kind BETWEEN 13 AND 22) = (subject_number IS NOT NULL) AND (kind IN (7, 8) OR kind BETWEEN 13 AND 22) = (subject_id IS NULL)) IS NOT FALSE
     THEN
         RETURN true;
     END IF;

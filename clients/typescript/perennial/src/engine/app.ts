@@ -260,6 +260,7 @@ import {
   createLimits,
   createOps,
   createQueues,
+  createTasks,
   createSchedules,
   decodeWorkflowRunEventRaw,
   isTaskRunRefValue,
@@ -3453,6 +3454,7 @@ export function createPerennialApp(
   const noticeHandlers = options.noticeHandlers ?? new Map<string, (event: FeedEvent) => void>();
   const schedules = createSchedules(client, { valueCodec: options.valueCodec }, ledger);
   const queues = createQueues(client, ledger);
+  const tasks = createTasks(client, ledger);
   const limits = createLimits(client, ledger);
   const feed = createFeed(client, ledger);
 
@@ -4245,6 +4247,7 @@ export function createPerennialApp(
   const app: PerennialApp = {
     schedules,
     queues,
+    tasks,
     limits,
     feed,
     ops,

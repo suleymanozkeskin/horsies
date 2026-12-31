@@ -25,6 +25,7 @@ SURFACES = [
     ("client.rs", "impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {"),
     ("client.rs", "impl Schedules {"),
     ("client.rs", "impl Queues {"),
+    ("client.rs", "impl Tasks {"),
     ("client.rs", "impl Limits {"),
     ("client.rs", "impl Feed {"),
     ("client.rs", "impl Ops {"),
@@ -128,6 +129,12 @@ pub struct Queues {
     client: (),
 }
 
+/// Where the attempts of a task run (blocking).
+#[derive(Debug)]
+pub struct Tasks {
+    client: (),
+}
+
 /// Run limits at run time (blocking).
 #[derive(Debug)]
 pub struct Limits {
@@ -151,6 +158,7 @@ pub struct Ops {
 pub struct Client {
     schedules: Schedules,
     queues: Queues,
+    tasks: Tasks,
     limits: Limits,
     feed: Feed,
     ops: Ops,

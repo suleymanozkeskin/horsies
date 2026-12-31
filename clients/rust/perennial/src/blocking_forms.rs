@@ -314,6 +314,13 @@ pub struct Queues {
     runtime: BlockingRuntime,
 }
 
+/// Where the attempts of a task run (blocking).
+#[derive(Debug)]
+pub struct Tasks {
+    inner: crate::Tasks,
+    runtime: BlockingRuntime,
+}
+
 /// Run limits at run time (blocking).
 #[derive(Debug)]
 pub struct Limits {
@@ -343,6 +350,7 @@ pub struct Client {
     runtime: BlockingRuntime,
     schedules: Schedules,
     queues: Queues,
+    tasks: Tasks,
     limits: Limits,
     feed: Feed,
     ops: Ops,
@@ -359,6 +367,10 @@ impl Client {
             },
             queues: Queues {
                 inner: inner.queues().clone(),
+                runtime: runtime.clone(),
+            },
+            tasks: Tasks {
+                inner: inner.tasks().clone(),
                 runtime: runtime.clone(),
             },
             limits: Limits {
@@ -843,6 +855,24 @@ impl Queues {
     }
 }
 
+impl Tasks {
+    /// Where the attempts of the task run.
+    pub fn state(&self, name: &str) -> Result<TaskState, TaskStateReadReason> {
+        self.runtime.run("Tasks::state", self.inner.state(name))
+    }
+    /// Every new attempt of the task runs alone in an isolated child process, until `share_again`. Attempts that run now
+    /// go on where they are.
+    pub fn run_alone(&self, name: &str, reason: &str) -> CommandOutcome<TaskCommandReason> {
+        self.runtime
+            .run("Tasks::run_alone", self.inner.run_alone(name, reason))
+    }
+    /// The attempts of the task share a process again, and nothing is known against it. For use after a repair.
+    pub fn share_again(&self, name: &str, reason: &str) -> CommandOutcome<TaskCommandReason> {
+        self.runtime
+            .run("Tasks::share_again", self.inner.share_again(name, reason))
+    }
+}
+
 impl Limits {
     pub fn set_max_open(&self, name: &str, max_open: u32, reason: &str) -> LimitSetMaxOpenOutcome {
         self.runtime.run(
@@ -1007,6 +1037,9 @@ impl Client {
     }
     pub fn queues(&self) -> &Queues {
         &self.queues
+    }
+    pub fn tasks(&self) -> &Tasks {
+        &self.tasks
     }
     pub fn limits(&self) -> &Limits {
         &self.limits

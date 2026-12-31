@@ -264,6 +264,8 @@ async fn setup_cap_fixture(cluster_cap: Option<i32>) -> CustomCapFixture {
                 batches_at_once: 4,
                 lock_entries_for_other_apps:
                     perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+                suspected_tasks:
+                    perennial_core_model::core::declarations::SuspectedTasks::TestAlone,
             },
         },
     )
@@ -544,6 +546,8 @@ async fn claim_skips_task_names_under_force_generic_plan_and_uses_claim_index() 
                 batches_at_once: 4,
                 lock_entries_for_other_apps:
                     perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+                suspected_tasks:
+                    perennial_core_model::core::declarations::SuspectedTasks::TestAlone,
             },
         },
     )
@@ -1343,6 +1347,8 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                 batches_at_once: 4,
                 lock_entries_for_other_apps:
                     perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+                suspected_tasks:
+                    perennial_core_model::core::declarations::SuspectedTasks::TestAlone,
             },
         },
     )
@@ -1990,6 +1996,7 @@ fn one_queue_request(queue_name: &str, class: RetentionClassDeclaration) -> Regi
             batches_at_once: 4,
             lock_entries_for_other_apps:
                 perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            suspected_tasks: perennial_core_model::core::declarations::SuspectedTasks::TestAlone,
         },
     }
 }
