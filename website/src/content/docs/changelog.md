@@ -373,7 +373,8 @@ marked **Breaking** below.
   stepped ahead by days dropped and purged records before their retention
   ended. Retention now counts only time that a worker saw go by. A gap of more
   than one hour between two passes does not count, and records live longer by
-  it: also after a stop of all workers. The worker warns, and the gauge
+  it: also after a stop of all workers, and after a clock that goes back and
+  ahead again. The worker warns, and the gauge
   `perennial.retention.clock.not_counted` shows the time.
 - **The Python encode of a record with plain fields no longer ends in a
   `PanicException`.** The fast path for a dataclass checked its fields by one rule and
