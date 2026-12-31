@@ -27,7 +27,18 @@ the columns that a rule reads:
     (SQLSTATE 23514) with the name of its constraint, the name of the table
     and the message text of PostgreSQL for a broken CHECK;
   - a row that fails the test and breaks no rule is a defect of the generated
-    functions: it raises ``internal_error``.
+    functions: it raises ``internal_error``;
+  - a table of ``COMMON_ROWS`` has a short test before the test of all rules, for
+    each kind of row that the engine writes most to it. The short test fixes
+    columns: to one value, to NULL, or to a value that is not NULL. A rule that
+    reads only fixed columns is left out of it, and every other rule stands in it
+    as it is written. So a row that passes a short test breaks no rule, when each
+    rule that was left out holds for the fixed columns. The tool cannot see that:
+    ``row_rules_proof.sql`` proves it for every value that a short test lets pass.
+    A row that fails the short tests goes on to the test of all rules;
+  - the first condition of a short test stands alone before the rest of it.
+    PL/pgSQL prepares each expression that it reaches once in each transaction,
+    so a row of another kind pays for that one small expression only.
 
 The functions have no ``SET search_path``, and they run with the search path of
 the writer. So the tool names the schema of each function that a rule calls, and
@@ -87,6 +98,9 @@ RULE_WORDS: frozenset[str] = frozenset(
 )  # fmt: skip
 
 SCHEMA_NAME = "perennial"
+# What stands between two tests of one IF: each test has a line of its own.
+TEST_BREAK = "\n       AND "
+SHORT_TEST_BREAK = "\n           AND "
 WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 STRING_RE = re.compile(r"'[^']*'")
 # A string literal, or a function of pg_catalog that a rule names without its schema.
@@ -111,16 +125,24 @@ GENERATED_HEADER = (
     "-- broken rule raises check_violation (23514) with the name of its constraint. A session loads <table>_refuse_row",
     "-- only when a row breaks a rule, so it does not hold the texts of the refusals. Apply after 0001_schema.sql and",
     "-- before any leaf partition is made.",
+    "--",
+    "-- The function of a table that takes one row for each send first has a short test for that row. It fixes columns to",
+    "-- one value, to NULL or to a value, and it has every rule that reads another column. The rules that it leaves out",
+    "-- read only the fixed columns and hold for them: the test v57_row_rules_equivalence_proof proves it for every value",
+    "-- that a short test lets pass. A row that fails a short test goes on to the test of all rules. The first condition",
+    "-- stands alone: PL/pgSQL prepares each expression that it reaches once in each transaction, so a row of another kind",
+    "-- pays for one small expression.",
     "",
 )
 
 
 @dataclass(frozen=True)
 class Rule:
-    """One CHECK of the readable schema: its constraint name and its expression on one line."""
+    """One CHECK of the readable schema: its constraint name, its expression on one line and the columns that it reads."""
 
     name: str
     expression: str
+    columns: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -130,6 +152,45 @@ class TableRules:
     table: str
     rules: tuple[Rule, ...]
     columns: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class CommonRow:
+    """A kind of row that the engine writes most to a table.
+
+    A column of `equal` has that value, and a column of `present` has a value. A column of `free` may have any value or
+    none. Every other column that a rule of the table reads is NULL.
+    """
+
+    kind: str
+    equal: tuple[tuple[str, int], ...]
+    present: tuple[str, ...]
+    free: tuple[str, ...]
+
+
+# The tables with a short test, and the rows that it is for. The function asks the first column of `equal` alone, before the
+# rest: it tells the row from the most other rows of the table.
+COMMON_ROWS: dict[str, tuple[CommonRow, ...]] = {
+    "perennial_attempt_queue": (
+        CommonRow(
+            kind="the waiting entry of a send of an app with no run limit",
+            equal=(("state", 1), ("origin", 1), ("attempt", 1), ("claims", 0), ("suspect_count", 0), ("failed_begins", 0)),
+            present=(),
+            free=("due_at", "priority"),
+        ),
+    ),
+    "perennial_task_runs": (
+        CommonRow(
+            kind="the task run of a send of an app with no run limit",
+            equal=(("origin", 1), ("invocation", 1), ("answer_limit_kind", 1)),
+            present=("request_digest", "route_id"),
+            free=(
+                "key_digest", "trace_id", "due_at", "deadline", "priority", "max_attempts", "deadline_scope", "input",
+                "trace_carrier", "key_text",
+            ),
+        ),
+    ),
+}  # fmt: skip
 
 
 def balanced(text: str, start: int) -> int:
@@ -195,19 +256,19 @@ def with_catalog_schema(expression: str) -> str:
     return CATALOG_CALL_RE.sub(named, expression)
 
 
-def columns_read(table: str, rule: Rule, types: dict[str, str]) -> set[str]:
-    """The columns of the table that the rule names. A word that is no column and no rule word stops the tool."""
+def columns_read(table: str, name: str, expression: str, types: dict[str, str]) -> frozenset[str]:
+    """The columns of the table that the rule `name` reads. A word that is no column and no rule word stops the tool."""
     found: set[str] = set()
-    for word in WORD_RE.findall(STRING_RE.sub("''", rule.expression)):
+    for word in WORD_RE.findall(STRING_RE.sub("''", expression)):
         if word in types:
             found.add(word)
         elif word not in RULE_WORDS and word not in CATALOG_FUNCTIONS:
             raise SystemExit(
-                f"row-rules: {table}.{rule.name}: the word {word!r} is no column of the table and is not in the "
+                f"row-rules: {table}.{name}: the word {word!r} is no column of the table and is not in the "
                 f"word lists of the tool. Add a function of pg_catalog to CATALOG_FUNCTIONS, and a keyword or a "
                 f"type name to RULE_WORDS."
             )
-    return found
+    return frozenset(found)
 
 
 def table_rules(table: str, block: str) -> TableRules:
@@ -217,13 +278,12 @@ def table_rules(table: str, block: str) -> TableRules:
     for match in CHECK_RE.finditer(block):
         start = match.end() - 1
         end = balanced(block, start)
-        readable = one_line(block[start + 1 : end - 1])
-        rules.append(Rule(name=match.group(1), expression=with_catalog_schema(readable)))
+        expression = with_catalog_schema(one_line(block[start + 1 : end - 1]))
+        read = columns_read(table, match.group(1), expression, types)
+        rules.append(Rule(name=match.group(1), expression=expression, columns=read))
     rules.sort(key=lambda rule: rule.name.encode("ascii"))
-    read: set[str] = set()
-    for rule in rules:
-        read |= columns_read(table, rule, types)
-    columns = tuple((name, sql_type) for name, sql_type in types.items() if name in read)
+    read_by_any = frozenset().union(*(rule.columns for rule in rules))
+    columns = tuple((name, sql_type) for name, sql_type in types.items() if name in read_by_any)
     return TableRules(table=table, rules=tuple(rules), columns=columns)
 
 
@@ -265,13 +325,44 @@ def refuse_row_sql(found: TableRules) -> str:
     )
 
 
+def absent_columns(found: TableRules, row: CommonRow) -> list[str]:
+    """The columns that are NULL in the common row, in table order. A column that `row` names twice, or that no rule
+    reads, stops the tool."""
+    named = [column for column, _ in row.equal] + list(row.present) + list(row.free)
+    read = [column for column, _ in found.columns]
+    if len(set(named)) != len(named) or not set(named) <= set(read):
+        raise SystemExit(f"row-rules: {found.table}: the common row {row.kind!r} names a column twice, or one that no rule reads")
+    return [column for column in read if column not in named]
+
+
+def short_test_sql(found: TableRules, row: CommonRow) -> str:
+    """The short test of one common row. It has one test on each line: `row_rules_proof.sql` reads them from the function."""
+    (first, first_value), *others = row.equal
+    tests = [f"{column} = {value}" for column, value in others]
+    tests += [f"{column} IS NOT NULL" for column in row.present]
+    tests.append(f"pg_catalog.num_nonnulls({', '.join(absent_columns(found, row))}) = 0")
+    tests += [f"({rule.expression}) IS NOT FALSE" for rule in found.rules if rule.columns & set(row.free)]
+    return (
+        f"    -- Short test: {row.kind}.\n"
+        f"    IF {first} = {first_value} THEN\n"
+        f"        IF {SHORT_TEST_BREAK.join(tests)}\n"
+        f"        THEN\n"
+        f"            RETURN true;\n"
+        f"        END IF;\n"
+        f"    END IF;\n"
+    )
+
+
 def row_rules_sql(found: TableRules) -> str:
-    """The function that tests all rules of the table at once and gives a row that fails to the refusing function."""
-    test = "\n       AND ".join(f"({rule.expression}) IS NOT FALSE" for rule in found.rules)
+    """The function that tests a row at once, first for the common rows of the table and then for all rules. It gives a row
+    that fails to the refusing function."""
+    short_tests = "".join(short_test_sql(found, row) for row in COMMON_ROWS.get(found.table, ()))
+    test = TEST_BREAK.join(f"({rule.expression}) IS NOT FALSE" for rule in found.rules)
     arguments = ", ".join(f'"{column}"' for column, _ in found.columns)
     return boolean_function_sql(
         f"{found.table}_row_rules",
         found,
+        f"{short_tests}"
         f"    IF {test}\n"
         f"    THEN\n"
         f"        RETURN true;\n"
@@ -313,6 +404,8 @@ def generate(schema: str) -> tuple[str, dict[str, int]]:
         parts.append(table_sql(found))
     if totals["tables"] == 0:
         raise SystemExit("row-rules: the schema has no table with a CHECK")
+    if unknown := COMMON_ROWS.keys() - {table for table, block in table_blocks(schema) if CHECK_RE.search(block)}:
+        raise SystemExit(f"row-rules: COMMON_ROWS names tables that have no CHECK in the schema: {sorted(unknown)}")
     return "\n".join(parts), totals
 
 

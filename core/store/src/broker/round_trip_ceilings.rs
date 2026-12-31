@@ -55,11 +55,20 @@ pub const SEND_ONE_UNKEYED: RoundTrips = 1;
 pub const SEND_OF_ONE_ITEM_STATEMENTS: [&str; 2] =
     ["enqueue_send_one_item", "enqueue_ring_doorbell_of_one_run"];
 
-/// A send of one keyed item whose key is new: the same one statement. 0.8.2 needs 1.
+/// A send of one keyed item whose key is new: one statement of its own
+/// ([`SEND_ONE_KEYED_ITEM_STATEMENT`]) in the place of the first one. 0.8.2 needs 1.
 pub const SEND_ONE_KEYED: RoundTrips = 1;
 
-/// The statement of a send of one item, by its name.
+/// The statement of a send of one item with no key, by its name.
 pub const SEND_ONE_ITEM_STATEMENT: &str = SEND_OF_ONE_ITEM_STATEMENTS[0];
+
+/// The statement of a send of one item with a key, by its name.
+pub const SEND_ONE_KEYED_ITEM_STATEMENT: &str = "enqueue_send_one_keyed_item";
+
+/// The nodes in the plan of the send of one item with no key, on PostgreSQL 18. The server
+/// starts and ends each node at each send, also one that finds no row, so a new node needs
+/// a promise.
+pub const SEND_ONE_ITEM_PLAN_NODES: usize = 25;
 
 /// The statement that rings the doorbell of the route of a send of one item, by its name.
 /// On a pool that keeps its sessions it goes to the server with each statement of a send
@@ -74,6 +83,24 @@ pub(crate) const TASK_DEFAULTS_READ: &str = "wire_task_send_defaults";
 /// and nothing else.
 pub const SEND_OF_A_WARM_CLIENT: [(&str, RoundTrips); 2] =
     [(SEND_ONE_ITEM_STATEMENT, 1), (RING_DOORBELL_STATEMENT, 1)];
+
+/// The statement that sends one item by the function of the schema, by its name
+/// (`send_in_one_statement::by_function`).
+pub const SEND_ONE_ITEM_BY_FUNCTION_STATEMENT: &str = "enqueue_send_one_item_by_function";
+
+/// The statements of a send of one item, with no key and no run limit, in a transaction of
+/// the caller, on the connection of the caller. A client whose pool remembers the options sends
+/// none on its own pool. The statements of the send transaction took 8 there, and 4 on the pool.
+pub const SEND_IN_A_CALLER_TRANSACTION: [&str; 1] = [SEND_ONE_ITEM_BY_FUNCTION_STATEMENT];
+
+/// The statements of a send of one item, with no key and no run limit, by a queued attempt,
+/// each with its count: the read of the options, because an attempt makes one try and cannot
+/// build its call again, and the function, whose commit holds the claim of the attempt. The
+/// transaction took 13 with that read.
+pub const SEND_OF_AN_ATTEMPT: [(&str, RoundTrips); 2] = [
+    (TASK_DEFAULTS_READ, 1),
+    (SEND_ONE_ITEM_BY_FUNCTION_STATEMENT, 1),
+];
 
 /// The statements of the first send of a client after a deploy changed an option that
 /// its pool remembers, each with its count. The two statements of the send go twice: the
@@ -99,7 +126,7 @@ pub const SEND_AFTER_A_DEPLOY: [(&str, RoundTrips); 3] = [
 /// priority; the insert of the key, which meets the key that exists; the lock of that
 /// key, which gives its run; the wait for replication; `COMMIT`. It writes no run.
 pub const SEND_WHOSE_KEY_EXISTS: [(&str, RoundTrips); 14] = [
-    (SEND_ONE_ITEM_STATEMENT, 1),
+    (SEND_ONE_KEYED_ITEM_STATEMENT, 1),
     (RING_DOORBELL_STATEMENT, 1),
     (TASK_DEFAULTS_READ, 1),
     ("begin", 1),
@@ -112,6 +139,31 @@ pub const SEND_WHOSE_KEY_EXISTS: [(&str, RoundTrips); 14] = [
     ("enqueue_insert_idempotency_keys", 1),
     ("enqueue_lock_conflicting_keys", 1),
     ("enqueue_commit_waits_for_replication", 1),
+    ("commit", 1),
+];
+
+/// The statements of the first send of one item to a route with a priority that no send to
+/// that route had, by a client with remembered options, each with its count; 14 in all. That
+/// happens once in the life of a database for a route and a priority.
+///
+/// The two statements of the send go once: the send reads the row of the route and the
+/// priority, finds none and writes nothing. The read of the defaults of the task shows that
+/// the registry still gives the options, so the same send goes on to the transaction, which
+/// writes that row with the send. The sends after it are [`SEND_OF_A_WARM_CLIENT`] again.
+pub const FIRST_SEND_OF_A_ROUTE_PRIORITY: [(&str, RoundTrips); 14] = [
+    (SEND_ONE_ITEM_STATEMENT, 1),
+    (RING_DOORBELL_STATEMENT, 1),
+    (TASK_DEFAULTS_READ, 1),
+    ("begin", 1),
+    ("enqueue_read_clock_and_settings", 1),
+    ("enqueue_resolve_period_ranges", 1),
+    ("enqueue_admit_id_ranges", 1),
+    ("enqueue_load_task_registrations", 1),
+    ("enqueue_load_attempt_routes", 1),
+    ("enqueue_upsert_route_priorities", 1),
+    ("enqueue_insert_task_runs_and_feed", 1),
+    ("enqueue_insert_attempt_queue_batch", 1),
+    ("enqueue_owe_send_notices", 1),
     ("commit", 1),
 ];
 

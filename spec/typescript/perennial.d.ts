@@ -206,8 +206,11 @@ export type TransientCode =
   | "DATABASE_STORAGE_FAILED";
 
 /** The causes of `CallerTransactionFailed` that are neither a transient nor a deployment code.
- * `TRANSACTION_ALREADY_ABORTED`: the caller's transaction was aborted before this call (SQLSTATE 25P02). */
-export type CallerTransactionCode = "TRANSACTION_ALREADY_ABORTED";
+ * `TRANSACTION_ALREADY_ABORTED`: the caller's transaction was aborted before this call (SQLSTATE 25P02).
+ * `SQLSTATE_NOT_CLASSIFIED`: the server refused a statement of the call with a SQLSTATE that Perennial does not classify;
+ * `detail` has it. `CALLER_DRIVER_FAILED`: the driver failed a statement of the call and gave no SQLSTATE that can be
+ * read; `detail` has the text of the driver. */
+export type CallerTransactionCode = "TRANSACTION_ALREADY_ABORTED" | "SQLSTATE_NOT_CLASSIFIED" | "CALLER_DRIVER_FAILED";
 /** The causes of `DeployError`. Each call gives only the codes of its own set (the `…Code` aliases at the end of this
  * file). */
 export type DeployCode =
@@ -6167,7 +6170,7 @@ export interface TestRuntime {
   /** The next engine pass that reaches `point` dies there; the runtime then recovers as a new worker would. */
   crashAt(point: CrashPoint): void;
   /** The next call of this name commits, and its reply is lost; the call repeats it inside `giveUpAfter`, so a test
-   * sees the repair. `SERVE`, `CREATE`, `CHECK`, `PARSE` and `TEST_RUNTIME` have no reply to lose: naming one is a
+   * sees the repair. Each arm stands for one call: armed twice, the next two calls of this name lose a reply. `SERVE`, `CREATE`, `CHECK`, `PARSE` and `TEST_RUNTIME` have no reply to lose: naming one is a
    * defect. */
   loseNextReply(call: CallName): void;
   /** The next call of this name commits, and the reply of every try is lost until the bound of `giveUpAfter` passes:
@@ -6187,8 +6190,8 @@ export interface TestRuntime {
   /** Runs due work until none is due; answers the number of items that ran. `maxItems`: 1 to 1,000,000. */
   runUntilIdle(options: { readonly maxItems: number }): Promise<Ok<number> | Err<ItemLimitReached | TestRunUntilIdleFaults>>;
   /** Drops the test schema and closes the database connections of the runtime. `await using runtime = ...` closes it
-   * at the end of the block. A fault that the test armed and that never happened, or that another armed fault replaced
-   * before it happened, is a `PerennialDefect` after the close. */
+   * at the end of the block. A fault that the test armed and that never happened is a `PerennialDefect` after the
+   * close. An armed crash point that another armed crash point replaced did not happen. */
   close(): Promise<void>;
   [Symbol.asyncDispose](): Promise<void>;
 }

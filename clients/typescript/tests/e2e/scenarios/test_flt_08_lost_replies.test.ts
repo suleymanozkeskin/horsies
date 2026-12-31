@@ -237,6 +237,9 @@ describe("FLT-08 lost replies", () => {
 
 
         // The same keyed start made later is another call: it names the run of the earlier one.
+        // Every call of a name has an arm of its own, so a call that lost no reply leaves an arm, and the end of the
+        // runtime reports it.
+        rt.loseNextReply("START");
         const later = await app.startKeyed(prog.quick, { label: "quick-keyed" }, { key: startKey });
 
         assert.ok(
@@ -276,6 +279,7 @@ describe("FLT-08 lost replies", () => {
 
         assert.equal(secondSignal.kind, "SIGNALED", JSON.stringify(secondSignal));
 
+        rt.loseNextReply("SIGNAL");
         const repeated = await app.signal(collector.run, Nudge, { note: "second" }, { dedupKey: "flt08-second" });
 
         assert.equal(repeated.kind, "SIGNALED", JSON.stringify(repeated));

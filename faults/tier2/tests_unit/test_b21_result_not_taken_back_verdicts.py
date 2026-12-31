@@ -10,6 +10,7 @@ import pytest
 from faults.tier1.app.config import load_profile_timing
 from faults.tier1.harness.report import Verdict
 from faults.tier2.harness.verdicts import (
+    B21_FAILOVER_RESERVE_S,
     B21_READ_S,
     B21Observation,
     Tier2VerdictReason,
@@ -105,5 +106,8 @@ def test_a_read_that_ends_before_the_deadline_of_the_end_write_proves_nothing() 
 
 
 def test_only_the_default_times_let_the_reader_ask_for_the_whole_time() -> None:
-    assert derive_b21_read_s(load_profile_timing('default-bounds')) == B21_READ_S
+    default = load_profile_timing('default-bounds')
+    assert derive_b21_read_s(default) == B21_READ_S > default.runner_heartbeat_s
+    # The worker beats again before it stops itself, also when its last beat was a whole interval before the stop.
+    assert B21_READ_S + B21_FAILOVER_RESERVE_S <= default.survivable_outage_s
     assert derive_b21_read_s(load_profile_timing('fast')) < B21_READ_S

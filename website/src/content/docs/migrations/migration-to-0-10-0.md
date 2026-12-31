@@ -95,6 +95,15 @@ The three calls of `app.tasks` add `TASK_STATE`, `RUN_TASK_ALONE` and `SHARE_TAS
 
 `STATEMENT_TIMEOUT_OFF`, `POOLED_SESSION_LACKS_PLANNER_SETTINGS`, `TASK_RUNS_ALONE` and `DATABASE_SERVER_IDENTITY_NOT_VERIFIED` are new members of `CheckProblemCode` in the three clients. A match over every member needs the new cases. They are findings, so a check that ended with the exit code 0 on 0.9.0 can end with 7 now. Repair what the finding names, or let the CI job accept 7. The exit numbers do not change. See [Exit Codes](/perennial/cli/#exit-codes).
 
+### Two New Causes of a Failed Caller Transaction
+
+`SQLSTATE_NOT_CLASSIFIED` and `CALLER_DRIVER_FAILED` are new members of `CallerTransactionCode` in the three clients (Rust: also in `CallerStatementCause` and `ReasonCode`). A match over every cause needs the two new cases. They are the cause of a `CallerTransactionFailed` when a statement of a call in your transaction fails and no other code names the failure:
+
+- `SQLSTATE_NOT_CLASSIFIED`: the server refused the statement with a SQLSTATE that Perennial does not list, for example `26000` behind a pooler that keeps no prepared statements. `detail` has the SQLSTATE and the text of the server.
+- `CALLER_DRIVER_FAILED`: the driver gave no SQLSTATE that can be read. `detail` has the text of the driver.
+
+0.9.0 raised `PerennialDefect` (in Rust, a panic) for both. A program that caught the defect to roll back now gets the refusal: the transaction can only roll back, and the retry is `AFTER_CALLER_TRANSACTION_RESTART`. The defect stays for one case: the driver also fails the statement that ends the transaction, with no answer of the server.
+
 ## Definitions That the Check Now Refuses
 
 `perennial check` and `create` run the same rules. Three rules of 0.10.0 refuse definitions that 0.9.0 took:
@@ -183,6 +192,14 @@ The web UI of 0.10.0 sends headers that restrict the browser. See [Headers of th
 ## Rust: Statements of a Caller Transaction
 
 On `tokio-postgres`, the server and not the adapter refuses a parameter text that does not fit its type. The error has the SQLSTATE of the server (`22P02`), and the transaction is then aborted. Roll the transaction back after such an error. The `sqlx` adapter does not change.
+
+## Python: A Refused Call That a Durable Body Catches
+
+A `ctx` call with no `InvalidCall` outcome can be refused by the client before the call reaches the core: an `until` with no time zone (`ctx.sleep(datetime.now())`), an argument of another type, a member list that the wait does not take, a `ctx.cancel` with no `scope=` or `running_steps=`. In 0.9.0 an `except` around some of these calls hid the refusal: the sleep or the step did not run, and the run could end completed. Such a run is now quarantined with `WORKFLOW_CODE_RAISED`, and the detail names the call and the cause. Such an argument raises `PerennialDefect` now, also where Python raised `TypeError` or `AttributeError` before. Correct the call.
+
+## Rust: `with_give_up_after` Gives a `Result`
+
+`Client::with_give_up_after(bound)` returns `Result<Client, InvalidConfig>`, also in the blocking client. Add `?`, or match on the result. 0.9.0 panicked for a bound with a part below a microsecond, and for a bound above the maximum. Now the method gives the same problem as `Config::give_up_after` for the same bound. A bound with a part below a microsecond has the code `DURATION_NOT_WHOLE_MICROSECONDS`; the config gave `VALUE_OUT_OF_BOUND` for it.
 
 ## TypeScript: A Refused Call That a Durable Body Catches
 

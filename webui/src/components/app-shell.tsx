@@ -13,14 +13,14 @@
 
 import type { ReactNode } from 'react';
 
-import { AlertTriangle, Database, ShieldOff } from 'lucide-react';
+import { AlertTriangle, Database, RefreshCw, ShieldOff } from 'lucide-react';
 import { Link, Outlet } from '@tanstack/react-router';
 
 import markSvg from '@/assets/perennial-mark.svg?raw';
 import wordmarkSvg from '@/assets/perennial-wordmark.svg?raw';
-import { ErrorState } from '@/components/views/error-state';
 import { errorText } from '@/components/views/shared';
 import { ThemeToggle } from '@/components/theme-toggle';
+import { Button } from '@/components/ui/button';
 import { Capsule, CapsuleSeparator } from '@/components/ui/capsule';
 import { Hint } from '@/components/ui/hint';
 import { useFeedStream, type StreamState } from '@/hooks/use-feed-stream';
@@ -29,6 +29,7 @@ import { useFleet } from '@/hooks/use-fleet';
 import { useQuarantines } from '@/hooks/use-quarantines';
 import { queueLoads } from '@/lib/queue-load';
 import { ApiError } from '@/lib/http';
+import { LOST_FEED_REFRESH_MS } from '@/lib/refresh-timers';
 import {
   LEDGER_EMPTY_MESSAGE,
   NO_SCHEMA_MESSAGE,
@@ -77,26 +78,23 @@ export function UnservedCount(): ReactNode {
 }
 
 /** How the page follows the feed: the dot, its color and its words. */
-export const STREAM_MARKS: Record<StreamState, { color: string; label: string; hint: string }> = {
-  starting: {
-    color: 'var(--muted-foreground)',
-    label: 'starting',
-    hint: 'The page is asking the feed for its first position.',
-  },
-  following: {
-    color: 'var(--success)',
-    label: 'live',
-    hint: 'The page follows the feed: a new event refreshes the lists at once.',
-  },
-  retrying: {
-    color: 'var(--warning)',
-    label: 'retrying',
-    hint: 'The feed did not answer. The lists still refresh every ten seconds.',
-  },
-};
+export function streamMark(state: StreamState): { color: string; label: string; hint: string } {
+  switch (state.kind) {
+    case 'starting':
+      return { color: 'var(--muted-foreground)', label: 'starting', hint: 'The page is asking the feed for its first position.' };
+    case 'following':
+      return { color: 'var(--success)', label: 'live', hint: 'The page follows the feed: a new event refreshes the lists at once.' };
+    case 'retrying':
+      return {
+        color: 'var(--warning)',
+        label: 'retrying',
+        hint: `The feed gave no events. The lists refresh every ${LOST_FEED_REFRESH_MS / 1_000} seconds. ${errorText(state.error)}`,
+      };
+  }
+}
 
 function LiveMark(): ReactNode {
-  const mark = STREAM_MARKS[useFeedStream(true)];
+  const mark = streamMark(useFeedStream(true));
   return (
     <Hint text={mark.hint} className="inline-flex items-center gap-1.5 px-1 text-xs font-medium">
       <span
@@ -223,6 +221,23 @@ function gateScreen(meta: Meta): ReactNode {
   }
 }
 
+/** What the failed `/api/meta` means: a refusal of this web API is an answer, so the page did reach it. */
+function failureTitle(error: unknown): string {
+  if (!(error instanceof ApiError)) {
+    return 'Could not reach the web API';
+  }
+  switch (error.refusal?.code) {
+    case undefined:
+      return `Another server answered with HTTP ${error.status}`;
+    case 'HOST_NOT_SERVED':
+      return 'This host is not served';
+    case 'ACCESS_RULE_FAILED':
+      return 'Your access could not be checked';
+    default:
+      return 'The web API refused the read';
+  }
+}
+
 export function AppShell(): ReactNode {
   const { meta, isLoading, error, refetch } = useMeta();
 
@@ -238,11 +253,14 @@ export function AppShell(): ReactNode {
 
   if (error !== null && error !== undefined) {
     return (
-      <FullScreen icon={AlertTriangle} title="Could not reach the web API">
-        <ErrorState
-          message={errorText(error)}
-          onRetry={refetch}
-        />
+      <FullScreen icon={AlertTriangle} title={failureTitle(error)}>
+        <p className="text-sm break-words text-muted-foreground" role="alert">
+          {errorText(error)}
+        </p>
+        <Button variant="outline" size="sm" onClick={refetch}>
+          <RefreshCw className="size-3.5" />
+          retry
+        </Button>
       </FullScreen>
     );
   }

@@ -241,7 +241,16 @@ pub fn child_command() -> io::Result<ChildCommand> {
 /// task child runs task bodies; a handler child runs the app's event
 /// handlers (`handler_host`). From here on the process does not end at a stop
 /// signal (`stop_signals`): its worker decides when it ends.
-pub fn run_child_host(app: ChildApp, args: ChildArgs) -> ChildHostExit {
+///
+/// # Safety
+///
+/// The descriptor of `args` ([`ChildArgs::socket_fd`]) is the socket that
+/// the supervisor passed to this process, and no other code of the process
+/// owns it, uses it or closes it while the host runs. The host takes it over:
+/// it sets its close-on-exec flag, reads and writes it from its threads, and
+/// closes it when it returns. A number that names another descriptor of the
+/// process is closed under the code that owns it.
+pub unsafe fn run_child_host(app: ChildApp, args: ChildArgs) -> ChildHostExit {
     install_panic_hook();
     if let Err(error) = keep_running_at_stop_signals() {
         tracing::warn!(
@@ -276,15 +285,34 @@ pub fn run_child_host(app: ChildApp, args: ChildArgs) -> ChildHostExit {
 /// thread sees the worker's end at the EOF of the socket.
 fn watch_parent(worker_pid: ProcessId) -> Result<(), ChildHostExit> {
     #[cfg(target_os = "linux")]
-    {
-        // SAFETY: prctl with integer arguments; the signal is passed as the
-        // unsigned long the kernel reads.
-        let set = unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) };
-        if set == -1 {
-            let error = io::Error::last_os_error();
-            tracing::error!(%error, "the parent-death signal could not be set: {error}");
-            return Err(ChildHostExit::ParentGone);
-        }
+    let death_signal = crate::worker::executor::process_control::die_with_parent;
+    #[cfg(not(target_os = "linux"))]
+    let death_signal = || Ok(());
+    watch_parent_with(worker_pid, death_signal)
+}
+
+/// [`watch_parent`] with `death_signal` as the call that makes this process
+/// die with its parent. A death signal that the kernel refuses ends nothing,
+/// as in the preload program of the Python client: an unusual kernel or a
+/// sandbox would otherwise end every child at its start. The child logs one
+/// WARN line, and then the check of its parent and the end of its socket to
+/// the worker are its guards, as on a platform with no such signal.
+///
+/// Errors: [`ChildHostExit::ParentGone`] when the worker is not the parent.
+fn watch_parent_with(
+    worker_pid: ProcessId,
+    death_signal: impl FnOnce() -> io::Result<()>,
+) -> Result<(), ChildHostExit> {
+    if let Err(error) = death_signal() {
+        tracing::warn!(
+            %error,
+            worker_pid = worker_pid.get(),
+            "Child pid={}: the kernel refused its parent-death signal ({error}). It does not end \
+             at the end of worker pid={}: it ends at the end of its socket to the worker, and it \
+             checked its parent once",
+            std::process::id(),
+            worker_pid.get(),
+        );
     }
     // SAFETY: getppid takes no argument.
     match unsafe { libc::getppid() } == worker_pid.as_pid_t() {
@@ -294,7 +322,8 @@ fn watch_parent(worker_pid: ProcessId) -> Result<(), ChildHostExit> {
 }
 
 /// The child end of the socket, close-on-exec so that subprocesses of task
-/// code do not hold it open.
+/// code do not hold it open. `fd` is the descriptor of the arguments of
+/// [`run_child_host`], whose contract gives this process the socket.
 fn open_socket(fd: RawFd) -> io::Result<UnixStream> {
     // SAFETY: fcntl on a descriptor number with integer arguments.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
@@ -305,8 +334,9 @@ fn open_socket(fd: RawFd) -> io::Result<UnixStream> {
     if unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } == -1 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: the supervisor passed this descriptor to this process as its
-    // socket, and nothing else in the process owns it.
+    // SAFETY: the contract of `run_child_host`: the supervisor passed this
+    // descriptor to this process as its socket, and nothing else in the
+    // process owns it. It is open: F_GETFD above found it.
     Ok(unsafe { UnixStream::from_raw_fd(fd) })
 }
 
@@ -2205,6 +2235,44 @@ mod tests {
         bytes.extend_from_slice(meta.as_bytes());
         bytes.extend_from_slice(body);
         bytes
+    }
+
+    /// The parent of this test process, as the worker of a child.
+    fn this_parent() -> ProcessId {
+        ProcessId::new(std::os::unix::process::parent_id()).expect("a parent pid in bounds")
+    }
+
+    /// A refused death signal ends nothing: one WARN line names the errno and
+    /// the other guards, and the check of the parent decides.
+    #[test]
+    fn a_refused_death_signal_is_one_warn_line_and_the_child_goes_on() {
+        let capture = LogCapture::new();
+        let _default = capture.set_default();
+        let watched = watch_parent_with(this_parent(), || {
+            Err(io::Error::from_raw_os_error(libc::EPERM))
+        });
+
+        assert!(watched.is_ok(), "{watched:?}");
+        let lines = capture.lines_starting(tracing::Level::WARN, "Child pid=");
+        assert_eq!(lines.len(), 1, "{:?}", capture.events());
+        let cause = io::Error::from_raw_os_error(libc::EPERM).to_string();
+        assert!(lines[0].message.contains(&cause), "{lines:?}");
+        assert!(lines[0].message.contains("end of its socket"), "{lines:?}");
+        assert_eq!(capture.events().len(), 1, "{:?}", capture.events());
+    }
+
+    #[test]
+    fn a_set_death_signal_logs_nothing_and_a_worker_that_is_not_the_parent_ends_the_child() {
+        let capture = LogCapture::new();
+        let _default = capture.set_default();
+
+        assert!(watch_parent_with(this_parent(), || Ok(())).is_ok());
+        let stranger = ProcessId::new(std::process::id()).expect("a pid in bounds");
+        assert!(matches!(
+            watch_parent_with(stranger, || Ok(())),
+            Err(ChildHostExit::ParentGone)
+        ));
+        assert!(capture.events().is_empty(), "{:?}", capture.events());
     }
 
     /// The exit code that [`read_init`] gives for `bytes` as the first

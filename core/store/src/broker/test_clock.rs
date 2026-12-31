@@ -6,7 +6,8 @@
 
 /// Replaces `perennial_now()` and `perennial_clock_timestamp()` with the server
 /// clock plus a forward offset, which `perennial_test_clock_advance(interval)`
-/// moves. An advance is time that passed, so the clock of retention counts it. A test of a
+/// moves. An advance is time that passed, so the clock of retention counts it: the lock
+/// keeps a pass out that has read the offset of before. A test of a
 /// step of the server clock moves `offset_by` alone. Install it before the first statement that reads the clock.
 pub const INSTALL_TEST_CLOCK_SQL: &str = "\
 CREATE TABLE perennial.perennial_test_clock ( \
@@ -22,6 +23,7 @@ CREATE OR REPLACE FUNCTION perennial.perennial_now() RETURNS timestamptz LANGUAG
 CREATE OR REPLACE FUNCTION perennial.perennial_clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE PARALLEL SAFE \
     AS 'SELECT pg_catalog.clock_timestamp() + (SELECT offset_by FROM perennial.perennial_test_clock)'; \
 CREATE FUNCTION perennial.perennial_test_clock_advance(p_by interval) RETURNS timestamptz LANGUAGE sql AS $$ \
+    LOCK TABLE perennial.perennial_retention_clock IN SHARE ROW EXCLUSIVE MODE; \
     UPDATE perennial.perennial_retention_clock SET seen_at = seen_at + p_by; \
     UPDATE perennial.perennial_test_clock SET offset_by = offset_by + p_by WHERE only_row RETURNING pg_catalog.now() + offset_by \
 $$;";

@@ -167,9 +167,9 @@ impl TestRuntime {
     /// failure is the answer and the close failure is written to the test's standard error with its subject and
     /// cause (the test database is disposable).
     ///
-    /// A fault that the body armed (`crash_at`, `lose_next_reply`, `lose_reply_until_give_up`) and that never happened,
-    /// or that another armed fault replaced before it happened, is a defect after a body that worked: the panic names
-    /// each fault. After a body that failed, the faults are one line on standard error.
+    /// A fault that the body armed (`crash_at`, `lose_next_reply`, `lose_reply_until_give_up`) and that never happened
+    /// is a defect after a body that worked: the panic names each fault. An armed crash point that another armed crash
+    /// point replaced did not happen. After a body that failed, the faults are one line on standard error.
     ///
     /// A body that panics does not close the runtime: its schema stays in the test database. A client that the body
     /// keeps (a clone of `app()`) past the end of the body is a defect at the close.
@@ -300,7 +300,8 @@ impl TestRuntime {
     pub fn crash_at(&self, point: CrashPoint) {
         self.runtime.crash_at(crash_point_to_core(point));
     }
-    /// The next call of this name commits and then loses its reply; the call repeats it inside `give_up_after`.
+    /// The next call of this name commits and then loses its reply; the call repeats it inside `give_up_after`. Each
+    /// arm stands for one call: armed twice, the next two calls of this name lose a reply.
     /// `CallName::Serve`, `CallName::Parse` and `CallName::TestRuntime` have no reply to lose: naming one is a defect
     /// (a panic with `PerennialDefect`).
     pub fn lose_next_reply(&self, call: CallName) {
@@ -811,7 +812,10 @@ mod tests {
             async |rt| {
                 rt.lose_reply_until_give_up(CallName::Send);
                 let started = std::time::Instant::now();
-                let shorter = rt.app().with_give_up_after(Duration::from_millis(100));
+                let shorter = rt
+                    .app()
+                    .with_give_up_after(Duration::from_millis(100))
+                    .expect("a whole bound");
                 let answer = shorter.send(Echo::call(7)).await;
                 drop(shorter);
                 assert!(

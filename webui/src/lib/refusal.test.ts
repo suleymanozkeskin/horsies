@@ -12,8 +12,19 @@ describe('the refusal of a web route', () => {
     expect(refusalText(queryValueRefusal)).toBe('owner does not take "LOST". It takes CODE, DATA.');
   });
 
+  it.each([
+    ['HOST_NOT_SERVED', /does not serve the host name .*open_to_every_caller/],
+    ['ACCESS_RULE_FAILED', /access rule of the app could not decide.*Try again/],
+    ['OUTCOME_UNKNOWABLE', /first command can have been done/],
+  ] as const)('has words for %s, and its code', (code, words) => {
+    const text = refusalText({ code, detail: 'why' });
+    expect(text).toMatch(words);
+    expect(text).toContain(code);
+  });
+
   it('has its code and its detail for every other code', () => {
-    for (const code of API_CODES.filter(each => each !== 'QUERY_VALUE_NOT_ACCEPTED')) {
+    const withWords = new Set<string>(['QUERY_VALUE_NOT_ACCEPTED', 'HOST_NOT_SERVED', 'ACCESS_RULE_FAILED', 'OUTCOME_UNKNOWABLE']);
+    for (const code of API_CODES.filter(each => !withWords.has(each))) {
       const read = refusalOf({ code, detail: 'why' });
       expect(read).toEqual({ code, detail: 'why' });
       expect(refusalText(read!)).toBe(`${code}: why`);

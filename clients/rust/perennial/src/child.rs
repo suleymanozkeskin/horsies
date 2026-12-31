@@ -95,7 +95,12 @@ pub(crate) fn serve_child(
     let served = std::thread::Builder::new()
         .name("perennial-child-host".to_owned())
         .spawn(move || match crate::child_boot::start_host() {
-            HostStart::MayStart => run_child_host(app, args).exit_code(),
+            // SAFETY: `args` comes from `child_mode(std::env::args_os())` in
+            // `detect_child_mode`: the arguments that the supervisor gave this
+            // process, which name the socket that it passed. The client takes no
+            // descriptor of a number, and `start_host` let only this host take
+            // the socket: the exit handler of `child_boot` no longer writes to it.
+            HostStart::MayStart => unsafe { run_child_host(app, args) }.exit_code(),
             HostStart::ProcessEnds => CHILD_REFUSED_EXIT_CODE,
         });
     let code = match served.map(std::thread::JoinHandle::join) {

@@ -41,6 +41,7 @@ from perennial._runs import CancelScope, RunningSteps, StopCause, TaskRunId, Tas
 from perennial.core.codec_failures import AboveStoredMaximum
 from perennial.core.declared_members import encode_as_declared
 from perennial.core.durable import (
+    refused_call,
     LENGTH_MICROSECONDS_MAXIMUM,
     DurableContextEngine,
     decode_publish_answer,

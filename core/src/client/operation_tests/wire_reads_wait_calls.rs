@@ -166,9 +166,10 @@ async fn a_reply_wait_crosses_the_state_of_the_receiver_when_its_bound_passes() 
     world.teardown().await;
 }
 
-/// The arguments of each wait, with the bound `max_wait`. The waits are refused
-/// before any read, so the ids name no run.
-fn every_wait(max_wait: &Value) -> Vec<(&'static str, Value)> {
+/// The arguments of each wait, with the bound `max_wait`. The ids name no run.
+/// `period_class`: the class of the receiver of a reply wait. It has a period, so an
+/// absent receiver that no id range covers is a defect of the read contract.
+fn every_wait(max_wait: &Value, period_class: i16) -> Vec<(&'static str, Value)> {
     let run = id_text(uuid::Uuid::nil());
     let token = ChangeTokenText(
         ChangeToken::of_state_change_seq(uuid::Uuid::nil(), 1)
@@ -178,7 +179,7 @@ fn every_wait(max_wait: &Value) -> Vec<(&'static str, Value)> {
     .to_text()
     .expect("a token text");
     let sent = json!({
-        "receiver": {"workflow_run_id": run, "retention_class_id": 1},
+        "receiver": {"workflow_run_id": run, "retention_class_id": period_class},
         "dedup_digest": run,
     });
     vec![
@@ -217,7 +218,7 @@ fn every_wait(max_wait: &Value) -> Vec<(&'static str, Value)> {
 #[tokio::test]
 async fn every_wait_refuses_a_negative_bound_as_a_duration_out_of_range_of_max_wait() {
     let fixture = WireFixture::new().await;
-    for (op, args) in every_wait(&json!(-1)) {
+    for (op, args) in every_wait(&json!(-1), fixture.fx.period_14d_class) {
         let (code, field) = invalid_call_of(&refused(fixture.call(op, args, &[]).await));
         assert_eq!(
             (code.as_str(), field.as_str()),
@@ -247,7 +248,7 @@ enum ZeroWait {
 async fn every_wait_takes_a_bound_of_zero_and_reads_the_run_once() {
     let fixture = WireFixture::new().await;
     let mut ends = Vec::new();
-    for (op, args) in every_wait(&json!(0)) {
+    for (op, args) in every_wait(&json!(0), fixture.fx.period_14d_class) {
         let reply = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(fixture.call(
             op,
             args,

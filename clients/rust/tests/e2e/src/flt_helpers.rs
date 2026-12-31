@@ -337,9 +337,9 @@ pub async fn wait_gate_through_outages(gate: &str) -> Option<ledger::GateTimedOu
     let mut connection: Option<tokio_postgres::Client> = None;
     loop {
         if connection.is_none() {
-            let url = match std::env::var(ledger::DATABASE_URL_VARIABLE) {
-                Ok(url) if !url.is_empty() => url,
-                other => panic!("DATABASE_URL: {other:?}"),
+            let url = match ledger::url_of_process() {
+                Ok(url) => url,
+                Err(missing) => panic!("{missing}"),
             };
             match tokio_postgres::connect(&url, tokio_postgres::NoTls).await {
                 Ok((client, driver)) => {
