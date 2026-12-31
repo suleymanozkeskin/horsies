@@ -108,7 +108,11 @@ fn baseline_sql_files() -> Vec<(&'static str, &'static str)> {
     perennial_core::BASELINE_SQL_FILE_TEXTS.to_vec()
 }
 
-#[pymodule]
+/// The module relies on the GIL: it reads the fields of a Python object in several steps, and it
+/// takes that no fork comes in the middle of a call. With no `gil_used` PyO3 tells a free-threaded
+/// interpreter that the module needs no GIL. With it, such an interpreter turns the GIL on at the
+/// import and gives a `RuntimeWarning`.
+#[pymodule(gil_used = true)]
 fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     defect::add_defect(module)?;
     errors::add_errors(module)?;
