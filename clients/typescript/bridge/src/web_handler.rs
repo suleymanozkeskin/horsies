@@ -239,7 +239,7 @@ impl CoreWebHandler {
 #[napi(ts_return_type = "NativeEnvelope<CoreWebHandler>")]
 pub fn create_web_handler(
     client: &CoreClient,
-    hosts: Option<Vec<String>>,
+    #[napi(ts_arg_type = "ReadonlyArray<string> | null")] hosts: Option<Vec<String>>,
     allow_commands: bool,
     page: NativeWebPage,
     segment_limits: Vec<NativeSegmentLimit>,
