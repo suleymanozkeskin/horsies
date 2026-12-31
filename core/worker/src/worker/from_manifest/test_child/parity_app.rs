@@ -54,7 +54,8 @@ use perennial_core_model::check_words::problem::DefinitionSite;
 use perennial_core_model::core::child_start::ChildStartHook;
 use perennial_core_model::core::declarations::AppCodec;
 use perennial_core_model::core::declarations::{
-    SignalDeclaration, TaskDeclaration, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowForm,
+    SignalDeclaration, SuspectedTasks, TaskDeclaration, TaskOptionsSpec, TaskPlacement, WaitTarget,
+    WorkflowForm,
 };
 use perennial_core_model::core::registry::task::TaskRegistry;
 use perennial_core_model::core::task::execution::ExecutionMode;
@@ -293,6 +294,9 @@ pub fn definitions() -> DeclaredDefinitions {
         .collect();
     let mut app = app_definitions(&tasks, workflows());
     app.error_codes = vec![OWN_CODE.to_owned(), RETRIED_CODE.to_owned()];
+    // The cases test the limits of a shared seat. A case that ends its child would send
+    // the next run of the same task alone, to an isolated child with other limits.
+    app.cluster_settings.suspected_tasks = SuspectedTasks::KeepShared;
     app.tasks.push(TaskDeclaration {
         name: DATABASE_STEP.to_owned(),
         placement: TaskPlacement::DatabaseStep,
