@@ -603,6 +603,29 @@ tests:
               summary: "The scheduler refused a fire time of schedule nightly (cause RUN_LIMIT_FULL)."
               description: "The schedule moves on and never fires the refused slot again. The cause tells what to fix."
 
+  - name: PerennialScheduleFireDeferred fires when a fire time waits for 10 minutes and stays quiet for a short failure
+    interval: 1m
+    input_series:
+      - series: 'perennial_schedule_fires_deferred_total{job="perennial-worker", instance="worker-1:9464", schedule="nightly", cause="DAY_STORAGE_NOT_MADE"}'
+        values: '1+60x20'
+      # hourly: deferred for one minute, then it fired.
+      - series: 'perennial_schedule_fires_deferred_total{job="perennial-worker", instance="worker-1:9464", schedule="hourly", cause="DAY_STORAGE_NOT_MADE"}'
+        values: '1 60x19'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: PerennialScheduleFireDeferred
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: PerennialScheduleFireDeferred
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              schedule: nightly
+              cause: DAY_STORAGE_NOT_MADE
+            exp_annotations:
+              summary: "A fire time of schedule nightly waits for more than 10 minutes (cause DAY_STORAGE_NOT_MADE)."
+              description: "The schedule fires nothing newer until this fire time fires. The log of the worker has the cause: repair it, and the next tick fires."
+
   - name: PerennialHeldCallRefused fires at the first refusal of an unexpected code and stays quiet for a normal race
     interval: 1m
     input_series:

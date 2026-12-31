@@ -124,7 +124,7 @@ static LOAD_WORKFLOW_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
      FROM perennial.perennial_retention_classes \
      WHERE family = 2 \
        AND ($1::smallint IS NULL OR retention_class_id = $1) \
-     ORDER BY retention_class_id ASC",
+     ORDER BY kind, retention_class_id",
     &[ParameterType::Int2],
 );
 

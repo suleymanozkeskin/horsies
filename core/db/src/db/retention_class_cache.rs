@@ -61,6 +61,9 @@ struct Classes {
     listed_families: BTreeSet<i16>,
     /// The forever classes that a read found open.
     open_forever: BTreeSet<i16>,
+    /// The class that held the last ended run that a read found, for each task by name.
+    /// It gives the order of a search only: a run of the task can be in another class.
+    class_of_task: HashMap<Box<str>, i16>,
 }
 
 /// The classes that a pool has read.
@@ -161,21 +164,46 @@ impl RetentionClassCache {
         self.lock().open_forever.extend(open);
     }
 
-    /// The classes of `family` in ascending id order, when one full read of
-    /// the family listed them.
+    /// Puts the class that held the last ended run of the task `name` in front of
+    /// `classes`. The other classes keep their order. Changes nothing for a task that the
+    /// cache does not know.
+    pub fn put_class_of_task_first(&self, name: &str, classes: &mut [(i16, RetentionClassMeta)]) {
+        let Some(likely) = self.lock().class_of_task.get(name).copied() else {
+            return;
+        };
+        if let Some(at) = classes.iter().position(|(id, _)| *id == likely) {
+            classes[..=at].rotate_right(1);
+        }
+    }
+
+    /// Keeps `class_id` as the class that held an ended run of the registered task `name`.
+    /// So the names are bounded by the registry.
+    pub fn remember_class_of_task(&self, name: &str, class_id: i16) {
+        let mut classes = self.lock();
+        match classes.class_of_task.get_mut(name) {
+            Some(known) => *known = class_id,
+            None => {
+                let _new = classes.class_of_task.insert(name.into(), class_id);
+            }
+        }
+    }
+
+    /// The classes of `family`, when one full read of the family listed them: the classes
+    /// with a period in ascending id order, then the forever class. A search for a run
+    /// goes through them in this order, and few runs are kept forever.
     pub fn family(&self, family: RetentionFamily) -> Option<Vec<(i16, CachedClass)>> {
         let classes = self.lock();
         if !classes.listed_families.contains(&family.as_i16()) {
             return None;
         }
-        Some(
-            classes
-                .by_id
-                .iter()
-                .filter(|(_, class)| class.family == family)
-                .map(|(&id, &class)| (id, class))
-                .collect(),
-        )
+        let mut listed: Vec<(i16, CachedClass)> = classes
+            .by_id
+            .iter()
+            .filter(|(_, class)| class.family == family)
+            .map(|(&id, &class)| (id, class))
+            .collect();
+        listed.sort_by_key(|(_, class)| class.meta.kind_code());
+        Some(listed)
     }
 }
 
@@ -188,6 +216,33 @@ mod tests {
             family,
             meta: RetentionClassMeta::Period { leaf_days },
         }
+    }
+
+    const FOREVER_TASKS: CachedClass = CachedClass {
+        family: RetentionFamily::Task,
+        meta: RetentionClassMeta::Forever,
+    };
+
+    #[test]
+    fn the_class_of_the_last_ended_run_of_a_task_is_first_and_the_others_keep_their_order() {
+        let cache = RetentionClassCache::default();
+        let order = |name: &str| {
+            let meta = RetentionClassMeta::Period { leaf_days: 1 };
+            let mut classes = [3, 5, 7, 1].map(|id| (id, meta));
+            cache.put_class_of_task_first(name, &mut classes);
+            classes.map(|(id, _)| id)
+        };
+        assert_eq!(order("pay"), [3, 5, 7, 1], "no run of the task was read");
+        cache.remember_class_of_task("pay", 5);
+        cache.remember_class_of_task("pay", 7);
+        assert_eq!(order("pay"), [7, 3, 5, 1]);
+        assert_eq!(order("mail"), [3, 5, 7, 1], "another task");
+        cache.remember_class_of_task("pay", 9);
+        assert_eq!(
+            order("pay"),
+            [3, 5, 7, 1],
+            "a class that is not in the list"
+        );
     }
 
     #[test]
@@ -205,7 +260,7 @@ mod tests {
     #[test]
     fn a_family_is_listed_only_after_one_full_read_of_the_family() {
         let cache = RetentionClassCache::default();
-        cache.remember(&[(1, class(RetentionFamily::Task, 1))]);
+        cache.remember(&[(3, class(RetentionFamily::Task, 1))]);
         assert_eq!(
             cache.family(RetentionFamily::Task),
             None,
@@ -214,13 +269,18 @@ mod tests {
         cache.remember_family(
             RetentionFamily::Task,
             &[
-                (3, class(RetentionFamily::Task, 2)),
-                (1, class(RetentionFamily::Task, 1)),
+                (5, class(RetentionFamily::Task, 2)),
+                (1, FOREVER_TASKS),
+                (3, class(RetentionFamily::Task, 1)),
             ],
         );
         let listed = cache.family(RetentionFamily::Task).expect("listed");
         let ids: Vec<i16> = listed.iter().map(|(id, _)| *id).collect();
-        assert_eq!(ids, vec![1, 3], "ascending class order");
+        assert_eq!(
+            ids,
+            vec![3, 5, 1],
+            "the periods in ascending order, then forever"
+        );
         assert_eq!(cache.family(RetentionFamily::Workflow), None);
     }
 

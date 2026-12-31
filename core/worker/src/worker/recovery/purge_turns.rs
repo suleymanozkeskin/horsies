@@ -97,7 +97,7 @@ mod tests {
         ReaperPassReport {
             purge: StepOutcome::Done(PurgePassReport {
                 ranges: vec![range],
-                failures: Vec::new(),
+                ..PurgePassReport::default()
             }),
             ..ReaperPassReport::default()
         }
