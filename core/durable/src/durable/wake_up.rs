@@ -3117,7 +3117,8 @@ mod tests {
         let recon = release_unheld_wake_ups(
             &fx.pool,
             StatementLog::Off,
-            fx.worker_a,
+            perennial_core_store::test_support::registries::registration_of(&fx.pool, fx.worker_a)
+                .await,
             &held,
             LostWorkCause::NotHeldByWorker,
         )
