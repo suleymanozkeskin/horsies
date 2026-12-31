@@ -59,7 +59,6 @@ use perennial_core_store::feed::sequencer::{
     sequence_once, SequenceBatch, SequenceScope, SequencerOutcome,
 };
 use perennial_core_store::workflow_engine::graph_runtime::GraphBuilderRegistry;
-use perennial_core_store::workflow_engine::hooks::HookTargetCache;
 use perennial_core_store::workflow_engine::unbegun_wake_up::{BegunWakeUp, StepsRecorded};
 use perennial_core_worker::worker::claim_pass::{
     BeginRoom, BegunForChild, ClaimPassEnd, PreparedBegunWakeUp, UnbegunClaim,
@@ -410,10 +409,7 @@ impl Stepper<'_> {
 
     /// Runs the graph engine for the wake-up `begun`, which writes its end.
     async fn run_graph_wake_up(&self, begun: &BegunWakeUp) {
-        let options = GraphWakeUpOptions {
-            hook_targets: Arc::new(HookTargetCache::new()),
-            ..GraphWakeUpOptions::default()
-        };
+        let options = GraphWakeUpOptions::default();
         let graphs = graph_registry_of(self.code);
         // Boxed: the future of a wake-up is large, and a debug build keeps a stack slot for it.
         let ended = Box::pin(execute_graph_wake_up(
@@ -538,7 +534,6 @@ impl Stepper<'_> {
             work_came: perennial_core_durable::host::running_body::wake_up_host::WakeUpWorkBell::default(),
             cancel_grace: WAKE_UP_CANCEL_GRACE,
             notice_pump: Arc::clone(&self.worker.pools),
-            hook_targets: Arc::new(HookTargetCache::new()),
             registry_cache: Arc::new(perennial_core_durable::durable::registry_cache::DurableRegistryCache::new()),
             step_pool: perennial_core_durable::durable::StepPool::SameAsWakeUp,
             linger: perennial_core_durable::durable::LingerWindow::Closed,

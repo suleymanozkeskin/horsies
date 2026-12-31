@@ -113,10 +113,10 @@ A fact table is partitioned by `LIST (retention_class_id)`, then by `RANGE` of i
 | Level | Relation | Example |
 |-------|----------|---------|
 | Table | `perennial_<table>` | `perennial_task_runs` |
-| Class partition | `perennial_<table>_c<class id>` | `perennial_task_runs_c1` |
-| Leaf | `perennial_<table>_c<class id>_<YYYYMMDD>` | `perennial_task_runs_c1_20261218` |
+| Class partition | `perennial_<table>_c<class id>` | `perennial_task_runs_c15` |
+| Leaf | `perennial_<table>_c<class id>_<YYYYMMDD>` | `perennial_task_runs_c15_20261218` |
 
-A retention class names a family (`1` task, `2` workflow) and a period in whole days, or forever. A period class has leaves of `max(1, ceil(period_days / 16))` days, aligned to 1970-01-01 UTC. A forever class has one leaf. The period is 1 to 18,250 days.
+A retention class names a family (`1` task, `2` workflow) and a period in whole days, or forever. A period class has leaves of `max(1, ceil(period_days / 16))` days, aligned to 1970-01-01 UTC. A forever class has one leaf. The period is 1 to 18,250 days. The class gives its own id: `1` and `2` for the forever class of the tasks and of the workflows, and `2 × days + family` for a period up to 16,000 days. A longer period takes the next free id from 32,003 on.
 
 A record of a range with no open run lives at least its period. It lives at most its period plus the width of one leaf, plus the 5 minutes that a range waits before it closes, plus the time to the next partition pass. An open run pins its range. The purge pass deletes the ended runs of a pinned range row by row, one period after their end. A workflow run owns its step task runs and its hook task runs. They take the retention class of the root workflow run.
 
@@ -145,7 +145,7 @@ SELECT * FROM perennial.perennial_retention_classes;
 ```text
  retention_class_id | family | kind | period_days | leaf_days 
 --------------------+--------+------+-------------+-----------
-                  1 |      1 |    1 |           7 |         1
+                 15 |      1 |    1 |           7 |         1
 (1 row)
 ```
 
