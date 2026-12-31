@@ -134,7 +134,7 @@ The page follows the event feed through `GET /api/events`. A mark in the top bar
 
 ## Commands
 
-A deployment turns commands on with `allow_commands=True` (TypeScript `allowCommands: true`). The Rust handler serves the reads only: see [Web UI Mount](/perennial/rust/monitoring/web-ui-mount/). With commands off, the page shows no command button and every command route answers 403. With commands on, each command asks for a reason, sends it, and shows the answer. A refused command shows its closed code and its cause. A command whose reply was lost shows that the outcome is unknown and that the same command can be sent again (see [The Same Call Again](/perennial/tasks/errors/#the-same-call-again)). See [Action Semantics](/perennial/monitoring/action-semantics/).
+A deployment turns commands on with `allow_commands=True` (TypeScript `allowCommands: true`, Rust `web_ui(access, true)`: see [Web UI Mount](/perennial/rust/monitoring/web-ui-mount/)). A command then runs only for a caller that `access` gives the level `VIEW_AND_COMMAND`. `WebAccess.open_to_every_caller` gives this level to every caller. With commands off, the page shows no command button and every command route answers 403. With commands on, each command asks for a reason, sends it, and shows the answer. A refused command shows its closed code and its cause. A command whose reply was lost shows that the outcome is unknown and that the same command can be sent again (see [The Same Call Again](/perennial/tasks/errors/#the-same-call-again)). See [Action Semantics](/perennial/monitoring/action-semantics/).
 
 ## Refusals at the Start
 
