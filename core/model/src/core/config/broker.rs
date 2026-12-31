@@ -4,6 +4,7 @@ use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 
 use crate::core::error::{EngineErrorCode, PerennialError, ValidationReport};
 
+use crate::core::config::connection_text_mask::{is_scheme, mask_database_url};
 use crate::core::config::no_member_after_the_tag;
 use crate::core::config::socket::input::{
     SocketValueRefused, TcpKeepalivesConfig, TcpUserTimeoutConfig,
@@ -142,31 +143,16 @@ impl std::fmt::Debug for SessionDatabase {
             Self::SameAsDatabaseUrl => f.write_str("SameAsDatabaseUrl"),
             Self::Separate { url } => f
                 .debug_struct("Separate")
-                .field("url", &mask_url(url))
+                .field("url", &mask_database_url(url))
                 .finish(),
         }
-    }
-}
-
-/// Redact the password in a `scheme://user:PASS@host/db` URL, leaving the rest
-/// intact for diagnostics. URLs without embedded credentials are returned as-is.
-fn mask_url(url: &str) -> String {
-    match url.split_once("://") {
-        Some((scheme, rest)) => match rest.split_once('@') {
-            Some((userinfo, host)) => match userinfo.split_once(':') {
-                Some((user, _pass)) => format!("{}://{}:****@{}", scheme, user, host),
-                None => url.to_owned(),
-            },
-            None => url.to_owned(),
-        },
-        None => url.to_owned(),
     }
 }
 
 impl std::fmt::Debug for PostgresConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PostgresConfig")
-            .field("database_url", &mask_url(&self.database_url))
+            .field("database_url", &mask_database_url(&self.database_url))
             .field("session_database", &self.session_database)
             .field("pool_pre_ping", &self.pool_pre_ping)
             .field("worker_pool_pre_ping", &self.worker_pool_pre_ping)
@@ -410,15 +396,15 @@ pub enum PostgresConfigError {
     SocketValueOutOfBounds(SocketValueRefused),
 }
 
-/// The scheme reported for a URL that has no `://`.
+/// The scheme reported for a URL that has no `://`, or no scheme before it.
 pub const NO_URL_SCHEME: &str = "<no scheme>";
 
-/// The scheme of a URL (the text before `://`), or [`NO_URL_SCHEME`].
-/// Never returns text after `://`, where credentials live.
+/// The scheme of a URL (the text before `://`), or [`NO_URL_SCHEME`] when that text can be no
+/// scheme: it can then hold credentials. Never returns text after `://`, where they live.
 fn url_scheme(url: &str) -> String {
     match url.split_once("://") {
-        Some((scheme, _rest)) => scheme.to_owned(),
-        None => NO_URL_SCHEME.to_owned(),
+        Some((scheme, _rest)) if is_scheme(scheme) => scheme.to_owned(),
+        Some(_) | None => NO_URL_SCHEME.to_owned(),
     }
 }
 
@@ -559,23 +545,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mask_url_redacts_password() {
-        assert_eq!(
-            mask_url("postgresql://user:secret@localhost:5432/db"),
-            "postgresql://user:****@localhost:5432/db"
-        );
-    }
-
-    #[test]
-    fn mask_url_leaves_credential_free_urls() {
-        assert_eq!(
-            mask_url("postgresql://localhost:5432/db"),
-            "postgresql://localhost:5432/db"
-        );
-        assert_eq!(mask_url("not a url"), "not a url");
-    }
-
-    #[test]
     fn debug_does_not_leak_password() {
         let config = PostgresConfig {
             database_url: "postgresql://user:topsecret@localhost/db".to_owned(),
@@ -596,7 +565,7 @@ mod tests {
         };
         let rendered = format!("{:?}", config);
         assert!(!rendered.contains("topsecret"), "Debug leaked the password");
-        assert!(rendered.contains("user:****@localhost"));
+        assert!(rendered.contains("user:***@localhost"));
     }
 
     #[test]
@@ -1087,6 +1056,14 @@ mod tests {
                 "postgres+asyncpg".to_owned()
             )),
         );
+    }
+
+    /// The text before `://` can be no scheme, and then it can hold a password.
+    #[test]
+    fn a_text_before_the_url_that_is_no_scheme_is_not_reported() {
+        assert_eq!(url_scheme("u:secret@h://d"), NO_URL_SCHEME);
+        assert_eq!(url_scheme("password=secret://"), NO_URL_SCHEME);
+        assert_eq!(url_scheme("mysql://u:secret@h/d"), "mysql");
     }
 
     /// A URL with no `://` is reported without its text, which can hold a
