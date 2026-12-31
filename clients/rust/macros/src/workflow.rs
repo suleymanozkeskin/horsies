@@ -159,7 +159,7 @@ const fn used(list: FloorList, path: &'static [&'static str]) -> FloorEntry {
 }
 
 /// The Rust column of the floor lists. A `Type::f` entry matches any path that ends with these two segments; a
-/// wildcard entry matches a path that holds its segments in a row, followed by one more segment.
+/// wildcard entry matches a path that starts with its segments, followed by one more segment.
 const FLOOR: &[FloorEntry] = &[
     call(FloorList::Clock, &["SystemTime", "now"]),
     call(FloorList::Clock, &["Instant", "now"]),
@@ -706,12 +706,11 @@ fn skip_angle_arguments(tokens: &[TokenTree], open: usize) -> usize {
 fn entry_matches(entry: &FloorEntry, segments: &[String]) -> bool {
     let wanted: Vec<&str> = entry.path.to_vec();
     if entry.wildcard {
-        let held = wanted.len();
-        segments.len() > held
-            && segments.windows(held).enumerate().any(|(at, window)| {
-                window.iter().map(String::as_str).eq(wanted.iter().copied())
-                    && at + held < segments.len()
-            })
+        segments.len() > wanted.len()
+            && segments[..wanted.len()]
+                .iter()
+                .map(String::as_str)
+                .eq(wanted.iter().copied())
     } else {
         segments.len() >= wanted.len()
             && segments[segments.len() - wanted.len()..]
@@ -1705,6 +1704,22 @@ mod tests {
                 "DURABLE_BODY_CONCURRENCY_PRIMITIVE",
             ]
         );
+    }
+
+    #[test]
+    fn a_wildcard_entry_matches_only_at_the_start_of_a_path() {
+        let own = scan(
+            ImplKind::DurableFunction,
+            "{ let a = crate::postgres::format_id(x); let b = super::sqlx::helper(x); }",
+        );
+        assert!(own.findings.is_empty(), "{:?}", own.findings);
+        for call in [
+            "postgres::Client::connect(u)",
+            "::postgres::Client::connect(u)",
+        ] {
+            let found = scan(ImplKind::DurableFunction, &format!("{{ let c = {call}; }}"));
+            assert_eq!(codes(&found), ["DURABLE_BODY_CALLS_DATABASE"], "{call}");
+        }
     }
 
     #[test]
