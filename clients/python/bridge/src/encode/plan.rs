@@ -83,9 +83,11 @@ pub struct CodecHelpers {
     pub(super) fn_encode_not_completed: Py<PyAny>,
     pub(super) fn_decode_graph_outcome_union: Py<PyAny>,
     pub(super) fn_parse_iso_datetime: Py<PyAny>,
+    pub(super) fn_datetime_fromisoformat: Py<PyAny>,
     pub(super) fn_date_fromisoformat: Py<PyAny>,
     pub(super) fn_time_fromisoformat: Py<PyAny>,
     pub(super) fn_is_same_json: Py<PyAny>,
+    pub(super) uuid_build: UuidBuild,
     // Exact `codec_failures` dataclasses
     pub(super) f_type_cannot_cross_wire: Py<PyAny>,
     pub(super) f_number_not_finite: Py<PyAny>,
@@ -179,9 +181,11 @@ impl CodecHelpers {
             fn_encode_not_completed: req("encode_not_completed")?,
             fn_decode_graph_outcome_union: req("decode_graph_outcome_union")?,
             fn_parse_iso_datetime: req("parse_iso_datetime")?,
+            fn_datetime_fromisoformat: req("datetime")?.bind(py).getattr("fromisoformat")?.unbind(),
             fn_date_fromisoformat: req("date_fromisoformat")?,
             fn_time_fromisoformat: req("time_fromisoformat")?,
             fn_is_same_json: req("is_same_json")?,
+            uuid_build: UuidBuild::of(req("UUID")?.bind(py))?,
             f_type_cannot_cross_wire: req("TypeCannotCrossWire")?,
             f_number_not_finite: req("NumberNotFinite")?,
             f_datetime_not_tz: req("DatetimeNotTimezoneAware")?,
@@ -198,6 +202,89 @@ impl CodecHelpers {
             f_value_refused: req("ValueRefused")?,
             f_no_union_branch: req("NoUnionBranch")?,
         })
+    }
+}
+
+/// How the decoder makes a `uuid.UUID` from its 16 bytes.
+pub(super) enum UuidBuild {
+    /// Makes the object and sets its two slots, as the end of `UUID.__init__` does. That
+    /// function is Python code, and it takes most of the time of a UUID.
+    SetSlots {
+        attr_int: Py<PyString>,
+        attr_is_safe: Py<PyString>,
+        /// `SafeUUID.unknown`, which `UUID(int=...)` keeps.
+        is_safe: Py<PyAny>,
+    },
+    /// Calls `UUID(int=...)`: the class of this Python keeps other state than the two slots.
+    CallTheClass,
+}
+
+impl UuidBuild {
+    /// The slots of `uuid.UUID` whose values make a whole object.
+    const SLOTS: [&'static str; 3] = ["int", "is_safe", "__weakref__"];
+
+    /// The way that fits the class `uuid_class` of this Python.
+    fn of(uuid_class: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let py = uuid_class.py();
+        let slots = uuid_class.getattr("__slots__")?.extract::<Vec<String>>();
+        let made_by_object = uuid_class
+            .getattr("__new__")?
+            .is(&py.get_type::<PyAny>().getattr("__new__")?);
+        if !made_by_object || slots.is_err() || slots.is_ok_and(|names| names != Self::SLOTS) {
+            return Ok(Self::CallTheClass);
+        }
+        let zeros = pyo3::types::PyBytes::new(py, &[0; 16]);
+        let sample = uuid_class.call1((py.None(), zeros))?;
+        Ok(Self::SetSlots {
+            attr_int: PyString::intern(py, "int").unbind(),
+            attr_is_safe: PyString::intern(py, "is_safe").unbind(),
+            is_safe: sample.getattr("is_safe")?.unbind(),
+        })
+    }
+
+    /// The `uuid.UUID` of `value`. `uuid_class` is the class that [`Self::of`] read.
+    pub(super) fn uuid(
+        &self,
+        py: Python<'_>,
+        uuid_class: &Py<PyAny>,
+        value: uuid::Uuid,
+    ) -> PyResult<Py<PyAny>> {
+        let Self::SetSlots {
+            attr_int,
+            attr_is_safe,
+            is_safe,
+        } = self
+        else {
+            return Ok(value.into_pyobject(py)?.into_any().unbind());
+        };
+        let number = value.as_u128().into_pyobject(py)?;
+        // SAFETY: `uuid_class` is the class `uuid.UUID`, a type object, and `Self::of` found that it takes
+        // `object.__new__`. The call gives a new owned reference, or null with an exception set.
+        let made = unsafe {
+            Bound::from_owned_ptr_or_err(
+                py,
+                ffi::PyType_GenericNew(
+                    uuid_class.as_ptr().cast(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                ),
+            )
+        }?;
+        for (name, slot) in [
+            (attr_int, number.as_any()),
+            (attr_is_safe, is_safe.bind(py)),
+        ] {
+            // SAFETY: the three pointers are live objects that this function holds, and `name` is a `str`. The
+            // call takes a reference of its own to `slot`. It does not go through `UUID.__setattr__`, which
+            // refuses each write.
+            let refused = unsafe {
+                ffi::PyObject_GenericSetAttr(made.as_ptr(), name.as_ptr(), slot.as_ptr())
+            };
+            if refused != 0 {
+                return Err(PyErr::fetch(py));
+            }
+        }
+        Ok(made.unbind())
     }
 }
 
