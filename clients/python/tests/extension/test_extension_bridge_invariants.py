@@ -47,7 +47,7 @@ async def _ext_echo(attempt: perennial.AsyncAttempt, text: str) -> perennial.Tas
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_WF,
-    deadline=timedelta(minutes=5),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
     retention=perennial.Retention.days(7),
 )
 async def _ext_flow(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[int]:

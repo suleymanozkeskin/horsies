@@ -77,7 +77,7 @@ async def do_step(attempt: AsyncAttempt, input: StepInput) -> TaskResult[str]:
     return Ok(f"{input.step} done")
 
 
-@perennial.durable_function("checkout_flow", version=1, execution=Execution.SHARED, deadline=timedelta(hours=1))
+@perennial.durable_function("checkout_flow", version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(hours=1)))
 async def checkout_flow(ctx: AsyncWorkflowContext, input: OrderInput) -> WorkflowResult[list[str]]:
     done: list[str] = []
     for step in ("reserve", "charge", "notify"):

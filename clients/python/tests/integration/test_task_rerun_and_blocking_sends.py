@@ -59,7 +59,7 @@ async def _double(attempt: perennial.AsyncAttempt, value: int) -> perennial.Task
     'rr_one_step_graph',
     version=1,
     execution=perennial.Execution.SHARED,
-    deadline=timedelta(minutes=30),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=30)),
     retention=perennial.Retention.days(7),
     check_inputs=(1,),
 )

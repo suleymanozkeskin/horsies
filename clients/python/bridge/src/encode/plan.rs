@@ -10,7 +10,7 @@ use std::sync::Arc;
 use pyo3::exceptions::PyValueError;
 use pyo3::ffi;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyString, PyTuple};
+use pyo3::types::{PyDict, PyList, PyString, PyTuple, PyType};
 
 use super::text::preescape_key_prefix;
 
@@ -264,7 +264,7 @@ pub(super) struct DataclassFieldSpec {
 
 /// Compiled dataclass specification.
 pub(super) struct DataclassSpec {
-    pub(super) cls: Py<PyAny>,
+    pub(super) cls: Py<PyType>,
     pub(super) name: String,
     pub(super) fields: Vec<DataclassFieldSpec>,
     /// Indices into `fields` for all `init=True` fields in declaration order.
@@ -818,12 +818,15 @@ fn parse_enum(d: &Bound<'_, PyDict>) -> PyResult<EnumSpec> {
 
 /// Resolve CPython's `tp_traverse` function pointer for a heap-allocated GC
 /// Python class via the `abi3`-safe `PyType_GetSlot` API.
-pub(super) fn resolve_tp_traverse(cls_ptr: *mut ffi::PyTypeObject) -> Option<ffi::traverseproc> {
+pub(super) fn resolve_tp_traverse(cls: &Bound<'_, PyType>) -> Option<ffi::traverseproc> {
+    let cls_ptr = cls.as_type_ptr();
+    // SAFETY: `cls` is a live type object: its type proves it, and the bound holds a reference.
     let flags = unsafe { ffi::PyType_GetFlags(cls_ptr) };
     let required = ffi::Py_TPFLAGS_HEAPTYPE | ffi::Py_TPFLAGS_HAVE_GC;
     if (flags & required) != required {
         return None;
     }
+    // SAFETY: as above; `PyType_GetSlot` reads the slot of any type object.
     let slot = unsafe { ffi::PyType_GetSlot(cls_ptr, ffi::Py_tp_traverse) };
     if slot.is_null() {
         return None;
@@ -833,7 +836,8 @@ pub(super) fn resolve_tp_traverse(cls_ptr: *mut ffi::PyTypeObject) -> Option<ffi
 }
 
 fn parse_dataclass(py: Python<'_>, d: &Bound<'_, PyDict>) -> PyResult<DataclassSpec> {
-    let cls = req_any(d, "cls")?.unbind();
+    // A `TypeError` for an object that is not a class: the slots of a type are read from it below.
+    let cls = req_any(d, "cls")?.cast_into::<PyType>()?;
     let name = req_str(d, "name")?;
     let slots_only = req_bool(d, "slots_only")?;
     let has_any_slots = req_bool(d, "has_any_slots")?;
@@ -842,7 +846,7 @@ fn parse_dataclass(py: Python<'_>, d: &Bound<'_, PyDict>) -> PyResult<DataclassS
     let has_custom_validation = req_bool(d, "has_custom_validation")?;
     let all_init_positional = req_bool(d, "all_init_positional")?;
     let tp_traverse = if !slots_only && plain_dict_access && !has_any_slots {
-        resolve_tp_traverse(cls.as_ptr().cast::<ffi::PyTypeObject>())
+        resolve_tp_traverse(&cls)
     } else {
         None
     };
@@ -896,7 +900,7 @@ fn parse_dataclass(py: Python<'_>, d: &Bound<'_, PyDict>) -> PyResult<DataclassS
     }
     let kw_names_tuple = PyTuple::new(py, kw_names.iter().map(|s| s.bind(py)))?.unbind();
     Ok(DataclassSpec {
-        cls,
+        cls: cls.unbind(),
         name,
         fields,
         init_indices,

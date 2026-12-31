@@ -86,7 +86,7 @@ def program() -> Program:
     mode = Mode.SHARED_ASYNC
     step = gated_task('win_step', GATE_PREFIX, mode)
 
-    @perennial.durable_function('win_child', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('win_child', version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def child(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         match await ctx.run_step(step, value):
             case perennial.Completed(done):
@@ -103,7 +103,7 @@ def program() -> Program:
                 return None
 
     @perennial.durable_function(
-        'win_child_vs_signal', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE, signals=(Nudge,)
+        'win_child_vs_signal', version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Nudge,)
     )
     async def child_vs_signal(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[WindowOut]:
         pending = await ctx.start_child(child, value, when_parent_ends=perennial.ChildAtParentEnd.CANCEL)
@@ -118,7 +118,7 @@ def program() -> Program:
                 return perennial.Ok(TIMED_OUT)
 
     @perennial.durable_function(
-        'win_step_vs_signal', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE, signals=(Nudge,)
+        'win_step_vs_signal', version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Nudge,)
     )
     async def step_vs_signal(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[WindowOut]:
         pending = await ctx.start_step(step, value)
@@ -133,7 +133,7 @@ def program() -> Program:
                 return perennial.Ok(TIMED_OUT)
 
     @perennial.durable_function(
-        'win_all_vs_signal', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE, signals=(Nudge,)
+        'win_all_vs_signal', version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Nudge,)
     )
     async def all_vs_signal(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[WindowOut]:
         pending = await ctx.start_step(step, value)
@@ -146,7 +146,7 @@ def program() -> Program:
                 return perennial.Ok(TIMED_OUT)
 
     @perennial.durable_function(
-        'win_timer_vs_signal', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE, signals=(Nudge,)
+        'win_timer_vs_signal', version=1, execution=mode.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Nudge,)
     )
     async def timer_vs_signal(ctx: perennial.AsyncWorkflowContext, value: TimerIn) -> perennial.WorkflowResult[WindowOut]:
         match await ctx.wait(Nudge.arrival(), until=timedelta(milliseconds=value.timeout_ms)):

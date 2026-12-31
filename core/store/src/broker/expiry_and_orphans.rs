@@ -1354,6 +1354,7 @@ mod tests {
         use crate::broker::claims::{
             claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
         };
+        use crate::test_support::registries::registration_of;
         use perennial_core_model::core::task::execution::ExecutionMode;
         let queue_id = fx.ids.queues["default"];
         let route_id: i32 = sql::query_scalar(
@@ -1368,7 +1369,7 @@ mod tests {
             &fx.core,
             StatementLog::Off,
             &ClaimAttemptsRequest {
-                worker_id: fx.ids.worker_id,
+                registration: registration_of(&fx.core, fx.ids.worker_id).await,
                 routes: vec![ClaimRouteInput {
                     route_id,
                     queue_id,

@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use super::*;
 use crate::broker::claims::take_sql::CLAIM_ATTEMPTS_SIMPLE;
+use crate::broker::registries::WorkerRegistration;
 use crate::test_support::queue_plans::{fill_attempt_queue, PLANNERS};
 use perennial_core_db::db::KEPT_SESSION_SETUP_SQL;
 
@@ -111,10 +112,15 @@ fn queue_rows_read(node: &Value) -> f64 {
         .sum::<f64>()
 }
 
-/// The values of the claim of [`TAKEN`] entries by `worker_id` from the ten routes. Each
-/// route has a queue of its own. Every queue and the cluster have a limit with one place
+/// The values of the claim of [`TAKEN`] entries by the worker of `registration` from the ten
+/// routes. Each route has a queue of its own. Every queue and the cluster have a limit with one place
 /// for each entry; the places of queue `9001 + n` are on stripe `n`.
-pub(super) fn claim_values(worker_id: i32) -> String {
+pub(super) fn claim_values(registration: WorkerRegistration) -> String {
+    let WorkerRegistration {
+        worker_id,
+        booted_at,
+    } = registration;
+    let booted_at = booted_at.to_rfc3339();
     let list = |values: &mut dyn Iterator<Item = usize>| {
         let values: Vec<String> = values.map(|value| value.to_string()).collect();
         format!("'{{{}}}'", values.join(","))
@@ -128,7 +134,7 @@ pub(super) fn claim_values(worker_id: i32) -> String {
     format!(
         "{routes}, {routes}, {priorities}, '{{}}', {TAKEN}, {worker_id}, 60000000, {routes}, \
          {firsts}, {queue_stripes}, {counts}, {cluster_stripes}, '{{}}', '{{}}', NULL, false, \
-         '{{}}'"
+         '{{}}', '{booted_at}'"
     )
 }
 
@@ -145,7 +151,7 @@ async fn plan_of_a_claim(
             "BEGIN; SET LOCAL session_replication_role = replica; {statistics}; \
              {planner}; \
              PREPARE claim (int4[], int2[], int2[], int4[], int4, int4, int8, int2[], int4[], \
-                            int2[], int4[], int2[], int2[], int2[], int2, bool, uuid[]) AS {claim}"
+                            int2[], int4[], int2[], int2[], int2[], int2, bool, uuid[], timestamptz) AS {claim}"
         ))
         .await
         .expect("prepare the claim");
@@ -190,7 +196,7 @@ async fn a_claim_works_in_proportion_to_what_it_takes_in_every_state_of_the_stat
         .batch_execute(KEPT_SESSION_SETUP_SQL)
         .await
         .expect("the session settings of the core");
-    let values = claim_values(fx.ids.worker_id);
+    let values = claim_values(registration_of(&fx.core, fx.ids.worker_id).await);
     let mut failures = Vec::new();
     let mut lookups = Vec::new();
     let [as_the_core, nested_loops_alone] = PLANNERS;

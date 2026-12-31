@@ -13,6 +13,7 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type ExecutionKind,
+  RunDeadline,
   type Schema,
   type Signature,
   type TaskDefinition,
@@ -129,7 +130,7 @@ export function program(mode: Mode): Program {
     input: h.object({ label: h.string(), level: h.int() }),
     output: h.object({ level: h.int(), deepest: h.int() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -198,7 +199,7 @@ export function program(mode: Mode): Program {
       input: signature.input,
       output: doneSchema,
       execution,
-      deadline: WORKFLOW_DEADLINE,
+      deadline: RunDeadline.after(WORKFLOW_DEADLINE),
       retention: RETENTION,
       ...(hookTarget === undefined ? {} : { endHooks: [EndHook.workflow(hookTarget)] }),
     });

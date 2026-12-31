@@ -101,6 +101,7 @@ use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfi
 use perennial_core_store::history::reads::detail::DecodedValue;
 use perennial_core_store::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use perennial_core_store::test_support::partitions::{covered_task_range, covered_workflow_range};
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::test_support::TestDatabase;
 
 /// The stored options of a shared async task that times out after one
@@ -2167,7 +2168,7 @@ async fn begin_the_retry_on_a_worker_that_is_lost(
     let worker_id = register_lost_worker(database).await;
     make_the_retry_due(database, run).await;
     let request = ClaimAttemptsRequest {
-        worker_id,
+        registration: registration_of(pool, worker_id).await,
         routes: vec![attempt_route_of(database, run).await],
         limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         lease: LOST_WORKER_CLAIM_LEASE,
@@ -2510,7 +2511,7 @@ async fn begin_the_wake_up_on_a_worker_that_is_lost(
 ) {
     let worker_id = register_lost_worker(database).await;
     let request = ClaimWakeUpsRequest {
-        worker_id,
+        registration: registration_of(pool, worker_id).await,
         routes: vec![wake_up_route_of(database, run).await],
         limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),

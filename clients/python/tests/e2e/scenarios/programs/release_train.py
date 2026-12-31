@@ -303,44 +303,44 @@ def program(mode: Mode) -> Program:
 
     check = (BuildIn(name='check'),)
 
-    @perennial.graph('cmp08_build_ok', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check)
+    @perennial.graph('cmp08_build_ok', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=check)
     def build_ok(g: perennial.GraphBuilder, value: BuildIn) -> perennial.GraphEnd[Built]:
         work = g.task('work', build_task, value)
         return g.end(output=work, completes_when=perennial.AllOf(work))
 
     @perennial.graph(
-        'cmp08_build_hold', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check, signals=(Go,)
+        'cmp08_build_hold', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=check, signals=(Go,)
     )
     def build_hold(g: perennial.GraphBuilder, value: BuildIn) -> perennial.GraphEnd[Built]:
         hold = g.signal_wait('hold', Go, until=HOLD_WINDOW)
         work = g.task('work', build_task, value, waits_for=perennial.AllOf(hold))
         return g.end(output=work, completes_when=perennial.AllOf(work))
 
-    @perennial.graph('cmp08_build_fail', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check)
+    @perennial.graph('cmp08_build_fail', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=check)
     def build_fail(g: perennial.GraphBuilder, value: BuildIn) -> perennial.GraphEnd[Built]:
         broken = g.task('broken', break_task, value)
         seal = g.task('seal', build_task, value, waits_for=perennial.AllOf(broken))
         return g.end(output=seal, completes_when=perennial.AllOf(seal))
 
-    @perennial.graph('cmp08_inner_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check)
+    @perennial.graph('cmp08_inner_graph', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=check)
     def inner_graph(g: perennial.GraphBuilder, value: BuildIn) -> perennial.GraphEnd[Built]:
         broken = g.task('broken', inner_break_task, value)
         seal = g.task('seal', build_task, value, waits_for=perennial.AllOf(broken))
         return g.end(output=seal, completes_when=perennial.AllOf(seal))
 
-    @perennial.graph('cmp08_deep_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check)
+    @perennial.graph('cmp08_deep_graph', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=check)
     def deep_graph(g: perennial.GraphBuilder, value: BuildIn) -> perennial.GraphEnd[Built]:
         inner = g.child('inner', inner_graph, BuildIn(name=f'{value.name}-inner'))
         return g.end(output=inner, completes_when=perennial.AllOf(inner))
 
     @perennial.graph(
-        'cmp08_docs_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=(DocsIn(train_id='check'),)
+        'cmp08_docs_graph', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=(DocsIn(train_id='check'),)
     )
     def docs_graph(g: perennial.GraphBuilder, value: DocsIn) -> perennial.GraphEnd[Built]:
         work = g.task('work', docs_task, value)
         return g.end(output=work, completes_when=perennial.AllOf(work))
 
-    @perennial.durable_function('cmp08_run_test', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('cmp08_run_test', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def run_test(ctx: perennial.AsyncWorkflowContext, value: TestIn) -> perennial.WorkflowResult[Tested, SuiteFailed]:
         match value.name:
             case 'x':
@@ -358,7 +358,7 @@ def program(mode: Mode) -> Program:
             case _:
                 return perennial.Err(SuiteFailed(name=value.name))
 
-    @perennial.durable_function('cmp08_announce_docs', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('cmp08_announce_docs', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def announce_docs(ctx: perennial.AsyncWorkflowContext, value: DocsIn) -> perennial.WorkflowResult[Built]:
         match await ctx.run_step(announce_task, value):
             case perennial.Completed(done):
@@ -367,7 +367,7 @@ def program(mode: Mode) -> Program:
                 return failure
 
     @perennial.graph(
-        'cmp08_any_probe', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=(Train(train_id='check'),)
+        'cmp08_any_probe', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), check_inputs=(Train(train_id='check'),)
     )
     def any_probe(g: perennial.GraphBuilder, value: Train) -> perennial.GraphEnd[Note]:
         fast = g.child('fast', build_ok, BuildIn(name='fast'))
@@ -380,7 +380,7 @@ def program(mode: Mode) -> Program:
         return g.end(output=first, completes_when=perennial.AllOf(first, held.ended()))
 
     @perennial.graph(
-        'cmp08_release_train', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'cmp08_release_train', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(Train(train_id='check'),),
     )
     def release_train(g: perennial.GraphBuilder, value: Train) -> perennial.GraphEnd[QuorumValue]:

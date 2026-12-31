@@ -356,6 +356,8 @@ async def sleep_or_stop(attempt: AsyncAttempt, length: timedelta) -> StopRequest
 
 A cancel undoes no work of the body, and a cancelled attempt is not retried. The task run of a workflow step is refused with `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`: command the workflow run instead.
 
+A cancel of an id that names no run gives the reason of the absence, as a read does. `RUN_NOT_FOUND_MAY_STILL_COMMIT`: the id window is still open, and a transaction of a caller can still commit the run, so cancel again later. `RUN_NOT_FOUND`: the window is closed, and the run never committed. `RUN_DROPPED_BY_RETENTION` and `RUN_DROPPED_OUTSIDE_RETENTION`: the run is gone.
+
 ## Rerun a Run
 
 `app.rerun(run, reason=)` makes a new run from the input of a run that failed, was cancelled or passed its deadline. The source run does not change. The new run has the origin `RerunOf`.

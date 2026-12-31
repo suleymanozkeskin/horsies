@@ -2882,7 +2882,7 @@ fn extract_untyped_dataclass_fields(
     let plain_getattro = unsafe { ffi::PyType_GetSlot(cls_ptr, ffi::Py_tp_getattro) as usize }
         == helpers.obj_tp_getattro;
     let inline_tp_traverse = if !has_any_slots && !has_field_descriptor && plain_getattro {
-        resolve_tp_traverse(cls_ptr)
+        resolve_tp_traverse(&cls)
     } else {
         None
     };

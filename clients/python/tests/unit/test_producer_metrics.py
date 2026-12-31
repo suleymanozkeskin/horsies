@@ -69,7 +69,7 @@ def _make_defs() -> tuple[perennial.Task[int, int, Never], perennial.DurableFunc
         version=1,
         execution=Execution.SHARED,
         queue=q,
-        deadline=timedelta(minutes=5),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=5)),
         retention=Retention.days(1),
     )
     async def order(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:

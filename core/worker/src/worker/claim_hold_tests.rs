@@ -76,6 +76,7 @@ use perennial_core_store::broker::pools::{
 use perennial_core_store::broker::terminalization::EndBatchOptions;
 use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use perennial_core_store::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::test_support::sql;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_store::workflow_engine::graph_runtime::{
@@ -112,13 +113,13 @@ fn default_route(fx: &TaskSendFixture) -> ClaimRouteInput {
 /// A coordinator of the fixture's worker for `plain_task` on the
 /// [`default_route`], whose main pool is `main_pool`, for an app with no value
 /// codec.
-fn coordinator_on(fx: &TaskSendFixture, main_pool: CorePool) -> WorkerCoordinator {
-    coordinator_of(fx, main_pool, None, test_held_ends())
+async fn coordinator_on(fx: &TaskSendFixture, main_pool: CorePool) -> WorkerCoordinator {
+    coordinator_of(fx, main_pool, None, test_held_ends()).await
 }
 
 /// [`coordinator_on`] for an app whose value codec is `codec`, with the held end store
 /// `held_ends`, which has the telemetry of the worker.
-fn coordinator_of(
+async fn coordinator_of(
     fx: &TaskSendFixture,
     main_pool: CorePool,
     codec: Option<Arc<dyn ValueCodec>>,
@@ -132,7 +133,7 @@ fn coordinator_of(
         open_pools_for_test_url(fx.pool.url()),
         AppOutboxRelays::none(),
         WorkerCoordinatorConfig {
-            worker_id: fx.ids.worker_id,
+            registration: registration_of(&fx.core, fx.ids.worker_id).await,
             routes: vec![default_route(fx)],
             isolated_routes: HashMap::new(),
             registered_bodies: RegisteredTaskBodies::from_ids([(
@@ -158,8 +159,8 @@ fn coordinator_of(
 }
 
 /// The coordinator of [`coordinator_on`] with its own pool to the database.
-fn direct_coordinator(fx: &TaskSendFixture) -> WorkerCoordinator {
-    coordinator_on(fx, session_core_pool_for_test_url(fx.pool.url(), 2))
+async fn direct_coordinator(fx: &TaskSendFixture) -> WorkerCoordinator {
+    coordinator_on(fx, session_core_pool_for_test_url(fx.pool.url(), 2)).await
 }
 
 /// Sends one task `task_name` of `class`; returns its run.
@@ -245,7 +246,7 @@ async fn a_claim_turn_whose_begin_loses_its_reply_begins_the_same_attempt_again(
     let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
     let url = proxy.proxy_url_for(fx.pool.url());
-    let coordinator = coordinator_on(&fx, session_core_pool_for_test_url(&url, 1));
+    let coordinator = coordinator_on(&fx, session_core_pool_for_test_url(&url, 1)).await;
     let run = sent(&fx.core, "plain_task", fx.period_14d_class).await;
     proxy.arm(WireFaultRule::ResetOnNextReplyContaining(ONE_BEGUN));
 
@@ -287,7 +288,7 @@ fn assert_only_the_refused_is_given_back(turn: &WorkerClaimTurn, good: Uuid, ref
 async fn a_run_whose_row_cannot_be_read_does_not_hold_back_the_tasks_claimed_with_it() {
     let fx = TaskSendFixture::new().await;
     let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
-    let coordinator = direct_coordinator(&fx);
+    let coordinator = direct_coordinator(&fx).await;
     let unreadable = sent(&fx.core, "plain_task", fx.period_14d_class).await;
     let good = sent(&fx.core, "plain_task", fx.period_14d_class).await;
     // allow a rerun epoch outside its CHECK
@@ -349,7 +350,7 @@ async fn refuse_the_begin_of(client: &tokio_postgres::Client, run: Uuid, sqlstat
 async fn an_attempt_whose_begin_is_refused_does_not_hold_back_the_tasks_claimed_with_it() {
     let fx = TaskSendFixture::new().await;
     let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
-    let coordinator = direct_coordinator(&fx);
+    let coordinator = direct_coordinator(&fx).await;
     let refused = sent(&fx.core, "plain_task", fx.period_14d_class).await;
     let good = sent(&fx.core, "plain_task", fx.period_14d_class).await;
     refuse_the_begin_of(&client, refused, "42501").await;
@@ -374,7 +375,7 @@ async fn a_claim_pass_sends_no_more_release_after_a_failure_that_may_clear() {
         let _run = sent(&fx.core, "plain_task", fx.period_14d_class).await;
     }
     let request = ClaimAttemptsRequest {
-        worker_id: fx.ids.worker_id,
+        registration: registration_of(&pool, fx.ids.worker_id).await,
         routes: vec![default_route(&fx)],
         limit: ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
@@ -420,7 +421,7 @@ async fn a_release_of_a_claim_that_did_not_begin_counts_once_with_its_reason() {
     let fx = TaskSendFixture::new().await;
     let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let run = sent(&fx.core, "plain_task", fx.period_14d_class).await;
-    let coordinator = direct_coordinator(&fx);
+    let coordinator = direct_coordinator(&fx).await;
     refuse_the_begin_of(&client, run, "42501").await;
     let turn = claim_turn(&coordinator, BeginRoom::unbounded()).await;
     let [unbegun] = turn.unbegun.as_slice() else {
@@ -456,7 +457,7 @@ async fn a_release_of_a_claim_that_did_not_begin_counts_once_with_its_reason() {
 /// holds them before their begin.
 async fn claimed_of(h: &GraphTestHarness, held_claims: &HeldClaims) -> Vec<ClaimedAheadAttempt> {
     let request = ClaimAttemptsRequest {
-        worker_id: h.ids.worker_id,
+        registration: registration_of(&h.pool, h.ids.worker_id).await,
         routes: h.all_attempt_routes(),
         limit: ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
@@ -713,7 +714,8 @@ async fn a_confirmation_whose_begin_is_refused_is_not_sent_again_and_counts_noth
                 HELD_ENDS_BYTE_BOUND,
                 watched.telemetry.clone(),
             ),
-        );
+        )
+        .await;
         let run = sent(&fx.core, "plain_task", fx.period_14d_class).await;
         let confirmation = claimed_confirmation(&coordinator, run).await;
         refuse_the_begin_of(&client, run, sqlstate).await;
@@ -754,7 +756,7 @@ async fn a_confirmation_whose_begin_loses_its_reply_begins_on_its_fresh_child() 
     let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
     let url = proxy.proxy_url_for(fx.pool.url());
-    let coordinator = coordinator_on(&fx, session_core_pool_for_test_url(&url, 1));
+    let coordinator = coordinator_on(&fx, session_core_pool_for_test_url(&url, 1)).await;
     let run = sent(&fx.core, "plain_task", fx.period_14d_class).await;
     let confirmation = claimed_confirmation(&coordinator, run).await;
     proxy.arm(WireFaultRule::ResetOnNextReplyContaining(ONE_BEGUN));
@@ -780,7 +782,7 @@ async fn a_claim_skips_the_run_of_an_attempt_that_the_worker_holds_for_a_seat() 
     let no_free_seat = BeginRoom::for_direct_modes(0, 0, 0);
     let fx = TaskSendFixture::new().await;
     let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
-    let coordinator = direct_coordinator(&fx);
+    let coordinator = direct_coordinator(&fx).await;
     let run = sent(&fx.core, "plain_task", fx.period_14d_class).await;
     let held = claim_turn(&coordinator, no_free_seat).await;
     assert_eq!(runs_of(&held.claimed_ahead), vec![run]);
@@ -850,7 +852,8 @@ async fn an_end_before_launch_that_waits_for_a_lock_holds_back_no_task_claimed_w
         session_core_pool_for_test_url(fx.pool.url(), 2),
         Some(Arc::new(ErasedKeyCodec)),
         test_held_ends(),
-    );
+    )
+    .await;
     let encoding = PrepareSendConfig::default().with_codec(&ErasedKeyCodec);
     let erased = sent_with(&fx.core, "plain_task", class, &encoding).await;
     let readable = sent(&fx.core, "plain_task", class).await;
@@ -935,7 +938,7 @@ async fn registered_code_as(fx: &TaskSendFixture, error_code_id: i32, code: Buil
 async fn a_begun_attempt_that_the_worker_lost_sight_of_ends_as_lost_after_the_death_span() {
     let fx = TaskSendFixture::new().await;
     registered_code(&fx, BuiltInCode::AttemptLostWithWorker).await;
-    let coordinator = direct_coordinator(&fx);
+    let coordinator = direct_coordinator(&fx).await;
     let run = sent(&fx.core, "plain_task", fx.period_14d_class).await;
     let turn = claim_turn(&coordinator, BeginRoom::unbounded()).await;
     assert_eq!(dispatched(&turn), vec![run]);

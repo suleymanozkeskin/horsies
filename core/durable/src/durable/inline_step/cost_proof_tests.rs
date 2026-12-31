@@ -120,6 +120,7 @@ use perennial_core_store::test_support::queue_plans::{
     assert_no_whole_read_of_a_leaf_of_the_run, logged_texts_of, plan_in_a_core_session,
     relations_of,
 };
+use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::test_support::LogCapture;
 use perennial_core_store::workflow_engine::change_waiters::confirm::{
     confirm_unchanged_targets_on, WaitedFact,
@@ -1521,7 +1522,7 @@ mod proof_2_lock_order {
             &fx.pool,
             StatementLog::Off,
             &ClaimAttemptsRequest {
-                worker_id: fx.ids.worker_id,
+                registration: registration_of(&fx.pool, fx.ids.worker_id).await,
                 routes: vec![ClaimRouteInput {
                     route_id: fx.task_route_id,
                     queue_id: fx.queue_id,

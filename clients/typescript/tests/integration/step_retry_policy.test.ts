@@ -7,6 +7,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunDeadline,
   TestRuntime,
   defineDatabaseStepTask,
   defineDurableFunction,
@@ -58,7 +59,7 @@ describe("the retry policy of an inline step and of a database step", () => {
         input: h.object({ key: h.string() }),
         output: h.object({ inline: h.string(), database: h.string() }),
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
         otherTargets: [inlineTask, databaseStep],
       });

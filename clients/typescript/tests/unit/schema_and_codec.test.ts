@@ -12,6 +12,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunDeadline,
 } from "../../perennial/src/index.ts";
 import {
   checkSchemaBytes,
@@ -242,7 +243,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       output: h.object({ receiptId: h.string() }),
       errors: [Declined] as const,
     execution: "SHARED_ASYNC", queue: queue,
-    deadline: Duration.minutes(10),
+    deadline: RunDeadline.after(Duration.minutes(10)),
     retention: Retention.days(7),
   });
 
@@ -696,7 +697,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       input: h.none(),
       output: h.json(),
       execution: "SHARED_ASYNC", queue: queue,
-      deadline: null,
+      deadline: RunDeadline.NO_DEADLINE,
     });
 
     const outcome = fromWireJsonValue(h.nodeOutcome(anyJson), { kind: "ok", value: null });
@@ -790,7 +791,7 @@ describe("the unmet end join of a failed child graph, as the core writes it", ()
         output: h.int(),
         execution: "SHARED_ASYNC",
         queue: Queue("default", { priority: 1 }),
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(1),
       }),
     );

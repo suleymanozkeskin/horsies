@@ -1123,7 +1123,7 @@ export function serializeDefinitions(
         execution_mode: durDef._execution._mode,
         run_limit: serializeRunLimitBinding(durDef._runLimit),
         retention: durDef._retention !== undefined ? serializeRetention(durDef._retention) : null,
-        run_deadline_us: durDef._deadline !== null ? declaredMicros(durDef._deadline, "deadline") : null,
+        run_deadline_us: durDef._deadline._length !== null ? declaredMicros(durDef._deadline._length, "deadline") : null,
         body: {
           kind: "DURABLE_FUNCTION",
           max_steps_per_segment: durDef._maxStepsPerSegment,
@@ -1328,7 +1328,7 @@ export function serializeDefinitions(
         execution_mode: graphDef._execution._mode,
         run_limit: serializeRunLimitBinding(graphDef._runLimit),
         retention: graphDef._retention !== undefined ? serializeRetention(graphDef._retention) : null,
-        run_deadline_us: graphDef._deadline !== null ? declaredMicros(graphDef._deadline, "deadline") : null,
+        run_deadline_us: graphDef._deadline._length !== null ? declaredMicros(graphDef._deadline._length, "deadline") : null,
         body: { kind: "GRAPH", check_input_count: checkInputCountOf(impl) },
         run_hooks: graphDef._endHooks.map(serializeHookTarget),
         step_definitions: dedupeTargets(graphStepTargets),

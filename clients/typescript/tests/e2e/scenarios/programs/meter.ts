@@ -23,6 +23,7 @@ import {
   ok,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type TaskDefinition,
 } from "../../../../perennial/src/index.ts";
 
@@ -178,7 +179,7 @@ export function program(mode: Mode, greedyLimit: number = GREEDY_SEGMENT_STEPS):
     input: h.object({ customer: h.string(), billed: h.int(), cents: h.int(), stepsLeft: h.array(h.int()) }),
     output: h.object({ customer: h.string(), usages: h.int(), cents: h.int(), stepsLeft: h.array(h.int()) }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Usage],
   });
@@ -189,7 +190,7 @@ export function program(mode: Mode, greedyLimit: number = GREEDY_SEGMENT_STEPS):
     input: h.object({ customer: h.string(), billed: h.int(), cents: h.int(), stepsLeft: h.array(h.int()) }),
     output: h.object({ customer: h.string(), usages: h.int(), cents: h.int(), stepsLeft: h.array(h.int()) }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     signals: [Usage],
     maxStepsPerSegment: V1_SEGMENT_STEPS,
@@ -201,7 +202,7 @@ export function program(mode: Mode, greedyLimit: number = GREEDY_SEGMENT_STEPS):
     input: h.object({ name: h.string() }),
     output: h.object({ steps: h.int() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
     maxStepsPerSegment: greedyLimit,
   });
@@ -212,7 +213,7 @@ export function program(mode: Mode, greedyLimit: number = GREEDY_SEGMENT_STEPS):
     input: h.object({ name: h.string() }),
     output: h.object({ leftAtStart: h.int() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

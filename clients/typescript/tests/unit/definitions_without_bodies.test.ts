@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { AllOf, check, Definitions, defineDatabaseStepTask, defineDurableFunction, defineGraph, defineTask, Duration, h, Perennial, implement, ok } from "../../perennial/src/index.ts";
+import { AllOf, check, Definitions, defineDatabaseStepTask, defineDurableFunction, defineGraph, defineTask, Duration, h, Perennial, implement, ok, RunDeadline } from "../../perennial/src/index.ts";
 
 const greet = defineTask({
   name: "greet",
@@ -44,9 +44,9 @@ test("an app with a worker refuses a definition with no body, and takes its impl
 
 const writeAudit = defineDatabaseStepTask({ name: "write_audit", input: h.string(), output: h.string(), timeout: Duration.seconds(5) });
 
-const flow = defineDurableFunction({ name: "flow", version: 1, input: h.string(), output: h.string(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
+const flow = defineDurableFunction({ name: "flow", version: 1, input: h.string(), output: h.string(), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(5)) });
 
-const fan = defineGraph({ name: "fan", version: 1, input: h.string(), output: h.string(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
+const fan = defineGraph({ name: "fan", version: 1, input: h.string(), output: h.string(), execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.minutes(5)) });
 
 const BARE_KINDS = {
   "a database step task": Definitions({ tasks: [writeAudit] }),
