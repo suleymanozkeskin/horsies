@@ -98,18 +98,31 @@ and there is no migration contract between pre-1.0 versions.
   before 1,000 transactions, and does not read the groups that it has moved,
   also when no vacuum runs. On PostgreSQL 18.7, a pass that moves 100,000 groups
   of one event takes 0.4 to 0.6 s.
-- **The health check `FEED_SEQUENCER_LAG` also fails when the sequencer is too
-  slow.** It fails when an event group has waited for 10 seconds or longer. Before,
-  it failed only when the same group stayed the oldest for that time, so a
-  sequencer that moved groups more slowly than they were written passed. The
-  gauge `perennial.feed.sequencer.stalled_for` follows the same rule: the time
-  that an event group has waited at least.
+- **Breaking: the health check `FEED_SEQUENCER_LAG` also fails when the
+  sequencer is too slow.** It fails when an event group has waited for 10
+  seconds or longer. Before, it failed only when the same group stayed the oldest
+  for that time, so a sequencer that moved groups more slowly than they were
+  written passed. A health read of `FEED_SEQUENCER_LAG` that passed with 0.9.0
+  can fail now, and the shipped alert `PerennialFeedSequencerStalled` changes in
+  the same way through its gauge: the new rule reports a fault that 0.9.0 hid.
+- **Breaking: the gauge `perennial.feed.sequencer.stalled_for` is the time that
+  an event group has waited at least.** In 0.9.0 it was the time since the
+  oldest pending group last changed, so it stayed near 0 while a slow sequencer
+  still moved groups. The shipped alert `PerennialFeedSequencerStalled` (the
+  gauge above 60 s for 1 minute), and an alert or a dashboard of your own on the
+  gauge, now also fire when the sequencer moves groups more slowly than they are
+  written: the new meaning reports a fault that 0.9.0 hid.
 - **Breaking: `Cluster(stored_value_limit_bytes=n)` is now
   `Cluster(stored_value_limit=StoredValueLimit.at_most_bytes(n))`.** TypeScript:
   `storedValueLimitBytes: n` is now
   `storedValueLimit: StoredValueLimit.atMostBytes(n)`. Rust:
   `.stored_value_limit_bytes(n)` is now
   `.stored_value_limit(StoredValueLimit::AtMostBytes(n))`.
+- **Breaking: behind a transaction pooler, `SET LOCAL synchronous_commit = off` in
+  the body of a database step no longer makes the commit of that step
+  asynchronous.** The commit takes the value of the server, as on a direct
+  connection. For an asynchronous commit, write in a transaction of your own,
+  outside the step.
 - **Breaking: `OutputLimit.at_most(n)` is now `OutputLimit.at_most_bytes(n)`**
   (TypeScript: `atMostBytes`, Rust: `AtMostBytes`). A limit in a unit names its
   unit. A limit of a count, such as `Cap.at_most(n)`, keeps its name.
@@ -198,6 +211,27 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- A connection error or a log line could show a part of a database password that
+  held an `@` or a `/` without its percent-encoding. The masked text now hides
+  the whole password in every form of a connection text. Such a URL is still
+  wrong: write `%40` and `%2F`.
+- **Behind a transaction pooler, a session setting of a database step no longer
+  reaches a later statement of Perennial.** A body that ran
+  `SET synchronous_commit = off` left the value on the shared server session. The
+  begin of another attempt on that session then did not wait for its flush, and a
+  crash of the server in the next moment could start a second body beside the
+  first one. The step now resets the settings that a later statement relies on:
+  the user and the role, `synchronous_commit`, `client_min_messages`,
+  `default_transaction_isolation`, `default_transaction_read_only`,
+  `statement_timeout`, `lock_timeout` and `session_replication_role`. It sends no
+  message more.
+- **A graph run with large inputs no longer stops for ever.** The inputs of the
+  steps that one wake-up starts, and those of a graph build, went to the database in
+  one message. PostgreSQL refuses a message above 1 GiB, for example 64 inputs of
+  17 MiB, and each next wake-up met the same steps again. The inputs now go in parts
+  of at most 8 MiB, or one larger input alone. With the default limit of
+  a stored value, 8 MiB, only the build of a graph with 128 or more inputs of that
+  size met this.
 - **Many short bodies that start together are no longer one block of the event
   loop.** A shared async child started all waiting bodies in one turn of its loop.
   When their times together passed 5 seconds, the worker counted the loop as

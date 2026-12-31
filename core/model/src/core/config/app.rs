@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::app_databases::AppDatabases;
 use super::broker::{PostgresConfig, PostgresConfigError};
+use super::connection_text_mask::mask_database_url;
 use super::no_member_after_the_tag;
 use super::payload::PayloadPolicy;
 use super::queue::{Cap, CapError, CustomQueueConfig, QueueMode, DEFAULT_QUEUE_NAME};
@@ -649,39 +650,6 @@ impl AppConfig {
     }
 }
 
-/// Mask the password in a PostgreSQL database URL for secure logging.
-///
-/// Replaces the password portion of `user:pass@host` with `***`.
-/// If the URL cannot be parsed, returns the original URL.
-/// Uses the **last** `@` as the credentials/host separator to handle
-/// passwords that contain literal `@` characters.
-///
-/// Mirrors Python's `AppConfig._mask_database_url()`.
-pub fn mask_database_url(url: &str) -> String {
-    // Find the `://` separator first.
-    let Some(scheme_end) = url.find("://") else {
-        return url.to_owned();
-    };
-    let after_scheme = &url[scheme_end + 3..];
-
-    // Use the LAST `@` as the separator (handles `@` in passwords).
-    let Some(at_pos) = after_scheme.rfind('@') else {
-        return url.to_owned(); // No credentials
-    };
-
-    let userinfo = &after_scheme[..at_pos];
-
-    // Find the first `:` in userinfo that separates username from password.
-    let Some(colon_pos) = userinfo.find(':') else {
-        return url.to_owned(); // No password
-    };
-
-    let username = &userinfo[..colon_pos];
-    let host_and_rest = &after_scheme[at_pos..]; // includes the '@'
-
-    format!("{}://{}:***{}", &url[..scheme_end], username, host_and_rest,)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -992,33 +960,6 @@ mod tests {
             "expected priority validation error, got: {:?}",
             errors,
         );
-    }
-
-    // --- mask_database_url tests ---
-
-    #[test]
-    fn mask_url_with_password() {
-        let masked = mask_database_url("postgresql://user:secret@localhost/db");
-        assert_eq!(masked, "postgresql://user:***@localhost/db");
-    }
-
-    #[test]
-    fn mask_url_without_password() {
-        let masked = mask_database_url("postgresql://localhost/db");
-        assert_eq!(masked, "postgresql://localhost/db");
-    }
-
-    #[test]
-    fn mask_url_with_complex_password() {
-        let masked = mask_database_url("postgresql://admin:p@ss:w0rd@db.host.com:5432/mydb");
-        // Uses last @ as separator, masks everything between first : and last @.
-        assert_eq!(masked, "postgresql://admin:***@db.host.com:5432/mydb");
-    }
-
-    #[test]
-    fn mask_url_no_scheme() {
-        let masked = mask_database_url("not-a-url");
-        assert_eq!(masked, "not-a-url");
     }
 
     // --- format_for_logging tests ---

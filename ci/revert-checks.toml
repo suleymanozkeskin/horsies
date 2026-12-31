@@ -3019,9 +3019,18 @@ timeout_minutes = 45
 [[check]]
 id = "a-lost-statement-name-puts-its-pool-in-doubt"
 file = "core/db/src/db/pool.rs"
-find = "                self.pooled().names.doubt();"
+find = "        self.pooled().names.doubt();"
 replace = ""
 command = 'cargo test -p perennial-core-db --lib -- db::pool::session_names_tests::a_lost_statement_closes_the_connections_of_the_pool_and_a_check_lets_it_go_on --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-shared-session-loses-the-commit-setting-of-a-body"
+file = "core/durable/src/durable/database_step.rs"
+find = "     RESET synchronous_commit; RESET client_min_messages; RESET default_transaction_isolation; \\"
+replace = "     RESET client_min_messages; RESET default_transaction_isolation; \\"
+command = 'cargo test -p perennial-core-durable --lib -- durable::step_session_tests::no_setting_of_a_body_weakens_a_later_statement_on_a_shared_session --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -3292,6 +3301,30 @@ command = 'cargo test -p perennial-core-worker --lib -- worker::operation_tests:
 expect = "fail"
 timeout_minutes = 45
 env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_test_sosoldid_" }
+
+[[check]]
+id = "a-graph-slice-sends-no-output-of-an-ended-child"
+file = "core/durable/src/durable/graph_steps/inbox.rs"
+find = "    Box::pin(write_child_step_end_in(tx, ctx, state, step_seq, value)).await?;"
+replace = '''    match state.outcomes.of_step(step_seq) {
+        Some(HeldStepValue::Succeeded(output)) => {
+            let output = super::StepRowValue::Output(output.clone());
+            state.steps.hold_value(step_seq, output);
+        }
+        _ => Box::pin(write_child_step_end_in(tx, ctx, state, step_seq, value)).await?,
+    }'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::cut_slices::a_slice_sends_the_outputs_of_its_ended_children_to_the_database_in_no_statement --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-values-of-one-statement-have-a-bound-in-bytes"
+file = "core/durable/src/durable/value_batches.rs"
+find = "    parts_of_bytes(items, STATEMENT_VALUES_BYTES_MAXIMUM, bytes)"
+replace = "    parts_of_bytes(items, usize::MAX, bytes)"
+command = 'cargo test -p perennial-core-durable --lib -- of_bounded_bytes'
+expect = "fail"
+timeout_minutes = 45
 
 [[check]]
 id = "the-check-counts-the-header-of-a-schedule-input"

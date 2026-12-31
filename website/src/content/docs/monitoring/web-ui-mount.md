@@ -15,7 +15,7 @@ tags: [web ui, mount, asgi, fastapi, authentication]
 | `False` | The page and the read routes. A command route answers 403 `NOT_AUTHORIZED`. |
 | `True` | The same, and the command routes of [Action Semantics](/perennial/monitoring/action-semantics/). |
 
-The UI app does **no authentication**. A request that reaches it can read the facts of every run and worker of the database that the app is connected to: names, keys, times, codes and error messages. The API gives the size of a stored value (an output, error data, a published value), never the value. Put your own authentication in front of it: an ASGI middleware, a reverse proxy, or both. Only the page and its assets are public to the UI app itself. The data routes are not.
+The UI app does **no authentication**. A request that reaches it can read the facts of every run and worker of the database that the app is connected to: names, keys, times, codes and error messages. The API gives an input, an output, error data and the payload of a signal as their size at most, never the value. It gives two kinds of value, decoded with the value codec of the app: each published value, as its JSON text up to 64 KiB (a larger one shows its size), and the key of a run limit that is keyed by an input field, which is the value of that field in the input of a run. See [A Value on the Page](/perennial/monitoring/web-ui-overview/#a-value-on-the-page). Put your own authentication in front of it: an ASGI middleware, a reverse proxy, or both. Only the page and its assets are public to the UI app itself. The data routes are not.
 
 ## A FastAPI Site with a Bearer Token
 
