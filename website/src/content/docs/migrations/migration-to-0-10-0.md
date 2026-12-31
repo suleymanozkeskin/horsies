@@ -71,6 +71,8 @@ The wake-up end code `NOT_HELD_BY_WORKER` says the same of a turn of a workflow 
 
 `TaskPlacementChangedEvent` is a new member of `FeedEvent` in the three clients (Rust: `FeedEvent::TaskPlacementChanged`). It says that the attempts of a task began to run alone, or share a process again. A match over every feed event needs the new case. See [A Task That Crashes Shared Child Processes](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes).
 
+The three calls of `app.tasks` add `TASK_STATE`, `RUN_TASK_ALONE` and `SHARE_TASK_AGAIN` to `CallName` in the three clients (Rust: `CallName::TaskState`, `CallName::RunTaskAlone`, `CallName::ShareTaskAgain`). A match over every call name needs the new cases.
+
 ## Definitions That the Check Now Refuses
 
 `perennial check` and `create` run the same rules. Two rules of 0.10.0 refuse definitions that 0.9.0 took:
