@@ -302,10 +302,10 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
-- Some error texts gave a repair for one cause of a code only. The suggested fixes
-  of `DATABASE_URL_MALFORMED`, `VALUE_OUT_OF_BOUND`, `VALUE_CODEC_CANNOT_DECODE`,
-  `APP_DATABASE_UNREADABLE` and `SERVER_CONNECTION_LIMIT_UNREADABLE`, and the
-  Errors Reference, name each cause now. No code changed.
+- **A TypeScript value codec can write each value into one buffer that it keeps.** Perennial
+  copies the answer of `encode` and `decode` before the codec can run again. Before, a call
+  could store the bytes of another call when a codec used its output buffer again. The same
+  holds for the bytes that a task, a workflow or a driver of your transaction gives back.
 - **`app.wait_reply` finds the receiver of a signal that a workflow sent**, in Python and
   TypeScript. The answer of `ctx.signal` and `ctx.signal_or_start` now has the retention
   class of the receiver. Before, a wait outside the workflow with that signal gave
@@ -496,6 +496,10 @@ marked **Breaking** below.
   says first to use an image with glibc, for example `node:26-trixie-slim` or
   `oven/bun:debian`. This holds for Node, Bun and a program of
   `bun build --compile`.
+- Some error texts gave a repair for one cause of a code only. The suggested fixes
+  of `DATABASE_URL_MALFORMED`, `VALUE_OUT_OF_BOUND`, `VALUE_CODEC_CANNOT_DECODE`,
+  `APP_DATABASE_UNREADABLE` and `SERVER_CONNECTION_LIMIT_UNREADABLE`, and the
+  Errors Reference, name each cause now. No code changed.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and
