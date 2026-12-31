@@ -1112,10 +1112,11 @@ jobs:
           uv run --no-sync python -c 'import sys; print(sys.version, sys.gettotalrefcount())'
 
       # The unit tests of the encoder and the decoder, and every test of the module itself.
+      # `--capture=sys`: the interpreter writes the check that failed to the standard error of the process, and then ends it.
       - name: Run the unit and the extension module tests
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
-        run: uv run --no-sync pytest clients/python/tests/unit/ clients/python/tests/extension/ -v --tb=short
+        run: uv run --no-sync pytest clients/python/tests/unit/ clients/python/tests/extension/ -v --tb=short --capture=sys
 
   # The Rust tests of the native module of the Python client under AddressSanitizer, which ends the test program at a read
   # or a write outside of a value, or of a freed one. It needs a nightly compiler, the one of `unsafe-future-under-miri`.
