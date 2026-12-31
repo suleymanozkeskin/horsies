@@ -296,5 +296,4 @@ paywall, and no license trap. Every fix and every feature ships for
 everyone, and self-hosting stays first-class.
 
 Perennial is pre-1.0. Breaking API changes can occur before 1.0 and are
-recorded in the [changelog](https://suleymanozkeskin.github.io/perennial/changelog/). 0.10.0 needs a new
-database: see [Migrating to 0.10.0](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-10-0/).
+recorded in the [changelog](https://suleymanozkeskin.github.io/perennial/changelog/).

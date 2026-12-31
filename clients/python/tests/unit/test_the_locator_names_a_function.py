@@ -117,4 +117,4 @@ def test_one_process_calls_the_function_once(folder: Path) -> None:
 def test_a_child_names_the_problems_of_a_refused_app(folder: Path) -> None:
     _write(folder, 'locator_child', '')
     with pytest.raises(child_main.AppFunctionFailed, match=r'1 problem\(s\) .*NAME_INVALID'):
-        child_main._app_of_the_child('locator_child:build_app')  # pyright: ignore[reportPrivateUsage]  # the entry ends the process
+        child_main._app_of_the_child('locator_child:build_app')  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test calls the private loader of a child, because the public entry `main` ends the process
