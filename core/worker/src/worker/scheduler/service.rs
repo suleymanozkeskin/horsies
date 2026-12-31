@@ -18,7 +18,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use tokio::sync::watch;
 
-use crate::worker::scheduler::refusals::{count_refused_fires, RefusedFire};
+use crate::worker::scheduler::refusals::{count_not_fired, NotFired, NotFiredCause};
 use crate::worker::scheduler::state::{
     read_due_schedules, DueScheduleCursor, DueScheduleEntry, DEFAULT_DUE_SCAN_BATCH,
     MAX_DUE_SCAN_BATCH,
@@ -26,6 +26,7 @@ use crate::worker::scheduler::state::{
 use crate::worker::telemetry::WorkerTelemetry;
 use perennial_core_db::db::CorePool;
 use perennial_core_model::core::config::schedule::DEFAULT_SCHEDULE_CHECK_INTERVAL_SECONDS;
+use perennial_core_model::core::fire_deferral::FireDeferralCause;
 use perennial_core_model::core::value_codec::ValueCodec;
 use perennial_core_model::scheduler_manifest::{
     MAX_CHECK_INTERVAL_SECONDS, MIN_CHECK_INTERVAL_SECONDS,
@@ -169,7 +170,7 @@ pub struct SchedulerTickReport {
     pub slots_fired: usize,
     pub slots_already_fired: usize,
     pub slots_refused: usize,
-    /// Fire times whose id range is not open yet: their schedules stay due.
+    /// Fire times that wait, for example for their id range: their schedules stay due.
     pub slots_deferred: usize,
     /// Schedules that a pause reached between the scan and the fire.
     pub paused_races: usize,
@@ -249,9 +250,9 @@ pub(crate) async fn run_scheduler_tick(
 }
 
 impl TickWork<'_> {
-    /// Runs the next tick of `pass` and adds each fire that it refused to
-    /// `refused`, in the order that the tick met them, also when the tick
-    /// fails: a refused fire is committed.
+    /// Runs the next tick of `pass` and adds each fire time that it refused or
+    /// deferred to `not_fired`, in the order that the tick met them, also when the
+    /// tick fails: a refused fire is committed.
     ///
     /// A pass that ended starts again from the oldest due schedule. A stop
     /// ends the tick between two fire transactions.
@@ -261,7 +262,7 @@ impl TickWork<'_> {
     async fn run(
         &self,
         pass: &mut DuePass,
-        refused: &mut Vec<RefusedFire>,
+        not_fired: &mut Vec<NotFired>,
     ) -> Result<SchedulerTickReport, BrokerError> {
         let mut report = SchedulerTickReport::default();
         let tick_end = 'tick: loop {
@@ -279,7 +280,7 @@ impl TickWork<'_> {
                     break 'tick TickEnd::Stopped;
                 }
                 report.schedules_scanned += 1;
-                self.give_turn(due, pass, &mut report, refused).await;
+                self.give_turn(due, pass, &mut report, not_fired).await;
             }
             if page.len() < page_size {
                 break TickEnd::PassEnded;
@@ -298,7 +299,7 @@ impl TickWork<'_> {
         due: &DueScheduleEntry,
         pass: &mut DuePass,
         report: &mut SchedulerTickReport,
-        refused: &mut Vec<RefusedFire>,
+        not_fired: &mut Vec<NotFired>,
     ) {
         pass.read_to = Some(due.cursor());
         if !pass.had_turn.insert(due.schedule_name_id) {
@@ -313,7 +314,7 @@ impl TickWork<'_> {
             self.config.fire_batch_size,
             self.codec,
         );
-        match fire_due_schedule_guarded(due, fire, report, refused).await {
+        match fire_due_schedule_guarded(due, fire, report, not_fired).await {
             DueAfterTurn::MoreFireTimes => pass.left_due_fire_times = true,
             DueAfterTurn::NothingBeforeThePause => {}
         }
@@ -336,7 +337,7 @@ async fn fire_due_schedule_guarded<Fut>(
     due: &DueScheduleEntry,
     fire: Fut,
     report: &mut SchedulerTickReport,
-    refused: &mut Vec<RefusedFire>,
+    not_fired: &mut Vec<NotFired>,
 ) -> DueAfterTurn
 where
     Fut: std::future::Future<Output = Result<FireScheduleSlotOutcome, ScheduleError>>,
@@ -359,7 +360,7 @@ where
             ..
         })) => {
             for slot in slots {
-                count_slot(due, slot, report, refused);
+                count_slot(due, slot, report, not_fired);
             }
             if has_more_due {
                 return DueAfterTurn::MoreFireTimes;
@@ -395,36 +396,47 @@ where
 }
 
 /// Counts one fire time of `due` in `report`, by what the fire did with it. A
-/// refused one goes into `refused`, and a deferred one is logged.
+/// refused or a deferred one goes into `not_fired`, and a deferred one is logged.
 fn count_slot(
     due: &DueScheduleEntry,
     slot: FireSlotOutcome,
     report: &mut SchedulerTickReport,
-    refused: &mut Vec<RefusedFire>,
+    not_fired: &mut Vec<NotFired>,
 ) {
     match slot {
         FireSlotOutcome::Fired { .. } => report.slots_fired += 1,
         FireSlotOutcome::AlreadyFired { .. } => report.slots_already_fired += 1,
         FireSlotOutcome::Refused { cause, .. } => {
             report.slots_refused += 1;
-            refused.push(RefusedFire {
+            not_fired.push(NotFired {
                 schedule: due.refused_schedule(),
-                cause,
+                cause: NotFiredCause::Refused(cause),
             });
         }
         FireSlotOutcome::Deferred {
             fire_time,
+            cause,
             deferral,
         } => {
             report.slots_deferred += 1;
-            log_deferred_fire(due, fire_time, deferral);
+            log_deferred_fire(due, fire_time, cause, deferral);
+            not_fired.push(NotFired {
+                schedule: due.refused_schedule(),
+                cause: NotFiredCause::Deferred(cause),
+            });
         }
     }
 }
 
 /// Logs a deferred fire: one warning for the tick that deferred it first, and
-/// a debug line for each later tick that found its id range not open.
-fn log_deferred_fire(due: &DueScheduleEntry, fire_time: DateTime<Utc>, deferral: FireDeferral) {
+/// a debug line for each later tick that deferred it again.
+fn log_deferred_fire(
+    due: &DueScheduleEntry,
+    fire_time: DateTime<Utc>,
+    cause: FireDeferralCause,
+    deferral: FireDeferral,
+) {
+    let why = cause.in_words();
     let schedule = due.name.as_str();
     let schedule_name_id = due.schedule_name_id;
     match deferral {
@@ -432,15 +444,16 @@ fn log_deferred_fire(due: &DueScheduleEntry, fire_time: DateTime<Utc>, deferral:
             schedule_name_id,
             schedule,
             fire_time = %fire_time,
-            "the fire of schedule {schedule} at {fire_time} is deferred: its id range is not open \
-             yet; the schedule stays due, and a later tick fires it",
+            cause = cause.as_str(),
+            "the fire of schedule {schedule} at {fire_time} is deferred: {why}; the schedule \
+             stays due, and a later tick fires it",
         ),
         FireDeferral::Continued => tracing::debug!(
             schedule_name_id,
             schedule,
             fire_time = %fire_time,
-            "the fire of schedule {schedule} at {fire_time} is still deferred: its id range is not \
-             open yet",
+            cause = cause.as_str(),
+            "the fire of schedule {schedule} at {fire_time} is still deferred: {why}",
         ),
     }
 }
@@ -485,8 +498,8 @@ impl SchedulerService {
         self
     }
 
-    /// The service with `telemetry`: each fire that a tick refused counts
-    /// under its schedule and cause.
+    /// The service with `telemetry`: each fire that a tick refused or deferred
+    /// counts under its schedule and cause.
     pub(crate) fn with_telemetry(mut self, telemetry: WorkerTelemetry) -> Self {
         self.telemetry = telemetry;
         self
@@ -501,7 +514,7 @@ impl SchedulerService {
         self.tick_of(&mut DuePass::default()).await
     }
 
-    /// Runs the next tick of `pass` and counts the fires that it refused.
+    /// Runs the next tick of `pass` and counts the fires that it refused or deferred.
     async fn tick_of(&self, pass: &mut DuePass) -> Result<SchedulerTickReport, BrokerError> {
         let work = TickWork {
             pool: &self.pool,
@@ -511,9 +524,9 @@ impl SchedulerService {
             codec: self.codec.as_deref(),
             stop: &self.stop,
         };
-        let mut refused = Vec::new();
-        let ticked = work.run(pass, &mut refused).await;
-        count_refused_fires(&self.telemetry, &refused);
+        let mut not_fired = Vec::new();
+        let ticked = work.run(pass, &mut not_fired).await;
+        count_not_fired(&self.telemetry, &not_fired);
         ticked
     }
 
@@ -569,7 +582,7 @@ mod panic_boundary_tests {
     #[tokio::test]
     async fn a_panic_in_one_schedule_fire_is_reported_and_does_not_stop_the_remaining_schedules() {
         let mut report = SchedulerTickReport::default();
-        let mut refused = Vec::new();
+        let mut not_fired = Vec::new();
 
         let after_text_panic = fire_due_schedule_guarded(
             &due(101),
@@ -580,7 +593,7 @@ mod panic_boundary_tests {
                 Ok(FireScheduleSlotOutcome::NotFoundOrRemoved)
             },
             &mut report,
-            &mut refused,
+            &mut not_fired,
         )
         .await;
 
@@ -593,7 +606,7 @@ mod panic_boundary_tests {
                 Ok(FireScheduleSlotOutcome::NotFoundOrRemoved)
             },
             &mut report,
-            &mut refused,
+            &mut not_fired,
         )
         .await;
 
@@ -615,7 +628,7 @@ mod panic_boundary_tests {
                 })
             },
             &mut report,
-            &mut refused,
+            &mut not_fired,
         )
         .await;
 
@@ -637,6 +650,6 @@ mod panic_boundary_tests {
             "{:?}",
             report.failures[1]
         );
-        assert!(refused.is_empty());
+        assert!(not_fired.is_empty());
     }
 }

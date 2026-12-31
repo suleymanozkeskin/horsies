@@ -266,6 +266,12 @@ impl TelemetryOn {
         if let Some(tasks) = report.tasks_not_shared.done() {
             self.tasks_not_shared(tasks);
         }
+        if let Some(purge) = report.purge.done() {
+            let _recorded = self
+                .metrics
+                .retention_clock_not_counted
+                .set((), purge.time_not_counted.as_secs_f64());
+        }
         if let Some(relay) = report.relay.done() {
             self.relay_pass(RelaySource::PerennialDatabase, relay);
         }

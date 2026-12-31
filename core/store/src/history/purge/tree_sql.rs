@@ -53,7 +53,7 @@ pub(super) fn root_page_statement(
     Ok(format!(
         "SELECT id, ended_at FROM perennial.{workflow_runs} \
          WHERE depth = 0 AND ended_at IS NOT NULL \
-           AND ended_at <= perennial.perennial_now() - {period}{after} \
+           AND ended_at <= (SELECT perennial.perennial_retention_cutoff({period})){after} \
          ORDER BY ended_at, id LIMIT $2::bigint"
     ))
 }
@@ -101,7 +101,7 @@ pub(super) fn eligible_roots_statement(leaves: &RangeLeaves) -> Result<String, H
     let period = sql_days!("$3");
     Ok(format!(
         "WITH cand AS (SELECT DISTINCT u.root_id FROM pg_catalog.unnest($1::uuid[]) AS u(root_id)), \
-         cutoff AS (SELECT perennial.perennial_now() - {period} AS at), \
+         cutoff AS MATERIALIZED (SELECT perennial.perennial_retention_cutoff({period}) AS at), \
          tree AS ( \
              SELECT c.root_id, w.id AS wf_id, w.ended_at, w.key_digest \
              FROM cand c JOIN perennial.{workflow_runs} w \
@@ -122,7 +122,7 @@ pub(super) fn eligible_roots_statement(leaves: &RangeLeaves) -> Result<String, H
              UNION ALL SELECT root_id, task_id FROM task \
          ), \
          bad AS ( \
-             SELECT t.root_id FROM tree t, cutoff WHERE t.ended_at IS NULL OR t.ended_at > cutoff.at \
+             SELECT t.root_id FROM tree t, cutoff WHERE (t.ended_at <= cutoff.at) IS NOT TRUE \
              UNION SELECT t.root_id FROM task t \
                    LEFT JOIN perennial.{ends} e \
                      ON e.task_run_id = t.task_id AND e.retention_class_id = $2::smallint, cutoff \

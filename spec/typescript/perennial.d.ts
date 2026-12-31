@@ -728,8 +728,8 @@ export interface TransientError<C extends TransientCode = TransientCode>
 /** The call is valid, and the deployment is not ready for it. Nothing was written. `C`: the codes of this call. */
 export interface DeployError<C extends DeployCode = DeployCode>
   extends ReasonShape<"DEPLOY_ERROR", C, "AFTER_DEPLOYMENT_CHANGE"> {}
-/** An argument failed the check at the boundary. Nothing was written. `field` names the argument. `C`: the codes of
- * this call. */
+/** An argument failed the check at the boundary, or a clock gave no time for a run id (`ID_GENERATION_FAILED`: correct the
+ * clock). Nothing was written. `field` names the argument. `C`: the codes of this call. */
 export interface InvalidCall<C extends InvalidCallCode = InvalidCallCode>
   extends ReasonShape<"INVALID_CALL", C, "AFTER_CALL_CHANGE"> {
   /** The argument that failed (absent: a local check that names no argument). */
@@ -777,8 +777,8 @@ export type WhyUnknown = ReplyLost | RepeatRefusedFirstMayArrive | RepeatRefused
 /** The lost reply of a command, a schedule create or a schedule fire: the same call again is safe, and its answer says
  * which state it found. `app.repeat` does not take the `MAYBE_…`. */
 export type LostReplyReadsTheState = LostReply<"SAME_CALL_READS_THE_STATE">;
-/** Only from `app.repeat` and `app.heldAnswer`: retention removed the record of the first call, so no call can tell
- * whether it committed. Reconcile by `runIds`, the ids that the call may have made (empty: a call that names no run;
+/** Retention removed the record of the first call, so no call can tell whether it committed. From `app.repeat`,
+ * `app.heldAnswer` and a repeated command. Reconcile by `runIds`, the ids that the call may have made (empty: a call that names no run;
  * read the target of `subject`). */
 export interface OutcomeUnknowable extends FlatReason<"OUTCOME_UNKNOWABLE", "RECONCILE_BY_IDS"> {
   readonly runIds: readonly (TaskRunId | WorkflowRunId)[];
