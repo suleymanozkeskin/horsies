@@ -627,7 +627,7 @@
 "SYNCHRONOUS_REPLICATION_OFF":"Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover.",
 "STATEMENT_TIMEOUT_OFF":"Set `statement_timeout` for the role that Perennial connects with: through a transaction pooler Perennial sets no limit of its own.",
 "POOLED_SESSION_LACKS_PLANNER_SETTINGS":"Give the entry of Perennial in `pgbouncer.ini` the `connect_query` that the detail names, or set the four planner settings for a role that only Perennial uses.",
-"DATABASE_SERVER_IDENTITY_NOT_VERIFIED":"Set `sslmode=verify-full` in the URL: with `sslrootcert=system` for a certificate of a public authority, or with `sslrootcert` and the file of your own authority.",
+"DATABASE_SERVER_IDENTITY_NOT_VERIFIED":"Set `sslmode=verify-full` in the URL: with `sslrootcert=system` for a certificate of a public authority, or with `sslrootcert` and the file of your own authority. Or set `channel_binding=require` when the server offers it.",
 "SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED":"Set `default_transaction_isolation` to `read committed` for the server, the database or the role, or begin each transaction that you give to `app.transaction` at READ COMMITTED.",
 "VALUE_COMPRESSION_WITHOUT_LZ4":"Use a PostgreSQL server that is built with lz4. If the server has it, give the columns of the Perennial schema the lz4 setting: a restored schema can lack it.",
 "IDLE_TRANSACTION_TIMEOUT_OFF":"Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit.",
