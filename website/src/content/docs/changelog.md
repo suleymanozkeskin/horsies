@@ -70,10 +70,11 @@ and there is no migration contract between pre-1.0 versions.
   `WakeUpEndCode` in the three clients: the same state for a turn of a workflow
   run. 0.9.0 gave such a turn `WORKER_LOST`. A match over every member of
   `WakeUpEndCode` needs the new case.
-- **Breaking: `CheckProblemCode` has three new members**, in the Python,
+- **Breaking: `CheckProblemCode` has four new members**, in the Python,
   TypeScript and Rust clients: `STATEMENT_TIMEOUT_OFF`,
-  `POOLED_SESSION_LACKS_PLANNER_SETTINGS` and `TASK_RUNS_ALONE`. A match over every
-  member needs the new cases. All three are findings of `perennial check --live`.
+  `POOLED_SESSION_LACKS_PLANNER_SETTINGS`, `TASK_RUNS_ALONE` and
+  `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`. A match over every member needs the new
+  cases. All four are findings of `perennial check --live`.
   So a check that ended with the exit code 0 on 0.9.0 can end with 7 now, and a CI
   job that accepts only 0 fails. The exit numbers do not change.
 - **`perennial check --live` reports `STATEMENT_TIMEOUT_OFF`**, a finding, when
