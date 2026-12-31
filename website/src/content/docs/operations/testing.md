@@ -29,7 +29,7 @@ tags: [testing, test runtime, clock, crash, recovery]
 
 A fault that you arm must happen. When a crash point was never reached, when no call lost its reply, or when a second armed fault of the same kind took the place of one that had not happened, the end of the runtime raises a `PerennialDefect` that names the fault. Such a test would pass and prove nothing. A test that failed before the armed work keeps its own exception, and the fault is one line on stderr.
 
-`create` refuses a production schema (`TEST_DATABASE_IS_PRODUCTION`) and a test database that another live runtime holds (`TEST_DATABASE_IN_USE`).
+`create` refuses a production schema (`TEST_DATABASE_IS_PRODUCTION`) and a test database that another live runtime holds (`TEST_DATABASE_IN_USE`). The other runtime frees the database when it ends: wait for it, or give each parallel test run a database of its own.
 
 A jump over more than one due time is an outage of the fleet: nothing ran between, and the next step sees every time as passed. A jump of three hours over a wait of one hour and a run deadline of two hours ends the run by its deadline. To see each time answered in its turn, move the clock in parts and run the due items after each part.
 

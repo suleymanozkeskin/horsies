@@ -14,7 +14,7 @@ A `Worker` describes what one process runs when it serves. The process is a pare
 `tasks.ts`:
 
 ```ts title="tasks.ts"
-import { defineDurableFunction, defineTask, Definitions, Duration, h, implement, ok, Retention, type TaskResult, type WorkflowResult } from "perennial-engine";
+import { defineDurableFunction, defineTask, Definitions, Duration, h, implement, ok, Retention, RunDeadline, type TaskResult, type WorkflowResult } from "perennial-engine";
 
 export const shout = defineTask({
   name: "shout",
@@ -40,7 +40,7 @@ export const publish = defineDurableFunction({
   input: h.object({ text: h.string() }),
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
 });
 
@@ -255,5 +255,5 @@ The worker sends a heartbeat every `beatInterval`. A heartbeat that the database
 
 - Do not start a worker with `bun -e` or from a compiled executable. The children cannot run the command again.
 - Do not set `selfStopAfter` close to `beatInterval`. One late heartbeat then stops the worker.
-- Do not serve a second app in one program. Each child runs the program from its start and compares its definitions with the ones of its worker. A child that reaches the `serve` of another app takes no run, and the worker stops with `CHILD_BOOT_ATTEMPTS_EXHAUSTED`.
+- Do not serve a second app in one program. Each child runs the program from its start and compares its definitions with the ones of its worker. A child that reaches the `serve` of another app takes no run, and the worker stops with `CHILD_BOOT_ATTEMPTS_EXHAUSTED`. A new start ends the same way: give each app a program of its own.
 - Do not build an app that serves in a task body. A task body uses `attempt.app`.

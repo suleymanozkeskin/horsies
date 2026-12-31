@@ -50,7 +50,7 @@ async def _end_of(ctx: perennial.AsyncWorkflowContext, step: perennial.DatabaseS
     version=1,
     execution=perennial.Execution.SHARED,
     queue=_QUEUE,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     retention=WEEK,
 )
 async def _flow(ctx: perennial.AsyncWorkflowContext, how: tuple[bool, bool]) -> perennial.WorkflowResult[str]:

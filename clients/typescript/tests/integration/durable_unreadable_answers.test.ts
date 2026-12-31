@@ -22,6 +22,7 @@ import {
   h,
   implement,
   ok,
+  RunDeadline,
 } from "../../perennial/src/index.ts";
 import type { DurableRunRef, Quarantine, WaitMember } from "../../perennial/src/index.ts";
 import { assertCame, assertDone, assertKind, assertOk, requireQuarantine } from "../support/outcomes.ts";
@@ -42,7 +43,7 @@ const TOO_LONG = defineError("UNREADABLE_TOO_LONG", h.object({ note: h.optional(
 /** Above the default limit of a stored value (8 MiB). */
 const LONG_NOTE_LENGTH = 9 * 1_024 * 1_024;
 
-const FLOW = { version: 1, execution: "SHARED_ASYNC", deadline: Duration.hours(5), retention: Retention.days(1) } as const;
+const FLOW = { version: 1, execution: "SHARED_ASYNC", deadline: RunDeadline.after(Duration.hours(5)), retention: Retention.days(1) } as const;
 
 const DECLINING_TASK = {
   name: "unreadable_task",

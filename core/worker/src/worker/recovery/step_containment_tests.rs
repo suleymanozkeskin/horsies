@@ -426,8 +426,8 @@ async fn a_deadline_pass_whose_batch_cannot_run_returns_an_error_and_is_recorded
 fn a_purge_pass_with_a_failed_range_is_a_failed_step() {
     let report = |failures| ReaperPassReport {
         purge: StepOutcome::Done(PurgePassReport {
-            ranges: Vec::new(),
             failures,
+            ..PurgePassReport::default()
         }),
         ..ReaperPassReport::default()
     };

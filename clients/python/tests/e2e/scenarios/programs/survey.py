@@ -164,7 +164,7 @@ def program() -> Program:
         read_here = Lineage(origin=repr(attempt.origin), root_origin=repr(attempt.root_origin))
         return perennial.Ok(Report(sites=value.sites.names, read_by=(*value.read_by, read_here)))
 
-    @perennial.durable_function('cmp02_report_sites', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('cmp02_report_sites', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def report_sites(ctx: perennial.AsyncWorkflowContext, value: ReportIn) -> perennial.WorkflowResult[Report]:
         read_here = Lineage(origin=repr(ctx.origin()), root_origin=repr(ctx.root_origin()))
         filed = await ctx.run_step(
@@ -177,7 +177,7 @@ def program() -> Program:
                 return failure
 
     @perennial.graph(
-        'cmp02_visit_sites', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'cmp02_visit_sites', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(VisitsIn(survey_id='check', visit=Sites(names=('a',)), report=Sites(names=('b',))),),
     )
     def visit_sites(g: perennial.GraphBuilder, value: VisitsIn) -> perennial.GraphEnd[Report]:
@@ -192,7 +192,7 @@ def program() -> Program:
         return g.end(output=report, completes_when=perennial.AllOf(report))
 
     @perennial.graph(
-        'cmp02_survey', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'cmp02_survey', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(SurveyIn(survey_id='check'),),
     )
     def survey(g: perennial.GraphBuilder, value: SurveyIn) -> perennial.GraphEnd[Report]:

@@ -78,5 +78,7 @@ The statements that Perennial runs and the rows that it writes are in [Database 
 ## How do I get the most throughput?
 
 - Run workers close to PostgreSQL. Each claim and each end is a round trip.
+- Connect over the Unix socket when an app or a worker runs on the machine of PostgreSQL: `postgresql://perennial@/perennial?host=/var/run/postgresql`. A round trip over the socket takes less time than over TCP. The server checks this connection with the `local` lines of `pg_hba.conf`.
+- Send many runs of one task with `send_batch` (`sendBatch` in TypeScript). A usual batch of up to 1,000 items takes 1 round trip and 1 commit, as one send does, and it commits every item or none. See [Performance](/perennial/internals/performance/#deployment-consequences).
 - Use direct database connections when the connection limit allows it. See [Broker Connections](/perennial/configuration/broker-connections/).
 - Set `prefetch_buffer` on the `Worker` for a database with a high round-trip time.

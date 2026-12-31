@@ -45,7 +45,7 @@ use crate::broker::enqueue_task::{
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
-use crate::broker::schedules::over_days::OverDays;
+use crate::broker::schedules::over_days::{DayStorage, OverDays, WaitingDays};
 use crate::history::enqueue::{
     DeclaredRunLimitBinding, PreparedTaskSend, TaskSendDeadline, TaskSendDue,
 };
@@ -68,6 +68,7 @@ use perennial_core_model::core::defaults::{
     DEFINITION_NAME_MAX_BYTES, LOCK_NS_REGISTRY_ORDER, MAX_CLIENT_CLOCK_SKEW_SECS,
     OPERATOR_REASON_MAXIMUM, PAGE_MAXIMUM, STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES,
 };
+use perennial_core_model::core::fire_deferral::FireDeferralCause;
 use perennial_core_model::core::id_texts::{
     BinaryReader, PageCursorText, TextFormError, TextFormKind,
 };
@@ -84,6 +85,8 @@ use perennial_core_model::core::value_codec::{
 };
 use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
 
+#[cfg(test)]
+mod day_storage_tests;
 #[cfg(test)]
 mod fire_batch_tests;
 mod fire_list;
@@ -757,12 +760,11 @@ pub enum FireSlotOutcome {
         skipped_before: i32,
         refused_at: DateTime<Utc>,
     },
-    /// The fire time is not lost: its id range is not open yet, so no
-    /// refused-fire row was written and the schedule stays due at `fire_time`
-    /// for a later tick. The later tick fires it, or refuses it when the period
-    /// of the range ended first.
+    /// The fire time is not lost: it waits for `cause`, so no refused-fire row
+    /// was written and the schedule stays due at `fire_time` for a later tick.
     Deferred {
         fire_time: DateTime<Utc>,
+        cause: FireDeferralCause,
         deferral: FireDeferral,
     },
 }
@@ -772,8 +774,7 @@ pub enum FireSlotOutcome {
 pub enum FireDeferral {
     /// The fire time was not deferred before.
     Begun,
-    /// An earlier fire transaction deferred it, and its id range is still not
-    /// open.
+    /// An earlier fire transaction deferred it, and it still waits.
     Continued,
 }
 
@@ -4127,7 +4128,7 @@ fn has_time_for_one_more(deadline: WorkDeadline) -> bool {
 ///
 /// A fire time of a day that is over gets its id range back first (the
 /// `over_days` module): the transaction that met it commits nothing, and a second
-/// one fires.
+/// one fires. When the range could not be made, the second one defers the fire time.
 pub async fn fire_schedule_slot(
     pool: &CorePool,
     log: StatementLog,
@@ -4158,8 +4159,12 @@ pub async fn fire_schedule_slot_with_codec(
         FireBatchEnd::Ended(outcome) => return Ok(outcome),
         FireBatchEnd::MetOverDays(runs) => runs,
     };
-    over_days::make_ranges(pool, log, &runs).await;
-    match fire_batch(pool, log, notice_pump, batch, OverDays::Open(&runs)).await? {
+    let storage = over_days::make_ranges(pool, log, &runs).await;
+    let days = OverDays::Open {
+        runs: &runs,
+        storage: &storage,
+    };
+    match fire_batch(pool, log, notice_pump, batch, days).await? {
         FireBatchEnd::Ended(outcome) => Ok(outcome),
         FireBatchEnd::MetOverDays(runs) => {
             unreachable!("a fire that opens the ranges of its days answered days again: {runs:?}")
@@ -4271,8 +4276,11 @@ pub async fn fire_schedule_slot_in_tx(
         batch_cap,
         codec: None,
     };
-    let turn =
-        fire_schedule_slot_in_tx_with_codec(tx, log, batch, OverDays::Open(&[]), deadline).await?;
+    let days = OverDays::Open {
+        runs: &[],
+        storage: &DayStorage::Finished,
+    };
+    let turn = fire_schedule_slot_in_tx_with_codec(tx, log, batch, days, deadline).await?;
     Ok((turn.outcome, turn.should_commit, turn.notify))
 }
 
@@ -4433,7 +4441,7 @@ async fn fire_schedule_slot_in_tx_with_codec(
         Err(other) => return Err(other),
     };
 
-    over_days::open_ranges_in(tx, log, days, deadline).await?;
+    let waiting = over_days::open_ranges_in(tx, log, days, deadline).await?;
     let mut over_day_runs = Vec::new();
     let mut slot_outcomes = Vec::with_capacity(slots_to_fire.len());
     let mut created_count: i32 = 0;
@@ -4488,7 +4496,8 @@ async fn fire_schedule_slot_in_tx_with_codec(
         };
         let fired =
             fire_targets::fire_slot_of_scheduler_in_tx(tx, log, &def, target, &slot, deadline)
-                .await?;
+                .await?
+                .with_waiting_days(&waiting, fire_id);
         match fired {
             fire_targets::SlotFired::Fired {
                 run,
@@ -4538,10 +4547,11 @@ async fn fire_schedule_slot_in_tx_with_codec(
                     refused_at: db_now,
                 });
             }
-            fire_targets::SlotFired::Deferred => {
+            fire_targets::SlotFired::Deferred(cause) => {
                 batch_end = BatchEnd::DeferredAt(fire_time);
                 slot_outcomes.push(FireSlotOutcome::Deferred {
                     fire_time,
+                    cause,
                     deferral: match deferred_fire {
                         true => FireDeferral::Continued,
                         false => FireDeferral::Begun,
@@ -4662,9 +4672,19 @@ pub async fn fire_schedule_now_with_codec(
         retention_class_id,
         run_id: fire_id_of(&name, fire_time)?,
     }];
-    over_days::make_ranges(pool, log, &runs).await;
-    let days = OverDays::Open(&runs);
-    fire_now(pool, log, notice_pump, request, codec, days).await
+    let storage = over_days::make_ranges(pool, log, &runs).await;
+    let days = OverDays::Open {
+        runs: &runs,
+        storage: &storage,
+    };
+    let second = fire_now(pool, log, notice_pump, request, codec, days).await;
+    // The day still has no range because its storage step failed: the caller gets that failure.
+    match (second, storage) {
+        (Err(ScheduleError::IdRangeNotOpen { .. }), DayStorage::Failed(error)) => {
+            Err(ScheduleError::Broker(error))
+        }
+        (answer, _) => answer,
+    }
 }
 
 /// One transaction of [`fire_schedule_now_with_codec`].
@@ -4705,6 +4725,20 @@ async fn fire_now(
             let _ = roll_back(tx, deadline).await;
             Err(err)
         }
+    }
+}
+
+/// The refusal `error` of the fire of the run `fire_id` by hand. A day that still waits for
+/// its storage is not closed: the same command can fire it later. Pure.
+fn waits_for_its_day(error: ScheduleError, waiting: &WaitingDays, fire_id: Uuid) -> ScheduleError {
+    match (error, waiting.deferral_of(fire_id)) {
+        (
+            ScheduleError::IdRangeClosed {
+                name, fire_time, ..
+            },
+            Some(_cause),
+        ) => ScheduleError::IdRangeNotOpen { name, fire_time },
+        (error, _) => error,
     }
 }
 
@@ -4830,11 +4864,11 @@ async fn fire_schedule_now_in_tx(
             fire_time: request.fire_time.get(),
         },
     };
-    over_days::open_ranges_in(tx, log, days, deadline).await?;
+    let waiting = over_days::open_ranges_in(tx, log, days, deadline).await?;
+    let fired =
+        fire_targets::fire_slot_of_command_in_tx(tx, log, &def, &slot, codec, deadline).await;
     let (run, route_id, should_poke_notice) =
-        match fire_targets::fire_slot_of_command_in_tx(tx, log, &def, &slot, codec, deadline)
-            .await?
-        {
+        match fired.map_err(|error| waits_for_its_day(error, &waiting, fire_id))? {
             fire_targets::CommandFired::Fired {
                 run,
                 route_id,

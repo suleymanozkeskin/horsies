@@ -38,7 +38,7 @@ _CHECK_PARAMS: Final[MarkdownParams] = MarkdownParams(
     'seasonal_markdown',
     version=1,
     execution=Execution.SHARED,
-    deadline=WORKFLOW_DEADLINE,
+    deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
     check_inputs=(_CHECK_PARAMS,),
 )
 def seasonal_markdown(

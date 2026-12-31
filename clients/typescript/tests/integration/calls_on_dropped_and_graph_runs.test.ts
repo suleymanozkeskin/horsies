@@ -17,6 +17,7 @@ import {
   Once,
   Retention,
   Retry,
+  RunDeadline,
   TestRuntime,
   WorkflowRunId,
   defineDatabaseStepTask,
@@ -77,7 +78,7 @@ const RECEIVER = defineDurableFunction({
   input: h.object({ label: h.string() }),
   output: h.object({ label: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.days(1),
+  deadline: RunDeadline.after(Duration.days(1)),
   retention: PURGED_AFTER,
   signals: [GO],
 });
@@ -88,7 +89,7 @@ const GRAPH = defineGraph({
   input: h.object({ label: h.string() }),
   output: h.object({ label: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.days(1),
+  deadline: RunDeadline.after(Duration.days(1)),
   retention: Retention.days(1),
 });
 
@@ -106,7 +107,7 @@ const SIGNALS_IN_STEP = defineDurableFunction({
   input: h.object({ receiver: h.string() }),
   output: h.object({ held: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.days(1),
+  deadline: RunDeadline.after(Duration.days(1)),
   retention: Retention.days(1),
   otherTargets: [SIGNAL_IN_STEP],
 });
@@ -117,7 +118,7 @@ const ASKER = defineDurableFunction({
   input: h.object({ run: h.string() }),
   output: h.object({ end: h.string(), move: h.string(), signal: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.days(1),
+  deadline: RunDeadline.after(Duration.days(1)),
   retention: Retention.days(1),
 });
 

@@ -14,6 +14,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunDeadline,
   SUPPORTED_EXECUTION_KINDS,
   TaskRunId,
   check,
@@ -228,7 +229,7 @@ describe("live worker e2e (app.serve, child hosts, execution profiles, drainWork
         input: h.object({ n: h.int() }),
           output: h.object({ result: h.int() }),
         execution: "SHARED_ASYNC", queue: wfQueue,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
         otherTargets: [doubleTask],
       });
@@ -239,7 +240,7 @@ describe("live worker e2e (app.serve, child hosts, execution profiles, drainWork
         input: h.object({ a: h.int(), b: h.int() }),
           output: h.object({ total: h.int() }),
         execution: "SHARED_ASYNC", queue: wfQueue,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
       });
 
@@ -304,6 +305,7 @@ import {
   h,
   implement,
   ok,
+  RunDeadline,
 } from ${JSON.stringify(PERENNIAL_INDEX_URL)};
 
 const workQueue = Queue("e2e_async_work", { priority: 50 });
@@ -348,7 +350,7 @@ const durableWf = defineDurableFunction({
   input: h.object({ n: h.int() }),
     output: h.object({ result: h.int() }),
   execution: "SHARED_ASYNC", queue: wfQueue,
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(7),
   otherTargets: [doubleTask],
 });
@@ -359,7 +361,7 @@ const graphWf = defineGraph({
   input: h.object({ a: h.int(), b: h.int() }),
     output: h.object({ total: h.int() }),
   execution: "SHARED_ASYNC", queue: wfQueue,
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(7),
 });
 
@@ -563,7 +565,7 @@ process.exit(0);
       version: 1,
       input: h.object({ n: h.int() }), output: h.object({ n: h.int() }),
       execution: "SHARED_THREAD", queue: threadQ,
-      deadline: Duration.minutes(5),
+      deadline: RunDeadline.after(Duration.minutes(5)),
       retention: Retention.days(7),
     });
 
@@ -634,7 +636,7 @@ process.exit(0);
         input: h.object({ text: h.string() }),
           output: h.object({ upper: h.string() }),
         execution: "ISOLATED", queue: isoWfQ,
-        deadline: Duration.minutes(5),
+        deadline: RunDeadline.after(Duration.minutes(5)),
         retention: Retention.days(7),
         otherTargets: [isoTask],
       });
@@ -668,6 +670,7 @@ import {
   h,
   implement,
   ok,
+  RunDeadline,
 } from ${JSON.stringify(PERENNIAL_INDEX_URL)};
 
 
@@ -690,7 +693,7 @@ const isoWf = defineDurableFunction({
   input: h.object({ text: h.string() }),
     output: h.object({ upper: h.string() }),
   execution: "ISOLATED", queue: isoWfQ,
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(7),
   otherTargets: [isoTask],
 });

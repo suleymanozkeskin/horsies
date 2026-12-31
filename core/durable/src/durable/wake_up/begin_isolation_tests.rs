@@ -12,6 +12,7 @@ use perennial_core_store::test_support::isolation::{
     answer_after_a_lock_wait, begin_to_wait, change_notices_of, pool_at_server_level,
     LEVELS_WITH_ONE_SNAPSHOT,
 };
+use perennial_core_store::test_support::registries::registration_of;
 
 const FLOW: &str = "dur.watched";
 const CRASH_LIMIT: i16 = 3;
@@ -29,7 +30,7 @@ async fn claimed_at_the_crash_limit(h: &GraphTestHarness) -> ClaimedWakeUp {
             .await
             .expect("crash count");
     let request = ClaimWakeUpsRequest {
-        worker_id: h.ids.worker_id,
+        registration: registration_of(&h.pool, h.ids.worker_id).await,
         routes: h.all_wake_up_routes(),
         limit: ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),

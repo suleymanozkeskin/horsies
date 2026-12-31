@@ -24,6 +24,7 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  RunDeadline,
   type Schema,
   type TaskDefinition,
   type TaskImplementation,
@@ -288,7 +289,7 @@ export function program(mode: Mode, drain: DrainTimes = CATALOG_DRAIN): Program 
       inline: inlineSchema,
     }),
     execution: "SHARED_ASYNC",
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

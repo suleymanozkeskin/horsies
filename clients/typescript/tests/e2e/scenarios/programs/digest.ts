@@ -24,6 +24,7 @@ import {
   type DurableFunctionDefinition,
   type GraphDefinition,
   type Origin,
+  RunDeadline,
   type TaskDefinition,
 } from "../../../../perennial/src/index.ts";
 
@@ -243,7 +244,7 @@ export function program(mode: Mode): Program {
     input: h.object({ day: h.string() }),
     output: h.object({ day: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -253,7 +254,7 @@ export function program(mode: Mode): Program {
     input: h.object({ day: h.string() }),
     output: h.object({ day: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -263,7 +264,7 @@ export function program(mode: Mode): Program {
     input: h.object({ day: h.string() }),
     output: h.object({ day: h.string() }),
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

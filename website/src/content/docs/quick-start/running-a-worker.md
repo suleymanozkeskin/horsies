@@ -166,6 +166,8 @@ worker stopped (STOP_SIGNAL) at 2026-12-18T13:08:47.871180+00:00
 
 A program can also cancel `await app.serve()`, for example with `asyncio.timeout` or when another task of its task group fails. The worker then drains as after `SIGTERM`. The cancel is raised only after the worker stopped, so no running attempt is cut by the end of the program. The wait for the running work ends after `shutdown_wait_limit`. A second cancel does not end the drain.
 
+While `app.serve()` runs on the main thread, it takes `SIGINT` and `SIGTERM`. When it ends, the handlers that your program had before are back. A handler that you registered with `loop.add_signal_handler` also runs during the call, so a web server in the same program can stop with the worker.
+
 ## Next Steps
 
 - [Deploy Checklist](/perennial/operations/deploy-checklist/): the settings to check before production.

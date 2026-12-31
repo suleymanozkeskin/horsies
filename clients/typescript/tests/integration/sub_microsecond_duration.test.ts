@@ -12,6 +12,7 @@ import {
   Duration,
   Once,
   Queue,
+  RunDeadline,
   SchedulePattern,
   TestRuntime,
   defineDurableFunction,
@@ -43,7 +44,7 @@ const sender = defineDurableFunction({
   input: h.object({ tag: h.string() }),
   output: h.object({ sendKind: h.string(), sendCode: h.string(), sendField: h.string() }),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   queue: QUEUE,
 });
 

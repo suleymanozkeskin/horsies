@@ -78,7 +78,7 @@ async def tx_fail(attempt: perennial.AsyncAttempt, data: Effect) -> perennial.Ta
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_TX_WF,
-    deadline=timedelta(minutes=10),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=10)),
     retention=perennial.Retention.days(7),
 )
 async def tx_flow(ctx: perennial.AsyncWorkflowContext, data: Effect) -> perennial.WorkflowResult[str]:
@@ -91,7 +91,7 @@ async def tx_flow(ctx: perennial.AsyncWorkflowContext, data: Effect) -> perennia
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_TX_WF,
-    deadline=timedelta(minutes=10),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=10)),
     retention=perennial.Retention.days(7),
 )
 async def tx_flow_fail(ctx: perennial.AsyncWorkflowContext, data: Effect) -> perennial.WorkflowResult[str, TxFailure]:
@@ -104,7 +104,7 @@ async def tx_flow_fail(ctx: perennial.AsyncWorkflowContext, data: Effect) -> per
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_TX_WF,
-    deadline=timedelta(minutes=10),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=10)),
     retention=perennial.Retention.days(7),
     check_inputs=(Effect(label='check', marker_dir='/nonexistent'),),
 )
@@ -118,7 +118,7 @@ def tx_graph(b: perennial.GraphBuilder, data: Effect) -> perennial.GraphEnd[str]
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_TX_WF,
-    deadline=timedelta(minutes=10),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=10)),
     retention=perennial.Retention.days(7),
     signals=(GoSignal,),
 )
@@ -161,7 +161,7 @@ async def tx_db_step(tx: perennial.AsyncCallerTransaction, data: DbStepIn) -> pe
     version=1,
     execution=perennial.Execution.SHARED,
     queue=Q_TX_WF,
-    deadline=timedelta(minutes=10),
+    deadline=perennial.RunDeadline.after(timedelta(minutes=10)),
     retention=perennial.Retention.days(7),
 )
 async def tx_db_flow(ctx: perennial.AsyncWorkflowContext, data: DbStepIn) -> perennial.WorkflowResult[str, TxFailure]:

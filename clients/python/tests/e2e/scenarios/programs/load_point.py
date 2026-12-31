@@ -152,7 +152,7 @@ def _setup() -> tuple[perennial.Task[MemberIn, Member, Any], perennial.DurableFu
         'dur07_load_point',
         version=1,
         execution=perennial.Execution.SHARED,
-        deadline=WORKFLOW_DEADLINE,
+        deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         max_steps_per_segment=SEGMENT_STEPS,
     )
     async def load_point(ctx: perennial.AsyncWorkflowContext, value: LoadIn) -> perennial.WorkflowResult[LoadDone]:

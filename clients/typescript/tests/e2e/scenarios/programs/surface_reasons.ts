@@ -31,6 +31,7 @@ import {
   EndRequest,
   Retention,
   Retry,
+  RunDeadline,
   RunLimit,
   Schedule,
   ScheduleSet,
@@ -217,7 +218,7 @@ export function program(): Program {
 
   const versioned = h.object({ label: h.string(), version: h.int() });
   const plain = { input: label, output: label, execution, timeout: BODY_TIMEOUT, retry: Retry.none() } as const;
-  const durable = { input: label, execution, deadline: WORKFLOW_DEADLINE } as const;
+  const durable = { input: label, execution, deadline: RunDeadline.after(WORKFLOW_DEADLINE) } as const;
 
   const echo = defineTask({ ...plain, name: "sr_echo" });
   const echoBody = implement(echo, async (_attempt: Attempt, value) => ok({ label: value.label }));
@@ -635,7 +636,7 @@ export function program(): Program {
     input: label,
     output: label,
     execution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
   });
 
   const graphBody = implement(graph, {

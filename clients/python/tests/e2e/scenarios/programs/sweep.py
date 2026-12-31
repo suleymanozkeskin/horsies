@@ -139,7 +139,7 @@ def program() -> Program:
         return perennial.Ok(RowOut(order_id=value.order_id))
 
     @perennial.graph(
-        'flt07_pack_order', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'flt07_pack_order', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(
             PackIn(order_id='check', items=('a', 'b'), damaged_item=None),
             PackIn(order_id='check', items=('a', 'b'), damaged_item='b'),
@@ -167,7 +167,7 @@ def program() -> Program:
         return g.end(output=seal, completes_when=perennial.AllOf(seal))
 
     @perennial.durable_function(
-        'flt07_fulfil_order', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Approved,),
+        'flt07_fulfil_order', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE), signals=(Approved,),
         other_targets=(reserve_stock, ship_order, record_order_row, pack_order),
     )
     async def fulfil_order(ctx: perennial.AsyncWorkflowContext, value: OrderIn) -> perennial.WorkflowResult[Shipment, OrderError]:
@@ -202,7 +202,7 @@ def program() -> Program:
                 return failure
 
     @perennial.graph(
-        'flt07_fulfil_batch', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        'flt07_fulfil_batch', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         check_inputs=(Batch(batch_id='check', orders=(Order(order_id='check', items=('a',), damaged_item=None),)),),
     )
     def fulfil_batch(g: perennial.GraphBuilder, batch: Batch) -> perennial.GraphEnd[BatchReport]:

@@ -38,7 +38,7 @@ def _graph(name: str) -> perennial.GraphDecorator[Num]:
         name,
         version=1,
         execution=perennial.Execution.SHARED,
-        deadline=timedelta(minutes=60),
+        deadline=perennial.RunDeadline.after(timedelta(minutes=60)),
         retention=perennial.Retention.days(7),
         check_inputs=(Num(n=1),),
     )

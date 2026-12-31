@@ -20,6 +20,7 @@ import {
   ok,
   type DurableFunctionDefinition,
   type Definitions as DefinitionsType,
+  RunDeadline,
   type TaskDefinition,
 } from "../../../../perennial/src/index.ts";
 
@@ -127,7 +128,7 @@ export function program(mode: Mode, options: { readonly cooperative?: boolean } 
     input: h.object({ label: h.string() }),
     output: h.object({ stage: h.string(), label: h.string() }),
     execution,
-    deadline: null,
+    deadline: RunDeadline.NO_DEADLINE,
     signals: [Evidence],
   });
 
@@ -149,7 +150,7 @@ export function program(mode: Mode, options: { readonly cooperative?: boolean } 
     input: h.object({ label: h.string() }),
     output: h.object({ stage: h.string(), label: h.string() }),
     execution,
-    deadline: null,
+    deadline: RunDeadline.NO_DEADLINE,
     otherTargets: [watchTask.definition],
   });
 
@@ -175,7 +176,7 @@ export function program(mode: Mode, options: { readonly cooperative?: boolean } 
     input: h.object({ label: h.string() }),
     output: h.object({ stage: h.string(), label: h.string() }),
     execution,
-    deadline: null,
+    deadline: RunDeadline.NO_DEADLINE,
   });
 
   const inlineThenSettleBody = implement(inlineThenSettle, async (ctx, value) => {
@@ -204,7 +205,7 @@ export function program(mode: Mode, options: { readonly cooperative?: boolean } 
     input: h.object({ label: h.string() }),
     output: h.object({ stage: h.string(), label: h.string() }),
     execution,
-    deadline: null,
+    deadline: RunDeadline.NO_DEADLINE,
   });
 
   const verifyBody = implement(verify, async (ctx, value) => {
@@ -227,7 +228,7 @@ export function program(mode: Mode, options: { readonly cooperative?: boolean } 
     input: h.object({ label: h.string(), sleepSeconds: h.int() }),
     output: h.object({ label: h.string(), evidence: h.string() }),
     execution,
-    deadline: null,
+    deadline: RunDeadline.NO_DEADLINE,
     signals: [Evidence],
   });
 

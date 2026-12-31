@@ -57,7 +57,7 @@ fn end_page_statement(leaf: &str, cursor: PageCursor) -> String {
     let period = sql_days!("$1");
     format!(
         "SELECT task_run_id AS id, ended_at FROM perennial.{leaf} \
-         WHERE ended_at <= perennial.perennial_now() - {period}{after} \
+         WHERE ended_at <= (SELECT perennial.perennial_retention_cutoff({period})){after} \
          ORDER BY ended_at, task_run_id LIMIT $2::bigint"
     )
 }
@@ -69,7 +69,7 @@ fn eligible_tasks_statement(ends: &str, task_runs: &str) -> String {
     format!(
         "SELECT u.id FROM pg_catalog.unnest($1::uuid[]) AS u(id) \
          JOIN perennial.{ends} e ON e.task_run_id = u.id AND e.retention_class_id = $2::smallint \
-          AND e.ended_at <= perennial.perennial_now() - {period} \
+          AND e.ended_at <= (SELECT perennial.perennial_retention_cutoff({period})) \
          LEFT JOIN perennial.{task_runs} t ON t.id = u.id AND t.retention_class_id = $2::smallint \
          WHERE NOT EXISTS (SELECT 1 FROM perennial.perennial_attempt_queue q WHERE q.task_run_id = u.id) \
            AND NOT EXISTS (SELECT 1 FROM perennial.perennial_run_limit_places q WHERE q.holder_id = u.id) \

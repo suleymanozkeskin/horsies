@@ -20,8 +20,8 @@ use perennial::{
     AllOf, Attempt, AttemptStop, BoundedWaitAnswer, DefinitionRef, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder,
     GraphCall, GraphEnd, GraphRunRef, GraphSpec, NoError, NodeOutcome, NodeOutcomeValue,
-    PerennialError, RunDeadline, RunStop, Signal, Task, TaskRunRef, TaskSpec, Worker,
-    WorkflowContext, outcomes_of,
+    PerennialError, RunStop, Signal, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    outcomes_of,
     sets::{GraphNodeEndReason, NodeEndReason},
 };
 use serde::{Deserialize, Serialize};
@@ -429,15 +429,13 @@ macro_rules! async_program {
                     let g_cancel = g.child("g_cancel", HoldGraph::child_call(child("g_cancel")));
                     let g_late = g.child(
                         "g_late",
-                        NapGraph::child_call(child("g_late"))
-                            .deadline(RunDeadline::After(CHILD_DEADLINE)),
+                        NapGraph::child_call(child("g_late")).deadline(CHILD_DEADLINE),
                     );
                     let d_failed = g.child("d_failed", FailDurable::child_call(child("d_failed")));
                     let d_cancel = g.child("d_cancel", HoldDurable::child_call(child("d_cancel")));
                     let d_late = g.child(
                         "d_late",
-                        HoldDurable::child_call(child("d_late"))
-                            .deadline(RunDeadline::After(CHILD_DEADLINE)),
+                        HoldDurable::child_call(child("d_late")).deadline(CHILD_DEADLINE),
                     );
                     let graph_nodes = [g_ok, g_join, g_failed, g_cancel, g_late];
                     let durable_nodes = [d_failed, d_cancel, d_late];

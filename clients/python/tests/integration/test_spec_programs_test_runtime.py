@@ -161,7 +161,7 @@ async def test_program_5_operator_repair_on_test_runtime(db_url: str) -> None:
 
     should_crash = {'boom': True}
 
-    @perennial.durable_function('repairable_flow', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(hours=1))
+    @perennial.durable_function('repairable_flow', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(hours=1)))
     async def repairable_flow(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[int]:
         _ = ctx
         if should_crash['boom']:
