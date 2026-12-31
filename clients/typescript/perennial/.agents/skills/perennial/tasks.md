@@ -58,7 +58,7 @@ Rules of a definition:
 - Write the return type of the body: `Promise<TaskResult<O, E>>`. `O` is the output. `E` is the union of the declared errors. Leave `E` out when there are none.
   With the written type, a declared error that the task does not list fails the type check on that line.
 - A body returns `ok(value)` or `err(declaredError)`. It does not throw for an expected failure.
-  A body that throws ends the attempt with `UNHANDLED_EXCEPTION`. A statement of a database step that the database refuses gives this code too. So read the text of the error before you add the code to a retry policy: such a cause stays, and the body can have run. The attempt retries only when the retry policy lists that code.
+  A body that throws ends the attempt with `UNHANDLED_EXCEPTION`. A statement of a database step that the database refuses for a cause that does not pass (for example a missing right) gives this code too. So read the text of the error before you add the code to a retry policy: such a cause stays, and the body can have run. The attempt retries only when the retry policy lists that code.
 - A returned value belongs to Perennial until the end of the run is stored. Other code must not change it: a large value is encoded in pieces, and other code of the process runs between them. Return a copy when other code keeps the object.
 - A declared error comes from `defineError(code, dataSchema?)`. Call the definition to make a value: `CardDeclined({ declineCode: "X" })`.
   The value has `kind` (its code) and its data fields beside it. Match it by `kind`.
@@ -145,7 +145,6 @@ const renderReportBody = implement(renderReport, async (_attempt, input): Promis
 - A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` (a member of `PROCESS_LOSS_CODES`).
   A run whose retry policy lists that code runs again alone in an isolated child. After a crash, each shared task with a run in the child is tested alone. A task that crashes alone, blocks its loop or does not stop runs alone until 100 attempts end without a crash or `app.tasks.shareAgain`. `Definitions({ cluster: { suspectedTasks: "KEEP_SHARED" } })` turns this off. See `monitoring.md`. After a crash, a retry and the next wake-up of a workflow run in an isolated child. A worker with shared groups only starts one isolated child for this work, in the place of one shared seat. With `isolated: { count: 1 }` every shared seat stays for the other runs.
   With the default `Retry.none()` the run ends failed.
-  With the default `suspectedTasks` of `cluster` (see `configs.md`), the next attempts of other runs of each task in that child run alone too, also with `Retry.none()`. A worker without an isolated group runs one such attempt at a time, so these runs can wait longer. `app.tasks.state` shows the state (see `monitoring.md`).
 
 ## Retry
 

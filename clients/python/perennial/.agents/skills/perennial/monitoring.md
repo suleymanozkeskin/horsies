@@ -204,7 +204,7 @@ def serve_web(app: AsyncPerennial) -> None:
 - `access` is required. `WebAccess.checked_by(rule)`: `rule` is `async (WebAccessRequest) -> WebAccessLevel` and gives `NO_ACCESS`, `VIEW` or `VIEW_AND_COMMAND` for each read and command, from `request.headers` (lower-case names). `WebAccess.open_to_every_caller(hosts=[...])`: each caller that reaches the server, under these host names with no port; another host gets 421. Use it only for a server that checks its callers itself or that only trusted callers reach.
 - A rule must read a credential (a cookie, a token). A rule that gives `VIEW` without one is an open door and must check `request.headers['host']`. A rule has no time limit of its own: set a request timeout in the server.
 - A command needs `allow_commands=True` and the level `VIEW_AND_COMMAND`.
-- `style_sheet_url=` is a path of your site, or an `http` or `https` URL whose host is a name or an IPv4 address, with no user name. Another URL is a `PerennialDefect` at `web_ui(...)`. The page loads styles, fonts and pictures only from its own origin and from the origin of that URL, and scripts only from its own origin. A frame on another origin is refused; a frame on the same origin works.
+- `style_sheet_url=` is a path of your site, or an `http` or `https` URL whose host has only letters, digits, `.` and `-` (a name or an IPv4 address), with a port or none and no user name. A text that is empty, has a space at its start or end, a control character or a `\`, and every other URL, is a `PerennialDefect` at `web_ui(...)`. The page loads styles, fonts and pictures only from its own origin and from the origin of that URL, and scripts only from its own origin. A frame on another origin is refused; a frame on the same origin works.
 
 ## Telemetry
 
