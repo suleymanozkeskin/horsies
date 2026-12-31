@@ -60,6 +60,7 @@ from faults.tier2.tests.conftest import (
 from faults.tier2.tests.test_l27_standby_lost import (
     ALL_PROXIES,
     COMPLETE_TASKS_QUERY_SUBSTRING,
+    DIRECT_OBS_POOL_SIZE,
     DIRECT_OBS_POOL_TIMEOUT_S,
     L27_WORKER_APP_NAME,
     MARKER_READY_TIMEOUT_S,
@@ -158,7 +159,11 @@ async def _stage(tier2_env: Tier2FaultEnv, run_id: str, seen: _Seen, *, hold_tim
     if not is_ok(sent):
         raise _PreFaultSetupError(f'the send of the staged task failed: {sent}')
     await tier2_env.wait_marker_async(run_id, f'{case_id}_ready.json', timeout_s=MARKER_READY_TIMEOUT_S)
-    reader = await _build_warm_app(tier2_env.primary_direct_db_url, pool_timeout_seconds=DIRECT_OBS_POOL_TIMEOUT_S)
+    reader = await _build_warm_app(
+        tier2_env.primary_direct_db_url,
+        pool_size=DIRECT_OBS_POOL_SIZE,
+        pool_timeout_seconds=DIRECT_OBS_POOL_TIMEOUT_S,
+    )
     return _Staged(
         handle=sent.ok_value,
         gate=f'{case_id}_go',
