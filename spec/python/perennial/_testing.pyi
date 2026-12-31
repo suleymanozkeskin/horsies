@@ -79,8 +79,8 @@ class TestRuntime:
         """Drops the test schema of the runtime and closes its database connections. `async with runtime:` closes it
         at the end of the block.
 
-        Raises `PerennialDefect` when a fault that the test armed never happened, or when another armed fault replaced it
-        before it happened. A test that already failed keeps its own exception."""
+        Raises `PerennialDefect` when a fault that the test armed never happened. An armed crash point that another armed
+        crash point replaced did not happen. A test that already failed keeps its own exception."""
         # The test runtime's close is a model call where a test runtime is a value (Python, TypeScript).
     @property
     def app(self) -> AsyncPerennial: ...
@@ -90,7 +90,8 @@ class TestRuntime:
         """The next pass of the engine that reaches `point` dies; a fresh worker recovers."""
     def lose_next_reply(self, call: CallName) -> None:
         """Commits the next call of `call` and loses its reply. The library repeats it inside the call with the same
-        run id, so the caller sees the committed answer. `SERVE`, `PARSE` and `TEST_RUNTIME` have no reply to lose:
+        run id, so the caller sees the committed answer. Each arm stands for one call: armed twice, the next two calls of `call`
+        lose a reply. `SERVE`, `PARSE` and `TEST_RUNTIME` have no reply to lose:
         naming one is a test-setup defect."""
     def lose_reply_until_give_up(self, call: CallName) -> None:
         """Commits the next call of `call` and loses the reply of every try until the bound of `give_up_after` passes:

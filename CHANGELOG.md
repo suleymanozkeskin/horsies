@@ -207,6 +207,13 @@ marked **Breaking** below.
   before 1,000 transactions, and does not read the groups that it has moved,
   also when no vacuum runs. On PostgreSQL 18.7, a pass that moves 100,000 groups
   of one event takes 0.4 to 0.6 s.
+- **Breaking: each armed lost reply of the test runtime stands for one call**, in the
+  Python, TypeScript and Rust clients. The same lost reply armed twice was one: a call
+  that lost no reply left its arm to the next call of that name, and the test passed.
+  Now the next two calls of that name lose a reply, and the end of the runtime reports
+  each arm that no call used. A test that arms the same lost reply twice and makes one
+  call fails: arm it once for each call. An armed lost reply also stays when another
+  call is armed after it. `crash_at` is as before: a second point replaces the first.
 - **Breaking: the health check `FEED_SEQUENCER_LAG` also fails when the
   sequencer is too slow.** It fails when an event group has waited for 10
   seconds or longer. Before, it failed only when the same group stayed the oldest
@@ -361,6 +368,12 @@ marked **Breaking** below.
   than one hour between two passes does not count, and records live longer by
   it: also after a stop of all workers. The worker warns, and the gauge
   `perennial.retention.clock.not_counted` shows the time.
+- **The Python encode of a record with plain fields no longer ends in a
+  `PanicException`.** The fast path for a dataclass checked its fields by one rule and
+  wrote them by another. A `str` subclass, a combination of an `IntFlag`, and an `Enum`
+  member whose JSON is an array or an object at the depth bound passed the check, the
+  write refused them, and the encode ended in an internal panic. One rule now decides
+  both, and such a field takes the full encode.
 - **Python: a SQLAlchemy 2 connection in autocommit is refused in a caller transaction.**
   A call on `tx.now` or `tx.after_commit` answers `CALLER_TRANSACTION_NOT_OPEN` and writes
   nothing. Before, it committed at once, and a rollback of your transaction could not take

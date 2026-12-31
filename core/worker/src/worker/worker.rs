@@ -754,6 +754,16 @@ impl WorkerCoordinator {
         self.wake_up_reconcile.note_claim_pass_error();
     }
 
+    /// Notes that the reconcile of a claim pass failed with `error`: the next claim pass
+    /// tries again. One that waited in the server until its end is not tried by the next
+    /// pass: the claim pass waited with it, and the session that it waited for can hold
+    /// its lock for long. The regular look for lost ends asks for the next one.
+    pub(crate) fn note_failed_reconcile(&self, error: &WorkerCoordinatorError) {
+        if !error.waited_in_the_server() {
+            self.note_wake_up_claim_reconcile_needed();
+        }
+    }
+
     /// Notes an error of a held wake-up begin or end write for `run`: the
     /// reconcile waits until the worker forgets the run.
     pub(crate) fn note_wake_up_held_error(&self, run: Uuid) {
