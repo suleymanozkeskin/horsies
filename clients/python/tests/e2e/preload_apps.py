@@ -19,16 +19,20 @@ from tests import environment
 BODY_TIMEOUT: Final = timedelta(seconds=60)
 IMPORTED_BY_PID: Final = os.getpid()
 """The process that ran the code of this module: the child itself, or the preload process that shares the app."""
+BUILT_BY_PIDS: Final[list[int]] = []
+"""The process of each call of `build_shared_app` that this process ran, or that it has from the preload process."""
 
 
 @dataclass(frozen=True)
 class ChildReport:
     """What a body sees in its child process. `frozen_objects` is above 0 only in a child that was forked from the
-    preload process. `app_imported_by` is the process that ran the import of the app. `own_kib` is the memory that no other process shares, 0 on a system without `/proc`."""
+    preload process. `app_imported_by` is the process that ran the import of the app, and `app_built_by` has the process of
+    each call of `build_shared_app`. `own_kib` is the memory that no other process shares, 0 on a system without `/proc`."""
 
     pid: int
     parent_pid: int
     app_imported_by: int
+    app_built_by: list[int]
     frozen_objects: int
     library_modules: list[str]
     own_kib: int
@@ -50,6 +54,7 @@ def report(attempt: perennial.Attempt, label: str) -> perennial.TaskResult[Child
             pid=os.getpid(),
             parent_pid=os.getppid(),
             app_imported_by=IMPORTED_BY_PID,
+            app_built_by=BUILT_BY_PIDS,
             frozen_objects=gc.get_freeze_count(),
             library_modules=sorted(name for name in sys.modules if name.split('.')[0] == 'perennial'),
             own_kib=_own_kib(),
@@ -84,11 +89,19 @@ def __getattr__(name: str) -> perennial.AsyncPerennial:
         raise AttributeError(name)
     if name == 'app_with_a_thread':
         threading.Thread(target=threading.Event().wait, daemon=True).start()
-    worker = perennial.Worker(
-        'preload', isolated=perennial.IsolatedProcesses(count=1), child_preload=PRELOAD_OF_APP[name]
-    )
-    created = perennial.AsyncPerennial.create(
-        DEFINITIONS, database=perennial.Database(url=environment.app_database_url()), worker=worker
-    )
+    created = _created(PRELOAD_OF_APP[name])
     assert isinstance(created, perennial.Ok), created
     return created.value
+
+
+def _created(preload: perennial.ChildPreload) -> perennial.Ok[perennial.AsyncPerennial] | perennial.Err[perennial.InvalidConfig]:
+    worker = perennial.Worker('preload', isolated=perennial.IsolatedProcesses(count=1), child_preload=preload)
+    return perennial.AsyncPerennial.create(
+        DEFINITIONS, database=perennial.Database(url=environment.app_database_url()), worker=worker
+    )
+
+
+def build_shared_app() -> perennial.Ok[perennial.AsyncPerennial] | perennial.Err[perennial.InvalidConfig]:
+    """The app of the preload process as a function that the locator names."""
+    BUILT_BY_PIDS.append(os.getpid())
+    return _created(perennial.ChildPreload.APP)

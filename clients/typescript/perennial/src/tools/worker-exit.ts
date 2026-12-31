@@ -4,7 +4,7 @@
 import type { ServeFaults } from "../api/types.ts";
 
 /** The worker was refused for its settings. */
-const CONFIG_INVALID_EXIT_STATUS = 1;
+export const CONFIG_INVALID_EXIT_STATUS = 1;
 
 /** The module holds no app, or its app names no worker configuration. */
 export const WORKER_CONFIG_MISSING_EXIT_STATUS = 2;

@@ -3597,7 +3597,7 @@ $perennial$;
 -- begin whose reply was lost the worker does not know which one the row has. The run keeps its limit place and takes no
 -- limit key lock, as the release of a claimed attempt. A row in state 5 (stop requested) is not released: the answer
 -- STOP_REQUESTED tells the worker to write the end that the stop owes. Only a claimed, a begun and a stop-requested row
--- hold a worker (the CHECK worker_by_state), so a row of this fence has one of these three states.
+-- hold a worker (the CHECK perennial_attempt_queue_worker_by_state), so a row of this fence has one of these three states.
 CREATE FUNCTION perennial_release_unreached_attempt(
     p_task_run_id uuid,
     p_worker_id integer,
