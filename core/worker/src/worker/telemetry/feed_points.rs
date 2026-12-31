@@ -335,7 +335,7 @@ impl WorkerTelemetry {
     }
 
     /// A read found `pending` groups waiting, and the oldest one has waited
-    /// `stalled_for` without moving.
+    /// `stalled_for` at least.
     pub(crate) fn feed_pending_read(&self, pending: PendingGroups, stalled_for: Duration) {
         match self {
             Self::Off => {}

@@ -89,16 +89,9 @@ After a failed attempt, the retry policy of the task decides. The default is `Re
 
 `on` lists the failures that start another attempt: declared error classes and built-in codes. A failure that `on` does not list ends the run as `FAILED`. `perennial check` refuses a declared error that the task does not declare, and the built-in codes that a retry never names. See [What `on` Can Name](/perennial/tasks/retry-policy/#what-on-can-name).
 
-The built-in codes of a failure that the library names include `UNHANDLED_EXCEPTION`, `RETURN_TYPE_MISMATCH`, `RESULT_TOO_LARGE`, `TASK_TIMEOUT` and `TASK_STUCK`. The codes of a lost process are `PROCESS_LOSS_CODES`:
+The built-in codes of a failure that the library names include `UNHANDLED_EXCEPTION`, `RETURN_TYPE_MISMATCH`, `RESULT_TOO_LARGE`, `TASK_TIMEOUT` and `TASK_STUCK`. The codes of a lost process are `PROCESS_LOSS_CODES`.
 
-```text
-ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS, ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED,
-ATTEMPT_LOST_WITH_WORKER, ATTEMPT_LOST_AT_WORKER_SHUTDOWN, ATTEMPT_LOST_SEAT_LEASE_EXPIRED,
-ATTEMPT_LOST_SEAT_DEFECT, ATTEMPT_LOST_SEAT_START_TIMED_OUT, ATTEMPT_LOST_SEAT_START_FAILED,
-NEIGHBOUR_BLOCKED_LOOP, NEIGHBOUR_STUCK
-```
-
-A process loss retries only when `on` lists the code. `ATTEMPT_LOST_NOT_HELD_BY_WORKER` is not in the set: the body has normally run to its end, and a failover lost the record of it. Name that code itself only when a second run of finished work is right. The fencing token of an attempt stops a lost attempt from writing after its replacement started. See [Fencing Token](/perennial/concepts/fencing-token/).
+A process loss retries only when `on` lists the code. By default a run whose worker was lost ends as failed: see [When a Worker Is Lost](/perennial/tasks/retry-policy/#when-a-worker-is-lost). The fencing token of an attempt stops a lost attempt from writing after its replacement started. See [Fencing Token](/perennial/concepts/fencing-token/).
 
 ## Example: Retry Until the Third Attempt
 

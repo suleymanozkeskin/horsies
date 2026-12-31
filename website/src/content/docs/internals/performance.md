@@ -123,7 +123,8 @@ A drain commits with `synchronous_commit` off. It does not wait for a synchronou
 
 | Bound | Value |
 |-------|-------|
-| Writing transactions that one sequencer transaction moves | 100,000 at most, and no more after 32 MiB of packed events |
+| Writing transactions that one sequencer transaction moves | 100,000 |
+| Packed events after which one sequencer transaction takes no further writing transaction | 32 MiB |
 | Cadence of the sequencer | 100 ms |
 | Events in one group | 1,000 |
 | Positions in one leaf of `perennial_feed_events` | 67,108,864 |
