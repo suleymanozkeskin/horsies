@@ -128,9 +128,9 @@ use perennial_core_store::workflow_engine::unbegun_wake_up::{
 use perennial_core_store::workflow_engine::value_refusal::ValueRefusal;
 use root_dispatch::{upstream_value_role, RootStartContext};
 
-use slice::{build_in, execute_slice_in, BuiltGraph, GraphRunLeaves, SliceAnswer, SliceInput};
 use crate::durable::value_batches::{bytes_parameter, ValueSize};
 use signal_sources::SignalSources;
+use slice::{build_in, execute_slice_in, BuiltGraph, GraphRunLeaves, SliceAnswer, SliceInput};
 use step_outcomes::StepOutcomes;
 
 /// Default maximum new steps started in a single graph wake-up slice (`WAKE_UP_STARTS`).
@@ -2216,7 +2216,8 @@ fn upstream_outcome_of<'a>(
             }
             5 => {
                 // Every writer of a failed step stores its error.
-                let Some(HeldStepValue::Failed(error)) = sources.outcomes.of_step(node.step_seq) else {
+                let Some(HeldStepValue::Failed(error)) = sources.outcomes.of_step(node.step_seq)
+                else {
                     return Err(QuarantineDetail::record_unreadable(
                         UnreadableRecord::StepOutcome,
                         &format!(
@@ -4819,7 +4820,8 @@ mod upstream_outcome_tests {
         outcomes.insert(1, HeldStepValue::Succeeded(payload.into()));
         let signals = SignalSources::default();
         let cancelled = HashMap::new();
-        let outcome = outcome_of_step_1(&shape, &steps, &outcomes, &signals, &cancelled).expect("ok");
+        let outcome =
+            outcome_of_step_1(&shape, &steps, &outcomes, &signals, &cancelled).expect("ok");
         match outcome {
             UpstreamOutcomeRef::Succeeded { stored_value, .. } => {
                 assert_eq!(
@@ -4834,7 +4836,8 @@ mod upstream_outcome_tests {
         // Skipped step borrows node_id directly from shape without cloning String.
         steps.get_mut(&1).expect("step 1").state = 6;
         let expected_node_id_ptr = shape.node(1).expect("node 1").node_id.as_ptr();
-        let skipped = outcome_of_step_1(&shape, &steps, &outcomes, &signals, &cancelled).expect("ok");
+        let skipped =
+            outcome_of_step_1(&shape, &steps, &outcomes, &signals, &cancelled).expect("ok");
         match skipped {
             UpstreamOutcomeRef::Skipped { node_id, .. } => {
                 assert_eq!(

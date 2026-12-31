@@ -165,7 +165,10 @@ mod tests {
     #[test]
     fn the_first_part_of_values_reads_each_once_and_a_larger_value_alone() {
         let part = |values: &[(i32, usize)]| first_part_of_values(values.iter().copied());
-        assert_eq!(part(&[(1, 5 * MIB), (1, 5 * MIB), (2, 3 * MIB), (3, 1)]), [1, 2]);
+        assert_eq!(
+            part(&[(1, 5 * MIB), (1, 5 * MIB), (2, 3 * MIB), (3, 1)]),
+            [1, 2]
+        );
         assert_eq!(part(&[(1, 9 * MIB), (2, 1)]), [1]);
         assert_eq!(part(&[(1, 1), (2, 9 * MIB), (3, 1)]), [1]);
         assert_eq!(part(&[]), Vec::<i32>::new());

@@ -194,10 +194,7 @@ fn a_signal_wait(step: i32) -> GraphNodeSpec {
 fn a_consumer_of_the_payloads_of_signals() -> GraphBlueprint {
     let consumer_step = i32::try_from(SIGNAL_WAITS).expect("a step number") + 1;
     let waits = 1..consumer_step;
-    let mut nodes: Vec<GraphNodeSpec> = waits
-        .clone()
-        .map(a_signal_wait)
-        .collect();
+    let mut nodes: Vec<GraphNodeSpec> = waits.clone().map(a_signal_wait).collect();
     let mut consumer = GraphTaskNodeSpec::new(CONSUMER);
     consumer.input_bindings.push(NodeInputBinding::ValuesOf {
         field: "payloads".to_owned(),
@@ -254,7 +251,8 @@ const LARGE_CHARACTERS: usize = 3 << 20;
 
 /// The plain bytes of the input `{"values":[..]}` of the consumer: each value has two
 /// quotes, and three commas separate the four values.
-const LARGE_INPUT_BYTES: usize = LARGE_SOURCES * (LARGE_CHARACTERS + 2) + 3 + r#"{"values":[]}"#.len();
+const LARGE_INPUT_BYTES: usize =
+    LARGE_SOURCES * (LARGE_CHARACTERS + 2) + 3 + r#"{"values":[]}"#.len();
 
 /// [`LARGE_SOURCES`] steps, and a consumer that takes the values of all of them.
 fn a_consumer_of_large_values(source: impl Fn(i32) -> GraphNodeSpec) -> GraphBlueprint {
@@ -266,7 +264,12 @@ fn a_consumer_of_large_values(source: impl Fn(i32) -> GraphNodeSpec) -> GraphBlu
         source_step_seqs: (1..consumer_step).collect(),
     });
     let after_every_source = (1..consumer_step).map(GraphEdge::succeeded).collect();
-    nodes.push(GraphNodeSpec::task(consumer_step, "consumer", consumer, after_every_source));
+    nodes.push(GraphNodeSpec::task(
+        consumer_step,
+        "consumer",
+        consumer,
+        after_every_source,
+    ));
     GraphBlueprint {
         nodes,
         end: GraphEndRule::all_of(None, vec![GraphEdge::ended(consumer_step)]),
@@ -275,7 +278,8 @@ fn a_consumer_of_large_values(source: impl Fn(i32) -> GraphNodeSpec) -> GraphBlu
 
 async fn set_the_stored_value_limit(h: &GraphTestHarness, mebibytes: i64) {
     let bytes = mebibytes << 20;
-    let set = format!("UPDATE perennial.perennial_cluster_settings SET stored_value_limit = {bytes}");
+    let set =
+        format!("UPDATE perennial.perennial_cluster_settings SET stored_value_limit = {bytes}");
     h.db.client().batch_execute(&set).await.expect("the limit");
 }
 
@@ -321,7 +325,10 @@ async fn the_large_values_of_one_node_come_in_parts() {
     let consumer = h.claim_and_begin_one_task().await.expect("the consumer");
     let value = json!("x".repeat(LARGE_CHARACTERS));
     let input = consumer.ctx.plain_json();
-    assert!(input == json!({ "values": vec![value; LARGE_SOURCES] }), "another input");
+    assert!(
+        input == json!({ "values": vec![value; LARGE_SOURCES] }),
+        "another input"
+    );
     h.teardown().await;
 }
 
@@ -332,18 +339,23 @@ async fn an_input_above_the_limit_is_refused_without_a_read_of_its_values() {
     let mut h = GraphTestHarness::default_harness().await;
     let (run, statements) = statements_of_the_start_after_large_values(&mut h, 8).await;
     assert_eq!(count_of(&statements, "graph_steps_load_step_values"), 1);
-    assert!(h.claim_and_begin_one_task().await.is_none(), "no consumer starts");
-    let row = h
-        .db
-        .client()
-        .query_one(
-            "SELECT s.state, convert_from(substring(s.envelope FROM 6), 'LATIN1') \
+    assert!(
+        h.claim_and_begin_one_task().await.is_none(),
+        "no consumer starts"
+    );
+    let row =
+        h.db.client()
+            .query_one(
+                "SELECT s.state, convert_from(substring(s.envelope FROM 6), 'LATIN1') \
              FROM perennial.perennial_workflow_run_steps s \
              WHERE s.workflow_run_id = $1 AND s.step_seq = $2",
-            &[&run, &i32::try_from(LARGE_SOURCES + 1).expect("a step number")],
-        )
-        .await
-        .expect("the step of the consumer");
+                &[
+                    &run,
+                    &i32::try_from(LARGE_SOURCES + 1).expect("a step number"),
+                ],
+            )
+            .await
+            .expect("the step of the consumer");
     let (state, error): (i16, String) = (row.get(0), row.get(1));
     assert_eq!(state, 5, "the consumer failed");
     let sizes = format!(
@@ -351,7 +363,10 @@ async fn an_input_above_the_limit_is_refused_without_a_read_of_its_values() {
         LARGE_INPUT_BYTES + 1,
         8 << 20
     );
-    assert!(error.contains("STEP_INPUT_REFUSED") && error.contains(&sizes), "{error}");
+    assert!(
+        error.contains("STEP_INPUT_REFUSED") && error.contains(&sizes),
+        "{error}"
+    );
     h.teardown().await;
 }
 
@@ -376,6 +391,9 @@ async fn the_large_payloads_of_the_signals_of_one_node_come_in_parts() {
     assert_eq!(count_of(&statements, "graph_steps_load_signal_payloads"), 2);
     let consumer = h.claim_and_begin_one_task().await.expect("the consumer");
     let input = consumer.ctx.plain_json();
-    assert!(input == json!({ "values": vec![payload; LARGE_SOURCES] }), "another input");
+    assert!(
+        input == json!({ "values": vec![payload; LARGE_SOURCES] }),
+        "another input"
+    );
     h.teardown().await;
 }

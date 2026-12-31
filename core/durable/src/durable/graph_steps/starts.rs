@@ -281,7 +281,12 @@ async fn read_static_input_in(
         READ_STATIC_INPUTS,
         &sql,
         &types,
-        &[&run.workflow_run_id, &run.retention_class_id, &missing, &most_bytes],
+        &[
+            &run.workflow_run_id,
+            &run.retention_class_id,
+            &missing,
+            &most_bytes,
+        ],
         ctx.start.deadline,
     )
     .await?;

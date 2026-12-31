@@ -765,7 +765,9 @@ impl<'a> StepInputWriter<'a> {
             }
             InputText::Fields(object) if binding.requires_succeeded() => {
                 let (stored, role) = succeeded_value(outcome, field, source)?;
-                object.text.extend_from_slice(&plain_part(stored, role, encoding)?);
+                object
+                    .text
+                    .extend_from_slice(&plain_part(stored, role, encoding)?);
             }
             InputText::Fields(object) => {
                 write_plain_outcome_json(&mut object.text, outcome, encoding)?;
@@ -1432,14 +1434,8 @@ mod tests {
         max_stored_bytes: usize,
         encoding: StepInputEncoding<'_>,
     ) -> Result<Vec<u8>, ArgsMergeError> {
-        assemble_step_input_with_plain(
-            static_input,
-            bindings,
-            outcomes,
-            max_stored_bytes,
-            encoding,
-        )
-        .map(|(stored, _plain)| stored)
+        assemble_step_input_with_plain(static_input, bindings, outcomes, max_stored_bytes, encoding)
+            .map(|(stored, _plain)| stored)
     }
 
     /// Two values and a typed outcome of 11 plain bytes each, in an input that is one byte
@@ -1469,9 +1465,14 @@ mod tests {
         assert_eq!(written, Err(too_large.clone()));
 
         let known_plain_bytes = limit;
-        let mut writer =
-            StepInputWriter::new(None, &bindings, limit, no_codec_encoding(), known_plain_bytes)
-                .expect("the writer");
+        let mut writer = StepInputWriter::new(
+            None,
+            &bindings,
+            limit,
+            no_codec_encoding(),
+            known_plain_bytes,
+        )
+        .expect("the writer");
         assert_eq!(writer.sources_left().collect::<Vec<_>>(), [1, 2, 3]);
         while writer.next_source().is_some() {
             assert!(writer.counts_only());

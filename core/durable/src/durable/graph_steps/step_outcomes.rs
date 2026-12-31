@@ -19,8 +19,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use super::{load_step_values_in, LoadedStepValue};
 use super::root_dispatch::RootStartContext;
+use super::{load_step_values_in, LoadedStepValue};
 use crate::durable::value_batches::{
     first_part_of_values, PlainBytes, ValueSize, STATEMENT_VALUES_BYTES_MAXIMUM,
 };
@@ -123,7 +123,9 @@ impl StepOutcomes {
         match self.held.get(&step_seq) {
             Some(HeldOutcome::Recorded(outcome) | HeldOutcome::Read(outcome, _)) => Some(outcome),
             Some(HeldOutcome::NoValue) => None,
-            Some(HeldOutcome::NotHeld(_)) | None => panic!("graph engine: the outcome of step {step_seq} is used and was not read"),
+            Some(HeldOutcome::NotHeld(_)) | None => {
+                panic!("graph engine: the outcome of step {step_seq} is used and was not read")
+            }
         }
     }
 

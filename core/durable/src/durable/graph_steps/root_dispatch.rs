@@ -40,9 +40,9 @@ use super::run_steps::{STEP_FAILED, STEP_SUCCEEDED};
 use super::signal_sources::SignalSources;
 use super::step_outcomes::StepOutcomes;
 use super::{
-    upstream_outcome_of, UpstreamSources, child_entry_deadline, load_signal_payload_in,
-    record_immediate_step_failure_in, ChildVersionDispatchMeta,
-    DispatchStepResult, InboxRow, RegistryLookup, StepRow, TaskDispatchMeta, WorkflowRunLeafRow,
+    child_entry_deadline, load_signal_payload_in, record_immediate_step_failure_in,
+    upstream_outcome_of, ChildVersionDispatchMeta, DispatchStepResult, InboxRow, RegistryLookup,
+    StepRow, TaskDispatchMeta, UpstreamSources, WorkflowRunLeafRow,
 };
 use crate::durable::frontier::{cancel_causes_of_steps_in, CancelledStep};
 use crate::durable::step_deadline::{
@@ -74,8 +74,7 @@ use perennial_core_store::history::identity::fingerprint::workflow_request_diges
 use perennial_core_store::history::identity::keys::input_field_limit_key_digest;
 use perennial_core_store::workflow_engine::args_merge::{
     step_input_without_bindings, whole_value_source, ArgsMergeError, NodeInputBinding,
-    StepInputWriter, StoredStepInput,
-    StepInputEncoding,
+    StepInputEncoding, StepInputWriter, StoredStepInput,
 };
 use perennial_core_store::workflow_engine::graph_runtime::{
     mint_child_workflow_run_id, mint_step_task_run_id, DecodedGraphShape, GraphChildNodeSpec,
@@ -935,7 +934,10 @@ async fn assemble_root_input_in(
     let limit = ctx.stored_value_limit;
     if spec.bindings.is_empty() {
         let input = step_input_without_bindings(static_input, limit, encoding);
-        return Ok(input.map_or_else(|cause| refused(&cause), |input| LeafAnswer::Answered(Ok(input))));
+        return Ok(input.map_or_else(
+            |cause| refused(&cause),
+            |input| LeafAnswer::Answered(Ok(input)),
+        ));
     }
     let signals = signals_of_sources(steps, outcomes, rank_bound, spec.bindings);
     let LeafAnswer::Answered(signals) = SignalSources::read_in(tx, ctx, &signals).await? else {
@@ -953,11 +955,11 @@ async fn assemble_root_input_in(
         rank_bound,
     };
     let known = sources.known_plain_bytes(spec.bindings);
-    let mut writer =
-        match StepInputWriter::new(static_input, spec.bindings, limit, encoding, known) {
-            Ok(writer) => writer,
-            Err(cause) => return Ok(refused(&cause)),
-        };
+    let mut writer = match StepInputWriter::new(static_input, spec.bindings, limit, encoding, known)
+    {
+        Ok(writer) => writer,
+        Err(cause) => return Ok(refused(&cause)),
+    };
     while let Some(source) = writer.next_source() {
         let written = match sources.plain_bytes_of(source) {
             PlainBytes::Known(bytes) if writer.counts_only() => writer.pass_over(bytes),
@@ -980,7 +982,10 @@ async fn assemble_root_input_in(
         }
     }
     let input = writer.finish();
-    Ok(input.map_or_else(|cause| refused(&cause), |input| LeafAnswer::Answered(Ok(input))))
+    Ok(input.map_or_else(
+        |cause| refused(&cause),
+        |input| LeafAnswer::Answered(Ok(input)),
+    ))
 }
 
 /// The sources of the input of one node, with the values that are in memory now.
@@ -1022,8 +1027,7 @@ impl NodeSources<'_> {
 
     /// Whether the value of `source` is in memory, or the node takes none of it.
     fn holds(&self, source: i32) -> bool {
-        !self.gives_a_value(source)
-            || (self.outcomes.holds(source) && self.signals.holds(source))
+        !self.gives_a_value(source) || (self.outcomes.holds(source) && self.signals.holds(source))
     }
 
     /// Brings the value of the next source of `writer` into memory, with those after it that
@@ -1049,8 +1053,16 @@ impl NodeSources<'_> {
             })
             .collect();
         match self.outcomes.holds(next) {
-            true => self.signals.read_next_part_in(tx, ctx, left.into_iter()).await,
-            false => self.outcomes.read_next_part_in(tx, ctx, left.into_iter()).await,
+            true => {
+                self.signals
+                    .read_next_part_in(tx, ctx, left.into_iter())
+                    .await
+            }
+            false => {
+                self.outcomes
+                    .read_next_part_in(tx, ctx, left.into_iter())
+                    .await
+            }
         }
     }
 
@@ -1954,9 +1966,9 @@ pub(super) async fn prepare_task_root_in(
         stored: input,
         whole_value: plain_input,
     } = match root_input_in(tx, ctx, run, steps, outcomes, input_spec).await? {
-            Ok(assembled) => assembled,
-            Err(answer) => return Ok(answer),
-        };
+        Ok(assembled) => assembled,
+        Err(answer) => return Ok(answer),
+    };
     let initial_deadline = match resolve_step_deadline(spec.deadline, ctx.db_now) {
         Ok(resolved) => resolved,
         Err(NoTimeToBegin::LaterThanReadable { deadline }) => {
@@ -2103,9 +2115,9 @@ pub(super) async fn prepare_child_root_in(
         stored: input,
         whole_value: plain_input,
     } = match root_input_in(tx, ctx, run, steps, outcomes, input_spec).await? {
-            Ok(assembled) => assembled,
-            Err(answer) => return Ok(answer),
-        };
+        Ok(assembled) => assembled,
+        Err(answer) => return Ok(answer),
+    };
     let resolved = resolve_child_deadline(spec.deadline, meta.run_deadline, ctx.db_now);
     if let Err(refused @ InvalidDurableCall::ChildDeadlineOverMaximum { .. }) = &resolved {
         return Ok(quarantine_of_late_deadline(step_seq, refused));

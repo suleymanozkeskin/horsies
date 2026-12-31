@@ -118,11 +118,13 @@ pub const STEP_VALUE_COLUMNS: &str = "s.kind AS value_step_kind, s.state AS valu
 /// The sizes of the value of [`STEP_VALUE_COLUMNS`], from the same rows. The server reads
 /// them without the value itself: `value_bytes`, the stored bytes of the value, and
 /// `value_plain_bytes`, the bytes of the plain JSON text of a result that no codec
-/// encoded. It is NULL for every other value.
+/// encoded. It is NULL for every other value: a codec writes another first byte, and so
+/// does a packed error. The state of the step says nothing here, because a wake-up reads
+/// the value of an ended step before it writes that state.
 pub const STEP_VALUE_SIZE_COLUMNS: &str = "coalesce(octet_length(s.envelope), 0) \
      + coalesce(octet_length(e.result), 0) + coalesce(octet_length(e.error_data), 0) \
        AS value_bytes, \
-     CASE WHEN s.state = 4 AND octet_length(coalesce(e.result, s.envelope)) > 1 \
+     CASE WHEN octet_length(coalesce(e.result, s.envelope)) > 1 \
            AND substring(coalesce(e.result, s.envelope) FROM 1 FOR 1) = '\\x00'::bytea \
           THEN octet_length(coalesce(e.result, s.envelope)) - 1 END AS value_plain_bytes";
 
