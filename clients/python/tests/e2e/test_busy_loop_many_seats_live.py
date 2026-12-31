@@ -76,8 +76,13 @@ async def test_a_child_with_many_seats_runs_the_body_of_every_run_that_starts_wh
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'holder',
+    [apps.hold_the_loop, apps.hold_the_interpreter],
+    ids=['holds_the_loop', 'holds_the_interpreter'],
+)
 async def test_a_body_that_waits_for_a_busy_loop_does_not_time_out_before_it_begins(
-    db_url: str, tmp_path: pathlib.Path
+    db_url: str, tmp_path: pathlib.Path, holder: perennial.Task[str, None, Never]
 ) -> None:
     async with (
         running_worker('tests.e2e.busy_loop_apps:many_seats_app', db_url),
@@ -85,7 +90,7 @@ async def test_a_body_that_waits_for_a_busy_loop_does_not_time_out_before_it_beg
     ):
         await wait_for_live_worker(app)
         marker = tmp_path / 'held'
-        held = await sent(app, apps.hold_the_loop, str(marker))
+        held = await sent(app, holder, str(marker))
         await until(
             lambda: _written(marker), seconds=30, what='the first body holds the loop'
         )

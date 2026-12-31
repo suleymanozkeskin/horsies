@@ -26,6 +26,7 @@ use crate::worker::executor::protocol::{
     TaskInputText,
 };
 use perennial_core_durable::host::returned_output::{code_of_fault, output_refused_message};
+use perennial_core_durable::host::running_body::body_time::HostWait;
 use perennial_core_durable::host::running_body::end_path::BlockingLatch;
 use perennial_core_durable::host::{with_async_attempt, with_blocking_attempt, AppCode};
 use perennial_core_model::catalog::BuiltInCode;
@@ -401,6 +402,11 @@ pub(super) fn run_blocking_body(
 /// The async body of `task` on `input`, polled inside `span`. The body reads
 /// the calls of its attempt as `calls` ([`perennial_core_durable::host::current_attempt`]).
 ///
+/// `not_begun` is the wait of the run for the begin of its body, open from before
+/// the spawn: no thread of the runtime may be free to poll this future. It ends when
+/// the body future is there. A body that begins later, on an event loop, opens a wait
+/// of its own at its first poll.
+///
 /// Drops `input` immediately after `task.execute(&input)` builds the body
 /// future so the plain input buffer is not retained across `.await` points.
 pub(super) fn async_body_in(
@@ -408,11 +414,13 @@ pub(super) fn async_body_in(
     input: Vec<u8>,
     span: tracing::Span,
     calls: AttemptHandle,
+    not_begun: HostWait,
 ) -> CatchPanic<Instrumented<impl Future<Output = RawTaskResult> + Send>> {
     CatchPanic::new(
         with_async_attempt(calls, async move {
             let fut = task.execute(&input);
             drop(input);
+            drop(not_begun);
             fut.await
         })
         .instrument(span),
@@ -473,7 +481,13 @@ mod async_input_lifetime_tests {
         });
         let input = vec![b'x'; 262_144];
         let attempt = AttemptHandle::relayed(RelayLink::new(Arc::new(NoCalls)));
-        let mut fut = Box::pin(async_body_in(task, input, tracing::Span::none(), attempt));
+        let mut fut = Box::pin(async_body_in(
+            task,
+            input,
+            tracing::Span::none(),
+            attempt,
+            perennial_core_durable::host::RunCancelSignal::new().waits_for_its_host(),
+        ));
 
         let held_before = held_bytes_of_this_thread();
         let waker = Waker::noop();

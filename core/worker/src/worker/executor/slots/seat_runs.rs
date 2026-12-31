@@ -337,9 +337,6 @@ pub enum BodyClock {
     From(Instant),
     /// The seat of the run starts. No body runs, so no timeout can have passed.
     HostSeatStarting,
-    /// The timeout passes at this time: the body had waited for its host, and the
-    /// child said how much of the timeout is left (`deadline_moved`).
-    PassesAt(Instant),
 }
 
 /// One run in flight on a shared child. `attached` is what the slot keeps
@@ -795,26 +792,25 @@ impl<P> SeatRuns<P> {
                 seat.clock = BodyClock::From(now);
                 Ok(FirstRearm::NoEarlierThan(whole_run))
             }
-            // `deadline_moved` is a frame of an async run, and this is a thread run.
-            (BodyClock::PassesAt(_), HostSeatReport::Starting | HostSeatReport::Ready)
-            | (BodyClock::From(_), HostSeatReport::Ready)
+            (BodyClock::From(_), HostSeatReport::Ready)
             | (BodyClock::HostSeatStarting, HostSeatReport::Starting) => {
                 Err(out_of_turn(run, OutOfTurn::StepOutOfOrder))
             }
         }
     }
 
-    /// Record that the body of an async run has `left` of its timeout from `now` on
-    /// (`deadline_moved`), and give the move of its first backstop. A frame that
-    /// crossed the stop of the parent (`CancelRequested`) counts too. The child
-    /// writes the progress of an end path before its other frames, so the frame can
-    /// come after `end_progress`: the body returned, and the frame moves nothing.
-    /// Any other report comes after the end of the timeout or after a stop that
-    /// the child applied, so the frame is out of turn.
+    /// The body of an async run has `left` of its timeout from now on
+    /// (`deadline_moved`): gives the move of the first backstop of the run.
+    ///
+    /// The frame can cross the stop of the parent (`CancelRequested`): then the time
+    /// of the stop counts, and the frame moves nothing. It can come after
+    /// `end_progress`, which the child writes before its other frames: the body
+    /// returned, and the frame moves nothing. Any other report comes after the end of
+    /// the timeout or after a stop that the child applied, so the frame is out of
+    /// turn.
     pub fn note_deadline_moved(
         &mut self,
         frame: &DeadlineMovedFrame,
-        now: Instant,
     ) -> Result<FirstRearm, FrameOutOfTurn> {
         let run = frame.run;
         let left = Duration::from_micros(frame.left.get());
@@ -826,8 +822,12 @@ impl<P> SeatRuns<P> {
             }
         };
         match &seat.report {
-            RunStopReport::NotReported | RunStopReport::CancelRequested { .. } => {}
-            RunStopReport::EndPathReported { .. } => return Ok(FirstRearm::Unchanged),
+            RunStopReport::NotReported => Ok(FirstRearm::NoEarlierThan(
+                left + grace + SHARED_BACKSTOP_MARGIN,
+            )),
+            RunStopReport::CancelRequested { .. } | RunStopReport::EndPathReported { .. } => {
+                Ok(FirstRearm::Unchanged)
+            }
             RunStopReport::DeadlineReported
             | RunStopReport::SecondCancelReported
             | RunStopReport::StuckReported
@@ -837,13 +837,9 @@ impl<P> SeatRuns<P> {
             | RunStopReport::CancelSecondReported { .. }
             | RunStopReport::CancelStuckReported { .. }
             | RunStopReport::CancelDeadlineReported { .. } => {
-                return Err(out_of_turn(run, OutOfTurn::StepOutOfOrder))
+                Err(out_of_turn(run, OutOfTurn::StepOutOfOrder))
             }
         }
-        seat.clock = BodyClock::PassesAt(now + left);
-        Ok(FirstRearm::NoEarlierThan(
-            left + grace + SHARED_BACKSTOP_MARGIN,
-        ))
     }
 
     /// Record a step of the stop of an async run (Python
@@ -1101,8 +1097,8 @@ impl LossSight {
 }
 
 /// Whether the deadline of a run had passed (Python `_deadline_state`):
-/// the child reported it, or `timeout` passed since the send, or since the seat
-/// of the run was ready. The run that
+/// the child reported it, or, for a thread run, `timeout` passed since the send, or
+/// since the seat of the run was ready. The run that
 /// closed its child at its deadline and a run reported stuck are the
 /// culprit.
 pub fn deadline_state<P>(seat: &SeatRun<P>, closer: CloseCulprit, now: Instant) -> DeadlineState {
@@ -1131,15 +1127,12 @@ pub fn deadline_state<P>(seat: &SeatRun<P>, closer: CloseCulprit, now: Instant) 
             | RunStopReport::CancelReported { .. }
             | RunStopReport::CancelSecondReported { .. }
             | RunStopReport::CancelStuckReported { .. },
-            RunWork::AsyncTask { timeout, .. } | RunWork::ThreadTask { timeout },
+            RunWork::ThreadTask { timeout },
         ) => match seat.clock {
             BodyClock::From(begin) if now >= begin + Duration::from_micros(timeout.get()) => {
                 DeadlineState::Passed
             }
-            BodyClock::PassesAt(at) if now >= at => DeadlineState::Passed,
-            BodyClock::From(_) | BodyClock::HostSeatStarting | BodyClock::PassesAt(_) => {
-                DeadlineState::Pending
-            }
+            BodyClock::From(_) | BodyClock::HostSeatStarting => DeadlineState::Pending,
         },
         (
             RunStopReport::NotReported
@@ -1147,7 +1140,10 @@ pub fn deadline_state<P>(seat: &SeatRun<P>, closer: CloseCulprit, now: Instant) 
             | RunStopReport::CancelReported { .. }
             | RunStopReport::CancelSecondReported { .. }
             | RunStopReport::CancelStuckReported { .. },
-            RunWork::Refusal,
+            // Only the child knows how long the body of an async run waited for its
+            // begin, so its report says that the timeout passed. The backstop reads
+            // no clock of the body, so it finds a child that is frozen all the same.
+            RunWork::AsyncTask { .. } | RunWork::Refusal,
         ) => DeadlineState::Pending,
     }
 }

@@ -1191,7 +1191,7 @@ core/worker/src/worker/executor/supervisor/channel.rs	DRAIN_DEADLINE	Duration	Du
 core/worker/src/worker/executor/supervisor/channel.rs	FRAME_WRITE_BOUND	Duration	Duration::from_secs(30)	no
 core/worker/src/worker/executor/supervisor/channel.rs	JOINED_WRITE_BODY_BYTES	usize	1 << 16	no
 core/worker/src/worker/executor/supervisor/channel.rs	MAILBOX_FRAMES_PER_CHILD	usize	2	no
-core/worker/src/worker/executor/supervisor/channel.rs	MAILBOX_FRAMES_PER_SEAT	usize	5	no
+core/worker/src/worker/executor/supervisor/channel.rs	MAILBOX_FRAMES_PER_SEAT	usize	6	no
 core/worker/src/worker/executor/supervisor/exit_watch.rs	KQUEUE_EVENTS	usize	64	no
 core/worker/src/worker/executor/supervisor/exit_watch.rs	POLLED_EXIT_INTERVAL	Duration	Duration::from_millis(50)	no
 core/worker/src/worker/executor/supervisor/socket.rs	SOCKET_BUFFER_BYTES	libc::c_int	4 << 20	no
