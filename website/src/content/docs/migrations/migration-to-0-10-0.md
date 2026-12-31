@@ -91,6 +91,23 @@ The wake-up end code `NOT_HELD_BY_WORKER` says the same of a turn of a workflow 
 - **`PROCESS_LOSS_CODES` does not hold the new code.** A policy that retries a run after a memory limit names it, beside `PROCESS_LOSS_CODES`; the check refuses it without them (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`). The next attempt runs alone in an isolated child.
 - **`PROCESS_LOSS_CODES` now retries the runs of a defect of Perennial**, because `ATTEMPT_LOST_SEAT_DEFECT` is in the set. In 0.9.0 they ended as a crash, which the set does not hold. A body that ran before the defect runs again: give each outside effect the operation key of the attempt.
 
+### The End of an Attempt That the Client Ends
+
+0.9.0 ended an attempt with `UNHANDLED_EXCEPTION` also when the client, and not the body, ended it. 0.10.0 gives each such cause its own code:
+
+| Cause | 0.10.0 | In `PROCESS_LOSS_CODES` |
+|-------|--------|-------------------------|
+| No body ran: the runtime of the client process was ending, or the run could not be handed to the body | `ATTEMPT_LOST_BEFORE_BODY_START` | yes |
+| The child process ended while the body ran: the body may have run in part | `ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED` | yes |
+| The body returned, and its result was lost before it went out | `ATTEMPT_LOST_AFTER_BODY_RETURNED` | no |
+| The body returned, and the encode of its value raised | `RESULT_ENCODE_RAISED` | no |
+| A defect of the client or its bridge | `ATTEMPT_LOST_CLIENT_DEFECT` | no |
+
+- **A match over every built-in code needs the new cases.**
+- **A policy with `PROCESS_LOSS_CODES` retries the first two causes.** A body that ran in part runs again: give each outside effect the operation key of the attempt.
+- **A policy with `UNHANDLED_EXCEPTION` no longer retries these causes.** Name the codes that the policy must retry.
+- **A Python or TypeScript database step whose connection is lost runs again**, as in Rust. In 0.9.0 it ended `UNHANDLED_EXCEPTION` when the body did not catch the error of the loss.
+
 ### The Deployment Code of a Database of an Older Release
 
 `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH` is a new member of `DeployCode` in the three clients (Rust: `DeployCode::DatabaseSchemaHasNoUpgradePath`, also in `ReasonCode` and `CallerStatementCause`). A match over every member needs the new case. The web API answers the code with HTTP 409. Its fix is a change of the deployment: a new database, or the steps of [Upgrade Order](#upgrade-order).

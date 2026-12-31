@@ -400,6 +400,14 @@ export type BuiltInCode =
   | "ATTEMPT_LOST_SEAT_DEFECT"
   | "ATTEMPT_LOST_SEAT_START_TIMED_OUT"
   | "ATTEMPT_LOST_SEAT_START_FAILED"
+  /** The client process could not begin the body: its runtime was ending, or the run could not be handed to the body. No body ran. The attempt is not blamed. `PROCESS_LOSS_CODES` holds this code. */
+  | "ATTEMPT_LOST_BEFORE_BODY_START"
+  /** The body began, and the child process that ran it was ending, so its runtime stopped under the body. The body may have run in part, and no result is there. The attempt is not blamed. `PROCESS_LOSS_CODES` holds this code. */
+  | "ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED"
+  /** The body returned, and the runtime of the client process stopped before its result went out. The result is lost. The attempt is not blamed. A retry runs a body again that had returned, so `PROCESS_LOSS_CODES` does not hold this code. */
+  | "ATTEMPT_LOST_AFTER_BODY_RETURNED"
+  /** A defect of the client library or its bridge ended the attempt. The body can have run. The attempt is not blamed. */
+  | "ATTEMPT_LOST_CLIENT_DEFECT"
   | "NEIGHBOUR_BLOCKED_LOOP"
   | "NEIGHBOUR_STUCK"
   | "TASK_BLOCKED_EVENT_LOOP"
@@ -413,6 +421,8 @@ export type BuiltInCode =
   | "WORKER_RESOLUTION_ERROR"
   | "RESULT_REFUSED_BY_VALUE_CODEC"
   | "RESULT_REFUSED_BY_DATABASE"
+  /** The body returned, and the encode of its value raised: code of the app that the encode runs raised. A retry runs the body again. */
+  | "RESULT_ENCODE_RAISED"
   | "TASK_CANCELLED"
   | "VALUE_TOO_LARGE_TO_RECORD"
   | "VALUE_TOO_LARGE_TO_PUBLISH";

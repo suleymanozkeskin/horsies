@@ -15,7 +15,7 @@ use std::sync::Arc;
 use perennial_core::catalog::BuiltInCode as CoreBuiltInCode;
 use perennial_core::check::CheckText;
 use perennial_core::host::{
-    AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartHook, CodePlace,
+    AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartHook, ClientEnd, CodePlace,
     DatabaseStepBody, DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody,
     DurableBodyError, DurableBodyFuture, DurableBodyResult, DurableContextHandle, EndPathEntry,
     EndPathRefused, GraphBuildContext, GraphBuildFuture, GraphBuilder, HostBodyEnd, HostWork,
@@ -441,9 +441,11 @@ where
             Ok(ended) => step_end(ended, deciding_failure),
             Err(join_error) => match join_error.try_into_panic() {
                 Ok(payload) => Err(step_unhandled(payload.as_ref())),
-                Err(cancelled) => Err(DatabaseStepBodyError::Unhandled(format!(
-                    "the blocking database step body did not finish: {cancelled}"
-                ))),
+                // A blocking thread is never cancelled once it runs: the runtime ended before the body began.
+                Err(cancelled) => Err(DatabaseStepBodyError::ClientEnd {
+                    end: ClientEnd::BeforeBodyStart,
+                    message: format!("the blocking database step body did not begin: {cancelled}"),
+                }),
             },
         }
     })

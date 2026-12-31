@@ -95,7 +95,8 @@ pub use perennial_core_model::core::task::fn_trait::{
     RegisteredTask, TaskMetadata, TaskModule,
 };
 pub use perennial_core_model::core::task::{
-    BuiltInTaskCode, CatalogOnlyCode, ContractCode, CustomCode, CustomCodeRefused, ExceptionRecord,
+    BuiltInTaskCode, CatalogOnlyCode, ClientEnd, ContractCode, CustomCode, CustomCodeRefused,
+    ExceptionRecord,
     OperationalCode, OutcomeCode, ResultBlocks, ResultOverBound, StoredErrorRefused, TaskError,
     TaskErrorCode, TaskErrorKind, MAX_RESULT_VALUE_BYTES,
 };

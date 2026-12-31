@@ -19,7 +19,7 @@ use perennial_core::host::step_statements::run_step_statement;
 use perennial_core::host::{
     current_attempt, end_path_latch, refused_return, returned_step_output,
     returned_workflow_output, run_cancel_signal, run_task_attempt, AppCodeParts, AppCodec,
-    AsyncTaskFn, BlockingTaskFn, BuiltInTaskCode, ChildHookFailure, ChildStartFacts,
+    AsyncTaskFn, BlockingTaskFn, BuiltInTaskCode, ChildHookFailure, ChildStartFacts, ClientEnd,
     ChildStartFuture, ChildStartHook, CodeRegistrationRefused, CustomCode, DatabaseStepBody,
     DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture,
     DurableBodyResult, DurableContextHandle, EndAboveStoredMaximum, EndRunCancelled,
@@ -45,7 +45,7 @@ use crate::child::host_seats::{return_seat, take_seat, SeatStarter};
 use crate::child::loop_watch::LoopOccupant;
 use crate::declared_number::{code_key_version, WideNumber};
 use crate::durable_context::{workflow_origin_json, CoreDurableContext, CoreStepTx, StepTxMsg};
-use crate::run_work::{body_answer, step_body_answer};
+use crate::run_work::{body_answer, client_end_of_callback, step_body_answer};
 use crate::value_codec::{
     JsStoredValueTypeCheck, JsStoredValueTypeChecker, JsValueCodec, NativeCodecArg,
     NativeTypeCheckArg,
@@ -819,7 +819,7 @@ impl AsyncTaskFn for JsAsyncTask {
             .await;
             match answer {
                 Ok(ans) => decode_raw_task_answer(ans),
-                Err(failure) => task_unhandled(&failure.to_string()),
+                Err(failure) => task_client_end(failure.client_end(), &failure.to_string()),
             }
         })
     }
@@ -860,7 +860,10 @@ impl BlockingTaskFn for JsBlockingTask {
         };
         match self.dispatcher.call_sync(inv) {
             Ok(ans) => decode_raw_task_answer(ans),
-            Err(failure) => task_unhandled(&format!("task callback failed: {failure:?}")),
+            Err(failure) => task_client_end(
+                client_end_of_callback(&failure),
+                &format!("task callback failed: {failure:?}"),
+            ),
         }
     }
 
@@ -942,7 +945,7 @@ fn run_js_db_step<'a, 'tx>(
         };
         match raw_outcome {
             Ok(ans) => decode_db_step_answer(ans),
-            Err(failure) => Err(DatabaseStepBodyError::Unhandled(failure.to_string())),
+            Err(failure) => Err(step_client_end(failure.client_end(), &failure.to_string())),
         }
     })
 }
@@ -1228,6 +1231,10 @@ fn decode_raw_task_answer(ans: NativeTaskAnswer) -> RawTaskResult {
             BuiltInCode::AttemptLostSeatStartFailed,
             answer_text(ans.message, "task answer SEAT_NOT_STARTED", "message"),
         )),
+        "NOT_STARTED" => answered_client_end(ClientEnd::BeforeBodyStart, ans.message),
+        "CHILD_PROCESS_ENDED" => answered_client_end(ClientEnd::ChildProcessEnded, ans.message),
+        "ENCODE_RAISED" => answered_client_end(ClientEnd::ResultEncodeRaised, ans.message),
+        "CLIENT_DEFECT" => answered_client_end(ClientEnd::ClientDefect, ans.message),
         outcome_end @ ("UNHANDLED_FAILED_OUTCOME"
         | "UNHANDLED_MAYBE_OUTCOME"
         | "FAILED_OUTCOME_RETURNED"
@@ -1240,10 +1247,34 @@ fn decode_raw_task_answer(ans: NativeTaskAnswer) -> RawTaskResult {
             };
             match body_outcome_end(outcome_end, names) {
                 Ok(end) => RawTaskResult::Err(end.into_task_error()),
-                Err(refused) => task_unhandled(&refused),
+                Err(refused) => task_client_end(ClientEnd::ClientDefect, &refused),
             }
         }
-        other => task_unhandled(&format!("unknown task answer kind {other:?}")),
+        other => task_client_end(
+            ClientEnd::ClientDefect,
+            &format!("unknown task answer kind {other:?}"),
+        ),
+    }
+}
+
+/// The end of a task answer of the client end `end`, whose cause is `message`.
+fn answered_client_end(end: ClientEnd, message: Option<String>) -> RawTaskResult {
+    task_client_end(
+        end,
+        &answer_text(message, "task answer of a client end", "message"),
+    )
+}
+
+/// The end of a task attempt that the client gives as `end`, with `message`.
+fn task_client_end(end: ClientEnd, message: &str) -> RawTaskResult {
+    RawTaskResult::Err(TaskError::of_client_end(end, message))
+}
+
+/// The end of a database step that the client gives as `end`, with `message`.
+fn step_client_end(end: ClientEnd, message: &str) -> DatabaseStepBodyError {
+    DatabaseStepBodyError::ClientEnd {
+        end,
+        message: message.to_owned(),
     }
 }
 
@@ -1309,6 +1340,14 @@ fn decode_db_step_answer(ans: NativeTaskAnswer) -> Result<Vec<u8>, DatabaseStepB
             "database step answer UNHANDLED",
             "message",
         ))),
+        "ENCODE_RAISED" => Err(step_client_end(
+            ClientEnd::ResultEncodeRaised,
+            &answer_text(ans.message, "database step answer ENCODE_RAISED", "message"),
+        )),
+        "CLIENT_DEFECT" => Err(step_client_end(
+            ClientEnd::ClientDefect,
+            &answer_text(ans.message, "database step answer CLIENT_DEFECT", "message"),
+        )),
         outcome_end @ ("UNHANDLED_FAILED_OUTCOME"
         | "UNHANDLED_MAYBE_OUTCOME"
         | "FAILED_OUTCOME_RETURNED"
@@ -1325,17 +1364,18 @@ fn decode_db_step_answer(ans: NativeTaskAnswer) -> Result<Vec<u8>, DatabaseStepB
                     error_message: Some(end.message()),
                     error_data: end.error_data(),
                 }),
-                Err(refused) => Err(DatabaseStepBodyError::Unhandled(refused)),
+                Err(refused) => Err(step_client_end(ClientEnd::ClientDefect, &refused)),
             }
         }
-        "STOP_REQUESTED" => Err(DatabaseStepBodyError::Unhandled(
+        "STOP_REQUESTED" => Err(step_client_end(
+            ClientEnd::ClientDefect,
             "a database step body returned StopRequested: only the body of a task attempt can \
-             stop at a stop request"
-                .to_owned(),
+             stop at a stop request",
         )),
-        other => Err(DatabaseStepBodyError::Unhandled(format!(
-            "unknown database step answer kind {other:?}"
-        ))),
+        other => Err(step_client_end(
+            ClientEnd::ClientDefect,
+            &format!("unknown database step answer kind {other:?}"),
+        )),
     }
 }
 
@@ -1601,13 +1641,73 @@ mod tests {
         );
     }
 
+    /// The code of the end of a task answer. Pure.
+    fn code_of(end: &RawTaskResult) -> Option<BuiltInCode> {
+        match end {
+            RawTaskResult::Err(error) => error.error_code.as_built_in_code(),
+            RawTaskResult::Ok(_) | RawTaskResult::OverBound(_) | RawTaskResult::StopRequested => {
+                None
+            }
+        }
+    }
+
+    /// Each answer kind of a client end gives its own code, and an answer of a
+    /// kind that the bridge does not know is a defect of the client. Before,
+    /// each of them ended `UNHANDLED_EXCEPTION`.
+    #[test]
+    fn each_client_end_of_a_task_answer_gives_its_own_code() {
+        for (kind, code) in [
+            ("NOT_STARTED", BuiltInCode::AttemptLostBeforeBodyStart),
+            ("CHILD_PROCESS_ENDED", BuiltInCode::AttemptLostAsChildProcessEnded),
+            ("ENCODE_RAISED", BuiltInCode::ResultEncodeRaised),
+            ("CLIENT_DEFECT", BuiltInCode::AttemptLostClientDefect),
+        ] {
+            let mut answer = task_answer(kind);
+            answer.message = Some("why".to_owned());
+            assert_eq!(code_of(&decode_raw_task_answer(answer)), Some(code), "{kind}");
+        }
+        assert_eq!(
+            code_of(&decode_raw_task_answer(task_answer("NOT_A_KIND"))),
+            Some(BuiltInCode::AttemptLostClientDefect)
+        );
+    }
+
+    /// A call of a body that never reached JavaScript ran no body; one whose
+    /// environment ended may have ended a body that ran; every other failure of
+    /// the call is a defect of the package or the bridge.
+    #[test]
+    fn a_body_call_with_no_answer_ends_by_its_cause() {
+        use crate::call::callback::{CallbackFailure, NotRunCause};
+        assert_eq!(
+            client_end_of_callback(&CallbackFailure::NotRun {
+                cause: NotRunCause::QueueFull,
+            }),
+            ClientEnd::BeforeBodyStart
+        );
+        assert_eq!(
+            client_end_of_callback(&CallbackFailure::NotRun {
+                cause: NotRunCause::EnvClosing,
+            }),
+            ClientEnd::ChildProcessEnded
+        );
+        assert_eq!(
+            client_end_of_callback(&CallbackFailure::Panicked {
+                cause: "the read broke".to_owned(),
+            }),
+            ClientEnd::ClientDefect
+        );
+    }
+
     #[test]
     fn a_database_step_that_returns_a_stop_is_told_that_no_stop_request_reaches_it() {
         match decode_db_step_answer(task_answer("STOP_REQUESTED")) {
-            Err(DatabaseStepBodyError::Unhandled(text)) => {
-                assert!(text.contains("returned StopRequested"), "{text}");
+            Err(DatabaseStepBodyError::ClientEnd {
+                end: ClientEnd::ClientDefect,
+                message,
+            }) => {
+                assert!(message.contains("returned StopRequested"), "{message}");
             }
-            other => panic!("the step does not fail as unhandled: {other:?}"),
+            other => panic!("the step does not end as a client defect: {other:?}"),
         }
     }
 

@@ -141,9 +141,10 @@ use perennial_core_durable::host::running_body::wake_up_host::{
     BodyFuture, SeatJob, SeatThreads, TimedBodies, WakeUpControlSignal, WakeUpEnginePanic,
 };
 use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
+use perennial_core_model::catalog::BuiltInCode;
 use perennial_core_model::core::length::micros_of_millis;
 use perennial_core_model::core::reported_work::{BlockedWhere, DispatchNumber};
-use perennial_core_model::core::task::error::{OperationalCode, TaskError};
+use perennial_core_model::core::task::error::{ClientEnd, TaskError};
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::task::fn_trait::{
     AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, TaskModule,
@@ -692,12 +693,13 @@ pub(super) async fn isolated_body(
             });
             match reports.until(thread).await {
                 Ok(result) => result,
-                Err(error) => RawTaskResult::Err(TaskError::built_in(
-                    OperationalCode::UnhandledException,
+                Err(error) => end_of_a_lost_body_task(
+                    &error,
+                    BodyTaskKind::BlockingThread,
                     format!(
                         "the thread of blocking task '{task_name}' ended with no result: {error}"
                     ),
-                )),
+                ),
             }
         }
     };
@@ -1364,7 +1366,7 @@ pub(super) async fn async_seat_run(
 /// What the async body of task `task_name` (defined in `module`) ended
 /// with. Its panic is caught in its poll (`CatchPanic`) and is
 /// `UNHANDLED_EXCEPTION` with its record. A join error means the body ended
-/// with no result (the runtime shut down): `UNHANDLED_EXCEPTION`.
+/// with no result ([`end_of_a_lost_body_task`]).
 fn joined_result(
     task_name: &str,
     module: TaskModule,
@@ -1373,11 +1375,41 @@ fn joined_result(
     match joined {
         Ok(Ok(result)) => result,
         Ok(Err(record)) => RawTaskResult::Err(super::panic::panic_error(task_name, module, record)),
-        Err(error) => RawTaskResult::Err(TaskError::built_in(
-            OperationalCode::UnhandledException,
+        Err(error) => end_of_a_lost_body_task(
+            &error,
+            BodyTaskKind::AsyncTask,
             format!("the async body of task '{task_name}' ended with no result: {error}"),
-        )),
+        ),
     }
+}
+
+/// How the runtime ran the body of a task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BodyTaskKind {
+    /// A thread of the blocking pool: once it runs, nothing cancels it.
+    BlockingThread,
+    /// A task of the runtime: the end of the runtime cancels it where it waits.
+    AsyncTask,
+}
+
+/// The end of a task whose body task of `kind` ended with `error` and no
+/// result, with `message`. The body's own panic is caught inside the task, so
+/// a panic here is of the seat code around it: a defect of the seat. A cancel
+/// is the end of the runtime as the child process ends: a blocking thread
+/// that is cancelled never began, and an async task may have run in part.
+/// Pure.
+fn end_of_a_lost_body_task(error: &JoinError, kind: BodyTaskKind, message: String) -> RawTaskResult {
+    let end = match (error.is_panic(), kind) {
+        (true, _) => {
+            return RawTaskResult::Err(TaskError::from_built_in_code(
+                BuiltInCode::AttemptLostSeatDefect,
+                message,
+            ))
+        }
+        (false, BodyTaskKind::BlockingThread) => ClientEnd::BeforeBodyStart,
+        (false, BodyTaskKind::AsyncTask) => ClientEnd::ChildProcessEnded,
+    };
+    RawTaskResult::Err(TaskError::of_client_end(end, message))
 }
 
 /// The facts of one run on a seat after its start: its reference, its
@@ -2834,6 +2866,58 @@ fn thread_body(seat: &ThreadSeat, body: ThreadBody<'_>) -> (SeatEnd, PostBodyChe
                 .writer
                 .send_blocking(ChildFrame::CancelFired(run_ref));
             (SeatEnd::Cancelled(CancelledBody::Ran), PostBodyCheck::Skip)
+        }
+    }
+}
+
+#[cfg(test)]
+mod lost_body_task_tests {
+    use super::*;
+
+    /// The join error of a task that the runtime cancelled, and of one that
+    /// panicked.
+    async fn join_errors() -> (JoinError, JoinError) {
+        let pending = tokio::spawn(std::future::pending::<()>());
+        pending.abort();
+        let cancelled = pending.await.expect_err("an aborted task is cancelled");
+        let panicked = tokio::spawn(async { panic!("the seat code broke") })
+            .await
+            .expect_err("a panic ends the task");
+        (cancelled, panicked)
+    }
+
+    /// The code of the end of a task body. Pure.
+    fn code_of(end: &RawTaskResult) -> Option<BuiltInCode> {
+        match end {
+            RawTaskResult::Err(error) => error.error_code.as_built_in_code(),
+            RawTaskResult::Ok(_) | RawTaskResult::OverBound(_) | RawTaskResult::StopRequested => {
+                None
+            }
+        }
+    }
+
+    /// A body task that the runtime cancelled is no exception of the body:
+    /// an async body may have run in part as the child process ended, and a
+    /// blocking thread that is cancelled never began. A panic outside the
+    /// catch of the body is a defect of the seat. Before, each of them ended
+    /// `UNHANDLED_EXCEPTION`.
+    #[tokio::test]
+    async fn a_body_task_that_ends_with_no_result_ends_by_its_cause() {
+        let (cancelled, panicked) = join_errors().await;
+        let end = |error: &JoinError, kind| end_of_a_lost_body_task(error, kind, "why".to_owned());
+        assert_eq!(
+            code_of(&end(&cancelled, BodyTaskKind::AsyncTask)),
+            Some(BuiltInCode::AttemptLostAsChildProcessEnded)
+        );
+        assert_eq!(
+            code_of(&end(&cancelled, BodyTaskKind::BlockingThread)),
+            Some(BuiltInCode::AttemptLostBeforeBodyStart)
+        );
+        for kind in [BodyTaskKind::AsyncTask, BodyTaskKind::BlockingThread] {
+            assert_eq!(
+                code_of(&end(&panicked, kind)),
+                Some(BuiltInCode::AttemptLostSeatDefect)
+            );
         }
     }
 }

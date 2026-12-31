@@ -218,7 +218,7 @@ describe("the seat runner", () => {
     worker.emit("exit", 9);
     await answering;
 
-    assert.deepEqual(order, ["end: the seat worker ended with exit code 9", "answer: UNHANDLED"]);
+    assert.deepEqual(order, ["end: the seat worker ended with exit code 9", "answer: CHILD_PROCESS_ENDED"]);
     assert.equal(worker.terminated, true);
   });
 
@@ -257,7 +257,7 @@ describe("the seat runner", () => {
     worker.emit("messageerror", new Error("the value does not clone"));
     await answering;
 
-    assert.deepEqual(order, ["defect: the seat worker sent an unreadable message: Error: the value does not clone", "answer: UNHANDLED"]);
+    assert.deepEqual(order, ["defect: the seat worker sent an unreadable message: Error: the value does not clone", "answer: CLIENT_DEFECT"]);
   });
 
   test("lets an idle worker end without ending the child", async () => {
@@ -365,7 +365,7 @@ describe("the seat runner", () => {
       envelope: { kind: "thrown", thrown: { code: "CLIENT_DEFECT", subject: "CoreAttempt.enterEndPath", rule: "Error: planned" } },
     });
     runner.close();
-    assert.equal((await answering).kind, "UNHANDLED");
+    assert.equal((await answering).kind, "CHILD_PROCESS_ENDED");
   });
 
   test("does not ask the core for the return of a body whose run ended", async () => {
@@ -389,7 +389,7 @@ describe("the seat runner", () => {
     assert.deepEqual([first.returns(), second.returns()], [0, 0]);
     assert.equal(worker.posted.some((message) => message["kind"] === "endPath"), false);
     runner.close();
-    assert.equal((await secondAnswer).kind, "UNHANDLED");
+    assert.equal((await secondAnswer).kind, "CHILD_PROCESS_ENDED");
   });
 
   for (const behaviour of ["THROWS", "ANSWERS_THROWN_ENVELOPE"] as const) {
@@ -411,7 +411,7 @@ describe("the seat runner", () => {
 
       assert.equal(order.length, 2, JSON.stringify(order));
       assert.match(order[0] ?? "", /^end: the metadata of the attempt failed: /u);
-      assert.equal(order[1], "answer: UNHANDLED");
+      assert.equal(order[1], "answer: CLIENT_DEFECT");
       assert.equal(worker.terminated, true);
       assert.deepEqual(worker.posted, [], "a run whose metadata failed reached the seat worker");
 
@@ -439,7 +439,7 @@ describe("the seat runner", () => {
 
       const second = await runner.run(countedRun("second", behaviour).inv);
 
-      assert.equal(second.kind, "UNHANDLED");
+      assert.equal(second.kind, "CLIENT_DEFECT");
       assert.equal(order.length, 1, JSON.stringify(order));
       assert.match(order[0] ?? "", /^end: the metadata of the attempt failed: /u);
       assert.equal(worker.terminated, true);
@@ -467,11 +467,11 @@ describe("the seat runner", () => {
 
     const pollsAtClose = run.stopPolls();
 
-    assert.equal((await answering).kind, "UNHANDLED");
+    assert.equal((await answering).kind, "CHILD_PROCESS_ENDED");
     assert.equal(worker.terminated, true);
     await tick(40);
     assert.equal(run.stopPolls(), pollsAtClose, "the stop poll ran after the host ended");
-    assert.equal((await runner.run(countedRun("later").inv)).kind, "UNHANDLED");
+    assert.equal((await runner.run(countedRun("later").inv)).kind, "NOT_STARTED");
     assert.equal(played.workers.length, 1);
   });
 });
@@ -587,7 +587,7 @@ describe("a defect of the protocol code of a real seat worker", () => {
 
     assert.equal(seat.ended.length, 1, `the pool did not end the child: ${JSON.stringify(seat.ended)}`);
     assert.match(seat.ended[0] ?? "", /the seat worker ended with exit code 4/u);
-    assert.equal((await answering).kind, "UNHANDLED");
+    assert.equal((await answering).kind, "CHILD_PROCESS_ENDED");
     seat.runner.close();
   });
 
@@ -609,7 +609,7 @@ describe("a defect of the protocol code of a real seat worker", () => {
 
     assert.equal(seat.ended.length, 1, `the pool did not end the child: ${JSON.stringify(seat.ended)}`);
     assert.match(seat.ended[0] ?? "", /the seat worker ended with exit code 4/u);
-    assert.equal((await answering).kind, "UNHANDLED");
+    assert.equal((await answering).kind, "CHILD_PROCESS_ENDED");
     seat.runner.close();
   });
 
@@ -622,7 +622,7 @@ describe("a defect of the protocol code of a real seat worker", () => {
 
     assert.equal(seat.ended.length, 1, `the pool did not end the child: ${JSON.stringify(seat.ended)}`);
     assert.match(seat.ended[0] ?? "", /the seat worker ended with exit code 4/u);
-    assert.equal((await answering).kind, "UNHANDLED");
+    assert.equal((await answering).kind, "CHILD_PROCESS_ENDED");
     seat.runner.close();
   });
 });

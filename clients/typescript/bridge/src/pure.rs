@@ -1193,11 +1193,11 @@ fn build_check_only_app_code(
     use std::sync::Arc;
 
     use perennial_core::host::{
-        AsyncTaskFn, BlockingTaskFn, BuiltInTaskCode, ChildStartHook, DatabaseStepBody,
+        AsyncTaskFn, BlockingTaskFn, ChildStartHook, ClientEnd, DatabaseStepBody,
         DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture,
         DurableContextHandle, GraphBuildContext, GraphBuildUserError, GraphTextBuilder,
-        GraphTextFuture, HostBodyEnd, OperationalCode, RawTaskResult, RegisteredTask, TaskError,
-        TaskErrorCode, TaskErrorKind, TaskMetadata, TextGraphBuilder, WorkflowCodeKey,
+        GraphTextFuture, HostBodyEnd, RawTaskResult, RegisteredTask, TaskError, TaskMetadata,
+        TextGraphBuilder, WorkflowCodeKey,
     };
     use perennial_core::refusal::RegisteredName;
 
@@ -1209,15 +1209,10 @@ fn build_check_only_app_code(
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RawTaskResult> + Send + '_>>
         {
             Box::pin(async {
-                RawTaskResult::Err(TaskError {
-                    exception: None,
-                    error_code: TaskErrorCode::BuiltIn(BuiltInTaskCode::Operational(
-                        OperationalCode::UnhandledException,
-                    )),
-                    data: None,
-                    message: Some("check-only stub cannot execute".to_owned()),
-                    kind: TaskErrorKind::Plain,
-                })
+                RawTaskResult::Err(TaskError::of_client_end(
+                    ClientEnd::ClientDefect,
+                    "check-only stub cannot execute",
+                ))
             })
         }
     }
@@ -1225,15 +1220,10 @@ fn build_check_only_app_code(
     struct CheckStubBlockingTask;
     impl BlockingTaskFn for CheckStubBlockingTask {
         fn execute(&self, _args: &[u8]) -> RawTaskResult {
-            RawTaskResult::Err(TaskError {
-                exception: None,
-                error_code: TaskErrorCode::BuiltIn(BuiltInTaskCode::Operational(
-                    OperationalCode::UnhandledException,
-                )),
-                data: None,
-                message: Some("check-only stub cannot execute".to_owned()),
-                kind: TaskErrorKind::Plain,
-            })
+            RawTaskResult::Err(TaskError::of_client_end(
+                ClientEnd::ClientDefect,
+                "check-only stub cannot execute",
+            ))
         }
     }
 
@@ -1245,9 +1235,10 @@ fn build_check_only_app_code(
             _plain_input: Vec<u8>,
         ) -> DatabaseStepFuture<'a> {
             Box::pin(async {
-                Err(DatabaseStepBodyError::Unhandled(
-                    "check-only stub cannot execute".to_owned(),
-                ))
+                Err(DatabaseStepBodyError::ClientEnd {
+                    end: ClientEnd::ClientDefect,
+                    message: "check-only stub cannot execute".to_owned(),
+                })
             })
         }
     }

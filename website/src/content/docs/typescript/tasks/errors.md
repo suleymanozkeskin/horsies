@@ -21,7 +21,7 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 
 | Code | Meaning |
 |------|---------|
-| `UNHANDLED_EXCEPTION` | The body threw an error that it did not catch. |
+| `UNHANDLED_EXCEPTION` | The body threw a value that it did not catch. A raise of the client outside the body has its own code: `ATTEMPT_LOST_BEFORE_BODY_START`, `ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED`, `ATTEMPT_LOST_AFTER_BODY_RETURNED`, `RESULT_ENCODE_RAISED` or `ATTEMPT_LOST_CLIENT_DEFECT`. |
 | `RETURN_TYPE_MISMATCH` | The body returned a value that does not fit the declared output or error types. |
 | `RETURN_NOT_A_TASK_RESULT` | The body returned a value that is not a `TaskResult`. |
 | `RESULT_DOES_NOT_READ_BACK` | The returned value reads back from its stored form as another value. Only the Python client gives this code. |
@@ -48,6 +48,10 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `ATTEMPT_LOST_SEAT_DEFECT` | A defect of Perennial ended the attempt: of the seat in the worker, or of the child process (its core stopped, the engine of a wake-up panicked, the worker sent it a frame that it cannot read, or it sent a frame that breaks the protocol). The attempt is not blamed. |
 | `ATTEMPT_LOST_SEAT_START_TIMED_OUT` | The thread seat of the run did not start within 30 seconds. No body ran, and the attempt is not blamed. |
 | `ATTEMPT_LOST_SEAT_START_FAILED` | The thread seat of the run cannot start. No body ran, and the attempt is not blamed. |
+| `ATTEMPT_LOST_BEFORE_BODY_START` | The client process could not begin the body: its runtime was ending, or the run could not be handed to the body. No body ran, and the attempt is not blamed. |
+| `ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED` | The body began, and the child process that ran it was ending, so its runtime stopped under the body. The body may have run in part, and no result is there. The attempt is not blamed. A retry by `PROCESS_LOSS_CODES` repeats what the body did: calls to other systems use the operation key of the attempt. |
+| `ATTEMPT_LOST_AFTER_BODY_RETURNED` | The body returned, and the runtime of the client process stopped before its result went out. The result is lost, and the attempt is not blamed. `PROCESS_LOSS_CODES` does not hold this code: a retry runs a body again that had returned, so a policy names the code itself. |
+| `ATTEMPT_LOST_CLIENT_DEFECT` | A defect of the client library or its bridge ended the attempt, for example an answer of a shape that the bridge cannot read. The body can have run. The attempt is not blamed. Report it as a defect. |
 | `NEIGHBOUR_BLOCKED_LOOP` | Another run, of a task or of a workflow, held the event loop of the shared async child process, and the child was killed with this run in it. |
 | `NEIGHBOUR_STUCK` | The child process was killed at `maxDrainTime` because another run was stuck. This run is not blamed. |
 | `TASK_BLOCKED_EVENT_LOOP` | The body held the event loop of its shared async child process for too long. The task is blamed. With `suspectedTasks: "TEST_ALONE"` (the default), each later attempt of a shared task runs alone in an isolated child until 100 attempts in a row end without a crash, or until `app.tasks.shareAgain`. |
@@ -61,6 +65,7 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `WORKER_RESOLUTION_ERROR` | The child process has no body for the task. |
 | `RESULT_REFUSED_BY_VALUE_CODEC` | The body ran, but the app's value codec refused, raised, or panicked on its result. The retry policy can name this code: each new attempt runs the body again. |
 | `RESULT_REFUSED_BY_DATABASE` | The body ran, but PostgreSQL refused a field of the attempt end (SQLSTATE class 22 or 23). The retry policy can name this code: each new attempt runs the body again. |
+| `RESULT_ENCODE_RAISED` | The body returned, and the encode of its value threw: code of the app that the encode runs, such as a method of a value, threw. The retry policy can name this code: each new attempt runs the body again. |
 | `TASK_CANCELLED` | The `error.type` of an attempt span that ended at a stop request. The run itself carries a `CancelCause`. |
 | `VALUE_TOO_LARGE_TO_RECORD` | A durable step value is over the size limit of a stored value. |
 | `VALUE_TOO_LARGE_TO_PUBLISH` | A value published by a durable function is over the stored size limit. It stands in the detail of the held run; no step records the publish. |

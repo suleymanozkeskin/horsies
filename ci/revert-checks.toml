@@ -3522,3 +3522,73 @@ replace = ""
 command = 'cargo test -p perennial-core-store --lib -- broker::task_placements::tests::a_memory_limit_alone_proves_the_task_with_its_own_cause --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-database-step-whose-connection-is-lost-loses-its-transaction"
+file = "core/durable/src/durable/database_step.rs"
+find = '''
+        StepConnection::Lost => return BodyEnd::TransactionLost(lost_with_its_connection()),
+        StepConnection::Kept => {}
+'''
+replace = '''
+        StepConnection::Lost | StepConnection::Kept => {}
+'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::database_step::pure_tests::a_lost_connection_loses_the_transaction_whatever_the_body_gave --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-cancelled-async-body-task-ends-as-its-child-process-ended"
+file = "core/worker/src/worker/executor/child_host/seats.rs"
+find = '''
+        (false, BodyTaskKind::AsyncTask) => ClientEnd::ChildProcessEnded,
+'''
+replace = '''
+        (false, BodyTaskKind::AsyncTask) => ClientEnd::BeforeBodyStart,
+'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::executor::child_host::seats::lost_body_task_tests::a_body_task_that_ends_with_no_result_ends_by_its_cause --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-python-coroutine-that-never-began-ends-before-its-body-start"
+file = "clients/python/bridge/src/app_code.rs"
+find = '''
+        CoroFailure::NotBegun(_) => Some(ClientEnd::BeforeBodyStart),
+'''
+replace = '''
+        CoroFailure::NotBegun(_) => None,
+'''
+command = 'cargo test -p perennial-python --lib -- app_code::tests::a_coroutine_that_gave_no_value_ends_by_its_cause --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-js-call-cut-by-its-closing-environment-ends-with-its-child"
+file = "clients/typescript/bridge/src/run_work.rs"
+find = '''
+            cause: NotRunCause::EnvClosing,
+        } => ClientEnd::ChildProcessEnded,
+'''
+replace = '''
+            cause: NotRunCause::EnvClosing,
+        } => ClientEnd::ClientDefect,
+'''
+command = 'cargo test -p perennial-typescript --lib -- app_code::tests::a_body_call_with_no_answer_ends_by_its_cause --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-inline-stop-answer-with-no-stop-request-is-a-client-defect"
+file = "core/durable/src/durable/inline_step.rs"
+find = '''
+            InlineFailureCause::BodyEnded,
+            BuiltInCode::AttemptLostClientDefect,
+'''
+replace = '''
+            InlineFailureCause::BodyEnded,
+            BuiltInCode::UnhandledException,
+'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::inline_step::zero_copy_end_tests::a_stop_answer_with_no_stop_request_is_a_defect_of_the_client --exact'
+expect = "fail"
+timeout_minutes = 45

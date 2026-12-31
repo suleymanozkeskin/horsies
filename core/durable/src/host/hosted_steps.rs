@@ -49,7 +49,8 @@ use perennial_core_model::core::declarations::HookTargetSpec;
 use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::task::result_blocks::result_over_bound_error;
 use perennial_core_model::core::task::{
-    RawTaskResult, RefusedOutcome, RegisteredTask, TaskError, TaskErrorCode,
+    BuiltInTaskCode, ClientEnd, RawTaskResult, RefusedOutcome, RegisteredTask, TaskError,
+    TaskErrorCode,
 };
 use perennial_core_model::core::wake_up_fence::WakeUpFence;
 use perennial_core_model::refusal::ids::{TaskRunId, WorkflowRunId};
@@ -334,9 +335,17 @@ async fn run_task_body(
                 })
             })
             .await;
+            // A blocking thread is never cancelled once it runs: a cancel is a runtime that
+            // ended before the body began, and a panic is of the body.
             match joined {
                 Ok(raw) => raw,
-                Err(failed) => return Err(unhandled(failed.to_string())),
+                Err(failed) if failed.is_panic() => return Err(unhandled(failed.to_string())),
+                Err(failed) => {
+                    return Err(client_end(
+                        ClientEnd::BeforeBodyStart,
+                        format!("the blocking body did not begin: {failed}"),
+                    ))
+                }
             }
         }
     };
@@ -357,7 +366,12 @@ fn hold_blocking_body() -> Result<Option<HostWork>, InlineStepBodyError> {
         Ok(attempt) => attempt
             .register_host_work(BLOCKING_STEP_BODY)
             .map(Some)
-            .map_err(|refused| unhandled(format!("the blocking body did not start: {refused}"))),
+            .map_err(|refused| {
+                client_end(
+                    ClientEnd::BeforeBodyStart,
+                    format!("the blocking body did not start: {refused}"),
+                )
+            }),
         Err(RunHandleRefused::NotInAnAsyncRun) => Ok(None),
     }
 }
@@ -365,6 +379,17 @@ fn hold_blocking_body() -> Result<Option<HostWork>, InlineStepBodyError> {
 fn unhandled(message: String) -> InlineStepBodyError {
     InlineStepBodyError::Unhandled {
         message,
+        retryable: true,
+    }
+}
+
+/// The failure of an inline step that the host ended as `end`, with `message`,
+/// because the body did not end it itself.
+fn client_end(end: ClientEnd, message: String) -> InlineStepBodyError {
+    InlineStepBodyError::BuiltIn {
+        error_code: BuiltInTaskCode::of_catalog_code(end.code()),
+        error_message: Some(message),
+        error_data: None,
         retryable: true,
     }
 }

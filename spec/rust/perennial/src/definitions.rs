@@ -296,6 +296,17 @@ pub enum BuiltInCode {
     AttemptLostSeatDefect,
     AttemptLostSeatStartTimedOut,
     AttemptLostSeatStartFailed,
+    /// The client process could not begin the body: its runtime was ending, or the run could not be handed to the body.
+    /// No body ran. The attempt is not blamed.
+    AttemptLostBeforeBodyStart,
+    /// The body began, and the child process that ran it was ending: the body may have run in part, and no result is
+    /// there. The attempt is not blamed.
+    AttemptLostAsChildProcessEnded,
+    /// The body returned, and the runtime of the client process stopped before its result went out. The attempt is not
+    /// blamed. `PROCESS_LOSS_CODES` does not hold this code.
+    AttemptLostAfterBodyReturned,
+    /// A defect of the client library or its bridge ended the attempt. The body can have run. The attempt is not blamed.
+    AttemptLostClientDefect,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -321,6 +332,8 @@ pub enum BuiltInCode {
     ResultRefusedByValueCodec,
     /// The body ran, and PostgreSQL refused a field of the attempt end (SQLSTATE class 22 or 23).
     ResultRefusedByDatabase,
+    /// The body returned, and the encode of its value raised.
+    ResultEncodeRaised,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,

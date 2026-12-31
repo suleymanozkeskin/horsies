@@ -52,12 +52,6 @@ import {
  * cause and the time are the core's, so correctness does not depend on this interval. */
 const STOP_POLL_INTERVAL_MS = 5;
 
-/** The answer of a body whose worker ended before its result: a task that ended unhandled. The child ends first, so the
- * core ends the run by the exit of the child, and this answer goes out only when the child lives on. */
-function unhandledAnswer(message: string): NativeTaskAnswer {
-  return { kind: "UNHANDLED", message };
-}
-
 /** The answer of a run whose seat did not start: no body ran. The core ends it `ATTEMPT_LOST_SEAT_START_FAILED`. */
 function seatNotStartedAnswer(message: string): NativeTaskAnswer {
   return { kind: "SEAT_NOT_STARTED", message };
@@ -240,7 +234,7 @@ class SeatPool {
 
   run(inv: NativeTaskInvocation): Promise<NativeTaskAnswer> {
     if (this.#closed) {
-      return Promise.resolve(unhandledAnswer("the seat pool of the child ended before the run"));
+      return Promise.resolve({ kind: "NOT_STARTED", message: "the seat pool of the child ended before the run" });
     }
 
     const idle = this.#idle.pop();
@@ -652,16 +646,17 @@ class SeatPool {
       return;
     }
 
+    // The child ends first, so this answer goes out only when the child lives on.
     switch (loss) {
       case "THREAD_ENDED":
         this.#endChild(message);
+        this.#finishJob(job, { kind: "CHILD_PROCESS_ENDED", message });
         break;
       case "SEAT_DEFECT":
         this.#endChildAtDefect(message);
+        this.#finishJob(job, { kind: "CLIENT_DEFECT", message });
         break;
     }
-
-    this.#finishJob(job, unhandledAnswer(message));
   }
 
   /** Marks `slot` dead and ends its thread. A job of the slot is left to the caller. */
@@ -686,14 +681,23 @@ class SeatPool {
 
     for (const slot of this.#slots) {
       const job = slot.current;
+      const wasReady = slot.state === "ready";
 
       this.#retire(slot);
       slot.startAsked?.({ refused: "the seat pool of the child ended" });
       slot.startAsked = undefined;
 
-      if (job !== undefined) {
-        this.#finishJob(job, unhandledAnswer("the child host ended while the seat held the run"));
+      if (job === undefined) {
+        continue;
       }
+
+      // A run on a seat that was not ready ran no body; a run on a ready seat may have run in part.
+      this.#finishJob(
+        job,
+        wasReady
+          ? { kind: "CHILD_PROCESS_ENDED", message: "the child host ended while the seat held the run" }
+          : { kind: "NOT_STARTED", message: "the child host ended before the seat of the run was ready" },
+      );
     }
   }
 }
