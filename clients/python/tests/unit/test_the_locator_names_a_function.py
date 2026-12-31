@@ -18,7 +18,7 @@ from datetime import timedelta
 import perennial
 
 
-@perennial.task('locator_task', execution=perennial.Execution.SHARED, timeout=timedelta(seconds=5), queue=perennial.Queue({queue!r}))
+@perennial.task('locator_task', execution=perennial.Execution.SHARED, timeout=timedelta(seconds=5), queue=perennial.Queue({queue!r}, priority=1))
 async def locator_task(attempt: perennial.AsyncAttempt) -> perennial.TaskResult[int]:
     return perennial.Ok(1)
 

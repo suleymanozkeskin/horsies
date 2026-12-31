@@ -34,8 +34,23 @@ Each command takes the locator of an app: `module:attribute`. The attribute is a
 The locator can also name a function of the module. The command calls it with no argument, and the function returns the result of `AsyncPerennial.create` or `Perennial.create`:
 
 ```python
+import os
+from datetime import timedelta
+
+from perennial import AsyncPerennial, Database, Err, InvalidConfig, Ok, SharedAsyncProcesses, Worker
+
+from tasks import DEFINITIONS
+
+
 def build_app() -> Ok[AsyncPerennial] | Err[InvalidConfig]:
-    return AsyncPerennial.create(DEFINITIONS, database=DATABASE, worker=WORKER)
+    return AsyncPerennial.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=Worker(
+            "docs-worker",
+            shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
+        ),
+    )
 ```
 
 ```bash
