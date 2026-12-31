@@ -173,6 +173,12 @@ marked **Breaking** below.
   less.** Its begin and its end no longer update the row of its run. A reader
   computes the open steps of the run and the rank of the next end from the last
   two steps. The answers do not change.
+- **The check of a JSON value takes about a third of its processor time.** The
+  worker and its child processes check the inputs and the results of tasks and steps
+  against the rules of a stored value. The check now looks at 16 bytes in one step and
+  allocates no memory for a usual value. It reads 1.4 to 1.9 GiB in a second, in place
+  of 0.4 to 0.6 (values of 1 KB to 8 MiB, release build, AMD EPYC Milan). The rules,
+  the refusals and the places that they name do not change.
 - **Breaking: a task attempt or an inline step that the database shows as
   begun, while its worker lives and does not hold it, ends with
   `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.** 0.9.0 ended it with
@@ -181,6 +187,15 @@ marked **Breaking** below.
   function gets the failure, unless the policy names the new code. A turn of a
   workflow run in this state ends with `NOT_HELD_BY_WORKER`, before
   `WORKER_LOST`.
+- **A send of one item takes less CPU of the server.** On PostgreSQL 18.7, one send
+  with no key takes 0.28 ms in place of 0.34 ms: the medians of 5 rounds in turn, on a
+  host with other work. A send with no key has a statement with no step for a key.
+  The two statements for one item read the priority of the route and do not insert it
+  again. The rules of `perennial_attempt_queue` and `perennial_task_runs` begin with
+  one short test for the row that a send writes. A row that fails it goes on to every
+  rule, so the rules refuse the same rows with the same errors. The first send with a
+  priority that its route never had goes through the transaction, 12 round trips
+  more, once in the life of the database.
 - **A start of one workflow run sends the notice of its route in the same round
   trip**, on a direct or session-mode connection. It writes no row to the notice
   outbox and starts no drain. The run is committed before the notice goes, as
@@ -357,7 +372,8 @@ marked **Breaking** below.
   stepped ahead by days dropped and purged records before their retention
   ended. Retention now counts only time that a worker saw go by. A gap of more
   than one hour between two passes does not count, and records live longer by
-  it: also after a stop of all workers. The worker warns, and the gauge
+  it: also after a stop of all workers, and after a clock that goes back and
+  ahead again. The worker warns, and the gauge
   `perennial.retention.clock.not_counted` shows the time.
 - **The Python encode of a record with plain fields no longer ends in a
   `PanicException`.** The fast path for a dataclass checked its fields by one rule and

@@ -17,6 +17,7 @@ CREATE OR REPLACE FUNCTION perennial_clock_timestamp() RETURNS timestamptz LANGU
     AS 'SELECT clock_timestamp() + (SELECT offset_by FROM perennial_test_clock)';
 -- advance (the runtime's clock.advance(duration)): never lowers the offset
 CREATE FUNCTION perennial_test_clock_advance(p_by interval) RETURNS timestamptz LANGUAGE sql AS $$
+    LOCK TABLE perennial_retention_clock IN SHARE ROW EXCLUSIVE MODE;
     UPDATE perennial_retention_clock SET seen_at = seen_at + p_by;
     UPDATE perennial_test_clock SET offset_by = offset_by + p_by WHERE only_row RETURNING now() + offset_by
 $$;
