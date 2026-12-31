@@ -3026,6 +3026,15 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "a-connection-that-opens-in-the-doubt-waits-for-a-check"
+file = "core/db/src/db/pool/session_names.rs"
+find = "        self.names.checked.load(Ordering::Acquire) != self.epoch"
+replace = "        false"
+command = 'cargo test -p perennial-core-db --lib -- db::pool::session_names_tests::a_connection_that_opened_in_the_doubt_counts_when_a_check_passed --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "a-stuck-delete-of-an-applied-row-gives-its-connection-back"
 file = "core/worker/src/worker/relay.rs"
 find = "    let deleted = repeated_write_on(&mut app_conn, log, &bound, deadline)"
@@ -3273,6 +3282,16 @@ replace = "(c.origin = 4 AND c.final_outcome = 3) THEN NULL"
 command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::terminalization_functions::one_direct_item_ends_in_the_early_branch_as_in_a_batch --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-repeated-signal-or-start-does-not-check-the-age-of-its-id"
+file = "core/store/src/workflow_engine/signals/signal_or_start.rs"
+find = "        (read, StartMode::Repeat),"
+replace = "        (read, prepared.start_mode),"
+command = 'cargo test -p perennial-core-worker --lib -- worker::operation_tests::sends_signals_signal_or_start::a_repeat_starts_its_run_with_an_id_that_a_first_copy_is_refused_for --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_test_sosoldid_" }
 
 [[check]]
 id = "a-graph-slice-sends-no-output-of-an-ended-child"
