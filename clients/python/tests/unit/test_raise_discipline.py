@@ -61,6 +61,16 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
         'a bare `raise` forwards the `_UnreadableRecord` that the engine kept.',
     ),
     Boundary(
+        '_context_calls.py',
+        'AsyncWorkflowContext.cancel',
+        'raises the `PerennialDefect` that `DurableContextEngine.refused` keeps as the end of the wake-up and returns.',
+    ),
+    Boundary(
+        '_context_calls.py',
+        'WorkflowContext.cancel',
+        'raises the `PerennialDefect` that `DurableContextEngine.refused` keeps as the end of the wake-up and returns.',
+    ),
+    Boundary(
         'core/durable.py',
         'DurableContextEngine.request',
         'a bare `raise` forwards the `PerennialDefect` that the engine kept, and the variable of the other `raise` holds one.',

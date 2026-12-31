@@ -15,6 +15,8 @@ import perennial
 from tests.flow_support import FLOW_TASKS, Num, ok_task, open_runtime, run_idle, run_state_of
 from tests.task_support import WEEK
 
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
 HOUR: Final = timedelta(hours=1)
 MINUTE: Final = timedelta(minutes=1)
 NO_ZONE: Final = datetime(2100, 1, 1)
@@ -27,38 +29,54 @@ class Undeclared(perennial.Signal[Never]):
     note: str
 
 
-def untyped(value: object) -> Never:
-    """An argument that the type of the call refuses, as a program with no type check gives it."""
-    # SAFETY: the test gives the call an argument that its type does not take.
-    return cast('Never', value)
+# SAFETY: each value is an argument that the type of the call refuses, as a program with no type check gives it.
+WRONG_TIME: Final = cast('timedelta', 5)
+WRONG_MEMBER: Final = cast('perennial.Pending[int]', 5)
+WRONG_START_BY: Final = cast('perennial.StartBy', 5)
+WRONG_HOOKS: Final = cast('tuple[perennial.EndHook, ...]', 5)
+WRONG_VALUE_NAME: Final = cast('perennial.PublishedValue[int]', 5)
+WRONG_SIGNAL: Final = cast('perennial.SignalReceived[perennial.Signal[str]]', 5)
+ONE_MEMBER: Final = perennial.Named('only', perennial.EndRequest.arrival())
 
 
-def ok_task_ref() -> object:
-    return ok_task.ref(perennial.TaskRunId._from_uuid(uuid4()))
+def ok_task_ref() -> perennial.AnyTaskRunRef:
+    return ok_task.ref(perennial.TaskRunId(uuid4()))
+
+
+def call_async(method: object, *args: object, **kwargs: object) -> Awaitable[object]:
+    """Calls `method` with arguments that its type does not take."""
+    # SAFETY: the test gives the async methods of the context.
+    return cast('Callable[..., Awaitable[object]]', method)(*args, **kwargs)
+
+
+def call_blocking(method: object, *args: object, **kwargs: object) -> object:
+    """Calls `method` with arguments that its type does not take."""
+    # SAFETY: the test gives the blocking methods of the context.
+    return cast('Callable[..., object]', method)(*args, **kwargs)
 
 
 ASYNC_CALLS: Final[dict[str, Callable[[perennial.AsyncWorkflowContext], Awaitable[object]]]] = {
     'sleep, no time zone': lambda ctx: ctx.sleep(NO_ZONE),
-    'sleep, a number': lambda ctx: ctx.sleep(untyped(5)),
+    'sleep, a number': lambda ctx: ctx.sleep(WRONG_TIME),
     'wait, no time zone': lambda ctx: ctx.wait(perennial.EndRequest.arrival(), until=NO_ZONE),
     'wait, an undeclared signal': lambda ctx: ctx.wait(Undeclared.arrival(), until=MINUTE),
-    'wait_first, one member': lambda ctx: ctx.wait_first(untyped(perennial.Named('only', perennial.EndRequest.arrival())), until=MINUTE),
-    'wait_first_list, a number as a member': lambda ctx: ctx.wait_first_list([untyped(5)], until=MINUTE),
-    'wait_all, a number as a member': lambda ctx: ctx.wait_all(untyped(5)),
-    'stop_steps, no step': lambda ctx: ctx.stop_steps(untyped(5)),
-    'run_step, start_by of another type': lambda ctx: ctx.run_step(ok_task, Num(n=1), start_by=untyped(5)),
-    'start_step, end_hooks of another type': lambda ctx: ctx.start_step(ok_task, Num(n=1), end_hooks=untyped(5)),
-    'publish, a value of another type': lambda ctx: ctx.publish(untyped(5), 1),
-    'reply, no signal': lambda ctx: ctx.reply(untyped(5), 'text'),
-    'cancel, no scope': lambda ctx: untyped(ctx.cancel)(ok_task_ref(), reason='test'),
+    'wait_first, one member': lambda ctx: call_async(ctx.wait_first, ONE_MEMBER, until=MINUTE),
+    'wait_first_list, a number as a member': lambda ctx: ctx.wait_first_list([WRONG_MEMBER], until=MINUTE),
+    'wait_all, a number as a member': lambda ctx: ctx.wait_all(WRONG_MEMBER),
+    'stop_steps, no step': lambda ctx: ctx.stop_steps(WRONG_MEMBER),
+    'run_step, start_by of another type': lambda ctx: ctx.run_step(ok_task, Num(n=1), start_by=WRONG_START_BY),
+    'start_step, end_hooks of another type': lambda ctx: ctx.start_step(ok_task, Num(n=1), end_hooks=WRONG_HOOKS),
+    'publish, a value of another type': lambda ctx: ctx.publish(WRONG_VALUE_NAME, 1),
+    'reply, no signal': lambda ctx: ctx.reply(WRONG_SIGNAL, 'text'),
+    'cancel, no scope': lambda ctx: call_async(ctx.cancel, ok_task_ref(), reason='test'),
 }
 
 BLOCKING_CALLS: Final[dict[str, Callable[[perennial.WorkflowContext], object]]] = {
     'sleep, no time zone': lambda ctx: ctx.sleep(NO_ZONE),
-    'wait_first, one member': lambda ctx: ctx.wait_first(untyped(perennial.Named('only', perennial.EndRequest.arrival())), until=MINUTE),
-    'wait_all, a number as a member': lambda ctx: ctx.wait_all(untyped(5)),
-    'run_step, start_by of another type': lambda ctx: ctx.run_step(ok_task, Num(n=1), start_by=untyped(5)),
-    'cancel, no scope': lambda ctx: untyped(ctx.cancel)(ok_task_ref(), reason='test'),
+    'wait_first, one member': lambda ctx: call_blocking(ctx.wait_first, ONE_MEMBER, until=MINUTE),
+    'wait_all, a number as a member': lambda ctx: ctx.wait_all(WRONG_MEMBER),
+    'run_step, start_by of another type': lambda ctx: ctx.run_step(ok_task, Num(n=1), start_by=WRONG_START_BY),
+    'cancel, no scope': lambda ctx: call_blocking(ctx.cancel, ok_task_ref(), reason='test'),
 }
 
 
