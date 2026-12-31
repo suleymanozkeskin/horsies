@@ -197,7 +197,7 @@ async fn write_code_schedule_in_tx(
         schedule.catch_up,
         write.codec,
     )
-    .map_err(|refusal| refused_definition(&schedule.name, refusal))?;
+    .map_err(|refusal| refused_definition(&schedule.name, &refusal))?;
     refuse_input_over_limit(&prepared, write.stored_value_limit)?;
     let next_fire_at = first_fire_time(schedule, &prepared, write.now)?;
     write_schedule_definition_in_tx(tx, schedule_name_id, &target.columns, &prepared, write)
@@ -218,13 +218,13 @@ async fn write_code_schedule_in_tx(
 
 /// The refusal of the definition of the code schedule `name`. An input above the largest
 /// storable value is over every limit. Pure.
-fn refused_definition(name: &str, refusal: ScheduleError) -> RegistrationError {
+fn refused_definition(name: &str, refusal: &ScheduleError) -> RegistrationError {
     if let ScheduleError::Codec(ValueCodecError::StoredSizeExceeded { actual, limit, .. }) = refusal
     {
         return RegistrationError::ScheduleInputOverLimit {
             name: name.to_owned(),
-            actual_bytes: actual,
-            limit_bytes: limit,
+            actual_bytes: *actual,
+            limit_bytes: *limit,
         };
     }
     RegistrationError::InvalidDeclaration(format!("schedule `{name}`: {refusal}"))

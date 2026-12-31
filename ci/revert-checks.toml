@@ -3275,6 +3275,16 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "a-repeated-signal-or-start-does-not-check-the-age-of-its-id"
+file = "core/store/src/workflow_engine/signals/signal_or_start.rs"
+find = "        (read, StartMode::Repeat),"
+replace = "        (read, prepared.start_mode),"
+command = 'cargo test -p perennial-core-worker --lib -- worker::operation_tests::sends_signals_signal_or_start::a_repeat_starts_its_run_with_an_id_that_a_first_copy_is_refused_for --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_test_sosoldid_" }
+
+[[check]]
 id = "the-check-counts-the-header-of-a-schedule-input"
 file = "core/src/check/rules/values.rs"
 find = "        let size = VALUE_CODEC_HEADER_LENGTH + schedule.input.len();"
