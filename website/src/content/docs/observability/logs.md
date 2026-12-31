@@ -8,7 +8,7 @@ tags: [observability, logging, python logging, correlation]
 
 # Logs
 
-The core writes its log records as `tracing` events. The `logs` field of `Telemetry` sets the format of the lines: `LogFormat.TEXT` (default) or `LogFormat.JSON`. The field has the same effect in the Python, TypeScript and Rust clients.
+The core writes its log records as `tracing` events. The `logs` field of `Telemetry` sets the format of the lines: `LogFormat.TEXT` (default) or `LogFormat.JSON`. In TypeScript and Rust, `TEXT` writes one line of text for each record. In Python, `TEXT` hands each record to Python `logging`. `JSON` writes one JSON line on stderr for each record in all three clients.
 
 | Client | Form |
 |--------|------|

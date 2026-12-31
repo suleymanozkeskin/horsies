@@ -3069,6 +3069,61 @@ async fn a_registration_refuses_a_missing_or_unregistered_retention_class() {
     db.drop().await;
 }
 
+/// The ids of `classes`, in their order, from a registration that declares them.
+async fn ids_of_registered_classes(
+    admin: &mut tokio_postgres::Client,
+    worker: &str,
+    classes: &[RetentionClassDeclaration],
+) -> Vec<i16> {
+    let mut request = empty_request(worker);
+    request.retention_classes = classes.to_vec();
+    let ids = register_worker(admin, &request).await.expect("register");
+    classes
+        .iter()
+        .map(|class| ids.retention_classes[class])
+        .collect()
+}
+
+/// A failover can lose the row of a class whose id a process or a lost call still holds.
+/// The id must never mean another class then: its runs would stay for another time.
+#[tokio::test]
+async fn the_id_of_a_lost_retention_class_goes_to_no_other_class() {
+    let db = crate::test_support::installed_database().await;
+    let mut admin = db.connect().await;
+    let days = |family, days| RetentionClassDeclaration {
+        family,
+        kind: RetentionKind::Period { days },
+    };
+    let year = days(RetentionFamily::Task, 365);
+    let lost = ids_of_registered_classes(&mut admin, "deploy-that-is-lost", &[year]).await[0];
+    let removed = admin
+        .execute(
+            "DELETE FROM perennial.perennial_retention_classes WHERE retention_class_id = $1",
+            &[&lost],
+        )
+        .await
+        .expect("lose the class");
+    assert_eq!(removed, 1);
+
+    let day = days(RetentionFamily::Task, 1);
+    let long = [
+        days(RetentionFamily::Task, 16_001),
+        days(RetentionFamily::Workflow, 16_001),
+    ];
+    let others =
+        ids_of_registered_classes(&mut admin, "another-app", &[day, long[0], long[1]]).await;
+    let back = ids_of_registered_classes(&mut admin, "deploy-again", &[year, long[1]]).await;
+
+    assert_eq!((lost, others[0]), (731, 3));
+    assert_eq!(
+        others[1..],
+        [32_003, 32_004],
+        "the ids of the long periods follow each other"
+    );
+    assert_eq!(back, [lost, 32_004], "a class has its id again");
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn a_reregistered_workflow_version_takes_the_new_declared_retention_class() {
     let db = crate::test_support::installed_database().await;

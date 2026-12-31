@@ -31,6 +31,38 @@ Each command takes the locator of an app: `module:attribute`. The attribute is a
 - The variable is an `AsyncPerennial` or a `Perennial`. `check` also takes a `Definitions`, with no database check.
 - A module that raises on import, or a missing module or variable, gives the line `APP_IMPORT_RAISED: <cause>` on stderr. When the module raises, its traceback stands before that line. The exit code is 6.
 
+The locator can also name a function of the module. The command calls it with no argument, and the function returns the result of `AsyncPerennial.create` or `Perennial.create`:
+
+<!-- check: skip partial -- uses DEFINITIONS of the module tasks -->
+```python
+import os
+from datetime import timedelta
+
+from perennial import AsyncPerennial, Database, Err, InvalidConfig, Ok, SharedAsyncProcesses, Worker
+
+from tasks import DEFINITIONS
+
+
+def build_app() -> Ok[AsyncPerennial] | Err[InvalidConfig]:
+    return AsyncPerennial.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=Worker(
+            "docs-worker",
+            shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
+        ),
+    )
+```
+
+```bash
+perennial check app:build_app
+perennial worker app:build_app
+```
+
+- Use this form when the configuration can be refused. The module does not raise, so `check` and `worker` print each problem with its place and its fix. `check` and `installation reset` then exit with 8, and `worker` exits with 1.
+- Each child process of the worker calls the function too. One process calls it once.
+- A function that returns another value, or a coroutine, is refused: 64 for `check` and `installation reset`, 1 for `worker`. An exception of the function is an exception of the import.
+
 ## Exit Codes
 
 A number has one meaning, whichever command gives it. A supervisor or a CI job can read the number alone.
@@ -45,7 +77,7 @@ A number has one meaning, whichever command gives it. A supervisor or a CI job c
 | 5 | The liveness watchdog stopped the worker. | `worker` |
 | 6 | The import of the app failed. | `worker`, `check`, `installation reset` |
 | 7 | The check listed findings only. | `check` |
-| 8 | The check listed at least one problem. | `check` |
+| 8 | The check listed at least one problem, or the function of the locator refused the app. | `check`, `installation reset` |
 | 64 | The arguments are wrong (all commands), or `check` or `installation reset` does not take the object of the locator. | all |
 | 70 | A defect ended the command. The traceback is on stderr. | `worker`, `check` |
 
@@ -77,7 +109,7 @@ The [exit code](#exit-codes) comes from `WorkerExitCode` (`WORKER_EXIT_CODE_NUMB
 | `WorkerExitCode` | Exit code | Output |
 |------------------|-----------|--------|
 | `STOPPED` | 0 | The line above on stdout. |
-| `CONFIG_INVALID` | 1 | `worker refused (<CODE>): <detail>` on stderr, or `worker requires AsyncPerennial or Perennial app, got <type>`. |
+| `CONFIG_INVALID` | 1 | The problems of a refused app or `worker refused (<CODE>): <detail>` on stderr, or `worker requires AsyncPerennial or Perennial app, got <type>`. |
 | `WORKER_CONFIG_MISSING` | 2 | `worker refused (<CODE>): <detail>` on stderr. |
 | `DEPLOYMENT_PROBLEM` | 3 | `worker refused (<CODE>): <detail>` on stderr. A stored schema that serves only newer builds, and child processes that cannot start, give it at start or while the worker runs. |
 | `DATABASE_UNREACHABLE` | 4 | `worker transient error (<CODE>): <detail>` on stderr. |
@@ -184,7 +216,7 @@ installation id: 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f
 
 The `[TRANSACTION]` line is a fact, not a problem or a finding: it does not change the exit code. It names the oldest open transaction of the whole PostgreSQL server, also in another database, because an old transaction makes the claims slower. See [Old Transactions on the Same Server](/perennial/operations/autovacuum-tuning/#old-transactions-on-the-same-server). It has three other forms: `no other transaction is open on the server`, `the oldest open transaction of the server is not visible` for a database role that is no member of `pg_read_all_stats`, and `the oldest open transaction of the server could not be read` with the cause.
 
-A live check that cannot read the database prints one line on stderr and no `installation id:` line: `transient error (<CODE>): <detail>` with the exit code 4, or `deploy error (<CODE>): <detail>` with the exit code 3.
+A live check that cannot read the database prints the findings of the static check, if there are some, then one line on stderr, and no `installation id:` line: `transient error (<CODE>): <detail>` with the exit code 4, or `deploy error (<CODE>): <detail>` with the exit code 3.
 
 The [exit code](#exit-codes) says the worst entry: 0 for none, 7 for findings only, 8 for at least one problem. A `Definitions` object with `--live` gives 64. An exception that stops the check gives 70, with the traceback and `CHECK_CRASHED: <type>: <text>` on stderr.
 

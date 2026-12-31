@@ -75,7 +75,7 @@ A restored copy of a database has the installation id of the original. `perennia
 - Each table of `0001_schema.sql` that has a CHECK constraint holds its CHECK constraints as the rules of two functions, `<table>_row_rules` and `<table>_refuse_row`. The three bookkeeping tables of `0000_bookkeeping.sql` keep their CHECK constraints as they are. PostgreSQL reads the stored text of every CHECK of a table again in each statement that writes the table, and it keeps the planned expressions of a function for the session. Such a table has one CHECK, `<table>_row_rules`, which calls the first function with the columns that a rule reads. That function tests all rules at once. It gives a row that breaks a rule to `<table>_refuse_row`, so a session that writes only valid rows does not load the texts of the refusals. The second function refuses the row with SQLSTATE `23514` and the name of the constraint of that rule in `0001_schema.sql`; where a row breaks more than one rule, it names the first in the byte order of the names, as PostgreSQL does for the CHECKs of a table. The table reference counts these rules as the CHECK constraints of the table.
 - A foreign key exists only between registry tables. Live tables and fact tables hold references by construction, so the hot paths pay for no foreign key check.
 - Columns are ordered from the widest alignment to the narrowest. A column that a later build added follows the columns before it, so a row can have padding.
-- Each function binds `search_path` to `perennial, pg_temp`. A function that the planner inlines names its objects with the schema. A `<table>_row_rules` function names only its `<table>_refuse_row`, with the schema, and a `<table>_refuse_row` function names no object of the schema. Both bind no search path.
+- A function binds `search_path` to `perennial, pg_temp`, or it binds no search path. A function that binds none names each object of the schema with `perennial.` and each built-in function with `pg_catalog.`, so an object of the same name in another schema of the session does not take its place. These functions bind none: the ones that the planner inlines, the helpers `perennial_owe_notice`, `perennial_owe_permit_notice`, `perennial_task_fact_leaf_name` and `perennial_workflow_fact_leaf_name`, and the `<table>_row_rules` and `<table>_refuse_row` functions.
 - Every statement reads time through `perennial_now()` and `perennial_clock_timestamp()`.
 - The run-locked time: an operation that takes the lock of a workflow run reads its time with `perennial_clock_timestamp()` after it holds the lock, once, and writes it in every row. The times of one run follow the order in which its writers held the lock.
 - A partial index predicate never names `state`. It names a column that a CHECK constraint fills in the indexed states only.
@@ -113,10 +113,10 @@ A fact table is partitioned by `LIST (retention_class_id)`, then by `RANGE` of i
 | Level | Relation | Example |
 |-------|----------|---------|
 | Table | `perennial_<table>` | `perennial_task_runs` |
-| Class partition | `perennial_<table>_c<class id>` | `perennial_task_runs_c1` |
-| Leaf | `perennial_<table>_c<class id>_<YYYYMMDD>` | `perennial_task_runs_c1_20261218` |
+| Class partition | `perennial_<table>_c<class id>` | `perennial_task_runs_c15` |
+| Leaf | `perennial_<table>_c<class id>_<YYYYMMDD>` | `perennial_task_runs_c15_20261218` |
 
-A retention class names a family (`1` task, `2` workflow) and a period in whole days, or forever. A period class has leaves of `max(1, ceil(period_days / 16))` days, aligned to 1970-01-01 UTC. A forever class has one leaf. The period is 1 to 18,250 days.
+A retention class names a family (`1` task, `2` workflow) and a period in whole days, or forever. A period class has leaves of `max(1, ceil(period_days / 16))` days, aligned to 1970-01-01 UTC. A forever class has one leaf. The period is 1 to 18,250 days. The class gives its own id: `1` and `2` for the forever class of the tasks and of the workflows, and `2 × days + family` for a period up to 16,000 days. A longer period takes the next free id from 32,003 on.
 
 A record of a range with no open run lives at least its period. It lives at most its period plus the width of one leaf, plus the 5 minutes that a range waits before it closes, plus the time to the next partition pass. An open run pins its range. The purge pass deletes the ended runs of a pinned range row by row, one period after their end. A workflow run owns its step task runs and its hook task runs. They take the retention class of the root workflow run.
 
@@ -145,7 +145,7 @@ SELECT * FROM perennial.perennial_retention_classes;
 ```text
  retention_class_id | family | kind | period_days | leaf_days 
 --------------------+--------+------+-------------+-----------
-                  1 |      1 |    1 |           7 |         1
+                 15 |      1 |    1 |           7 |         1
 (1 row)
 ```
 

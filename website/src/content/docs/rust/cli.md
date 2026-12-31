@@ -53,7 +53,7 @@ The three lines of a problem name what is wrong, where to change it, and the sug
 
 A problem with no place in the code gives `--> no source:` and its cause, for example
 `no source: a setting of the database server`. `check --live` prints `installation id: <id>` and the
-`[TRANSACTION]` line on standard output (see [CLI Reference](/perennial/cli/#perennial-check)), then `live check passed` or the problems and findings of the database. A live check that did not run prints one line on
+`[TRANSACTION]` line on standard output (see [CLI Reference](/perennial/cli/#perennial-check)), then `live check passed` or the problems and findings of the database. A live check that did not run prints the findings of the static check, if there are some, then one line on
 standard error: `transient error (<CODE>): <detail>` or `deploy error (<CODE>): <detail>`.
 
 ## Exit Codes
@@ -65,7 +65,7 @@ A number has one meaning, whichever command gives it. A supervisor or a CI job c
 | 0 | The worker stopped, or the check found nothing. | `worker`, `check` |
 | 1 | The config was refused (`ConfigInvalid`). | `worker` |
 | 2 | The config has no `Worker` (`WorkerConfigMissing`). | `worker` |
-| 3 | The deployment refused the command (`DeploymentProblem`): for example a database with no schema, or a stored schema that serves only newer builds, at start or while the worker runs. | `worker`, `check --live` |
+| 3 | The deployment refused the command (`DeploymentProblem`). For `worker`: for example a stored schema that serves only newer builds, at start or while the worker runs. For `check --live`: for example a database with no schema (`DATABASE_SCHEMA_OBJECT_MISSING`), because no worker installed it yet. | `worker`, `check --live` |
 | 4 | A transient fault stopped the command, for example an unreachable database (`DatabaseUnreachable`). | `worker`, `check --live` |
 | 5 | The worker stopped itself by its liveness watchdog. | `worker` |
 | 7 | The check listed findings only. | `check` |

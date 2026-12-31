@@ -8,7 +8,7 @@ tags: [web ui, commands, operator, idempotency, cancel, drain]
 
 # Action Semantics
 
-A command changes the state of a run, a queue, a schedule or a worker. Each command route runs the same call that the client makes (in Python `app.cancel`, `app.queues.pause`, `app.schedules.pause`, `app.ops.drain_worker` and the run commands; the other clients have the same calls in their own spelling), so a command from the page and a command from code have the same effect and the same refusals. The command routes are in Python and TypeScript. The Rust handler serves no command route: see [Web UI Mount](/perennial/rust/monitoring/web-ui-mount/).
+A command changes the state of a run, a queue, a schedule or a worker. Each command route runs the same call that the client makes (in Python `app.cancel`, `app.queues.pause`, `app.schedules.pause`, `app.ops.drain_worker` and the run commands; the other clients have the same calls in their own spelling), so a command from the page and a command from code have the same effect and the same refusals. The three clients serve the command routes. In Rust, make the web UI with `web_ui(access, true)`: see [Web UI Mount](/perennial/rust/monitoring/web-ui-mount/).
 
 ## Request
 
@@ -75,9 +75,11 @@ A refusal has one status and one closed code. A refusal of the call has the code
 | 409 | `WORKER_ALREADY_DECLARED_DEAD` | The worker was declared dead. |
 | 409 | `OUTCOME_UNKNOWABLE` | The record of the `command_id` is deleted, so the first outcome cannot be known. |
 | 409 | `DATABASE_SCHEMA_OBJECT_MISSING`, `DATABASE_SCHEMA_NOT_OWN_CHAIN`, `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`, `DATABASE_SCHEMA_NEWER_THAN_CLIENT`, `DATABASE_SCHEMA_OLDER_THAN_CLIENT`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT` | The schema of the database does not fit this build. |
+| 409 | `DATABASE_OF_OTHER_CLIENT_FAMILY` | A client of another language installed the database. The Python, TypeScript and Rust clients do not share a database. |
+| 409 | `DATABASE_PARTITION_MISSING` | A partition that a live run needs is missing, and the maintenance of the partitions does not cover its time. |
 | 500 | `READ_FAILED` | A failure of the database that stays. |
 | 500 | `UNEXPECTED_REFUSAL` | The command was refused for a cause that has no code here. A command with no `command_id` gets it when the clock of the web host is behind the command records that retention deleted. |
-| 413 | `REQUEST_BODY_TOO_LARGE` | The body is over 1 MiB. |
+| 413 | `REQUEST_BODY_TOO_LARGE` | The body is over 1 MiB. Python and TypeScript answer with the plain text `request body too large` and no code. |
 | 503 | `DATABASE_UNAVAILABLE` | A transient database cause. The same request may succeed later. |
 | 503 | `ID_RANGE_NOT_OPEN` | The storage for the time of the request does not exist yet. |
 | 503 | `LOST_REPLY` | The commit reply was lost. The command may have been applied. |

@@ -41,7 +41,7 @@ pub async fn read_web_meta(web: &WebUi) -> WebUiResponse {
 - With `allow_commands` false a command route answers 403 `NOT_AUTHORIZED`. With true it runs for a caller of the level `ViewAndCommand` when the request has the header `X-Perennial-Intent: action`: give the headers and the body of the request to `handle`.
 - Give the headers of the request to `handle`: the rule reads its credential there, and an open mount reads the `host`. `WebUiRequest::get(path)` has no header, so an open mount answers it with 421.
 - One request of the page waits up to 20 s for events. Set the idle limit of your server and your proxy above that.
-- `handle` runs no schema step. A process that only monitors builds a normal `Client`; it installs nothing and reads a schema that a worker installed. On a database with no schema its reads give `DeployError` `DATABASE_SCHEMA_OBJECT_MISSING`. See [App Config](/perennial/rust/configuration/app-config/#install-at-startup).
+- `handle` runs no schema step. A process that only monitors builds a normal `Client`; it installs nothing and reads a schema that a worker installed. On a database with no schema its reads give `DeployError` `DATABASE_SCHEMA_OBJECT_MISSING`. A data route of the web UI answers 409 with that code, and `/api/meta` answers 200 with the schema state `ABSENT`. See [App Config](/perennial/rust/configuration/app-config/#install-at-startup).
 
 ## Mount in an HTTP Server
 

@@ -876,8 +876,6 @@ pub struct DurableRunOptions {
     pub cancel_grace: Duration,
     /// The pools of the notice pump, poked after committing notices.
     pub notice_pump: Arc<OpenPools>,
-    /// The worker's hook target ids for this database, shared by its wake-ups.
-    pub hook_targets: Arc<HookTargetCache>,
     /// Shared cache of retention class ids and published value name ids for
     /// durable context wire calls.
     pub registry_cache: Arc<DurableRegistryCache>,
@@ -916,7 +914,6 @@ impl DurableRunOptions {
             ),
             notice_pump:
                 perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url(url),
-            hook_targets: Arc::new(HookTargetCache::new()),
             registry_cache: Arc::new(DurableRegistryCache::new()),
             step_pool: StepPool::SameAsWakeUp,
             linger: LingerWindow::Closed,
@@ -6833,7 +6830,7 @@ async fn run_and_write_end(
         work_came: options.work_came.clone(),
         work: Arc::clone(work),
         notice_pump: Arc::clone(&options.notice_pump),
-        hook_targets: Arc::clone(&options.hook_targets),
+        hook_targets: Arc::new(HookTargetCache::new()),
         registry_cache: Arc::clone(&options.registry_cache),
         listed_tasks: HashMap::new(),
         version_move: MoveReplay::of_begun(begun),

@@ -5,7 +5,7 @@
 //! queued task with its written deadline, or a workflow version. The step row
 //! and the graph shape store target ids. Before the transaction that writes
 //! the step (or builds the graph), the engine finds the id of each target: in
-//! the worker's [`HookTargetCache`], then by a read of the identity. A target
+//! the [`HookTargetCache`] of the wake-up, then by a read of the identity. A target
 //! with no row gets one in a short transaction of its own, never inside the
 //! step's transaction: the missing targets in ascending [`HookTargetKey`],
 //! each an insert on the identity with `ON CONFLICT DO NOTHING`, then a read
@@ -47,9 +47,9 @@ use perennial_core_model::core::declarations::{
 };
 use perennial_core_model::core::defaults::HOOKS_PER_SUBJECT_MAXIMUM;
 
-/// The most target ids that one worker's cache holds. Reason: it bounds the
-/// worker's memory; a worker's code names few targets, and a full cache is
-/// cleared and fills again from reads.
+/// The most target ids that one cache holds. Reason: it bounds the memory of a
+/// wake-up; its code names few targets, and a full cache is cleared and fills again
+/// from reads.
 pub const HOOK_TARGET_CACHE_ENTRIES: usize = 4_096;
 
 /// The most rows of `perennial_hook_targets`. Reason: no path deletes a target
@@ -169,9 +169,10 @@ impl HookTargetKey {
     }
 }
 
-/// The target ids that one worker found, by identity. A target's id never
-/// changes (no path changes or deletes a target row), so an entry is never
-/// stale. One cache serves one database.
+/// The target ids that one wake-up found, by identity. No path changes or deletes a
+/// target row, but a failover can lose one, and its id can go to another target then.
+/// A step row stores the bare id. So a cache lives as long as its wake-up and no
+/// longer: the next wake-up reads the ids that the database has.
 #[derive(Debug, Default)]
 pub struct HookTargetCache {
     ids: Mutex<HashMap<HookTargetSpec, HookTargetId>>,

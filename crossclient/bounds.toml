@@ -7,7 +7,7 @@
 #
 # Checks:
 # - clients/python/tests/unit/test_bounds_registry.py   (Python library code, the registry itself)
-# - clients/typescript/tests/unit/bounds_registry.test.ts   (TypeScript library code)
+# - clients/typescript/tests/lint/bounds_registry.test.ts   (TypeScript library code)
 # - the core and the Rust client: listed here and in crossclient/bounds_core_inventory.tsv; no automatic check yet.
 #
 # status = "reasoned": `reason` states the constraint and `reason_source` names where it is written.
@@ -87,7 +87,7 @@ unit = "microseconds"
 kind = "RESOURCE"
 status = "reasoned"
 reason = "The shortest retry delay: it guards the database against a busy retry loop."
-reason_source = "roadmap bounds-classification.md D4 (retry delay floor, 1 s); core/model/src/core/task/options.rs doc (`RECLAIM_FLOOR`)"
+reason_source = "core/model/src/core/task/options.rs (`MIN_RETRY_INTERVAL_MICROS` and the check of each interval of a retry policy, which refuses a shorter one)"
 uses = [
   { language = "core", file = "core/model/src/core/task/options.rs", name = "MIN_RETRY_INTERVAL_MICROS", expr = "1_000_000" },
 ]
@@ -222,6 +222,32 @@ reason = "How far before the call that makes a definition the check of a TypeScr
 reason_source = "clients/typescript/perennial/src/check/declared_names.ts (the comment of the constant)"
 uses = [
   { language = "typescript", file = "clients/typescript/perennial/src/check/declared_names.ts", name = "DECLARATION_CHARACTERS", expr = "1_024" },
+]
+
+[[bound]]
+name = "PIECE_OF_RETURNED_VALUES_EACH_MILLISECONDS"
+value = 20
+unit = "milliseconds"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "While bodies wait for a turn of the event loop, one piece of the work on returned values runs in this time. A piece holds the loop for about 5 ms, so this work takes about a quarter of a busy loop. A smaller value ends large values sooner and makes the bodies wait longer; a larger value does the reverse. The results are the same."
+reason_source = "clients/typescript/perennial/src/engine/loop_turns.ts and clients/python/bridge/src/loop_turns.rs (the comments of the constants)"
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/loop_turns.ts", name = "PIECE_EACH_MS", expr = "20" },
+  { language = "core", file = "clients/python/bridge/src/loop_turns.rs", name = "PIECE_EACH", expr = "Duration::from_millis(20)" },
+]
+
+[[bound]]
+name = "PROGRESS_OF_WAITING_WORK_EACH_MILLISECONDS"
+value = 250
+unit = "milliseconds"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "How often the work on returned values that waits for its turn counts as progress. It is below the second after which the core reports the progress of an end path (`END_PROGRESS_INTERVAL`), so each report sees new progress. A smaller value only makes more calls. A value above that second can leave a report without progress, so the value stays below it."
+reason_source = "clients/typescript/perennial/src/engine/loop_turns.ts and clients/python/bridge/src/loop_turns.rs (the comments of the constants); core/worker/src/worker/executor/protocol/timing.rs (`END_PROGRESS_INTERVAL`)"
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/loop_turns.ts", name = "PROGRESS_EACH_MS", expr = "250" },
+  { language = "core", file = "clients/python/bridge/src/loop_turns.rs", name = "PROGRESS_EACH", expr = "Duration::from_millis(250)" },
 ]
 
 [[bound]]
@@ -602,7 +628,7 @@ unit = "bytes"
 kind = "PROTOCOL"
 status = "reasoned"
 reason = "The size of the trace-context header that a stored carrier holds."
-reason_source = "roadmap bounds-classification.md section C (`TRACE_CARRIER_MAXIMUM`: the trace-context header size)"
+reason_source = "core/store/baseline/0001_schema.sql (the column checks `perennial_task_runs_trace_carrier_length` and `perennial_workflow_runs_trace_carrier_length`: at most 4096 bytes)"
 uses = [
   { language = "core", file = "core/model/src/core/defaults.rs", name = "TRACE_CARRIER_MAXIMUM", expr = "4_096" },
   { language = "core", file = "core/model/src/core/trace_carrier.rs", name = "MAX_TRACE_CARRIER_BYTES", expr = "TRACE_CARRIER_MAXIMUM" },

@@ -167,7 +167,7 @@ Perennial does not use libpq. When the URL has no password, it reads `PGPASSWORD
 
 ### TLS
 
-The parameter `sslmode` of the URL says what a connection checks. The default is `prefer`: TLS when the server offers it, else plain text. `require` always uses TLS, does not check the host name, and checks the certificate only when a root certificate file exists. Set `verify-full` for each server that is not on the same machine. The process reads the root certificates from the file that `sslrootcert` names, or from the operating system with `sslrootcert=system`.
+The parameter `sslmode` of the URL says what a connection checks. The default is `prefer`: TLS when the server offers it, else plain text. `require` always uses TLS, does not check the host name, and checks the certificate only when a root certificate file exists. Set `verify-full` for each server that is not on the same machine. The process reads the root certificates from the file that `sslrootcert` names, or from the operating system with `sslrootcert=system`. With no `sslrootcert`, it reads `~/.postgresql/root.crt`, and `verify-ca` and `verify-full` are refused when that file does not exist.
 
 ```typescript
 import { Definitions, Perennial } from "perennial-engine";

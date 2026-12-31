@@ -240,9 +240,11 @@ With the worker running (`perennial worker app.ts`), `bun producer.ts` prints:
 render: ATTEMPT_CRASHED_ITS_CHILD_PROCESS
 fetch_then_die: ATTEMPT_CRASHED_ITS_CHILD_PROCESS
 fetch_page: completed fetched
-fetch_then_die: ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED
+fetch_then_die: ATTEMPT_CRASHED_ITS_CHILD_PROCESS
 slow_fetch: TASK_TIMEOUT
 ```
+
+After run 2 the task `fetch_then_die` runs alone (see [A Task That Crashes Shared Child Processes](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes)), so run 4 runs in the isolated child, which has run nothing since `render` crashed the one before it.
 
 | Event | Code of the run | Why |
 |-------|-----------------|-----|
@@ -256,9 +258,11 @@ slow_fetch: TASK_TIMEOUT
 | An async body on a shared seat goes on after its timeout and its `cancelGrace` | `TASK_STUCK` | JavaScript cannot stop a running function. The worker kills the child when its other runs have ended, and after `maxDrainTime` at the latest. See [A Shared Async Body That Does Not Stop](/perennial/typescript/tasks/cancellation/#a-shared-async-body-that-does-not-stop). |
 | A thread body is still running at its timeout | `TASK_TIMEOUT` or `TASK_STUCK` | A thread cannot be cancelled. The run ends `TASK_TIMEOUT` when its body returns. The child takes no new run, and the worker kills it when only stuck runs remain in it, or `maxDrainTime` later at the latest. A body that still runs then ends `TASK_STUCK`. |
 
+With `suspectedTasks: "TEST_ALONE"` (the default), a task whose attempt crashes a fresh child alone, blocks the event loop or does not stop runs each later attempt alone in an isolated child. It shares a child again after 100 attempts in a row end without a crash, or after `app.tasks.shareAgain`. After a crash with two or more runs, each shared task that had a run in the child is on test: its next attempts, of new runs too, run alone first.
+
 A retry of a lost run needs the code in the `on` list of its `Retry`. See [Retry Policy](/perennial/tasks/retry-policy/).
 
-After a crash, the next attempt of a shared task and the next wake-up of a workflow run in an isolated child. A worker with shared groups only starts one isolated child for this work, in the place of one shared seat. An `isolated` group keeps every shared seat for the other runs. See [Where the Next Attempt Runs](/perennial/workers/execution-modes/#where-the-next-attempt-runs).
+After a crash, the next attempt of a shared task and the next wake-up of a workflow run in an isolated child, and so do the test attempts of a suspected task and each attempt of a task that runs alone. A worker with shared groups only starts one isolated child for this work, in the place of one shared seat. An `isolated` group keeps every shared seat for the other runs. See [Where the Next Attempt Runs](/perennial/workers/execution-modes/#where-the-next-attempt-runs).
 
 ## Next Steps
 
