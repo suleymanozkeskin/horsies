@@ -32,20 +32,21 @@ use perennial_core_model::core::defaults::{
 };
 use perennial_core_model::core::value_codec::STORED_WRAPPER_MAXIMUM;
 use perennial_core_model::wire::code::Code;
-use perennial_core_model::wire::scalars::{Decimal, RawBytes, Text, UserJson};
+use perennial_core_model::wire::scalars::{Decimal, Int, RawBytes, Text, UserJson};
 use perennial_core_operations::operations::wire::families::sends::values::{
     LocationRetentionWire, RetentionWire,
 };
 pub use perennial_core_operations::operations::wire::match_key::{MatchKeyText, MatchKeyWire};
 use perennial_core_store::broker::task_run_cancel::CancelScope;
-use perennial_core_store::broker::workflow_reads::WorkflowAbsenceReason;
+use perennial_core_store::broker::wire_forms::shared::INT2_MAXIMUM;
+use perennial_core_store::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
 use perennial_core_store::workflow_engine::change_waiters::{
     ChangeMemberRefusal, TaskEndOutcome, TokenMismatch,
 };
 use perennial_core_store::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
 use perennial_core_store::workflow_engine::lifecycle::StoredAnswer;
 use perennial_core_store::workflow_engine::signals::{
-    EndRequested, ReplyNotComingCause, SignalDelivery,
+    EndRequested, ReplyNotComingCause, SentSignalRef, SignalDelivery,
 };
 use perennial_core_store::workflow_engine::stored_run::DurableStepKind;
 
@@ -325,10 +326,12 @@ context_record! {
 }
 
 context_record! {
-    /// A workflow run returned by an answer: its retention is always known.
-    pub struct KnownRunLocationWire {
+    /// The receiver of a signal in an answer. A context call names it with its retention;
+    /// a call of the app outside the run (`wait_reply`) names it with the class id.
+    pub struct SignalReceiverWire {
         workflow_run_id: Uuid,
         retention: RetentionWire,
+        retention_class_id: Int<1, INT2_MAXIMUM>,
     }
 }
 
@@ -512,8 +515,26 @@ context_record! {
 context_record! {
     /// A signal returned by an answer: the receiver's retention is always known.
     pub struct KnownSentSignalWire {
-        receiver: KnownRunLocationWire,
+        receiver: SignalReceiverWire,
         dedup_digest: Uuid,
+    }
+}
+
+impl KnownSentSignalWire {
+    /// `retention`: the retention of the class of the receiver.
+    pub fn of(sent: SentSignalRef, retention: RetentionWire) -> Self {
+        let WorkflowRunLocation {
+            workflow_run_id,
+            retention_class_id,
+        } = sent.receiver;
+        Self {
+            receiver: SignalReceiverWire {
+                workflow_run_id,
+                retention,
+                retention_class_id: Int(i64::from(retention_class_id)),
+            },
+            dedup_digest: sent.dedup_digest,
+        }
     }
 }
 

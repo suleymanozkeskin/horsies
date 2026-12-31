@@ -284,6 +284,10 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **`app.wait_reply` finds the receiver of a signal that a workflow sent**, in Python and
+  TypeScript. The answer of `ctx.signal` and `ctx.signal_or_start` now has the retention
+  class of the receiver. Before, a wait outside the workflow with that signal gave
+  `RUN_NOT_FOUND` for a receiver that exists, unless its class had the id 1.
 - **After a failover that lost commits, a process that keeps running no longer uses the
   retry options, the end hook target or the retention of another row.** The new primary
   can give the id of a lost registration to another one. A worker now compares the text
