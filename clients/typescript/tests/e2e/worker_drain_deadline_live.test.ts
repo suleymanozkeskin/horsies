@@ -1,7 +1,7 @@
 // A stop of a worker while a task runs: the task finishes in the drain, or the worker records its end at the drain deadline.
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -112,6 +112,7 @@ async function withDrainWorker(
   label: string,
   maxDrainSeconds: number,
   body: (client: Perennial, directory: string, worker: ReturnType<typeof spawnWorker>) => Promise<void>,
+  runtimePath: string = process.execPath,
 ): Promise<void> {
   const directory = mkdtempSync(path.join(tmpdir(), "perennial-ts-drain-deadline-"));
 
@@ -121,7 +122,7 @@ async function withDrainWorker(
 
       writeFileSync(scriptPath, drainWorkerScript(maxDrainSeconds), "utf8");
 
-      const worker = spawnWorker([scriptPath], databaseUrl);
+      const worker = spawnWorker([scriptPath], databaseUrl, {}, runtimePath);
       const created = Perennial.create(SENDER_DEFS, { database: { url: databaseUrl } });
 
       assert.equal(created.kind, "OK", JSON.stringify(created));
@@ -147,42 +148,52 @@ async function withDrainWorker(
   }
 }
 
+/** A supervisor can send its stop signal to every process of the worker: the task that runs finishes in the drain. */
+async function finishesAfterSigtermToEveryProcess(label: string, runtimePath: string): Promise<void> {
+  await withDrainWorker(label, 20, async (client, directory, worker) => {
+    const pidFile = path.join(directory, "drain.pids");
+    const sent = await client.send(HOLD_DRAIN_TASK, { path: pidFile, holdMs: 3_000 });
+
+    assert.equal(sent.kind, "SENT", JSON.stringify(sent));
+
+    if (sent.kind !== "SENT") {
+      return;
+    }
+
+    await until(() => readLines(pidFile).length > 0, "the isolated task to start");
+
+    const workerPid = worker.child.pid;
+
+    assert.ok(workerPid !== undefined, "the worker has a process");
+
+    const children = descendantsOf(workerPid);
+
+    assert.ok(children.includes(Number(readLines(pidFile)[0])), "the task runs in a child of the worker");
+
+    // The children first: a worker that drains could give them another end.
+    for (const pid of [...children, workerPid]) {
+      process.kill(pid, "SIGTERM");
+    }
+
+    const ended = await client.wait(sent.run, { maxWait: Duration.seconds(30) });
+
+    assert.equal(ended.kind, "COMPLETED", JSON.stringify(ended));
+
+    const exit = await endedWithin(worker.ended, 30_000, "the drained worker");
+
+    assert.deepEqual(exit, { code: 0, signal: null }, worker.stderr().slice(-2_000));
+  }, runtimePath);
+}
+
 describe("worker drain deadline", () => {
-  // A supervisor can send its stop signal to every process of the worker.
   test("a running task finishes after SIGTERM to every process of its worker", async () => {
-    await withDrainWorker("drain_whole_tree", 20, async (client, directory, worker) => {
-      const pidFile = path.join(directory, "drain.pids");
-      const sent = await client.send(HOLD_DRAIN_TASK, { path: pidFile, holdMs: 3_000 });
+    await finishesAfterSigtermToEveryProcess("drain_whole_tree", process.execPath);
+  }, TEST_TIMEOUT_MS);
 
-      assert.equal(sent.kind, "SENT", JSON.stringify(sent));
+  test("a running task finishes after SIGTERM to every process of its worker under Node", async () => {
+    const nodePath = execFileSync("which", ["node"], { encoding: "utf8" }).trim();
 
-      if (sent.kind !== "SENT") {
-        return;
-      }
-
-      await until(() => readLines(pidFile).length > 0, "the isolated task to start");
-
-      const workerPid = worker.child.pid;
-
-      assert.ok(workerPid !== undefined, "the worker has a process");
-
-      const children = descendantsOf(workerPid);
-
-      assert.ok(children.includes(Number(readLines(pidFile)[0])), "the task runs in a child of the worker");
-
-      // The children first: a worker that drains could give them another end.
-      for (const pid of [...children, workerPid]) {
-        process.kill(pid, "SIGTERM");
-      }
-
-      const ended = await client.wait(sent.run, { maxWait: Duration.seconds(30) });
-
-      assert.equal(ended.kind, "COMPLETED", JSON.stringify(ended));
-
-      const exit = await endedWithin(worker.ended, 30_000, "the drained worker");
-
-      assert.deepEqual(exit, { code: 0, signal: null }, worker.stderr().slice(-2_000));
-    });
+    await finishesAfterSigtermToEveryProcess("drain_whole_tree_node", nodePath);
   }, TEST_TIMEOUT_MS);
 
   test("a task still running at the drain deadline fails as a crash that the worker records at once", async () => {
