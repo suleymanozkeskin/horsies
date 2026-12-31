@@ -66,7 +66,7 @@ impl blocking::CallerConnection for BlockingTestConnection {
 
 pub fn create(order: Order, url: &str) -> Result<blocking::Client, InvalidConfig> {
     let app = blocking::Client::create(registry(order), config(url))?;
-    Ok(app.with_give_up_after(Duration::ZERO))
+    app.with_give_up_after(Duration::ZERO)
 }
 
 /// The writes of a blocking client.

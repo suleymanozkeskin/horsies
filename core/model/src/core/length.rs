@@ -44,16 +44,18 @@ pub const fn millis_rounded_up(micros: u64) -> u64 {
     micros / MICROS_PER_MILLI + (!micros.is_multiple_of(MICROS_PER_MILLI)) as u64
 }
 
-/// `duration` as whole milliseconds, rounded UP (see [`millis_rounded_up`]).
+/// `duration` as whole milliseconds, rounded UP (see [`millis_rounded_up`]). A part below
+/// one microsecond counts too: the time that is left until a deadline can be that short.
 pub fn duration_millis_rounded_up(duration: Duration) -> u64 {
-    millis_rounded_up(whole_micros(duration))
+    let part_of_a_micro = !duration.subsec_nanos().is_multiple_of(1_000);
+    millis_rounded_up(whole_micros(duration).saturating_add(u64::from(part_of_a_micro)))
 }
 
 /// The text of a PostgreSQL time setting (`statement_timeout`,
 /// `lock_timeout`, `idle_in_transaction_session_timeout`) for `duration`:
 /// whole milliseconds rounded UP, with the `ms` unit. A `duration` below one
 /// millisecond becomes `1ms`, never `0ms`, which PostgreSQL reads as "no
-/// limit".
+/// limit". Only a `duration` of zero is `0ms`.
 pub fn postgres_millis_setting(duration: Duration) -> String {
     format!("{}ms", duration_millis_rounded_up(duration))
 }
@@ -83,6 +85,11 @@ mod tests {
     /// millisecond never becomes `0ms` (no limit).
     #[test]
     fn a_postgres_setting_rounds_the_length_up_to_whole_milliseconds() {
+        assert_eq!(postgres_millis_setting(Duration::from_nanos(1)), "1ms");
+        assert_eq!(
+            postgres_millis_setting(Duration::from_nanos(1_000_001)),
+            "2ms"
+        );
         assert_eq!(postgres_millis_setting(Duration::from_micros(1)), "1ms");
         assert_eq!(postgres_millis_setting(Duration::from_micros(1_000)), "1ms");
         assert_eq!(postgres_millis_setting(Duration::from_micros(1_001)), "2ms");

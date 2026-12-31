@@ -957,15 +957,10 @@ fn set_subreaper(enabled: bool) -> io::Result<()> {
         true => 1,
         false => 0,
     };
-    let unused: libc::c_ulong = 0;
-    // SAFETY: prctl with integer arguments, passed as the unsigned longs
-    // the kernel reads.
-    let result =
-        unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, value, unused, unused, unused) };
-    match result {
-        0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
-    }
+    crate::worker::executor::process_control::set_process_attribute(
+        libc::PR_SET_CHILD_SUBREAPER,
+        value,
+    )
 }
 
 /// Never called off Linux: no preload process starts there.

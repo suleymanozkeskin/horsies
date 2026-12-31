@@ -299,6 +299,8 @@ pub enum ReasonCode {
     WorkflowRunDeadlinePassedWaitingForLimitPlace,
     WorkflowRunDeadlinePassedWhileQueuePaused,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 impl ReasonCode {
@@ -581,6 +583,8 @@ impl ReasonCode {
         ReasonCode::WorkflowRunDeadlinePassedWaitingForLimitPlace,
         ReasonCode::WorkflowRunDeadlinePassedWhileQueuePaused,
         ReasonCode::TransactionAlreadyAborted,
+        ReasonCode::SqlstateNotClassified,
+        ReasonCode::CallerDriverFailed,
     ];
 
     /// The stable code text (`"RUN_NOT_FOUND"`, `"DATABASE_UNREACHABLE"`).
@@ -907,6 +911,8 @@ impl ReasonCode {
                 "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED"
             }
             ReasonCode::TransactionAlreadyAborted => "TRANSACTION_ALREADY_ABORTED",
+            ReasonCode::SqlstateNotClassified => "SQLSTATE_NOT_CLASSIFIED",
+            ReasonCode::CallerDriverFailed => "CALLER_DRIVER_FAILED",
         }
     }
 }
@@ -973,6 +979,8 @@ code_text!(FailureCause);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CallerTransactionCode {
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_text!(CallerTransactionCode);
@@ -1091,6 +1099,8 @@ pub enum CallerStatementCause {
     DatabaseAuthenticationFailedInClient,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_text!(CallerStatementCause);
@@ -1361,6 +1371,8 @@ into_reason_code!(FailureCause {
 });
 into_reason_code!(CallerTransactionCode {
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 });
 into_reason_code!(CallerStatementCause {
     DatabaseUnreachable,
@@ -1474,6 +1486,8 @@ into_reason_code!(CallerStatementCause {
     DatabaseAuthenticationFailedInClient,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 });
 into_reason_code!(CancelCause {
     TaskRunCancelledByOperator,
@@ -1600,7 +1614,7 @@ code_parts!(DeployCode => CallerStatementCause {
     DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 code_parts!(CallerTransactionCode => CallerStatementCause {
-    TransactionAlreadyAborted,
+    TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -4721,6 +4735,8 @@ pub enum OutboxCallCallerCause {
     DatabaseSchemaMissing,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(OutboxCallCallerCause => CallerStatementCause {
@@ -4735,7 +4751,7 @@ code_set!(OutboxCallCallerCause => CallerStatementCause {
     DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseReadOnly, DatabaseConfigurationLimitReached,
     DatabaseDropped, AppDatabaseReadRefused, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabasePartitionMissing, TransactionAlreadyAborted,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `outbox_call`.
@@ -9259,6 +9275,8 @@ pub enum TxBatchSendCallerCause {
     DatabaseAuthenticationFailedInClient,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(TxBatchSendCallerCause => CallerStatementCause {
@@ -9278,6 +9296,7 @@ code_set!(TxBatchSendCallerCause => CallerStatementCause {
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
     DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing, TransactionAlreadyAborted,
+    SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_batch_send`.
@@ -9392,6 +9411,8 @@ pub enum TxBatchStartCallerCause {
     DatabaseAuthenticationFailedInClient,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(TxBatchStartCallerCause => CallerStatementCause {
@@ -9411,6 +9432,7 @@ code_set!(TxBatchStartCallerCause => CallerStatementCause {
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
     DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing, TransactionAlreadyAborted,
+    SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_batch_start`.
@@ -9524,6 +9546,8 @@ pub enum TxKeyedBatchSendCallerCause {
     DatabaseAuthenticationFailedInClient,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(TxKeyedBatchSendCallerCause => CallerStatementCause {
@@ -9543,6 +9567,7 @@ code_set!(TxKeyedBatchSendCallerCause => CallerStatementCause {
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
     DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing, TransactionAlreadyAborted,
+    SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_keyed_batch_send`.
@@ -9660,6 +9685,8 @@ pub enum TxKeyedRerunCallerCause {
     DatabaseAuthenticationFailedInClient,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(TxKeyedRerunCallerCause => CallerStatementCause {
@@ -9679,6 +9706,7 @@ code_set!(TxKeyedRerunCallerCause => CallerStatementCause {
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
     DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing, TransactionAlreadyAborted,
+    SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_keyed_rerun`.
@@ -9773,6 +9801,8 @@ pub enum TxKeyedSendCallerCause {
     DatabaseAuthenticationFailedInClient,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(TxKeyedSendCallerCause => CallerStatementCause {
@@ -9792,6 +9822,7 @@ code_set!(TxKeyedSendCallerCause => CallerStatementCause {
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
     DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing, TransactionAlreadyAborted,
+    SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_keyed_send`.
@@ -9904,6 +9935,8 @@ pub enum TxKeyedStartCallerCause {
     DatabaseAuthenticationFailedInClient,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(TxKeyedStartCallerCause => CallerStatementCause {
@@ -9923,6 +9956,7 @@ code_set!(TxKeyedStartCallerCause => CallerStatementCause {
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
     DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing, TransactionAlreadyAborted,
+    SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_keyed_start`.
@@ -10032,6 +10066,8 @@ pub enum TxRerunCallerCause {
     DatabaseAuthenticationFailedInClient,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(TxRerunCallerCause => CallerStatementCause {
@@ -10051,6 +10087,7 @@ code_set!(TxRerunCallerCause => CallerStatementCause {
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
     DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing, TransactionAlreadyAborted,
+    SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_rerun`.
@@ -10141,6 +10178,8 @@ pub enum TxSendCallerCause {
     DatabaseAuthenticationFailedInClient,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(TxSendCallerCause => CallerStatementCause {
@@ -10160,6 +10199,7 @@ code_set!(TxSendCallerCause => CallerStatementCause {
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
     DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing, TransactionAlreadyAborted,
+    SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_send`.
@@ -10269,6 +10309,8 @@ pub enum TxSignalCallerCause {
     DatabaseAuthenticationFailedInClient,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(TxSignalCallerCause => CallerStatementCause {
@@ -10288,6 +10330,7 @@ code_set!(TxSignalCallerCause => CallerStatementCause {
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
     DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing, TransactionAlreadyAborted,
+    SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_signal`.
@@ -10383,6 +10426,8 @@ pub enum TxSignalOrStartCallerCause {
     DatabaseAuthenticationFailedInClient,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(TxSignalOrStartCallerCause => CallerStatementCause {
@@ -10402,6 +10447,7 @@ code_set!(TxSignalOrStartCallerCause => CallerStatementCause {
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
     DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing, TransactionAlreadyAborted,
+    SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_signal_or_start`.
@@ -10516,6 +10562,8 @@ pub enum TxStartCallerCause {
     DatabaseAuthenticationFailedInClient,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
+    SqlstateNotClassified,
+    CallerDriverFailed,
 }
 
 code_set!(TxStartCallerCause => CallerStatementCause {
@@ -10535,6 +10583,7 @@ code_set!(TxStartCallerCause => CallerStatementCause {
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
     DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing, TransactionAlreadyAborted,
+    SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_start`.

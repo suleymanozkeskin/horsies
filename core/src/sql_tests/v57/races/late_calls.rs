@@ -11,6 +11,9 @@
 //! - a retry gives the entry another attempt, and a release at a drain ends the
 //!   claim: the calls of the attempt before are refused.
 //!
+//! A send of an attempt has two ways, and each race runs on both: the transaction, and one
+//! call of the function of the schema, which holds the claim as its last step.
+//!
 //! The walk over every order of the statements is `explore::pairs::late_call`.
 
 #![deny(
@@ -35,10 +38,16 @@ use perennial_core_db::db::{
     classify_transient_or_deploy, IsolationLevel, SqlStateClassification, StatementFailure,
 };
 use perennial_core_model::catalog::{SeatEndCode, TransientCode};
+use perennial_core_model::core::defaults::LOCK_NS_CALL;
 use perennial_core_model::core::lifecycle::AttemptFence;
 use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
-use perennial_core_store::broker::enqueue_task::{send_task, NoticeDrain, SendMode, SendTaskError};
+use perennial_core_store::broker::enqueue_task::{
+    send_task_with_lineage, NoticeDrain, SendMode, SendTaskError, SendTaskLineage,
+};
 use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::send_in_one_statement::{
+    send_in_one_statement, OneStatementRequest, OneStatementSend, StatementForm,
+};
 use perennial_core_store::broker::task_run_cancel::test_cancels::cancel_of;
 use perennial_core_store::broker::task_run_cancel::{
     cancel_task_run, CancelScope, CancelTaskRunCause, CancelTaskRunOutcome,
@@ -50,6 +59,7 @@ use perennial_core_store::broker::terminalization::{
 use perennial_core_store::history::enqueue::{
     prepare_task_send, PrepareSendConfig, PreparedTaskSend,
 };
+use perennial_core_store::test_support::sent_rows::{left_for_the_run, owed_doorbells};
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_store::workflow_engine::signals::{send_signal, SignalDedup, SignalSendAnswer};
 
@@ -78,17 +88,53 @@ fn new_send(fx: &TaskSendFixture) -> PreparedTaskSend {
         .expect("a valid send")
 }
 
-/// Sends `item` as a call of the attempt of `fence`.
-async fn send_as(fx: &TaskSendFixture, fence: AttemptFence, item: &PreparedTaskSend) -> SendEnd {
-    let call = send_task(
-        &fx.core,
-        StatementLog::Off,
-        NoticeDrain::LeaveInOutbox,
-        item,
-        SendMode::Fresh,
-    );
+/// The ways of a send of an attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Transaction,
+    /// One call of the function of the schema.
+    OneCall,
+}
+
+const WAYS: [Way; 2] = [Way::Transaction, Way::OneCall];
+
+/// Sends `item` on `way` as a call of the attempt of `fence`.
+async fn send_as(
+    fx: &TaskSendFixture,
+    way: Way,
+    fence: AttemptFence,
+    item: &PreparedTaskSend,
+) -> SendEnd {
+    let (log, drain) = (StatementLog::Off, NoticeDrain::LeaveInOutbox);
+    let lineage = Some(SendTaskLineage::SentByTaskRun {
+        task_run_id: fence.task_run_id,
+    });
+    let call = async {
+        match way {
+            Way::Transaction => {
+                send_task_with_lineage(&fx.core, log, drain, item, lineage, SendMode::Fresh)
+                    .await
+                    .map(|_answer| SendEnd::Sent)
+            }
+            Way::OneCall => {
+                let request = OneStatementRequest {
+                    items: std::slice::from_ref(item),
+                    made_with: None,
+                    lineage,
+                    mode: SendMode::Fresh,
+                    form: StatementForm::ByCount,
+                };
+                send_in_one_statement(&fx.core, log, drain, request)
+                    .await
+                    .map(|answer| match answer {
+                        OneStatementSend::Sent(_answer) => SendEnd::Sent,
+                        OneStatementSend::NotWritten(why) => SendEnd::Failed(format!("{why:?}")),
+                    })
+            }
+        }
+    };
     match with_claim_of_call(ClaimOfCall::Attempt(fence), call).await {
-        Ok(_answer) => SendEnd::Sent,
+        Ok(end) => end,
         Err(SendTaskError::Broker(BrokerError::Statement(failure))) => refused(&failure),
         Err(error) => SendEnd::Failed(error.to_string()),
     }
@@ -131,7 +177,7 @@ enum EndInFlight {
 async fn send_beside_an_end(
     fx: &TaskSendFixture,
     observer: &Client,
-    fence: AttemptFence,
+    (way, fence): (Way, AttemptFence),
     item: &PreparedTaskSend,
     end: EndInFlight,
 ) -> SendEnd {
@@ -156,7 +202,7 @@ async fn send_beside_an_end(
     )
     .await
     .expect("the end");
-    let (sent, ()) = tokio::join!(send_as(fx, fence, item), async {
+    let (sent, ()) = tokio::join!(send_as(fx, way, fence, item), async {
         let _call_waits = wait_until_blocked_by(observer, ender, LockWait::Row).await;
         match end {
             EndInFlight::Commits => tx.commit(deadline).await.expect("commit the end"),
@@ -172,30 +218,86 @@ async fn send_beside_an_end(
 async fn a_call_that_waits_for_the_end_of_its_attempt_writes_nothing_after_it() {
     let fx = TaskSendFixture::new().await;
     let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
-    let fence = begun_attempt(&fx, &observer).await;
-    let item = new_send(&fx);
+    for way in WAYS {
+        let call = (way, begun_attempt(&fx, &observer).await);
+        let item = new_send(&fx);
 
-    let late = send_beside_an_end(&fx, &observer, fence, &item, EndInFlight::Commits).await;
+        let late = send_beside_an_end(&fx, &observer, call, &item, EndInFlight::Commits).await;
 
-    assert_eq!(late, SendEnd::ClaimLost);
-    assert!(!is_stored(&observer, &item).await);
+        assert_eq!(late, SendEnd::ClaimLost, "{way:?}");
+        assert!(!is_stored(&observer, &item).await, "{way:?}");
+    }
 }
 
 #[tokio::test]
 async fn a_call_beside_an_end_that_rolls_back_writes_nothing_and_passes_when_it_is_made_again() {
     let fx = TaskSendFixture::new().await;
     let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
+    for way in WAYS {
+        let fence = begun_attempt(&fx, &observer).await;
+        let item = new_send(&fx);
+
+        let call = (way, fence);
+        let first = send_beside_an_end(&fx, &observer, call, &item, EndInFlight::RollsBack).await;
+        let stored_by_first = is_stored(&observer, &item).await;
+        let again = send_as(&fx, way, fence, &item).await;
+
+        assert_eq!(first, SendEnd::Conflict, "{way:?}");
+        assert!(!stored_by_first, "{way:?}: the first call wrote nothing");
+        assert_eq!(again, SendEnd::Sent, "{way:?}");
+        assert!(is_stored(&observer, &item).await, "{way:?}");
+    }
+}
+
+/// A repeat of a lost send holds the call lock of its run while it looks for the first copy.
+/// The one call of the function asks for that lock, so it writes nothing beside such a repeat:
+/// a repeat that found no run and said so stays right.
+#[tokio::test]
+async fn one_call_writes_nothing_while_a_repeat_holds_its_call_lock() {
+    let fx = TaskSendFixture::new().await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let fence = begun_attempt(&fx, &observer).await;
     let item = new_send(&fx);
+    let repeat = Holder::connect(fx.pool.url()).await;
+    repeat.begin().await;
+    let _held = repeat
+        .query(
+            "SELECT pg_advisory_xact_lock($1, hashtext($2::uuid::text))",
+            &[&LOCK_NS_CALL, &item.task_run_id],
+        )
+        .await;
 
-    let first = send_beside_an_end(&fx, &observer, fence, &item, EndInFlight::RollsBack).await;
-    let stored_by_first = is_stored(&observer, &item).await;
-    let again = send_as(&fx, fence, &item).await;
+    let beside = send_as(&fx, Way::OneCall, fence, &item).await;
+    let stored = is_stored(&observer, &item).await;
+    repeat.rollback().await;
+    let after = send_as(&fx, Way::OneCall, fence, &item).await;
 
-    assert_eq!(first, SendEnd::Conflict);
-    assert!(!stored_by_first, "the first call wrote nothing");
-    assert_eq!(again, SendEnd::Sent);
-    assert!(is_stored(&observer, &item).await);
+    assert_eq!(beside, SendEnd::Failed("AtTheServer".to_owned()));
+    assert!(!stored);
+    assert_eq!(after, SendEnd::Sent);
+}
+
+/// The send of an attempt leaves the same rows, the same feed event and one owed doorbell on
+/// each way.
+#[tokio::test]
+async fn a_send_of_an_attempt_leaves_the_same_on_each_way() {
+    let fx = TaskSendFixture::new().await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
+    let fence = begun_attempt(&fx, &observer).await;
+    let mut left = Vec::new();
+    for way in WAYS {
+        let item = new_send(&fx);
+        let owed_before = owed_doorbells(&observer).await;
+
+        assert_eq!(send_as(&fx, way, fence, &item).await, SendEnd::Sent);
+
+        let owed = owed_doorbells(&observer).await - owed_before;
+        left.push((left_for_the_run(&observer, item.task_run_id).await, owed));
+    }
+    assert_eq!(left[0], left[1]);
+    assert_eq!(left[0].1, 1, "one doorbell is owed");
+    assert!(left[0].0.contains("\"events\": 1"), "{}", left[0].0);
+    assert!(left[0].0.contains("\"origin\": 8"), "{}", left[0].0);
 }
 
 #[tokio::test]
@@ -216,9 +318,11 @@ async fn a_body_that_a_stop_request_reached_still_makes_its_calls() {
     );
     assert_eq!(entry_state(&observer, fence.task_run_id).await, Some(5));
 
-    let item = new_send(&fx);
-    assert_eq!(send_as(&fx, fence, &item).await, SendEnd::Sent);
-    assert!(is_stored(&observer, &item).await);
+    for way in WAYS {
+        let item = new_send(&fx);
+        assert_eq!(send_as(&fx, way, fence, &item).await, SendEnd::Sent);
+        assert!(is_stored(&observer, &item).await, "{way:?}");
+    }
 }
 
 /// The end of the first attempt that a retry follows.
@@ -263,9 +367,11 @@ async fn a_call_of_an_attempt_that_a_retry_replaced_writes_nothing() {
         "the next attempt waits"
     );
 
-    let item = new_send(&fx);
-    assert_eq!(send_as(&fx, fence, &item).await, SendEnd::ClaimLost);
-    assert!(!is_stored(&observer, &item).await);
+    for way in WAYS {
+        let item = new_send(&fx);
+        assert_eq!(send_as(&fx, way, fence, &item).await, SendEnd::ClaimLost);
+        assert!(!is_stored(&observer, &item).await, "{way:?}");
+    }
 }
 
 #[tokio::test]
@@ -287,9 +393,11 @@ async fn a_call_of_an_attempt_that_a_drain_gave_back_writes_nothing() {
         .get(0);
     assert_eq!(released, "RELEASED");
 
-    let item = new_send(&fx);
-    assert_eq!(send_as(&fx, fence, &item).await, SendEnd::ClaimLost);
-    assert!(!is_stored(&observer, &item).await);
+    for way in WAYS {
+        let item = new_send(&fx);
+        assert_eq!(send_as(&fx, way, fence, &item).await, SendEnd::ClaimLost);
+        assert!(!is_stored(&observer, &item).await, "{way:?}");
+    }
 }
 
 /// The call of an inline step holds the claimed wake-up entry of its run

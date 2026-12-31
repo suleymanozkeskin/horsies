@@ -20,6 +20,7 @@ use crate::call::guard::{sync_call, CallKind};
 use crate::call::operation::spawn_operation;
 use crate::call::thrown::{Envelope, NativeThrown};
 use crate::values::boundary::{bigint_of_u64, i64_of_bigint};
+use crate::values::js_bytes::JsBytes;
 use crate::wire::{wire_call_of, NativeWireReply};
 
 #[napi(object)]
@@ -59,11 +60,11 @@ impl CoreDurableContext {
     pub fn dispatch_wire<'env>(
         &self,
         env: &'env Env,
-        meta: Uint8Array,
-        values: Uint8Array,
+        #[napi(ts_arg_type = "Uint8Array")] meta: JsBytes,
+        #[napi(ts_arg_type = "Uint8Array")] values: JsBytes,
     ) -> napi::Result<Object<'env>> {
         let handle = self.handle.clone();
-        let call = wire_call_of(&meta, &values);
+        let call = wire_call_of(meta, values);
         spawn_operation(
             env,
             "CoreDurableContext.dispatch_wire",
@@ -80,9 +81,13 @@ impl CoreDurableContext {
     }
 
     #[napi(ts_return_type = "NativeEnvelope<NativeWireReply>")]
-    pub fn new_segment(&self, meta: Uint8Array, values: Uint8Array) -> Envelope<NativeWireReply> {
+    pub fn new_segment(
+        &self,
+        #[napi(ts_arg_type = "Uint8Array")] meta: JsBytes,
+        #[napi(ts_arg_type = "Uint8Array")] values: JsBytes,
+    ) -> Envelope<NativeWireReply> {
         sync_call("CoreDurableContext.new_segment", || {
-            let call = wire_call_of(&meta, &values);
+            let call = wire_call_of(meta, values);
             Envelope::Value(NativeWireReply::from(self.handle.new_segment_wire(&call)))
         })
     }
@@ -144,11 +149,12 @@ pub enum StepTxMsg {
 }
 
 /// One typed parameter passed from TypeScript into `CoreStepTx.executeStatement`.
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 pub struct NativeStepParam {
     pub kind: String,
     pub text_value: Option<String>,
-    pub bytes_value: Option<Uint8Array>,
+    #[napi(ts_type = "Uint8Array")]
+    pub bytes_value: Option<JsBytes>,
     pub int_value: Option<BigInt>,
     pub float_value: Option<f64>,
     pub bool_value: Option<bool>,
@@ -245,10 +251,10 @@ impl CoreStepTx {
     pub fn run_caller_wire<'env>(
         &self,
         env: &'env Env,
-        meta: Uint8Array,
-        values: Uint8Array,
+        #[napi(ts_arg_type = "Uint8Array")] meta: JsBytes,
+        #[napi(ts_arg_type = "Uint8Array")] values: JsBytes,
     ) -> napi::Result<Object<'env>> {
-        let call = wire_call_of(&meta, &values);
+        let call = wire_call_of(meta, values);
         let sender = self.sender.clone();
         spawn_operation(
             env,
@@ -317,7 +323,7 @@ fn parse_step_params(params: Vec<NativeStepParam>) -> Result<Vec<StepParam>, Str
                 param
                     .bytes_value
                     .ok_or_else(|| "BYTES step param missing bytesValue".to_owned())?
-                    .to_vec(),
+                    .into_vec(),
             ),
             "INT64" => {
                 let bi = param
