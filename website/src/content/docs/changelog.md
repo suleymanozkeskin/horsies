@@ -131,9 +131,8 @@ and there is no migration contract between pre-1.0 versions.
   refused now. A target that a durable function may start does not count: the
   body decides whether it starts it.
 - **Breaking (Rust): a log filter that names a module of the core names its
-  crate.** The
-  core is divided into several crates, and the target of a log event begins with
-  the name of its crate. `perennial_core=debug` still covers every event of the
+  crate.** The core is divided into several crates, and the target of a log
+  event begins with the name of its crate. `perennial_core=debug` still covers every event of the
   core. `perennial_core::worker=debug` covers none any more: write
   `perennial_core_worker::worker=debug`. The logger names, such as
   `perennial.worker`, do not change in any client.
@@ -142,12 +141,13 @@ and there is no migration contract between pre-1.0 versions.
   | --- | --- |
   | `perennial_core::worker` | `perennial_core_worker::worker` |
   | `perennial_core::workflow_engine` | `perennial_core_durable::durable` and `perennial_core_store::workflow_engine` |
-  | `perennial_core::broker` | `perennial_core_store::broker` |
-  | `perennial_core::operations` | `perennial_core_operations::operations` and `perennial_core_store::broker` |
+  | `perennial_core::broker` | `perennial_core_store::broker` and `perennial_core::live_check` |
+  | `perennial_core::operations` | `perennial_core_operations::operations`, `perennial_core_store::broker` and `perennial_core_model::wire` |
   | `perennial_core::db` | `perennial_core_db::db` |
-  | `perennial_core::telemetry` | `perennial_core_telemetry::telemetry`, `perennial_core_worker::worker` and `perennial_core_db::db` |
+  | `perennial_core::telemetry` | `perennial_core_telemetry::telemetry`, `perennial_core_worker::worker`, `perennial_core_db::db`, `perennial_core::cluster_gauges` and `perennial_core_model::core` |
   | `perennial_core::core` | `perennial_core_store::history` and `perennial_core_model::core` |
   | `perennial_core::client` | `perennial_core::client` and `perennial_core_store::broker` |
+  | `perennial_core::refusal` | `perennial_core_worker::worker` |
   | `perennial_core::web` | `perennial_core::web`, no change |
 
 - **Rust: `perennial-core` is divided into eight crates.** `perennial-core`
