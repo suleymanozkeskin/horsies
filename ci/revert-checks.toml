@@ -3685,17 +3685,19 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "an-inline-stop-answer-with-no-stop-request-is-a-client-defect"
+id = "an-inline-stop-answer-with-no-stop-request-ends-as-a-task-body-does"
 file = "core/durable/src/durable/inline_step.rs"
 find = '''
             InlineFailureCause::BodyEnded,
-            BuiltInCode::AttemptLostClientDefect,
+            BuiltInCode::UnhandledException,
+            "the inline step body returned StopRequested, and it got no stop request".to_owned(),
 '''
 replace = '''
             InlineFailureCause::BodyEnded,
-            BuiltInCode::UnhandledException,
+            BuiltInCode::AttemptLostClientDefect,
+            "the inline step body returned StopRequested, and it got no stop request".to_owned(),
 '''
-command = 'cargo test -p perennial-core-durable --lib -- durable::inline_step::zero_copy_end_tests::a_stop_answer_with_no_stop_request_is_a_defect_of_the_client --exact'
+command = 'cargo test -p perennial-core-durable --lib -- durable::inline_step::zero_copy_end_tests::a_stop_answer_with_no_stop_request_ends_as_the_body_of_a_task_does --exact'
 expect = "fail"
 timeout_minutes = 45
 

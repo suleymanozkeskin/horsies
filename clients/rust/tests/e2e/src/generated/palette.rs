@@ -102,7 +102,7 @@ pub const FAST_RETRY_DELAY: Duration = Duration::from_secs(1);
 pub const EXPONENTIAL_MAX_DELAY: Duration = Duration::from_secs(4);
 pub const KEY_KEEP_LONG_UNITS: u64 = 13;
 
-pub const LOSS_CODES: [BuiltInCode; 11] = [
+pub const LOSS_CODES: [BuiltInCode; 13] = [
     BuiltInCode::AttemptLostWithWorker,
     BuiltInCode::AttemptCrashedItsChildProcess,
     BuiltInCode::AttemptLostWithSharedChildProcess,
@@ -112,6 +112,8 @@ pub const LOSS_CODES: [BuiltInCode; 11] = [
     BuiltInCode::AttemptLostSeatDefect,
     BuiltInCode::AttemptLostSeatStartTimedOut,
     BuiltInCode::AttemptLostSeatStartFailed,
+    BuiltInCode::AttemptLostBeforeBodyStart,
+    BuiltInCode::AttemptLostAsChildProcessEnded,
     BuiltInCode::NeighbourBlockedLoop,
     BuiltInCode::NeighbourStuck,
 ];

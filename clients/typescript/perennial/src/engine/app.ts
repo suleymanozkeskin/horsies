@@ -1373,15 +1373,20 @@ export async function runTaskBodyAttempt(options: {
   }
 }
 
-/** The part of the wrapper of a body that runs. A throw ends the attempt by the part that threw (`thrownEnd`). */
-type RunnerStep = "BEFORE_BODY" | "BODY" | "AFTER_BODY" | "ENCODE";
+/** The part of the wrapper of a body that runs. A throw ends the attempt by the part that threw (`thrownAnswer`). */
+export type RunnerStep = "BEFORE_BODY" | "BODY" | "AFTER_BODY" | "ENCODE";
 
-/** The answer of a body whose wrapper met `err` in `step`: a throw of the body ends it unhandled; a throw in the encode of
- * the returned value, which runs code of the app, ends it `RESULT_ENCODE_RAISED`; a throw in the wrapper itself is a defect
- * of the client. Effects: one error log record that names `subject`. */
+/** The answer of a body whose wrapper met `err` in `step`, with one error log record that names `subject`. */
 function thrownEnd(step: RunnerStep, subject: string, err: unknown): NativeTaskAnswer {
   logThrown(subject, err);
 
+  return thrownAnswer(step, err);
+}
+
+/** The answer of a body or a stand-in whose wrapper met `err` in `step`: a throw of the body ends it unhandled; a throw in
+ * the encode of the returned value, which runs code of the app, ends it `RESULT_ENCODE_RAISED`; a throw in the wrapper
+ * itself is a defect of the client. Pure. */
+export function thrownAnswer(step: RunnerStep, err: unknown): NativeTaskAnswer {
   const text = thrownEndText(err);
 
   switch (step) {

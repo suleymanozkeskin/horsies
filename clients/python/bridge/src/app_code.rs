@@ -231,11 +231,10 @@ pub fn make_async_stand_in(callable: Py<PyAny>, loop_slot: EventLoopSlot) -> Asy
         let loop_slot = loop_slot.clone();
         Box::pin(async move {
             let Some(callable) = callable else {
-                return StandInResult::Failed(StandInFailure {
-                    error_code: "UNHANDLED_EXCEPTION".to_owned(),
-                    error_message: Some("Python interpreter shutting down".to_owned()),
-                    error_data: None,
-                });
+                return stand_in_client_end(
+                    ClientEnd::BeforeBodyStart,
+                    "Python interpreter shutting down",
+                );
             };
             let input = view.input.clone();
             let attempt = CoreAttempt::from_view(handle, &view);
@@ -247,8 +246,13 @@ pub fn make_async_stand_in(callable: Py<PyAny>, loop_slot: EventLoopSlot) -> Asy
             .await
             {
                 Ok(result_obj) => Python::try_attach(|py| decode_stand_in_result(py, &result_obj))
-                    .unwrap_or_else(|| stand_in_unhandled("Python interpreter shutting down")),
-                Err(failure) => stand_in_unhandled(&failure.to_string()),
+                    .unwrap_or_else(|| {
+                        stand_in_client_end(
+                            ClientEnd::AfterBodyReturned,
+                            "Python interpreter shut down after the body returned",
+                        )
+                    }),
+                Err(failure) => stand_in_end_of_coro_failure(&failure),
             }
         })
     })
@@ -261,7 +265,10 @@ pub fn make_blocking_stand_in(callable: Py<PyAny>) -> BlockingStandIn {
         let attempt = CoreAttempt::from_view(handle, &view);
         Python::try_attach(|py| {
             let Ok(py_attempt) = Py::new(py, attempt) else {
-                return stand_in_unhandled("failed to allocate CoreAttempt");
+                return stand_in_client_end(
+                    ClientEnd::BeforeBodyStart,
+                    "failed to allocate CoreAttempt",
+                );
             };
             let py_input = PyBytes::new(py, &input);
             match callable.bind(py).call1((py_attempt, py_input)) {
@@ -269,7 +276,12 @@ pub fn make_blocking_stand_in(callable: Py<PyAny>) -> BlockingStandIn {
                 Err(err) => stand_in_unhandled(&format_py_err(py, &err)),
             }
         })
-        .unwrap_or_else(|| stand_in_unhandled("Python interpreter shutting down"))
+        .unwrap_or_else(|| {
+            stand_in_client_end(
+                ClientEnd::BeforeBodyStart,
+                "Python interpreter shutting down",
+            )
+        })
     })
 }
 
@@ -1877,18 +1889,20 @@ fn decode_raw_task_result(py: Python<'_>, obj: &Py<PyAny>) -> RawTaskResult {
 fn decode_stand_in_result(py: Python<'_>, obj: &Py<PyAny>) -> StandInResult {
     let bound = obj.bind(py);
     let Ok(d) = bound.cast::<PyDict>() else {
-        return stand_in_unhandled("stand-in wrapper must return dict");
+        return stand_in_client_end(ClientEnd::ClientDefect, "stand-in wrapper must return dict");
     };
     let Ok(kind) = req_str(d, "kind") else {
-        return stand_in_unhandled("stand-in result missing 'kind'");
+        return stand_in_client_end(ClientEnd::ClientDefect, "stand-in result missing 'kind'");
     };
     match kind.as_str() {
         "OK" => match d.get_item("output").ok().flatten() {
             Some(val) => match extract_output_vec(&val) {
                 Some(bytes) => StandInResult::Completed(bytes),
-                None => stand_in_unhandled("stand-in OK output must be bytes"),
+                None => {
+                    stand_in_client_end(ClientEnd::ClientDefect, "stand-in OK output must be bytes")
+                }
             },
-            None => stand_in_unhandled("stand-in OK missing 'output'"),
+            None => stand_in_client_end(ClientEnd::ClientDefect, "stand-in OK missing 'output'"),
         },
         "DECLARED_ERROR" => StandInResult::Failed(StandInFailure {
             error_code: required_text(d, "error_code", "stand-in result DECLARED_ERROR"),
@@ -1899,6 +1913,14 @@ fn decode_stand_in_result(py: Python<'_>, obj: &Py<PyAny>) -> StandInResult {
             let msg = required_text(d, "message", "stand-in result UNHANDLED");
             stand_in_unhandled(&msg)
         }
+        "ENCODE_RAISED" => stand_in_client_end(
+            ClientEnd::ResultEncodeRaised,
+            &required_text(d, "message", "stand-in result ENCODE_RAISED"),
+        ),
+        "CLIENT_DEFECT" => stand_in_client_end(
+            ClientEnd::ClientDefect,
+            &required_text(d, "message", "stand-in result CLIENT_DEFECT"),
+        ),
         failed_outcome @ ("UNHANDLED_FAILED_OUTCOME"
         | "UNHANDLED_MAYBE_OUTCOME"
         | "FAILED_OUTCOME_RETURNED"
@@ -1909,10 +1931,13 @@ fn decode_stand_in_result(py: Python<'_>, obj: &Py<PyAny>) -> StandInResult {
                 error_message: Some(end.message()),
                 error_data: end.error_data().map(|b| b.to_vec()),
             }),
-            Err(refused) => stand_in_unhandled(&refused),
+            Err(refused) => stand_in_client_end(ClientEnd::ClientDefect, &refused),
         },
         "STOP_REQUESTED" => StandInResult::StopRequested,
-        other => stand_in_unhandled(&format!("unknown stand-in result kind {other:?}")),
+        other => stand_in_client_end(
+            ClientEnd::ClientDefect,
+            &format!("unknown stand-in result kind {other:?}"),
+        ),
     }
 }
 
@@ -2156,6 +2181,26 @@ fn stand_in_unhandled(message: &str) -> StandInResult {
     })
 }
 
+/// The answer of a stand-in whose coroutine gave no value for `failure`, as
+/// [`task_end_of_coro_failure`] gives it for a task body. Pure.
+fn stand_in_end_of_coro_failure(failure: &CoroFailure) -> StandInResult {
+    let text = failure.to_string();
+    match client_end_of(failure) {
+        Some(end) => stand_in_client_end(end, &text),
+        None => stand_in_unhandled(&text),
+    }
+}
+
+/// The answer of a stand-in that the client ended as `end`, with `message`:
+/// the encode of its value raised, or the client met a defect. Pure.
+fn stand_in_client_end(end: ClientEnd, message: &str) -> StandInResult {
+    StandInResult::Failed(StandInFailure {
+        error_code: end.code().as_str().to_owned(),
+        error_message: Some(message.to_owned()),
+        error_data: None,
+    })
+}
+
 fn format_py_exception(exc: &Bound<'_, PyAny>) -> String {
     let msg = match exc.str() {
         Ok(message) => message.to_string_lossy().into_owned(),
@@ -2239,6 +2284,43 @@ mod tests {
         assert_eq!(
             code_of(&task_end_of(&[("message", "no kind")])),
             Some(BuiltInCode::AttemptLostClientDefect)
+        );
+    }
+
+    /// A stand-in of a TestRuntime answers as a body does: the raise of the
+    /// encode and a raise in the wrapper keep their own codes, and an answer
+    /// that the bridge cannot read is a defect of the client. Before, each of
+    /// them ended `UNHANDLED_EXCEPTION`.
+    #[test]
+    fn each_client_end_of_a_stand_in_answer_gives_its_own_code() {
+        let code_of = |entries: &[(&str, &str)]| {
+            Python::initialize();
+            Python::attach(|py| {
+                let dict = PyDict::new(py);
+                for (key, value) in entries {
+                    dict.set_item(key, value).expect("set an entry");
+                }
+                match decode_stand_in_result(py, &dict.into_any().unbind()) {
+                    StandInResult::Failed(failure) => Some(failure.error_code),
+                    StandInResult::Completed(_) | StandInResult::StopRequested => None,
+                }
+            })
+        };
+        for (kind, code) in [
+            ("UNHANDLED", "UNHANDLED_EXCEPTION"),
+            ("ENCODE_RAISED", "RESULT_ENCODE_RAISED"),
+            ("CLIENT_DEFECT", "ATTEMPT_LOST_CLIENT_DEFECT"),
+            ("NOT_A_KIND", "ATTEMPT_LOST_CLIENT_DEFECT"),
+        ] {
+            assert_eq!(
+                code_of(&[("kind", kind), ("message", "why")]).as_deref(),
+                Some(code),
+                "{kind}"
+            );
+        }
+        assert_eq!(
+            code_of(&[("message", "no kind")]).as_deref(),
+            Some("ATTEMPT_LOST_CLIENT_DEFECT")
         );
     }
 

@@ -273,6 +273,7 @@ def check_tokens_grow(
 LOSS_ATTEMPT_CODES: Final = frozenset({
     perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER,
     perennial.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS,
+    perennial.BuiltInCode.ATTEMPT_PASSED_CHILD_MEMORY_LIMIT,
     perennial.BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS,
     perennial.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED,
     perennial.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN,
@@ -285,6 +286,7 @@ LOSS_ATTEMPT_CODES: Final = frozenset({
 
 WORKER_LIVED_ON_CODES: Final = frozenset({
     perennial.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS,
+    perennial.BuiltInCode.ATTEMPT_PASSED_CHILD_MEMORY_LIMIT,
     perennial.BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS,
     perennial.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED,
     perennial.BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
