@@ -308,13 +308,13 @@ async fn a_graph_start_runs_a_second_group_statement_for_the_roots_past_one_feed
 }
 
 /// The bytes of one input of [`LARGE_INPUTS`]: one statement holds two of them.
-const LARGE_INPUT_BYTES: usize = 12 << 20;
+const LARGE_INPUT_BYTES: usize = 3 << 20;
 
-/// Three task roots and three child roots, each with an input of [`LARGE_INPUT_BYTES`].
+/// Five task roots and five child roots, each with an input of [`LARGE_INPUT_BYTES`].
 fn roots_with_large_inputs() -> GraphBlueprint {
     let mut graph = blueprint(RootCounts {
-        tasks: 3,
-        children: 3,
+        tasks: 5,
+        children: 5,
     });
     let input = plain_stored(format!("\"{}\"", "x".repeat(LARGE_INPUT_BYTES)).as_bytes());
     for node in &mut graph.nodes {
@@ -335,9 +335,9 @@ async fn the_inputs_of_the_built_and_started_roots_go_out_in_statements_of_bound
     h.register_builder(LARGE_INPUTS, 1, |_| Ok(roots_with_large_inputs()));
     let _run = h.start_graph(LARGE_INPUTS, 1, b"{}").await;
     let events = logged_wake_up(&h, LARGE_INPUTS).await;
-    assert_eq!(runs_of(&events, ROOT_TASK_RUNS_INSERT), 2);
-    assert_eq!(runs_of(&events, ROOT_CHILD_RUNS_INSERT), 2);
-    assert_eq!(runs_of(&events, BUILT_STEPS_INSERT), 3);
+    assert_eq!(runs_of(&events, ROOT_TASK_RUNS_INSERT), 3);
+    assert_eq!(runs_of(&events, ROOT_CHILD_RUNS_INSERT), 3);
+    assert_eq!(runs_of(&events, BUILT_STEPS_INSERT), 5);
     h.teardown().await;
 }
 

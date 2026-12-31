@@ -549,8 +549,9 @@ async fn a_completed_child_with_no_row_is_a_defect_that_names_the_child() {
     );
 }
 
-/// The bytes of one large error: one statement holds two of them.
-const LARGE_ERROR_BYTES: usize = 12 << 20;
+/// The large errors of a wake-up, and the bytes of each: one statement holds two of them.
+const LARGE_ERRORS: usize = 5;
+const LARGE_ERROR_BYTES: usize = 3 << 20;
 
 /// The message of one statement holds 1 GiB at most, and the errors of the children that
 /// one wake-up ends can be more than that together.
@@ -558,7 +559,7 @@ const LARGE_ERROR_BYTES: usize = 12 << 20;
 async fn the_errors_of_ended_children_go_out_in_statements_of_bounded_bytes() {
     let h = harness().await;
     let run = h.start_graph(PARENT, 1, b"{}").await;
-    let children = || waits_for_children(3, ChildAtParentEnd::Cancel);
+    let children = || waits_for_children(LARGE_ERRORS, ChildAtParentEnd::Cancel);
     let _started = counted_turn(&h, PARENT, children()).await;
     let error_code_id: i32 =
         h.db.client()
@@ -583,7 +584,8 @@ async fn the_errors_of_ended_children_go_out_in_statements_of_bounded_bytes() {
     let capture = LogCapture::new();
     {
         let _capturing = capture.set_default();
-        written_and_rolled_back(&h, run, &[failed(1), failed(2), failed(3)])
+        let ends: Vec<StepEnd> = (1..).map(failed).take(LARGE_ERRORS).collect();
+        written_and_rolled_back(&h, run, &ends)
             .await
             .expect("each child step was started");
     }
@@ -591,7 +593,7 @@ async fn the_errors_of_ended_children_go_out_in_statements_of_bounded_bytes() {
     let written = events
         .iter()
         .filter(|event| event.field("statement") == Some(END_STEP_ROWS));
-    assert_eq!(written.count(), 2);
+    assert_eq!(written.count(), 3);
 }
 
 /// The runs of the tests that count the prepares of the statements of a queued
