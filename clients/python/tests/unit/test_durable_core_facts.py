@@ -141,6 +141,7 @@ def test_signal_or_start_takes_receiver_retention_from_core_answer() -> None:
             receiver=wc.CtxSignalOrStartAnsStartedWithSignalSentReceiver(
                 workflow_run_id=uid,
                 retention=wc.CtxSignalOrStartAnsStartedWithSignalSentReceiverRetentionDays(days=30),
+                retention_class_id=62,
             ),
             dedup_digest=dedup,
         ),
@@ -149,6 +150,7 @@ def test_signal_or_start_takes_receiver_retention_from_core_answer() -> None:
     assert isinstance(started, perennial.StartedWithSignal), started
     # SAFETY: the test reads the stored retention of the signal receipt; no public reader exists
     assert started.sent._retention == Retention.days(30)  # pyright: ignore[reportPrivateUsage]
+    assert started.sent._retention_class_id == 62  # pyright: ignore[reportPrivateUsage]  # `app.wait_reply` sends it
 
     open_ans = wc.CtxSignalOrStartAnsSignaledOpenRun(
         workflow_run_id=uid,
@@ -161,6 +163,7 @@ def test_signal_or_start_takes_receiver_retention_from_core_answer() -> None:
             receiver=wc.CtxSignalOrStartAnsSignaledOpenRunSentReceiver(
                 workflow_run_id=uid,
                 retention=wc.CtxSignalOrStartAnsSignaledOpenRunSentReceiverRetentionForever(),
+                retention_class_id=2,
             ),
             dedup_digest=dedup,
         ),
@@ -169,6 +172,7 @@ def test_signal_or_start_takes_receiver_retention_from_core_answer() -> None:
     assert isinstance(signaled_open, perennial.SignaledOpenRun), signaled_open
     # SAFETY: the test reads the stored retention of the signal receipt; no public reader exists
     assert signaled_open.sent._retention == Retention.forever()  # pyright: ignore[reportPrivateUsage]
+    assert signaled_open.sent._retention_class_id == 2  # pyright: ignore[reportPrivateUsage]  # `app.wait_reply` sends it
 
 
 @perennial.signal('buffered_count_ping', buffer_limit=8)
@@ -187,7 +191,9 @@ def test_a_signal_of_a_body_names_the_buffered_count_only_when_it_is_buffered(
         answer=wc.CtxSignalAnsAcceptedAnswerAccepted(signal_seq=1, delivery=delivery, buffered=3),
         sent=wc.CtxSignalAnsAcceptedSent(
             receiver=wc.CtxSignalAnsAcceptedSentReceiver(
-                workflow_run_id=run, retention=wc.CtxSignalAnsAcceptedSentReceiverRetentionForever()
+                workflow_run_id=run,
+                retention=wc.CtxSignalAnsAcceptedSentReceiverRetentionForever(),
+                retention_class_id=2,
             ),
             dedup_digest=uuid.UUID('01930000-0000-7000-8000-0000000000bb'),
         ),

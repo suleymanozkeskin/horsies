@@ -30,8 +30,8 @@ clients/python/bridge/src/logging/mod.rs	LOG_CHANNEL_CAPACITY	usize	8_192	no
 clients/python/bridge/src/logging/mod.rs	MAX_RECORD_FIELDS	usize	32	no
 clients/python/bridge/src/logging/mod.rs	MAX_RECORD_TEXT_BYTES	usize	16 * 1024	no
 clients/python/bridge/src/logging/names.rs	COUNT	usize	18	no
-clients/python/bridge/src/loop_turns.rs	PIECE_EACH	Duration	Duration::from_millis(20)	no
-clients/python/bridge/src/loop_turns.rs	PROGRESS_EACH	Duration	Duration::from_millis(250)	no
+clients/python/bridge/src/loop_turns.rs	PIECE_EACH	Duration	Duration::from_millis(20)	yes
+clients/python/bridge/src/loop_turns.rs	PROGRESS_EACH	Duration	Duration::from_millis(250)	yes
 clients/python/bridge/src/process_core.rs	ABORT_LOG_DRAIN_BOUND	std::time::Duration	std::time::Duration::from_secs(2)	no
 clients/python/bridge/src/process_core.rs	MAX_BLOCKING_THREADS	usize	16	yes
 clients/python/bridge/src/process_core.rs	PRODUCER_RUNTIME_WORKER_THREADS	usize	2	no
@@ -377,6 +377,8 @@ core/model/src/core/declarations/cluster.rs	STORED_VALUE_MIN_BYTES	i64	1_024	no
 core/model/src/core/declarations/deadline.rs	DEADLINE_LENGTH_MAXIMUM	Duration	Duration::from_secs(100_000 * 31_557_600)	no
 core/model/src/core/declarations/queue.rs	MAX_PRIORITY	i16	100	yes
 core/model/src/core/declarations/queue.rs	MIN_PRIORITY	i16	1	no
+core/model/src/core/declarations/retention.rs	FIRST_ID_OF_LONG_PERIODS	i16	2 * LONGEST_PERIOD_WITH_ITS_OWN_ID + 3	no
+core/model/src/core/declarations/retention.rs	LONGEST_PERIOD_WITH_ITS_OWN_ID	i16	16_000	no
 core/model/src/core/declarations/retention.rs	RETENTION_LEAVES_PER_PERIOD	i16	16	no
 core/model/src/core/declarations/retention.rs	RETENTION_PERIOD_MAXIMUM	i16	18_250	no
 core/model/src/core/declarations/run_limit.rs	RUN_LIMIT_MAXIMUM	i32	10_000	no

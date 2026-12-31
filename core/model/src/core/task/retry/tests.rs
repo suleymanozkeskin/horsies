@@ -1156,6 +1156,28 @@ fn read_stored_options_and_max_retries_with_policy_parse_outer_object_once() {
     );
 }
 
+/// A failover can lose the row of an options id, and a registration then gives the id
+/// to other options: a worker that knows the lost ones reads the text that it gets.
+#[test]
+fn stored_options_cache_never_answers_for_another_text_of_one_id() {
+    let cache = StoredOptionsCache::default();
+    let lost = br#"{"timeout_micros": 30000000}"#;
+    let now = br#"{"timeout_micros": 3600000000}"#;
+    let _of_the_lost_row = cache.get_or_read(7, lost);
+
+    assert_eq!(*cache.get_or_read(7, now), read_stored_options_bytes(now));
+    assert_ne!(
+        read_stored_options_bytes(now),
+        read_stored_options_bytes(lost)
+    );
+    let _kept = cache.get_or_read(7, now);
+    assert_eq!(
+        cache.parse_count(),
+        2,
+        "the new text is kept in place of the lost one"
+    );
+}
+
 /// `StoredOptionsCache` parses an `options_id` once across 100 lookups and
 /// returns the same `Arc<StoredOptions>` allocation.
 #[test]

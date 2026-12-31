@@ -3391,6 +3391,33 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "parsed-retry-options-answer-for-their-own-text"
+file = "core/model/src/core/task/retry.rs"
+find = "                if *cached.encoded == *encoded {"
+replace = "                if true {"
+command = 'cargo test -p perennial-core-model --lib -- core::task::retry::tests::stored_options_cache_never_answers_for_another_text_of_one_id --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-id-of-a-lost-retention-class-goes-to-no-other-class"
+file = "core/store/src/broker/registries.rs"
+find = "                RetentionClassId::OfTheClass(id) => id,"
+replace = "                RetentionClassId::OfTheClass(_) => next_smallint_id(tx, \"perennial_retention_classes\", \"retention_class_id\").await?,"
+command = 'cargo test -p perennial-core-store --lib -- broker::registries::tests::the_id_of_a_lost_retention_class_goes_to_no_other_class --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-wake-up-finds-its-hook-targets-again"
+file = "core/durable/src/durable/frontier.rs"
+find = "        hook_targets: Arc::new(HookTargetCache::new()),"
+replace = "        hook_targets: { static KEPT: std::sync::LazyLock<Arc<HookTargetCache>> = std::sync::LazyLock::new(|| Arc::new(HookTargetCache::new())); Arc::clone(&KEPT) },"
+command = 'cargo test -p perennial-core-durable --lib -- durable::hook_tests::main_paths::a_step_hook_is_found_again_when_its_target_was_lost_and_its_id_is_of_another_task --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "each-armed-lost-reply-is-one-call"
 file = "core/src/test_runtime/faults.rs"
 find = "        self.lock().armed.push(ArmedReply {"
