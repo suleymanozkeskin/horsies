@@ -142,12 +142,12 @@ async fn a_wait_that_ends_during_a_look_leaves_at_most_the_timeout() {
         waits.end(Instant::now());
         look
     };
+    // The record of this wait ended above, so its drop must not end it again.
+    std::mem::forget(wait);
     let LimitStep::Moves { left } = look.await.expect("the look") else {
         panic!("the body did not have its timeout yet")
     };
     assert!(left <= TIMEOUT, "{left:?}");
-    // The record of this wait ended above.
-    std::mem::forget(wait);
 }
 
 #[tokio::test(start_paused = true)]

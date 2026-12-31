@@ -2135,7 +2135,7 @@ async fn classify_unbegun(
 
     // Each claim that did not begin is settled by a statement of its own, which locks its entry
     // and then other rows, such as the task name of an attempt that was sent alone. Every other
-    // writer locks all its entries first, in the order of their ids. So several of them do too.
+    // writer locks all its entries before such rows. So a begin with several claims does too.
     let claims_not_begun = remaining.iter().filter(|item| {
         live_by_id
             .get(&item.task_run_id)

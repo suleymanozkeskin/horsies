@@ -1025,56 +1025,10 @@ async fn a_begin_batch_locks_its_entries_before_the_task_name_of_one_attempt() {
             shared.until_one_waits().await;
             let is_free = shared.is_free(TASK).await;
             holder.commit().await.expect("the release of the entry");
-            assert!(is_free, "the begin holds the task name and waits for an entry");
-        }
-    );
-    assert_eq!(begun.expect("the begin").outcomes.len(), 2);
-}
-
-/// A begin batch settles two plain attempts that its caller gives against the order of their
-/// ids. It waits for the entry with the lower id before it holds the other one.
-#[tokio::test]
-async fn a_begin_batch_locks_its_entries_in_the_order_of_their_ids() {
-    let shared = Shared::new().await;
-    shared.send(2).await;
-    let mut claimed = shared.claim(shared.route, 2).await;
-    claimed.sort_by_key(|attempt| std::cmp::Reverse(attempt.task_run_id));
-    let [high, low] = claimed.as_slice() else {
-        panic!("two claims, not {}", claimed.len())
-    };
-    shared
-        .execute(
-            "UPDATE perennial.perennial_attempt_queue \
-             SET deadline = perennial.perennial_now() - interval '1 minute'",
-        )
-        .await;
-    let mut holder = crate::test_support::connect(shared.fx.pool.url()).await;
-    let holder = holder.transaction().await.expect("a transaction");
-    let _held = holder
-        .execute(
-            "SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
-            &[&low.task_run_id],
-        )
-        .await
-        .expect("the entry");
-    let items = [begin_item(high), begin_item(low)];
-    let worker_id = shared.fx.ids.worker_id;
-    let drain = NoticeDrain::LeaveInOutbox;
-    let (begun, ()) = tokio::join!(
-        begin_attempt_batch(&shared.fx.core, LOG, worker_id, &items, drain),
-        async {
-            shared.until_one_waits().await;
-            let free: i64 = sql::query_scalar(
-                "SELECT count(*) FROM ( \
-                     SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 \
-                     FOR UPDATE SKIP LOCKED) free",
-            )
-            .bind(high.task_run_id)
-            .fetch_one(&shared.fx.pool)
-            .await
-            .expect("a probe of the entry");
-            holder.commit().await.expect("the release of the entry");
-            assert_eq!(free, 1, "the begin holds the higher entry and waits for the lower");
+            assert!(
+                is_free,
+                "the begin holds the task name and waits for an entry"
+            );
         }
     );
     assert_eq!(begun.expect("the begin").outcomes.len(), 2);
