@@ -21,9 +21,9 @@
 //! form on the main thread that runs the signal handlers between slices,
 //! and an async form whose cancel asks the run to stop.
 //!
-//! The other direction, the core calling Python, goes through the callback
-//! thread ([`callback_thread`]): a core task queues the Python call and
-//! awaits its outcome, and only that thread attaches.
+//! For the other direction, the core calling Python, core threads attach with
+//! `Python::try_attach`. No Rust lock is held across an attach, across Python
+//! code, or across the drop of a `Py`.
 
 pub mod blocking;
 pub mod completion_queue;
