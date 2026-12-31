@@ -121,6 +121,11 @@ marked **Breaking** below.
   another argument that it does not take quarantines the run with `WORKFLOW_CODE_RAISED`,
   also when the body catches the error. Before, the step or the sleep did not run, and the
   run could end `COMPLETED`.
+- **Breaking: TypeScript: `app.inTransaction` refuses a connection that already has an open
+  transaction**, with a `PerennialDefect` before `BEGIN`. Before, the call gave `COMMITTED`,
+  and its `COMMIT` also committed what the program wrote on the connection before the call.
+  Put those statements in the body. A driver that does not report its transaction status
+  gets two more round trips for each call.
 - **Breaking: the web UI refuses a frame on another origin and scripts that are not
   its own.** Each answer has a content security policy, `X-Frame-Options:
   SAMEORIGIN`, `X-Content-Type-Options: nosniff` and `Referrer-Policy:
