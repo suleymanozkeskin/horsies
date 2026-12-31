@@ -153,7 +153,7 @@ id = "fencing-token"
 area = "Task Execution"
 promises = ["C19", "RR5"]
 guarantee = "A later attempt of a task run that is not a rerun gives a strictly greater token (the token of attempt n is n), and the run id stays the same. Each execution seat gives the token of attempt 1 for the first attempt of its run. Two reads of the token in one attempt give the same token. See [Fencing Token](/perennial/concepts/fencing-token/)."
-precondition = "You compare the tokens of one operation key only."
+precondition = "You compare the tokens of one operation key only. No failover loses the begin of an attempt."
 python.tests = [
   "clients/python/tests/e2e/test_live_worker_runtime_behaviours.py::test_live_worker_fencing_token_monotonic_and_task_timeout",
   "clients/python/tests/e2e/test_cluster_live.py::test_each_execution_seat_gives_the_fencing_token_of_the_first_attempt_of_its_run",
@@ -326,7 +326,7 @@ id = "keyed-start-once"
 area = "Graphs"
 promises = ["S4", "S5", "S6", "R03p"]
 guarantee = "A second keyed start with the same input gives the same run. Another input under the same key is a key conflict. Concurrent starts under one key give one run."
-precondition = "The key is inside its keep window."
+precondition = "The key is inside its keep window. The database clock does not step forward."
 python.tests = [
   "clients/python/tests/integration/test_flow_start_and_keys.py::test_a_second_keyed_start_with_the_same_input_gives_the_same_run_and_another_input_is_a_key_conflict",
   "clients/python/tests/integration/test_flow_start_and_keys.py::test_concurrent_starts_under_one_key_give_one_run_and_with_two_inputs_one_wins_and_the_other_conflicts",
@@ -641,7 +641,7 @@ id = "outbox-relay"
 area = "Caller Transaction and Outbox"
 promises = ["O18p", "O16p", "O17p", "O21p", "O19p"]
 guarantee = "A call in a transaction on another database is written into `perennial_app_outbox` of that database, and a relay applies it after the commit. `held_answer` answers `CallNotCommittedYet`, `CallNotYetApplied`, `CallNotCommitted`, `OutcomeUnknowable`, or the answer of the verb of the call."
-precondition = "The app declares the separate database as an app database."
+precondition = "The app declares the separate database as an app database. That database loses no commit that a worker has read."
 python.tests = [
   "clients/python/tests/e2e/scenarios/test_transactions.py::test_txn_02_storefront_on_its_own_database",
   "clients/python/tests/e2e/scenarios/test_ctl_payouts.py::test_ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_operator_or_ended_by_the_deadline",
@@ -686,7 +686,7 @@ id = "keyed-send-start-signal-in-transaction"
 area = "Caller Transaction and Outbox"
 promises = ["R07p", "O15p", "O16p"]
 guarantee = "A keyed send, a keyed start and a signal in your transaction are held in `perennial_caller_commands`, and a relay of the worker applies them after your commit."
-precondition = "The Perennial tables or a declared app database hold the call."
+precondition = "The Perennial tables or a declared app database hold the call. A separate app database loses no commit that a worker has read."
 python.tests = [
   "clients/python/tests/e2e/scenarios/test_transactions.py::test_txn_01_order_intake_in_the_applications_own_transaction",
   "clients/python/tests/e2e/test_caller_transactions_live.py::test_a_keyed_send_in_two_transactions_runs_once",
@@ -724,7 +724,7 @@ id = "key-replay-window"
 area = "Admission and Keys"
 promises = ["S4", "R03p", "P8-9"]
 guarantee = "A key replays inside its keep window after the run ended. A keep of zero frees the key at the end."
-precondition = "The key is inside its keep window."
+precondition = "The key is inside its keep window. The database clock does not step forward."
 python.tests = [
   "clients/python/tests/integration/test_execution_class_and_key_storage.py::test_a_key_replays_inside_its_keep_after_the_run_ended_and_a_keep_of_zero_frees_the_key_at_the_end",
 ]

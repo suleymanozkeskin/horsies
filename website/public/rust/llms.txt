@@ -25,7 +25,7 @@ There is no install command. The folder is `clients/rust/perennial/.agents/skill
 ### Workers
 - Worker Architecture -- The processes of a worker, what runs in the worker process and what runs in child processes, the steps of one attempt, the database connections of each process, and how to read the state of a worker. -> /perennial/workers/worker-architecture/
 - Choosing an Execution Mode -- The three execution modes of a task or workflow (isolated, shared async, shared thread), which child process group runs each, what a crash or a timeout does in each, and how a worker places a mode that it has no group for. -> /perennial/workers/execution-modes/
-- Concurrency -- The four limits on how much work runs at once in Perennial 0.9.0 (seats, a queue cap, a cluster cap and a run limit), how each is declared, how they combine, and the operator calls that change them. -> /perennial/workers/concurrency/
+- Concurrency -- The four limits on how much work runs at once in Perennial (seats, a queue cap, a cluster cap and a run limit), how each is declared, how they combine, and the operator calls that change them. -> /perennial/workers/concurrency/
 - Heartbeats & Recovery -- How Perennial finds a dead worker and recovers its runs - the beat, the self-stop watchdog, the reaper, the claim lease, the death span and the settle span - which Worker settings set them, and what a lost run does with a retry policy. -> /perennial/workers/heartbeats-recovery/
 ### Configuration
 - Remote PostgreSQL -- Run workers against a remote or managed PostgreSQL - the server settings that perennial check --live reads, dead connections, transaction poolers and the latency of a claim. -> /perennial/configuration/remote-postgres/
