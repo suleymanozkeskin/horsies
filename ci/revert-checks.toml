@@ -1180,8 +1180,8 @@ timeout_minutes = 45
 [[check]]
 id = "the-one-statement-of-a-send-holds-the-lock-of-its-call"
 file = "core/store/src/broker/send_in_one_statement/one_item.rs"
-find = "WHEN pg_try_advisory_xact_lock($27::integer, hashtext($1::uuid::text)) \\"
-replace = "WHEN $27::integer > 0 \\"
+find = "WHEN pg_try_advisory_xact_lock($24::integer, hashtext($1::uuid::text)) \\"
+replace = "WHEN $24::integer > 0 \\"
 command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_sends::a_repeat_beside_a_first_copy_that_runs_waits_for_it_and_gives_its_run --exact'
 expect = "fail"
 timeout_minutes = 45
