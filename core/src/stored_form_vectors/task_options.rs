@@ -1,4 +1,4 @@
-//! The task options vectors (`task_options.json`) through the 0.9.0 core.
+//! The task options vectors (`task_options.json`) through the core.
 //!
 //! Verifies `TaskOptions::stored_options_text`, `TaskOptions::stored_send_options_text`,
 //! `prepare_enqueue_facts`, `stored_max_retries`, and `read_stored_options`.

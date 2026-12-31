@@ -1,4 +1,4 @@
-//! 0.9.0 caller waits for task run completion over the shared process-wide
+//! Caller waits for task run completion over the shared process-wide
 //! [`ProcessListener`].
 //!
 //! Operating invariants (`wait_task_run_published` also subscribes to `run_change`, which

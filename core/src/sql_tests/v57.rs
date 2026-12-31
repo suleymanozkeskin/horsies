@@ -1,4 +1,4 @@
-//! PostgreSQL verification suites for the 0.9.0 baseline schema
+//! PostgreSQL verification suites for the baseline schema
 //! (`core/store/baseline/0001_schema.sql` and `core/store/baseline/0002_row_rules.sql`).
 //!
 //! Each test creates an isolated empty database ([`TestDatabase::create_empty`]),

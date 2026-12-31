@@ -1,4 +1,4 @@
-//! 0.9.0 leaf-named task reads, monotonic retention-loss absence classification,
+//! Leaf-named task reads, monotonic retention-loss absence classification,
 //! attempt history reads, `ValueCodec` decoding with `ValueErased`, and bounded
 //! keyset-paginated task run listings.
 //!
@@ -381,7 +381,7 @@ pub enum KeyedTaskRunRead {
     NoKeyRow,
 }
 
-/// Errors returned by 0.9.0 task read operations.
+/// Errors returned by task read operations.
 #[derive(Debug, thiserror::Error)]
 pub enum TaskReadError {
     #[error(transparent)]

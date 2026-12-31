@@ -1,4 +1,4 @@
-//! 0.9.0 task attempt lifecycle model.
+//! Task attempt lifecycle model.
 //!
 //! - [`attempt`]: queue states (`1..=7`), claim fences, unified
 //!   `perennial_end_task_run` outcomes, child-process exit facts, and

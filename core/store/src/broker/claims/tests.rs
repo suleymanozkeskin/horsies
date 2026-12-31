@@ -1,4 +1,4 @@
-//! PostgreSQL 18.2 integration tests for 0.9.0 attempt claim, queue pause
+//! PostgreSQL 18.2 integration tests for attempt claim, queue pause
 //! gating, permit stripes, skipped task names under `force_generic_plan`,
 //! pre-begin leaf-named input reads, parent batch `begin` (Group A & Group B),
 //! lease renewal, unstarted release, and cancel-stop polling.

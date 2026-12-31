@@ -1,5 +1,5 @@
 //! The definitions of [`crate::instance::Instance::DefinitionProblems`]: `create` refuses them with the core's
-//! problems, each once (v0.9.0).
+//! problems, each once.
 //!
 //! - A signal of one workflow with the buffer limit 8 on version 1 and 16 on version 2: `SIGNAL_BUFFER_LIMIT_CONFLICT`.
 //! - A task name declared by two tasks: `TASK_NAME_REPEATED`.
