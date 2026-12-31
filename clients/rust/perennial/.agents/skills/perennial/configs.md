@@ -330,7 +330,7 @@ pub fn definitions_pass_the_check() -> Result<(), String> {
 }
 ```
 
-- `Ok(CheckPassed)` holds `definitions`, `builders_run`, `findings` and `defaults` (the options that took their default; the command prints each as a `[DEFAULT]` line). A finding is a thing that the check could not verify. A finding never refuses `create`.
+- `Ok(CheckPassed)` holds `definitions`, `builders_run`, `findings` and `defaults` (the options that took their default; the command prints each as a `[DEFAULT]` line). A finding is advice: it does not stop the app. Examples: `BODY_SOURCE_NOT_AVAILABLE` (the check could not read a body) and `WORKER_HAS_NO_SCHEDULER`. A finding never refuses `create`, and `perennial check` exits with 7.
 - `Err(InvalidConfig)` lists every problem in `problems`. A `ConfigProblem` has `code` (`CheckProblemCode`), `severity` (`Problem` or `Finding`), `subject`, `detail` and `location`: `ProblemLocation::AtSource(SourceLocation { file, line, column })` or `ProblemLocation::NoSource(cause)`.
 - Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `AttemptCrashedItsChildProcess` must also name `PROCESS_LOSS_CODES`),
   `RETRY_POLICY_HAS_NO_CODES`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`, `WAIT_TARGETS_NOT_DECLARED`, `ERROR_CODE_RESERVED`, `SCHEDULE_OPTION_NOT_FOR_TARGET`,

@@ -107,7 +107,7 @@ rule_files:
 ### Rules of the File
 
 - A counter whose labels are all closed sets has each series at 0 from the start of the worker, so its alert fires on the first event of a label set. A counter with a label whose names the app declares (a task name, a schedule name, a custom error code) starts a series at its first sample, and `increase()` does not count that first sample. So `PerennialScheduleFireRefused` fires from the second refused fire of a schedule and cause in one worker process, and `PerennialTaskFailureRatioHigh` does not count the first attempt of each label set in one worker process.
-- The fleet series are aggregated with `max`, so two web processes give one alert. The worker series are added up with `sum`.
+- The fleet series are aggregated with `max`, so two web processes give one alert. The worker counters are added up with `sum`. The worker gauges `perennial_recovery_runs_waiting_for_partition`, `perennial_tasks_not_shared` and `perennial_feed_sequencer_stalled_for_seconds` take `max`, because each worker reports the same runs, tasks or wait.
 - The rules do not name your scrape jobs. A target that does not answer has `up == 0`. Add that rule with your job names.
 - The thresholds are examples that the operator tunes. No measurement sets them. Each one trades alert noise against detection time:
   - 300 s for the oldest waiting task, 5m `for`: a lower value pages on a short burst of work; a higher value pages later on a stuck queue.

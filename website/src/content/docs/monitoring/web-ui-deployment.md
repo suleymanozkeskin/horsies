@@ -57,7 +57,7 @@ A command route needs the header `X-Perennial-Intent: action` on a `POST`. A req
 
 | Limit | Value | Answer |
 |-------|-------|--------|
-| Request body | 1 MiB | 413 `REQUEST_BODY_TOO_LARGE` |
+| Request body | 1 MiB | 413. Rust answers with the JSON code `REQUEST_BODY_TOO_LARGE`. Python and TypeScript answer with the plain text `request body too large`, before the access rule |
 | Response body | 64 MiB | 500 |
 | Events in one `/api/events` window | 1,000 | The client asks again from the last id. |
 | Wait of one `/api/events` request with `after=` | 20 s | The request answers at the first event, or after 20 s with none. Set the idle limit of your server and of your proxy above it. |

@@ -274,7 +274,7 @@ The report has `workers` and `checks`. A worker is `WORKER_FACTS` (a snapshot) o
 
 The lists `tasksWithoutBody` and `childProcesses` hold up to 64 items each. The count fields hold the full number.
 
-A check has a `name`, a `status` (`PASSING` or `FAILING`) and a `detail`. The order of the checks is not fixed.
+A check has a `name`, a `status` (`PASSING` or `FAILING`) and a `detail`. The report holds each check once, in a fixed order. Read a check by its `name`.
 
 | Check | Fails when |
 |-------|------------|
