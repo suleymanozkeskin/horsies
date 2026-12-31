@@ -196,7 +196,11 @@ fn slot_occupant_reports_time_left_stuck_and_stop_request_facts() {
     assert_eq!(pending.stuck, AttemptStuck::NotStuck);
     assert!(!pending.is_stop_requested);
 
-    let past = occupant_at(15, RunStopReport::NotReported, past_deadlines());
+    // The child did not report the timeout of an async run: it did not pass.
+    let not_reported = occupant_at(15, RunStopReport::NotReported, past_deadlines());
+    assert!(!not_reported.own_timeout_passed);
+
+    let past = occupant_at(15, RunStopReport::DeadlineReported, past_deadlines());
     assert!(past.own_timeout_passed);
     assert_eq!(past.stuck, AttemptStuck::NotStuck);
 

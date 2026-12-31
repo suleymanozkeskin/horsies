@@ -558,6 +558,9 @@ impl AsyncTaskFn for PyAsyncTask {
     fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         let input = args.to_vec();
         Box::pin(async move {
+            // Before the first use of the interpreter: another body can hold it for
+            // seconds, and this one has not begun.
+            let host_wait = wait_of_the_run();
             let attempt_handle = match current_attempt() {
                 Ok(handle) => handle,
                 Err(err) => panic!("client defect: no AttemptHandle in task scope: {err}"),
@@ -589,6 +592,7 @@ impl AsyncTaskFn for PyAsyncTask {
                 occupant,
                 run_tasks,
                 &self.task_name,
+                host_wait,
             )
             .await;
             match outcome {
@@ -1293,7 +1297,7 @@ async fn run_py_coro_on_loop<F>(loop_slot: &EventLoopSlot, make_coro: F) -> Coro
 where
     F: for<'py> FnOnce(Python<'py>) -> PyResult<Bound<'py, PyAny>> + Send + 'static,
 {
-    run_on_loop(loop_slot, Box::new(make_coro), None, None).await
+    run_on_loop(loop_slot, Box::new(make_coro), None, None, None).await
 }
 
 /// [`run_body_on_loop`] for code that runs inside the wake-up of the workflow
@@ -1315,7 +1319,15 @@ where
         loop_slot.watch(),
         run_tasks.as_ref(),
     );
-    run_body_on_loop(loop_slot, make_coro, Some(occupant), run_tasks, code_name).await
+    run_body_on_loop(
+        loop_slot,
+        make_coro,
+        Some(occupant),
+        run_tasks,
+        code_name,
+        wait_of_the_run(),
+    )
+    .await
 }
 
 /// [`run_py_coro_on_loop`] for the body of an async run, or of a wake-up, named
@@ -1328,6 +1340,7 @@ async fn run_body_on_loop<F>(
     occupant: Option<LoopOccupant>,
     run_tasks: Option<Arc<RunTasks>>,
     body_name: &str,
+    host_wait: Option<HostWait>,
 ) -> CoroAnswer
 where
     F: for<'py> FnOnce(Python<'py>) -> PyResult<Bound<'py, PyAny>> + Send + 'static,
@@ -1340,7 +1353,14 @@ where
             Err(refused) => return Err(format!("the body did not start: {refused}")),
         },
     };
-    run_on_loop(loop_slot, Box::new(make_coro), occupant, body).await
+    run_on_loop(loop_slot, Box::new(make_coro), occupant, body, host_wait).await
+}
+
+/// The wait of the current run for its host, from now on; `None` outside a run.
+fn wait_of_the_run() -> Option<HostWait> {
+    run_cancel_signal()
+        .ok()
+        .map(|signal| signal.waits_for_its_host())
 }
 
 async fn run_on_loop(
@@ -1348,6 +1368,7 @@ async fn run_on_loop(
     make_coro: CoroFactory,
     occupant: Option<LoopOccupant>,
     body: Option<(Arc<RunTasks>, Piece)>,
+    host_wait: Option<HostWait>,
 ) -> CoroAnswer {
     let (tx, rx) = oneshot::channel();
     let place: SharedPlace = Arc::new(Mutex::new(CoroPlace::NotStarted));
@@ -1356,13 +1377,6 @@ async fn run_on_loop(
         piece: Arc::downgrade(piece),
     });
     let starter_place = Arc::clone(&place);
-    // Only the code of a run has a time limit.
-    let host_wait = match &body {
-        None => None,
-        Some(_) => run_cancel_signal()
-            .ok()
-            .map(|signal| signal.waits_for_its_host()),
-    };
     // The starter holds the only sender: when it, or the done callback, ends
     // without an answer, the sender is dropped and the wait ends.
     let scheduled = Python::try_attach(|py| -> Result<Option<Py<PyAny>>, String> {

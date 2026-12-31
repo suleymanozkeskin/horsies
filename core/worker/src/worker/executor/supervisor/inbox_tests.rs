@@ -16,9 +16,10 @@ use uuid::Uuid;
 use super::channel::{enqueue, Enqueued, ProgressRun};
 use super::*;
 use crate::worker::executor::protocol::{
-    encode_child_frame, BodyEnd, ChildFrame, EndProgressFrame, IsolatedEndPathFrame,
-    LoopBlockedFrame, LoopCulprit, NoLeftWork, NoticeBatch, ReportedResult, ResultFrame, RunEnd,
-    RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, DIRECT_BODY_BYTES,
+    encode_child_frame, BodyEnd, ChildFrame, DeadlineMovedFrame, EndProgressFrame,
+    IsolatedEndPathFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, NoticeBatch, ReportedResult,
+    ResultFrame, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, TimeLeftMicros,
+    DIRECT_BODY_BYTES,
 };
 use perennial_core_durable::host::running_body::end_path::EndWork;
 use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
@@ -94,6 +95,13 @@ fn isolated_result(task: u128) -> ChildFrame {
         rss: RssReading::Unreadable,
         task_loop: NoLeftWork::NoTaskLoop,
         child: ChildAfterFrame::ServesOn,
+    })
+}
+
+fn moved(dispatch: u64, left_micros: u64) -> ChildFrame {
+    ChildFrame::DeadlineMoved(DeadlineMovedFrame {
+        run: run_ref(dispatch),
+        left: TimeLeftMicros::new(left_micros).expect("in bounds"),
     })
 }
 
@@ -202,6 +210,35 @@ fn a_progress_frame_behind_another_frame_of_its_run_is_queued_not_merged() {
             ChildFrame::CancelFired(run_ref(1)),
             progress(1, 11),
         ])
+    );
+}
+
+/// A body that waits for its begin sends `deadline_moved` again and again. Only the
+/// last one counts, so the frames of one run take one place.
+#[test]
+fn a_moved_deadline_takes_the_place_of_the_queued_one_of_its_run() {
+    let mut frames = queue_of(vec![moved(1, 900), moved(2, 700)]);
+    for left in [800, 1_000, 5] {
+        assert_eq!(
+            enqueue(&mut frames, moved(1, left), bound_of(2)),
+            Enqueued::Merged
+        );
+    }
+    assert_eq!(frames, queue_of(vec![moved(1, 5), moved(2, 700)]));
+}
+
+/// The frames of a run keep their order: a `deadline_moved` never goes before a
+/// frame that the child wrote earlier.
+#[test]
+fn a_moved_deadline_behind_another_frame_of_its_run_is_queued_not_merged() {
+    let mut frames = queue_of(vec![moved(1, 900), progress(1, 3)]);
+    assert_eq!(
+        enqueue(&mut frames, moved(1, 800), bound_of(1)),
+        Enqueued::Queued
+    );
+    assert_eq!(
+        frames,
+        queue_of(vec![moved(1, 900), progress(1, 3), moved(1, 800)])
     );
 }
 
@@ -471,6 +508,30 @@ async fn more_progress_frames_than_the_mailbox_holds_merge_into_one() {
     stop(spawner);
 }
 
+/// A worker that stood still reads the `deadline_moved` frames of all the seats of
+/// a child whose bodies wait: far more frames than the mailbox holds. They merge, so
+/// a correct child is not killed for them.
+#[tokio::test]
+async fn more_moved_deadlines_than_the_mailbox_holds_merge_into_one_for_each_run() {
+    let spawner = Spawner::start().unwrap();
+    let mut channel = echo_channel(&spawner, 2).await;
+    let sent: Vec<ChildFrame> = (1..=20)
+        .flat_map(|left| [moved(1, left), moved(2, left)])
+        .collect();
+    assert!(sent.len() > bound_of(2).get());
+    send_all(&mut channel, &sent).await;
+    until_counted(&channel, 40).await;
+
+    assert_eq!(next_frame(&mut channel).await, moved(1, 20));
+    assert_eq!(next_frame(&mut channel).await, moved(2, 20));
+    assert_eq!(
+        channel.await_frame(Some(Duration::from_millis(50))).await,
+        FrameWait::Expired
+    );
+    let _ = channel.dispose_lost().await;
+    stop(spawner);
+}
+
 /// A worker that stood still reads the reports of a long end path at once: more
 /// frames than the mailbox of an isolated child holds. They merge, so the child
 /// is not killed for them, and the result behind them is read.
@@ -490,7 +551,7 @@ async fn more_end_path_frames_of_an_isolated_run_than_the_mailbox_holds_merge_in
 }
 
 /// 16 seats, each with its four frames of stop and end and one progress
-/// frame: 80 frames, under the bound of 82.
+/// frame: 80 frames, under the bound of 98.
 #[tokio::test]
 async fn sixteen_seats_each_with_four_frames_and_a_progress_frame_fit_the_mailbox() {
     let spawner = Spawner::start().unwrap();
