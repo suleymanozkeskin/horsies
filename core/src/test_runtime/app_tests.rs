@@ -29,6 +29,7 @@ use crate::testing::wire::{TestOperation, TEST_WIRE_META_MAXIMUM};
 use perennial_core_durable::durable_test_support::graph_harness::SealingCodec;
 use perennial_core_model::catalog::{CodeEnum, WorkflowRunState};
 use perennial_core_model::core::declarations::AppCodec;
+use perennial_core_model::core::faults_not_met::FaultNotMet;
 use perennial_core_model::core::value_codec::{CodecRoot, ValueCodec};
 use perennial_core_model::refusal::{
     defect_of_panic, CoreComponent, DefectCause, DefectSubject, RefusalCode,
@@ -268,12 +269,15 @@ async fn a_lost_reply_of_parse_test_runtime_or_serve_is_the_defect_not_armable()
         assert_eq!(cause, Some(DefectCause::LostReplyNotArmable), "{call:?}");
         assert_eq!(runtime.lost_reply_armed(), None, "{call:?} armed nothing");
     }
+    let mut armed = Vec::new();
     for call in CallName::ALL {
         if super::faults::LOST_REPLY_NOT_ARMABLE.contains(&call) {
             continue;
         }
         runtime.lose_next_reply(call);
-        assert_eq!(runtime.lost_reply_armed(), Some(call));
+        armed.push(FaultNotMet::LostReply(call));
+        let faults = runtime.faults_not_met().expect("no call lost a reply");
+        assert_eq!(faults.faults(), armed, "each arm stays beside {call:?}");
     }
     let owned = Arc::try_unwrap(runtime).unwrap_or_else(|_| panic!("one owner"));
     owned.close().await.expect("close");
