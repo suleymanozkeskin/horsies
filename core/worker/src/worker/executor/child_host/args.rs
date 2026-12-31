@@ -2,17 +2,16 @@
 //! The supervisor appends the descriptor number of the child's socket and
 //! the worker's pid, as for the Python child program. A program that cannot
 //! come to its child host tells it to the worker with them
-//! ([`ChildArgs::report_boot_failure`]).
+//! ([`ChildArgs::report_boot_failure`], or [`report_boot_failure_on`] for a
+//! host that has only the number).
 
 use std::ffi::{OsStr, OsString};
-use std::io;
-use std::mem::ManuallyDrop;
-use std::os::fd::{FromRawFd, RawFd};
-use std::os::unix::net::UnixStream;
+use std::io::{self, Write};
+use std::os::fd::RawFd;
 
-use super::link::write_frame;
 use crate::worker::executor::protocol::{
-    BootDetail, BootErrorName, BootFailedFrame, ChildFrame, ProcessId, ReportedBootCause,
+    encode_child_frame, BootDetail, BootErrorName, BootFailedFrame, ChildFrame, ProcessId,
+    ReportedBootCause,
 };
 use perennial_core_model::process_exit::EXIT_DRAIN_BOUND;
 
@@ -35,40 +34,113 @@ impl ChildArgs {
         self.socket_fd
     }
 
-    /// Tell the worker why this child cannot serve: one `boot_failed` frame,
-    /// in the place of the ready frame. The worker names `cause`,
-    /// `error_name` and `detail` in its log and in its refusal, and kills the
-    /// process group of the child. The two texts are cut at their bounds.
+    /// Tell the worker why this child cannot serve, on the socket of these
+    /// arguments: [`report_boot_failure_on`].
     ///
-    /// Only for a program that ends before
-    /// [`run_child_host`](super::run_child_host): the child host takes the
-    /// socket and reports its own failures, and a second writer breaks its
-    /// frames.
-    ///
-    /// Effects: the frame on the socket, which stays open. A socket that
-    /// takes no byte for [`EXIT_DRAIN_BOUND`] ends the write, so a worker that
-    /// reads nothing does not hold the end of the process.
-    ///
-    /// Errors: the `io::Error` of the write. The worker is gone, it reads
-    /// nothing, or the descriptor is no open socket. The worker then has no
-    /// frame, or a part of one, which it drops.
+    /// Errors: those of [`report_boot_failure_on`].
     pub fn report_boot_failure(
         &self,
         cause: ReportedBootCause,
         error_name: &str,
         detail: &str,
     ) -> io::Result<()> {
-        let frame = ChildFrame::BootFailed(BootFailedFrame {
-            cause,
-            error_name: BootErrorName::cut(error_name),
-            detail: BootDetail::cut(detail),
-        });
-        // SAFETY: the supervisor passed this descriptor to this process as its
-        // socket, and only the child host, which does not run, takes it over.
-        // The stream is never dropped, so the descriptor stays open.
-        let socket = ManuallyDrop::new(unsafe { UnixStream::from_raw_fd(self.socket_fd) });
-        socket.set_write_timeout(Some(EXIT_DRAIN_BOUND))?;
-        write_frame(&socket, &frame)
+        report_boot_failure_on(self.socket_fd, cause, error_name, detail)
+    }
+}
+
+/// Tell the worker why this child cannot serve: one `boot_failed` frame on
+/// the socket `socket_fd`, in the place of the ready frame. The worker names
+/// `cause`, `error_name` and `detail` in its log and in its refusal, and
+/// kills the process group of the child. The two texts are cut at their
+/// bounds.
+///
+/// Only for a program that ends before
+/// [`run_child_host`](super::run_child_host): the child host takes the socket
+/// and reports its own failures, and a second writer breaks its frames.
+///
+/// The frame goes out with plain system calls on the number: no new
+/// descriptor is made, because the failure can be that the process has none
+/// left, and no value that owns a descriptor is made of a number that this
+/// code does not own. A number with no open descriptor is an error, not
+/// undefined behaviour. A number of another open socket of the process gets
+/// the frame: the number must be the one that the supervisor passed.
+///
+/// Effects: the frame on the socket, which stays open, and the send timeout
+/// of the socket set to [`EXIT_DRAIN_BOUND`]. A socket that takes no byte for
+/// that bound ends the write, so a worker that reads nothing does not hold
+/// the end of the process. Each write call has the bound, and the frame
+/// needs at most one call per part.
+///
+/// Errors: the `io::Error` of the system call. `EBADF`: no open descriptor
+/// has the number. `ENOTSOCK`: the descriptor is no socket. `WouldBlock`: the
+/// socket took no byte for the bound. Another error: the worker is gone or
+/// the write failed. The worker then has no frame, or a part of one, which
+/// it drops.
+pub fn report_boot_failure_on(
+    socket_fd: RawFd,
+    cause: ReportedBootCause,
+    error_name: &str,
+    detail: &str,
+) -> io::Result<()> {
+    let frame = ChildFrame::BootFailed(BootFailedFrame {
+        cause,
+        error_name: BootErrorName::cut(error_name),
+        detail: BootDetail::cut(detail),
+    });
+    let encoded = encode_child_frame(&frame).expect("a boot_failed frame with cut texts encodes");
+    bound_each_write(socket_fd)?;
+    encoded.write_to(SocketNumber(socket_fd))
+}
+
+/// Set the send timeout of the socket `socket_fd` to [`EXIT_DRAIN_BOUND`]
+/// (`SO_SNDTIMEO`): a write that takes no byte for that time fails with
+/// `EAGAIN`. The bound is not zero, which would mean no timeout.
+///
+/// Errors: the `io::Error` of `setsockopt`.
+fn bound_each_write(socket_fd: RawFd) -> io::Result<()> {
+    let timeout = libc::timeval {
+        tv_sec: libc::time_t::try_from(EXIT_DRAIN_BOUND.as_secs())
+            .expect("the seconds of EXIT_DRAIN_BOUND fit a time_t"),
+        // Below 1_000_000, so the value fits the `suseconds_t` of every
+        // platform (`i32` on macOS, `i64` on Linux).
+        tv_usec: EXIT_DRAIN_BOUND.subsec_micros() as libc::suseconds_t,
+    };
+    let length = libc::socklen_t::try_from(std::mem::size_of::<libc::timeval>())
+        .expect("the size of a timeval fits a socklen_t");
+    // SAFETY: setsockopt reads `length` bytes of the live local `timeout`.
+    // The descriptor is an integer argument: a number with no open
+    // descriptor gives EBADF.
+    let result = unsafe {
+        libc::setsockopt(
+            socket_fd,
+            libc::SOL_SOCKET,
+            libc::SO_SNDTIMEO,
+            std::ptr::from_ref(&timeout).cast::<libc::c_void>(),
+            length,
+        )
+    };
+    match result {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// The descriptor number of the child's socket as a sink of `write` calls.
+/// It owns nothing and closes nothing.
+struct SocketNumber(RawFd);
+
+impl Write for SocketNumber {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        // SAFETY: write reads at most `bytes.len()` bytes of the live slice
+        // `bytes`. The descriptor is an integer argument: a number with no
+        // open descriptor gives EBADF.
+        let written =
+            unsafe { libc::write(self.0, bytes.as_ptr().cast::<libc::c_void>(), bytes.len()) };
+        usize::try_from(written).map_err(|_| io::Error::last_os_error())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -144,8 +216,9 @@ fn parse_child_args(
 
 #[cfg(test)]
 mod tests {
-    use std::io::{ErrorKind, Read, Write};
+    use std::io::{ErrorKind, Read};
     use std::os::fd::AsRawFd;
+    use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};
 
     use super::*;
@@ -193,6 +266,26 @@ mod tests {
         let (socket, worker) = UnixStream::pair().expect("a pair of sockets");
         drop(worker);
         assert!(report(child_of(&socket), "planned").is_err());
+    }
+
+    /// Each failure of the system calls names its errno: no value that owns
+    /// a descriptor is made of the number.
+    #[test]
+    fn a_number_with_no_descriptor_and_a_descriptor_that_is_no_socket_are_named() {
+        let (pipe_read, _pipe_write) = std::io::pipe().expect("a pipe");
+        let cases = [
+            (RawFd::MAX, libc::EBADF),
+            (-1, libc::EBADF),
+            (pipe_read.as_raw_fd(), libc::ENOTSOCK),
+        ];
+        for (socket_fd, errno) in cases {
+            let child = ChildArgs {
+                socket_fd,
+                worker_pid: ProcessId::new(4242).expect("4242 is a pid"),
+            };
+            let refused = report(child, "planned").expect_err("no socket to write to");
+            assert_eq!(refused.raw_os_error(), Some(errno), "{socket_fd}");
+        }
     }
 
     /// The last writes of one byte fill what a write of the block leaves free.

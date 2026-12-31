@@ -326,7 +326,10 @@ pub fn serve_as_core_test_child() {
     let program = arguments[0].clone();
     let child_arguments = std::iter::once(program).chain(arguments[at..].iter().cloned());
     let exit = match child_mode(child_arguments) {
-        ChildMode::Child(args) => run_child_host(test_app(), args),
+        // SAFETY: `args` comes from the arguments of this process, which the
+        // supervisor of the test wrote; the child test takes no other
+        // descriptor of a number.
+        ChildMode::Child(args) => unsafe { run_child_host(test_app(), args) },
         ChildMode::BadArguments(refused) => panic!("the child arguments are refused: {refused}"),
         ChildMode::Worker => panic!("the child mode argument was found and not read"),
     };

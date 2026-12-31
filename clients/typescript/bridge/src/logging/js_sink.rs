@@ -25,8 +25,10 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use napi::bindgen_prelude::{sys, BigInt, Function, ToNapiValue};
-use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
+use napi::bindgen_prelude::{BigInt, Function};
+use napi::threadsafe_function::{
+    ThreadsafeCallContext, ThreadsafeFunction, ThreadsafeFunctionCallMode,
+};
 use napi::Status;
 use napi_derive::napi;
 use perennial_core::frame_protocol::LOOP_BLOCK_LIMIT;
@@ -59,8 +61,10 @@ const ANSWER_POLL: Duration = Duration::from_millis(50);
 pub const SINK_ANSWER_BOUND: Duration = LOOP_BLOCK_LIMIT;
 
 /// The threadsafe function of the sink: weak, never throws into Node-API.
+/// It queues a [`SinkBatch`] and calls the sink with its records
+/// ([`records_for_sink`]).
 type JsLogSink =
-    ThreadsafeFunction<SinkBatch, bool, SinkBatch, Status, false, true, SINK_QUEUE_BOUND>;
+    ThreadsafeFunction<SinkBatch, bool, Vec<LogRecordOut>, Status, false, true, SINK_QUEUE_BOUND>;
 
 /// The phase of one batch: the forwarder waits for the JavaScript thread,
 /// the sink holds it, or the forwarder abandoned it.
@@ -154,15 +158,11 @@ impl SinkBatch {
     }
 }
 
-impl ToNapiValue for SinkBatch {
-    /// The array of records, or an empty array when the forwarder abandoned
-    /// the batch. Runs on the JavaScript thread, before the sink.
-    unsafe fn to_napi_value(env: sys::napi_env, batch: Self) -> napi::Result<sys::napi_value> {
-        let records = batch.take_records();
-        // SAFETY: `env` is the live environment of the JavaScript thread that
-        // calls `to_napi_value`, as `Vec::to_napi_value` requires.
-        unsafe { Vec::<LogRecordOut>::to_napi_value(env, records) }
-    }
+/// The records of the batch of `call`, or none when the forwarder abandoned
+/// the batch. Runs on the JavaScript thread, before the sink: from here on
+/// the batch is in the sink, and the forwarder no longer abandons it.
+fn records_for_sink(call: ThreadsafeCallContext<SinkBatch>) -> napi::Result<Vec<LogRecordOut>> {
+    Ok(call.value.take_records())
 }
 
 /// The sink in force.
@@ -275,14 +275,14 @@ fn field_value(value: &FieldValue) -> LogFieldValueOut {
     clippy::needless_pass_by_value,
     reason = "napi-rs passes the arguments of a JavaScript call by value"
 )]
-pub fn set_log_sink(sink: Function<SinkBatch, bool>) -> Envelope<()> {
+pub fn set_log_sink(sink: Function<Vec<LogRecordOut>, bool>) -> Envelope<()> {
     sync_call("set_log_sink", || {
         let built: napi::Result<JsLogSink> = sink
             .build_threadsafe_function::<SinkBatch>()
             .callee_handled::<false>()
             .weak::<true>()
             .max_queue_size::<SINK_QUEUE_BOUND>()
-            .build();
+            .build_callback(records_for_sink);
         match built {
             Ok(threadsafe) => {
                 *TARGET.lock().unwrap_or_else(PoisonError::into_inner) =
