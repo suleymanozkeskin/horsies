@@ -3019,7 +3019,7 @@ timeout_minutes = 45
 [[check]]
 id = "a-lost-statement-name-puts-its-pool-in-doubt"
 file = "core/db/src/db/pool.rs"
-find = "                self.pooled().names.doubt();"
+find = "        self.pooled().names.doubt();"
 replace = ""
 command = 'cargo test -p perennial-core-db --lib -- db::pool::session_names_tests::a_lost_statement_closes_the_connections_of_the_pool_and_a_check_lets_it_go_on --exact'
 expect = "fail"
@@ -3323,5 +3323,24 @@ file = "core/durable/src/durable/value_batches.rs"
 find = "    parts_of_bytes(items, STATEMENT_VALUES_BYTES_MAXIMUM, bytes)"
 replace = "    parts_of_bytes(items, usize::MAX, bytes)"
 command = 'cargo test -p perennial-core-durable --lib -- of_bounded_bytes'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-check-counts-the-header-of-a-schedule-input"
+file = "core/src/check/rules/values.rs"
+find = "        let size = VALUE_CODEC_HEADER_LENGTH + schedule.input.len();"
+replace = """        let size = schedule.input.len();
+        let _header = VALUE_CODEC_HEADER_LENGTH;"""
+command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- check::static_tests::a_schedule_input_is_judged_by_its_stored_form_at_the_limit_and_one_byte_over --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-registration-refuses-a-schedule-input-over-the-limit"
+file = "core/store/src/broker/registries/code_schedules.rs"
+find = "    match actual_bytes > limit_bytes {"
+replace = "    match actual_bytes > limit_bytes.max(usize::MAX) {"
+command = 'cargo test -p perennial-core-store --lib -- broker::registries::tests::a_code_schedule_registers_with_a_stored_input_of_the_limit_and_not_one_byte_over --exact'
 expect = "fail"
 timeout_minutes = 45

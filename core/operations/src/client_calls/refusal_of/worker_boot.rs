@@ -220,6 +220,9 @@ impl RefusalOf for RegistrationError {
             RegistrationError::ScheduleNameOwnedByOtherSet { .. } => {
                 refused(DeployCode::ScheduleNameOwnedByOtherSet)
             }
+            RegistrationError::ScheduleInputOverLimit { .. } => {
+                refused(DeployCode::ValueOverRegisteredLimit)
+            }
             RegistrationError::EndHookTargetMaximumReached { .. } => {
                 refused(DeployCode::EndHookTargetMaximumReached)
             }
