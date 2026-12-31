@@ -14,8 +14,8 @@ use super::scripted::{
 };
 use super::*;
 use crate::worker::executor::placement::{
-    allowed_cpus, parse_cpu_list, plan_own_core, ChildCpus, CpuIds, CpuPlacement, WorkerThreads,
-    MAX_CPU_ID,
+    allowed_cpus, parse_cpu_list, plan_own_core, ChildCpus, CpuIds, CpuPlacement, PlacementRefused,
+    TooFewCores, TopologyUnreadable, WorkerThreads, MAX_CPU_ID,
 };
 use crate::worker::executor::protocol::{ChildFrame, ProcessId, ReadyFrame};
 use crate::worker::executor::supervisor::{BootFailureCause, Spawner, CHILD_BOOT_ATTEMPTS};
@@ -207,19 +207,52 @@ impl OwnThread {
     }
 }
 
+/// Only `TooFewCores` skips the host placement test; every other refusal
+/// fails it so a defect cannot hide behind a skip.
+fn should_skip_placement_refusal(refused: &PlacementRefused) -> bool {
+    match refused {
+        PlacementRefused::TooFewCores(_) => true,
+        PlacementRefused::NotLinux { .. }
+        | PlacementRefused::AllowedUnreadable { .. }
+        | PlacementRefused::TopologyUnreadable(_) => false,
+    }
+}
+
+#[test]
+fn only_too_few_cores_skips_the_host_placement_test() {
+    let too_few = PlacementRefused::TooFewCores(TooFewCores {
+        allowed: cpus(&[0]),
+        cores: 1,
+    });
+    let not_linux = PlacementRefused::NotLinux { platform: "macos" };
+    let allowed = PlacementRefused::AllowedUnreadable {
+        cause: "unreadable".to_owned(),
+    };
+    let topology = PlacementRefused::TopologyUnreadable(TopologyUnreadable {
+        cpu: 0,
+        cause: "missing".to_owned(),
+    });
+
+    assert!(should_skip_placement_refusal(&too_few));
+    assert!(!should_skip_placement_refusal(&not_linux));
+    assert!(!should_skip_placement_refusal(&allowed));
+    assert!(!should_skip_placement_refusal(&topology));
+}
+
 /// Python `test_the_start_places_the_worker_after_its_children_started` and
 /// `test_real_children_start_on_the_children_cpus`: on this host's own
 /// split, two children start on the children's CPUs, and the start then
-/// places the worker's threads on its core. Skipped on a host that cannot
-/// split its CPUs.
+/// places the worker's threads on its core. Skipped on a host with fewer
+/// than two physical cores.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_children_start_on_the_children_cpus_and_the_worker_on_its_core() {
     let own = match plan_own_core() {
         Ok(own) => own,
-        Err(refused) => {
+        Err(refused) if should_skip_placement_refusal(&refused) => {
             eprintln!("skipped: this host cannot split its CPUs: {refused}");
             return;
         }
+        Err(refused) => panic!("plan_own_core refused unexpectedly: {refused}"),
     };
     let placement = CpuPlacement::OwnCore(own.clone());
     let config = IsolatedPoolConfig {
