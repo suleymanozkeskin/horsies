@@ -1,4 +1,4 @@
-//! Task, graph, durable function, and schedule definitions for each [`Instance`] (v0.9.0).
+//! Task, graph, durable function, and schedule definitions for each [`Instance`].
 
 use std::time::Duration;
 

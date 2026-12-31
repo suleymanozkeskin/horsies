@@ -1,4 +1,4 @@
-//! Locked engine constants and default values for Perennial 0.9.0.
+//! Locked engine constants and default values for Perennial.
 //!
 //! These constants mirror the baseline schema CHECK constraints, protocol wire
 //! bounds, and runtime defaults across core and client implementations.

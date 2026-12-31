@@ -16,7 +16,7 @@
 //!   value of a call (an output chunk, a published value). First in, first
 //!   out. The relay lane is the last to be written: no frame of any other
 //!   lane waits for a relay frame that is not yet in write.
-//! - The progress slot: one `end_progress` entry for each run, and one
+//! - The progress slot: one `end_progress` or `deadline_moved` entry for each run, and one
 //!   `isolated_end_path` entry for the one run of an isolated child. A new
 //!   entry of a run replaces its old one, and it is never counted in the
 //!   bound.
@@ -53,7 +53,7 @@ use tokio::sync::{oneshot, Notify};
 
 use super::link::write_frame;
 use crate::worker::executor::protocol::{
-    ChildFrame, EndProgressFrame, IsolatedEndPathFrame, CORE_STOPPED_EXIT_CODE,
+    ChildFrame, DeadlineMovedFrame, EndProgressFrame, IsolatedEndPathFrame, CORE_STOPPED_EXIT_CODE,
     PARENT_GONE_EXIT_CODE,
 };
 use perennial_core_durable::host::running_body::end_path::EndWork;
@@ -83,10 +83,35 @@ enum Routed {
         frame: ChildFrame,
         run: DispatchNumber,
     },
-    Progress(EndProgressFrame),
+    Progress(RunEntry),
     IsolatedEndPath(IsolatedEndPathFrame),
     /// An `attempt_call` frame.
     Relay(ChildFrame),
+}
+
+/// What the progress slot holds of one run. A body that waits has no end path, and
+/// a body that returned has no deadline, so the newer entry replaces the older one
+/// also when it is of the other kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunEntry {
+    EndProgress(EndProgressFrame),
+    DeadlineMoved(DeadlineMovedFrame),
+}
+
+impl RunEntry {
+    fn dispatch(self) -> DispatchNumber {
+        match self {
+            Self::EndProgress(progress) => progress.run.dispatch,
+            Self::DeadlineMoved(moved) => moved.run.dispatch,
+        }
+    }
+
+    fn into_frame(self) -> ChildFrame {
+        match self {
+            Self::EndProgress(progress) => ChildFrame::EndProgress(progress),
+            Self::DeadlineMoved(moved) => ChildFrame::DeadlineMoved(moved),
+        }
+    }
 }
 
 /// What waits in the body lane.
@@ -102,7 +127,7 @@ fn route(frame: ChildFrame) -> Routed {
     enum Place {
         Body(FrameOf),
         Control(DispatchNumber),
-        Progress(EndProgressFrame),
+        Progress(RunEntry),
         IsolatedEndPath(IsolatedEndPathFrame),
         Relay,
     }
@@ -112,7 +137,7 @@ fn route(frame: ChildFrame) -> Routed {
         | ChildFrame::SecondCancel(run)
         | ChildFrame::CancelFired(run) => Place::Control(run.dispatch),
         ChildFrame::RunStuck(stuck) => Place::Control(stuck.run.dispatch),
-        ChildFrame::DeadlineMoved(moved) => Place::Control(moved.run.dispatch),
+        ChildFrame::DeadlineMoved(moved) => Place::Progress(RunEntry::DeadlineMoved(*moved)),
         ChildFrame::HostSeat(seat) => match seat.occupant.dispatch() {
             Some(dispatch) => Place::Control(dispatch),
             None => Place::Body(FrameOf::IsolatedRun),
@@ -120,7 +145,7 @@ fn route(frame: ChildFrame) -> Routed {
         ChildFrame::SharedResult(result) => Place::Body(FrameOf::Run(result.run.dispatch)),
         ChildFrame::LeftoverCancel(left) => Place::Body(FrameOf::Run(left.run.dispatch)),
         ChildFrame::LeftoverStuck(left) => Place::Body(FrameOf::Run(left.run.dispatch)),
-        ChildFrame::EndProgress(progress) => Place::Progress(*progress),
+        ChildFrame::EndProgress(progress) => Place::Progress(RunEntry::EndProgress(*progress)),
         ChildFrame::IsolatedEndPath(end_path) => Place::IsolatedEndPath(*end_path),
         ChildFrame::WakeUpEnded(ended) => match ended.dispatch {
             Some(dispatch) => Place::Body(FrameOf::Run(dispatch)),
@@ -191,7 +216,7 @@ struct WriterState {
     control: VecDeque<ChildFrame>,
     /// The `attempt_call` frames, written when no other lane has a frame.
     relay: VecDeque<ChildFrame>,
-    progress: BTreeMap<DispatchNumber, EndProgressFrame>,
+    progress: BTreeMap<DispatchNumber, RunEntry>,
     /// The entry of the run of an isolated child, if one waits.
     isolated_progress: Option<IsolatedEndPathFrame>,
     in_write: InWrite,
@@ -260,9 +285,9 @@ impl WriterState {
         }
         match routed {
             Routed::Progress(progress) => {
-                // A progress entry is set through `set_progress`; one that
+                // A progress entry is set through `set_entry`; one that
                 // arrives as a frame takes the same path.
-                let _set = self.set_progress(progress);
+                let _set = self.set_entry(progress);
                 QueueAttempt::Queued
             }
             Routed::IsolatedEndPath(end_path) => {
@@ -304,15 +329,15 @@ impl WriterState {
         }
     }
 
-    fn set_progress(&mut self, progress: EndProgressFrame) -> ProgressSet {
+    fn set_entry(&mut self, entry: RunEntry) -> ProgressSet {
         match self.life {
             WriterLife::WriterEnded => return ProgressSet::WriterGone,
             WriterLife::Open | WriterLife::SendersGone => {}
         }
-        let dispatch = progress.run.dispatch;
+        let dispatch = entry.dispatch();
         match self.progress.contains_key(&dispatch) || self.progress.len() < self.bound {
             true => {
-                let _replaced = self.progress.insert(dispatch, progress);
+                let _replaced = self.progress.insert(dispatch, entry);
                 ProgressSet::Set
             }
             false => ProgressSet::SlotsFull,
@@ -334,8 +359,8 @@ impl WriterState {
     /// writer asks again.
     fn next(&mut self) -> Option<Next> {
         self.in_write = InWrite::Nothing;
-        if let Some((_dispatch, progress)) = self.progress.pop_first() {
-            return Some(Next::Frame(ChildFrame::EndProgress(progress)));
+        if let Some((_dispatch, entry)) = self.progress.pop_first() {
+            return Some(Next::Frame(entry.into_frame()));
         }
         if let Some(entry) = self.isolated_progress.take() {
             return Some(Next::Frame(ChildFrame::IsolatedEndPath(entry)));
@@ -618,8 +643,8 @@ impl FrameWriter {
     }
 
     /// Queue a frame from async code. Waits while the lanes hold `bound`
-    /// frames. An `end_progress` frame takes the path of
-    /// [`Self::set_progress`] and never waits.
+    /// frames. An `end_progress` and a `deadline_moved` frame take the path of
+    /// [`Self::set_progress`] and never wait.
     pub async fn send(&self, frame: ChildFrame) {
         // The writer ends only when it exits the process; at a stop the
         // frame is no longer needed.
@@ -634,7 +659,10 @@ impl FrameWriter {
     /// Set the progress entry of the run of `progress`, in place of its
     /// entry. Never waits; the entry is outside the bound of the lanes.
     pub(super) fn set_progress(&self, progress: EndProgressFrame) -> ProgressSet {
-        let set = self.shared.lock().set_progress(progress);
+        let set = self
+            .shared
+            .lock()
+            .set_entry(RunEntry::EndProgress(progress));
         self.shared.after_queue();
         set
     }

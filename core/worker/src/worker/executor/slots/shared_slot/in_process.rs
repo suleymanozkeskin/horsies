@@ -165,13 +165,12 @@ impl OneSeat {
                     self.rearm(rearm);
                     Step::Wait
                 }),
-            ChildFrame::DeadlineMoved(moved) => self
-                .runs
-                .note_deadline_moved(&moved, Instant::now())
-                .map(|rearm| {
+            ChildFrame::DeadlineMoved(moved) => {
+                self.runs.note_deadline_moved(&moved).map(|rearm| {
                     self.rearm(rearm);
                     Step::Wait
-                }),
+                })
+            }
             ChildFrame::LoopBlocked(report) => self
                 .runs
                 .blocked_loop(report)

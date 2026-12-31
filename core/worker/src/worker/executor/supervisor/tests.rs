@@ -591,15 +591,15 @@ fn waits_grow_and_stay_bounded() {
 }
 
 #[test]
-fn the_mailbox_holds_five_frames_per_seat_and_two() {
-    assert_eq!(MailboxBound::for_seats(NonZeroUsize::MIN).get(), 7);
+fn the_mailbox_holds_six_frames_per_seat_and_two() {
+    assert_eq!(MailboxBound::for_seats(NonZeroUsize::MIN).get(), 8);
     assert_eq!(
         MailboxBound::for_seats(NonZeroUsize::new(16).unwrap()).get(),
-        82
+        98
     );
     assert_eq!(
         MailboxBound::for_seats(NonZeroUsize::new(1000).unwrap()).get(),
-        5002
+        6002
     );
 }
 

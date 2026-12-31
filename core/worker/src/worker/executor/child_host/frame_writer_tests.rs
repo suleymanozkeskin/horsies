@@ -13,9 +13,9 @@ use uuid::Uuid;
 use super::frame_writer::ProgressSet;
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
-    encode_child_frame, ChildFrame, EndProgressFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork,
-    ReportedResult, ResultFrame, RunEnd, RunRef, SeatEnd, SharedResultFrame,
-    CORE_STOPPED_EXIT_CODE,
+    encode_child_frame, ChildFrame, DeadlineMovedFrame, EndProgressFrame, LoopBlockedFrame,
+    LoopCulprit, NoLeftWork, ReportedResult, ResultFrame, RunEnd, RunRef, SeatEnd,
+    SharedResultFrame, TimeLeftMicros, CORE_STOPPED_EXIT_CODE,
 };
 use perennial_core_durable::host::running_body::end_path::EndWork;
 use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
@@ -26,7 +26,7 @@ use perennial_core_model::process_exit::{ExitDrain, ProcessExit};
 /// The bound of the lanes in the tests of the bound.
 const SMALL_BOUND: usize = 2;
 /// The seats of the test of the held writer, and the bound that
-/// `MailboxBound::for_seats` gives for them (4 frames per seat and 2).
+/// `MailboxBound::for_seats` gives for them.
 const SEATS: u64 = 16;
 const SEATS_BOUND: usize = 4 * (SEATS as usize) + 2;
 /// How often each seat sets its entry while the writer is held: more than
@@ -92,6 +92,45 @@ async fn a_progress_entry_replaces_the_entry_of_its_run() {
     assert_eq!(writer.set_progress(progress(1, 5)), ProgressSet::Set);
     assert_eq!(queued.count(), 1);
     assert_eq!(queued.take().await, progress_frame(1, 5));
+}
+
+fn moved(number: u64, left_micros: u64) -> ChildFrame {
+    ChildFrame::DeadlineMoved(DeadlineMovedFrame {
+        run: run(number),
+        left: TimeLeftMicros::new(left_micros).expect("in bounds"),
+    })
+}
+
+/// A body that waits for its begin sends `deadline_moved` again and again: the run
+/// holds one entry, which waits for no room, also when the lanes are full.
+#[tokio::test]
+async fn a_moved_deadline_replaces_the_one_of_its_run_and_never_waits() {
+    let (writer, mut queued) = FrameWriter::without_thread(SMALL_BOUND);
+    for _frame in 0..SMALL_BOUND {
+        writer.send(child_wide_frame()).await;
+    }
+    for left in 1..=50 {
+        tokio::time::timeout(Duration::from_secs(5), writer.send(moved(1, left)))
+            .await
+            .expect("the entry waits for no room");
+    }
+    assert_eq!(queued.count(), SMALL_BOUND + 1);
+    assert_eq!(queued.take().await, moved(1, 50));
+}
+
+/// A later frame of the run removes the entry: the parent refuses a
+/// `deadline_moved` after the report of a stop. The progress of the end path takes
+/// its place.
+#[tokio::test]
+async fn a_moved_deadline_never_follows_a_later_frame_of_its_run() {
+    let (writer, mut queued) = FrameWriter::without_thread(SEATS_BOUND);
+    writer.send(moved(1, 7)).await;
+    writer.send(ChildFrame::CancelFired(run(1))).await;
+    writer.send(moved(2, 7)).await;
+    assert_eq!(writer.set_progress(progress(2, 1)), ProgressSet::Set);
+    assert_eq!(queued.count(), 2);
+    assert_eq!(queued.take().await, progress_frame(2, 1));
+    assert_eq!(queued.take().await, ChildFrame::CancelFired(run(1)));
 }
 
 /// A frame of a run that goes to the control lane removes the progress entry

@@ -655,7 +655,16 @@ pub(super) async fn isolated_body(
             task_name,
             metadata.module,
             reports
-                .until(scope.spawn_body(task_name, async_body_in(task, input, span, calls)))
+                .until(scope.spawn_body(
+                    task_name,
+                    async_body_in(
+                        task,
+                        input,
+                        span,
+                        calls,
+                        scope.cancel_signal().waits_for_its_host(),
+                    ),
+                ))
                 .await,
         ),
         RegisteredTask::Blocking { task, metadata } => {
@@ -1443,14 +1452,16 @@ async fn async_body(
         dispatch: run_ref.dispatch,
         task_id: run_ref.task_id,
     });
-    let body = async_body_in(task, input, open.span(), calls);
-    let mut handle = scope.spawn_body(&facts.task_name, body);
+    let cancel = scope.cancel_signal();
+    // The clock begins before the wait, so the body never has more than its timeout.
     let mut deadline = BodyTimeLimit::new(
-        scope.cancel_signal(),
+        cancel.clone(),
         Duration::from_micros(timeout.get()),
         tokio::time::Instant::now(),
     );
-    let cancel = scope.cancel_signal();
+    let not_begun = cancel.waits_for_its_host();
+    let body = async_body_in(task, input, open.span(), calls, not_begun);
+    let mut handle = scope.spawn_body(&facts.task_name, body);
     let mut progress = AsyncProgress::new(run_ref, facts.log(span.workflow), cancel.clone());
     let mut deadline_applies = DeadlineApplies::Yes;
     let outcome = loop {

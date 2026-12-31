@@ -1,4 +1,4 @@
-//! Database and rule verification suite for 0.9.0 retry counting (`1..=32,767`),
+//! Database and rule verification suite for retry counting (`1..=32,767`),
 //! monotonic `attempt` progression, 1-second delay floor, `RetryCondition` /
 //! codes-only matching, deadline blocking, non-retryable seat-end codes,
 //! and terminal failure on budget exhaustion.

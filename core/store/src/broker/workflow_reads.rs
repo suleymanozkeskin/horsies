@@ -1,4 +1,4 @@
-//! 0.9.0 leaf-named workflow reads, monotonic retention-loss absence
+//! Leaf-named workflow reads, monotonic retention-loss absence
 //! classification, `ValueCodec` decoding with `ValueErased`, keyed workflow run
 //! lookups, event history reads, and keyset-paginated workflow run listings.
 //!
@@ -988,7 +988,7 @@ pub struct WorkflowListPage {
     pub has_more: bool,
 }
 
-/// Errors returned by 0.9.0 workflow read operations.
+/// Errors returned by workflow read operations.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkflowReadError {
     #[error(transparent)]

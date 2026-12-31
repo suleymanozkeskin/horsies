@@ -1,6 +1,6 @@
 //! Layer 7: sub-workflows (parent -> child graph, 3-level grandparent -> parent
 //! -> child graph, failure propagation, and durable parent -> child graph) on a
-//! live v0.9 worker.
+//! live worker.
 
 use std::time::Duration;
 

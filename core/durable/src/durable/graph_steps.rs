@@ -1,4 +1,4 @@
-//! 0.9.0 graph wake-up execution engine, first-wake-up build (`build_stage 2 -> 1`),
+//! Graph wake-up execution engine, first-wake-up build (`build_stage 2 -> 1`),
 //! join evaluation, skip propagation, task/sleep/signal-wait/child dispatch,
 //! ending drain, graph operator commands, and due-timer wake-up pass.
 //!

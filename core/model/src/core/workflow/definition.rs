@@ -1,4 +1,4 @@
-//! Core 0.9.0 workflow declarations, validated policy/timing bounds, and
+//! Core workflow declarations, validated policy/timing bounds, and
 //! registry-declaration bridges for graph and durable-function workflows.
 
 use std::collections::BTreeSet;
@@ -31,7 +31,7 @@ pub const MIN_WAKE_UP_PRIORITY: i16 = 1;
 /// Maximum allowed wake-up priority (`1..=100`).
 pub const MAX_WAKE_UP_PRIORITY: i16 = 100;
 
-/// Structural kind of a 0.9.0 workflow (`Graph` or `DurableFunction`).
+/// Structural kind of a workflow (`Graph` or `DurableFunction`).
 pub type WorkflowKind = WorkflowForm;
 
 /// Validated workflow version number (`1..=32,767`).
@@ -162,7 +162,7 @@ impl WorkflowWakeUpPolicy {
     }
 }
 
-/// Declarative specification of one 0.9.0 workflow version, bridging domain
+/// Declarative specification of one workflow version, bridging domain
 /// validation cleanly into `broker::registries` registration structs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowDefinitionDecl {
@@ -439,7 +439,7 @@ impl WorkflowDefinitionDecl {
     }
 }
 
-/// Validation refusal for a 0.9.0 workflow declaration or policy value.
+/// Validation refusal for a workflow declaration or policy value.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum WorkflowDefinitionError {
     #[error(

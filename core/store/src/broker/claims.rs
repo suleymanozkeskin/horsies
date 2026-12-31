@@ -1,5 +1,5 @@
 //! Attempt claiming, pre-begin input reads, parent batch `begin`, lease
-//! renewal, unstarted release, and cancel-stop polling against the 0.9.0
+//! renewal, unstarted release, and cancel-stop polling against the
 //! queue and partitioned task tables.
 //!
 //! Design invariants:

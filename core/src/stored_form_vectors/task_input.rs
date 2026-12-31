@@ -1,7 +1,7 @@
-//! The task input vectors (`task_input.json`) through the 0.9.0 core.
+//! The task input vectors (`task_input.json`) through the core.
 //!
 //! Validates every golden input text against the strict JSON read rule
-//! (`prepare_enqueue_facts` and `check_json_text`) and verifies that 0.9.0
+//! (`prepare_enqueue_facts` and `check_json_text`) and verifies that the core
 //! `prepare_task_send` preserves plain canonical bytes byte-for-byte inside
 //! the `0x00` plain codec frame with deterministic pre-codec digests.
 

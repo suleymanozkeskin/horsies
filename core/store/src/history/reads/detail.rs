@@ -1,4 +1,4 @@
-//! 0.9.0 task run read models, leaf-named detail records, and monotonic
+//! Task run read models, leaf-named detail records, and monotonic
 //! retention-loss absence classification.
 
 use std::fmt;

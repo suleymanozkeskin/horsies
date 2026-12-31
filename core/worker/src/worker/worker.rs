@@ -1,4 +1,4 @@
-//! 0.9.0 worker coordinator wiring claim -> parent batch begin -> the one
+//! Worker coordinator wiring claim -> parent batch begin -> the one
 //! settle of a child exit (probation, incident) -> unified 64-item end batch
 //! -> dead-worker recovery & task maintenance passes.
 
@@ -526,7 +526,7 @@ pub enum WorkerCoordinatorError {
     },
 }
 
-/// Cohesive 0.9.0 worker parent coordinator wiring claim -> parent batch begin
+/// Cohesive worker parent coordinator wiring claim -> parent batch begin
 /// -> the one settle of a child exit -> unified 64-item end batch -> recovery.
 mod attempt_confirmations;
 mod isolated_routes;

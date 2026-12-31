@@ -1,5 +1,5 @@
 //! Tasks that return fencing tokens and attempt numbers across all execution
-//! modes (v0.9.0).
+//! modes.
 
 use std::time::Duration;
 

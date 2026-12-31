@@ -1,4 +1,4 @@
-//! Database tests of the 0.9.0 baseline schema (`core/store/baseline/`).
+//! Database tests of the baseline schema (`core/store/baseline/`).
 //!
 //! - The case files are in `cases/`. The tests compile them in with
 //!   `include_str!`, so the files ship with the crate.

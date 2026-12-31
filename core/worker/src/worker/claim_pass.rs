@@ -1,4 +1,4 @@
-//! 0.9.0 worker claim -> missing-body check -> pre-begin input read & codec
+//! Worker claim -> missing-body check -> pre-begin input read & codec
 //! decode -> parent batch `begin` pass.
 //!
 //! Each pass executes strictly in the worker parent before any frame is sent to

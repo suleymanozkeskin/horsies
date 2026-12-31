@@ -26,6 +26,7 @@ use crate::worker::executor::protocol::{
     TaskInputText,
 };
 use perennial_core_durable::host::returned_output::{code_of_fault, output_refused_message};
+use perennial_core_durable::host::running_body::body_time::HostWait;
 use perennial_core_durable::host::running_body::end_path::BlockingLatch;
 use perennial_core_durable::host::{with_async_attempt, with_blocking_attempt, AppCode};
 use perennial_core_model::catalog::BuiltInCode;
@@ -401,6 +402,11 @@ pub(super) fn run_blocking_body(
 /// The async body of `task` on `input`, polled inside `span`. The body reads
 /// the calls of its attempt as `calls` ([`perennial_core_durable::host::current_attempt`]).
 ///
+/// `not_begun` is the wait of the run for the begin of its body, open from before
+/// the spawn: no thread of the runtime may be free to poll this future. It ends when
+/// the body future is there. A body that begins later, on an event loop, opens a wait
+/// of its own at its first poll.
+///
 /// Drops `input` immediately after `task.execute(&input)` builds the body
 /// future so the plain input buffer is not retained across `.await` points.
 pub(super) fn async_body_in(
@@ -408,11 +414,13 @@ pub(super) fn async_body_in(
     input: Vec<u8>,
     span: tracing::Span,
     calls: AttemptHandle,
+    not_begun: HostWait,
 ) -> CatchPanic<Instrumented<impl Future<Output = RawTaskResult> + Send>> {
     CatchPanic::new(
         with_async_attempt(calls, async move {
             let fut = task.execute(&input);
             drop(input);
+            drop(not_begun);
             fut.await
         })
         .instrument(span),
@@ -432,12 +440,14 @@ pub(super) fn kind_mismatch_end(task_name: &str, seat: &str) -> RunEnd {
 }
 
 #[cfg(test)]
-mod async_input_lifetime_tests {
+mod async_body_in_tests {
     use std::pin::Pin;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::{Context, Poll, Waker};
+    use std::time::Duration;
 
     use super::*;
+    use perennial_core_durable::host::running_body::body_time::{BodyTimeLimit, LimitStep};
     use perennial_core_model::core::task::fn_trait::AsyncTaskFn;
     use perennial_core_model::model_test_support::allocator::held_bytes_of_this_thread;
     use perennial_core_operations::client_calls::attempt::{
@@ -463,6 +473,54 @@ mod async_input_lifetime_tests {
         }
     }
 
+    /// A body that its host cannot begin for `held`, for example because another body
+    /// holds the interpreter of the host.
+    struct HeldTask {
+        held: Duration,
+    }
+
+    impl AsyncTaskFn for HeldTask {
+        fn execute(
+            &self,
+            _args: &[u8],
+        ) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+            std::thread::sleep(self.held);
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// The wait begins before the spawn, so the time in which no thread could begin
+    /// the body does not count: the limit moves, and the body has its whole timeout.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_body_that_no_thread_could_begin_in_time_has_its_whole_timeout() {
+        const TIMEOUT: Duration = Duration::from_millis(100);
+        let signal = perennial_core_durable::host::RunCancelSignal::new();
+        let mut limit = BodyTimeLimit::new(signal.clone(), TIMEOUT, tokio::time::Instant::now());
+        let not_begun = signal.waits_for_its_host();
+        let task: Arc<dyn AsyncTaskFn> = Arc::new(HeldTask { held: TIMEOUT * 5 });
+        let attempt = AttemptHandle::relayed(RelayLink::new(Arc::new(NoCalls)));
+        let body = tokio::spawn(async_body_in(
+            task,
+            Vec::new(),
+            tracing::Span::none(),
+            attempt,
+            not_begun,
+        ));
+        let handed_over = std::time::Instant::now();
+        let mut moves = 0_u32;
+        while let LimitStep::Moves { left } = limit.next().await {
+            assert!(left <= TIMEOUT, "{left:?}");
+            moves += 1;
+        }
+        assert!(moves > 0, "the timeout was due while the body was held");
+        assert!(
+            handed_over.elapsed() >= TIMEOUT * 6,
+            "{:?}",
+            handed_over.elapsed()
+        );
+        body.abort();
+    }
+
     /// Exact-count test: `async_body_in` frees the multi-KiB `input`
     /// buffer before yielding at its first `.await`.
     #[test]
@@ -473,7 +531,13 @@ mod async_input_lifetime_tests {
         });
         let input = vec![b'x'; 262_144];
         let attempt = AttemptHandle::relayed(RelayLink::new(Arc::new(NoCalls)));
-        let mut fut = Box::pin(async_body_in(task, input, tracing::Span::none(), attempt));
+        let mut fut = Box::pin(async_body_in(
+            task,
+            input,
+            tracing::Span::none(),
+            attempt,
+            perennial_core_durable::host::RunCancelSignal::new().waits_for_its_host(),
+        ));
 
         let held_before = held_bytes_of_this_thread();
         let waker = Waker::noop();

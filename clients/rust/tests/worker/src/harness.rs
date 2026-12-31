@@ -1,4 +1,4 @@
-//! One E2E worker test harness: a fresh PostgreSQL database, a v0.9 producer
+//! One E2E worker test harness: a fresh PostgreSQL database, a producer
 //! [`Client`], a marker directory, and spawned worker/scheduler processes of
 //! `perennial-test-worker` (running `Client::serve()` + core child processes).
 
@@ -54,7 +54,7 @@ pub struct Suite {
 impl Suite {
     /// Creates a fresh database, producer client, and marker directory.
     ///
-    /// Note: in v0.9, `Client::serve()` installs the schema automatically on an
+    /// Note: `Client::serve()` installs the schema automatically on an
     /// empty database when the first worker or scheduler starts.
     pub async fn start(binary: &str, instance: Instance) -> Suite {
         let db = TestDatabase::create().await;
