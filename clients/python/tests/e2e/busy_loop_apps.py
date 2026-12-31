@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import pathlib
 import time
 from datetime import timedelta
@@ -48,14 +49,32 @@ async def spin(
 async def hold_the_loop(
     attempt: perennial.AsyncAttempt, marker: str
 ) -> perennial.TaskResult[None]:
-    """Writes the file `marker`, and then holds the loop."""
-    pathlib.Path(marker).touch()
+    """Writes the number of its process to the file `marker`, and then holds the loop."""
+    pathlib.Path(marker).write_text(str(os.getpid()), encoding='utf-8')
     _hold_the_loop(HOLD_SECONDS)
     return perennial.Ok(None)
 
 
+SHORT_TIMEOUT: Final[timedelta] = timedelta(seconds=1)
+SHORT_GRACE: Final[timedelta] = timedelta(milliseconds=500)
+
+
+@perennial.task(
+    'short',
+    execution=perennial.Execution.SHARED,
+    timeout=SHORT_TIMEOUT,
+    cancel_grace=SHORT_GRACE,
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(1),
+)
+async def short(
+    attempt: perennial.AsyncAttempt, number: int
+) -> perennial.TaskResult[int]:
+    return perennial.Ok(number)
+
+
 DEFINITIONS: Final[perennial.Definitions] = perennial.Definitions(
-    tasks=(spin, hold_the_loop)
+    tasks=(spin, hold_the_loop, short)
 )
 
 

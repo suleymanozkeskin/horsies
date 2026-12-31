@@ -25,7 +25,7 @@ bun add perennial-engine
 npm install perennial-engine
 ```
 
-Then pin the minor line in `package.json`: `"perennial-engine": "~0.9.0"`. A minor release can break your code. See [Versions and Breaking Changes](/perennial/operations/versions-and-breaking-changes/).
+Then pin the minor line in `package.json`: `"perennial-engine": "~0.10.0"`. A minor release can break your code. See [Versions and Breaking Changes](/perennial/operations/versions-and-breaking-changes/).
 
 The package is an ES module. Set `"type": "module"` in the `package.json` of the project. Importing `perennial` starts no thread and opens no database connection.
 

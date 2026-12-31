@@ -1,4 +1,4 @@
-//! The feed sequencer loop: the stall clock, the kinds of the moved events,
+//! The feed sequencer loop: the plan of its passes, the kinds of the moved events,
 //! the position of a pass, and the loop on a database with its telemetry.
 
 use std::sync::Arc;
@@ -9,11 +9,10 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::feed_sequencer::{count_heads, FeedSequencerLoop, PassPlan, StallClock};
+use super::feed_sequencer::{count_heads, parts_of_a_pass, FeedSequencerLoop, PassPlan};
 use crate::worker::telemetry::WorkerTelemetry;
 use crate::worker_test_support::telemetry::WatchedTelemetry;
 use perennial_core_model::catalog::{WorkflowEventKind, WorkflowOrigin};
-use perennial_core_model::core::defaults::FEED_WHOLE_TABLE_INTERVAL_SECS;
 use perennial_core_model::core::task::TaskRunOrigin;
 use perennial_core_model::events::feed_codes::FeedEventKind;
 use perennial_core_store::broker::core_rows::StatementLog;
@@ -21,7 +20,6 @@ use perennial_core_store::broker::owed_notices::NoticePump;
 use perennial_core_store::broker::pools::{
     open_pools_with_held_pump_for_test_url, session_core_pool_for_test_url,
 };
-use perennial_core_store::feed::health::{PendingGroups, PendingSnapshot};
 use perennial_core_store::feed::packed::PackedEvent;
 use perennial_core_store::feed::sequencer::{
     sequence_once, GroupsLeft, SequenceBatch, SequenceScope, SequencerOutcome,
@@ -33,56 +31,6 @@ use perennial_core_store::test_support::LogCapture;
 use perennial_core_telemetry::telemetry::catalog::MetricId;
 use perennial_core_telemetry::telemetry::labels::{RunFamily, SignalOutcome};
 use perennial_core_telemetry::telemetry::registry::SampleValue;
-
-fn pending(oldest: Option<i64>) -> PendingSnapshot {
-    PendingSnapshot {
-        groups: match oldest {
-            Some(_) => PendingGroups::Exactly(1),
-            None => PendingGroups::Exactly(0),
-        },
-        oldest_pending_xact_id: oldest,
-        next_xact_id: 1_000,
-        open_xact_ids: Vec::new(),
-    }
-}
-
-#[test]
-fn the_stall_time_grows_while_the_oldest_group_waits_and_resets_when_it_moves_or_none_waits() {
-    let start = Instant::now();
-    let mut clock = StallClock::start(pending(Some(10)), start);
-
-    assert_eq!(
-        clock.read(pending(Some(10)), start + Duration::from_secs(1)),
-        Duration::from_secs(1)
-    );
-    assert_eq!(
-        clock.read(pending(Some(10)), start + Duration::from_secs(3)),
-        Duration::from_secs(3)
-    );
-    // The oldest group moved and a newer one waits: not stalled.
-    assert_eq!(
-        clock.read(pending(Some(12)), start + Duration::from_secs(4)),
-        Duration::ZERO
-    );
-    assert_eq!(
-        clock.read(pending(Some(12)), start + Duration::from_secs(6)),
-        Duration::from_secs(2)
-    );
-    // Nothing waits.
-    assert_eq!(
-        clock.read(pending(None), start + Duration::from_secs(7)),
-        Duration::ZERO
-    );
-    // A group that appears after an empty read starts a new wait.
-    assert_eq!(
-        clock.read(pending(Some(20)), start + Duration::from_secs(8)),
-        Duration::ZERO
-    );
-    assert_eq!(
-        clock.read(pending(Some(20)), start + Duration::from_secs(9)),
-        Duration::from_secs(1)
-    );
-}
 
 fn event_with(kind: FeedEventKind, data: Vec<u8>, reason: Option<&str>) -> PackedEvent {
     PackedEvent {
@@ -368,6 +316,8 @@ fn times_run(capture: &LogCapture, statement: &str) -> usize {
 
 /// The statement of one look at the pending groups.
 const LOOK: &str = "feed_health_read_pending";
+/// The statement of one summary of the new pages.
+const SUMMARISE: &str = "feed_sequencer_summarise_pages";
 /// The statement of one sequencer transaction.
 const SEQUENCE: &str = "feed_sequencer_sequence";
 
@@ -409,6 +359,7 @@ async fn an_idle_loop_only_looks_after_its_first_pass_and_a_group_without_a_poke
         })
         .await;
         assert_eq!(times_run(&capture, SEQUENCE), 1);
+        assert_eq!(times_run(&capture, SUMMARISE), 0, "nothing moved");
 
         write_group(
             &observer,
@@ -429,39 +380,75 @@ async fn an_idle_loop_only_looks_after_its_first_pass_and_a_group_without_a_poke
         })
         .await;
         assert_eq!(times_run(&capture, SEQUENCE), 2);
+        assert_eq!(times_run(&capture, SUMMARISE), 1, "one turn moved groups");
         stop.cancel();
     };
     tokio::join!(turns, watched);
 }
 
 #[test]
-fn a_plan_looks_at_the_whole_table_first_and_again_after_its_interval() {
-    let start = Instant::now();
-    let interval = Duration::from_secs(FEED_WHOLE_TABLE_INTERVAL_SECS);
-    let first = PassPlan::first(start);
-    assert_eq!(first.scope(start), SequenceScope::WholeTable);
-    let next = first.after_a_commit(SequenceScope::WholeTable, start);
-    assert_eq!(next.scope(start), SequenceScope::FromTheLastPass);
-    let later = next.after_a_commit(SequenceScope::FromTheLastPass, start + interval / 2);
-    assert_eq!(
-        later.scope(start + interval),
-        SequenceScope::WholeTable,
-        "a pass from the last place does not move the time of the next whole look"
-    );
+fn a_look_at_the_whole_table_is_made_once_by_the_loop_that_has_its_claim() {
+    let owed = PassPlan {
+        scope: SequenceScope::WholeTable,
+        ..PassPlan::FIRST
+    };
+    let moved = |left| SequencerOutcome::Moved {
+        groups: 1,
+        last_position: 1,
+        left,
+    };
+    let scope_after = |outcome| owed.after(outcome).scope;
+    for made in [
+        moved(GroupsLeft::None),
+        moved(GroupsLeft::AfterItsPlace),
+        SequencerOutcome::NothingPending,
+        SequencerOutcome::CounterRowMissing,
+    ] {
+        assert_eq!(
+            scope_after(made),
+            SequenceScope::FromTheLastPass,
+            "{made:?}"
+        );
+    }
+    for not_made in [
+        moved(GroupsLeft::WithIdsOfAnotherServer),
+        SequencerOutcome::AnotherSequencerRuns,
+    ] {
+        assert_eq!(
+            scope_after(not_made),
+            SequenceScope::WholeTable,
+            "{not_made:?}"
+        );
+    }
 }
 
 #[test]
-fn a_plan_halves_its_batch_after_a_failure_and_doubles_it_after_a_commit() {
-    let start = Instant::now();
-    let failed = PassPlan::first(start).after_a_failure(SequenceScope::WholeTable, start);
-    assert_eq!(failed.batch(), SequenceBatch::DESIGN.halved());
+fn a_plan_halves_its_batch_after_a_failure_and_doubles_it_after_a_pass_that_ended() {
+    let owed = PassPlan {
+        scope: SequenceScope::WholeTable,
+        ..PassPlan::FIRST
+    };
+    let failed = owed.after_a_failure();
+    assert_eq!(failed.batch, SequenceBatch::DESIGN.halved());
     assert_eq!(
-        failed.scope(start),
+        failed.scope,
         SequenceScope::FromTheLastPass,
-        "a failed whole look waits for its next time"
+        "a failed look at the whole table does not hold the other passes back"
     );
-    let ended = failed.after_a_commit(SequenceScope::FromTheLastPass, start);
-    assert_eq!(ended.batch(), SequenceBatch::DESIGN);
+    let ended = failed.after(SequencerOutcome::NothingPending);
+    assert_eq!(ended, PassPlan::FIRST);
+}
+
+#[test]
+fn the_parts_of_a_pass_hold_each_of_its_positions_once() {
+    let parts = |groups, last| parts_of_a_pass(groups, last).collect::<Vec<_>>();
+    assert_eq!(parts(0, 7), []);
+    assert_eq!(parts(3, 7), [(3, 7)]);
+    assert_eq!(parts(10_000, 10_500), [(10_000, 10_500)]);
+    assert_eq!(
+        parts(25_000, 30_000),
+        [(10_000, 15_000), (10_000, 25_000), (5_000, 30_000)]
+    );
 }
 
 /// Without telemetry nobody takes the counts of a pass, so the loop does not

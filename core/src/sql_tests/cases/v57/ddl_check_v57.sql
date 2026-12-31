@@ -3592,8 +3592,8 @@ SELECT ddl_case('L', 'L16 feed group: one event over maximum packed size (1,024-
     l_group(1, 8, 1024, 1025));
 SELECT ddl_case('L', 'L16 feed group: no column kinds (packed bytea = B replaces parallel arrays)', 'REFUSE undefined_column:kinds',
     $q$INSERT INTO perennial_feed_pending (kinds) VALUES ('{1}')$q$);
-SELECT ddl_case('L', 'L16 feed counter: the first row', 'ACCEPT', $q$INSERT INTO perennial_feed_counter VALUES (1, 1, 0, '{}') ON CONFLICT ((true)) DO NOTHING$q$);
-SELECT ddl_case('L', 'L16 feed counter: a second row', 'REFUSE perennial_feed_counter_one_row', $q$INSERT INTO perennial_feed_counter VALUES (1, 1, 0, '{}')$q$);
+SELECT ddl_case('L', 'L16 feed counter: the first row', 'ACCEPT', $q$INSERT INTO perennial_feed_counter VALUES (1, 1, 0, '{}', '-infinity') ON CONFLICT ((true)) DO NOTHING$q$);
+SELECT ddl_case('L', 'L16 feed counter: a second row', 'REFUSE perennial_feed_counter_one_row', $q$INSERT INTO perennial_feed_counter VALUES (1, 1, 0, '{}', '-infinity')$q$);
 SELECT ddl_case('L', 'L16 feed counter: dropped_below above next_position', 'REFUSE perennial_feed_counter_positions',
     $q$UPDATE perennial_feed_counter SET dropped_below = 5, next_position = 4$q$);
 SELECT ddl_case('L', 'L16 feed counter: next_position 0', 'REFUSE perennial_feed_counter_positions',
@@ -4313,7 +4313,7 @@ SELECT ddl_width('feed group: one event, a task run sent (packed bytea; = B)', '
 SELECT ddl_case('W', 'w107 feed group: ten events (task runs ended in one end batch, packed bytea)', 'ACCEPT',
     $q$INSERT INTO perennial_feed_pending (xact_id, seq, event_count, events) VALUES (pg_current_xact_id()::text::bigint, 2, 10, (SELECT string_agg(perennial_feed_event(2::smallint, uuidv7(), NULL, 1::smallint, 1::smallint, 0::bigint, now(), NULL, NULL), ''::bytea) FROM generate_series(1, 10)))$q$);
 SELECT ddl_width('feed group: ten events, task runs ended (packed bytea; = B)', 'perennial_feed_pending');
-SELECT ddl_case('W', 'w108 feed counter: the one row', 'ACCEPT', $q$INSERT INTO perennial_feed_counter VALUES (1, 1, 0, '{}')$q$);
+SELECT ddl_case('W', 'w108 feed counter: the one row', 'ACCEPT', $q$INSERT INTO perennial_feed_counter VALUES (1, 1, 0, '{}', '-infinity')$q$);
 SELECT ddl_case('W', 'w109 feed group: one event, sequenced (packed bytea)', 'ACCEPT',
     $q$INSERT INTO perennial_feed_events (position, xact_id, sequenced_at, event_count, events) VALUES (1, 100, now(), 1, perennial_feed_event(1::smallint, uuidv7(), NULL, 1::smallint, 1::smallint, 1::bigint, now(), NULL, NULL))$q$);
 SELECT ddl_width('feed event group: one event, sequenced (position, sequenced_at, packed bytea; = B)', 'perennial_feed_events');

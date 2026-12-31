@@ -668,7 +668,7 @@ No labels: one series.
 
 ### perennial.feed.sequencer.stalled_for
 
-Time since the oldest pending feed group last changed while groups wait to be sequenced; 0 when none waits or the oldest one moved at the last read.
+Time that a feed group has waited to be sequenced at least, as the reads of this worker saw it; 0 when none waits.
 
 | Item | Value |
 | ---- | ----- |
