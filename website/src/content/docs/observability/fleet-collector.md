@@ -20,13 +20,13 @@ Alert on a backlog and on a queue that no worker serves. Chart the size of the f
 
 Mount the web UI in a site, as in [Web UI Mount](/perennial/monitoring/web-ui-mount/). The route is `<mount>/metrics`. A site that mounts the UI at `/ops` serves the fleet metrics at `/ops/metrics`.
 
-The route is a read route. A guard in front of the UI guards the route too. A UI with commands off serves it:
+The route is a read route, so the `access` of the mount decides about it too: a rule must give the scraper `VIEW`, and an open mount must list the host name that the scraper uses. A UI with commands off serves it:
 
 | Client | Form |
 |--------|------|
-| Python | `app.ops.web_ui(allow_commands=False)` |
-| TypeScript | `app.ops.webUi({ allowCommands: false })` |
-| Rust | `app.ops().web_ui(false)` |
+| Python | `app.ops.web_ui(access=..., allow_commands=False)` |
+| TypeScript | `app.ops.webUi({ access, allowCommands: false })` |
+| Rust | `app.ops().web_ui(access, false)` |
 
 The program below is Python. `fleet_metrics.py` reads the route of an app with no worker, through an in-process ASGI transport. It uses `tasks.py` of the [Overview](/perennial/observability/overview/):
 
@@ -37,7 +37,7 @@ import os
 from typing import cast
 
 import httpx
-from perennial import AsyncPerennial, Database, Err, Ok
+from perennial import AsyncPerennial, Database, Err, Ok, WebAccess
 from starlette.types import ASGIApp
 
 from tasks import DEFINITIONS
@@ -59,7 +59,8 @@ async def main() -> None:
             raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
-        web_ui = cast(ASGIApp, app.ops.web_ui(allow_commands=False))
+        access = WebAccess.open_to_every_caller(hosts=["ops.example"])
+        web_ui = cast(ASGIApp, app.ops.web_ui(access=access, allow_commands=False))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web_ui), base_url="http://ops.example") as client:
             response = await client.get("/metrics")
             print(response.status_code, response.headers["content-type"])
@@ -96,7 +97,7 @@ perennial_queue_tasks{queue="default",execution="SHARED_ASYNC",status="WAITING"}
 ```
 
 - The route answers the content type `text/plain; version=0.0.4; charset=utf-8`. There is no OpenMetrics negotiation.
-- The route has no authentication of its own. Bind and guard the site as for any read route of the web UI.
+- The route has no other check than the `access` of the mount. See [Web UI Mount](/perennial/monitoring/web-ui-mount/#who-reaches-the-web-ui).
 - The worker metrics are not on this route. Each worker serves its own. See [Metrics](/perennial/observability/metrics/).
 
 ## When the Collector Reads

@@ -3364,6 +3364,15 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "a-web-ui-refuses-a-host-that-it-does-not-serve"
+file = "core/src/web/handler.rs"
+find = "        if !self.hosts.serves(request.host.as_deref()) {"
+replace = "        if false {"
+command = 'cargo test -p perennial-core --features web --lib -- web::tests::the_handler_tests_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "a-succeeded-step-has-its-value-in-the-store"
 file = "core/store/baseline/0002_row_rules.sql"
 find = "(state <> 4 OR envelope IS NOT NULL OR outcome_signal_seq IS NOT NULL OR (kind IN (1, 2, 3) AND task_run_id IS NOT NULL) OR kind IN (15, 17) OR (kind = 5 AND segment IS NOT NULL)) IS NOT FALSE"

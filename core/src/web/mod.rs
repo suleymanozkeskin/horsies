@@ -28,6 +28,7 @@ mod run_history;
 mod run_parts;
 mod schedule_fires;
 mod schema;
+mod served_hosts;
 mod spa;
 mod started_by;
 mod step_timing;
@@ -50,6 +51,7 @@ pub use handler::{
 /// The HTTP types of the handler's request and response parts, from the
 /// `http` crate: no web framework's own type.
 pub use http::{HeaderName, HeaderValue, Method, StatusCode};
+pub use served_hosts::{HostName, ServedHosts, ServedHostsRefused};
 pub use spa::{WebUiConfig, ASSETS_MISSING_DETAIL};
 pub use trace_link::{
     TraceLink, TraceLinkRefusal, TraceLinkTemplate, MAX_TRACE_LINK_TEMPLATE_BYTES,

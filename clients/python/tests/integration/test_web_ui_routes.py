@@ -98,7 +98,7 @@ class Web:
             'path': root + path,
             'raw_path': (root + path).encode('ascii'),
             'query_string': query.encode('ascii'),
-            'headers': [(b'content-type', b'application/json'), *(headers or [])],
+            'headers': [(b'host', b'localhost'), (b'content-type', b'application/json'), *(headers or [])],
             'root_path': root,
         }
         await self._asgi(scope, receive, send)
@@ -139,7 +139,7 @@ async def _web(
 ) -> tuple[perennial.AsyncPerennial, Web]:
     created = perennial.AsyncPerennial.create(DEFS, database=perennial.Database(url=db_url), give_up_after=give_up_after)
     assert isinstance(created, perennial.Ok), created
-    return created.value, Web(created.value.ops.web_ui(allow_commands=allow_commands))
+    return created.value, Web(created.value.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=allow_commands))
 
 
 async def _open(db_url: str) -> perennial.TestRuntime:
@@ -457,7 +457,7 @@ async def test_the_event_stream_answers_the_current_position_and_then_the_events
 ) -> None:
     async with await _open(db_url) as rt:
         app, _ = await _web(db_url, allow_commands=False)
-        asgi = app.ops.web_ui(allow_commands=False)
+        asgi = app.ops.web_ui(access=perennial.WebAccess.open_to_every_caller(hosts=['localhost']), allow_commands=False)
         async with app:
 
             async def stream(query: str) -> str:
@@ -479,7 +479,7 @@ async def test_the_event_stream_answers_the_current_position_and_then_the_events
 
                 scope = {
                     'type': 'http', 'method': 'GET', 'path': '/api/events', 'raw_path': b'/api/events',
-                    'query_string': query.encode('ascii'), 'headers': [], 'root_path': '',
+                    'query_string': query.encode('ascii'), 'headers': [(b'host', b'localhost')], 'root_path': '',
                 }
                 await asgi(scope, receive, send)  # pyright: ignore[reportArgumentType]  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
                 assert status == 200, status

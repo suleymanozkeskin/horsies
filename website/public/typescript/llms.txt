@@ -95,7 +95,7 @@ The npm package ships one skill folder named `perennial`.
 ### Monitoring
 - Health Reads -- Read the state of a run, a page of runs, a queue, the workers and the health checks of the cluster, the database time and the live check, and handle the Found and NOT_READ outcome of each read. -> /perennial/typescript/monitoring/health-reads/
 - Monitoring Queries -- Read runs, workflow state, published values, queues, run limits and the event feed with the reads of the app, and change a run or a queue with the operator commands cancel, pause, resume, unblock, fail, requestEnd and moveToVersion. -> /perennial/typescript/monitoring/monitoring-queries/
-- Web UI Mount -- Serve the monitoring web UI of an app from your own HTTP server with app.ops.webUi, decide in the host who may view and who may act, and call a command route. -> /perennial/typescript/monitoring/web-ui-mount/
+- Web UI Mount -- Serve the monitoring web UI of an app from your own HTTP server with app.ops.webUi, name who may view and who may command, and call a command route. -> /perennial/typescript/monitoring/web-ui-mount/
 - Event Handlers -- React to the lifecycle events of runs, workflows, child processes and schedules with a feed reader - register a durable reader, read events in order, save the position, and match each event kind. -> /perennial/typescript/monitoring/event-handlers/
 ### Observability
 - Telemetry Setup -- Turn on the Prometheus metrics endpoint, JSON logs and OTLP trace export of a TypeScript worker with the telemetry field of Perennial.create, scrape the endpoint, and read the refusal of a port that is not a TCP port. -> /perennial/typescript/observability/tracing-setup/

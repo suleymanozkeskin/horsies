@@ -11,7 +11,7 @@ use uuid::Uuid;
 use super::db_tests::{get, handler_on, send_plain_task, BOTH};
 use super::feed_stream::StreamLimits;
 use super::{AccessGrant, Bytes, Method, RequestParts, StatusCode, Verdict, WebHandler};
-use super::{Actions, WebHandlerConfig, WebUiConfig};
+use super::{Actions, ServedHosts, WebHandlerConfig, WebUiConfig};
 use crate::client::operation_tests::wire_sends_test_support::client_on;
 use perennial_core_model::events::feed_codes::FeedEventKind;
 use perennial_core_store::broker::core_rows::StatementLog;
@@ -34,6 +34,7 @@ fn handler_with_limits(url: &str, limits: StreamLimits) -> WebHandler {
     WebHandler::with_stream_limits(
         std::sync::Arc::new(client_on(url)),
         WebHandlerConfig {
+            hosts: ServedHosts::Every,
             actions: Actions::Enabled,
             ui: WebUiConfig::default(),
             client_version: "test".to_owned(),
@@ -55,6 +56,7 @@ async fn get_text(handler: &WebHandler, path: &str) -> (StatusCode, String, Stri
         raw_query: query,
         intent_header: None,
         content_type: None,
+        host: None,
         body: Bytes::new(),
         base_path: String::new(),
     };
@@ -86,6 +88,7 @@ async fn post_drain(
         raw_query: None,
         intent_header: intent.then(|| super::INTENT_VALUE.to_owned()),
         content_type: Some("application/json".to_owned()),
+        host: None,
         body: Bytes::from(body.to_owned()),
         base_path: String::new(),
     };

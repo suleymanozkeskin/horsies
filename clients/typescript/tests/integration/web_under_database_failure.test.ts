@@ -14,6 +14,7 @@ import {
   h,
   implement,
   ok,
+  WebAccess,
 } from "../../perennial/src/index.ts";
 import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
 import { assertOk } from "../support/outcomes.ts";
@@ -136,7 +137,7 @@ describe("web UI under database failure", () => {
       const decoder = new TextDecoder();
 
       try {
-        const webUi = rt.app.ops.webUi({ allowCommands: true });
+        const webUi = rt.app.ops.webUi({ access: WebAccess.checkedBy(async () => "VIEW_AND_COMMAND"), allowCommands: true });
 
         for (const route of READ_ROUTES) {
           const okResp = await webUi.handle({

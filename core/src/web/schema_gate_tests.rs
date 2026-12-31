@@ -9,8 +9,8 @@ use super::db_tests::{post, ACTION_ROUTES, BOTH};
 use super::refusal_answer::{answer_of_panic, api_error_of_kind, DefectSite};
 use super::schema::{SchemaState, SchemaStatus};
 use super::{
-    AccessGrant, Actions, Bytes, Method, RequestParts, StatusCode, Verdict, WebHandler,
-    WebHandlerConfig, WebUiConfig,
+    AccessGrant, Actions, Bytes, Method, RequestParts, ServedHosts, StatusCode, Verdict,
+    WebHandler, WebHandlerConfig, WebUiConfig,
 };
 use crate::client::operation_tests::wire_sends_test_support::client_on;
 use perennial_core_model::catalog::{DeployCode, InvalidCallCode, TransientCode};
@@ -31,6 +31,7 @@ fn handler_on(url: &str) -> WebHandler {
     WebHandler::new(
         Arc::new(client_on(url)),
         WebHandlerConfig {
+            hosts: ServedHosts::Every,
             actions: Actions::Enabled,
             ui: WebUiConfig::default(),
             client_version: "test".to_owned(),
@@ -53,6 +54,7 @@ async fn get_as(
         raw_query: None,
         intent_header: None,
         content_type: None,
+        host: None,
         body: Bytes::new(),
         base_path: String::new(),
     };

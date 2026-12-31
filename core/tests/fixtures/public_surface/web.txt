@@ -5,6 +5,7 @@ use Actions
 use Bytes
 use HeaderName
 use HeaderValue
+use HostName
 use INTENT_HEADER
 use INTENT_VALUE
 use MAX_REQUEST_BODY_BYTES
@@ -14,6 +15,8 @@ use Method
 use RequestParts
 use ResponseParts
 use RouteAccess
+use ServedHosts
+use ServedHostsRefused
 use StatusCode
 use TRACE_ID_PLACEHOLDER
 use TraceLink
