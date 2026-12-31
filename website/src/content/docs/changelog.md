@@ -239,6 +239,18 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **A function and a statement of Perennial name `pg_catalog` for each built-in
+  that another schema can take over.** 126 functions run with the search path of
+  the writer. The statements that Perennial sends behind a transaction pooler,
+  where it sets no search path, and those in the caller's own transaction, run
+  with the search path of their connection. PostgreSQL takes a function or an
+  operator of another schema of that path when its argument types fit better, for
+  example `cardinality(integer[])` before `pg_catalog.cardinality(anyarray)`. So a
+  role that may create objects in a schema of the search path could run its own
+  code as the writer. PostgreSQL 15 and later give no such right on the schema
+  `public` by default. Each such call now names `pg_catalog`, or a cast or
+  `OPERATOR(pg_catalog.<@)` gives it the form of `pg_catalog`. 0.9.0 has this
+  fault. No result changes.
 - **Rust and TypeScript: a stop signal to every process of a worker no longer ends
   its running tasks.** systemd sends `SIGTERM` to every process of a unit by
   default (`KillMode=control-group`), and Heroku does it too. The child processes
