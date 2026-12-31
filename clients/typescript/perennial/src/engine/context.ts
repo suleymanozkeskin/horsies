@@ -410,6 +410,8 @@ interface SignalSentInternal extends SignalSent {
 
 interface SignalAwaitingReplyInternal<R> extends SignalAwaitingReply<R> {
   readonly _signalSeq: bigint;
+  /** The class id of the receiver: `app.waitReply` names the receiver with it. */
+  readonly _retentionClassId: number;
   readonly _dedupDigest: string;
   readonly _retention?: RetentionInternal | undefined;
   readonly _replySchema?: Schema<R> | undefined;
@@ -826,15 +828,19 @@ function makeEndRequested(
   );
 }
 
+/** The receiver and the identity of a signal in the answer of a context call. */
+type SentSignalOfAnswer = Extract<CtxSignalAns, { readonly kind: "accepted" }>["sent"];
+
 function makeSignalSentOrAwaiting<R>(
   run: WorkflowRunId,
   delivery: SignalDelivery,
   buffered: number | null,
   signalSeq: bigint,
-  dedupDigest: string,
-  retention: RetentionInternal,
+  { receiver, dedupDigest }: SentSignalOfAnswer,
   replySchema: Schema<R> | undefined,
 ): SignalSent | SignalAwaitingReply<R> {
+  const retention = decodeCtxRetention(receiver.retention);
+
   if (replySchema !== undefined) {
     const awaiting: SignalAwaitingReplyInternal<R> = {
       [brand]: "SignalAwaitingReply",
@@ -842,6 +848,7 @@ function makeSignalSentOrAwaiting<R>(
       delivery,
       ...(delivery === "BUFFERED" && buffered !== null ? { buffered } : {}),
       _signalSeq: signalSeq,
+      _retentionClassId: receiver.retentionClassId,
       _dedupDigest: dedupDigest,
       _retention: retention,
       _replySchema: replySchema,
@@ -2975,8 +2982,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       delivery,
       buffered,
       inner.signalSeq,
-      typedAns.sent.dedupDigest,
-      decodeCtxRetention(typedAns.sent.receiver.retention),
+      typedAns.sent,
       replySchema,
     );
   }
@@ -3099,7 +3105,6 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     }
 
     const wfId = makeWorkflowRunIdFromUuid(typedAns.workflowRunId);
-    const ret = decodeCtxRetention(typedAns.sent.receiver.retention);
 
     if (typedAns.kind === "started_with_signal") {
       const sent = makeSignalSentOrAwaiting(
@@ -3107,8 +3112,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         typedAns.delivery,
         typedAns.buffered,
         typedAns.signalSeq,
-        typedAns.sent.dedupDigest,
-        ret,
+        typedAns.sent,
         sigDef._replySchema,
       );
 
@@ -3126,8 +3130,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       delivery,
       buffered,
       inner.signalSeq,
-      typedAns.sent.dedupDigest,
-      ret,
+      typedAns.sent,
       sigDef._replySchema,
     );
 
