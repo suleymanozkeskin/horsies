@@ -258,7 +258,7 @@ no_retry: ended on the first error | attempts: 1
 | `...PROCESS_LOSS_CODES` | An attempt that was lost with its process and that did not cause the loss. See [When a Worker Is Lost](#when-a-worker-is-lost). |
 | `...TIMEOUT_CODES` | An attempt that ran longer than its `timeout`: `TASK_TIMEOUT` and `TASK_STUCK`. |
 
-A body on a shared seat that does not stop after its timeout ends with `TASK_STUCK`, not with `TASK_TIMEOUT`. So a policy with `on: ["TASK_TIMEOUT"]` alone does not retry it. Write `on: [...TIMEOUT_CODES]` to retry after every timeout. The retry of a stuck attempt runs in an isolated child process. A worker with no `isolated` group starts one for it, in the place of one shared seat.
+A body on a shared seat that does not stop after its timeout ends with `TASK_STUCK`, not with `TASK_TIMEOUT`. So a policy with `on: ["TASK_TIMEOUT"]` alone does not retry it. Write `on: [...TIMEOUT_CODES]` to retry after every timeout. The retry of a stuck attempt runs in an isolated child process, and with the default `suspectedTasks` each later attempt of the task runs alone too, not only the retry. A worker with no `isolated` group starts one for it, in the place of one shared seat.
 
 A body that returned does not run again after a timeout code. When the work of Perennial after the return stops, the attempt ends with `TASK_STUCK_AFTER_RETURN`. A policy retries it only when `on` names `"TASK_STUCK_AFTER_RETURN"`. Name it only for a body that can run twice: its effects already happened once.
 

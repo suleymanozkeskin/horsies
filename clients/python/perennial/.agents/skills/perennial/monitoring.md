@@ -97,7 +97,7 @@ def run_text(summary: RunSummary) -> str:
 
 ## Event feed
 
-The feed is a sequenced, durable stream of events (task run sent and ended, workflow run started, ended, state changed, quarantined, signals, step records, schedule fire refusals, child process incidents).
+The feed is a sequenced, durable stream of events (task run sent and ended, workflow run started, ended, state changed, quarantined, signals, step records, schedule fire refusals, child process incidents, task placement changes: `TaskPlacementChangedEvent`). A `match` over every event needs each case.
 A registered reader keeps its unread events for `max_lag` (at least 1 minute). The position that you pass as `acknowledge_to` acknowledges every event up to it. Retention may drop every event up to `acknowledge_to`: pass only the position of the last event that you processed.
 The first read uses the `position` that `register` gives (`ReaderRegistered` or `ReaderAlreadyRegistered`). A first read with `acknowledge_to=` set to `app.feed.current_position()` skips every unread event.
 `app.feed.unregister(name)` removes a reader. After `MaybeReaderRegistered` or `MaybeAcknowledged`, make the same call again.
@@ -199,11 +199,12 @@ def serve_web(app: AsyncPerennial) -> None:
     uvicorn.run(app.ops.web_ui(access=access, allow_commands=False), host='127.0.0.1', port=8080)
 ```
 
-- Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages take `size=` and `after=`. The JSON writes a run id as `to_text()` does (`tr_...`, `wr_...`), and a path takes that text or the UUID.
+- Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages take `size=` and `after=`. A page gives `has_more` and `next_cursor`: pass `next_cursor` as `after=`, and read on until `has_more` is `false`. A page of `/api/tasks` with `task_name` or `origin` looks at 10,000 runs at most, so it can hold fewer entries than `size`, or none, and still have a next page. The JSON writes a run id as `to_text()` does (`tr_...`, `wr_...`), and a path takes that text or the UUID.
 - A command (pause, resume, cancel, unblock, queue pause) is a `POST` that carries the header `x-perennial-intent: action`. Without it the request is refused before any command runs.
 - `access` is required. `WebAccess.checked_by(rule)`: `rule` is `async (WebAccessRequest) -> WebAccessLevel` and gives `NO_ACCESS`, `VIEW` or `VIEW_AND_COMMAND` for each read and command, from `request.headers` (lower-case names). `WebAccess.open_to_every_caller(hosts=[...])`: each caller that reaches the server, under these host names with no port; another host gets 421. Use it only for a server that checks its callers itself or that only trusted callers reach.
 - A rule must read a credential (a cookie, a token). A rule that gives `VIEW` without one is an open door and must check `request.headers['host']`. A rule has no time limit of its own: set a request timeout in the server.
 - A command needs `allow_commands=True` and the level `VIEW_AND_COMMAND`.
+- `style_sheet_url=` is a path of your site, or an `http` or `https` URL whose host has only letters, digits, `.` and `-` (a name or an IPv4 address), with a port or none and no user name. A text that is empty, has a space at its start or end, a control character or a `\`, and every other URL, is a `PerennialDefect` at `web_ui(...)`. The page loads styles, fonts and pictures only from its own origin and from the origin of that URL, and scripts only from its own origin. A frame on another origin is refused; a frame on the same origin works.
 
 ## Telemetry
 

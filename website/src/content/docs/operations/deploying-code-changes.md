@@ -17,7 +17,7 @@ Open runs hold data that the old code wrote: task inputs, durable-function recor
 | Check the definitions (CI) | `perennial check <module:app>` | `perennial check ./setup.ts` | `<binary> check` |
 | Check against the database | `perennial check <module:app> --live` | `perennial check ./setup.ts --live` | `<binary> check --live` |
 | The live check as a call | `app.ops.check_live()` | `app.ops.checkLive()` | `app.ops().check_live()` |
-| Declare a patch | `Patch("name")` | `Patch("name")` | `Patch::new("name")` |
+| Declare a patch | `Patch("name")`, listed in `patches=` | `Patch("name")`, listed in `patches` | `Patch::new("name")`, listed with `.patch(PATCH)` |
 | Branch on a patch | `await ctx.patch_applies(patch)`; in a `def` body `ctx.patch_applies(patch)` | `await ctx.patchApplies(patch)` | `ctx.patch_applies(patch).await` |
 | Move an open run to another version | `app.move_to_version(run, version=, reason=)` | `app.moveToVersion(run, { version, reason })` | `app.move_to_version(&run, version, reason)` |
 | Replay the open runs | `app.ops.replay_test(max_runs=)` | `app.ops.replayTest({ maxRuns })` | `app.ops().replay_test(max_runs)` |
@@ -144,7 +144,7 @@ A durable function or a graph names its `version` (1 to 32,767). A start runs th
 
 1. Add the new code as a new version, and keep the old version declared in `Definitions` until its open runs end. `perennial check --live` reports `VERSION_WITH_OPEN_RUNS_REMOVED` when an open run's version is missing.
 2. Start new runs on the new version.
-3. For a change that is safe inside one version, declare a `Patch("name")` and branch on `ctx.patch_applies(patch)`: it is true in a run that first asks for the patch on the new build, and false in a run whose record already goes past that first call. The first call decides the answer for the run, until a new segment: each later call gives the same answer and records nothing. For a second change, declare a second patch.
+3. For a change that is safe inside one version, declare a `Patch("name")`, list it in `patches=` of the durable function (TypeScript: `patches`, Rust: `.patch(PATCH)`), and branch on `await ctx.patch_applies(patch)`. A patch that the function does not list is the problem `PATCH_NOT_DECLARED`, and `perennial check` exits with 8. The call is true in a run that first asks for the patch on the new build, and false in a run whose record already goes past that first call. The first call decides the answer for the run, until a new segment: each later call gives the same answer and records nothing. For a second change, declare a second patch.
 4. `await app.move_to_version(run, version=, reason=)` moves an open durable-function run to another registered version. The next wake-up of the run replays on that version. A quarantined run has no wake-up until you unblock it: move it first, then call `app.unblock(run, quarantine=, reason=)`. `await app.ops.replay_test(max_runs=)` replays the open durable-function runs (active or paused) on this build, with no side effects, and reports the runs that this build cannot replay. It runs no step, and it does not test graph runs. It also reports a run whose next inline or database step has no body in this build.
 
 ## A Rolling Deploy

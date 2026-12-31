@@ -1,6 +1,6 @@
 -- Perennial baseline bookkeeping helper functions that reference tables created in 0001_schema.sql.
 --
--- Installed after 0001_schema.sql and 0002_row_rules.sql as part of the baseline, migration version 1.
+-- Installed after 0001_schema.sql and 0002_row_rules.sql as part of the baseline, migration version 2.
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Post-commit owed notices (UNLOGGED outbox and overflow created in 0001_schema.sql)

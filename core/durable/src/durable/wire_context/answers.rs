@@ -23,8 +23,8 @@ use crate::durable::recorded_calls::{
     RecordedStartWithSignalRefusal, ReplayedRunState,
 };
 use crate::durable::wire_context::members::{
-    name_text_of, AbsenceWire, KnownRunLocationWire, KnownSentSignalWire, LongText, NameText,
-    RunEndKindWire, SignalDeliveryWire, StepOutcomeWire,
+    name_text_of, AbsenceWire, KnownSentSignalWire, LongText, NameText, RunEndKindWire,
+    SignalDeliveryWire, StepOutcomeWire,
 };
 use crate::durable::wire_context::request_members::StepDatumWire;
 use crate::durable::wire_context::scalars::{
@@ -473,13 +473,7 @@ impl RecordedSignalWire {
         match signal {
             RecordedSignal::Accepted { answer, sent } => Self::Accepted {
                 answer: answer.into(),
-                sent: KnownSentSignalWire {
-                    receiver: KnownRunLocationWire {
-                        workflow_run_id: sent.receiver.workflow_run_id,
-                        retention,
-                    },
-                    dedup_digest: sent.dedup_digest,
-                },
+                sent: KnownSentSignalWire::of(sent, retention),
             },
             RecordedSignal::Refused(refusal) => Self::Refused {
                 refusal: refusal.into(),
@@ -601,13 +595,7 @@ impl RecordedSignalOrStartWire {
                 delivery: delivery.into(),
                 buffered: Unsigned32(buffered),
                 limit: limit.into(),
-                sent: KnownSentSignalWire {
-                    receiver: KnownRunLocationWire {
-                        workflow_run_id: sent.receiver.workflow_run_id,
-                        retention,
-                    },
-                    dedup_digest: sent.dedup_digest,
-                },
+                sent: KnownSentSignalWire::of(sent, retention),
             },
             RecordedSignalOrStart::SignaledOpenRun {
                 workflow_run_id,
@@ -616,13 +604,7 @@ impl RecordedSignalOrStartWire {
             } => Self::SignaledOpenRun {
                 workflow_run_id,
                 answer: answer.into(),
-                sent: KnownSentSignalWire {
-                    receiver: KnownRunLocationWire {
-                        workflow_run_id: sent.receiver.workflow_run_id,
-                        retention,
-                    },
-                    dedup_digest: sent.dedup_digest,
-                },
+                sent: KnownSentSignalWire::of(sent, retention),
             },
             RecordedSignalOrStart::Refused(refusal) => Self::Refused {
                 refusal: SignalOrStartRefusalWire::of(refusal),
