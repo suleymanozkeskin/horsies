@@ -2585,6 +2585,42 @@
       ]
     },
     {
+      "name": "code_BuiltInCode_ATTEMPT_LOST_AFTER_BODY_RETURNED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "ATTEMPT_LOST_AFTER_BODY_RETURNED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
       "name": "code_BuiltInCode_ATTEMPT_LOST_AT_WORKER_SHUTDOWN",
       "wire": [
         "FeedNotice",
@@ -2597,6 +2633,42 @@
             [
               "BuiltIn",
               "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_ATTEMPT_LOST_BEFORE_BODY_START",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "ATTEMPT_LOST_BEFORE_BODY_START"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_ATTEMPT_LOST_CLIENT_DEFECT",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "ATTEMPT_LOST_CLIENT_DEFECT"
             ]
           ]
         ]
@@ -2885,6 +2957,24 @@
             [
               "BuiltIn",
               "RESULT_DOES_NOT_READ_BACK"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_RESULT_ENCODE_RAISED",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "RESULT_ENCODE_RAISED"
             ]
           ]
         ]

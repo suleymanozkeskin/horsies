@@ -319,6 +319,29 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **Breaking: `UNHANDLED_EXCEPTION` names only an exception of the body.** The clients
+  gave it also when the client, and not the body, ended the attempt. Each such cause has
+  its own new built-in code now, a new member of `BuiltInCode` in the Python, TypeScript
+  and Rust clients:
+  - `ATTEMPT_LOST_BEFORE_BODY_START`: no body ran, because the runtime of the client
+    process was ending or the run could not be handed to the body;
+  - `ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED`: the child process ended while the body ran,
+    so the body may have run in part;
+  - `ATTEMPT_LOST_AFTER_BODY_RETURNED`: the body returned, and its result was lost;
+  - `RESULT_ENCODE_RAISED`: the body returned, and the encode of its value raised;
+  - `ATTEMPT_LOST_CLIENT_DEFECT`: a defect of the client or its bridge, for example an
+    answer of a shape that the bridge cannot read, or a body end that claims a code of
+    the core.
+
+  Two behaviour changes follow. **`PROCESS_LOSS_CODES` now holds
+  `ATTEMPT_LOST_BEFORE_BODY_START` and `ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED`**, so a
+  policy with that set retries an attempt lost before its body started and an attempt
+  lost as its child process ended. **`Retry.on(UNHANDLED_EXCEPTION)` no longer retries
+  the causes of the client and of the engine**: a policy names their codes itself. In a
+  Python or TypeScript database step, a lost connection now loses the transaction, and
+  the step runs again, as in Rust; it ended `UNHANDLED_EXCEPTION` when the body did not
+  catch the error of the loss. A match over every member of `BuiltInCode` needs the new
+  cases.
 - **Breaking: the end of a child process that ends itself is read by its exit code.** A
   run alone in a fresh child ended `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, blamed, for every
   death of the child. Now:
