@@ -6,7 +6,6 @@
 //! no subject and no cause. This hook prints the defect with its subject and
 //! cause, and chains the hook that was there before for every other panic.
 
-use std::io::Write;
 use std::panic::PanicHookInfo;
 use std::sync::Once;
 
@@ -50,7 +49,7 @@ pub(crate) fn defect_panic_text(
 
 fn print_defect_of(info: &PanicHookInfo<'_>, defect: &PerennialDefect) {
     let text = defect_panic_text(defect, info.location());
-    let _write_refused = writeln!(std::io::stderr(), "{text}");
+    let _write_refused = crate::line_output::write_line(&mut std::io::stderr(), text);
 }
 
 #[cfg(test)]

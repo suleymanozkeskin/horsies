@@ -25,7 +25,6 @@
 //!   the stopped core refuses ends the child with exit code 80: the child
 //!   holds a run then, and the worker takes the crashed-child path.
 
-use std::io::Write;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -36,6 +35,7 @@ use perennial_core::host::default_child_runtime_shape;
 use perennial_core::process_runtime::{
     process_runtime, shape_process_runtime, ProcessRuntime, RuntimeShape, ShapeOutcome, ThreadStart,
 };
+use perennial_core::telemetry::logs::write_line;
 use tokio::sync::watch;
 
 use perennial_core::host::{HostCoreState, HostCoreStop};
@@ -279,10 +279,9 @@ pub fn refused_call_line(report: &PanicReport) -> String {
 /// log forwarder may be the task that panicked), then the child exits with
 /// code 80 and runs no exit handler.
 fn end_task_child_at_refused_call(report: &PanicReport) -> ! {
-    let _write_failure_ignored = writeln!(
-        std::io::stderr(),
-        "perennial: {}",
-        refused_call_line(report)
+    let _write_failure_ignored = write_line(
+        &mut std::io::stderr(),
+        format!("perennial: {}", refused_call_line(report)),
     );
     child_process_exit().end(CORE_STOPPED_EXIT_CODE)
 }
@@ -319,11 +318,12 @@ pub fn stop_after_background_panic(report: PanicReport) {
 /// The stderr line of the stop of the core of process `pid`, written at
 /// once: the log forwarder may be the task that panicked.
 fn write_stop_line(pid: u32, report: &PanicReport) {
-    let _write_failure_ignored = writeln!(
-        std::io::stderr(),
-        "perennial: the core stopped in process {pid}: panic in {}: {}",
-        report.subject,
-        report.cause
+    let _write_failure_ignored = write_line(
+        &mut std::io::stderr(),
+        format!(
+            "perennial: the core stopped in process {pid}: panic in {}: {}",
+            report.subject, report.cause
+        ),
     );
 }
 

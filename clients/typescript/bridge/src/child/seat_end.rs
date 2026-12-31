@@ -18,10 +18,9 @@
 //! held; the core's one blame rule for a lost child applies. There is no
 //! second blame rule for seats.
 
-use std::io::Write;
-
 use napi_derive::napi;
 use perennial_core::frame_protocol::ChildExitCode;
+use perennial_core::telemetry::logs::write_line;
 
 use crate::child::exit::child_process_exit;
 
@@ -48,7 +47,7 @@ fn seat_setup_refused_line(cause: &str) -> String {
 /// immediate exit. Does not return.
 fn end_child_with(line: &str, code: ChildExitCode) -> ! {
     // A closed stderr loses the line; the process ends with its code either way.
-    let _written = writeln!(std::io::stderr(), "{line}");
+    let _written = write_line(&mut std::io::stderr(), line.to_owned());
     child_process_exit().end(code.code())
 }
 
