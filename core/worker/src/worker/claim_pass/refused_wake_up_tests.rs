@@ -30,6 +30,7 @@ use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_store::broker::claims::ClaimWakeUpsRequest;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::terminalization::LostWorkCause;
+use perennial_core_store::test_support::registries::registration_of;
 
 const WORKFLOW: &str = "dur.refused";
 
@@ -87,7 +88,7 @@ async fn one_round(
             match release_unheld_wake_ups(
                 &h.pool,
                 StatementLog::Off,
-                h.ids.worker_id,
+                registration_of(&h.pool, h.ids.worker_id).await,
                 held,
                 LostWorkCause::NotHeldByWorker,
             )

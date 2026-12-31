@@ -142,6 +142,7 @@ export default defineConfig({
 							label: 'Configuration',
 							items: [
 								{ label: 'Remote PostgreSQL', slug: 'configuration/remote-postgres' },
+								{ label: 'Database TLS and Rights', slug: 'configuration/database-tls-and-rights' },
 								{ label: 'Retention Config', slug: 'configuration/retention-config' },
 							],
 						},

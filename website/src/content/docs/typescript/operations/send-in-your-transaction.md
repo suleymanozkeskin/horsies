@@ -135,6 +135,8 @@ export const app = created.value;
 
 `app.inTransaction` takes one connection of your driver, for example a client of `await pool.connect()`. It does not take a `Pool`: a pool runs each statement on a connection of its choice, so the statements would not be in one transaction. A `Pool` of `pg` is a `PerennialDefect`.
 
+The connection must have no open transaction. Do not send `BEGIN` before the call: put those statements in the body. A connection with an open transaction is a `PerennialDefect`, the body does not run, and your transaction stays open. A `pg` client reports its transaction status. For a driver that reports none, each call first asks the server, which is two more round trips.
+
 ## The Outcome of the Transaction
 
 | Outcome | Meaning |
@@ -257,7 +259,7 @@ Each name has the same order of words: `Tx` or `Outbox` or `Held`, then `Keyed`,
 
 ## Isolation Level
 
-The calls run in your transaction, so they take its isolation level. Begin it at READ COMMITTED, the default of PostgreSQL. Perennial sets the level of its own transactions itself.
+The calls run in your transaction, so they take its isolation level. Perennial sends a `BEGIN` that names no level, so the transaction takes the default level of the session. Keep that default at READ COMMITTED, the default of PostgreSQL. Perennial sets the level of its own transactions itself.
 
 At REPEATABLE READ or SERIALIZABLE, PostgreSQL can refuse a call with the SQLSTATE `40001`, when another transaction changed a row that the call needs. The call then answers that your transaction failed. Roll back and run the whole transaction again.
 

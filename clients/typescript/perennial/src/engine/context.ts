@@ -134,7 +134,7 @@ import {
 } from "./ids.ts";
 import { startByFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
 import { PerennialDefect, makeInvalidCall, makeRunAlreadyEnded, requireKeyOfReplay } from "./results.ts";
-import { AMONG_KEYS, CANCEL_TASK_KEYS, CANCEL_WORKFLOW_KEYS, CHILD_KEYS, COMMAND_KEYS, FAIL_KEYS, INLINE_STEP_KEYS, KEYED_SEND_KEYS, KEYED_START_KEYS, MOVE_VERSION_KEYS, REQUEST_END_KEYS, SEND_KEYS, SIGNAL_KEYS, SIGNAL_OR_START_KEYS, START_CHILD_KEYS, START_KEYS, STEP_ITEM_KEYS, STEP_KEYS, UNBLOCK_KEYS, WAIT_ALL_KEYS, WAIT_MEMBER_KEYS, requireKnownOptions, unknownOption } from "./option_keys.ts";
+import { AMONG_KEYS, CANCEL_TASK_KEYS, CANCEL_WORKFLOW_KEYS, CHILD_KEYS, COMMAND_KEYS, FAIL_KEYS, INLINE_STEP_KEYS, KEYED_SEND_KEYS, KEYED_START_KEYS, MOVE_VERSION_KEYS, REQUEST_END_KEYS, SEND_KEYS, SIGNAL_KEYS, SIGNAL_OR_START_KEYS, START_CHILD_KEYS, START_KEYS, STEP_ITEM_KEYS, STEP_KEYS, UNBLOCK_KEYS, WAIT_ALL_KEYS, WAIT_MEMBER_KEYS, unknownOption } from "./option_keys.ts";
 import {
   decodeEncodedError,
   decodeEncodedValue,
@@ -345,9 +345,9 @@ export class UnreadableRecordSignal extends Error {
 }
 
 /** The ledger of one wake-up of a durable body: the failed outcomes of its calls, and what ended the wake-up before the body
- * did: a record of the run that did not read, or a call that this library refused before the core got it (a step input that
- * does not fit its schema). Both are an `Error`, so a `catch` of the body takes them; the first one here is the end of the
- * wake-up, whatever the body does then. */
+ * did: a record of the run that did not read, or a call that this library refused before the core got it (an unknown
+ * option, a step input that does not fit its schema). Both are an `Error`, so a `catch` of the body takes them; the first
+ * one here is the end of the wake-up, whatever the body does then. */
 export class DurableLedger extends OutcomeLedger {
   #endedBy: UnreadableRecordSignal | PerennialDefect | undefined;
 
@@ -2171,6 +2171,16 @@ export interface WorkflowContextWithLedger extends WorkflowContext {
   readonly ledger: DurableLedger;
 }
 
+/** Why the encoder of a request refused an argument. The caller names the call, so a defect of a shared encoder gives only
+ * its cause when its subject is a call too. */
+function refusedArgumentText(thrown: unknown): string {
+  if (thrown instanceof DurationNotWholeMicroseconds) {
+    return `${thrown.code}: ${thrown.message}`;
+  }
+
+  return thrown instanceof PerennialDefect && thrown.subject.startsWith("ctx") ? thrown.cause : readThrown(thrown).message;
+}
+
 class DurableWorkflowContext implements WorkflowContextWithLedger {
   readonly ledger: DurableLedger = new DurableLedger();
   readonly #native: NativeCoreDurableContext;
@@ -2203,17 +2213,46 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     }
   }
 
+  /** The defect of a call that this library refuses itself. It is the end of the wake-up, also when the body catches it. */
+  #refused(subject: string, cause: string): PerennialDefect {
+    const refused = new PerennialDefect(subject, cause);
+
+    this.ledger.keepEnd(refused);
+
+    return refused;
+  }
+
+  /** The check of the options of a call that has no refusal outcome: an unknown key ends the wake-up. */
+  #requireKnownOptions(subject: string, options: object | undefined, known: Readonly<Record<string, true>>): void {
+    const unknown = unknownOption(options, known);
+
+    if (unknown !== undefined) {
+      throw this.#refused(subject, `${unknown.code}: ${unknown.message}`);
+    }
+  }
+
+  /** The request of a call that has no refusal outcome. An argument that `encode` refuses ends the wake-up, and the defect
+   * names the call `subject`. */
+  #request<T>(subject: string, encode: () => T): T {
+    try {
+      return encode();
+    } catch (thrown) {
+      // A part of the request ended the wake-up itself, with the name of the call.
+      if (thrown === this.ledger.endedBy) {
+        throw thrown;
+      }
+
+      throw this.#refused(subject, refusedArgumentText(thrown));
+    }
+  }
+
   /** The wire bytes of a value of a call that has no refusal. A value that does not fit its schema ends the wake-up. */
   #encodedOrEnd(encoded: SchemaResult<Uint8Array>, subject: string, what: string): Uint8Array {
     if (encoded.ok) {
       return encoded.value;
     }
 
-    const refused = new PerennialDefect(subject, `${what} cannot be encoded: ${encoded.error.message}`);
-
-    this.ledger.keepEnd(refused);
-
-    throw refused;
+    throw this.#refused(subject, `${what} cannot be encoded: ${encoded.error.message}`);
   }
 
   /** The value of a step input or a carried input for its request. For a value above the largest stored value the core
@@ -2257,7 +2296,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     if (!reply.answered) {
       handleUnanswered(reply.meta, callName, false);
 
-      throw new PerennialDefect(`ctx.${callName}`, "the core gave no answer");
+      throw this.#refused(`ctx.${callName}`, "the core gave no answer");
     }
 
     return decode(reply.meta, reply.values);
@@ -2320,7 +2359,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     );
 
     if (typeof failure !== "object" || failure === null) {
-      throw new PerennialDefect("ctx.startChild", `the refusal ${refused.errorCode} of a child start gives no outcome`);
+      throw this.#refused("ctx.startChild", `the refusal ${refused.errorCode} of a child start gives no outcome`);
     }
 
     return failure;
@@ -2338,13 +2377,13 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options?: StepOptions<I, O, E> & CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<StepOutcome<O, E>> {
-    requireKnownOptions("ctx.runStep", options, STEP_KEYS);
+    this.#requireKnownOptions("ctx.runStep", options, STEP_KEYS);
 
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     const plainInput = this.#carriedOrEnd(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
-    const call = encodeCtxRunStep({
+    const call = this.#request("ctx.runStep", () => encodeCtxRunStep({
       taskName: def.name,
       plainInput,
       queueOverride: null,
@@ -2353,7 +2392,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       endHooks: encodeEndHooks(options?.endHooks),
       deadline: encodeStepDeadline(options?.startBy),
       among: namesOf(options?.among),
-    });
+    }));
 
     const ans = await this.#dispatch(call, decodeCtxRunStepAnswer, "SEND");
 
@@ -2372,13 +2411,13 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options?: StepOptions<I, O, E> & CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<Pending<StepOutcome<O, E>>> {
-    requireKnownOptions("ctx.startStep", options, STEP_KEYS);
+    this.#requireKnownOptions("ctx.startStep", options, STEP_KEYS);
 
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     const plainInput = this.#carriedOrEnd(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
-    const call = encodeCtxStartStep({
+    const call = this.#request("ctx.startStep", () => encodeCtxStartStep({
       taskName: def.name,
       plainInput,
       queueOverride: null,
@@ -2387,7 +2426,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       endHooks: encodeEndHooks(options?.endHooks),
       deadline: encodeStepDeadline(options?.startBy),
       among: namesOf(options?.among),
-    });
+    }));
 
     const ans = await this.#dispatch(call, decodeCtxStartStepAnswer, "SEND");
 
@@ -2404,20 +2443,20 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     items: readonly StepItem<I, O, E>[],
     options?: CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<readonly Pending<StepOutcome<O, E>>[]> {
-    requireKnownOptions("ctx.startSteps", options, AMONG_KEYS);
-    items.forEach((item) => requireKnownOptions("ctx.startSteps", item, STEP_ITEM_KEYS));
+    this.#requireKnownOptions("ctx.startSteps", options, AMONG_KEYS);
+    items.forEach((item) => this.#requireKnownOptions("ctx.startSteps", item, STEP_ITEM_KEYS));
 
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
 
     // Every item is encoded before the first call: one that does not encode is a defect that starts no step.
-    const encoded = items.map((item, index) => ({
+    const encoded = this.#request("ctx.startSteps", () => items.map((item, index) => ({
       plainInput: this.#carriedOrEnd(encodeSchemaBytes(def._signature.input, item.input), "ctx.startSteps", `the input of item ${index}`),
       priorityOverride: item.priority ?? null,
       limitKey: this.#limitKeyOrEnd(def._runLimit, item.input, `ctx.startSteps, item ${index}`),
       endHooks: encodeEndHooks(item.endHooks),
       deadline: encodeStepDeadline(item.startBy),
-    }));
+    })));
 
     const pending: Pending<StepOutcome<O, E>>[] = [];
     let start = 0;
@@ -2426,12 +2465,12 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     do {
       const end = start + BATCH_ITEM_MAXIMUM;
 
-      const call = encodeCtxStartSteps({
+      const call = this.#request("ctx.startSteps", () => encodeCtxStartSteps({
         taskName: def.name,
         items: encoded.slice(start, end),
         itemsAfter: Math.max(0, encoded.length - end),
         among: namesOf(options?.among),
-      });
+      }));
 
       for (const ans of await this.#dispatch(call, decodeCtxStartStepsAnswer, "SEND")) {
         pending.push(
@@ -2455,13 +2494,13 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options?: { readonly endHooks?: StepOptions<I, O, E>["endHooks"] } & CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<StepOutcome<O, E>> {
-    requireKnownOptions("ctx.runInlineStep", options, INLINE_STEP_KEYS);
+    this.#requireKnownOptions("ctx.runInlineStep", options, INLINE_STEP_KEYS);
 
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     const plainInput = this.#carriedOrEnd(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
-    const call = encodeCtxRunInlineStep({
+    const call = this.#request("ctx.runInlineStep", () => encodeCtxRunInlineStep({
       taskName: def.name,
       plainInput,
       config: {
@@ -2470,7 +2509,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       },
       endHooks: encodeEndHooks(options?.endHooks),
       among: namesOf(options?.among),
-    });
+    }));
 
     const ans = await this.#dispatch(call, decodeCtxRunInlineStepAnswer, "SEND");
 
@@ -2489,13 +2528,13 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options?: { readonly endHooks?: StepOptions<I, O, E>["endHooks"] } & CandidateOptions<DatabaseStepTaskDefinition<I, O, E>>,
   ): Promise<StepOutcome<O, E>> {
-    requireKnownOptions("ctx.runDatabaseStep", options, INLINE_STEP_KEYS);
+    this.#requireKnownOptions("ctx.runDatabaseStep", options, INLINE_STEP_KEYS);
 
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as DatabaseStepTaskDefinitionInternal<I, O, E>;
     const plainInput = this.#carriedOrEnd(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
-    const call = encodeCtxRunDatabaseStep({
+    const call = this.#request("ctx.runDatabaseStep", () => encodeCtxRunDatabaseStep({
       taskName: def.name,
       plainInput,
       config: {
@@ -2504,7 +2543,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       },
       endHooks: encodeEndHooks(options?.endHooks),
       among: namesOf(options?.among),
-    });
+    }));
 
     const ans = await this.#dispatch(call, decodeCtxRunDatabaseStepAnswer, "SEND");
 
@@ -2537,13 +2576,13 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       readonly endHooks?: readonly EndHook<never>[] | undefined;
     } & CandidateOptions<AnyWorkflowDefinition>,
   ): Promise<unknown> {
-    requireKnownOptions("ctx.runChild", options, CHILD_KEYS);
+    this.#requireKnownOptions("ctx.runChild", options, CHILD_KEYS);
 
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     const plainInput = this.#carriedOrEnd(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
-    const call = encodeCtxRunChild({
+    const call = this.#request("ctx.runChild", () => encodeCtxRunChild({
       workflowName: def.name,
       version: def.version,
       plainInput,
@@ -2556,7 +2595,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
           ? { kind: "after_due", duration: durationToMicros(options.deadline, "deadline") }
           : { kind: "of_version" },
       among: namesOf(options?.among),
-    });
+    }));
 
     const ans = await this.#dispatch(call, decodeCtxRunChildAnswer, "START");
 
@@ -2592,13 +2631,13 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       readonly endHooks?: readonly EndHook<never>[] | undefined;
     } & CandidateOptions<AnyWorkflowDefinition>,
   ): Promise<ChildPending<unknown, unknown>> {
-    requireKnownOptions("ctx.startChild", options, START_CHILD_KEYS);
+    this.#requireKnownOptions("ctx.startChild", options, START_CHILD_KEYS);
 
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     const plainInput = this.#carriedOrEnd(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
-    const call = encodeCtxStartChild({
+    const call = this.#request("ctx.startChild", () => encodeCtxStartChild({
       workflowName: def.name,
       version: def.version,
       plainInput,
@@ -2611,13 +2650,13 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
           ? { kind: "after_due", duration: durationToMicros(options.deadline, "deadline") }
           : { kind: "of_version" },
       among: namesOf(options.among),
-    });
+    }));
 
     const ans = await this.#dispatch(call, decodeCtxStartChildAnswer, "START");
     const childId = ans.childWorkflowRunId;
 
     if (childId === null) {
-      throw new PerennialDefect("ctx.startChild", "core fact missing: the child handle names no child workflow run id");
+      throw this.#refused("ctx.startChild", "core fact missing: the child handle names no child workflow run id");
     }
 
     const run = workflow.ref(makeWorkflowRunIdFromUuid(childId));
@@ -3172,7 +3211,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       case "not_published":
       case "task_published":
       case "workflow_published":
-        throw new PerennialDefect("ctx.state", `unexpected state read answer kind ${typedAns.kind}`);
+        throw this.#refused("ctx.state", `unexpected state read answer kind ${typedAns.kind}`);
     }
   }
 
@@ -3280,7 +3319,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         return this.#notRead(this.#readRefusal(typedAns.refusal, "PUBLISHED", isWf), "ctx.published");
       case "task_state":
       case "workflow_state":
-        throw new PerennialDefect("ctx.published", `unexpected published read answer kind ${typedAns.kind}`);
+        throw this.#refused("ctx.published", `unexpected published read answer kind ${typedAns.kind}`);
     }
   }
 
@@ -3294,7 +3333,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     const dispatched = await this.#dispatchChecked(call, decodeCtxPublishAnswer, "PUBLISH");
 
     if (!dispatched.answered) {
-      throw new PerennialDefect("ctx.publish", `${dispatched.invalid.code}: ${dispatched.invalid.detail}`);
+      throw this.#refused("ctx.publish", `${dispatched.invalid.code}: ${dispatched.invalid.detail}`);
     }
   }
 
@@ -3306,12 +3345,12 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     const rec = received as unknown as SignalReceivedInternal<string, unknown, R>;
 
     if (rec._replySchema === undefined) {
-      throw new PerennialDefect("ctx.reply", "signal does not declare a reply schema");
+      throw this.#refused("ctx.reply", "signal does not declare a reply schema");
     }
 
     const plainValue = this.#encodedOrEnd(encodeSchemaBytes(rec._replySchema, value), "ctx.reply", "the reply value");
 
-    const call = encodeCtxReply({
+    const call = this.#request("ctx.reply", () => encodeCtxReply({
       received: {
         signalSeq: rec._signalSeq,
         payload: rec._rawPayload,
@@ -3320,7 +3359,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         dedupDigest: rec._dedupDigest,
       },
       plainValue,
-    });
+    }));
 
     // The core answers nothing: a second reply to one signal quarantines the run, which the core records.
     await this.#dispatch(call, decodeCtxReplyAnswer, "REPLY");
@@ -3332,7 +3371,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     member: WaitMember<A>,
     options: { readonly until: Duration | Date | Instant; readonly unfinished?: Unfinished | undefined },
   ): Promise<A | TimeReached> {
-    requireKnownOptions("ctx.wait", options, WAIT_MEMBER_KEYS);
+    this.#requireKnownOptions("ctx.wait", options, WAIT_MEMBER_KEYS);
 
     const members = [member];
     const ans = await this.#waitFirstAt(members, options);
@@ -3349,11 +3388,11 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   async #waitFirstAt(members: readonly WaitMember<unknown>[], options: WaitFirstOptions): Promise<CtxWaitFirstAns> {
     const unfinished = options.unfinished ?? DEFAULT_UNFINISHED;
 
-    const call = encodeCtxWaitFirst({
+    const call = this.#request("ctx.wait", () => encodeCtxWaitFirst({
       members: members.map(encodeWaitFirstMember),
       until: { kind: "bound", target: encodeWaitUntil(options.until) },
       others: unfinished,
-    });
+    }));
 
     const ans = await this.#dispatch(call, decodeCtxWaitFirstAnswer, "WAIT");
 
@@ -3375,7 +3414,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     members: M & TwoOrMoreMembers<M>,
     options: WaitFirstOptions,
   ): Promise<FirstOf<M> | TimeReached> {
-    requireKnownOptions("ctx.waitFirst", options, WAIT_MEMBER_KEYS);
+    this.#requireKnownOptions("ctx.waitFirst", options, WAIT_MEMBER_KEYS);
 
     // The order of the keys is the order of the positions that the engine records.
     const names = Object.keys(members);
@@ -3386,17 +3425,17 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     // `{ __proto__: member }` sets the prototype: the member is not among the keys.
     if (prototype !== Object.prototype && prototype !== null) {
-      throw new PerennialDefect("ctx.waitFirst", "the members of waitFirst are not a plain object; `__proto__` is no member name");
+      throw this.#refused("ctx.waitFirst", "the members of waitFirst are not a plain object; `__proto__` is no member name");
     }
 
     if (names.length < NAMED_MEMBER_MINIMUM || names.length > NAMED_MEMBER_MAXIMUM) {
-      throw new PerennialDefect("ctx.waitFirst", `waitFirst takes ${NAMED_MEMBER_MINIMUM} to ${NAMED_MEMBER_MAXIMUM} named members, not ${names.length}; one member is \`wait\`, a longer list is \`waitFirstList\``);
+      throw this.#refused("ctx.waitFirst", `waitFirst takes ${NAMED_MEMBER_MINIMUM} to ${NAMED_MEMBER_MAXIMUM} named members, not ${names.length}; one member is \`wait\`, a longer list is \`waitFirstList\``);
     }
 
     const misnamed = names.find((name) => !isMemberName(name));
 
     if (misnamed !== undefined) {
-      throw new PerennialDefect("ctx.waitFirst", `${JSON.stringify(misnamed)} is no member name: a name is an identifier, not _ alone and not __proto__`);
+      throw this.#refused("ctx.waitFirst", `${JSON.stringify(misnamed)} is no member name: a name is an identifier, not _ alone and not __proto__`);
     }
 
     const ans = await this.#waitFirstAt(listed, options);
@@ -3408,7 +3447,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     const name = names[ans.member];
 
     if (name === undefined) {
-      throw new PerennialDefect("ctx.waitFirst", `member index ${ans.member} out of bounds`);
+      throw this.#refused("ctx.waitFirst", `member index ${ans.member} out of bounds`);
     }
 
     const first = makeOutcome("FIRST", { member: name, answer: this.#firstAnswer(ans, listed) }, undefined, "ctx.waitFirst");
@@ -3418,10 +3457,10 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   }
 
   async waitFirstList<A>(members: readonly WaitMember<A>[], options: WaitFirstOptions): Promise<FirstOfList<A> | TimeReached> {
-    requireKnownOptions("ctx.waitFirstList", options, WAIT_MEMBER_KEYS);
+    this.#requireKnownOptions("ctx.waitFirstList", options, WAIT_MEMBER_KEYS);
 
     if (members.length === 0) {
-      throw new PerennialDefect("ctx.waitFirstList", "waitFirstList takes 1 to 10,000 members, and the list is empty");
+      throw this.#refused("ctx.waitFirstList", "waitFirstList takes 1 to 10,000 members, and the list is empty");
     }
 
     const ans = await this.#waitFirstAt(members, options);
@@ -3431,7 +3470,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     }
 
     if (members[ans.member] === undefined) {
-      throw new PerennialDefect("ctx.waitFirstList", `member index ${ans.member} out of bounds`);
+      throw this.#refused("ctx.waitFirstList", `member index ${ans.member} out of bounds`);
     }
 
     // SAFETY: the answer decoded with the types of the member at `ans.member`, one of the `WaitMember<A>` of the list.
@@ -3491,14 +3530,14 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   ): Promise<unknown> {
     const early = options?.onSignal ?? [];
 
-    const call = encodeCtxWaitAll({
+    const call = this.#request("ctx.waitAll", () => encodeCtxWaitAll({
       members: members.map(encodeWaitAllMember),
       early: early.map(encodeWaitAllEarly),
       until:
         options?.until !== undefined
           ? { kind: "bound", target: encodeWaitUntil(options.until) }
           : { kind: "no_time_bound" },
-    });
+    }));
 
     const ans: CtxWaitAllAns = await this.#dispatch(call, decodeCtxWaitAllAnswer, "WAIT");
 
@@ -3511,7 +3550,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         const arr = early[ans.member] as unknown as SignalArrivalInternal | undefined;
 
         if (arr === undefined) {
-          throw new PerennialDefect("ctx.waitAll", `early signal index ${ans.member} out of bounds`);
+          throw this.#refused("ctx.waitAll", `early signal index ${ans.member} out of bounds`);
         }
 
         return decodeSignalReceived(arr, ans.signal, this.ledger);
@@ -3532,7 +3571,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
           const member = members[i];
 
           if (item === undefined || member === undefined) {
-            throw new PerennialDefect("ctx.waitAll", `waitAll member count mismatch at index ${i}`);
+            throw this.#refused("ctx.waitAll", `waitAll member count mismatch at index ${i}`);
           }
 
           if (item.kind === "step") {
@@ -3581,7 +3620,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       readonly onSignal?: readonly WaitMember<unknown, "SignalArrival">[] | undefined;
     },
   ): Promise<never> {
-    requireKnownOptions("ctx.waitAll", options, WAIT_ALL_KEYS);
+    this.#requireKnownOptions("ctx.waitAll", options, WAIT_ALL_KEYS);
 
     // SAFETY: the overloads above give the answer type that the wait decoder builds.
     return (await this.#runWaitAll(members, options)) as never;
@@ -3599,7 +3638,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       readonly onSignal?: readonly WaitMember<unknown, "SignalArrival">[] | undefined;
     },
   ): Promise<never> {
-    requireKnownOptions("ctx.waitAllList", options, WAIT_ALL_KEYS);
+    this.#requireKnownOptions("ctx.waitAllList", options, WAIT_ALL_KEYS);
 
     // SAFETY: the overloads above give the answer type that the wait decoder builds.
     return (await this.#runWaitAll(members, options)) as never;
@@ -3618,7 +3657,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       };
     });
 
-    const call = encodeCtxStopSteps({ handles });
+    const call = this.#request("ctx.stopSteps", () => encodeCtxStopSteps({ handles }));
     await this.#dispatch(call, decodeCtxStopStepsAnswer, "CANCEL_RUN");
 
     for (const stopped of pending) {
@@ -3628,7 +3667,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   }
 
   async sleep(until: Duration | Date | Instant): Promise<void> {
-    const call = encodeCtxSleep({ target: encodeWaitUntil(until) });
+    const call = this.#request("ctx.sleep", () => encodeCtxSleep({ target: encodeWaitUntil(until) }));
     await this.#dispatch(call, decodeCtxSleepAnswer, "WAIT");
   }
 
@@ -3683,7 +3722,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
       void (await this.#dispatchChecked(finishCall, decodeCtxRecordFinishAnswer, "START"));
 
-      throw new PerennialDefect("ctx.record", `the computed value cannot be encoded: ${encodedEncodedBytes.error.message}`);
+      throw this.#refused("ctx.record", `the computed value cannot be encoded: ${encodedEncodedBytes.error.message}`);
     }
 
     const encodedBytes = encodedEncodedBytes.value;
@@ -3723,7 +3762,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       return this.#recordRefused(makeInvalidCall("VALUE_TOO_LARGE", "START", out.errorMessage ?? "recorded value too large", "compute"));
     }
 
-    throw new PerennialDefect("ctx.record", `recorded step ended unexpectedly: ${out.kind}`);
+    throw this.#refused("ctx.record", `recorded step ended unexpectedly: ${out.kind}`);
   }
 
   #recordRefused(reason: InvalidCall): Err<InvalidCall<RecordedValueInvalid>> {
@@ -3774,7 +3813,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     this.#requireOpenWakeUp();
 
     if (def.name !== this.#workflowName) {
-      throw this.#refusedNewSegment(
+      throw this.#refused(
+        "ctx.newSegment",
         `newSegment names the workflow \`${def.name}\`; a segment continues the workflow \`${this.#workflowName}\` only`,
       );
     }
@@ -3798,19 +3838,10 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     const ans = decodeCtxNewSegmentAnswer(reply.meta, reply.values);
 
     if (ans.kind !== "new_segment") {
-      throw this.#refusedNewSegment(`the core answered with \`${ans.kind}\`, which the call does not take`);
+      throw this.#refused("ctx.newSegment", `the core answered with \`${ans.kind}\`, which the call does not take`);
     }
 
     return makeOk(makeNewSegment(ans.carry, ans.targetVersion ?? def.version));
-  }
-
-  /** The defect of a `newSegment` that makes no segment. It is the end of the wake-up. */
-  #refusedNewSegment(cause: string): PerennialDefect {
-    const refused = new PerennialDefect("ctx.newSegment", cause);
-
-    this.ledger.keepEnd(refused);
-
-    return refused;
   }
 
   origin(): Origin {
@@ -3870,7 +3901,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       case "already_in_target_state":
         return this.#outcome("ALREADY_IN_TARGET_STATE", {}, subject);
       case "version_move_recorded":
-        throw new PerennialDefect(subject, "core contract broken: a command that moves no version answered a version move");
+        throw this.#refused(subject, "core contract broken: a command that moves no version answered a version move");
     }
   }
 
@@ -3934,7 +3965,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   ): Promise<unknown> {
     if (isWorkflowRunRef(run)) {
       if (options.runningSteps === undefined) {
-        throw new PerennialDefect("ctx.cancel", "the cancel of a workflow run must name its runningSteps");
+        throw this.#refused("ctx.cancel", "the cancel of a workflow run must name its runningSteps");
       }
 
       const unknownOfRun = this.#refusedOption(options, CANCEL_WORKFLOW_KEYS, "CANCEL_RUN", "ctx.cancel");
@@ -3952,7 +3983,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     }
 
     if (options.scope === undefined) {
-      throw new PerennialDefect("ctx.cancel", "the cancel of a task run must name its scope");
+      throw this.#refused("ctx.cancel", "the cancel of a task run must name its scope");
     }
 
     const unknown = this.#refusedOption(options, CANCEL_TASK_KEYS, "CANCEL_RUN", "ctx.cancel");
