@@ -777,9 +777,10 @@ impl TestRuntime {
 async fn hold(plan: &ConnectPlan) -> Result<DatabaseGuard, TestRuntimeError> {
     hold_database(plan).await.map_err(|refusal| match refusal {
         GuardRefusal::InUse => TestRuntimeError::DatabaseInUse(refusal),
-        GuardRefusal::IsProduction | GuardRefusal::Failed { .. } => {
-            TestRuntimeError::Guard(refusal)
-        }
+        GuardRefusal::IsProduction
+        | GuardRefusal::LockNotTaken(_)
+        | GuardRefusal::StateNotRead(_)
+        | GuardRefusal::StateMalformed { .. } => TestRuntimeError::Guard(refusal),
     })
 }
 

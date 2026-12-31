@@ -128,6 +128,7 @@ from ._codes import (
     RecordedSignalInvalid as RecordedSignalInvalid,
     RecordedSignalOrStartInvalid as RecordedSignalOrStartInvalid,
     RecordedValueInvalid as RecordedValueInvalid,
+    RecordedVersionMoveDeploy as RecordedVersionMoveDeploy,
     RecordedVersionMoveInvalid as RecordedVersionMoveInvalid,
     RepeatBatchSendDeploy as RepeatBatchSendDeploy,
     RepeatBatchSendInvalid as RepeatBatchSendInvalid,

@@ -198,6 +198,21 @@ marked **Breaking** below.
   before 1,000 transactions, and does not read the groups that it has moved,
   also when no vacuum runs. On PostgreSQL 18.7, a pass that moves 100,000 groups
   of one event takes 0.4 to 0.6 s.
+- **Breaking: repeated defects of a child process slot end the worker with exit code
+  70**, as every other defect of the engine, in place of 3. No change of the deployment
+  repairs them. The deployment code `CHILD_SLOT_DEFECTS_REPEATED` is removed from the
+  Python, TypeScript and Rust clients.
+- **Breaking: `TEST_DATABASE_IN_USE` is a transient code**, in the Python, TypeScript
+  and Rust clients: `TestRuntime.create` answers `TransientError` with the retry value
+  `LATER`, in place of `InvalidCall`. The database is free when the other test runtime
+  ends. A database error of the same check answers its own cause now, for example
+  `DATABASE_PERMISSION_DENIED`, in place of `DATABASE_UNREACHABLE` for each of them.
+- **Breaking: a version move in a workflow to a version that is not registered answers
+  `DeployError` with `WORKFLOW_VERSION_NOT_REGISTERED`**, as the same call of the app
+  does, in place of `InvalidCall` with `COUNT_OUT_OF_RANGE`. The same call works once a
+  worker registers the version.
+- **Breaking: the reason `FEED_GAP` has the retry value `AFTER_CALL_CHANGE`**, in place
+  of `NEVER`: a read from `lowest_position` works.
 - **Breaking: the health check `FEED_SEQUENCER_LAG` also fails when the
   sequencer is too slow.** It fails when an event group has waited for 10
   seconds or longer. Before, it failed only when the same group stayed the oldest
@@ -237,7 +252,7 @@ marked **Breaking** below.
   `WorkerExitCode::DeploymentProblemMayClear`), in the Python, TypeScript and Rust
   clients. The deployment refused the command for a cause that can pass with no
   change of the deployment: `CHILD_START_HOOK_FAILED`,
-  `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `CHILD_SLOT_DEFECTS_REPEATED`,
+  `CHILD_BOOT_ATTEMPTS_EXHAUSTED`,
   `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`,
   `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and
   `DATABASE_SERVER_DISK_FULL`. Before, they gave 3, so a supervisor that does not
@@ -343,6 +358,12 @@ marked **Breaking** below.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- **A statement that meets a limit of the server configuration is not repeated without
+  end.** SQLSTATE 53400, for example a sort above `temp_file_limit`, answered a call
+  with a deployment code, but the engine took it as a cause that passes: a workflow run
+  met it again at each wake-up. After the crash limit the run is quarantined now, and it
+  goes on when an operator raised the limit and unblocks it. A refused `LISTEN` follows
+  its SQLSTATE in the same way.
 - **The Python encoder reads no freed value when a time zone changes the object that it
   encodes.** The `tzinfo` of a `datetime` or `time` field can run code of its own that
   replaces or removes a later attribute of the same dataclass. The process could crash or

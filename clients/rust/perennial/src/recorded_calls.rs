@@ -1163,9 +1163,8 @@ fn command_refusal_any(
                 detail: "the version does not accept a signal that the run buffers".to_owned(),
             })
         }
-        CommandRefusal::VersionNotRegistered { version } => AnyRefusal::InvalidCall(InvalidCall {
-            code: InvalidCallCode::CountOutOfRange,
-            field: "version".to_owned(),
+        CommandRefusal::VersionNotRegistered { version } => AnyRefusal::DeployError(DeployError {
+            code: DeployCode::WorkflowVersionNotRegistered,
             subject,
             detail: format!("the version {version} is not registered"),
         }),
@@ -1850,7 +1849,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_version_move_to_a_version_that_is_not_registered_is_an_invalid_call() {
+    fn a_recorded_version_move_to_a_version_that_is_not_registered_is_a_deployment_problem() {
         let reason: RecordedVersionMoveReason = from_any(command_refusal_any(
             CallName::MoveWorkflowToVersion,
             subject(),
@@ -1858,12 +1857,14 @@ mod tests {
             CommandRefusal::VersionNotRegistered { version: 3 },
         ));
         match reason {
-            RecordedVersionMoveReason::InvalidCall(invalid) => {
-                assert_eq!(invalid.code, RecordedVersionMoveInvalid::CountOutOfRange);
-                assert_eq!(invalid.field, "version");
-                assert!(invalid.detail.contains('3'), "{}", invalid.detail);
+            RecordedVersionMoveReason::DeployError(problem) => {
+                assert_eq!(
+                    problem.code,
+                    RecordedVersionMoveDeploy::WorkflowVersionNotRegistered
+                );
+                assert!(problem.detail.contains('3'), "{}", problem.detail);
             }
-            other => panic!("expected InvalidCall, got {other:?}"),
+            other => panic!("expected DeployError, got {other:?}"),
         }
     }
 

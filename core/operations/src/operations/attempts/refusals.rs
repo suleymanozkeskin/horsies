@@ -107,7 +107,6 @@ pub(super) const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::WorkerThreadCpusRefused,
     RefusalCode::ChildStartHookFailed,
     RefusalCode::ChildBootAttemptsExhausted,
-    RefusalCode::ChildSlotDefectsRepeated,
     RefusalCode::ChildBaselineOverLimit,
     RefusalCode::AppPreloadRefused,
     RefusalCode::SessionUrlKeepsNoSessionState,

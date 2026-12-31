@@ -125,10 +125,9 @@ impl RefusalOf for PoolFailure {
             PoolFailure::BootAttemptsExhausted { .. } => {
                 deploy(DeployCode::ChildBootAttemptsExhausted, &detail)
             }
-            PoolFailure::SlotDefectsRepeated { .. } => {
-                deploy(DeployCode::ChildSlotDefectsRepeated, &detail)
-            }
-            PoolFailure::SlotTaskPanicked { .. } => contract_defect(
+            // Both are a fault of the engine: no change of the deployment repairs it. The
+            // supervisor of the slot logged each defect with its cause.
+            PoolFailure::SlotDefectsRepeated { .. } | PoolFailure::SlotTaskPanicked { .. } => contract_defect(
                 ContractDefect::WorkerServiceLoopDied,
                 CoreComponent::Conversion,
             ),

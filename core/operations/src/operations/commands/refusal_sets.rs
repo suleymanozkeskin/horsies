@@ -110,7 +110,6 @@ const DEPLOY_CODES: [RefusalCode; 79] = [
     RefusalCode::WorkerThreadCpusRefused,
     RefusalCode::ChildStartHookFailed,
     RefusalCode::ChildBootAttemptsExhausted,
-    RefusalCode::ChildSlotDefectsRepeated,
     RefusalCode::ChildBaselineOverLimit,
     RefusalCode::AppPreloadRefused,
     RefusalCode::SessionUrlKeepsNoSessionState,

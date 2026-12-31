@@ -52,6 +52,7 @@ pub enum RefusalCode {
     KeyMovedDuringCall,
     /// The code of a `TransientError` refusal: the database could not serve the call.
     AppDatabaseUnreachable,
+    TestDatabaseInUse,
     DatabaseServerInternalError,
     /// The code of a `TransientError` refusal: the database could not serve the call.
     DatabaseConnectionException,
@@ -206,7 +207,6 @@ pub enum RefusalCode {
     /// A child process slot used all its boot attempts and no child came up. `detail` names the last failure.
     ChildBootAttemptsExhausted,
     /// A child process slot met a defect again and again, with no finished task between them. `detail` names the last one.
-    ChildSlotDefectsRepeated,
     /// The settled memory of a ready child process is at or above the memory limit of its kind. The app does not fit the per-child budget.
     ChildBaselineOverLimit,
     AppPreloadRefused,
@@ -293,7 +293,6 @@ pub enum RefusalCode {
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     TestDatabaseIsProduction,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
-    TestDatabaseInUse,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     FeedStartPositionOutOfRange,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
@@ -513,6 +512,7 @@ impl From<TransientCode> for RefusalCode {
             TransientCode::IdRangeNotOpen => Self::IdRangeNotOpen,
             TransientCode::KeyMovedDuringCall => Self::KeyMovedDuringCall,
             TransientCode::AppDatabaseUnreachable => Self::AppDatabaseUnreachable,
+            TransientCode::TestDatabaseInUse => Self::TestDatabaseInUse,
             TransientCode::DatabaseServerInternalError => Self::DatabaseServerInternalError,
             TransientCode::DatabaseConnectionException => Self::DatabaseConnectionException,
             TransientCode::DatabaseConnectionRejected => Self::DatabaseConnectionRejected,
@@ -608,7 +608,6 @@ macro_rules! deploy_code_arms {
             DeployCode::WorkerThreadCpusRefused => Self::WorkerThreadCpusRefused,
             DeployCode::ChildStartHookFailed => Self::ChildStartHookFailed,
             DeployCode::ChildBootAttemptsExhausted => Self::ChildBootAttemptsExhausted,
-            DeployCode::ChildSlotDefectsRepeated => Self::ChildSlotDefectsRepeated,
             DeployCode::ChildBaselineOverLimit => Self::ChildBaselineOverLimit,
             DeployCode::AppPreloadRefused => Self::AppPreloadRefused,
             DeployCode::SessionUrlKeepsNoSessionState => Self::SessionUrlKeepsNoSessionState,
@@ -677,7 +676,6 @@ impl From<InvalidCallCode> for RefusalCode {
             InvalidCallCode::NotAFireTimeOfPattern => Self::NotAFireTimeOfPattern,
             InvalidCallCode::WorkerConfigMissing => Self::WorkerConfigMissing,
             InvalidCallCode::TestDatabaseIsProduction => Self::TestDatabaseIsProduction,
-            InvalidCallCode::TestDatabaseInUse => Self::TestDatabaseInUse,
             InvalidCallCode::FeedStartPositionOutOfRange => Self::FeedStartPositionOutOfRange,
             InvalidCallCode::DurationOverMaximum => Self::DurationOverMaximum,
             InvalidCallCode::StepOfAnotherDefinition => Self::StepOfAnotherDefinition,

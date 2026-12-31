@@ -1006,8 +1006,8 @@ mod tests {
 
     #[test]
     fn subscribe_refusals_keep_the_listener_s_transience() {
-        let transient = ListenError::Subscribe(SubscribeError::SubscriptionLimit { limit: 1 });
-        let permanent = ListenError::Subscribe(SubscribeError::ListenerStopped);
+        let transient = ListenError::Subscribe(SubscribeError::ListenerStopped);
+        let permanent = ListenError::Subscribe(SubscribeError::SubscriptionLimit { limit: 1 });
 
         assert!(transient.is_retryable());
         assert!(!permanent.is_retryable());

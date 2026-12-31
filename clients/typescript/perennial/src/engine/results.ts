@@ -898,7 +898,7 @@ function domainRefusalOf(record: DomainRefusalRecord, subject: ReasonSubject): W
       return {
         kind: "FEED_GAP",
         code: "FEED_GAP",
-        retry: "NEVER",
+        retry: "AFTER_CALL_CHANGE",
         subject,
         detail,
         lowestPosition: reqIdMakers().feedPosition(recordText(recordObject(p, "lowest_position"), "text")),

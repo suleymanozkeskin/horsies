@@ -567,8 +567,11 @@ fn a_child_slot_that_used_its_boot_attempts_or_met_defects_again_has_its_own_dep
         detail: failure().detail,
     });
     assert_eq!(
-        deploy_code_of(WorkerStartRefused::ChildrenStart(repeated)),
-        DeployCode::ChildSlotDefectsRepeated
+        defect_cause_of(WorkerStartRefused::ChildrenStart(repeated)),
+        DefectCause::ContractBroken {
+            what: ContractDefect::WorkerServiceLoopDied
+        },
+        "a fault of the engine is no deployment problem"
     );
 }
 
@@ -597,13 +600,6 @@ fn a_failure_of_the_children_while_the_worker_serves_has_the_deploy_code_of_its_
         (
             ChildrenServeFailed::Pool(hook_failed()),
             DeployCode::ChildStartHookFailed,
-        ),
-        (
-            ChildrenServeFailed::Pool(PoolFailure::SlotDefectsRepeated {
-                slot: 0,
-                detail: last.detail.clone(),
-            }),
-            DeployCode::ChildSlotDefectsRepeated,
         ),
         (
             ChildrenServeFailed::Pool(PoolFailure::BootAttemptsExhausted { attempts: 3, last }),

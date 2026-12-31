@@ -116,7 +116,7 @@ The [exit code](#exit-codes) comes from `WorkerExitCode` (`WORKER_EXIT_CODE_NUMB
 | `TRANSIENT_ERROR` | 4 | `worker transient error (<CODE>): <detail>` on stderr. `<CODE>` tells which transient cause it was, for example `DATABASE_UNREACHABLE`, `DATABASE_DEADLOCK_DETECTED` or `DATABASE_TRANSACTION_CONFLICT`. |
 | `SELF_STOPPED_BY_LIVENESS` | 5 | Error line on stderr. |
 | `MODULE_IMPORT_FAILED` | 6 | `APP_IMPORT_RAISED: <cause>` on stderr. |
-| `DEPLOYMENT_PROBLEM_MAY_CLEAR` | 9 | `worker refused (<CODE>): <detail>` on stderr. The codes are `CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `CHILD_SLOT_DEFECTS_REPEATED`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and `DATABASE_SERVER_DISK_FULL`. |
+| `DEPLOYMENT_PROBLEM_MAY_CLEAR` | 9 | `worker refused (<CODE>): <detail>` on stderr. The codes are `CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and `DATABASE_SERVER_DISK_FULL`. |
 | `USAGE_INVALID` | 64 | The reason on stderr. |
 | `WORKER_DEFECT` | 70 | The traceback, then `WORKER_DEFECT: <type>: <text>` on stderr. |
 

@@ -23,13 +23,14 @@ use super::listener::SubscribeError;
 use super::pool::PoolRole;
 use super::url::MaskedUrl;
 use crate::process_runtime::ProcessRuntimeRefusal;
-use perennial_core_model::catalog::{DeployCode, TransientCode};
+use perennial_core_model::catalog::{DeployCausePasses, DeployCode, TransientCode};
 use perennial_core_model::core::sql_state::SqlStateOf;
 
 /// SQLSTATE classes whose errors may clear without a change by the user:
 /// connection exception (08), transaction rollback (40), insufficient
 /// resources (53), object not in prerequisite state (55) and operator
-/// intervention (57).
+/// intervention (57). They decide for a SQLSTATE that has no code of its own
+/// ([`sqlstate_code_transience`]).
 pub const TRANSIENT_SQLSTATE_CLASSES: [&str; 5] = ["08", "40", "53", "55", "57"];
 
 /// The SQLSTATE `internal_error` (`XX000`): the server failed inside, and the
@@ -45,60 +46,12 @@ pub(crate) const INTERNAL_ERROR_SQLSTATE: &str = "XX000";
 /// the core ends at its first failed statement.
 pub const IN_FAILED_SQL_TRANSACTION: &str = "25P02";
 
-/// The SQLSTATEs of a permanent class that a server answers for its own
-/// state, not for the statement: the same statement can succeed once the
-/// state of the server clears, with no change to the statement, the schema
-/// or the configuration. The one table of every catalog:
-/// [`sqlstate_code_transience`] reads each of them as transient (so the
-/// start of a claimed task reads them as unconfirmed, not refused), and a
-/// pool discards a connection whose server takes no writes.
-///
-/// A refused login (`28000`, `28P01`) is not in the table: the connection
-/// plan reads the password and the TLS files once, when the process
-/// starts, so a retry in the process cannot pick up a rotated secret. It
-/// stays permanent: the process ends, and its supervisor starts it again
-/// with the new secret.
-const SERVER_STATE_SQLSTATES: [(&str, ServerState); 3] = [
-    ("25006", ServerState::TakesNoWrites),
-    ("25P03", ServerState::IdleSessionEnded),
-    ("58030", ServerState::StorageFailed),
-];
-
-/// The state of a server that a SQLSTATE of [`SERVER_STATE_SQLSTATES`]
-/// reports.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ServerState {
-    /// `read_only_sql_transaction` (25006): the server takes no writes. A
-    /// standby, or a primary whose transactions are read-only, that a
-    /// pooler, a DNS name or a URL of several hosts still leads to during a
-    /// failover. Every later write on the same session meets it again.
-    TakesNoWrites,
-    /// `idle_in_transaction_session_timeout` (25P03): the server ended a
-    /// session whose transaction stayed idle past the server's setting.
-    IdleSessionEnded,
-    /// `io_error` (58030): the storage of the server failed.
-    StorageFailed,
-}
-
-/// What a SQLSTATE answers for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SqlStateSubject {
-    /// The state of the server ([`SERVER_STATE_SQLSTATES`]).
-    ServerState(ServerState),
-    /// The statement, the session or the request: the class of the code
-    /// decides its transience.
-    Request,
-}
-
-/// What the five-character SQLSTATE `code` answers for. Pure.
-pub(crate) fn sqlstate_subject(code: &str) -> SqlStateSubject {
-    SERVER_STATE_SQLSTATES
-        .iter()
-        .find(|(listed, _)| *listed == code)
-        .map_or(SqlStateSubject::Request, |(_, state)| {
-            SqlStateSubject::ServerState(*state)
-        })
-}
+/// The SQLSTATE `read_only_sql_transaction`: the server takes no writes. A
+/// standby, or a primary whose transactions are read-only, that a pooler, a
+/// DNS name or a URL of several hosts still leads to during a failover. Every
+/// later write on the same session meets it again, so a pool discards the
+/// connection.
+pub(crate) const READ_ONLY_SQL_TRANSACTION: &str = "25006";
 
 /// The deepest `source()` chain walked to find a TLS certificate error.
 const MAX_ERROR_CHAIN_DEPTH: usize = 8;
@@ -121,6 +74,16 @@ impl Transience {
         match retryable {
             true => Self::Transient,
             false => Self::Permanent,
+        }
+    }
+
+    /// The transience of a cause that a call answers with the deployment code
+    /// `code`: transient exactly when the cause can pass with no change of the
+    /// deployment ([`DeployCode::cause_passes`]). Pure.
+    pub const fn of_deploy_code(code: DeployCode) -> Self {
+        match code.cause_passes() {
+            DeployCausePasses::WithNoChange => Self::Transient,
+            DeployCausePasses::AfterAChange => Self::Permanent,
         }
     }
 }
@@ -214,7 +177,7 @@ pub fn classify_transient_or_deploy(
         "25P03" => SqlStateClassification::Transient(
             TransientCode::DatabaseIdleInTransactionSessionTimeout,
         ),
-        "25006" => SqlStateClassification::Deploy(DeployCode::DatabaseReadOnly),
+        READ_ONLY_SQL_TRANSACTION => SqlStateClassification::Deploy(DeployCode::DatabaseReadOnly),
         "28000" => {
             SqlStateClassification::Deploy(DeployCode::DatabaseAuthorizationSpecificationInvalid)
         }
@@ -239,24 +202,29 @@ pub fn sqlstate_transience(code: &SqlState) -> Transience {
     sqlstate_code_transience(code.code())
 }
 
-/// The transience of a five-character SQLSTATE code: a code that the
-/// server answers for its own state (`25006`, `25P03`, `58030`) is
-/// transient, and so is a claim that another transaction holds
-/// ([`CLAIM_OF_CALL_LOCKED_SQLSTATE`]); any other code by its class (the first two characters,
-/// [`TRANSIENT_SQLSTATE_CLASSES`]). A code shorter than two characters is
-/// permanent. Pure.
+/// The transience of a five-character SQLSTATE code. The code that a call
+/// answers for it decides ([`classify_transient_or_deploy`]): a transient code
+/// is transient, and a deployment code is as [`Transience::of_deploy_code`]
+/// says. So the engine never repeats what a call answers as lasting, and never
+/// gives up what a call answers as passing. A SQLSTATE with no code of its own
+/// follows its class ([`TRANSIENT_SQLSTATE_CLASSES`]); one shorter than its
+/// class is permanent. Pure.
+///
+/// A refused login (`28000`, `28P01`) is permanent: the connection plan reads
+/// the password and the TLS files once, when the process starts, so a retry in
+/// the process cannot pick up a rotated secret. The process ends, and its
+/// supervisor starts it again with the new secret.
 pub fn sqlstate_code_transience(code: &str) -> Transience {
-    match (sqlstate_subject(code), code.get(..2)) {
-        (SqlStateSubject::ServerState(_), _) => Transience::Transient,
-        (SqlStateSubject::Request, _)
-            if code == INTERNAL_ERROR_SQLSTATE || code == CLAIM_OF_CALL_LOCKED_SQLSTATE =>
-        {
+    match classify_transient_or_deploy(Some(code), true) {
+        // The server does not know what it did: it can answer a later call.
+        SqlStateClassification::Transient(_) | SqlStateClassification::OutcomeUnknown => {
             Transience::Transient
         }
-        (SqlStateSubject::Request, Some(class)) if TRANSIENT_SQLSTATE_CLASSES.contains(&class) => {
-            Transience::Transient
-        }
-        (SqlStateSubject::Request, Some(_) | None) => Transience::Permanent,
+        SqlStateClassification::Deploy(code) => Transience::of_deploy_code(code),
+        SqlStateClassification::Unrecognized => match code.get(..2) {
+            Some(class) if TRANSIENT_SQLSTATE_CLASSES.contains(&class) => Transience::Transient,
+            Some(_) | None => Transience::Permanent,
+        },
     }
 }
 
@@ -467,7 +435,9 @@ impl ConnectError {
     }
 
     /// Whether the failure may clear. A refused server certificate is
-    /// permanent, and so are a missing password, a login that the client
+    /// permanent: it is the one failure whose answer to a call
+    /// (`DATABASE_UNREACHABLE`, a transient code) does not say so, because no
+    /// code names that cause. Permanent are a missing password, a login that the client
     /// cannot complete and settings that the driver refuses; other transport
     /// failures are transient; a server refusal and a failed session setup
     /// follow the SQLSTATE class (a setup failure with no server error is
@@ -1115,39 +1085,68 @@ mod tests {
         }
     }
 
-    /// A server that takes no writes (25006), a session that the server
-    /// ended for an idle transaction (25P03) and a failed storage (58030)
-    /// are answers of the server for its own state: transient, although
-    /// their classes are permanent. The other codes of their classes stay
-    /// permanent.
+    /// The rule of the two answers: what a call answers for a SQLSTATE and what
+    /// the engine does with it come from one table. Each SQLSTATE that has a code
+    /// is here with the engine's side of it.
     #[test]
-    fn the_server_state_codes_are_transient_and_their_classes_stay_permanent() {
-        for code in ["25006", "25P03", "58030"] {
-            assert!(
-                matches!(sqlstate_subject(code), SqlStateSubject::ServerState(_)),
-                "{code}"
-            );
-            assert_eq!(
-                sqlstate_code_transience(code),
-                Transience::Transient,
-                "{code}"
-            );
+    fn the_transience_of_a_sqlstate_is_the_one_of_its_code() {
+        let mut deploy = Vec::new();
+        for state in all_sqlstates() {
+            let transience = sqlstate_code_transience(&state);
+            match classify_transient_or_deploy(Some(&state), true) {
+                SqlStateClassification::Transient(code) => {
+                    assert_eq!(transience, Transience::Transient, "{state} {code:?}");
+                }
+                SqlStateClassification::Deploy(code) => {
+                    assert_eq!(transience, Transience::of_deploy_code(code), "{state}");
+                    deploy.push((state, transience));
+                }
+                SqlStateClassification::OutcomeUnknown => {
+                    panic!("{state}: a read has no unknown outcome")
+                }
+                SqlStateClassification::Unrecognized => {}
+            }
         }
-        assert_eq!(
-            sqlstate_subject("25006"),
-            SqlStateSubject::ServerState(ServerState::TakesNoWrites)
-        );
-        assert_eq!(
-            sqlstate_transience(&SqlState::READ_ONLY_SQL_TRANSACTION),
-            Transience::Transient
-        );
-        for code in ["25001", "25P02", "58000", "58P01"] {
-            assert_eq!(sqlstate_subject(code), SqlStateSubject::Request, "{code}");
+        let passes: Vec<&str> = deploy
+            .iter()
+            .filter(|(_, transience)| *transience == Transience::Transient)
+            .map(|(state, _)| state.as_str())
+            .collect();
+        assert_eq!(passes, ["25006", "53100"], "a failover, and a full disk");
+        assert!(deploy.contains(&("53400".to_owned(), Transience::Permanent)));
+    }
+
+    /// Every SQLSTATE of the classes that PostgreSQL has, in the letters and
+    /// digits that its codes use.
+    fn all_sqlstates() -> impl Iterator<Item = String> {
+        const SIGNS: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        let classes = ["08", "22", "25", "28", "3D", "3F", "40", "42", "53", "55", "57", "58", "XX"];
+        classes.into_iter().flat_map(|class| {
+            (0..SIGNS.len().pow(3)).map(move |number| {
+                let sign = |place: u32| {
+                    char::from(SIGNS[number / SIGNS.len().pow(place) % SIGNS.len()])
+                };
+                format!("{class}{}{}{}", sign(2), sign(1), sign(0))
+            })
+        })
+    }
+
+    #[test]
+    fn a_sqlstate_with_no_code_follows_its_class() {
+        for (state, transience) in [
+            ("55P02", Transience::Transient),
+            ("57P05", Transience::Transient),
+            ("25001", Transience::Permanent),
+            ("25P02", Transience::Permanent),
+            ("58000", Transience::Permanent),
+            ("58P01", Transience::Permanent),
+        ] {
             assert_eq!(
-                sqlstate_code_transience(code),
-                Transience::Permanent,
-                "{code}"
+                classify_transient_or_deploy(Some(state), true),
+                SqlStateClassification::Unrecognized,
+                "{state}"
             );
+            assert_eq!(sqlstate_code_transience(state), transience, "{state}");
         }
     }
 
@@ -1158,7 +1157,6 @@ mod tests {
     #[test]
     fn a_refused_login_stays_permanent() {
         for code in ["28000", "28P01"] {
-            assert_eq!(sqlstate_subject(code), SqlStateSubject::Request, "{code}");
             assert_eq!(
                 sqlstate_code_transience(code),
                 Transience::Permanent,

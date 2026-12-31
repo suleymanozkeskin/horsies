@@ -91,6 +91,7 @@ pub enum ReasonCode {
     IdRangeNotOpen,
     KeyMovedDuringCall,
     AppDatabaseUnreachable,
+    TestDatabaseInUse,
     DatabaseServerInternalError,
     DatabaseConnectionException,
     DatabaseConnectionRejected,
@@ -161,7 +162,6 @@ pub enum ReasonCode {
     WorkerThreadCpusRefused,
     ChildStartHookFailed,
     ChildBootAttemptsExhausted,
-    ChildSlotDefectsRepeated,
     ChildBaselineOverLimit,
     AppPreloadRefused,
     SessionUrlKeepsNoSessionState,
@@ -205,7 +205,6 @@ pub enum ReasonCode {
     NotAFireTimeOfPattern,
     WorkerConfigMissing,
     TestDatabaseIsProduction,
-    TestDatabaseInUse,
     DurationOverMaximum,
     StepOfAnotherDefinition,
     NodeIdOnDurableFunctionRun,
@@ -372,6 +371,7 @@ impl ReasonCode {
         ReasonCode::IdRangeNotOpen,
         ReasonCode::KeyMovedDuringCall,
         ReasonCode::AppDatabaseUnreachable,
+        ReasonCode::TestDatabaseInUse,
         ReasonCode::DatabaseServerInternalError,
         ReasonCode::DatabaseConnectionException,
         ReasonCode::DatabaseConnectionRejected,
@@ -442,7 +442,6 @@ impl ReasonCode {
         ReasonCode::WorkerThreadCpusRefused,
         ReasonCode::ChildStartHookFailed,
         ReasonCode::ChildBootAttemptsExhausted,
-        ReasonCode::ChildSlotDefectsRepeated,
         ReasonCode::ChildBaselineOverLimit,
         ReasonCode::AppPreloadRefused,
         ReasonCode::SessionUrlKeepsNoSessionState,
@@ -486,7 +485,6 @@ impl ReasonCode {
         ReasonCode::NotAFireTimeOfPattern,
         ReasonCode::WorkerConfigMissing,
         ReasonCode::TestDatabaseIsProduction,
-        ReasonCode::TestDatabaseInUse,
         ReasonCode::DurationOverMaximum,
         ReasonCode::StepOfAnotherDefinition,
         ReasonCode::NodeIdOnDurableFunctionRun,
@@ -657,6 +655,7 @@ impl ReasonCode {
             ReasonCode::IdRangeNotOpen => "ID_RANGE_NOT_OPEN",
             ReasonCode::KeyMovedDuringCall => "KEY_MOVED_DURING_CALL",
             ReasonCode::AppDatabaseUnreachable => "APP_DATABASE_UNREACHABLE",
+            ReasonCode::TestDatabaseInUse => "TEST_DATABASE_IN_USE",
             ReasonCode::DatabaseServerInternalError => "DATABASE_SERVER_INTERNAL_ERROR",
             ReasonCode::DatabaseConnectionException => "DATABASE_CONNECTION_EXCEPTION",
             ReasonCode::DatabaseConnectionRejected => "DATABASE_CONNECTION_REJECTED",
@@ -743,7 +742,6 @@ impl ReasonCode {
             ReasonCode::WorkerThreadCpusRefused => "WORKER_THREAD_CPUS_REFUSED",
             ReasonCode::ChildStartHookFailed => "CHILD_START_HOOK_FAILED",
             ReasonCode::ChildBootAttemptsExhausted => "CHILD_BOOT_ATTEMPTS_EXHAUSTED",
-            ReasonCode::ChildSlotDefectsRepeated => "CHILD_SLOT_DEFECTS_REPEATED",
             ReasonCode::ChildBaselineOverLimit => "CHILD_BASELINE_OVER_LIMIT",
             ReasonCode::AppPreloadRefused => "APP_PRELOAD_REFUSED",
             ReasonCode::SessionUrlKeepsNoSessionState => "SESSION_URL_KEEPS_NO_SESSION_STATE",
@@ -795,7 +793,6 @@ impl ReasonCode {
             ReasonCode::NotAFireTimeOfPattern => "NOT_A_FIRE_TIME_OF_PATTERN",
             ReasonCode::WorkerConfigMissing => "WORKER_CONFIG_MISSING",
             ReasonCode::TestDatabaseIsProduction => "TEST_DATABASE_IS_PRODUCTION",
-            ReasonCode::TestDatabaseInUse => "TEST_DATABASE_IN_USE",
             ReasonCode::DurationOverMaximum => "DURATION_OVER_MAXIMUM",
             ReasonCode::StepOfAnotherDefinition => "STEP_OF_ANOTHER_DEFINITION",
             ReasonCode::NodeIdOnDurableFunctionRun => "NODE_ID_ON_DURABLE_FUNCTION_RUN",
@@ -992,6 +989,7 @@ pub enum CallerStatementCause {
     IdRangeNotOpen,
     KeyMovedDuringCall,
     AppDatabaseUnreachable,
+    TestDatabaseInUse,
     DatabaseServerInternalError,
     DatabaseConnectionException,
     DatabaseConnectionRejected,
@@ -1062,7 +1060,6 @@ pub enum CallerStatementCause {
     WorkerThreadCpusRefused,
     ChildStartHookFailed,
     ChildBootAttemptsExhausted,
-    ChildSlotDefectsRepeated,
     ChildBaselineOverLimit,
     AppPreloadRefused,
     SessionUrlKeepsNoSessionState,
@@ -1107,6 +1104,7 @@ into_reason_code!(TransientCode {
     IdRangeNotOpen,
     KeyMovedDuringCall,
     AppDatabaseUnreachable,
+    TestDatabaseInUse,
     DatabaseServerInternalError,
     DatabaseConnectionException,
     DatabaseConnectionRejected,
@@ -1179,7 +1177,6 @@ into_reason_code!(DeployCode {
     WorkerThreadCpusRefused,
     ChildStartHookFailed,
     ChildBootAttemptsExhausted,
-    ChildSlotDefectsRepeated,
     ChildBaselineOverLimit,
     AppPreloadRefused,
     SessionUrlKeepsNoSessionState,
@@ -1225,7 +1222,6 @@ into_reason_code!(InvalidCallCode {
     NotAFireTimeOfPattern,
     WorkerConfigMissing,
     TestDatabaseIsProduction,
-    TestDatabaseInUse,
     DurationOverMaximum,
     StepOfAnotherDefinition,
     NodeIdOnDurableFunctionRun,
@@ -1373,6 +1369,7 @@ into_reason_code!(CallerStatementCause {
     IdRangeNotOpen,
     KeyMovedDuringCall,
     AppDatabaseUnreachable,
+    TestDatabaseInUse,
     DatabaseServerInternalError,
     DatabaseConnectionException,
     DatabaseConnectionRejected,
@@ -1443,7 +1440,6 @@ into_reason_code!(CallerStatementCause {
     WorkerThreadCpusRefused,
     ChildStartHookFailed,
     ChildBootAttemptsExhausted,
-    ChildSlotDefectsRepeated,
     ChildBaselineOverLimit,
     AppPreloadRefused,
     SessionUrlKeepsNoSessionState,
@@ -1563,7 +1559,7 @@ code_parts!(TransientCode => CallerStatementCause {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, IdRangeNotOpen, KeyMovedDuringCall, AppDatabaseUnreachable,
+    DatabaseStatementCompletionUnknown, IdRangeNotOpen, KeyMovedDuringCall, AppDatabaseUnreachable, TestDatabaseInUse,
     DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
     DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
     DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
@@ -1585,13 +1581,13 @@ code_parts!(DeployCode => CallerStatementCause {
     ScheduleNameOwnedByOtherSet, WorkerHostNameInvalid, RegistryIdRangeExhausted, WorkerPlacementNotOnLinux,
     WorkerAllowedCpusUnreadable, WorkerTooFewCoresForOwnCore, WorkerCpuTopologyUnreadable, WorkerThreadsUnlisted,
     WorkerThreadsAboveMaximum, WorkerThreadCpusRefused, ChildStartHookFailed, ChildBootAttemptsExhausted,
-    ChildSlotDefectsRepeated, ChildBaselineOverLimit, AppPreloadRefused, SessionUrlKeepsNoSessionState,
-    AppDatabaseRelayListenNotDelivered, ListenerSubscriptionLimitReached, DatabaseDataCorrupted,
-    AppDatabaseIsEngineDatabase, AppDatabaseOutboxSchemaOld, AppDatabaseOutboxOfAnotherInstallation,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseServerVersionUnsupported, WakeUpRouteNotRegistered, TaskNotQueued, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    ChildBaselineOverLimit, AppPreloadRefused, SessionUrlKeepsNoSessionState, AppDatabaseRelayListenNotDelivered,
+    ListenerSubscriptionLimitReached, DatabaseDataCorrupted, AppDatabaseIsEngineDatabase, AppDatabaseOutboxSchemaOld,
+    AppDatabaseOutboxOfAnotherInstallation, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing,
+    DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing, DatabaseServerVersionUnsupported, WakeUpRouteNotRegistered, TaskNotQueued,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 code_parts!(CallerTransactionCode => CallerStatementCause {
     TransactionAlreadyAborted,
@@ -5782,6 +5778,16 @@ code_set!(RecordedValueInvalid => InvalidCallCode {
     ValueTooLarge,
 });
 
+/// The `DeployError` codes of the calls of profile `recorded_version_move`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RecordedVersionMoveDeploy {
+    WorkflowVersionNotRegistered,
+}
+
+code_set!(RecordedVersionMoveDeploy => DeployCode {
+    WorkflowVersionNotRegistered,
+});
+
 /// The `InvalidCall` codes of the calls of profile `recorded_version_move`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RecordedVersionMoveInvalid {
@@ -7448,7 +7454,6 @@ pub enum ServeDeploy {
     WorkerThreadCpusRefused,
     ChildStartHookFailed,
     ChildBootAttemptsExhausted,
-    ChildSlotDefectsRepeated,
     ChildBaselineOverLimit,
     AppPreloadRefused,
     SessionUrlKeepsNoSessionState,
@@ -7482,9 +7487,9 @@ code_set!(ServeDeploy => DeployCode {
     VersionDefinitionConflict, ScheduleNameOwnedByData, ScheduleNameOwnedByOtherSet, WorkerHostNameInvalid,
     RegistryIdRangeExhausted, WorkerPlacementNotOnLinux, WorkerAllowedCpusUnreadable, WorkerTooFewCoresForOwnCore,
     WorkerCpuTopologyUnreadable, WorkerThreadsUnlisted, WorkerThreadsAboveMaximum, WorkerThreadCpusRefused,
-    ChildStartHookFailed, ChildBootAttemptsExhausted, ChildSlotDefectsRepeated, ChildBaselineOverLimit,
-    AppPreloadRefused, SessionUrlKeepsNoSessionState, AppDatabaseRelayListenNotDelivered,
-    ListenerSubscriptionLimitReached, DatabaseDataCorrupted, AppDatabaseIsEngineDatabase, AppDatabaseOutboxSchemaOld,
+    ChildStartHookFailed, ChildBootAttemptsExhausted, ChildBaselineOverLimit, AppPreloadRefused,
+    SessionUrlKeepsNoSessionState, AppDatabaseRelayListenNotDelivered, ListenerSubscriptionLimitReached,
+    DatabaseDataCorrupted, AppDatabaseIsEngineDatabase, AppDatabaseOutboxSchemaOld,
     AppDatabaseOutboxOfAnotherInstallation, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing,
     DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing, DatabaseServerVersionUnsupported, DatabaseConnectionVariableRefused,
@@ -8753,11 +8758,10 @@ code_set!(TestCreateDeploy => DeployCode {
 pub enum TestCreateInvalid {
     CountOutOfRange,
     TestDatabaseIsProduction,
-    TestDatabaseInUse,
 }
 
 code_set!(TestCreateInvalid => InvalidCallCode {
-    CountOutOfRange, TestDatabaseIsProduction, TestDatabaseInUse,
+    CountOutOfRange, TestDatabaseIsProduction,
 });
 
 /// The `TransientError` codes of the calls of profile `test_create`.
@@ -8774,6 +8778,7 @@ pub enum TestCreateTransient {
     DatabaseLockWaitTimedOut,
     DatabaseStatementTimedOut,
     DatabaseServerUnavailable,
+    TestDatabaseInUse,
     DatabaseServerInternalError,
     DatabaseConnectionException,
     DatabaseConnectionRejected,
@@ -8795,11 +8800,11 @@ code_set!(TestCreateTransient => TransientCode {
     DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
     DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
     DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
-    DatabaseStorageFailed,
+    TestDatabaseInUse, DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected,
+    DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `test_run`.
@@ -21124,6 +21129,7 @@ pub enum RecordedVersionMoveReason {
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedVersionMoveInvalid>),
+    DeployError(DeployError<RecordedVersionMoveDeploy>),
 }
 
 reason_set!(RecordedVersionMoveReason {
@@ -21137,7 +21143,8 @@ reason_set!(RecordedVersionMoveReason {
     RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
-    InvalidCall
+    InvalidCall,
+    DeployError
 });
 
 impl FromAnyRefusal for RecordedVersionMoveReason {
@@ -21175,8 +21182,11 @@ impl FromAnyRefusal for RecordedVersionMoveReason {
                 .narrow()
                 .map(RecordedVersionMoveReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(RecordedVersionMoveReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
-            | AnyRefusal::DeployError(_)
             | AnyRefusal::KeyConflict { .. }
             | AnyRefusal::ScheduleNameTaken
             | AnyRefusal::LostReplyRepeatable { .. }
@@ -27295,6 +27305,13 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
+            "RecordedVersionMoveDeploy",
+            RecordedVersionMoveDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
             "RecordedVersionMoveInvalid",
             RecordedVersionMoveInvalid::ALL
                 .iter()
@@ -28442,40 +28459,41 @@ pub mod in_sets {
         RecordedReadReason, RecordedRequestEndInvalid, RecordedRequestEndReason,
         RecordedSendInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid,
         RecordedSignalOrStartReason, RecordedSignalReason, RecordedTaskCancelReason,
-        RecordedUnblockReason, RecordedValueInvalid, RecordedVersionMoveInvalid,
-        RecordedVersionMoveReason, RecordedWorkflowCommandReason, RegisteredWorkflowReason,
-        RepeatBatchSendDeploy, RepeatBatchSendInvalid, RepeatBatchSendReason,
-        RepeatBatchStartDeploy, RepeatBatchStartInvalid, RepeatBatchStartReason,
-        RepeatKeyedBatchSendDeploy, RepeatKeyedBatchSendInvalid, RepeatKeyedBatchSendReason,
-        RepeatKeyedBatchStartDeploy, RepeatKeyedBatchStartInvalid, RepeatKeyedBatchStartReason,
-        RepeatKeyedSendDeploy, RepeatKeyedSendInvalid, RepeatKeyedSendReason,
-        RepeatKeyedStartDeploy, RepeatKeyedStartInvalid, RepeatKeyedStartReason,
-        RepeatKeyedTaskRerunDeploy, RepeatKeyedTaskRerunReason, RepeatKeyedWorkflowRerunDeploy,
-        RepeatKeyedWorkflowRerunReason, RepeatSendDeploy, RepeatSendInvalid, RepeatSendReason,
-        RepeatSignalDeploy, RepeatSignalInvalid, RepeatSignalOrStartDeploy,
-        RepeatSignalOrStartInvalid, RepeatSignalOrStartReason, RepeatSignalReason,
-        RepeatStartDeploy, RepeatStartInvalid, RepeatStartReason, RepeatTaskRerunDeploy,
-        RepeatTaskRerunReason, RepeatWorkflowRerunDeploy, RepeatWorkflowRerunReason,
-        ReplayTestDeploy, ReplayTestInvalid, ReplayTestReason, ReplayTestTransient,
-        ReplyWaitDeploy, ReplyWaitInvalid, ReplyWaitReason, ReplyWaitTransient, RequestEndReason,
-        RunForKeyDeploy, RunForKeyInvalid, RunForKeyReason, RunForKeyTransient, RunUntilIdleReason,
-        RunWaitDeploy, RunWaitInvalid, RunWaitTransient, ScheduleChangeDeploy,
-        ScheduleChangeInvalid, ScheduleChangeReason, ScheduleChangeTransient, ScheduleCreateDeploy,
-        ScheduleCreateInvalid, ScheduleCreateReason, ScheduleCreateTransient, ScheduleFireDeploy,
-        ScheduleFireInvalid, ScheduleFireReason, ScheduleFireTransient, ScheduleFiresDeploy,
-        ScheduleFiresInvalid, ScheduleFiresReadReason, ScheduleFiresTransient, SchedulePauseDeploy,
-        SchedulePauseInvalid, SchedulePauseReason, SchedulePauseTransient, ScheduleReadDeploy,
-        ScheduleReadInvalid, ScheduleReadReason, ScheduleReadTransient, ScheduleRemoveReason,
-        SendDeploy, SendInvalid, SendReason, SendTransient, ServeDeploy, ServeInvalid, ServeReason,
-        ServeTransient, SignalDeploy, SignalInvalid, SignalOrStartDeploy, SignalOrStartInvalid,
-        SignalOrStartReason, SignalOrStartTransient, SignalReason, SignalTransient,
-        SignalWaitEndCancel, SignalWaitEndFailure, SignalWaitEndReason, StartDeploy, StartInvalid,
-        StartReason, StartTransient, StateReadDeploy, StateReadInvalid, StateReadTransient,
-        StepEndCancel, StepEndDeadline, StepEndFailure, StepEndReason, TaskCancelReason,
-        TaskCommandDeploy, TaskCommandInvalid, TaskCommandReason, TaskCommandTransient,
-        TaskRerunDeploy, TaskRerunInvalid, TaskRerunReason, TaskRerunTransient, TaskRunEndCancel,
-        TaskRunEndDeadline, TaskRunEndFailure, TaskRunEndReason, TaskStateReadDeploy,
-        TaskStateReadInvalid, TaskStateReadReason, TaskStateReadTransient, TestClockAdvanceDeploy,
+        RecordedUnblockReason, RecordedValueInvalid, RecordedVersionMoveDeploy,
+        RecordedVersionMoveInvalid, RecordedVersionMoveReason, RecordedWorkflowCommandReason,
+        RegisteredWorkflowReason, RepeatBatchSendDeploy, RepeatBatchSendInvalid,
+        RepeatBatchSendReason, RepeatBatchStartDeploy, RepeatBatchStartInvalid,
+        RepeatBatchStartReason, RepeatKeyedBatchSendDeploy, RepeatKeyedBatchSendInvalid,
+        RepeatKeyedBatchSendReason, RepeatKeyedBatchStartDeploy, RepeatKeyedBatchStartInvalid,
+        RepeatKeyedBatchStartReason, RepeatKeyedSendDeploy, RepeatKeyedSendInvalid,
+        RepeatKeyedSendReason, RepeatKeyedStartDeploy, RepeatKeyedStartInvalid,
+        RepeatKeyedStartReason, RepeatKeyedTaskRerunDeploy, RepeatKeyedTaskRerunReason,
+        RepeatKeyedWorkflowRerunDeploy, RepeatKeyedWorkflowRerunReason, RepeatSendDeploy,
+        RepeatSendInvalid, RepeatSendReason, RepeatSignalDeploy, RepeatSignalInvalid,
+        RepeatSignalOrStartDeploy, RepeatSignalOrStartInvalid, RepeatSignalOrStartReason,
+        RepeatSignalReason, RepeatStartDeploy, RepeatStartInvalid, RepeatStartReason,
+        RepeatTaskRerunDeploy, RepeatTaskRerunReason, RepeatWorkflowRerunDeploy,
+        RepeatWorkflowRerunReason, ReplayTestDeploy, ReplayTestInvalid, ReplayTestReason,
+        ReplayTestTransient, ReplyWaitDeploy, ReplyWaitInvalid, ReplyWaitReason,
+        ReplyWaitTransient, RequestEndReason, RunForKeyDeploy, RunForKeyInvalid, RunForKeyReason,
+        RunForKeyTransient, RunUntilIdleReason, RunWaitDeploy, RunWaitInvalid, RunWaitTransient,
+        ScheduleChangeDeploy, ScheduleChangeInvalid, ScheduleChangeReason, ScheduleChangeTransient,
+        ScheduleCreateDeploy, ScheduleCreateInvalid, ScheduleCreateReason, ScheduleCreateTransient,
+        ScheduleFireDeploy, ScheduleFireInvalid, ScheduleFireReason, ScheduleFireTransient,
+        ScheduleFiresDeploy, ScheduleFiresInvalid, ScheduleFiresReadReason, ScheduleFiresTransient,
+        SchedulePauseDeploy, SchedulePauseInvalid, SchedulePauseReason, SchedulePauseTransient,
+        ScheduleReadDeploy, ScheduleReadInvalid, ScheduleReadReason, ScheduleReadTransient,
+        ScheduleRemoveReason, SendDeploy, SendInvalid, SendReason, SendTransient, ServeDeploy,
+        ServeInvalid, ServeReason, ServeTransient, SignalDeploy, SignalInvalid,
+        SignalOrStartDeploy, SignalOrStartInvalid, SignalOrStartReason, SignalOrStartTransient,
+        SignalReason, SignalTransient, SignalWaitEndCancel, SignalWaitEndFailure,
+        SignalWaitEndReason, StartDeploy, StartInvalid, StartReason, StartTransient,
+        StateReadDeploy, StateReadInvalid, StateReadTransient, StepEndCancel, StepEndDeadline,
+        StepEndFailure, StepEndReason, TaskCancelReason, TaskCommandDeploy, TaskCommandInvalid,
+        TaskCommandReason, TaskCommandTransient, TaskRerunDeploy, TaskRerunInvalid,
+        TaskRerunReason, TaskRerunTransient, TaskRunEndCancel, TaskRunEndDeadline,
+        TaskRunEndFailure, TaskRunEndReason, TaskStateReadDeploy, TaskStateReadInvalid,
+        TaskStateReadReason, TaskStateReadTransient, TestClockAdvanceDeploy,
         TestClockAdvanceInvalid, TestClockAdvanceTransient, TestClockNowDeploy,
         TestClockNowTransient, TestCreateDeploy, TestCreateInvalid, TestCreateTransient,
         TestRunDeploy, TestRunTransient, TestRunUntilIdleDeploy, TestRunUntilIdleInvalid,
