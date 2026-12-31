@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { Definitions, Duration, Once, Retention, RunDeadline, TestRuntime, defineDurableFunction, defineSignal, h, implement, ok } from "../../perennial/src/index.ts";
+import { Definitions, Duration, Once, Retention, RunDeadline, TestRuntime, defineDurableFunction, defineSignal, h, ignore, implement, ok } from "../../perennial/src/index.ts";
 import type { SignalAwaitingReply } from "../../perennial/src/index.ts";
 import { assertKind, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -66,7 +66,7 @@ describe("the reply to a signal that a workflow sent", () => {
         const rt = assertOk(await TestRuntime.create(definitions, { url }));
 
         try {
-          assertKind(await rt.app.start(sender, { how }), "STARTED");
+          ignore(assertKind(await rt.app.start(sender, { how }), "STARTED"));
           assertOk(await rt.runUntilIdle({ maxItems: 50 }));
 
           const sent = sentByTheWorkflow.at(-1);
