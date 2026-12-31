@@ -21,7 +21,9 @@ use uuid::Uuid;
 
 use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
 use super::task_support::{plain_item, PLAIN_TASK};
-use perennial_core_model::core::defaults::{LOCK_NS_CALL, MAX_CLIENT_CLOCK_SKEW_SECS};
+use perennial_core_model::core::defaults::{
+    LOCK_NS_CALL, LOCK_NS_ID_RANGE, MAX_CLIENT_CLOCK_SKEW_SECS,
+};
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::{
     send_task_batch_with_lineage, NoticeDrain, SendMode, SendTaskBatchAnswer, SendTaskError,
@@ -41,12 +43,27 @@ use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 const LOG: StatementLog = StatementLog::Off;
 const DRAIN: NoticeDrain<'static> = NoticeDrain::LeaveInOutbox;
 
-/// The two forms of the statement, each with a priority that no other send of the test uses. Two
-/// fixtures of one test share a database, so the rounds of a test share one fixture.
-const ROUNDS: [(StatementForm, i16); 2] = [(StatementForm::ByCount, 37), (StatementForm::List, 38)];
+/// The two forms of the statement. Two fixtures of one test share a database, so the rounds of a
+/// test share one fixture.
+const FORMS: [StatementForm; 2] = [StatementForm::ByCount, StatementForm::List];
 
-/// The pair of a route and `priority` that the first send of a call writes. A session that holds
-/// it uncommitted keeps the send behind its call lock and before its commit.
+/// Holds the id range of `run` in the transaction of `holder`, as the close of the range does. The
+/// admission of a send of `run` waits for it: behind the call lock of the send, and before its
+/// first write.
+async fn hold_the_id_range(fx: &TaskSendFixture, holder: &Holder, run: Uuid) {
+    let held = holder
+        .query(
+            "SELECT pg_advisory_xact_lock($1, p.range_id) \
+             FROM perennial.perennial_partition_ranges p \
+             WHERE p.retention_class_id = $2 AND p.lower_id <= $3 AND p.upper_id > $3",
+            &[&LOCK_NS_ID_RANGE, &fx.period_14d_class, &run],
+        )
+        .await;
+    assert_eq!(held.len(), 1, "the range of {run}");
+}
+
+/// The pair of a route and `priority` that the first send of a transaction with it writes. A
+/// session that holds it uncommitted keeps the send behind its call lock and before its commit.
 fn hold_the_route_pair(priority: i16) -> String {
     format!(
         "INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
@@ -82,8 +99,15 @@ async fn warm_fixture() -> TaskSendFixture {
     fx
 }
 
-/// A call of one item with an id of the present test clock.
-async fn call_of_one(fx: &TaskSendFixture, priority: i16) -> (Uuid, PreparedTaskSendBatch) {
+/// A call of one item with an id of the present test clock. Its route has the priority of the
+/// item, because the first send of the fixture had it.
+async fn call_of_one(fx: &TaskSendFixture) -> (Uuid, PreparedTaskSendBatch) {
+    let priority = plain_item(fx, "late-send").priority;
+    call_with_priority(fx, priority).await
+}
+
+/// As [`call_of_one`], with the priority `priority`.
+async fn call_with_priority(fx: &TaskSendFixture, priority: i16) -> (Uuid, PreparedTaskSendBatch) {
     let id = fx.mint_id_at_db_now().await;
     let mut item = plain_item(fx, "late-send");
     item.task_run_id = Some(id);
@@ -182,21 +206,21 @@ fn first_copy_had_committed(
     }
 }
 
-/// The first copy waits behind a row, and the registry changes so that a repeat would be refused.
+/// The first copy waits for its id range, and the registry changes so that a repeat would be refused.
 /// The repeat waits for the end of the first copy and gives its run: a refusal would be false.
 #[tokio::test]
 async fn a_repeat_beside_a_first_copy_that_runs_waits_for_it_and_gives_its_run() {
     let fx = warm_fixture().await;
     let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
-    for (form, priority) in ROUNDS {
+    for form in FORMS {
         let holder = Holder::connect(fx.pool.url()).await;
-        let (run, batch) = call_of_one(&fx, priority).await;
+        let (run, batch) = call_of_one(&fx).await;
         holder.begin().await;
-        holder.batch(&hold_the_route_pair(priority)).await;
+        hold_the_id_range(&fx, &holder, run).await;
         let mut first = pin!(first_copy(&fx, &batch, form));
         tokio::select! {
             biased;
-            answer = &mut first => panic!("the first copy waits for the row: {answer:?}"),
+            answer = &mut first => panic!("the first copy waits for its range: {answer:?}"),
             _blocked = wait_until_blocked_by(&observer, holder.pid(), LockWait::AnyLock) => {}
         }
         observer
@@ -232,7 +256,7 @@ async fn two_repeats_of_one_call_give_one_run_and_no_false_refusal() {
     let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let first = Holder::connect(fx.pool.url()).await;
     let row = Holder::connect(fx.pool.url()).await;
-    let (run, batch) = call_of_one(&fx, 37).await;
+    let (run, batch) = call_with_priority(&fx, 37).await;
     let _now = fx.advance_clock(Duration::from_secs(301)).await;
     fx.ensure_coverage_now().await;
     first.begin().await;
@@ -287,8 +311,8 @@ async fn two_repeats_of_one_call_give_one_run_and_no_false_refusal() {
 async fn a_refusal_is_final_only_when_the_first_copy_is_too_old_to_start() {
     let fx = warm_fixture().await;
     let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
-    for (form, priority) in ROUNDS {
-        let (run, batch) = call_of_one(&fx, priority).await;
+    for form in FORMS {
+        let (run, batch) = call_of_one(&fx).await;
         let sent_at = fx.db_now().await;
         observer
             .batch_execute(&renamed(PLAIN_TASK, "gone"))
@@ -324,7 +348,7 @@ async fn a_refusal_is_final_only_when_the_first_copy_is_too_old_to_start() {
             matches!(late, OneStatementSend::NotWritten(NotWritten::AtTheServer)),
             "the statement ran, and the age of the id stopped it: {late:?}"
         );
-        let (_young, fresh) = call_of_one(&fx, priority).await;
+        let (_young, fresh) = call_of_one(&fx).await;
         let control = first_copy(&fx, &fresh, form).await;
         assert!(
             matches!(control, OneStatementSend::Sent(_)),
@@ -339,7 +363,7 @@ async fn a_refusal_is_final_only_when_the_first_copy_is_too_old_to_start() {
 async fn a_repeat_whose_options_differ_says_that_a_first_copy_with_a_young_id_may_arrive() {
     let fx = warm_fixture().await;
     let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
-    let (run, batch) = call_of_one(&fx, 37).await;
+    let (run, batch) = call_of_one(&fx).await;
 
     let answer = repeated_with_other_options(&fx, &batch).await;
     assert!(
@@ -361,7 +385,7 @@ async fn a_repeat_whose_options_differ_says_that_a_first_copy_with_a_young_id_ma
 async fn a_repeat_whose_options_differ_says_not_committed_after_the_window_of_the_id() {
     let fx = warm_fixture().await;
     let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
-    let (run, batch) = call_of_one(&fx, 37).await;
+    let (run, batch) = call_of_one(&fx).await;
     let _now = fx.advance_clock(Duration::from_secs(301)).await;
     fx.ensure_coverage_now().await;
 
@@ -395,7 +419,7 @@ async fn a_repeat_whose_options_differ_says_not_committed_after_the_window_of_th
 #[tokio::test]
 async fn a_repeat_whose_options_differ_answers_with_the_run_of_a_committed_first_copy() {
     let fx = warm_fixture().await;
-    let (_run, batch) = call_of_one(&fx, 37).await;
+    let (_run, batch) = call_of_one(&fx).await;
     let first = first_copy(&fx, &batch, StatementForm::ByCount).await;
     assert!(matches!(first, OneStatementSend::Sent(_)), "{first:?}");
 
@@ -420,7 +444,7 @@ async fn a_send_by_a_transaction_holds_the_call_lock_until_it_ends() {
     let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     for (mode, priority) in [(SendMode::Fresh, 37), (SendMode::Repeat, 38)] {
         let holder = Holder::connect(fx.pool.url()).await;
-        let (run, batch) = call_of_one(&fx, priority).await;
+        let (run, batch) = call_with_priority(&fx, priority).await;
         holder.begin().await;
         holder.batch(&hold_the_route_pair(priority)).await;
         let send = send_task_batch_with_lineage(&fx.core, LOG, DRAIN, &batch, None, mode);
@@ -445,7 +469,7 @@ async fn a_repeat_waits_for_the_call_lock_before_it_touches_a_row() {
     let fx = warm_fixture().await;
     let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let holder = Holder::connect(fx.pool.url()).await;
-    let (run, batch) = call_of_one(&fx, 37).await;
+    let (run, batch) = call_of_one(&fx).await;
     holder.begin().await;
     let _locked = holder
         .query(

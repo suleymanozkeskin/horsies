@@ -37,9 +37,9 @@ use perennial_core_store::broker::published_values::{
 use perennial_core_store::broker::round_trip_ceilings::{
     RoundTrips, Written, BEGIN_STEP, INPUT_READ_STEP, NOTICE_OWED_BY_ONE_SEND,
     NOTICE_RUNG_WITH_ONE_SEND, ONE_SEND_WRITES, PUBLISHED_WORKFLOW_VALUE_READ,
-    SEND_OF_ONE_ITEM_STATEMENTS, SEND_ONE_KEYED, SEND_ONE_UNKEYED, START_OF_ONE_RUN_STATEMENTS,
-    TYPED_WORKFLOW_WAIT_ENDED, TYPED_WORKFLOW_WAIT_LIVE, WAKE_UP_BEGIN, WAKE_UP_CLAIM,
-    WORKFLOW_START_BY_TRANSACTION, WORKFLOW_START_ONE_RUN,
+    SEND_OF_ONE_ITEM_STATEMENTS, SEND_ONE_KEYED, SEND_ONE_KEYED_ITEM_STATEMENT, SEND_ONE_UNKEYED,
+    START_OF_ONE_RUN_STATEMENTS, TYPED_WORKFLOW_WAIT_ENDED, TYPED_WORKFLOW_WAIT_LIVE,
+    WAKE_UP_BEGIN, WAKE_UP_CLAIM, WORKFLOW_START_BY_TRANSACTION, WORKFLOW_START_ONE_RUN,
 };
 use perennial_core_store::broker::send_in_one_statement::{
     send_in_one_statement, OneStatementRequest, OneStatementSend, StatementForm,
@@ -182,6 +182,29 @@ async fn a_send_of_one_item_is_its_two_statements_in_one_round_trip() {
     );
     assert_eq!(statements, SEND_OF_ONE_ITEM_STATEMENTS);
     assert_eq!(round_trips, SEND_ONE_UNKEYED);
+}
+
+/// One send of one item with a new key on a warm pool: the statement for a keyed item and
+/// the statement of the doorbell, in one round trip.
+#[tokio::test]
+async fn a_send_of_one_keyed_item_is_its_own_statement_and_the_doorbell_in_one_round_trip() {
+    let fx = TaskSendFixture::new().await;
+    let mut item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+    let _knows_the_class = send_item(&fx, &item).await;
+    let _warm = counted_short_send(&fx, vec![item.clone()]).await;
+    item.once = Some(SendOnce::new("counted", 3600).expect("a key"));
+
+    let (round_trips, statements) =
+        send_one_with_the_statement(&fx.core, NoticeDrain::LeaveInOutbox, &item).await;
+
+    assert_eq!(
+        statements,
+        [
+            SEND_ONE_KEYED_ITEM_STATEMENT,
+            SEND_OF_ONE_ITEM_STATEMENTS[1]
+        ]
+    );
+    assert_eq!(round_trips, SEND_ONE_KEYED);
 }
 
 /// Through a transaction pooler a send of one item is its first statement alone, in one

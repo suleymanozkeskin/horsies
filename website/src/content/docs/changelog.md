@@ -123,6 +123,10 @@ marked **Breaking** below.
   crate awaits, so that its body is compiled in one crate only.
 
 ### Changed
+- **A wait for an ended task run reads the database twice, however many retention
+  periods the app has.** It looks first in the retention class that held the last ended
+  run of the same task. Before, it looked through the classes one after the other, with
+  one read for each.
 - **Breaking: TypeScript: a durable body cannot hide a call that the client refuses.** A `ctx`
   call with an unknown option, with a length that has a part below one microsecond, or with
   another argument that it does not take quarantines the run with `WORKFLOW_CODE_RAISED`,
@@ -184,6 +188,15 @@ marked **Breaking** below.
   function gets the failure, unless the policy names the new code. A turn of a
   workflow run in this state ends with `NOT_HELD_BY_WORKER`, before
   `WORKER_LOST`.
+- **A send of one item takes less CPU of the server.** On PostgreSQL 18.7, one send
+  with no key takes 0.28 ms in place of 0.34 ms: the medians of 5 rounds in turn, on a
+  host with other work. A send with no key has a statement with no step for a key.
+  The two statements for one item read the priority of the route and do not insert it
+  again. The rules of `perennial_attempt_queue` and `perennial_task_runs` begin with
+  one short test for the row that a send writes. A row that fails it goes on to every
+  rule, so the rules refuse the same rows with the same errors. The first send with a
+  priority that its route never had goes through the transaction, 12 round trips
+  more, once in the life of the database.
 - **A start of one workflow run sends the notice of its route in the same round
   trip**, on a direct or session-mode connection. It writes no row to the notice
   outbox and starts no drain. The run is committed before the notice goes, as
@@ -201,6 +214,13 @@ marked **Breaking** below.
   before 1,000 transactions, and does not read the groups that it has moved,
   also when no vacuum runs. On PostgreSQL 18.7, a pass that moves 100,000 groups
   of one event takes 0.4 to 0.6 s.
+- **Breaking: each armed lost reply of the test runtime stands for one call**, in the
+  Python, TypeScript and Rust clients. The same lost reply armed twice was one: a call
+  that lost no reply left its arm to the next call of that name, and the test passed.
+  Now the next two calls of that name lose a reply, and the end of the runtime reports
+  each arm that no call used. A test that arms the same lost reply twice and makes one
+  call fails: arm it once for each call. An armed lost reply also stays when another
+  call is armed after it. `crash_at` is as before: a second point replaces the first.
 - **Breaking: the health check `FEED_SEQUENCER_LAG` also fails when the
   sequencer is too slow.** It fails when an event group has waited for 10
   seconds or longer. Before, it failed only when the same group stayed the oldest
@@ -355,6 +375,12 @@ marked **Breaking** below.
   than one hour between two passes does not count, and records live longer by
   it: also after a stop of all workers. The worker warns, and the gauge
   `perennial.retention.clock.not_counted` shows the time.
+- **The Python encode of a record with plain fields no longer ends in a
+  `PanicException`.** The fast path for a dataclass checked its fields by one rule and
+  wrote them by another. A `str` subclass, a combination of an `IntFlag`, and an `Enum`
+  member whose JSON is an array or an object at the depth bound passed the check, the
+  write refused them, and the encode ended in an internal panic. One rule now decides
+  both, and such a field takes the full encode.
 - **Python: a SQLAlchemy 2 connection in autocommit is refused in a caller transaction.**
   A call on `tx.now` or `tx.after_commit` answers `CALLER_TRANSACTION_NOT_OPEN` and writes
   nothing. Before, it committed at once, and a rollback of your transaction could not take
