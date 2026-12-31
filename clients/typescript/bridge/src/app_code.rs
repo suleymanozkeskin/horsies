@@ -19,11 +19,11 @@ use perennial_core::host::step_statements::run_step_statement;
 use perennial_core::host::{
     current_attempt, end_path_latch, refused_return, returned_step_output,
     returned_workflow_output, run_cancel_signal, run_task_attempt, AppCodeParts, AppCodec,
-    AsyncTaskFn, BlockingTaskFn, BuiltInTaskCode, ChildHookFailure, ChildStartFacts, ClientEnd,
-    ChildStartFuture, ChildStartHook, CodeRegistrationRefused, CustomCode, DatabaseStepBody,
-    DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture,
-    DurableBodyResult, DurableContextHandle, EndAboveStoredMaximum, EndRunCancelled,
-    EventHandlerRefused, EventHandlerSet, GraphBuildContext, GraphBuildUserError,
+    AsyncTaskFn, BlockingTaskFn, BuiltInTaskCode, ChildHookFailure, ChildStartFacts,
+    ChildStartFuture, ChildStartHook, ClientEnd, CodeRegistrationRefused, CustomCode,
+    DatabaseStepBody, DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody,
+    DurableBodyFuture, DurableBodyResult, DurableContextHandle, EndAboveStoredMaximum,
+    EndRunCancelled, EventHandlerRefused, EventHandlerSet, GraphBuildContext, GraphBuildUserError,
     GraphInputUnreadable, GraphTextBuilder, GraphTextFailure, GraphTextFuture, HandlerError,
     HostBodyEnd, HostSeat, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask,
     ResultBlocks, ReturnedFailedOutcome, StoredValueOwner, StoredValueTypeCheck, TaskError,
@@ -1658,13 +1658,20 @@ mod tests {
     fn each_client_end_of_a_task_answer_gives_its_own_code() {
         for (kind, code) in [
             ("NOT_STARTED", BuiltInCode::AttemptLostBeforeBodyStart),
-            ("CHILD_PROCESS_ENDED", BuiltInCode::AttemptLostAsChildProcessEnded),
+            (
+                "CHILD_PROCESS_ENDED",
+                BuiltInCode::AttemptLostAsChildProcessEnded,
+            ),
             ("ENCODE_RAISED", BuiltInCode::ResultEncodeRaised),
             ("CLIENT_DEFECT", BuiltInCode::AttemptLostClientDefect),
         ] {
             let mut answer = task_answer(kind);
             answer.message = Some("why".to_owned());
-            assert_eq!(code_of(&decode_raw_task_answer(answer)), Some(code), "{kind}");
+            assert_eq!(
+                code_of(&decode_raw_task_answer(answer)),
+                Some(code),
+                "{kind}"
+            );
         }
         assert_eq!(
             code_of(&decode_raw_task_answer(task_answer("NOT_A_KIND"))),

@@ -4975,7 +4975,10 @@ mod zero_copy_end_tests {
             failure.error_code.as_str(),
             BuiltInCode::AttemptLostClientDefect.as_str()
         );
-        assert!(matches!(failure.after, AfterFailure::EndStep), "{failure:?}");
+        assert!(
+            matches!(failure.after, AfterFailure::EndStep),
+            "{failure:?}"
+        );
     }
 
     #[test]

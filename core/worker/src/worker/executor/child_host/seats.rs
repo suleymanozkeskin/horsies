@@ -1398,7 +1398,11 @@ enum BodyTaskKind {
 /// is the end of the runtime as the child process ends: a blocking thread
 /// that is cancelled never began, and an async task may have run in part.
 /// Pure.
-fn end_of_a_lost_body_task(error: &JoinError, kind: BodyTaskKind, message: String) -> RawTaskResult {
+fn end_of_a_lost_body_task(
+    error: &JoinError,
+    kind: BodyTaskKind,
+    message: String,
+) -> RawTaskResult {
     let end = match (error.is_panic(), kind) {
         (true, _) => {
             return RawTaskResult::Err(TaskError::from_built_in_code(

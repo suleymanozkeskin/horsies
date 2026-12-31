@@ -31,13 +31,13 @@ use perennial_core::host::HostLoop;
 use perennial_core::host::{
     current_attempt, current_run, refused_return, returned_step_output, returned_workflow_output,
     run_cancel_signal, run_task_attempt, with_host_callback_mark, AppCodeParts, AppCodec,
-    AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartFacts, ChildStartFuture, ClientEnd,
-    ChildStartHook, CustomCode, DatabaseStepBody, DatabaseStepBodyError, DatabaseStepFuture,
-    DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult, DurableContextHandle,
-    EndAboveStoredMaximum, EndRunCancelled, EventHandlerRefused, EventHandlerSet,
-    GraphBuildContext, GraphBuildUserError, GraphInputUnreadable, GraphTextBuilder,
-    GraphTextFailure, GraphTextFuture, HandlerError, HostBodyEnd, HostWait, HostWork,
-    HostWorkRefused, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask,
+    AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartFacts, ChildStartFuture,
+    ChildStartHook, ClientEnd, CustomCode, DatabaseStepBody, DatabaseStepBodyError,
+    DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult,
+    DurableContextHandle, EndAboveStoredMaximum, EndRunCancelled, EventHandlerRefused,
+    EventHandlerSet, GraphBuildContext, GraphBuildUserError, GraphInputUnreadable,
+    GraphTextBuilder, GraphTextFailure, GraphTextFuture, HandlerError, HostBodyEnd, HostWait,
+    HostWork, HostWorkRefused, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask,
     ResultBlocks, ReturnedFailedOutcome, RunHandleRefused, StoredValueOwner, StoredValueTypeCheck,
     TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
     TextGraphBuilder, TypeMismatch, UnhandledFailedOutcome, UnhandledMaybeOutcome,
@@ -601,14 +601,13 @@ impl AsyncTaskFn for PyAsyncTask {
             )
             .await;
             match outcome {
-                Ok(obj) => Python::try_attach(|py| decode_raw_task_result(py, &obj)).unwrap_or_else(
-                    || {
+                Ok(obj) => Python::try_attach(|py| decode_raw_task_result(py, &obj))
+                    .unwrap_or_else(|| {
                         task_client_end(
                             ClientEnd::AfterBodyReturned,
                             "Python interpreter shut down after the body returned",
                         )
-                    },
-                ),
+                    }),
                 Err(failure) => task_end_of_coro_failure(&failure),
             }
         })
@@ -635,7 +634,10 @@ impl BlockingTaskFn for PyBlockingTask {
         );
         Python::try_attach(|py| {
             let Ok(py_attempt) = Py::new(py, attempt) else {
-                return task_client_end(ClientEnd::BeforeBodyStart, "failed to allocate CoreAttempt");
+                return task_client_end(
+                    ClientEnd::BeforeBodyStart,
+                    "failed to allocate CoreAttempt",
+                );
             };
             let py_input = PyBytes::new(py, args);
             match self.callable.bind(py).call1((py_attempt, py_input)) {
@@ -678,23 +680,22 @@ impl DatabaseStepBody for PyDatabaseStepBody {
                 ));
             };
             let (step_tx, mut stmt_rx) = CoreStepTx::pair();
-            let host_fut: Pin<Box<dyn Future<Output = CoroAnswer> + Send>> =
-                if is_blocking {
-                    Box::pin(blocking_step_answer(
-                        callable,
-                        step_tx,
-                        plain_input,
-                        host_wait,
-                    ))
-                } else {
-                    Box::pin(run_wake_up_code_on_loop(
-                        &loop_slot,
-                        workflow_run_id,
-                        DATABASE_STEP_BODY,
-                        CoroBegin::AtOnce(Some(host_wait)),
-                        move |py| call_step_body(py, &callable, step_tx, &plain_input),
-                    ))
-                };
+            let host_fut: Pin<Box<dyn Future<Output = CoroAnswer> + Send>> = if is_blocking {
+                Box::pin(blocking_step_answer(
+                    callable,
+                    step_tx,
+                    plain_input,
+                    host_wait,
+                ))
+            } else {
+                Box::pin(run_wake_up_code_on_loop(
+                    &loop_slot,
+                    workflow_run_id,
+                    DATABASE_STEP_BODY,
+                    CoroBegin::AtOnce(Some(host_wait)),
+                    move |py| call_step_body(py, &callable, step_tx, &plain_input),
+                ))
+            };
             let mut host_fut = host_fut;
             let raw_outcome = loop {
                 tokio::select! {
@@ -1872,7 +1873,6 @@ fn decode_raw_task_result(py: Python<'_>, obj: &Py<PyAny>) -> RawTaskResult {
         other => defect(&format!("unknown task runner result kind {other:?}")),
     }
 }
-
 
 fn decode_stand_in_result(py: Python<'_>, obj: &Py<PyAny>) -> StandInResult {
     let bound = obj.bind(py);

@@ -96,9 +96,8 @@ pub use perennial_core_model::core::task::fn_trait::{
 };
 pub use perennial_core_model::core::task::{
     BuiltInTaskCode, CatalogOnlyCode, ClientEnd, ContractCode, CustomCode, CustomCodeRefused,
-    ExceptionRecord,
-    OperationalCode, OutcomeCode, ResultBlocks, ResultOverBound, StoredErrorRefused, TaskError,
-    TaskErrorCode, TaskErrorKind, MAX_RESULT_VALUE_BYTES,
+    ExceptionRecord, OperationalCode, OutcomeCode, ResultBlocks, ResultOverBound,
+    StoredErrorRefused, TaskError, TaskErrorCode, TaskErrorKind, MAX_RESULT_VALUE_BYTES,
 };
 
 // How an app stores its values (`AppCode` and the client config hold it).

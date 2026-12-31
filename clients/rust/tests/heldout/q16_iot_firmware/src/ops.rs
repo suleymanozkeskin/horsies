@@ -71,10 +71,12 @@ fn classify_builtin_code(code: BuiltInCode) -> (CrashCauseCategory, &'static str
             CrashCauseCategory::WorkerOrHostLost,
             "attempt lost before its body began",
         ),
-        BuiltInCode::AttemptLostAsChildProcessEnded | BuiltInCode::AttemptLostAfterBodyReturned => (
-            CrashCauseCategory::WorkerOrHostLost,
-            "attempt lost as its child process ended",
-        ),
+        BuiltInCode::AttemptLostAsChildProcessEnded | BuiltInCode::AttemptLostAfterBodyReturned => {
+            (
+                CrashCauseCategory::WorkerOrHostLost,
+                "attempt lost as its child process ended",
+            )
+        }
         BuiltInCode::TaskCancelled => (CrashCauseCategory::Cancelled, "task cancelled"),
         BuiltInCode::TaskTimeout
         | BuiltInCode::TaskStuck
