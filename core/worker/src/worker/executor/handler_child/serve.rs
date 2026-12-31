@@ -179,6 +179,7 @@ fn frame_step(
             | ChildFrame::EndProgress(_)
             | ChildFrame::IsolatedEndPath(_)
             | ChildFrame::HostSeat(_)
+            | ChildFrame::DeadlineMoved(_)
             | ChildFrame::LoopBlocked(_)
             | ChildFrame::NoticeEvents(_)
             | ChildFrame::FeedWritten

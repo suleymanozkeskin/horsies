@@ -73,6 +73,16 @@ ALTER ROLE perennial SET enable_bitmapscan = off;
 
 The settings of a role hold for the server connections that open after the change.
 
+### No Session Settings on a Shared Connection
+
+In transaction mode, PgBouncer gives the server session to the next client after each transaction, with its settings. So a `SET` of one client holds for the statements of another one.
+
+- **Run no session-level `SET`, `RESET ALL` or `set_config(name, value, false)` on a pool that Perennial shares.** Use `SET LOCAL` in a transaction. This holds for your app, for the body of a database step, and for every other program on the pool.
+- **`SET synchronous_commit = off` is the dangerous one.** The begin of an attempt can then run in that session and commit without a flush. When the server crashes or fails over in the next moments, the begin is lost while its body runs, and the body starts a second time beside the first.
+- After a database step Perennial resets the session settings of the body that its later statements rely on: the user and the role, `synchronous_commit`, `client_min_messages`, `default_transaction_isolation`, `default_transaction_read_only`, `statement_timeout`, `lock_timeout` and `session_replication_role`. Another session setting of the body stays on the shared session. On a direct connection it resets every session setting of the body. After a transaction of your own app Perennial resets nothing.
+- `perennial check --live` reads the settings of its own session. It does not see a setting that a client left on another one.
+- The settings of the `connect_query` above are safe: they are the ones that Perennial needs, and the entry is for Perennial only.
+
 ### Connections to the Session URL
 
 The connections to `pooler_session_url` reach the server directly. Count them in `max_connections` of the server.

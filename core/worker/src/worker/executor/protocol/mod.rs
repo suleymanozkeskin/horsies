@@ -14,7 +14,15 @@
 //! Nothing is pickled: each frame is built from a fixed set of fields, and a
 //! field outside that set makes the frame malformed.
 //!
-//! Version 26 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! Version 27 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! version 26, and adds the child frame `deadline_moved`: the timeout of a run on
+//! a shared async child was due, and its body had waited for its host, so it has
+//! `left_micros` of its timeout from now on. The parent moves its clock of the run
+//! and its first check of it.
+//!
+//! A peer of version 26 is refused at boot.
+//!
+//! Version 26 ([`PROTOCOL_VERSION`] before version 27) keeps the framing and the content of
 //! version 25, and adds two members to `database.connection` of the init frame,
 //! both with the setting of the worker:
 //!
@@ -325,12 +333,12 @@ pub use attempt_frames::{
 };
 pub use child_frames::{
     decode_child_frame, encode_child_frame, BodyEnd, BodyReturnedFrame, BootFailedFrame,
-    CancelledBody, CancelledLoop, ChildFrame, ChildFrameRefusal, EndProgressFrame, HandlerCounts,
-    HandlerCountsInvalid, HandlerCountsList, HandlerStatsFrame, HostSeatFrame,
-    IsolatedEndPathFrame, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame,
-    LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ReadyFrame, ReportedBootCause,
-    ResultFrame, RunCancelledFrame, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame,
-    WakeUpCodeMissingFrame, WakeUpEndNotWrittenFrame,
+    CancelledBody, CancelledLoop, ChildFrame, ChildFrameRefusal, DeadlineMovedFrame,
+    EndProgressFrame, HandlerCounts, HandlerCountsInvalid, HandlerCountsList, HandlerStatsFrame,
+    HostSeatFrame, IsolatedEndPathFrame, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame,
+    LeftoverCancelFrame, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ReadyFrame,
+    ReportedBootCause, ResultFrame, RunCancelledFrame, RunEnd, RunRef, RunStuckFrame, SeatEnd,
+    SharedResultFrame, TimeLeftMicros, WakeUpCodeMissingFrame, WakeUpEndNotWrittenFrame,
 };
 pub use event_batch::{EventBatch, EventCountOutOfBounds, WireEvent, WireEventRefusal};
 pub use exit_codes::{
@@ -414,4 +422,4 @@ pub use timing::{END_PROGRESS_INTERVAL, LOOP_BLOCK_LIMIT, STOOD_STILL_AFTER};
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 26;
+pub const PROTOCOL_VERSION: u32 = 27;

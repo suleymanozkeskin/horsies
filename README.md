@@ -28,10 +28,12 @@ Perennial refuses those trade-offs. You get **all** of it.
 - **Strict durability on PostgreSQL alone, with zero shortcuts:** every
 run, step start, step result, send, command, schedule slot, and event
 commits synchronously as a PostgreSQL row under `fsync = on` and
-`synchronous_commit = on`. Only short-lived claim and wake-up writes,
-which are reclaimed after a crash, skip the flush. Nothing lives only in
-memory, and there is no
-separate broker or workflow server to operate.
+`synchronous_commit = on`. Only three kinds of write skip the flush,
+because a crash that loses one loses no work: the claim of a task or of a
+wake-up (it is claimed again), the removal of a sent notice (the notice is
+sent again), and the saved position of a feed reader (it reads some events
+again: the feed promises at least once). Nothing lives only in memory, and
+there is no separate broker or workflow server to operate.
 - **Bidirectional composition of workflow graphs and durable functions:**
 standalone tasks, declarative DAGs (with failure edges and success
 rules), and imperative durable functions run on the same engine. A graph

@@ -181,8 +181,8 @@ async fn what_a_body_sets_for_the_session_ends_with_its_step() {
 }
 
 /// Statements of a body that change what a later statement of the engine relies on, for the
-/// session. The user changes last: the one of the test server may do the others.
-const WEAKENS_LATER_STATEMENTS: [&str; 8] = [
+/// session.
+const WEAKENS_LATER_STATEMENTS: [&str; 7] = [
     "SET synchronous_commit = off",
     "SET client_min_messages = error",
     "SET default_transaction_isolation = 'repeatable read'",
@@ -190,7 +190,6 @@ const WEAKENS_LATER_STATEMENTS: [&str; 8] = [
     "SET statement_timeout = '7s'",
     "SET lock_timeout = '6s'",
     "SET session_replication_role = replica",
-    "SET SESSION AUTHORIZATION pg_monitor",
 ];
 
 /// Behind PgBouncer in transaction mode the next statement on the server session can be the
@@ -202,12 +201,24 @@ async fn no_setting_of_a_body_weakens_a_later_statement_on_a_shared_session() {
         let fx = DurableFixture::new().await;
         let shared = transaction_mode_core_pool_for_test_url(fx.db.url(), 1);
         let run = step_on(&fx, Arc::new(shared), &WEAKENS_LATER_STATEMENTS, ends).await;
-        assert_eq!(run.sent.get("of_the_body"), Some(&8), "{ends:?}");
+        assert_eq!(run.sent.get("of_the_body"), Some(&7), "{ends:?}");
         assert_eq!(run.after, run.before, "{ends:?}: the same server session");
         for name in ["durable_db_step_restore_engine_session", "commit"] {
             assert_eq!(run.sent.get(name), Some(&1), "{ends:?}: {name}");
         }
     }
+}
+
+/// The statements after a body that changed the user of a shared session, and the next
+/// client on it, run as the user of the pool.
+#[tokio::test]
+async fn a_body_that_changes_the_user_of_a_shared_session_changes_it_for_itself_only() {
+    const CHANGES_THE_USER: [&str; 1] = ["SET SESSION AUTHORIZATION pg_monitor"];
+    let fx = DurableFixture::new().await;
+    let shared = transaction_mode_core_pool_for_test_url(fx.db.url(), 1);
+    let run = step_on(&fx, Arc::new(shared), &CHANGES_THE_USER, BodyEnds::Returns).await;
+    assert_eq!(run.sent.get("of_the_body"), Some(&1));
+    assert_eq!(run.after, run.before);
 }
 
 /// A body takes an advisory lock for the session, twice, and does not give it back. The next unit
