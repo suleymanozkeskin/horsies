@@ -5,6 +5,7 @@
 
 use std::ffi::CString;
 use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
 use std::process::Stdio;
 use std::time::Duration;
 
