@@ -14,7 +14,7 @@ Two questions choose the form:
 |------|------|------|------|
 | Yes | `send`, `start`, `send_batch`, `start_batch` or `rerun`, with no key | `tx.now` | The run exists if and only if your transaction commits. |
 | Yes | A call with a key, or a signal | `tx.after_commit` | Perennial applies the call after your commit. The apply can refuse it: read the answer of the call. |
-| No, in a separate app database | Any call | `tx.after_commit`, through the outbox table of that database | The same as in the row above. |
+| No, in a separate app database | Any call | `tx.after_commit`, through the outbox table of that database | The same as in the row above, while the app database keeps each commit that a worker has read. See [Failover of an App Database](#failover-of-an-app-database). |
 
 A caller transaction adds Perennial calls to a database transaction that your code owns. The calls commit with your own writes, or they roll back with them. The object of the call says when the call takes effect:
 
@@ -99,6 +99,8 @@ The calls run in your transaction, so they take its isolation level. Begin it at
 At REPEATABLE READ or SERIALIZABLE, PostgreSQL can refuse a call with the SQLSTATE `40001`, when another transaction changed a row that the call needs. The call then gives `NotSent(CallerTransactionFailed)`, or the same reason of its own outcome. Roll back and run the whole transaction again.
 
 `perennial check --live` gives the finding `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED` when a transaction that names no level gets another one.
+
+Behind a pooler in transaction mode, change a setting with `SET LOCAL` only. A session-level `SET`, for example of `synchronous_commit`, stays on the server session and holds for the next client, which can be a worker of Perennial. See [No Session Settings on a Shared Connection](/perennial/troubleshooting/pgbouncer/#no-session-settings-on-a-shared-connection).
 
 ## Example: The Order and Its Receipt Commit Together
 
@@ -375,6 +377,19 @@ A worker reads each app database at its start and compares its installation id w
 - An app database that the worker cannot read does not stop the start. The worker writes one WARNING record on the logger `perennial.worker`, with the name of the app database, the outcome `APP_DATABASE_UNREACHABLE` and the cause.
 - A relay that listens needs its `LISTEN`. When the app database does not answer, the relay polls every 5 seconds instead, and the worker serves all its other work. The worker tries the `LISTEN` again, at first after half a second and later every 30 seconds, and the relay listens once it works. Until then, the check `APP_DATABASE_RELAYS` of the [health read](/perennial/monitoring/health-reads/) fails, and `perennial check --live` gives the finding `APP_DATABASE_RELAY_WITHOUT_LISTEN`.
 - A `LISTEN` that can never work refuses the start, so that you see a wrong configuration at the deploy: a URL through a transaction pooler, a refused setting, a wrong password, or a database that does not exist.
+
+## Failover of an App Database
+
+A worker reads a committed outbox row and applies its call on the Perennial database. It does not wait until a standby of the app database has your commit. With asynchronous replication of the app database, this can happen:
+
+1. Your transaction writes an order and holds a call. It commits on the primary of the app database.
+2. A worker applies the call. The run exists in the Perennial database.
+3. The primary of the app database dies before its standby has your commit, and the standby is promoted.
+4. The order does not exist any more. Its run exists and runs.
+
+To exclude this, use synchronous replication on the app database, and promote only a standby that has every confirmed commit. See [Replication and Failover](/perennial/concepts/guarantees/#replication-and-failover). `perennial check --live` reads the replication settings of the Perennial server only, not those of an app database.
+
+When your tables are in the Perennial database, one server holds both: a failover loses your rows and the call together, or neither.
 
 ## Next Steps
 

@@ -52,7 +52,7 @@ Each connection that keeps its session holds prepared statements in its server p
 
 - Run the Perennial database on an instance of its own when the application load can compete with it for connections, CPU or vacuum. The queue tables churn (see [Autovacuum Tuning](/perennial/operations/autovacuum-tuning/)).
 - With asynchronous replication, a failover can lose the commits that the standby had not received. `perennial check --live` reports `SYNCHRONOUS_REPLICATION_OFF` when no commit waits for a standby. For the effect on runs, see [After a Failover to an Asynchronous Standby](#after-a-failover-to-an-asynchronous-standby).
-- With synchronous replication, a commit whose wait for the standby was cancelled is applied on the primary only, and a failover can lose it. See [Replication and Failover](/perennial/concepts/guarantees/#replication-and-failover).
+- With synchronous replication, a commit whose wait for the standby ended early is applied on the primary only, and a failover can lose it. A cancel ends the wait, and so does a restart of the primary. See [Replication and Failover](/perennial/concepts/guarantees/#replication-and-failover).
 - When a failover moves the endpoint of the database (a proxy, a virtual IP, a DNS name), let the move close the connections to the old primary. It matters when the old primary is frozen: it answers nothing, and its connections stay open. Perennial never cancels a commit, so a call that waits there keeps its connection. While it waits, Perennial looks every 10 s at the server that the URL leads to, and gives the connection up when that is another server. Connections that the move closes are free at once. With a dead host or a cut network, `Database.tcp_user_timeout` ends them.
 - Set `idle_in_transaction_session_timeout` on the server above 0 and below the wake-up time limit. It frees the locks of a worker that froze inside a Perennial transaction. `perennial check --live` reports a value of 0 as the problem `IDLE_TRANSACTION_TIMEOUT_OFF`, and a value that is not below the wake-up time limit as the problem `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`.
 - A worker that loses its database connection beats late and stops itself after `self_stop_after`. See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/).
@@ -87,7 +87,8 @@ Work that ran at the cut and ended before the primary died:
 - **A lost attempt can have done its work.** Its body can have ended with success before the failover. Before a function takes another way, for example a refund, let it ask the other system for the first effect, or give each effect a key.
 - A second run of a body can return another value than the one that a client had read.
 - Write only through `tx.connection` in a database step. Its body can run a second time, also with `Retry.none()`. A write through `tx.connection` is then stored once. An effect outside of that transaction happens twice.
-- To avoid these cases, let each commit wait for a synchronous standby, and promote that standby. It has every commit that it confirmed.
+- To avoid these cases, let each commit wait for a synchronous standby, and promote that standby. It has every commit that it confirmed. With more than one standby, promote the one with the newest confirmed commit. See [Replication and Failover](/perennial/concepts/guarantees/#replication-and-failover).
+- **A second run of a body can have the token of the first.** When the new primary does not have the begin of an attempt, it gives the same attempt number again. The first body can still run at that time. See [Fencing Token](/perennial/concepts/fencing-token/#the-fencing-token).
 
 ## Next Steps
 

@@ -98,7 +98,7 @@ ATTEMPT_LOST_SEAT_DEFECT, ATTEMPT_LOST_SEAT_START_TIMED_OUT, ATTEMPT_LOST_SEAT_S
 NEIGHBOUR_BLOCKED_LOOP, NEIGHBOUR_STUCK
 ```
 
-A process loss retries only when `on` lists the code. The fencing token of an attempt stops a lost attempt from writing after its replacement started. See [Fencing Token](/perennial/concepts/fencing-token/).
+A process loss retries only when `on` lists the code. `ATTEMPT_LOST_NOT_HELD_BY_WORKER` is not in the set: the body has normally run to its end, and a failover lost the record of it. Name that code itself only when a second run of finished work is right. The fencing token of an attempt stops a lost attempt from writing after its replacement started. See [Fencing Token](/perennial/concepts/fencing-token/).
 
 ## Example: Retry Until the Third Attempt
 
