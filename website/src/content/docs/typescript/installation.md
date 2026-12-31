@@ -7,7 +7,7 @@ tags: [typescript, install, npm, bun, node, platforms, native addon, bun build -
 
 # Installation
 
-The `perennial` package is TypeScript and JavaScript over a native addon that holds the core. The addon is prebuilt for each supported platform and ships in its own npm package. The package manager installs the one platform package that matches the host, so an install needs no Rust toolchain, no compiler and no install script.
+The package `perennial-engine` is TypeScript and JavaScript over a native addon that holds the core. The addon is prebuilt for each supported platform and ships in its own npm package. The package manager installs the one platform package that matches the host, so an install needs no Rust toolchain, no compiler and no install script.
 
 ## Requirements
 
@@ -31,7 +31,7 @@ npm install perennial-engine
 
 Then pin the minor line in `package.json`: `"perennial-engine": "~0.10.0"`. A minor release can break your code. See [Versions and Breaking Changes](/perennial/operations/versions-and-breaking-changes/).
 
-The package is ES modules only. Its one entry point is `perennial`. The `exports` map allows no other import path. The package declares its `bin`: `perennial`, the command of [CLI Reference](/perennial/typescript/cli/).
+The package is ES modules only. Its entry points are `perennial-engine`, and `perennial-engine/sets` for the code sets of each call. The `exports` map allows no other import path. The package declares its `bin`: `perennial`, the command of [CLI Reference](/perennial/typescript/cli/).
 
 Schemas are the `h.*` kinds of the package. The package needs no peer package for them. The package reads the optional peer package `@opentelemetry/api` when it is installed: it makes spans and producer metrics through it. The package also declares the optional peers `pg` and `postgres` for caller transactions with those drivers. A `postgres` (postgres.js) client needs a small adapter: reserve one connection and pass `{ query: (text, params) => reserved.unsafe(text, params) }`. See [Tracing Setup](/perennial/typescript/observability/tracing-setup/). See [Wire Types](/perennial/typescript/tasks/wire-types/).
 
@@ -43,7 +43,7 @@ Schemas are the `h.*` kinds of the package. The package needs no peer package fo
 | Linux arm64 | `perennial-engine-linux-arm64-gnu` | glibc 2.28 or later |
 | macOS arm64 | `perennial-engine-darwin-arm64` | - |
 
-Each platform package declares `os`, `cpu` and, on Linux, `libc`, so the package manager installs only the matching one. The packages are optional dependencies of `perennial`.
+Each platform package declares `os`, `cpu` and, on Linux, `libc`, so the package manager installs only the matching one. The packages are optional dependencies of `perennial-engine`.
 
 These hosts have no platform package:
 
@@ -53,7 +53,7 @@ These hosts have no platform package:
 
 ## A Host With No Platform Package
 
-Importing `perennial` loads no native code. The first call that needs the core loads the addon; `Perennial.create` is such a call, because it checks the config in the core. On a host with no platform package, that call throws `PerennialDefect` with the subject `perennial.native` and the cause:
+Importing `perennial-engine` loads no native code. The first call that needs the core loads the addon; `Perennial.create` is such a call, because it checks the config in the core. On a host with no platform package, that call throws `PerennialDefect` with the subject `perennial.native` and the cause:
 
 ```text
 unsupported platform <host>
@@ -77,16 +77,20 @@ Use a `module` or `moduleResolution` setting that reads the `exports` map: `node
     "target": "es2025",
     "module": "nodenext",
     "strict": true,
-    "noEmit": true
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "types": ["node"]
   }
 }
 ```
+
+The examples of these docs import `./tasks.ts` with its extension, so `tsc` needs `allowImportingTsExtensions`, which works with `noEmit`. They use `process` of Node, so `tsc` needs the types of Node: `npm install -D typescript @types/node`. On Bun, install `@types/bun` and write `"types": ["bun"]`.
 
 ## A Single-File Program With `bun build --compile`
 
 `bun build --compile` puts the addon of the installed platform package into the compiled file. The compiled file runs on a host that has no `node_modules` folder.
 
-1. On a host of the target platform, install `perennial` with Bun.
+1. On a host of the target platform, install `perennial-engine` with Bun.
 2. Compile the entry file of your program:
 
    ```bash
