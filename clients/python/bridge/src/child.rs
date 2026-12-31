@@ -290,7 +290,12 @@ pub fn serve_child_blocking(
     // open has nothing to keep: the host names it.
     let held_socket = hold_socket(socket_fd).ok();
     let exit = py.detach(move || {
-        let exit = run_child_host(child_app, child_args);
+        // SAFETY: the child program of the Python package calls
+        // `serve_child_blocking` once, with the socket number and the worker pid
+        // of its own arguments, which the supervisor wrote. The package makes no
+        // Python object of that number; `held_socket` is a duplicate with a
+        // number of its own.
+        let exit = unsafe { run_child_host(child_app, child_args) };
         // The caller ends the process with `os._exit`: the last records, such
         // as the cause of a start hook that failed, reach their output first.
         logging::drain_before_exit();

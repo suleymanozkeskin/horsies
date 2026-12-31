@@ -3753,7 +3753,7 @@ id = "B21"
 requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
 fast_inconclusive_reasons = ["outage_window_not_in_bounds", "waiter_sample_not_proven"]
-note = "Linux Docker host (Docker socket); the synchronous standby stops, the body of a task ends, and a reader asks app.wait for 90 s, longer than the deadline of the end write. app.wait never gives Completed, because the core does not cancel the wait of the commit. Then the primary is killed and the standby promoted, and the worker stores the end once there, with 0 restarts. The fast profile stops its workers before the 95 s, so the row needs default-bounds"
+note = "Linux Docker host (Docker socket); the synchronous standby stops, the body of a task ends, and a reader asks app.wait for 60 s, longer than the deadline of the end write. app.wait never gives Completed, because the core does not cancel the wait of the commit. Then the primary is killed and the standby promoted, and the worker stores the end once there, with 0 restarts. The fast profile stops its workers before the 95 s, so the row needs default-bounds"
 
 [[entry]]
 cell = "P13/standby-lost"
@@ -6897,3 +6897,69 @@ requires = ["postgres-createdb"]
 kind = "LINK"
 cargo_target = "lib"
 note = "A relay meets the lock of another relay and does not wait. When the session of the holder ends, the next pass applies the calls"
+
+[[entry]]
+cell = "H1/server-clock"
+guarantee = "H1"
+client = "core"
+runner = "cargo"
+id = "perennial-core-store --exact history::retention_clock::tests::a_server_clock_that_steps_ahead_drops_and_purges_nothing_early"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+note = "The clock that Perennial reads steps 60 days ahead and no pass sees it. The gap is reported, no record goes, and both go when their 14 days have passed"
+
+[[entry]]
+cell = "H1/server-clock"
+guarantee = "H1"
+client = "core"
+runner = "cargo"
+id = "perennial-core-store --exact history::retention_clock::tests::a_stop_of_all_workers_keeps_the_records_longer_by_its_length"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+note = "Three days pass with no pass of a worker. The younger record stays 3 days longer than in the control, and goes then"
+
+[[entry]]
+cell = "H1/server-clock"
+guarantee = "H1"
+client = "core"
+runner = "cargo"
+id = "perennial-core-store --exact history::retention_clock::tests::records_go_after_their_retention_when_no_worker_stopped"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+note = "The control: with no stop, both records are gone when the younger one is 14 days old"
+
+[[entry]]
+cell = "H1/server-clock"
+guarantee = "H1"
+client = "core"
+runner = "cargo"
+id = "perennial-core-store --exact history::retention_clock::tests::a_clock_that_is_set_back_opens_no_gap_and_deletes_nothing"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+note = "The clock steps 30 days ahead and back again. No record goes, and only the step ahead is a gap"
+
+[[entry]]
+cell = "H1/server-clock"
+guarantee = "H1"
+client = "core"
+runner = "cargo"
+id = "perennial-core-store --exact history::retention_clock::tests::a_pause_of_an_hour_counts_and_a_longer_one_does_not"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+note = "A pause just below an hour counts as time, and one second more than an hour does not"
+
+[[entry]]
+cell = "H1/server-clock"
+guarantee = "H1"
+client = "core"
+runner = "cargo"
+id = "perennial-core-store --exact history::retention_clock::tests::two_passes_at_the_same_moment_record_one_gap"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+note = "Four passes find one gap at the same moment and record it once"

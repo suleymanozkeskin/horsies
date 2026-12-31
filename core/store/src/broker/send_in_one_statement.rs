@@ -7,13 +7,16 @@
 //! transaction, and this module names none.
 //!
 //! There are two forms of the statement: one for exactly one item ([`one_item`]), and the one
-//! below for a list. They write and refuse the same, except the notice of the route: the
-//! list owes it in the outbox, and the one item has it rung by a second statement in the
-//! same round trip. Through a transaction pooler the one item owes it too.
+//! below for a list. They write and refuse the same, except the notice of the route and the
+//! route priority. The list owes the notice in the outbox, and the one item has it rung by a
+//! second statement in the same round trip; through a transaction pooler the one item owes it
+//! too. The list writes a route priority that is missing, and the one item writes nothing then:
+//! the transaction writes the route priority with the send, once for a route and a priority.
 //!
-//! Both forms write only at READ COMMITTED ([`runs_at_read_committed`]). They insert the route
-//! priority and the key with `ON CONFLICT DO NOTHING`. When another send committed the same row
-//! after the snapshot of the statement, READ COMMITTED sees the conflict and inserts nothing.
+//! Both forms write only at READ COMMITTED ([`runs_at_read_committed`]). They insert the key,
+//! and the list its route priorities, with `ON CONFLICT DO NOTHING`. When another send
+//! committed the same row after the snapshot of the statement, READ COMMITTED sees the conflict
+//! and inserts nothing.
 //! Above READ COMMITTED the server refuses the statement with `40001`, and the admission of an
 //! id range locks its row there. The statement has such a level only on a session that the pool
 //! does not set: behind PgBouncer in transaction mode, with a default level above READ
@@ -99,8 +102,9 @@ pub enum NotWritten {
     /// The client saw it before the statement: no round trip was used.
     NotAsked(NotAsked),
     /// The server saw it: a registry row that differs, a key that exists, a closed id
-    /// range, a value over the limit, a time that the rules refuse, or a statement that
-    /// does not run at READ COMMITTED.
+    /// range, a value over the limit, a time that the rules refuse, a statement that
+    /// does not run at READ COMMITTED, or for one item a route that no send with its
+    /// priority has used.
     AtTheServer,
 }
 
@@ -475,8 +479,8 @@ fn targets_of(items: &[PreparedTaskSend]) -> Targets<'_> {
 /// after it. A send of one item on a pool that keeps its sessions owes no notice: a second
 /// statement rings the doorbell of its route after the commit, in the round trip of the
 /// send on a connection that rang one before ([`one_item`]). Through a transaction pooler
-/// it owes as a list does ([`Doorbells`]). A
-/// `NotWritten` answer can leave route priority rows, which every send may write.
+/// it owes as a list does ([`Doorbells`]). A `NotWritten` answer to a list can leave route
+/// priority rows, which every send may write.
 ///
 /// Errors: [`SendTaskError::TaskRunIdConflict`]; [`SendTaskError::OutcomeUnknown`] when the
 /// reply was lost, and then the send may have committed; [`SendTaskError::Broker`] for a

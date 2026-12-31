@@ -6,6 +6,7 @@ mod any_format_text;
 mod exact_number;
 mod json_text;
 pub mod object_members;
+mod plain_bytes;
 pub(crate) mod python_loads;
 mod strict;
 mod strict_read;

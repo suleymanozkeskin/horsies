@@ -20,12 +20,12 @@ class SignalsWaitedForTheStandby:
     least_wait_s: float
     """The least time that a call must take, when its commit waits for the standby."""
     shortest_call_s: float
-    last_answer_to_kill_s: float
-    """From the last answer to the return of the kill of the primary: not shorter than the real time."""
+    first_answer_to_kill_s: float
+    """From the first answer to the return of the kill of the primary: not shorter than the real time of any call."""
 
     def proven(self) -> bool:
         """Without a wait for the standby, the promoted standby would lack every one of these signals. Pure."""
-        return self.shortest_call_s >= self.least_wait_s > 0.0 and 0.0 <= self.last_answer_to_kill_s < self.latency_s
+        return self.shortest_call_s >= self.least_wait_s > 0.0 and 0.0 <= self.first_answer_to_kill_s < self.latency_s
 
 
 @dataclass(frozen=True, slots=True)

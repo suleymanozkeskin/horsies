@@ -39,9 +39,10 @@ exit code, also for `check`.
 | `--help`, `-h` | Prints the usage and exits 0. |
 | `--version` | Prints the version and exits 0. |
 
-Any other command line prints the usage on standard error and exits 64. A command takes no word after it; an unknown
-flag is refused before any command runs. The static check is the same pure function as `perennial::check(&definitions)`;
-the live check is the same as `app.ops().check_live().await`.
+Any other command line prints the usage on standard error and exits 64. Both `worker` and `check` accept `-h` or
+`--help`, and `check` also accepts `--live`; any positional argument or unknown flag is refused before any command
+runs. The static check is the same pure function as `perennial::check(&definitions)`; the live check is the same as
+`app.ops().check_live().await`.
 
 The three lines of a problem name what is wrong, where to change it, and the suggested fix:
 
@@ -83,6 +84,8 @@ A `worker` exits when it receives a stop signal or a drain request from `app.ops
 `WorkerStopped` or `ServeReason` of `app.serve().await`. A worker with no group for a task mode, or a definition that a
 served definition uses but does not list, is a refused config. `Client::create` returns its problem list, with the code, the subject, the detail and the location of each problem.
 See [App Config](/perennial/rust/configuration/app-config/) and [Worker Setup](/perennial/rust/workers/worker-setup/).
+
+A `SIGTERM` that comes before the program has begun to serve ends the process by the signal itself: a shell shows 143, and nothing was claimed or written. This window lasts as long as the code of your program before it serves; with a small test app on a Linux server it was about 0.05 s. After that, a stop signal gives 0 at each moment of the start, also while no database answers.
 
 ## Check Without the Command Line
 

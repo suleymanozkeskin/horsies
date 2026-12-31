@@ -1433,7 +1433,6 @@ dependencies = [
  "chrono-tz",
  "itoa",
  "libc",
- "memchr",
  "perennial-core-derive",
  "rand 0.10.4",
  "serde",
