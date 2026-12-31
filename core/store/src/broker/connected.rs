@@ -204,6 +204,15 @@ impl Connected {
         }
     }
 
+    /// The installation that this process read from its own database, with no statement. The
+    /// connect of a client reads it. `None` for another scope until a call needs the id.
+    pub(crate) fn installation_that_it_read(&self) -> Option<InstallationId> {
+        match self.known_installation() {
+            KnownInstallation::Read(id) => Some(id),
+            KnownInstallation::NotRead => None,
+        }
+    }
+
     fn known_installation(&self) -> KnownInstallation {
         *self
             .installation

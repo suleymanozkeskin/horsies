@@ -479,6 +479,12 @@ pub enum RefusalCode {
     /// transaction was aborted before this call, by an earlier failed call or
     /// by a failed statement of the caller.
     TransactionAlreadyAborted,
+    /// The cause of a `CallerTransactionFailed` refusal: the server refused a statement
+    /// with a SQLSTATE that Perennial does not classify.
+    SqlstateNotClassified,
+    /// The cause of a `CallerTransactionFailed` refusal: the caller's driver failed a
+    /// statement and gave no SQLSTATE that can be read.
+    CallerDriverFailed,
     /// The code of a domain or recovery class of refusal.
     CommandIdReused,
 }

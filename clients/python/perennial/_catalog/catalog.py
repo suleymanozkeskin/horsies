@@ -928,6 +928,16 @@ class RefusalCode(Enum):
     by a failed statement of the caller.
     """
 
+    SQLSTATE_NOT_CLASSIFIED = 'SQLSTATE_NOT_CLASSIFIED'
+    """The cause of a `CallerTransactionFailed` refusal: the server refused a statement
+    with a SQLSTATE that Perennial does not classify.
+    """
+
+    CALLER_DRIVER_FAILED = 'CALLER_DRIVER_FAILED'
+    """The cause of a `CallerTransactionFailed` refusal: the caller's driver failed a
+    statement and gave no SQLSTATE that can be read.
+    """
+
     COMMAND_ID_REUSED = 'COMMAND_ID_REUSED'
     """The code of a domain or recovery class of refusal."""
 
@@ -1016,11 +1026,6 @@ class DefectCauseCode(Enum):
 
     WORKER_START_REFUSED = 'WORKER_START_REFUSED'
     """The worker did not start, and no code of serve names the cause."""
-
-    CALLER_DRIVER_FAILED = 'CALLER_DRIVER_FAILED'
-    """The driver of the caller's transaction failed a statement by itself:
-    the error did not come from the server.
-    """
 
     TEST_RUNTIME_STEP_FAILED = 'TEST_RUNTIME_STEP_FAILED'
     """A test runtime could not go on, for a cause that no database condition

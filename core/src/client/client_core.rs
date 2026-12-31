@@ -458,7 +458,9 @@ impl ClientCore {
     /// A close that comes while another one runs waits for the end of that one
     /// and gives the same outcome. A close after the end gives
     /// [`CloseOutcome::AlreadyClosed`]. A caller that drops its close stops
-    /// nothing for the others: the next close goes on with the same work.
+    /// nothing for the others: the next close goes on with the same work. With
+    /// no other caller the work rests, and the drop of the client closes the
+    /// connections with no wait for the writes.
     pub fn close(&self) -> EntryFuture<'_, CloseOutcome> {
         Box::pin(self.close.outcome(&self.calls.shared))
     }

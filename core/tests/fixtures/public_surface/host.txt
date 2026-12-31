@@ -344,6 +344,7 @@ use input_field_key_text
 use parse_graph_blueprint_data
 use refused_return
 use render_quarantine_detail
+use report_boot_failure_on
 use returned_step_output
 use returned_workflow_output
 use run_bounded_host_callback

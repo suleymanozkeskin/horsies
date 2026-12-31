@@ -3443,6 +3443,12 @@ pub(crate) fn reason_code_to_core(
         ReasonCode::TransactionAlreadyAborted => {
             Some(perennial_core::refusal::RefusalCode::TransactionAlreadyAborted)
         }
+        ReasonCode::SqlstateNotClassified => {
+            Some(perennial_core::refusal::RefusalCode::SqlstateNotClassified)
+        }
+        ReasonCode::CallerDriverFailed => {
+            Some(perennial_core::refusal::RefusalCode::CallerDriverFailed)
+        }
     }
 }
 
@@ -4047,6 +4053,12 @@ pub(crate) fn reason_code_of_core(
         }
         perennial_core::refusal::RefusalCode::TransactionAlreadyAborted => {
             Some(ReasonCode::TransactionAlreadyAborted)
+        }
+        perennial_core::refusal::RefusalCode::SqlstateNotClassified => {
+            Some(ReasonCode::SqlstateNotClassified)
+        }
+        perennial_core::refusal::RefusalCode::CallerDriverFailed => {
+            Some(ReasonCode::CallerDriverFailed)
         }
         perennial_core::refusal::RefusalCode::CommandIdReused => None,
     }

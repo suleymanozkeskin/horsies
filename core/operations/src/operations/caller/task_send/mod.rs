@@ -18,4 +18,6 @@ pub use rerun::{CallerRerunAnswer, RerunTaskRunInCaller};
 pub use send::{CallerBatchAnswer, CallerSendAnswer, SendTaskBatchInCaller, SendTaskInCaller};
 
 #[cfg(test)]
+mod one_call_tests;
+#[cfg(test)]
 mod tests;

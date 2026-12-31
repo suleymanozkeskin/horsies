@@ -131,7 +131,7 @@ use crate::worker::probes::ServingFacts;
 use crate::worker::recovery::purge_turns::purge_turns;
 use crate::worker::recovery::NextSettlement;
 use crate::worker::telemetry::{QueueWaitFacts, WorkerTelemetry};
-use crate::worker::worker::lost_ends::{LostEndRule, LostEndWatch};
+use crate::worker::worker::lost_ends::{LookCause, LostEndRule, LostEndWatch};
 use crate::worker::worker::{
     ClaimedModes, DispatchableAttempt, EndBeforeLaunch, NoLaunchCause, WorkerClaimTurn,
     WorkerCoordinator,
@@ -697,8 +697,8 @@ async fn try_reconcile_claimed_wake_ups(
 }
 
 /// Reconciles the claimed-but-unheld wake-ups after a reconnect of the
-/// listener. A failed reconcile is logged; the next reconnect or claim pass
-/// runs it again.
+/// listener. A failed reconcile is logged; a later claim pass runs it again
+/// ([`WorkerCoordinator::reconcile_claimed_wake_ups_while_serving`]).
 async fn reconcile_claimed_wake_ups_after_reconnect(serving: &Serving) {
     match try_reconcile_claimed_wake_ups(serving).await {
         Ok((kept, released, skipped)) => tracing::info!(
@@ -708,11 +708,10 @@ async fn reconcile_claimed_wake_ups_after_reconnect(serving: &Serving) {
             "the claimed wake-ups of the worker were reconciled after a reconnect"
         ),
         Err(error) => {
-            serving.coordinator.note_wake_up_claim_reconcile_needed();
             tracing::warn!(
                 %error,
                 "the claimed wake-ups of the worker were not reconciled after a reconnect \
-                 ({error}); the next reconnect or claim pass reconciles them"
+                 ({error}); a later claim pass reconciles them"
             );
         }
     }
@@ -733,7 +732,6 @@ async fn reconcile_claimed_wake_ups_after_failed_claim(serving: &Serving) {
             "the claimed wake-ups of the worker were reconciled at the start of a claim pass"
         ),
         Err(error) => {
-            serving.coordinator.note_failed_reconcile(&error);
             tracing::warn!(
                 %error,
                 "the claimed wake-ups of the worker were not reconciled at the start of a claim \
@@ -2047,7 +2045,7 @@ async fn recovery_and_purge_loops(
 /// What the recovery loop does next.
 enum RecoveryWake {
     Turn,
-    LostEndLook,
+    LostEndLook(LookCause),
 }
 
 /// Runs a recovery turn every `turn_every` of `schedule` until `stop` is cancelled, and one at
@@ -2081,11 +2079,15 @@ async fn recovery_loop(
         let wake = tokio::select! {
             () = stop.cancelled() => return,
             () = tokio::time::sleep(turn_in) => RecoveryWake::Turn,
-            () = tokio::time::sleep(look_in) => RecoveryWake::LostEndLook,
-            () = coordinator.lost_end_look_asked() => RecoveryWake::LostEndLook,
+            () = tokio::time::sleep(look_in) => RecoveryWake::LostEndLook(LookCause::Due),
+            () = coordinator.lost_end_look_asked() => {
+                RecoveryWake::LostEndLook(LookCause::AfterReconnect)
+            }
         };
         match wake {
-            RecoveryWake::LostEndLook => watch = look_for_lost_ends(coordinator, watch).await,
+            RecoveryWake::LostEndLook(cause) => {
+                watch = look_for_lost_ends(coordinator, watch, cause).await;
+            }
             RecoveryWake::Turn => {
                 let turn_coordinator = Arc::clone(coordinator);
                 let turn_stop = stop.clone();
@@ -2104,20 +2106,16 @@ async fn recovery_loop(
 
 /// One look for the lost ends of the worker
 /// ([`WorkerCoordinator::look_for_lost_ends`]), on a task of its own; gives
-/// `watch` back. A failed look is logged; the next one tries again. It also asks the next
-/// claim pass for a reconcile of the claimed wake-ups: a claim pass sends no claim beside
-/// it, so one reading is enough there. Without this look a wake-up that the database
-/// shows claimed by this worker, and that the worker never held, would stay until the
-/// worker stops: its beats keep the claim of it alive.
+/// `watch` back. A failed look is logged; the next one tries again.
 async fn look_for_lost_ends(
     coordinator: &Arc<WorkerCoordinator>,
     mut watch: LostEndWatch,
+    cause: LookCause,
 ) -> LostEndWatch {
     let coordinator = Arc::clone(coordinator);
-    coordinator.note_wake_up_claim_reconcile_needed();
     on_own_task(async move {
         match coordinator
-            .look_for_lost_ends(&mut watch, Instant::now())
+            .look_for_lost_ends(&mut watch, Instant::now(), cause)
             .await
         {
             Ok(0) => {}

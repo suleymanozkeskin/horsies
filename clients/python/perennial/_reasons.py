@@ -176,6 +176,10 @@ class CallerTransactionCode(StrEnum):
     """The causes of `CallerTransactionFailed` that are neither a transient nor a deployment code."""
     TRANSACTION_ALREADY_ABORTED = 'TRANSACTION_ALREADY_ABORTED'
     "The caller's transaction was aborted before this call (SQLSTATE 25P02): a statement or a call before it failed."
+    SQLSTATE_NOT_CLASSIFIED = 'SQLSTATE_NOT_CLASSIFIED'
+    'The server refused a statement of the call with a SQLSTATE that Perennial does not classify. `detail` has it.'
+    CALLER_DRIVER_FAILED = 'CALLER_DRIVER_FAILED'
+    'The driver failed a statement of the call and gave no SQLSTATE that can be read. `detail` has the text of the driver.'
 
 class InvalidCallCode(StrEnum):
     """The codes of `InvalidCall`: an argument failed the check at the boundary."""
