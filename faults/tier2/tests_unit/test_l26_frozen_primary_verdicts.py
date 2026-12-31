@@ -213,8 +213,8 @@ def test_derive_l26_frozen_primary_bounds_both_profiles() -> None:
     assert default.second_send_max_elapsed_s == 8.5
     assert default.target_worker_outage_s == 47.5
     assert default.outage_lower_bound_s == 35.0
-    assert default.outage_upper_bound_s == 120.0
-    assert default.self_stop_after_s == 150.0
+    assert default.outage_upper_bound_s == 90.0
+    assert default.self_stop_after_s == 120.0
     assert default.held_ends_due_after_gates_s == 2.0
     assert default.held_ends_sample_before_s == 47.5
 

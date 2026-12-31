@@ -1040,12 +1040,12 @@ fn build_config(
                 Duration::from_millis(1_000)
             })
             .self_stop_after(if is_default_bounds {
-                Duration::from_millis(150_000)
+                Duration::from_millis(120_000)
             } else {
                 Duration::from_millis(25_000)
             })
             .liveness_margin(if is_default_bounds {
-                Duration::from_millis(10_000)
+                Duration::from_millis(30_000)
             } else {
                 Duration::from_millis(1_000)
             })
