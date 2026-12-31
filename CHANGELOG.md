@@ -196,6 +196,10 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 
 ### Fixed
+- A connection error or a log line could show a part of a database password that
+  held an `@` or a `/` without its percent-encoding. The masked text now hides
+  the whole password in every form of a connection text. Such a URL is still
+  wrong: write `%40` and `%2F`.
 - **Behind a transaction pooler, a session setting of a database step no longer
   reaches a later statement of Perennial.** A body that ran
   `SET synchronous_commit = off` left the value on the shared server session. The
@@ -206,6 +210,13 @@ and there is no migration contract between pre-1.0 versions.
   `default_transaction_isolation`, `default_transaction_read_only`,
   `statement_timeout`, `lock_timeout` and `session_replication_role`. It sends no
   message more.
+- **A graph run with large inputs no longer stops for ever.** The inputs of the
+  steps that one wake-up starts, and those of a graph build, went to the database in
+  one message. PostgreSQL refuses a message above 1 GiB, for example 64 inputs of
+  17 MiB, and each next wake-up met the same steps again. The inputs now go in parts
+  of at most 8 MiB, or one larger input alone. With the default limit of
+  a stored value, 8 MiB, only the build of a graph with 128 or more inputs of that
+  size met this.
 - **Many short bodies that start together are no longer one block of the event
   loop.** A shared async child started all waiting bodies in one turn of its loop.
   When their times together passed 5 seconds, the worker counted the loop as

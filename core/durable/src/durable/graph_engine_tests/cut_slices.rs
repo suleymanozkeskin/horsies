@@ -2,7 +2,7 @@
 
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::durable_test_support::graph_harness::{
-    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+    GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::durable_test_support::run_end::send_test_signal;
 use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
@@ -387,5 +387,68 @@ async fn the_release_of_children_runs_the_same_statements_for_two_and_for_forty(
         );
     }
     assert_eq!(statements[1], statements[2]);
+    h.teardown().await;
+}
+
+/// The children of the test below. Their outputs are together above the limit of a
+/// payload, and each one alone is below it.
+const CHILDREN_WITH_LARGE_OUTPUTS: usize = 3;
+const LARGE_OUTPUT_BYTES: usize = 3 << 20;
+
+/// A connection leaves its pool after a statement whose parameters are above the limit of
+/// a payload. The slice that takes the ends of all the children sends no such statement:
+/// the database copies the outputs. An array of them would pass the 1 GiB that a message
+/// holds with 64 outputs of 17 MiB, and the run could never go on.
+#[tokio::test]
+async fn a_slice_sends_the_outputs_of_its_ended_children_to_the_database_in_no_statement() {
+    let children = || {
+        roots(CHILDREN_WITH_LARGE_OUTPUTS, |step| {
+            let spec = GraphChildNodeSpec::new(CHILD);
+            GraphNodeSpec::child(step, format!("child{step}"), spec, vec![])
+        })
+    };
+    let mut h = harness_of(children, children).await;
+    h.register_builder(CHILD, 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "task",
+                GraphTaskNodeSpec::new("t.a"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    h.on_task("t.a", |_| {
+        TaskHandlerOutcome::ok_json(&serde_json::json!("x".repeat(LARGE_OUTPUT_BYTES)))
+    });
+    let run = h.start_graph(GRAPH, 1, b"{}").await;
+    // The starts of the children and of their tasks, and the ends of the tasks.
+    let _driven = h.drive_until_quiescent(None, 1).await;
+    for _child in 0..CHILDREN_WITH_LARGE_OUTPUTS {
+        let _statements = statements_of_the_next_wake_up(&h, CHILD).await;
+    }
+    let before = h.pool.oversized_evictions();
+    let _statements = statements_of_the_next_wake_up(&h, GRAPH).await;
+    assert_eq!(h.pool.oversized_evictions(), before);
+
+    let state = h.read_run(run, None).await.run.state;
+    assert_eq!(state, WorkflowRunState::Completed);
+    let copied: i64 =
+        h.db.client()
+            .query_one(
+                "SELECT count(*) FROM perennial.perennial_workflow_run_steps AS s \
+                 JOIN perennial.perennial_workflow_runs AS c ON c.id = s.child_workflow_run_id \
+                 WHERE s.workflow_run_id = $1 AND s.envelope = c.result_or_error \
+                   AND octet_length(s.envelope) > $2::integer",
+                &[&run, &i32::try_from(LARGE_OUTPUT_BYTES).expect("a length")],
+            )
+            .await
+            .expect("count the copied outputs")
+            .get(0);
+    assert_eq!(
+        copied,
+        i64::try_from(CHILDREN_WITH_LARGE_OUTPUTS).expect("a count")
+    );
     h.teardown().await;
 }

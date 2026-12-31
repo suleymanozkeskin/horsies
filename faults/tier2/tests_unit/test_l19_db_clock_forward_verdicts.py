@@ -148,9 +148,9 @@ def test_derive_l19_bounds_and_drain_timeout() -> None:
     assert fast.min_proven_jump_s == 43.0
 
     default = derive_l19_clock_forward_bounds(DEFAULT_TIMING)
-    assert default.lost_attempt_end_span_s == 230.0
-    assert default.step_jump_s == 240
-    assert default.min_proven_jump_s == 235.0
+    assert default.lost_attempt_end_span_s == 220.0
+    assert default.step_jump_s == 230
+    assert default.min_proven_jump_s == 225.0
 
     # Drain timeout scales with backlog rows and WORKER_ISOLATED_COUNT (4 seats).
     assert derive_l19_schedule_drain_timeout_s(0) == 33.0

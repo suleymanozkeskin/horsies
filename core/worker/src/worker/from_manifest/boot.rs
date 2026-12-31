@@ -124,8 +124,8 @@ use perennial_core_store::broker::pools::OpenPools;
 use perennial_core_store::broker::pools::PoolSettingsError;
 use perennial_core_store::broker::process_listener::ProcessListener;
 use perennial_core_store::broker::registries::{
-    register_worker_with_codec, RegisteredIds, RegisteredWorker, RegistrationRequest,
-    StartedConfiguration, WorkerIdentity,
+    register_worker_with_codec, RegisteredIds, RegisteredWorker, RegistrationError,
+    RegistrationRequest, StartedConfiguration, WorkerIdentity,
 };
 use perennial_core_store::broker::terminalization::EndBatchOptions;
 use perennial_core_store::broker::worker_state::HandlerChildSnapshotState;
@@ -422,7 +422,7 @@ pub(super) fn capabilities_of(selected: &SelectedProfile) -> Vec<u8> {
 /// be on the same server connection.
 ///
 /// Errors: [`RegistrationRefused`]; nothing was committed.
-async fn register(
+pub(super) async fn register(
     session_work: &CorePool,
     request: &RegistrationRequest,
     codec: Option<&dyn perennial_core_model::core::value_codec::ValueCodec>,
@@ -439,7 +439,12 @@ async fn register(
     .await
     {
         Ok(Ok(registered)) => Ok(registered),
-        Ok(Err(error)) => Err(RegistrationRefused::Refused(error)),
+        Ok(Err(error)) => {
+            if let RegistrationError::Statement(failure) = &error {
+                connection.note_failure_of_driver_work(failure);
+            }
+            Err(RegistrationRefused::Refused(error))
+        }
         Err(_elapsed) => {
             // The cut may leave the transaction open on the connection.
             connection.discard();

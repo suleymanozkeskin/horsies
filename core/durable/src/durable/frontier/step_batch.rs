@@ -6,7 +6,7 @@
 //! replay compares item by item, and a loop of single starts and a batch are
 //! interchangeable in a replay.
 //!
-//! New items are written in groups ([`groups_of`]), each in one transaction with set
+//! New items are written in groups ([`parts_of_bytes`], the stored value limit each), each in one transaction with set
 //! statements: the number of statements does not depend on the number of items. A crash
 //! between two groups leaves the items of the first one recorded, and the replay starts
 //! the rest.
@@ -24,14 +24,13 @@
     clippy::unused_result_ok
 )]
 
-use std::ops::Range;
-
 use super::step_batch_rows::{BatchPlace, PlacedStep, StepEntry};
 use super::step_task::RegisteredStepTask;
 use super::*;
 use crate::durable::invalid_call::{step_input_not_encoded, StepInputNotStored, StepInputTooLarge};
 use crate::durable::step_deadline::ResolvedStepDeadline;
 use crate::durable::step_hooks::read_declared_step_hook_plans_in;
+use crate::durable::value_batches::parts_of_bytes;
 use perennial_core_model::core::defaults::{BATCH_ITEM_MAXIMUM, START_STEPS_ITEM_MAXIMUM};
 use perennial_core_store::broker::run_limits::{
     arrive_new_runs, NewRun, NewRunArrival, NewRunKind,
@@ -85,24 +84,6 @@ struct GroupFacts<'a> {
     /// The rank of the first refused step.
     next_ended_rank: i32,
     deadline: WorkDeadline,
-}
-
-/// The groups of the items with the stored sizes `sizes`, in their order: each holds
-/// items of at most `most_bytes` together, and at least one item. Pure.
-fn groups_of(sizes: &[usize], most_bytes: usize) -> Vec<Range<usize>> {
-    let mut groups = Vec::new();
-    let (mut start, mut bytes) = (0, 0_usize);
-    for (at, size) in sizes.iter().enumerate() {
-        if at > start && bytes.saturating_add(*size) > most_bytes {
-            groups.push(start..at);
-            (start, bytes) = (at, 0);
-        }
-        bytes = bytes.saturating_add(*size);
-    }
-    if start < sizes.len() {
-        groups.push(start..sizes.len());
-    }
-    groups
 }
 
 /// Errors: the batch has no item, or it or its whole list has too many. Pure.
@@ -159,12 +140,9 @@ impl DurableContext {
                 .check_room_for(batch.items_after)
                 .map_err(|mismatch| self.replay_mismatch_error(mismatch))?;
             let steps = self.prepare_steps(new_items).await?;
-            let sizes: Vec<usize> = steps
-                .iter()
-                .map(|step| step.input.as_ref().map_or(0, Vec::len))
-                .collect();
-            for group in groups_of(&sizes, self.stored_value_limit) {
-                self.start_group(&task_name, &batch.candidates, &steps[group])
+            let stored_bytes = |step: &NewBatchStep| step.input.as_ref().map_or(0, Vec::len);
+            for group in parts_of_bytes(&steps, self.stored_value_limit, stored_bytes) {
+                self.start_group(&task_name, &batch.candidates, group)
                     .await?;
             }
         }
@@ -558,14 +536,6 @@ impl NewBatchStep {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_group_ends_before_the_item_that_passes_its_bytes_and_holds_at_least_one() {
-        assert_eq!(groups_of(&[4, 4, 4], 8), vec![0..2, 2..3]);
-        assert_eq!(groups_of(&[9, 1, 9], 8), vec![0..1, 1..2, 2..3]);
-        assert_eq!(groups_of(&[1; 1_000], 8_000), vec![0..1_000]);
-        assert_eq!(groups_of(&[], 8), Vec::<Range<usize>>::new());
-    }
 
     #[test]
     fn a_batch_and_its_whole_list_have_one_to_their_maximum_of_items() {
