@@ -494,7 +494,7 @@ export const OPERATIONS: Readonly<Record<string, OperationMeta>> = Object.freeze
   }),
   read_task_placement: Object.freeze({
     name: "read_task_placement",
-    rustType: "ReadTaskState",
+    rustType: "ReadTaskPlacement",
     callName: "TASK_STATE",
     entry: "client",
     reachedFrom: "app_only",

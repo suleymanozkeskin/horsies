@@ -2940,7 +2940,7 @@ OPERATIONS: Final[dict[str, OperationMeta]] = {
     ),
     'read_task_placement': OperationMeta(
         name='read_task_placement',
-        rust_type='ReadTaskState',
+        rust_type='ReadTaskPlacement',
         call_name='TASK_STATE',
         entry='client',
         reached_from='app_only',
