@@ -1,7 +1,8 @@
 """Tier 2 Fault Rows L50 and L51: signals across a failover, and two primaries at once.
 
 - ``L50-signals`` (``P13/signals``): each signal whose call answered ``Signaled`` before the kill of the
-  synchronous primary is taken once by its run on the promoted standby.
+  synchronous primary is taken once by its run on the promoted standby. The replication is late by a proven time D: each
+  call takes that long, and the kill comes less than D after the last answer, so a commit that did not wait is lost.
 - ``L50-signals-async`` (``P13/async-signals``): the control. Replication is asynchronous and cut before
   the signals; the same calls answer ``Signaled``, and after the promotion every run still waits.
 - ``L51-two-primaries`` (``P13/two-primaries``): the standby is promoted while the old primary lives,
@@ -38,6 +39,7 @@ from faults.tier2.app import instance as tier2_instance
 from faults.tier2.app.instance import FaultRelease, WaitForReleaseInput, fault_waits_for_release
 from faults.tier2.harness.failover_forms import (
     SignalFailoverObservation,
+    SignalsWaitedForTheStandby,
     TwoPrimariesObservation,
     decide_signal_failover_verdict,
     decide_two_primaries_verdict,
@@ -50,13 +52,19 @@ from faults.tier2.harness.replication import (
     wait_async_standby_ready,
     wait_sync_standby_ready,
 )
-from faults.tier2.harness.verdicts import Tier2VerdictDecision, derive_l25_outage_window, lost_attempt_end_wait_s
+from faults.tier2.harness.verdicts import (
+    Tier2VerdictDecision,
+    derive_l25_outage_window,
+    derive_sync_repl_latency_bounds,
+    lost_attempt_end_wait_s,
+)
 from faults.tier2.tests.conftest import (
     CLEANUP_OPERATIONAL_ERRORS,
     STANDBY_UPSTREAM,
     SYNC_READY_TIMEOUT_S,
     Tier2FaultEnv,
 )
+from faults.tier2.tests.test_l24_l25_sync_failover import _install_repl_latency_proven
 
 WAITING_RUNS: Final = 6
 GATED_TASKS: Final = 2
@@ -112,6 +120,19 @@ async def _cut_replication(tier2_env: Tier2FaultEnv) -> bool:
     return not bool(proxy.get('enabled', True))
 
 
+async def _signal_each(runs: list[ReleaseRun]) -> tuple[int, float, float]:
+    """Signal all runs at once: the accepted signals, the shortest call in seconds, and the time of the last answer."""
+
+    async def one(number: int, run: ReleaseRun) -> tuple[bool, float, float]:
+        begun = time.monotonic()
+        answer = await tier2_instance.app.signal(run, FaultRelease(text=f'go-{number}'))
+        answered = time.monotonic()
+        return isinstance(answer, perennial.Signaled), answered - begun, answered
+
+    calls = await asyncio.gather(*(one(number, run) for number, run in enumerate(runs)))
+    return sum(ok for ok, _, _ in calls), min(took for _, took, _ in calls), max(answered for _, _, answered in calls)
+
+
 async def _promote(tier2_env: Tier2FaultEnv, proxies: tuple[str, ...]) -> bool:
     promoted, timeline = await asyncio.to_thread(
         promote_standby, tier2_env.standby_direct_db_url, wait_seconds=PROMOTE_WAIT_S,
@@ -163,6 +184,8 @@ async def _signal_failover(tier2_env: Tier2FaultEnv, *, row: str, synchronous: b
     runs: list[ReleaseRun] = []
     replication_as_wanted = replication_cut = killed = promoted = False
     accepted = completed = still_waiting = repeated = 0
+    waits: SignalsWaitedForTheStandby | None = None
+    latency = derive_sync_repl_latency_bounds(tier2_env.timing)
 
     try:
         if synchronous:
@@ -192,11 +215,15 @@ async def _signal_failover(tier2_env: Tier2FaultEnv, *, row: str, synchronous: b
         try:
             if not synchronous:
                 replication_cut = await _cut_replication(tier2_env)
-            answers = await asyncio.gather(
-                *(tier2_instance.app.signal(run, FaultRelease(text=f'go-{number}')) for number, run in enumerate(runs))
-            )
-            accepted = sum(isinstance(answer, perennial.Signaled) for answer in answers)
+            elif not await _install_repl_latency_proven(tier2_env, latency_ms=latency.repl_latency_ms):
+                raise RuntimeError('the delay of the replication is not in place')
+            accepted, shortest_call_s, last_answer = await _signal_each(runs)
             await asyncio.to_thread(tier2_env.docker.kill, 'pg-primary', signal_name='SIGKILL', allow_not_running=False)
+            if synchronous:
+                waits = SignalsWaitedForTheStandby(
+                    latency_s=latency.repl_latency_s, least_wait_s=latency.min_sync_ack_wait_s,
+                    shortest_call_s=round(shortest_call_s, 3), last_answer_to_kill_s=round(time.monotonic() - last_answer, 3),
+                )
             exited = await asyncio.to_thread(tier2_env.docker.wait_exit, 'pg-primary', timeout_s=PRIMARY_KILL_WAIT_S)
             killed = exited is not None and not exited.running
             promoted = await _promote(tier2_env, CLIENT_PROXIES)
@@ -221,8 +248,8 @@ async def _signal_failover(tier2_env: Tier2FaultEnv, *, row: str, synchronous: b
 
     decision = decide_signal_failover_verdict(SignalFailoverObservation(
         synchronous=synchronous, replication_as_wanted=replication_as_wanted, runs=WAITING_RUNS,
-        runs_waiting_before=waiting_before, signals_accepted=accepted, replication_cut=replication_cut, primary_killed=killed,
-        promoted=promoted, runs_completed_with_their_signal=completed, runs_still_waiting=still_waiting,
+        runs_waiting_before=waiting_before, signals_accepted=accepted, replication_cut=replication_cut, waits=waits,
+        primary_killed=killed, promoted=promoted, runs_completed_with_their_signal=completed, runs_still_waiting=still_waiting,
         signals_consumed_more_than_once=repeated, setup_failed=setup_error is not None, post_fault_error=post_fault_error,
     ))
     await _record(

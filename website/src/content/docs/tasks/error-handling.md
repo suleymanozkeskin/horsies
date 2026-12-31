@@ -16,7 +16,7 @@ A task run ends in one of six ways. Each way has its own type, so a `match` over
 | Declared error | The error instance itself | The body returned `Err(error)`. |
 | Failed | `NotCompleted(BuiltInFailure(code=...))` | perennial: an unhandled exception, a timeout, a lost process, an unlooked-at failed outcome. |
 | Failed outcome returned | `NotCompleted(FailedOutcomeReturned(cause=...))` | The body returned a failed outcome of one of its calls. |
-| Cancelled | `NotCompleted(Cancelled(code=...))` | An operator, another run, or the workflow run that owns the step. A delayed run that arrives at a full run limit also ends cancelled. |
+| Cancelled | `NotCompleted(Cancelled(code=...))` | An operator, another run, or the workflow run that owns the step. A delayed run, or a run of a caller transaction, that arrives at a full run limit with `WhenFull.REFUSE` also ends cancelled (`REFUSED_BY_RUN_LIMIT`). |
 | Deadline passed | `NotCompleted(DeadlinePassed(code=...))` | The start bound (`start_by`) passed before an attempt could begin. |
 
 The traceback of an unhandled exception is in the log of the worker. See [A Body That Raises](/perennial/observability/logs/#a-body-that-raises).
@@ -277,10 +277,11 @@ A failed run carries `BuiltInFailure(code=...)`, or `FailedOutcomeReturned(cause
 | `RESULT_REFUSED_BY_DATABASE` | The body ran, but PostgreSQL refused a field of the attempt end (SQLSTATE class 22 or 23). |
 | `TASK_RUN_RECORD_UNREADABLE` | The stored record of the run could not be read or used (at claim/begin no attempt begins; for unusable stored options in the child, the attempt fails before task code runs). See [Task Lifecycle](/perennial/concepts/task-lifecycle/#a-run-whose-record-cannot-be-read). |
 | `TASK_RUN_BEGIN_REFUSED` | The database refused each begin of the run for a value of its row, while other runs began. No attempt began. The message names the SQLSTATE and the text of the server. See [Task Lifecycle](/perennial/concepts/task-lifecycle/#a-run-whose-begin-the-database-refuses). |
-| `TASK_TIMEOUT` | The attempt ran longer than `timeout`. |
+| `TASK_TIMEOUT` | The attempt ran longer than `timeout`, counted from the begin of its body. On an async seat, the time that the body waits for the event loop does not count. |
 | `TASK_STUCK_AFTER_RETURN` | The body returned, and the encode and the send of its result made no progress. |
 | `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` | An inline step was stopped because its wake-up passed the wake-up time limit. |
-| `ATTEMPT_LOST_*`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `NEIGHBOUR_BLOCKED_LOOP`, `NEIGHBOUR_STUCK`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK` | The child process or the worker was lost, or a body blocked its neighbours. `PROCESS_LOSS_CODES` lists the codes that the attempt did not cause. |
+| `ATTEMPT_LOST_*`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `NEIGHBOUR_BLOCKED_LOOP`, `NEIGHBOUR_STUCK`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK` | The child process or the worker was lost, or a body blocked its neighbours. `PROCESS_LOSS_CODES` lists the codes of a lost process that the attempt did not cause. |
+| `ATTEMPT_LOST_NOT_HELD_BY_WORKER` | A failover of the database lost the record of the end, and the worker lives. The body has normally run to its end. `PROCESS_LOSS_CODES` does not hold this code. |
 | `UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME` | The body ignored the failed outcome of one of its own calls. See below. |
 | `VALUE_TOO_LARGE_TO_RECORD` | The value of a durable step is over the size limit of a stored value. |
 | `WORKER_RESOLUTION_ERROR` | The child process has no body for the task. |
@@ -319,7 +320,7 @@ A body can call `attempt.app.send`, `start`, `signal` and the reads. Each call g
 - A step of a workflow run gets its stop request in the next wake-up after the run is `ENDING`. A body that returns before that keeps its value, and its step ends `COMPLETED`.
 - At a drain, a body may finish its work and return its own result. A body that returns the `StopRequested` value releases its attempt: the run is no failure, starts no retry, and keeps its attempt number. A worker claims it again. `app.attempts(run)` shows the release as `AttemptReleasedAtDrain`.
 
-After a cancel or a timeout, a body has `cancel_grace` to end, and then Perennial stops it. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`. [Defining Tasks](/perennial/tasks/defining-tasks/#execution-and-the-kind-of-the-body) shows the rule for each seat.
+After a cancel or a timeout, a body on an async seat, or in an isolated child with `KILL_AFTER_GRACE`, has `cancel_grace` to end, and then Perennial stops it. A body on a thread seat runs on: its child process is killed when only stuck runs remain, or at `max_drain_time`. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`. [Defining Tasks](/perennial/tasks/defining-tasks/#execution-and-the-kind-of-the-body) shows the rule for each seat.
 
 ### Wait for a Stop Request
 

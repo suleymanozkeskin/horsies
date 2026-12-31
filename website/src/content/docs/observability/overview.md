@@ -38,7 +38,7 @@ The table below uses the Python field names.
 |-------|--------|--------|
 | `metrics` | `None` (default), or a `MetricsEndpoint` with a `port` (1 to 65535) and a `host` (default `localhost`) | The worker serves its metrics and its health probes on this host and port. `None`: no endpoint. See [Deployment](/perennial/observability/deployment/#where-a-worker-binds). |
 | `otlp_trace_endpoint` | `None` (default), or an absolute `http` or `https` URL of 1 to 2,048 bytes | The worker starts a handler child that exports spans over OTLP/HTTP to this URL. See [Tracing Setup](/perennial/observability/tracing-setup/). |
-| `logs` | `LogFormat.TEXT` (default) or `LogFormat.JSON` | `TEXT` writes one line of text for each core record. `JSON` writes one JSON object for each core record. See [Logs](/perennial/observability/logs/). |
+| `logs` | `LogFormat.TEXT` (default) or `LogFormat.JSON` | `TEXT` hands each core record to Python `logging`; in TypeScript and Rust it writes one line of text for each. `JSON` writes one JSON object for each core record. See [Logs](/perennial/observability/logs/). |
 
 `Telemetry` has no other field. The setting belongs to the app of the worker. A process that only sends needs none of it.
 

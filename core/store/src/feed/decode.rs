@@ -4,7 +4,8 @@
 //! A packed event holds ids; the family holds names. The names come from
 //! registry reads (task, workflow version, schedule, error code, signal): a
 //! registry row is never deleted, so a name read cannot lose its row, and a
-//! name never changes (a process cache is safe). The one fact row read here is
+//! name never changes. A failover can lose a row and its id can go to another
+//! name, so a process that keeps names must start again then. The one fact row read here is
 //! the child process incident row, for its suspect list: a swept row gives
 //! `IncidentSuspects::DroppedByRetention`.
 //!
@@ -298,8 +299,8 @@ static READ_SIGNAL_NAMES: TypedStatement = TypedStatement::new(
      WHERE signal_name_id = ANY($1)",
     &[ParameterType::Int4Array],
 );
-/// The names that earlier windows read: a name never changes, so a process
-/// keeps it.
+/// The names that earlier windows read. No path changes a name, so a process keeps
+/// it until it ends; a failover that lost registry rows needs a new process.
 #[derive(Debug, Default)]
 pub struct NameCache {
     known: Mutex<DecodeFacts>,

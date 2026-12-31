@@ -136,7 +136,7 @@ input of a graph whose input has a `NodeValue` field, and in a test that calls a
 
 `NodeOutcome<T, E>` is an enum with four variants: `Completed(value)`, `Failed(error)` for a declared error,
 `NotCompleted(NotCompleted<..>)` and `NodeNotEnded(..)` for a node that had not ended. The reason of `NotCompleted` is a
-`NodeEndReason`: `BuiltInFailure`, `FailedOutcomeReturned`, `Cancelled`, `DeadlinePassed` or `NodeSkipped`.
+`NodeEndReason`: `BuiltInFailure`, `FailedOutcomeReturned`, `Cancelled`, `DeadlinePassed` or `NodeSkipped`. A node that runs a child graph has a `GraphNodeEndReason`, which also has `EndJoinNotMet`.
 
 ## Joins
 
@@ -167,7 +167,7 @@ run:
   `new_id`, `record`, `patch_applies`, `publish`, `reply`, `stop_steps`, `stop_steps_list`, `segment_steps_left` and `new_segment`.
   See [Workflow API](/perennial/rust/concepts/workflows/workflow-api/#steps-children-and-waits).
 - A task hook input is `RunEndHookInput<In, T, E>` or `GraphRunEndHookInput<In, T>`, with `.run`, `.input`, `.end`
-  and `.end_kind()`. A step hook input is `StepEndHookInput`, whose fields carry the step call, its input and its end.
+  and `.end_kind()`. A step hook input is `StepEndHookInput`, with the fields `run_id`, `step` (the number of the step, from 1), `input` and `end`. `end` is `StepEnd::Ended(result)`, or `StepEnd::ChildKeptRunning { .. }` for a child run that the parent left running.
 - A graph that an end hook starts takes a sample of the hook input as its check input:
   `RunEndHookInput::for_check(input, Ok(value))`, `GraphRunEndHookInput::for_check(input, Ok(value))` or
   `StepEndHookInput::for_check(input, StepEnd::Ended(Ok(value)))`.

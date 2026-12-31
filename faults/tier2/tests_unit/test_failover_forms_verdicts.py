@@ -9,17 +9,19 @@ import pytest
 from faults.tier1.harness.verdicts import Verdict
 from faults.tier2.harness.failover_forms import (
     SignalFailoverObservation,
+    SignalsWaitedForTheStandby,
     TwoPrimariesObservation,
     decide_signal_failover_verdict,
     decide_two_primaries_verdict,
 )
 
+WAITS = SignalsWaitedForTheStandby(latency_s=2.5, least_wait_s=2.0, shortest_call_s=2.6, last_answer_to_kill_s=0.3)
 SYNC = SignalFailoverObservation(
     synchronous=True, replication_as_wanted=True, runs=6, runs_waiting_before=6, signals_accepted=6, replication_cut=False,
-    primary_killed=True, promoted=True, runs_completed_with_their_signal=6, runs_still_waiting=0,
+    waits=WAITS, primary_killed=True, promoted=True, runs_completed_with_their_signal=6, runs_still_waiting=0,
     signals_consumed_more_than_once=0, setup_failed=False, post_fault_error=None,
 )
-CONTROL = replace(SYNC, synchronous=False, replication_cut=True, runs_completed_with_their_signal=0, runs_still_waiting=6)
+CONTROL = replace(SYNC, synchronous=False, replication_cut=True, waits=None, runs_completed_with_their_signal=0, runs_still_waiting=6)
 TWO = TwoPrimariesObservation(
     tasks=2, bodies_running_before=2, replication_cut=True, promoted=True, old_primary_took_a_local_write=True,
     old_primary_is_primary_at_the_end=True, bodies_returned=2, ends_acknowledged_by_the_old_worker=0, worker_exit_code=5,
@@ -39,6 +41,10 @@ TWO = TwoPrimariesObservation(
         (replace(SYNC, signals_accepted=5), Verdict.INCONCLUSIVE),
         (replace(SYNC, runs_waiting_before=5), Verdict.INCONCLUSIVE),
         (replace(SYNC, promoted=False), Verdict.INCONCLUSIVE),
+        # Nothing proves that the answers waited for the standby: the signals can have reached it by luck.
+        (replace(SYNC, waits=None), Verdict.INCONCLUSIVE),
+        (replace(SYNC, waits=replace(WAITS, shortest_call_s=0.02)), Verdict.INCONCLUSIVE),
+        (replace(SYNC, waits=replace(WAITS, last_answer_to_kill_s=2.5)), Verdict.INCONCLUSIVE),
         (replace(CONTROL, replication_cut=False), Verdict.INCONCLUSIVE),
         (replace(SYNC, post_fault_error='x'), Verdict.INCONCLUSIVE),
         (replace(SYNC, setup_failed=True), Verdict.SETUP_FAILED),

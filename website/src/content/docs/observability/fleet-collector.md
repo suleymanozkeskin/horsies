@@ -110,7 +110,7 @@ The route reads the database at most once per 15 seconds.
 | Any other request | Answers the last read. It reads nothing. |
 | Requests while a read runs | Wait for that read. Reads never overlap. |
 
-Nothing is read while nobody scrapes. Each read runs its queries one after another. A scrape at a shorter interval than 15 seconds sees the same values.
+The fleet queries run only for a scrape of `<mount>/metrics` or a read of `<mount>/api/fleet`, which the page of the web UI uses. From its first request that reaches the database, the web process also counts the due work once each 15 seconds, for the line of the Workers page. Each read runs its queries one after another. A scrape at a shorter interval than 15 seconds sees the same values.
 
 ## The Gauges
 
@@ -141,7 +141,7 @@ Use the age of the oldest waiting task to measure a backlog. It has no bound.
 
 ### A Query That Fails
 
-The route runs seven queries: `queue_tasks`, `oldest_waiting`, `wake_up_backlog`, `workers`, `workflows`, `open_waits` and `schedules`. It derives an eighth result, `class_coverage`, from three of them: `oldest_waiting`, `wake_up_backlog` and `workers`. `class_coverage` fails when one of the three fails. A query that fails or passes its time limit fails alone. The gauges of that query have no series: never the value of an earlier read, and never 0. The other queries still answer, and the route answers 200.
+The route runs seven queries: `queue_tasks`, `oldest_waiting`, `wake_up_backlog`, `workers`, `workflows`, `open_waits` and `schedules`. It derives an eighth result, `class_coverage`, from three of them: `oldest_waiting`, `wake_up_backlog` and `workers`. `class_coverage` fails when one of the three fails. A query that fails or passes its time limit fails alone. Each read first reads the names of the queues and of the schedules: when that read fails, all eight results fail with its cause. The gauges of that query have no series: never the value of an earlier read, and never 0. The other queries still answer, and the route answers 200. When the schema gate or the pools of the web process refuse, the route answers 503 with no series: then `perennial_fleet_query_failed` has no series too, and `PerennialFleetQueryFailed` stays quiet.
 
 | Metric | Value |
 |--------|-------|
@@ -149,11 +149,11 @@ The route runs seven queries: `queue_tasks`, `oldest_waiting`, `wake_up_backlog`
 | `perennial.fleet.query.errors{query}` | Counts each failed read |
 | `perennial.fleet.query.duration{query}` | The time of each read |
 
-Each failed read is one WARNING record in the process of the web UI. Alert on `perennial_fleet_query_failed == 1`: an alert on a gauge with no series stays quiet.
+Each failed read is one WARNING record in the process of the web UI. Alert on `perennial_fleet_query_failed == 1`: an alert on a gauge with no series stays quiet. So alert on `absent(perennial_fleet_query_failed)` too, as the shipped alert `PerennialFleetSeriesAbsent` does.
 
 ## Label Values
 
-- `queue` takes the queues that the definitions declare. Any other queue name is `(unknown)`.
+- `queue` takes the queues that are registered in the database (the table `perennial_queues`). Any other queue name is `(unknown)`.
 - `schedule` takes the names of the schedules that code declares. The schedules that data owns count together as `(data_schedule)`, with the age of the newest run among them.
 - One `(unknown)` series stands for every other name. Counts add up, ages take the largest.
 

@@ -49,7 +49,7 @@
 //!    the schema does not exist, the schema as the search path of the
 //!    transaction (`SET LOCAL`, so the baseline files name their objects
 //!    with no schema), the baseline text,
-//!    the bookkeeping row of version `1` and the client family row. Then
+//!    the bookkeeping row of version `2` and the client family row. Then
 //!    apply each later migration that the database lacks, in a transaction of
 //!    its own, and release the lock. An install that ends between two
 //!    migrations leaves a prefix of the chain, and the next install goes on.

@@ -207,31 +207,39 @@ pub struct RetryRule {
     retry_for: Arc<[String]>,
 }
 
-/// Bounded per-worker cache of parsed [`StoredOptions`] keyed by immutable
-/// `options_id`.
+/// Bounded per-worker cache of parsed [`StoredOptions`], one entry per `options_id`.
 ///
-/// `perennial_task_options` rows are content-addressed and immutable per
-/// `options_id`, so a worker parses each distinct `options_id` once across
-/// all attempts that share it. Synthetic test rows with `options_id <= 0`
-/// bypass the cache.
+/// A worker parses the text of an `options_id` once across all attempts that share
+/// it. An entry holds for its own text only: a failover that lost a registration can
+/// give the id to other options, and a worker lives longer than that. Synthetic test
+/// rows with `options_id <= 0` bypass the cache.
 #[derive(Debug, Default)]
 pub struct StoredOptionsCache {
-    entries: Mutex<HashMap<i32, Arc<StoredOptions>>>,
+    entries: Mutex<HashMap<i32, ParsedOptions>>,
     #[cfg(any(test, feature = "test-support"))]
     parse_count: std::sync::atomic::AtomicUsize,
+}
+
+/// The options that a worker parsed from `encoded`.
+#[derive(Debug)]
+struct ParsedOptions {
+    encoded: Box<[u8]>,
+    options: Arc<StoredOptions>,
 }
 
 impl StoredOptionsCache {
     /// Number of distinct `options_id` entries kept in one worker's cache.
     const CAPACITY: usize = 4096;
 
-    /// Return the parsed [`StoredOptions`] for `options_id`, parsing
-    /// `encoded` at most once per `options_id` while the entry stays cached.
+    /// The options of the text `encoded`, which the caller read under `options_id`.
+    /// Parses the text only when the entry of the id is absent or holds another text.
     pub fn get_or_read(&self, options_id: i32, encoded: &[u8]) -> Arc<StoredOptions> {
         if options_id > 0 {
             let guard = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(cached) = guard.get(&options_id) {
-                return Arc::clone(cached);
+                if *cached.encoded == *encoded {
+                    return Arc::clone(&cached.options);
+                }
             }
         }
         #[cfg(any(test, feature = "test-support"))]
@@ -243,7 +251,11 @@ impl StoredOptionsCache {
             if guard.len() >= Self::CAPACITY && !guard.contains_key(&options_id) {
                 guard.clear();
             }
-            guard.insert(options_id, Arc::clone(&parsed));
+            let entry = ParsedOptions {
+                encoded: encoded.into(),
+                options: Arc::clone(&parsed),
+            };
+            let _of_another_text = guard.insert(options_id, entry);
         }
         parsed
     }

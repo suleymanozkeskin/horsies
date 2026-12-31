@@ -70,7 +70,9 @@ pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
 - `Database::new(url)` has builder calls: `.pool_size(15)`, `.acquire_timeout(30 s)`, `.recycle_after(30 min)`, `.close_idle_after(IdleClose::After(10 min))`, `.tcp_user_timeout(30 s)`, `.pooler_session_url(url)`, `.log_statements(bool)` (default false: log each SQL statement of the client as one INFO record on the `perennial.sql` logger).
   Behind a transaction pooler, give `pooler_session_url`: a direct session URL for listeners.
   The live check reads two settings of such a pooler and reports a finding for each that is wrong: `STATEMENT_TIMEOUT_OFF` (set `statement_timeout` for the role of Perennial, or nothing ends a statement whose caller waits no more) and `POOLED_SESSION_LACKS_PLANNER_SETTINGS` (a claim can be slower; the detail has the `connect_query` for `pgbouncer.ini`).
-  Run no session-level `SET` on a pool in transaction mode that Perennial shares, also not in a database step: it stays on the server session for the next client. `SET synchronous_commit = off` in a transaction of the app can lose the begin of an attempt in a crash, and its body runs twice. After a database step Perennial resets this setting, but not every one. Use `SET LOCAL`.
+  Run no session-level `SET` on a pool in transaction mode that Perennial shares, also not in a database step: it stays on the server session for the next client. Use `SET LOCAL`. `SET synchronous_commit = off` in a transaction of the app can lose the begin of an attempt in a crash, and its body runs twice.
+  After a database step Perennial resets the user and the role, `synchronous_commit`, `client_min_messages`, `default_transaction_isolation`, `default_transaction_read_only`, `statement_timeout`, `lock_timeout` and `session_replication_role`. Another session setting of the body stays on the shared session.
+  The commit of a database step takes the `synchronous_commit` of the server, also after `SET LOCAL synchronous_commit = off` in the body. For an asynchronous commit, write in a transaction of your own, outside the step.
 - For a database that is not on the same machine, set `sslmode=verify-full` in the URL, with `sslrootcert=system` or the file of the authority. The default `prefer` can go on in plain text. `require` does not check the host name, and checks the certificate only when a root certificate file exists. `channel_binding=require` proves the server too. For a remote server with neither, the live check gives the finding `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`, and a worker logs it at its start.
 - Other `Config` calls: `.scheduler(..)`, `.app_database(..)` (once for each database), `.telemetry(..)`, `.value_codec(..)`, `.refuse_sends_and_starts()` (a rolling deploy), `.give_up_after(5 s)`. With `.refuse_sends_and_starts()` every send and start of this client gives `NotSent` or `NotStarted` with the `DeployError` `SENDS_AND_STARTS_TURNED_OFF`.
 - `app.close().await` closes the connections. There is no close on drop. A call after it is a defect, also on a client made from this one. The close waits up to 5 seconds for the calls in flight that write, so each of them ends with its answer. A write that takes longer can end with a defect, and what it wrote may be stored. A read or a wait in flight can end with a defect.
@@ -119,7 +121,7 @@ pub fn full_worker() -> Worker {
   `wake_up_time_slice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
   `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
 - `Definitions::cluster(Cluster::new()..)` holds the settings of the whole database: `stored_value_limit` (8 MiB; `StoredValueLimit::AtMostBytes(n)` with `n` from 1,024 to 267,386,880 (255 MiB), or `StoredValueLimit::LargestStorable` for no limit of your own), `repeat_records` 1 day, `worker_snapshots` 7 days,
-  `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000, `cluster_cap` (`Cap::Unlimited`). A live worker with other settings is a finding of the live check.
+  `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000, `suspected_tasks` (`SuspectedTasks::TestAlone`) (after a shared child process dies with no known cause, the next attempts of each task in it run alone; `SuspectedTasks::KeepShared` lets only the retry of such a run run alone, as in 0.9.0), `cluster_cap` (`Cap::Unlimited`). A live worker with other settings is a finding of the live check.
 - `app.serve().await` runs the worker until a stop signal or a drain. It gives `Ok(WorkerStopped { cause, stopped_at })` or `Err(ServeReason)`.
 - Run the deployed worker and the sender from the same `Definitions`. A worker serves every queue of its definitions.
 
@@ -330,7 +332,7 @@ pub fn definitions_pass_the_check() -> Result<(), String> {
 }
 ```
 
-- `Ok(CheckPassed)` holds `definitions`, `builders_run`, `findings` and `defaults` (the options that took their default; the command prints each as a `[DEFAULT]` line). A finding is a thing that the check could not verify. A finding never refuses `create`.
+- `Ok(CheckPassed)` holds `definitions`, `builders_run`, `findings` and `defaults` (the options that took their default; the command prints each as a `[DEFAULT]` line). A finding is advice: it does not stop the app. Examples: `BODY_SOURCE_NOT_AVAILABLE` (the check could not read a body) and `WORKER_HAS_NO_SCHEDULER`. A finding never refuses `create`, and `perennial check` exits with 7.
 - `Err(InvalidConfig)` lists every problem in `problems`. A `ConfigProblem` has `code` (`CheckProblemCode`), `severity` (`Problem` or `Finding`), `subject`, `detail` and `location`: `ProblemLocation::AtSource(SourceLocation { file, line, column })` or `ProblemLocation::NoSource(cause)`.
 - Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `AttemptCrashedItsChildProcess` must also name `PROCESS_LOSS_CODES`),
   `RETRY_POLICY_HAS_NO_CODES`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`, `WAIT_TARGETS_NOT_DECLARED`, `ERROR_CODE_RESERVED`, `SCHEDULE_OPTION_NOT_FOR_TARGET`,
@@ -339,7 +341,9 @@ pub fn definitions_pass_the_check() -> Result<(), String> {
   A clock read in a durable body or a graph builder is a compile error in Rust, not a check problem.
 - Outcomes that a body does not look at are not a check problem in Rust: the compiler refuses them. `#[perennial::task]` and `#[perennial::workflow]` deny `unused_must_use` on the body functions they own; the body scan of `#[perennial::workflow]` runs at compile time.
 - `app.ops().check_live().await` reads the database: the connections of one worker against the server limit, workers that disagree on settings or modes, waiting work on an unserved route,
+  the settings of a transaction pooler (`STATEMENT_TIMEOUT_OFF`, `POOLED_SESSION_LACKS_PLANNER_SETTINGS`), the identity of a remote server (`DATABASE_SERVER_IDENTITY_NOT_VERIFIED`), tasks that run alone (`TASK_RUNS_ALONE`),
   synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LiveCheckAnswer::LiveCheckPassed` or `LiveCheckReport { problems, findings, .. }`.
+  Each of these four codes is a finding: a check that gave the exit code 0 on 0.9.0 can give 7 now, for example with the database in another container.
 - `app.ops().replay_test(max_runs).await` replays the open durable-function runs on this build with no side effects. It gives `ReplayClean`, `ReplayFoundProblems` (runs that would quarantine, grouped by first difference) or `ReplayIncomplete`. Run it before a deploy.
 
 ## Test runtime
@@ -383,6 +387,7 @@ impl Task for Square {
 
     fn spec() -> TaskSpec<Self> {
         let retry = Retry::fixed(2, Duration::from_secs(1))
+            // A crash can come after an effect of the body: name these codes only for a body that can run twice.
             .on_built_in(&[BuiltInCode::AttemptCrashedItsChildProcess])
             .on_built_in(PROCESS_LOSS_CODES);
         TaskSpec::new(Execution::Shared, Duration::from_secs(30)).retry(retry)
