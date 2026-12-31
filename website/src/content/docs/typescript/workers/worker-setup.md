@@ -14,7 +14,7 @@ A `Worker` describes what one process runs when it serves. The process is a pare
 `tasks.ts`:
 
 ```ts title="tasks.ts"
-import { defineDurableFunction, defineTask, Definitions, Duration, h, implement, ok, Retention, type TaskResult, type WorkflowResult } from "perennial-engine";
+import { defineDurableFunction, defineTask, Definitions, Duration, h, implement, ok, Retention, RunDeadline, type TaskResult, type WorkflowResult } from "perennial-engine";
 
 export const shout = defineTask({
   name: "shout",
@@ -40,7 +40,7 @@ export const publish = defineDurableFunction({
   input: h.object({ text: h.string() }),
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   retention: Retention.days(1),
 });
 

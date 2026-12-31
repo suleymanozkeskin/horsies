@@ -44,6 +44,7 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type DatabaseStepTaskDefinition,
+  RunDeadline,
   type TaskDefinition,
   type TaskRunId,
   type Worker,
@@ -549,7 +550,7 @@ export function program(mode: Mode): Program {
     input: h.object({ entryId: h.string() }),
     output: h.object({ entryId: h.string() }),
     execution: queuedExecution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -685,7 +686,7 @@ export function program(mode: Mode): Program {
     input: h.object({ entryId: h.string() }),
     output: h.object({ entryId: h.string() }),
     execution: queuedExecution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -736,7 +737,7 @@ export function program(mode: Mode): Program {
     input: h.object({ transferId: h.string(), credit: h.enumOf(CREDIT_ROWS) }),
     output: h.object({ transferId: h.string() }),
     execution: queuedExecution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 
@@ -767,7 +768,7 @@ export function program(mode: Mode): Program {
       bad: h.string(),
     }),
     execution: queuedExecution,
-    deadline: WORKFLOW_DEADLINE,
+    deadline: RunDeadline.after(WORKFLOW_DEADLINE),
     retention: RETENTION,
   });
 

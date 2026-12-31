@@ -7,6 +7,7 @@ import {
   Queue,
   Retention,
   Retry,
+  RunDeadline,
   RunLimit,
   WorkflowRunId,
   check,
@@ -128,7 +129,7 @@ export const campaignReportWorkflow = defineDurableFunction({
   errors: [CampaignNotFound, AnalyticsUnavailable],
   execution: "SHARED_ASYNC",
   // Bounds how long a run may wait for an advertiser run-limit place and finish.
-  deadline: Duration.hours(4),
+  deadline: RunDeadline.after(Duration.hours(4)),
   queue: reportQueue,
   retention: Retention.days(30),
   runLimit: advertiserReportLimit.perKey({ field: "advertiserId" }),

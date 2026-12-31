@@ -12,6 +12,7 @@ import {
   Definitions,
   Duration,
   Queue,
+  RunDeadline,
   TestRuntime,
   defineDatabaseStepTask,
   defineDurableFunction,
@@ -91,7 +92,7 @@ const flow = defineDurableFunction({
   input: StepInput,
   output: h.array(h.string()),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   queue: QUEUE,
   otherTargets: [record],
 });
@@ -102,7 +103,7 @@ const hurriedFlow = defineDurableFunction({
   input: h.none(),
   output: h.string(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.minutes(5),
+  deadline: RunDeadline.after(Duration.minutes(5)),
   queue: QUEUE,
   otherTargets: [hurried],
 });

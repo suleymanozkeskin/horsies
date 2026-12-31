@@ -45,7 +45,7 @@ class Program:
 @functools.cache
 def program() -> Program:
     @perennial.durable_function(
-        'surface_fault_on_signal', version=1, execution=Mode.SHARED_ASYNC.execution, deadline=WORKFLOW_DEADLINE,
+        'surface_fault_on_signal', version=1, execution=Mode.SHARED_ASYNC.execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE),
         signals=(Fail,),
     )
     async def fault_on_signal(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Label]:

@@ -58,7 +58,7 @@ def program() -> Program:
             raise RuntimeError(f'obs01_held: the gate {closed.gate} was never opened')
         return perennial.Ok(Done(label=value.label))
 
-    @perennial.durable_function('obs01_broken', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @perennial.durable_function('obs01_broken', version=1, execution=execution, deadline=perennial.RunDeadline.after(WORKFLOW_DEADLINE))
     async def broken(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         _ = ctx
         raise RuntimeError(f'obs01_broken always raises ({value.label})')

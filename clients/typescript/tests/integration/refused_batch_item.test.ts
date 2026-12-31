@@ -14,6 +14,7 @@ import {
   Once,
   Queue,
   Retention,
+  RunDeadline,
   RunLimit,
   TestRuntime,
   defineDurableFunction,
@@ -50,7 +51,7 @@ const flow = defineDurableFunction({
   input: h.object({ amount: h.float() }),
   output: h.none(),
   execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
+  deadline: RunDeadline.after(Duration.hours(1)),
   queue: QUEUE,
   runLimit: PER_AMOUNT,
 });

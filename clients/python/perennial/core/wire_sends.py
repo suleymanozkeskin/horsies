@@ -68,7 +68,7 @@ from perennial._runs import (
     WorkflowRunId,
 )
 from perennial._class_markers import signal_match_key_rule_of, signal_name_of
-from perennial._definitions import DatabaseStepTask, Retention, Task
+from perennial._definitions import DatabaseStepTask, Retention, Task, _NotSetType
 from perennial.core.codec import (
     decode_bytes,
     extract_signal_reply_type,
@@ -269,6 +269,20 @@ def send_times_refused(
 ) -> InvalidCall | None:
     """The first refusal of the two times of a task call, `delay` and `start_by`, else `None`. Pure."""
     return _times_refused(call, delay, 'start_by', None if start_by is None else start_by._time)
+
+
+# SAFETY: `deadline` is what an untyped caller gave, of any type; only a length or no value goes on.
+def start_deadline(call: str, deadline: object) -> timedelta | None:
+    """The length that a start gave as its deadline, or `None` when it gave none: the run then has the deadline of its
+    version. Another value is a defect of the caller. `None` too: it could mean no deadline, which only a definition can
+    say."""
+    if isinstance(deadline, _NotSetType):
+        return None
+    if isinstance(deadline, timedelta):
+        return deadline
+    raise PerennialDefect(
+        call, f'deadline is {deadline!r}; it is a timedelta, or leave it out for the deadline of the version'
+    )
 
 
 def start_times_refused(

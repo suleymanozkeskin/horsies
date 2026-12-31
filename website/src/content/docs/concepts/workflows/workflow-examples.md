@@ -106,7 +106,7 @@ async def release_stock(attempt: AsyncAttempt, input: ReleaseInput) -> TaskResul
     "order_saga",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     published=(STAGE,),
 )
 async def order_saga(ctx: AsyncWorkflowContext, input: OrderInput) -> WorkflowResult[str, CardDeclined]:
@@ -173,7 +173,7 @@ APPROVERS = (("manager", timedelta(seconds=2)), ("director", timedelta(seconds=2
     "expense_approval",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(days=3),
+    deadline=perennial.RunDeadline.after(timedelta(days=3)),
     signals=(Decision,),
     published=(STAGE,),
 )
@@ -219,7 +219,7 @@ async def check_job(attempt: AsyncAttempt, input: CheckInput) -> TaskResult[bool
 ROUNDS_PER_SEGMENT = 2
 
 
-@perennial.durable_function("poll_job", version=1, execution=Execution.SHARED, deadline=timedelta(hours=1))
+@perennial.durable_function("poll_job", version=1, execution=Execution.SHARED, deadline=perennial.RunDeadline.after(timedelta(hours=1)))
 async def poll_job(ctx: AsyncWorkflowContext, input: PollInput) -> WorkflowResult[str]:
     round_number = input.rounds_done
     for _ in range(ROUNDS_PER_SEGMENT):

@@ -36,6 +36,7 @@ export {
   QuorumOf,
   Retention,
   Retry,
+  RunDeadline,
   RunFilter,
   RunLimit,
   SUPPORTED_EXECUTION_KINDS,

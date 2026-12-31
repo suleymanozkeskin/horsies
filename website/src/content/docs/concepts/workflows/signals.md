@@ -56,7 +56,7 @@ class AddItem(Signal[ItemAck]):
     "basket",
     version=1,
     execution=Execution.SHARED,
-    deadline=timedelta(hours=1),
+    deadline=perennial.RunDeadline.after(timedelta(hours=1)),
     signals=(AddItem,),
 )
 async def basket(ctx: AsyncWorkflowContext, input: BasketInput) -> WorkflowResult[list[str]]:

@@ -328,7 +328,7 @@ pub(crate) mod sealed {
         pub name: &'static str,
         pub version: u16,
         pub encoded_input: &'a crate::json_values::EncodedInput,
-        pub deadline: Option<crate::RunDeadline>,
+        pub deadline: Option<std::time::Duration>,
         pub priority: Option<u8>,
         /// The names that `among` gave.
         pub candidates: Option<&'a [&'static str]>,

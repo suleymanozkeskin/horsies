@@ -175,7 +175,7 @@ def program() -> Program:
         await ledger.apply_effect_async('gated_retry', value.key, facts_of(attempt))
         return perennial.Ok(Claimed(key=value.key))
 
-    @perennial.durable_function('qc_run_quick', version=1, execution=perennial.Execution.SHARED, deadline=GATED_BODY_TIMEOUT)
+    @perennial.durable_function('qc_run_quick', version=1, execution=perennial.Execution.SHARED, deadline=perennial.RunDeadline.after(GATED_BODY_TIMEOUT))
     async def run_quick(ctx: perennial.AsyncWorkflowContext, value: ClaimIn) -> perennial.WorkflowResult[Claimed]:
         match await ctx.run_step(quick, value):
             case perennial.Completed(done):

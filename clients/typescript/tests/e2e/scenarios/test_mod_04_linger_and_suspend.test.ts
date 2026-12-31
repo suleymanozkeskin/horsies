@@ -47,7 +47,7 @@ const OTHER_WORKER_BOUND = H.Duration.seconds(60);
 
 type HeldRun = H.DurableRunRef<RunIn, Ran, never>;
 
-/** The seat mode of the run, and its deadline. A run with no deadline has no queue entry after its suspend; a run with a
+/** The seat mode of the run, and the deadline that its start gives; its definition has none. A run with no deadline has no queue entry after its suspend; a run with a
  * deadline has an entry that is due at the deadline. A step end must start the next wake-up from both. */
 interface SuspendCase {
   readonly mode: PortedMode;

@@ -112,6 +112,10 @@ export type PlaceReuseDelay = T.PlaceReuseDelay;
  * delay passed (absent: at the end of the run). */
 export type RunLimit = T.RunLimit;
 
+/** The latest end of the runs of a workflow version: `RunDeadline.after(length)` or `RunDeadline.NO_DEADLINE`. A definition
+ * gives it. A start takes only a length, or nothing for the deadline of the version. */
+export type RunDeadline = T.RunDeadline;
+
 /** A named change of the code of a durable function: `ctx.patchApplies(patch)` is true in runs that reach it after the
  * patch was deployed, false in older runs. */
 export type Patch = T.Patch;
@@ -197,6 +201,7 @@ import { EveryAttempt as engine_EveryAttempt } from "../engine/definitions.ts";
 import { FirstAttempt as engine_FirstAttempt } from "../engine/definitions.ts";
 import { Once as engine_Once } from "../engine/definitions.ts";
 import { definePublishedValue as engine_definePublishedValue } from "../engine/definitions.ts";
+import { RunDeadline as engine_RunDeadline } from "../engine/definitions.ts";
 import { RunLimit as engine_RunLimit } from "../engine/definitions.ts";
 import { defineSignal as engine_defineSignal } from "../engine/definitions.ts";
 import { EndRequest as engine_EndRequest } from "../engine/definitions.ts";
@@ -277,6 +282,7 @@ export const FirstAttempt: T.FirstAttemptApi = engine_FirstAttempt;
 export const EveryAttempt: T.EveryAttemptApi = engine_EveryAttempt;
 export const Once: T.OnceApi = engine_Once;
 export const definePublishedValue: T.definePublishedValueApi = engine_definePublishedValue;
+export const RunDeadline: T.RunDeadlineApi = engine_RunDeadline;
 export const RunLimit: T.RunLimitApi = engine_RunLimit;
 
 /** Declares a signal. `reply` absent: the signal takes no reply. `bufferLimit` (1 to 10,000): how many signals of it
@@ -299,7 +305,7 @@ export const defineTask: T.defineTaskApi = engine_defineTask;
 export const defineDatabaseStepTask: T.defineDatabaseStepTaskApi = engine_defineDatabaseStepTask;
 
 /** Declares a durable function. Required: `name`, `version` (1 to 32,767), `input`, `output`, `execution`, `deadline`
- * (`null`: none, a written choice; a `WAIT` run limit needs a finite one). A workflow has no cancel grace: the cleanup
+ * (a `WAIT` run limit needs a finite one). A workflow has no cancel grace: the cleanup
  * time belongs on the tasks that do the work. `maxStepsPerSegment`: 1 to 10,000 (default 1,000). `otherTargets`: the
  * definitions that the check cannot see at a call. They are the definition of each run that the body reads (`ctx.state`,
  * `ctx.published`) or waits on (`ChangeOf`), and each task or workflow that the body calls through a helper or by a
