@@ -201,6 +201,14 @@ marked **Breaking** below.
   rule, so the rules refuse the same rows with the same errors. The first send with a
   priority that its route never had goes through the transaction, 12 round trips
   more, once in the life of the database.
+- **A claim, a begin and the rows of a workflow step take less CPU of the server.** The
+  rules of `perennial_attempt_queue` and `perennial_task_runs` now have a short test for
+  each kind of row that the engine writes most: the task run of a send and of a step,
+  and the queue entry of both when it waits, is claimed and has begun. On PostgreSQL
+  18.7, the rules of a claimed entry, a begun entry or a row of a step, written alone in
+  a transaction, take 6 to 16 microseconds in place of 15 to 22: the medians of 5 rounds
+  in turn, on a host with other work. Every other row goes on to every rule, so the
+  rules refuse the same rows with the same errors.
 - **A send in your own transaction and a send from the body of a task take fewer
   round trips.** A send of one item with no key and no run limit is one call of the
   new schema function `perennial_send_one_task_run`. In your own transaction it takes
@@ -274,6 +282,11 @@ marked **Breaking** below.
 - **Breaking: `OutputLimit.at_most(n)` is now `OutputLimit.at_most_bytes(n)`**
   (TypeScript: `atMostBytes`, Rust: `AtMostBytes`). A limit in a unit names its
   unit. A limit of a count, such as `Cap.at_most(n)`, keeps its name.
+- **Breaking: with a value codec, the plain input of a child workflow node of a graph has
+  at most 1 GiB.** The case: the values that the node takes have more than 1 GiB of
+  plain text together, and the codec makes them smaller than the stored value limit.
+  Before, the child started. Now the node ends as failed with `STEP_INPUT_REFUSED`. A
+  task node had this limit already.
 - **Breaking: a stored value has at most 255 MiB, before 256 MiB.** This is the
   highest limit of the cluster settings; the default stays 8 MiB. `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea`
   as hex. A run whose input and result both had 256 MiB made a database that
@@ -571,6 +584,11 @@ marked **Breaking** below.
   `default_transaction_isolation`, `default_transaction_read_only`,
   `statement_timeout`, `lock_timeout` and `session_replication_role`. It sends no
   message more.
+- **A graph node that takes many large values no longer fills the memory of the worker.**
+  A wake-up read the values for all nodes that it started in one statement, up to 64
+  nodes, before it compared an input with its limit. It now reads them in parts of at
+  most 8 MiB, or one larger value alone. Without a codec, it refuses an input above the
+  stored value limit from the stored sizes and does not read the rest of the values.
 - **A graph run with large inputs no longer stops for ever.** The inputs of the
   steps that one wake-up starts, and those of a graph build, went to the database in
   one message. PostgreSQL refuses a message above 1 GiB, for example 64 inputs of
@@ -733,6 +751,13 @@ marked **Breaking** below.
   reads.** The C function is variadic, and musl reads four values after the option for
   every option. The call passed one, which is undefined behaviour in C. Each call now
   passes all four.
+- **A repeat of a lost rerun or `signal_or_start` no longer answers a final refusal while its
+  first copy commits.** The reply of a rerun was lost while its commit was on its way, and
+  retention dropped the source, or a deploy changed the task, the workflow or a limit, before
+  the repeat ran. The repeat then answered, for example, `RUN_DROPPED_BY_RETENTION`, and the run
+  of the first copy existed all the same. A refused repeat now waits until the first copy has
+  ended, looks for its record again, and answers with that run. This holds for `app.repeat` and
+  for the repeats that a call makes by itself.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and

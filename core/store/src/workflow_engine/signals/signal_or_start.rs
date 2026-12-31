@@ -40,6 +40,7 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
+use crate::broker::repeat::{end_of_start, wait_for_open_start_on, EndOfRepeat};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::workflow_engine::signals::apply::{
     apply_signal_locked_in_tx, apply_signal_with_target_in_tx, probe_dedup_row,
@@ -60,7 +61,8 @@ use crate::workflow_engine::start_statement::{
     StartLineage, StartMode, StartWorkflowError, StartWorkflowItemOutcome,
 };
 use perennial_core_db::db::{
-    CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
+    CorePool, IsolationLevel, ParameterType, PooledConnection, Transaction, TypedStatement,
+    WorkDeadline,
 };
 use perennial_core_model::catalog::WorkflowRunState;
 use perennial_core_model::compiled_once::compiled_once;
@@ -433,11 +435,28 @@ async fn run_tries(
             .map_err(BrokerError::from)?;
         let attempt = match earlier {
             EarlierCopy::NoneRan => {
-                signal_or_start_in_tx(&mut tx, log, codec, prepared, deadline).await?
+                signal_or_start_in_tx(&mut tx, log, codec, prepared, deadline).await
             }
             EarlierCopy::MayHaveCommitted => {
-                signal_or_start_again_in_tx(&mut tx, log, codec, prepared, deadline).await?
+                signal_or_start_again_in_tx(&mut tx, log, codec, prepared, deadline).await
             }
+        };
+        let attempt = match attempt {
+            Ok(attempt) => attempt,
+            Err(SignalOrStartError::Start(error))
+                if earlier == EarlierCopy::MayHaveCommitted
+                    && end_of_start(&error) != EndOfRepeat::SaysNothing =>
+            {
+                roll_back(tx, deadline).await?;
+                if let Some(answer) =
+                    wait_and_probe_started_copy(&mut conn, log, prepared, deadline).await?
+                {
+                    wait_for_replication(&mut conn, log, deadline).await?;
+                    return Ok(answer);
+                }
+                return Err(SignalOrStartError::Start(error));
+            }
+            Err(error) => return Err(error),
         };
         match attempt {
             SignalOrStartTry::Written(answer) => {
@@ -459,6 +478,24 @@ async fn run_tries(
     Err(SignalOrStartError::KeyMovedDuringCall {
         tries: SIGNAL_OR_START_TRIES,
     })
+}
+
+/// Waits until no copy of the call holds the root start lock of its new run,
+/// then looks for the call's signal in that run in a fresh snapshot.
+async fn wait_and_probe_started_copy(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    prepared: &PreparedSignalOrStart,
+    deadline: WorkDeadline,
+) -> Result<Option<SignalOrStartAnswer>, SignalOrStartError> {
+    wait_for_open_start_on(conn, log, prepared.start.workflow_run_id, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let found = own_signal_in_run(&mut tx, log, prepared, prepared.signal.target, deadline).await;
+    roll_back(tx, deadline).await?;
+    found
 }
 
 /// What one try of signal-or-start did.

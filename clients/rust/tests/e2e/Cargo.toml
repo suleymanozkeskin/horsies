@@ -52,3 +52,6 @@ unused_variables = "deny"
 
 [lints.clippy]
 unwrap_used = "deny"
+# The rule of the root workspace: this crate is outside it. Every `unsafe` block and `unsafe impl`
+# states why it is sound in a `// SAFETY:` comment.
+undocumented_unsafe_blocks = "deny"

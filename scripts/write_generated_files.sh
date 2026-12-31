@@ -151,13 +151,15 @@ part --after web_packages "the build of the web UI" in_folder webui bun run buil
 
 # The build texts are digests of the clients. The native module holds one, so it is built after them.
 part "the build texts of the clients" python3 -I scripts/gen_build_text.py
-# The Python package of this checkout, with a native module on the compiled core from above. The module has the test features of
-# the core: it only serves the program below, and nobody tests or ships it.
+# The Python package of this checkout, with a native module. It only serves the program below, and nobody tests or ships it. When a part
+# has compiled the core before, the module takes that core, with its test features. Else it compiles alone, without the tests of the core.
 prepare_python_package() {
-  prepared core
   timed "(the packages of the Python client)" in_folder clients/python uv sync --frozen --no-install-project
-  timed "(the native module of the Python client)" cargo build "${CORE[@]}" -p perennial-python --features perennial-python/extension-module \
-    --lib --test core_integration
+  case "$made" in
+    *" core "*) timed "(the native module of the Python client)" cargo build "${CORE[@]}" -p perennial-python \
+      --features perennial-python/extension-module --lib --test core_integration ;;
+    *) timed "(the native module of the Python client, alone)" cargo build --locked -p perennial-python --features extension-module --lib ;;
+  esac
   cp "$BUILT/lib_core.so" clients/python/perennial/_core.abi3.so
 }
 in_the_python_client() { (cd clients/python && PYTHONPATH="$PWD" "$PYTHON" "$@"); }

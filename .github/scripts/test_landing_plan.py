@@ -159,7 +159,7 @@ def test_a_change_of_each_crate_outside_the_workspace_and_of_what_it_is_built_fr
 def outside_crates_run(arguments: list[str], broken: str, folder: Path) -> tuple[int, list[str], str]:
     """Runs check-outside-crates.sh with a cargo that compiles nothing and fails for the crate `broken`.
 
-    Gives the exit status, the `cargo check` calls and the output.
+    Gives the exit status, the `cargo clippy` calls and the output.
     """
     calls = folder / 'calls'
     calls.write_text('', encoding='utf-8')
@@ -168,7 +168,7 @@ def outside_crates_run(arguments: list[str], broken: str, folder: Path) -> tuple
         '#!/usr/bin/env bash\n'
         'case "$1" in\n'
         '  metadata) echo \'{"packages": [{"name": "one"}]}\' ;;\n'
-        f'  check) echo "$*" >> "{calls}"; case "$*" in *" {broken}/Cargo.toml") exit 101 ;; esac ;;\n'
+        f'  clippy) echo "$*" >> "{calls}"; case "$*" in *" {broken}/Cargo.toml") exit 101 ;; esac ;;\n'
         'esac\n',
         encoding='utf-8',
     )

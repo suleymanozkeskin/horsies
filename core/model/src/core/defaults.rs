@@ -580,12 +580,13 @@ pub const LOCK_NS_SCHEMA_REGISTRATION: i32 = 1_213_354_834;
 pub const LOCK_NS_DATABASE_STEP: i32 = 1_213_354_835;
 
 /// Class id of the call lock, the advisory lock (LOCK_NS_CALL, hashtext(id)) with the first run id
-/// of a call. Each copy of a send holds it to the end of its commit:
+/// of a call (or the command id of a direct task rerun). Each copy holds it to the end of its
+/// commit:
 /// - A copy that writes in one statement tries it. When another copy holds it, the statement
 ///   writes nothing, and the send goes on in a transaction.
 /// - A copy in a transaction, a repeat too, waits for it in its first statement.
-/// - A repeat that was refused tries it after its rollback: a lock that is taken says that
-///   another copy runs and can still commit.
+/// - A refused repeat tries it (send) or waits for it (task rerun) after its rollback: a lock
+///   that is taken says that another copy runs and can still commit.
 ///
 /// Two ids with one hash share a lock: then a copy waits for the end of another call, or a
 /// refused repeat cannot tell for a moment. Both answers stay right.
