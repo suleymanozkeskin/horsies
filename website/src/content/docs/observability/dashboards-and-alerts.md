@@ -96,7 +96,7 @@ rule_files:
 
 **`PerennialTaskRunsAlone`**: `app.tasks.state(name)` gives the cause and the run. Repair the task and call `app.tasks.share_again(name, reason=)`, or declare it `Execution.ISOLATED`. If its runs wait, add an isolated group to the worker. See [A Task That Crashes Shared Child Processes](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes).
 
-**`PerennialFeedSequencerStalled`**: no worker moves the pending feed groups into the feed, so every reader of the feed waits. Check that a worker runs and that the database answers.
+**`PerennialFeedSequencerStalled`**: no worker moves the pending feed groups into the feed, or the sequencer moves them more slowly than they are written, so the readers of the feed fall behind. Check that a worker runs and that the database answers.
 
 **`PerennialSeriesDropped`**: a worker drops the samples of new series. Aggregate over the `task` label or declare fewer names.
 

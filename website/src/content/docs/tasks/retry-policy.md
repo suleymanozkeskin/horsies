@@ -284,7 +284,7 @@ These events end the running attempts of a task with no retry by default:
 - **A worker process dies or is killed:** a crash, an out-of-memory kill, a lost machine, a `SIGKILL` in a deploy.
 - **A worker stops, and a body runs longer than the stop allows** (`shutdown_wait_limit`, 300 s by default).
 - **A child process dies,** or the worker kills it because another run in it blocked or got stuck.
-- **The database does not answer for a long time.** A worker that cannot reach it for `self_stop_after` (120 s by default) kills its child processes and stops.
+- **The database does not answer for a long time.** A worker whose beats do not commit for `self_stop_after` (120 s by default), counted from the send of its last committed beat, kills its child processes and stops. An outage of about 85 s can be enough: see [The Outage That a Worker Rides Through](/perennial/workers/heartbeats-recovery/#the-outage-that-a-worker-rides-through).
 
 `PROCESS_LOSS_CODES` holds the code of each case that the attempt did not cause:
 

@@ -175,7 +175,7 @@ groups:
           severity: critical
         annotations:
           summary: "The oldest pending feed group has waited {{ $value | humanizeDuration }} to be sequenced."
-          description: "No worker moves the pending feed groups into the feed, so every reader of the feed waits. Check that a worker runs and that the database answers; the feed sequencer lines of the worker log have the cause."
+          description: "No worker moves the pending feed groups into the feed, or the sequencer moves them more slowly than they are written, so the readers of the feed fall behind. Check that a worker runs and that the database answers; the feed sequencer lines of the worker log have the cause."
 
       - alert: PerennialSeriesDropped
         expr: sum by (metric) (increase(perennial_telemetry_series_dropped_total[1h])) > 0
