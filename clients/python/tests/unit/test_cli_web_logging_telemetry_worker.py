@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import array
+import ctypes
 import dataclasses
 import logging
+import os
 import signal
 import socket
 import sys
@@ -584,6 +586,44 @@ def test_child_main_signal_handlers_and_extract_app_parts() -> None:
 
     with pytest.raises(PerennialDefect, match='AsyncPerennial or Perennial'):
         child_main.extract_app_parts(object())
+
+
+class _RecordedPrctl:
+    """A C library whose `prctl` records its arguments and answers 0."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[object, ...]] = []
+
+    def prctl(self, *arguments: object) -> int:
+        self.calls.append(arguments)
+        return 0
+
+
+def test_preload_main_prctl_passes_the_four_values_that_the_c_library_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`prctl` is variadic, and the C library can read four `unsigned long` values after the option for every option:
+    both calls of the preload process pass the option as a C `int` and four values, none narrower than `unsigned long`."""
+    libc = _RecordedPrctl()
+
+    def recorded_library(name: object, use_errno: bool) -> _RecordedPrctl:
+        assert (name, use_errno) == (None, True)
+        return libc
+
+    monkeypatch.setattr(ctypes, 'CDLL', recorded_library)
+    monkeypatch.setattr(sys, 'platform', 'linux')
+    preload_main._set_process_name('perennial-fork')  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private function; no public name reaches it
+    monkeypatch.setattr(os, 'getppid', lambda: 4242)
+    preload_main._bind_to_worker(4242)  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private function; no public name reaches it
+
+    assert len(libc.calls) == 2, libc.calls
+    for arguments in libc.calls:
+        assert len(arguments) == 5, arguments
+        option, value, *unused = arguments
+        assert isinstance(option, ctypes.c_int), arguments
+        assert isinstance(value, (ctypes.c_ulong, ctypes.c_char_p)), arguments
+        assert all(isinstance(each, ctypes.c_ulong) and each.value == 0 for each in unused), arguments
+    (_, name, *_), (_, death_signal, *_) = libc.calls
+    assert isinstance(name, ctypes.c_char_p) and name.value == b'perennial-fork', libc.calls
+    assert isinstance(death_signal, ctypes.c_ulong) and death_signal.value == signal.SIGKILL, libc.calls
 
 
 def test_preload_main_scm_rights_recv_spawn_request() -> None:

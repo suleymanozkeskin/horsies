@@ -293,10 +293,22 @@ def _own_process_name() -> str:
         return comm.read().rstrip('\n')
 
 
+def _prctl(option: int, value: ctypes.c_ulong | ctypes.c_char_p) -> int:
+    """`prctl(option, value, 0, 0, 0)` on Linux: the result of the C function, -1 with `errno` set when it failed.
+
+    The C function is variadic, and the C library can read all four `unsigned long` arguments after the option for every
+    option (musl does). So each call passes all four, each one as wide as an `unsigned long`: ctypes passes a Python int
+    as a C `int`, whose upper bits a read of an `unsigned long` does not define.
+    """
+    unused = ctypes.c_ulong(0)
+    result: int = ctypes.CDLL(None, use_errno=True).prctl(ctypes.c_int(option), value, unused, unused, unused)
+    return result
+
+
 def _set_process_name(name: str) -> None:
     """Sets the name of this process on Linux. A name that the kernel refuses changes nothing else."""
     if sys.platform == 'linux':
-        ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_NAME, ctypes.c_char_p(name.encode('utf-8')))
+        _refused = _prctl(_PR_SET_NAME, ctypes.c_char_p(name.encode('utf-8')))
 
 
 def _bind_to_worker(worker_pid: int) -> None:
@@ -315,7 +327,7 @@ def _bind_to_worker(worker_pid: int) -> None:
             os._exit(numbers.reparent_failed_exit_code)
         select.select([], [], [], _REPARENT_POLL_SECONDS)
     if sys.platform == 'linux':
-        ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_PDEATHSIG, signal.SIGKILL)
+        _not_set = _prctl(_PR_SET_PDEATHSIG, ctypes.c_ulong(signal.SIGKILL))
     if os.getppid() != worker_pid:
         os._exit(numbers.parent_gone_exit_code)
 
