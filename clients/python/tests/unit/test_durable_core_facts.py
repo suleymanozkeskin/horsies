@@ -150,7 +150,7 @@ def test_signal_or_start_takes_receiver_retention_from_core_answer() -> None:
     assert isinstance(started, perennial.StartedWithSignal), started
     # SAFETY: the test reads the stored retention of the signal receipt; no public reader exists
     assert started.sent._retention == Retention.days(30)  # pyright: ignore[reportPrivateUsage]
-    assert started.sent._retention_class_id == 62  # pyright: ignore[reportPrivateUsage]  # `app.wait_reply` sends it
+    assert started.sent._retention_class_id == 62  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test reads the stored class id that `app.wait_reply` sends; no public reader exists
 
     open_ans = wc.CtxSignalOrStartAnsSignaledOpenRun(
         workflow_run_id=uid,
@@ -172,7 +172,7 @@ def test_signal_or_start_takes_receiver_retention_from_core_answer() -> None:
     assert isinstance(signaled_open, perennial.SignaledOpenRun), signaled_open
     # SAFETY: the test reads the stored retention of the signal receipt; no public reader exists
     assert signaled_open.sent._retention == Retention.forever()  # pyright: ignore[reportPrivateUsage]
-    assert signaled_open.sent._retention_class_id == 2  # pyright: ignore[reportPrivateUsage]  # `app.wait_reply` sends it
+    assert signaled_open.sent._retention_class_id == 2  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test reads the stored class id that `app.wait_reply` sends; no public reader exists
 
 
 @perennial.signal('buffered_count_ping', buffer_limit=8)
