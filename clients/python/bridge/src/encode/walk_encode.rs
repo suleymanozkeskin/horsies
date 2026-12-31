@@ -1930,8 +1930,8 @@ fn is_inline_scalar_node(nodes: &[PlanNode], node_id: NodeId) -> bool {
 /// Returns:
 /// - `Ok(true)` if encoded completely into `out`
 /// - `Ok(false)` if `val` is not an exact `spec.cls` instance OR if any field
-///   is compound or a cross-representation value (nothing written to `out` on
-///   `Ok(false)`!).
+///   is compound or a value that the inline path does not take
+///   ([`inline_scalar_of`]): nothing is written to `out` then.
 #[inline]
 fn try_encode_flat_dataclass(
     py: Python<'_>,
@@ -1942,7 +1942,7 @@ fn try_encode_flat_dataclass(
     out: &mut OutputBlocks,
     child_depth: usize,
 ) -> Result<bool, WalkError> {
-    if unsafe { ffi::Py_TYPE(val.as_ptr()) } != spec.cls.as_ptr().cast::<ffi::PyTypeObject>() {
+    if val.get_type_ptr() != spec.cls.as_ptr().cast::<ffi::PyTypeObject>() {
         return Ok(false);
     }
     // Quick bailout if any field isn't an inline scalar node (O(k) bit/enum check).
@@ -1961,59 +1961,27 @@ fn try_encode_flat_dataclass(
     if let Some(tp_traverse) = spec.tp_traverse.filter(|_| n <= 16) {
         let mut vals: [Option<Bound<'_, PyAny>>; 16] = std::array::from_fn(|_| None);
         let mut ptrs = [std::ptr::null_mut::<ffi::PyObject>(); 16];
-        let mut all_got = true;
         for (i, f) in spec.fields.iter().enumerate() {
             match val.getattr(f.py_name.bind(py)) {
                 Ok(fv) => {
                     ptrs[i] = fv.as_ptr();
                     vals[i] = Some(fv);
                 }
-                Err(err) if err.is_instance_of::<PyAttributeError>(py) => {
-                    all_got = false;
-                    break;
-                }
+                Err(err) if err.is_instance_of::<PyAttributeError>(py) => return Ok(false),
                 Err(err) => return Err(WalkError::Py(err)),
             }
         }
-        if all_got {
-            let sole_name = (n == 1).then(|| spec.fields[0].py_name.as_ptr());
-            if verify_inline_dataclass_no_extra(
-                py,
-                val,
-                spec.cls.as_ptr(),
-                tp_traverse,
-                &ptrs[..n],
-                sole_name,
-                spec.sole_field_has_cls_default,
-            )? {
-                if !can_fast_encode_fields(py, helpers, nodes, spec, &ptrs[..n]) {
-                    return Ok(false);
-                }
-                let bound = out.bound();
-                let over = || over_bound_err(bound);
-                out.push_byte(b'{').map_err(|_| over())?;
-                for (i, f) in spec.fields.iter().enumerate() {
-                    check_not_engine_key(&f.name, out.len() + usize::from(i > 0))?;
-                    let key_bytes = if i == 0 { &f.key_first } else { &f.key_next };
-                    out.push(key_bytes).map_err(|_| over())?;
-                    let fv = vals[i].as_ref().expect("filled above");
-                    match try_encode_inline_scalar(py, helpers, nodes, f.node, fv, out, child_depth)
-                    {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            unreachable!("prechecked by can_fast_encode_fields");
-                        }
-                        Err(WalkError::Failure(fail)) => {
-                            return Err(WalkError::Failure(fail.under(&f.name)));
-                        }
-                        Err(WalkError::Py(e)) => return Err(WalkError::Py(e)),
-                    }
-                }
-                out.push_byte(b'}').map_err(|_| over())?;
-                return Ok(true);
-            }
-        } else {
-            return Ok(false);
+        let sole_name = (n == 1).then(|| spec.fields[0].py_name.as_ptr());
+        if verify_inline_dataclass_no_extra(
+            py,
+            val,
+            spec.cls.as_ptr(),
+            tp_traverse,
+            &ptrs[..n],
+            sole_name,
+            spec.sole_field_has_cls_default,
+        )? {
+            return write_flat_fields(py, helpers, nodes, spec, &vals[..n], out, child_depth);
         }
     }
 
@@ -2029,52 +1997,13 @@ fn try_encode_flat_dataclass(
                 // run Python code (`tzinfo.utcoffset`), which can take a later value out of the
                 // dict and free it.
                 let mut vals: [Option<Bound<'_, PyAny>>; 16] = std::array::from_fn(|_| None);
-                let mut ptrs = [std::ptr::null_mut::<ffi::PyObject>(); 16];
-                let mut all_present = true;
                 for (i, f) in spec.fields.iter().enumerate() {
                     let Some(fv) = dict.get_item(f.py_name.bind(py))? else {
-                        all_present = false;
-                        break;
+                        return Ok(false);
                     };
-                    ptrs[i] = fv.as_ptr();
                     vals[i] = Some(fv);
                 }
-                if all_present {
-                    // Check every field is fast-encodable BEFORE writing `{` so `Ok(false)` leaves `out` untouched!
-                    let saved_check = can_fast_encode_fields(py, helpers, nodes, spec, &ptrs[..n]);
-                    if !saved_check {
-                        return Ok(false);
-                    }
-                    let bound = out.bound();
-                    let over = || over_bound_err(bound);
-                    out.push_byte(b'{').map_err(|_| over())?;
-                    for (i, f) in spec.fields.iter().enumerate() {
-                        check_not_engine_key(&f.name, out.len() + usize::from(i > 0))?;
-                        let key_bytes = if i == 0 { &f.key_first } else { &f.key_next };
-                        out.push(key_bytes).map_err(|_| over())?;
-                        let fv = vals[i].as_ref().expect("filled above");
-                        match try_encode_inline_scalar(
-                            py,
-                            helpers,
-                            nodes,
-                            f.node,
-                            fv,
-                            out,
-                            child_depth,
-                        ) {
-                            Ok(true) => {}
-                            Ok(false) => {
-                                unreachable!("prechecked by can_fast_encode_fields");
-                            }
-                            Err(WalkError::Failure(fail)) => {
-                                return Err(WalkError::Failure(fail.under(&f.name)));
-                            }
-                            Err(WalkError::Py(e)) => return Err(WalkError::Py(e)),
-                        }
-                    }
-                    out.push_byte(b'}').map_err(|_| over())?;
-                    return Ok(true);
-                }
+                return write_flat_fields(py, helpers, nodes, spec, &vals[..n], out, child_depth);
             }
         }
     }
@@ -2083,107 +2012,212 @@ fn try_encode_flat_dataclass(
     if spec.slots_only && n <= 16 {
         let mut vals: [Option<Bound<'_, PyAny>>; 16] = std::array::from_fn(|_| None);
         for (i, f) in spec.fields.iter().enumerate() {
-            let fv = val.getattr(f.py_name.bind(py))?;
-            if !can_fast_encode_one(helpers, nodes, f.node, &fv) {
-                return Ok(false);
-            }
-            vals[i] = Some(fv);
+            vals[i] = Some(val.getattr(f.py_name.bind(py))?);
         }
-        let bound = out.bound();
-        let over = || over_bound_err(bound);
-        out.push_byte(b'{').map_err(|_| over())?;
-        for (i, f) in spec.fields.iter().enumerate() {
-            check_not_engine_key(&f.name, out.len() + usize::from(i > 0))?;
-            let key_bytes = if i == 0 { &f.key_first } else { &f.key_next };
-            out.push(key_bytes).map_err(|_| over())?;
-            let fv = vals[i].as_ref().expect("filled above");
-            match try_encode_inline_scalar(py, helpers, nodes, f.node, fv, out, child_depth) {
-                Ok(true) => {}
-                Ok(false) => unreachable!("prechecked"),
-                Err(WalkError::Failure(fail)) => {
-                    return Err(WalkError::Failure(fail.under(&f.name)));
-                }
-                Err(WalkError::Py(e)) => return Err(WalkError::Py(e)),
-            }
-        }
-        out.push_byte(b'}').map_err(|_| over())?;
-        return Ok(true);
+        return write_flat_fields(py, helpers, nodes, spec, &vals[..n], out, child_depth);
     }
 
     Ok(false)
 }
 
-/// Fast non-mutating check that every field value matches its declared scalar
-/// type's fast path (so `try_encode_flat_dataclass` never writes partial bytes
-/// before discovering a cross-representation value like `int` for `float` or a
-/// bad type!).
-///
-/// `ptrs` holds one pointer for each field of `spec`, and the caller holds a reference to each of
-/// these objects.
-#[inline]
-fn can_fast_encode_fields(
+/// Writes the record whose field values are `vals`, one for each field of `spec`, in the order of
+/// the fields: `Ok(true)`. First it takes the inline form of every field; when the inline path does
+/// not take one of them it gives `Ok(false)` and writes nothing, so a caller never sees half a
+/// record. The caller holds `vals` for the call: the write of a field can run Python code
+/// (`tzinfo.utcoffset`), which can change the object of the record.
+fn write_flat_fields(
     py: Python<'_>,
     helpers: &CodecHelpers,
     nodes: &[PlanNode],
     spec: &DataclassSpec,
-    ptrs: &[*mut ffi::PyObject],
-) -> bool {
+    vals: &[Option<Bound<'_, PyAny>>],
+    out: &mut OutputBlocks,
+    child_depth: usize,
+) -> Result<bool, WalkError> {
+    let mut forms: [Option<InlineScalar<'_, '_, '_>>; 16] = std::array::from_fn(|_| None);
     for (i, f) in spec.fields.iter().enumerate() {
-        // SAFETY: the caller holds a reference to the object of each pointer.
-        let borrowed = unsafe { Bound::from_borrowed_ptr(py, ptrs[i]) };
-        if !can_fast_encode_one(helpers, nodes, f.node, &borrowed) {
-            return false;
-        }
+        let fv = vals[i].as_ref().expect("the caller reads every field");
+        let Some(form) = inline_scalar_of(helpers, nodes, f.node, fv, child_depth) else {
+            return Ok(false);
+        };
+        forms[i] = Some(form);
     }
-    true
+    let bound = out.bound();
+    let over = || over_bound_err(bound);
+    out.push_byte(b'{').map_err(|_| over())?;
+    for (i, f) in spec.fields.iter().enumerate() {
+        check_not_engine_key(&f.name, out.len() + usize::from(i > 0))?;
+        let key_bytes = if i == 0 { &f.key_first } else { &f.key_next };
+        out.push(key_bytes).map_err(|_| over())?;
+        let form = forms[i].as_ref().expect("a form for each field");
+        write_inline_scalar(py, helpers, form, out).map_err(|e| match e {
+            WalkError::Failure(fail) => WalkError::Failure(fail.under(&f.name)),
+            WalkError::Py(e) => WalkError::Py(e),
+        })?;
+    }
+    out.push_byte(b'}').map_err(|_| over())?;
+    Ok(true)
 }
 
-#[inline]
-fn can_fast_encode_one(
+/// A value in the form in which the inline path writes it. [`inline_scalar_of`] is the one rule of
+/// what the inline path takes, and [`write_inline_scalar`] writes what it gave: a check and a write
+/// of their own cannot disagree.
+enum InlineScalar<'v, 'py, 'p> {
+    Null,
+    Bool(bool),
+    Int(&'v Bound<'py, PyInt>),
+    Float(f64),
+    /// An `int` for a declared `float`: written as the integer.
+    SignedForFloat(i64),
+    /// An `int` for a declared `float` above `i64::MAX`: written as the integer.
+    UnsignedForFloat(u64),
+    /// An exact `str`; a subclass takes the full walk.
+    Str(&'v Bound<'py, PyString>),
+    Bytes(&'v Bound<'py, PyBytes>),
+    Uuid(&'v Bound<'py, PyAny>),
+    DateTime(&'v Bound<'py, PyAny>),
+    Date(&'v Bound<'py, PyAny>),
+    Time(&'v Bound<'py, PyAny>),
+    TimeDelta(&'v Bound<'py, PyAny>),
+    Decimal(&'v Bound<'py, PyAny>),
+    OpaqueId(OpaqueIdKind, &'v Bound<'py, PyAny>),
+    /// The JSON text of a member of an `Enum` or a `Literal`, from the plan.
+    PlanText(&'p [u8]),
+}
+
+/// The form in which the inline path writes `val` for the node `node_id` at `depth`, or `None`
+/// when the inline path does not take it and the full walk must. It reads the type of `val`, the
+/// value of a `bool`, a `float` or an `int` that fits 64 bits, and the members of the plan; it runs
+/// no Python code.
+fn inline_scalar_of<'v, 'py, 'p>(
     helpers: &CodecHelpers,
-    nodes: &[PlanNode],
+    nodes: &'p [PlanNode],
     node_id: NodeId,
-    val: &Bound<'_, PyAny>,
-) -> bool {
+    val: &'v Bound<'py, PyAny>,
+    depth: usize,
+) -> Option<InlineScalar<'v, 'py, 'p>> {
+    let is_exact = |cls: &Py<PyAny>| val.get_type_ptr() == cls.as_ptr().cast::<ffi::PyTypeObject>();
     match &nodes[node_id] {
-        PlanNode::None => val.is_none(),
-        PlanNode::Bool => val.cast::<PyBool>().is_ok(),
-        PlanNode::Int => val.cast::<PyBool>().is_err() && val.cast::<PyInt>().is_ok(),
-        PlanNode::Float => val.cast::<PyFloat>().is_ok(),
-        PlanNode::Str => val.cast::<PyString>().is_ok(),
-        PlanNode::Bytes => val.cast::<PyBytes>().is_ok(),
-        PlanNode::Uuid => unsafe {
-            ffi::Py_TYPE(val.as_ptr()) == helpers.py_uuid.as_ptr().cast::<ffi::PyTypeObject>()
+        PlanNode::None => val.is_none().then_some(InlineScalar::Null),
+        PlanNode::Bool => val
+            .cast::<PyBool>()
+            .ok()
+            .map(|b| InlineScalar::Bool(b.is_true())),
+        PlanNode::Int => match val.cast::<PyBool>() {
+            Ok(_) => None,
+            Err(_) => val.cast::<PyInt>().ok().map(InlineScalar::Int),
         },
-        PlanNode::DateTime => unsafe {
-            ffi::Py_TYPE(val.as_ptr()) == helpers.py_datetime.as_ptr().cast::<ffi::PyTypeObject>()
-        },
-        PlanNode::Date => unsafe {
-            ffi::Py_TYPE(val.as_ptr()) == helpers.py_date.as_ptr().cast::<ffi::PyTypeObject>()
-        },
-        PlanNode::Time => unsafe {
-            ffi::Py_TYPE(val.as_ptr()) == helpers.py_time.as_ptr().cast::<ffi::PyTypeObject>()
-        },
-        PlanNode::TimeDelta => unsafe {
-            ffi::Py_TYPE(val.as_ptr()) == helpers.py_timedelta.as_ptr().cast::<ffi::PyTypeObject>()
-        },
-        PlanNode::Decimal => unsafe {
-            ffi::Py_TYPE(val.as_ptr()) == helpers.py_decimal.as_ptr().cast::<ffi::PyTypeObject>()
-        },
-        PlanNode::Optional { inner } => {
-            val.is_none() || can_fast_encode_one(helpers, nodes, *inner, val)
+        PlanNode::Float => float_form(val),
+        PlanNode::Str => val.cast_exact::<PyString>().ok().map(InlineScalar::Str),
+        PlanNode::Bytes => val.cast::<PyBytes>().ok().map(InlineScalar::Bytes),
+        PlanNode::Uuid => is_exact(&helpers.py_uuid).then_some(InlineScalar::Uuid(val)),
+        PlanNode::DateTime => is_exact(&helpers.py_datetime).then_some(InlineScalar::DateTime(val)),
+        PlanNode::Date => is_exact(&helpers.py_date).then_some(InlineScalar::Date(val)),
+        PlanNode::Time => is_exact(&helpers.py_time).then_some(InlineScalar::Time(val)),
+        PlanNode::TimeDelta => {
+            is_exact(&helpers.py_timedelta).then_some(InlineScalar::TimeDelta(val))
         }
-        PlanNode::Enum(spec) => unsafe {
-            ffi::Py_TYPE(val.as_ptr()) == spec.cls.as_ptr().cast::<ffi::PyTypeObject>()
+        PlanNode::Decimal => is_exact(&helpers.py_decimal).then_some(InlineScalar::Decimal(val)),
+        PlanNode::OpaqueId(kind) => {
+            is_exact_opaque_id(helpers, *kind, val).then_some(InlineScalar::OpaqueId(*kind, val))
+        }
+        PlanNode::Enum(spec) => {
+            if !is_exact(&spec.cls) {
+                return None;
+            }
+            // A member that the plan does not list (a combination of an `IntFlag`) takes the
+            // full walk, and so does a member whose JSON nests at the depth bound.
+            let text = find_enum_member_bytes(spec, val)?;
+            let nests = matches!(text.first(), Some(b'[' | b'{'));
+            (!nests || depth < MAX_VALUE_JSON_DEPTH).then_some(InlineScalar::PlanText(text))
+        }
+        PlanNode::Literal(spec) => match_literal_py_fast(spec, val).map(InlineScalar::PlanText),
+        PlanNode::Optional { inner } => match val.is_none() {
+            true => Some(InlineScalar::Null),
+            false => inline_scalar_of(helpers, nodes, *inner, val, depth),
         },
-        PlanNode::Literal(_) | PlanNode::OpaqueId(_) => false,
-        _ => false,
+        PlanNode::Any
+        | PlanNode::Never
+        | PlanNode::EncodedValue
+        | PlanNode::TaskRunRef
+        | PlanNode::DurableRunRef
+        | PlanNode::GraphRunRef
+        | PlanNode::List { .. }
+        | PlanNode::Set { .. }
+        | PlanNode::TupleFixed { .. }
+        | PlanNode::TupleVariadic { .. }
+        | PlanNode::Dict { .. }
+        | PlanNode::Dataclass(_)
+        | PlanNode::TypedDict(_)
+        | PlanNode::PydanticModel(_)
+        | PlanNode::Union(_)
+        | PlanNode::Completed { .. }
+        | PlanNode::PyDelegate { .. } => None,
     }
 }
 
-/// Fast inline scalar encoder for typed nodes. Returns `Ok(true)` if encoded,
-/// `Ok(false)` if `val` does not match the fast path (e.g. compound or
-/// cross-representation value — caller handles it cleanly).
+/// The inline form of `val` for a declared `float`: a `float`, or an `int` (not a `bool`) that fits
+/// 64 bits, which is written as the integer.
+fn float_form<'v, 'py, 'p>(val: &'v Bound<'py, PyAny>) -> Option<InlineScalar<'v, 'py, 'p>> {
+    if let Ok(f) = val.cast::<PyFloat>() {
+        return Some(InlineScalar::Float(f.value()));
+    }
+    if val.cast::<PyBool>().is_ok() {
+        return None;
+    }
+    let i = val.cast::<PyInt>().ok()?;
+    if let Ok(v) = i.extract::<i64>() {
+        return Some(InlineScalar::SignedForFloat(v));
+    }
+    i.extract::<u64>().ok().map(InlineScalar::UnsignedForFloat)
+}
+
+/// Writes `form` into `out`. Failure exits: a `float` that is not finite, an `int` or a `str` that
+/// the wire refuses (too many digits, a lone surrogate), a text above the bound of `out`, and the
+/// Python errors of the writers of a UUID, a time, an id or a `Decimal`; the writer of a
+/// `datetime` or a `time` runs the code of its `tzinfo`.
+fn write_inline_scalar(
+    py: Python<'_>,
+    helpers: &CodecHelpers,
+    form: &InlineScalar<'_, '_, '_>,
+    out: &mut OutputBlocks,
+) -> Result<(), WalkError> {
+    let bound = out.bound();
+    let over = || over_bound_err(bound);
+    match form {
+        InlineScalar::Null => out.push(b"null").map_err(|_| over()),
+        InlineScalar::Bool(b) => text::push_bool(out, *b).map_err(|_| over()),
+        InlineScalar::Int(i) => write_py_int(i, out),
+        InlineScalar::Float(f) => match text::push_float(out, *f) {
+            Ok(()) => Ok(()),
+            Err(FloatStop::NotFinite(_)) => Err(WalkError::Failure(WalkFailure::encode(
+                FailureKind::NumberNotFinite { kind: "float" },
+            ))),
+            Err(FloatStop::OverBound(_)) => Err(over()),
+        },
+        InlineScalar::SignedForFloat(v) => text::push_i64(out, *v).map_err(|_| over()),
+        InlineScalar::UnsignedForFloat(v) => text::push_u64(out, *v).map_err(|_| over()),
+        InlineScalar::Str(s) => write_py_str(s, out),
+        InlineScalar::Bytes(b) => text::push_base64_json_str(out, b.as_bytes()).map_err(|_| over()),
+        InlineScalar::Uuid(v) => {
+            let n: u128 = v.getattr(helpers.attr_int.bind(py))?.extract()?;
+            text::push_uuid_json_str(out, uuid::Uuid::from_u128(n)).map_err(|_| over())
+        }
+        InlineScalar::DateTime(v) => encode_py_datetime(py, helpers, v, out),
+        InlineScalar::Date(v) => encode_py_date(v, out),
+        InlineScalar::Time(v) => {
+            let iso_obj = v.call_method0("isoformat")?;
+            write_py_str(iso_obj.cast::<PyString>()?, out)
+        }
+        InlineScalar::TimeDelta(v) => encode_py_timedelta(v, out),
+        InlineScalar::Decimal(v) => encode_py_decimal(py, helpers, v, out),
+        InlineScalar::OpaqueId(kind, v) => encode_opaque_id(py, helpers, *kind, v, out),
+        InlineScalar::PlanText(text) => out.push(text).map_err(|_| over()),
+    }
+}
+
+/// Writes `val` for the node `node_id` when the inline path takes it ([`inline_scalar_of`]):
+/// `Ok(true)`. `Ok(false)` when it does not, with nothing written: the caller takes the full walk.
 #[inline]
 fn try_encode_inline_scalar(
     py: Python<'_>,
@@ -2194,178 +2228,9 @@ fn try_encode_inline_scalar(
     out: &mut OutputBlocks,
     depth: usize,
 ) -> Result<bool, WalkError> {
-    let bound = out.bound();
-    let over = || over_bound_err(bound);
-    match &nodes[node_id] {
-        PlanNode::None => {
-            if val.is_none() {
-                out.push(b"null").map_err(|_| over())?;
-                return Ok(true);
-            }
-            Ok(false)
-        }
-        PlanNode::Bool => {
-            if let Ok(b) = val.cast::<PyBool>() {
-                text::push_bool(out, b.is_true()).map_err(|_| over())?;
-                return Ok(true);
-            }
-            Ok(false)
-        }
-        PlanNode::Int => {
-            if val.cast::<PyBool>().is_err() {
-                if let Ok(i) = val.cast::<PyInt>() {
-                    // Reject Enum/IntEnum subclasses here so depth check matches to_json_native?
-                    // Actually IntEnum.value is int, which writes the exact same integer bytes!
-                    // Only check exact `int` or non-enum `int` subclass (`int.__index__`):
-                    write_py_int(i, out)?;
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        }
-        PlanNode::Float => {
-            if let Ok(f) = val.cast::<PyFloat>() {
-                match text::push_float(out, f.value()) {
-                    Ok(()) => return Ok(true),
-                    Err(FloatStop::NotFinite(_)) => {
-                        return Err(WalkError::Failure(WalkFailure::encode(
-                            FailureKind::NumberNotFinite { kind: "float" },
-                        )));
-                    }
-                    Err(FloatStop::OverBound(_)) => return Err(over()),
-                }
-            }
-            // Note: `int` for `float` writes integer JSON (`5`, NOT `5.0`!) — handled
-            // directly here as well (exact `int` not `bool` whose float conversion is finite)!
-            if val.cast::<PyBool>().is_err() {
-                if let Ok(i) = val.cast::<PyInt>() {
-                    if let Ok(v) = i.extract::<i64>() {
-                        text::push_i64(out, v).map_err(|_| over())?;
-                        return Ok(true);
-                    }
-                    if let Ok(v) = i.extract::<u64>() {
-                        text::push_u64(out, v).map_err(|_| over())?;
-                        return Ok(true);
-                    }
-                }
-            }
-            Ok(false)
-        }
-        PlanNode::Str => {
-            if let Ok(s) = val.cast::<PyString>() {
-                // Exact `str` fast path (avoid `Enum` subclass depth check corner case when depth == MAX).
-                if unsafe { ffi::Py_TYPE(val.as_ptr()) == py.get_type::<PyString>().as_type_ptr() }
-                {
-                    write_py_str(s, out)?;
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        }
-        PlanNode::Bytes => {
-            if let Ok(b) = val.cast::<PyBytes>() {
-                text::push_base64_json_str(out, b.as_bytes()).map_err(|_| over())?;
-                return Ok(true);
-            }
-            Ok(false)
-        }
-        PlanNode::Uuid => {
-            if unsafe {
-                ffi::Py_TYPE(val.as_ptr()) == helpers.py_uuid.as_ptr().cast::<ffi::PyTypeObject>()
-            } {
-                let n: u128 = val.getattr(helpers.attr_int.bind(py))?.extract()?;
-                text::push_uuid_json_str(out, uuid::Uuid::from_u128(n)).map_err(|_| over())?;
-                return Ok(true);
-            }
-            Ok(false)
-        }
-        PlanNode::DateTime => {
-            if unsafe {
-                ffi::Py_TYPE(val.as_ptr())
-                    == helpers.py_datetime.as_ptr().cast::<ffi::PyTypeObject>()
-            } {
-                encode_py_datetime(py, helpers, val, out)?;
-                return Ok(true);
-            }
-            Ok(false)
-        }
-        PlanNode::Date => {
-            if unsafe {
-                ffi::Py_TYPE(val.as_ptr()) == helpers.py_date.as_ptr().cast::<ffi::PyTypeObject>()
-            } {
-                encode_py_date(val, out)?;
-                return Ok(true);
-            }
-            Ok(false)
-        }
-        PlanNode::Time => {
-            if unsafe {
-                ffi::Py_TYPE(val.as_ptr()) == helpers.py_time.as_ptr().cast::<ffi::PyTypeObject>()
-            } {
-                let iso_obj = val.call_method0("isoformat")?;
-                let iso_str = iso_obj.cast::<PyString>()?;
-                write_py_str(iso_str, out)?;
-                return Ok(true);
-            }
-            Ok(false)
-        }
-        PlanNode::TimeDelta => {
-            if unsafe {
-                ffi::Py_TYPE(val.as_ptr())
-                    == helpers.py_timedelta.as_ptr().cast::<ffi::PyTypeObject>()
-            } {
-                encode_py_timedelta(val, out)?;
-                return Ok(true);
-            }
-            Ok(false)
-        }
-        PlanNode::Decimal => {
-            if unsafe {
-                ffi::Py_TYPE(val.as_ptr())
-                    == helpers.py_decimal.as_ptr().cast::<ffi::PyTypeObject>()
-            } {
-                encode_py_decimal(py, helpers, val, out)?;
-                return Ok(true);
-            }
-            Ok(false)
-        }
-        PlanNode::OpaqueId(kind) => {
-            if is_exact_opaque_id(helpers, *kind, val) {
-                encode_opaque_id(py, helpers, *kind, val, out)?;
-                return Ok(true);
-            }
-            Ok(false)
-        }
-        PlanNode::Enum(spec) => {
-            if unsafe {
-                ffi::Py_TYPE(val.as_ptr()) != spec.cls.as_ptr().cast::<ffi::PyTypeObject>()
-            } {
-                return Ok(false);
-            }
-            let Some(bytes) = find_enum_member_bytes(spec, val) else {
-                return Ok(false);
-            };
-            if matches!(bytes.first(), Some(b'[' | b'{')) && depth >= MAX_VALUE_JSON_DEPTH {
-                return Ok(false);
-            }
-            out.push(bytes).map_err(|_| over())?;
-            Ok(true)
-        }
-        PlanNode::Literal(spec) => {
-            if let Some(bytes) = match_literal_py_fast(spec, val) {
-                out.push(bytes).map_err(|_| over())?;
-                return Ok(true);
-            }
-            Ok(false)
-        }
-        PlanNode::Optional { inner } => {
-            if val.is_none() {
-                out.push(b"null").map_err(|_| over())?;
-                return Ok(true);
-            }
-            try_encode_inline_scalar(py, helpers, nodes, *inner, val, out, depth)
-        }
-        _ => Ok(false),
+    match inline_scalar_of(helpers, nodes, node_id, val, depth) {
+        Some(form) => write_inline_scalar(py, helpers, &form, out).map(|()| true),
+        None => Ok(false),
     }
 }
 
