@@ -738,7 +738,7 @@ pub fn make_async_stand_in(
             .await;
             match answer {
                 Ok(ans) => decode_stand_in_answer(ans),
-                Err(failure) => stand_in_unhandled(&format!("stand-in failed: {failure}")),
+                Err(failure) => stand_in_client_end(failure.client_end(), &failure.to_string()),
             }
         })
     })
@@ -1290,12 +1290,33 @@ fn decode_stand_in_answer(ans: NativeTaskAnswer) -> StandInResult {
                     error_message: Some(end.message()),
                     error_data: end.error_data(),
                 }),
-                Err(refused) => stand_in_unhandled(&refused),
+                Err(refused) => stand_in_client_end(ClientEnd::ClientDefect, &refused),
             }
         }
+        "ENCODE_RAISED" => stand_in_client_end(
+            ClientEnd::ResultEncodeRaised,
+            &answer_text(ans.message, "stand-in answer ENCODE_RAISED", "message"),
+        ),
+        "CLIENT_DEFECT" => stand_in_client_end(
+            ClientEnd::ClientDefect,
+            &answer_text(ans.message, "stand-in answer CLIENT_DEFECT", "message"),
+        ),
         "STOP_REQUESTED" => StandInResult::StopRequested,
-        other => stand_in_unhandled(&format!("unknown stand-in answer kind {other:?}")),
+        other => stand_in_client_end(
+            ClientEnd::ClientDefect,
+            &format!("unknown stand-in answer kind {other:?}"),
+        ),
     }
+}
+
+/// The end of a stand-in attempt that the client gives as `end`, with
+/// `message`: the code of the end, as a registered body ends. Pure.
+fn stand_in_client_end(end: ClientEnd, message: &str) -> StandInResult {
+    StandInResult::Failed(StandInFailure {
+        error_code: end.code().as_str().to_owned(),
+        error_message: Some(message.to_owned()),
+        error_data: None,
+    })
 }
 
 fn decode_db_step_answer(ans: NativeTaskAnswer) -> Result<Vec<u8>, DatabaseStepBodyError> {
@@ -1655,6 +1676,44 @@ mod tests {
         assert_eq!(
             code_of(&decode_raw_task_answer(task_answer("NOT_A_KIND"))),
             Some(BuiltInCode::AttemptLostClientDefect)
+        );
+    }
+
+    /// A stand-in of the test runtime ends as the registered body does: each
+    /// client end gives its own code, and an outcome end that does not read or
+    /// a kind that the bridge does not know is a defect of the client. Before,
+    /// each of them ended `UNHANDLED_EXCEPTION`.
+    #[test]
+    fn each_client_end_of_a_stand_in_answer_gives_its_own_code() {
+        let code_of = |result: StandInResult| match result {
+            StandInResult::Failed(failure) => failure.error_code,
+            StandInResult::Completed(_) | StandInResult::StopRequested => String::new(),
+        };
+        for (kind, code) in [
+            ("ENCODE_RAISED", BuiltInCode::ResultEncodeRaised),
+            ("CLIENT_DEFECT", BuiltInCode::AttemptLostClientDefect),
+            ("NOT_A_KIND", BuiltInCode::AttemptLostClientDefect),
+            (
+                "FAILED_OUTCOME_RETURNED",
+                BuiltInCode::AttemptLostClientDefect,
+            ),
+        ] {
+            let mut answer = task_answer(kind);
+            answer.message = Some("why".to_owned());
+            assert_eq!(
+                code_of(decode_stand_in_answer(answer)),
+                code.as_str(),
+                "{kind}"
+            );
+        }
+        let mut raised = task_answer("ENCODE_RAISED");
+        raised.message = Some("the encode of the returned value threw TypeError: x".to_owned());
+        let StandInResult::Failed(failure) = decode_stand_in_answer(raised) else {
+            panic!("a raised encode is a failure");
+        };
+        assert_eq!(
+            failure.error_message.as_deref(),
+            Some("the encode of the returned value threw TypeError: x")
         );
     }
 

@@ -280,7 +280,7 @@ impl Drop for RunningAttempt {
 }
 
 /// The output of `future`, or the payload of its panic.
-async fn output_or_panic<F: Future>(future: F) -> Result<F::Output, Box<dyn Any + Send>> {
+pub async fn output_or_panic<F: Future>(future: F) -> Result<F::Output, Box<dyn Any + Send>> {
     let mut future = Box::pin(future);
     poll_fn(
         |cx| match catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(cx))) {
