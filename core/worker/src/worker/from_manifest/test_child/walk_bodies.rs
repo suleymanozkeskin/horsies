@@ -80,7 +80,7 @@ pub(super) fn register(registry: &mut TaskRegistry, workflows: &mut WorkflowCode
 struct UntilStopped;
 
 impl AsyncTaskFn for UntilStopped {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             let stop = run_cancel_signal().expect("the body runs in a run");
             stop.cancelled().await;

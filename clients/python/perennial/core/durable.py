@@ -78,6 +78,8 @@ from perennial._reasons import (
     ChildStepKeptRunning,
     CommandNotAllowedInState,
     CommandOnOwnRun,
+    DeployCode,
+    DeployError,
     PerennialDefect,
     InvalidCall,
     InvalidCallCode,
@@ -2014,12 +2016,12 @@ class DurableContextEngine:
                         return KeyConflict(ref_of(eid))
                     case wc.CtxSendAnsRefusedRefusalRunLimitFull(max_open=max_open):
                         return NotSent(_run_limit_full(task._run_limit, max_open, _subject(CallName.SEND)))
-                    case wc.CtxSendAnsRefusedRefusalInputRefused(cause=c):
-                        invalid = _make_invalid(CallName.SEND, InvalidCallCode.INPUT_REFUSED.value, 'input', c)
+                    case wc.CtxSendAnsRefusedRefusalInvalidCall(code=code, field=field, cause=c):
+                        invalid = _make_invalid(CallName.SEND, code, field, c)
                         if keyed:
-                            # SAFETY: the core's input-refused answer of a keyed send carries a code of `RecordedKeyedSendInvalid`.
+                            # SAFETY: the core's refused-argument answer of a keyed send carries a code of `RecordedKeyedSendInvalid`.
                             return NotSent(cast('InvalidCall[RecordedKeyedSendInvalid]', invalid))
-                        # SAFETY: the core's input-refused answer of an unkeyed send carries a code of `RecordedSendInvalid`.
+                        # SAFETY: the core's refused-argument answer of an unkeyed send carries a code of `RecordedSendInvalid`.
                         return NotSent(cast('InvalidCall[RecordedSendInvalid]', invalid))
                     case _:
                         assert_never(ref)
@@ -2114,8 +2116,8 @@ class DurableContextEngine:
                         return NotStarted(
                             _run_limit_full(workflow._run_limit, max_open, _subject(CallName.START))
                         )
-                    case wc.CtxStartAnsRefusedRefusalInputRefused(cause=c):
-                        return NotStarted(_make_invalid(CallName.START, InvalidCallCode.INPUT_REFUSED.value, 'input', c))
+                    case wc.CtxStartAnsRefusedRefusalInvalidCall(code=code, field=field, cause=c):
+                        return NotStarted(_make_invalid(CallName.START, code, field, c))
                     case _:
                         assert_never(ref)
             case _:
@@ -2864,10 +2866,8 @@ def _decode_ctx_sos_refusal(ref: wc.CtxSignalOrStartAnsRefusedRefusal, workflow:
             match st:
                 case wc.CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull(max_open=max_open):
                     return NotSignaledOrStarted(_run_limit_full(workflow._run_limit, max_open, subj))
-                case wc.CtxSignalOrStartAnsRefusedRefusalStartRefusalInputRefused(cause=cause):
-                    return NotSignaledOrStarted(
-                        _make_invalid(CallName.SIGNAL_OR_START, InvalidCallCode.INPUT_REFUSED.value, 'input', cause)
-                    )
+                case wc.CtxSignalOrStartAnsRefusedRefusalStartRefusalInvalidCall(code=code, field=field, cause=cause):
+                    return NotSignaledOrStarted(_make_invalid(CallName.SIGNAL_OR_START, code, field, cause))
                 case _:
                     assert_never(st)
         case _:
@@ -2893,7 +2893,7 @@ def _decode_ctx_cmd_wf_refusal(
     ref: wc.CtxCommandWorkflowRunAnsRefusedRefusal,
     subj: ReasonSubject,
     target_run: WorkflowRunId | None = None,
-) -> CommandNotAllowedInState | RunAlreadyEnded | NotQuarantined | QuarantineNotCurrent | CommandOnOwnRun | RunDroppedByRetention | RunOfAnotherDefinition | InvalidCall | VersionMoveChangesRunLimit | VersionMoveDropsBufferedSignal:
+) -> CommandNotAllowedInState | RunAlreadyEnded | NotQuarantined | QuarantineNotCurrent | CommandOnOwnRun | RunDroppedByRetention | RunOfAnotherDefinition | DeployError[DeployCode] | VersionMoveChangesRunLimit | VersionMoveDropsBufferedSignal:
     """The reason of a workflow command that the core refused in a durable body."""
     match ref:
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalNotAllowedInState(state=st):
@@ -2915,7 +2915,7 @@ def _decode_ctx_cmd_wf_refusal(
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition(found=found):
             return RunOfAnotherDefinition(found=NamedTarget(kind=NameKind.WORKFLOW, name=found), subject=subj, detail='another definition')
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered(version=v):
-            return _make_invalid(subj.call, InvalidCallCode.COUNT_OUT_OF_RANGE.value, 'version', f'version {v} is not registered: start a worker that has it, then make the same call')
+            return DeployError(code=DeployCode.WORKFLOW_VERSION_NOT_REGISTERED, subject=subj, detail=f'version {v} is not registered: start a worker that has it, then make the same call')
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveChangesRunLimit():
             return VersionMoveChangesRunLimit(subject=subj, detail='version move changes run limit')
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal(signal=sig):

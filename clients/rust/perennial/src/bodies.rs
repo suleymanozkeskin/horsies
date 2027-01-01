@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use perennial_core::catalog::BuiltInCode as CoreBuiltInCode;
 use perennial_core::check::CheckText;
 use perennial_core::host::{
-    AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartHook, CodePlace,
+    AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartHook, ClientEnd, CodePlace,
     DatabaseStepBody, DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody,
     DurableBodyError, DurableBodyFuture, DurableBodyResult, DurableContextHandle, EndPathEntry,
     EndPathRefused, EndPathWork, GraphBuildContext, GraphBuildFuture, GraphBuilder, HostBodyEnd,
@@ -252,8 +252,8 @@ struct AsyncBodyOf<D> {
 }
 
 impl<D: Task> AsyncTaskFn for AsyncBodyOf<D> {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let input = value_of_json::<D::Input>(args);
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        let input = value_of_json::<D::Input>(&args);
         let specs = Arc::clone(&self.specs);
         Box::pin(async move {
             let input = match input {
@@ -282,8 +282,8 @@ struct BlockingBodyOf<D> {
 }
 
 impl<D: BlockingTask> BlockingTaskFn for BlockingBodyOf<D> {
-    fn execute(&self, args: &[u8]) -> RawTaskResult {
-        let input = match value_of_json::<D::Input>(args) {
+    fn execute(&self, args: Vec<u8>) -> RawTaskResult {
+        let input = match value_of_json::<D::Input>(&args) {
             Ok(input) => input,
             Err(cause) => return unreadable_input(&cause),
         };
@@ -480,9 +480,11 @@ where
             Ok(ended) => step_end(ended, deciding_failure),
             Err(join_error) => match join_error.try_into_panic() {
                 Ok(payload) => Err(step_unhandled(payload.as_ref())),
-                Err(cancelled) => Err(DatabaseStepBodyError::Unhandled(format!(
-                    "the blocking database step body did not finish: {cancelled}"
-                ))),
+                // A blocking thread is never cancelled once it runs: the runtime ended before the body began.
+                Err(cancelled) => Err(DatabaseStepBodyError::ClientEnd {
+                    end: ClientEnd::BeforeBodyStart,
+                    message: format!("the blocking database step body did not begin: {cancelled}"),
+                }),
             },
         }
     })

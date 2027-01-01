@@ -40,6 +40,11 @@ const LOGGER_NAMES = [
 /** The dotted parents of the loggers that are no logger themselves. */
 const LOGGER_PARENTS = ["perennial", "perennial.workflow"] as const satisfies readonly LoggerKey[];
 
+/** Every logger key ordered longest first so the first matching prefix wins without per-call filtering or sorting. */
+const LOGGER_KEYS_LONGEST_FIRST: readonly LoggerKey[] = [...LOGGER_NAMES, ...LOGGER_PARENTS].sort(
+  (left, right) => right.length - left.length,
+);
+
 /**
  * Set the thresholds and the sink of the core log records of this process. It can run before the first core call and at
  * any later time; it starts no core. The thresholds apply first: if the sink step then throws, the thresholds stay as
@@ -96,15 +101,19 @@ export function levelsArgument(levels: LogLevels): NativeLogLevels {
 
 /** The threshold of the longest key that applies to `logger`, or none. Pure. */
 function keyedThreshold(logger: LoggerName, keyed: Readonly<Partial<Record<LoggerKey, LogThreshold>>>): LogThreshold | undefined {
-  const keys: readonly LoggerKey[] = [...LOGGER_NAMES, ...LOGGER_PARENTS];
+  for (const key of LOGGER_KEYS_LONGEST_FIRST) {
+    const threshold = keyed[key];
 
-  const longest = keys
-    .filter((key) => logger === key || logger.startsWith(`${key}.`))
-    .filter((key) => keyed[key] !== undefined)
-    .sort((left, right) => right.length - left.length)[0];
+    if (threshold !== undefined && (logger === key || logger.startsWith(`${key}.`))) {
+      return threshold;
+    }
+  }
 
-  return longest === undefined ? undefined : keyed[longest];
+  return undefined;
 }
+
+const EMPTY_LOG_FIELDS: LogRecord["fields"] = Object.freeze([]);
+const UNKNOWN_LOG_SOURCE: LogRecord["source"] = Object.freeze({ kind: "UNKNOWN" as const });
 
 /** The public form of one record of the addon. Pure. */
 export function publicRecord(record: NativeLogRecord): LogRecord {
@@ -112,13 +121,16 @@ export function publicRecord(record: NativeLogRecord): LogRecord {
     logger: record.logger,
     level: record.level,
     message: record.message,
-    fields: record.fields.map((field) => ({ name: field.name, value: publicFieldValue(field.value) })),
+    fields:
+      record.fields.length === 0
+        ? EMPTY_LOG_FIELDS
+        : record.fields.map((field) => ({ name: field.name, value: publicFieldValue(field.value) })),
     time: Instant.fromEpochMicroseconds(record.epochMicros),
     thread: record.thread,
     source:
       record.source.kind === "known"
         ? { kind: "KNOWN", file: record.source.file, line: record.source.line }
-        : { kind: "UNKNOWN" },
+        : UNKNOWN_LOG_SOURCE,
   };
 }
 

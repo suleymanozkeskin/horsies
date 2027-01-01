@@ -713,8 +713,8 @@ SELECT ddl_case('E', 'wake-up: an unreadable record (29)', 'ACCEPT',
     $q$INSERT INTO perennial_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 29, NULL, 3, perennial_mint_span_id())$q$);
 SELECT ddl_case('E', 'wake-up: seat end code 31 (the living worker does not hold the wake-up)', 'ACCEPT',
     $q$INSERT INTO perennial_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 31, NULL, 3, perennial_mint_span_id())$q$);
-SELECT ddl_case('E', 'wake-up: an unknown seat end code (32)', 'REFUSE perennial_workflow_run_wake_ups_how_known',
-    $q$INSERT INTO perennial_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 32, NULL, 3, perennial_mint_span_id())$q$);
+SELECT ddl_case('E', 'wake-up: an unknown seat end code (33)', 'REFUSE perennial_workflow_run_wake_ups_how_known',
+    $q$INSERT INTO perennial_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 33, NULL, 3, perennial_mint_span_id())$q$);
 
 -- Inline and database steps record their attempts like a queued attempt: the attempt
 -- group holds the facts of the wake-up that ran the attempt; seat end code 22 (an inline step stopped by its wake-up's
@@ -1181,7 +1181,7 @@ SELECT ddl_case('G', 'task name: found as a culprit, with no cause', 'REFUSE per
 SELECT ddl_case('G', 'task name: found as a culprit, with no run', 'REFUSE perennial_task_names_placement_facts',
     $q$INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, run_limit_scope, retention_class_id, name, placement, placed_at, found_by) VALUES (9409, 1, 7, 1, 1, 2, NULL, 1, 'g.task.place9409', 3, now(), 1)$q$);
 SELECT ddl_case('G', 'task name: found as a culprit by a cause that no build knows', 'REFUSE perennial_task_names_placement_facts',
-    $q$INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, run_limit_scope, retention_class_id, name, placement, placed_at, found_by, found_in_task_run_id) VALUES (9410, 1, 7, 1, 1, 2, NULL, 1, 'g.task.place9410', 3, now(), 4, uuidv7())$q$);
+    $q$INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, run_limit_scope, retention_class_id, name, placement, placed_at, found_by, found_in_task_run_id) VALUES (9410, 1, 7, 1, 1, 2, NULL, 1, 'g.task.place9410', 3, now(), 5, uuidv7())$q$);
 SELECT ddl_case('G', 'task name: alone by an operator, with no reason', 'REFUSE perennial_task_names_placement_facts',
     $q$INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, queue_id, kind, execution_mode, run_limit_scope, retention_class_id, name, placement, placed_at) VALUES (9411, 1, 7, 1, 1, 2, NULL, 1, 'g.task.place9411', 4, now())$q$);
 SELECT ddl_case('G', 'task name: alone by an operator, with an empty reason', 'REFUSE perennial_task_names_placement_facts',

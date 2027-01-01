@@ -69,6 +69,9 @@ pub enum RunsAloneCause {
     BlockedEventLoop { task_run: TaskRunId },
     /// The body of this run did not stop.
     Stuck { task_run: TaskRunId },
+    /// This run was alone in a fresh child process, and the process passed
+    /// its memory limit.
+    PassedMemoryLimitAlone { task_run: TaskRunId },
     /// An operator decided it, and only `share_again` ends it.
     SetByOperator { reason: String },
 }
@@ -119,6 +122,9 @@ impl From<TaskPlacement> for TaskState {
                                 RunsAloneCause::BlockedEventLoop { task_run }
                             }
                             FoundBy::Stuck => RunsAloneCause::Stuck { task_run },
+                            FoundBy::PassedMemoryLimitAlone => {
+                                RunsAloneCause::PassedMemoryLimitAlone { task_run }
+                            }
                         };
                         (cause, u32::from(runs_without_crash))
                     }

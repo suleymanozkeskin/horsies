@@ -128,6 +128,11 @@ fn task_placement_of(
         TaskPlacementChangeNotice::Stuck { run } => alone(TaskPlacementCause::Stuck {
             run_id: run_of(*run),
         }),
+        TaskPlacementChangeNotice::PassedMemoryLimitAlone { run } => {
+            alone(TaskPlacementCause::PassedMemoryLimitAlone {
+                run_id: run_of(*run),
+            })
+        }
         TaskPlacementChangeNotice::SetAloneByOperator { reason } => {
             alone(TaskPlacementCause::SetByOperator {
                 reason: reason.as_str().to_owned(),
@@ -766,6 +771,9 @@ fn wake_up_end_code_of(code: CoreWakeUpEndCode) -> WakeUpEndCode {
         CoreWakeUpEndCode::RecordUnreadable => WakeUpEndCode::RecordUnreadable,
         CoreWakeUpEndCode::ResultRefusedByValueCodec => WakeUpEndCode::ResultRefusedByValueCodec,
         CoreWakeUpEndCode::NotHeldByWorker => WakeUpEndCode::NotHeldByWorker,
+        CoreWakeUpEndCode::MemoryLimitAloneInFreshChildProcess => {
+            WakeUpEndCode::MemoryLimitAloneInFreshChildProcess
+        }
     }
 }
 

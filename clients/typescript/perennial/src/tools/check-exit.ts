@@ -8,9 +8,6 @@ import type { NativeCheckProblem, NativeCoreClient } from "../engine/bridge.ts";
 /** The variants of the core set that the command names by text. */
 type CheckExitName = "PASSED" | "APP_IMPORT_RAISED" | "USAGE_INVALID";
 
-/** Why a live check could not run. */
-export type NotRunCause = "TRANSIENT_FAULT" | "DEPLOY_REFUSAL";
-
 /** One problem or finding, as far as the exit status reads it. */
 interface Listed {
   readonly severity: "PROBLEM" | "FINDING";
@@ -26,8 +23,6 @@ export interface CheckExits {
   readonly usageInvalid: number;
   /** The status of a check that listed `listed`: a problem 8, findings only 7, nothing 0. */
   ofListed(listed: readonly Listed[]): number;
-  /** The status of a live check that could not run: transient 4, refused by the deployment 3. */
-  ofNotRun(cause: NotRunCause): number;
 }
 
 function named(name: CheckExitName): number {
@@ -113,9 +108,6 @@ export function loadCheckExits(): CheckExits {
       return unwrapSync("checkExitCodeOfListed", () =>
         getAddon().checkExitCodeOfListed(problems, listed.length - problems),
       );
-    },
-    ofNotRun(cause) {
-      return unwrapSync("checkExitCodeOfNotRun", () => getAddon().checkExitCodeOfNotRun(cause));
     },
   };
 }

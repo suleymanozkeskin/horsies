@@ -1568,6 +1568,13 @@ class Stuck:
 
 @final
 @dataclass(frozen=True, slots=True)
+class PassedMemoryLimitAlone:
+    """This run was alone in a new child process, and the process passed its memory limit."""
+    run_id: TaskRunId
+
+
+@final
+@dataclass(frozen=True, slots=True)
 class SetByOperator:
     """An operator decided it, with this reason."""
     reason: str
@@ -1579,7 +1586,7 @@ class RanWithoutCrash:
     """100 attempts of the task in sequence ran alone and ended without a crash."""
 
 
-type RunsAloneCause = CrashedAlone | BlockedEventLoop | Stuck | SetByOperator
+type RunsAloneCause = CrashedAlone | BlockedEventLoop | Stuck | PassedMemoryLimitAlone | SetByOperator
 
 
 @final
@@ -1814,7 +1821,7 @@ class RegisteredWorkflow:
 
 
 class WorkerExitCode(Enum):
-    """Process exit status of `perennial worker` (numeric exit codes 0 through 6, 64 and 70)."""
+    """Process exit status of `perennial worker` (numeric exit codes 0 through 6, 9, 64 and 70)."""
 
     STOPPED = 'STOPPED'
     """Exit code 0: clean stop after signal or drain request."""
@@ -1823,13 +1830,18 @@ class WorkerExitCode(Enum):
     WORKER_CONFIG_MISSING = 'WORKER_CONFIG_MISSING'
     """Exit code 2: no `Worker` profile configured."""
     DEPLOYMENT_PROBLEM = 'DEPLOYMENT_PROBLEM'
-    """Exit code 3: incompatible schema, registration, or permissions."""
-    DATABASE_UNREACHABLE = 'DATABASE_UNREACHABLE'
-    """Exit code 4: database unreachable at startup."""
+    """Exit code 3: the deployment refused the worker (schema, registration, permissions). A new start alone is refused
+    again."""
+    TRANSIENT_ERROR = 'TRANSIENT_ERROR'
+    """Exit code 4: a cause that may clear stopped the start or the serve, for example a database that cannot be
+    reached, a deadlock or a serialization conflict. The code in the line on stderr tells which."""
     SELF_STOPPED_BY_LIVENESS = 'SELF_STOPPED_BY_LIVENESS'
     """Exit code 5: worker stopped itself before its lease expired."""
     MODULE_IMPORT_FAILED = 'MODULE_IMPORT_FAILED'
     """Exit code 6: importing the module of the app raised."""
+    DEPLOYMENT_PROBLEM_MAY_CLEAR = 'DEPLOYMENT_PROBLEM_MAY_CLEAR'
+    """Exit code 9: the deployment refused the worker for a cause that can pass with no change of the deployment, for
+    example an older worker that still runs or a start hook that failed. Start the worker again."""
     USAGE_INVALID = 'USAGE_INVALID'
     """Exit code 64: the command line was called wrong (EX_USAGE of sysexits.h)."""
     WORKER_DEFECT = 'WORKER_DEFECT'
@@ -1841,9 +1853,10 @@ WORKER_EXIT_CODE_NUMBERS: Final[dict[WorkerExitCode, int]] = {
     WorkerExitCode.CONFIG_INVALID: 1,
     WorkerExitCode.WORKER_CONFIG_MISSING: 2,
     WorkerExitCode.DEPLOYMENT_PROBLEM: 3,
-    WorkerExitCode.DATABASE_UNREACHABLE: 4,
+    WorkerExitCode.TRANSIENT_ERROR: 4,
     WorkerExitCode.SELF_STOPPED_BY_LIVENESS: 5,
     WorkerExitCode.MODULE_IMPORT_FAILED: 6,
+    WorkerExitCode.DEPLOYMENT_PROBLEM_MAY_CLEAR: 9,
     WorkerExitCode.USAGE_INVALID: 64,
     WorkerExitCode.WORKER_DEFECT: 70,
 }

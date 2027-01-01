@@ -70,7 +70,7 @@ struct Echo;
 impl AsyncTaskFn for Echo {
     fn execute(
         &self,
-        _args: &[u8],
+        _args: Vec<u8>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async {
             RawTaskResult::Ok(perennial_core_model::core::task::ResultBlocks::from_vec(
@@ -83,7 +83,7 @@ impl AsyncTaskFn for Echo {
 struct Blocking;
 
 impl BlockingTaskFn for Blocking {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         RawTaskResult::Ok(perennial_core_model::core::task::ResultBlocks::from_vec(
             Vec::new(),
         ))
@@ -1270,6 +1270,15 @@ rule_case!(
     |f| {
         let crash = RetryCodeDeclaration::BuiltIn(BuiltInCode::AttemptCrashedItsChildProcess);
         f.task_facts = vec![retry_check("t.a", &[], vec![crash])];
+    }
+);
+
+rule_case!(
+    a_memory_limit_retry_without_every_process_loss_code_is_certain_crash_retry_without_loss_codes,
+    CertainCrashRetryWithoutLossCodes,
+    |f| {
+        let memory = RetryCodeDeclaration::BuiltIn(BuiltInCode::AttemptPassedChildMemoryLimit);
+        f.task_facts = vec![retry_check("t.a", &[], vec![memory])];
     }
 );
 

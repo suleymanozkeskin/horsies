@@ -16,7 +16,7 @@
 use perennial_core_model::refusal::RefusalCode;
 
 /// Every code of the `TransientError` class.
-pub(super) const TRANSIENT_CODES: [RefusalCode; 30] = [
+pub(super) const TRANSIENT_CODES: [RefusalCode; 31] = [
     RefusalCode::DatabaseUnreachable,
     RefusalCode::DatabaseConnectionLost,
     RefusalCode::DatabasePoolWaitTimedOut,
@@ -32,6 +32,7 @@ pub(super) const TRANSIENT_CODES: [RefusalCode; 30] = [
     RefusalCode::IdRangeNotOpen,
     RefusalCode::KeyMovedDuringCall,
     RefusalCode::AppDatabaseUnreachable,
+    RefusalCode::TestDatabaseInUse,
     RefusalCode::DatabaseServerInternalError,
     RefusalCode::DatabaseConnectionException,
     RefusalCode::DatabaseConnectionRejected,
@@ -50,7 +51,7 @@ pub(super) const TRANSIENT_CODES: [RefusalCode; 30] = [
 ];
 
 /// Every code of the `DeployError` class.
-pub(super) const DEPLOY_CODES: [RefusalCode; 81] = [
+pub(super) const DEPLOY_CODES: [RefusalCode; 79] = [
     RefusalCode::DatabaseServerDiskFull,
     RefusalCode::DatabaseAuthenticationRefused,
     RefusalCode::DatabasePermissionDenied,
@@ -106,7 +107,6 @@ pub(super) const DEPLOY_CODES: [RefusalCode; 81] = [
     RefusalCode::WorkerThreadCpusRefused,
     RefusalCode::ChildStartHookFailed,
     RefusalCode::ChildBootAttemptsExhausted,
-    RefusalCode::ChildSlotDefectsRepeated,
     RefusalCode::ChildBaselineOverLimit,
     RefusalCode::AppPreloadRefused,
     RefusalCode::SessionUrlKeepsNoSessionState,
@@ -123,7 +123,6 @@ pub(super) const DEPLOY_CODES: [RefusalCode; 81] = [
     RefusalCode::DatabaseSchemaMissing,
     RefusalCode::DatabaseInstallationNotRecorded,
     RefusalCode::DatabaseInstallationTableMissing,
-    RefusalCode::WorkerStoppedDuringCheck,
     RefusalCode::DatabaseServerVersionUnsupported,
     RefusalCode::WakeUpRouteNotRegistered,
     RefusalCode::TaskNotQueued,

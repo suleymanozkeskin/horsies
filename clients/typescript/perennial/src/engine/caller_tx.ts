@@ -343,9 +343,37 @@ function arrayText(items: readonly string[]): string {
   return `{${items.map((item) => `"${item.replace(/[\\"]/gu, "\\$&")}"`).join(",")}}`;
 }
 
-/** The `bytea` text of the bytes, in the hex form. */
-function byteaText(bytes: Uint8Array): string {
-  return `\\x${Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("hex")}`;
+/** The text form of a PostgreSQL `bytea[]` parameter in hex form, avoiding per-item regex escaping. */
+function byteaArrayText(items: readonly Uint8Array[]): string {
+  const parts: string[] = [];
+
+  for (const bytes of items) {
+    parts.push(`"\\\\x${Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("hex")}"`);
+  }
+
+  return `{${parts.join(",")}}`;
+}
+
+/** The text form of a PostgreSQL integer array parameter. */
+function intArrayText(items: readonly bigint[]): string {
+  const parts: string[] = [];
+
+  for (const item of items) {
+    parts.push(`"${String(item)}"`);
+  }
+
+  return `{${parts.join(",")}}`;
+}
+
+/** The text form of a PostgreSQL `timestamptz[]` parameter. */
+function timestamptzArrayText(items: readonly bigint[]): string {
+  const parts: string[] = [];
+
+  for (const item of items) {
+    parts.push(`"${timestamptzText(item)}"`);
+  }
+
+  return `{${parts.join(",")}}`;
 }
 
 /** The `timestamptz` text of a time of the core, with its microseconds (a `Date` has whole milliseconds). */
@@ -376,14 +404,14 @@ export function convertNativeCallerParam(param: NativeCallerParam): unknown {
     case "INT2_ARRAY":
     case "INT4_ARRAY":
     case "INT8_ARRAY":
-      return arrayText(bridgeSlot(param.intArray, "intArray", param.kind).map(String));
+      return intArrayText(bridgeSlot(param.intArray, "intArray", param.kind));
     case "TEXT_ARRAY":
     case "UUID_ARRAY":
       return arrayText(bridgeSlot(param.textArray, "textArray", param.kind));
     case "BYTEA_ARRAY":
-      return arrayText(bridgeSlot(param.bytesArray, "bytesArray", param.kind).map(byteaText));
+      return byteaArrayText(bridgeSlot(param.bytesArray, "bytesArray", param.kind));
     case "TIMESTAMPTZ_ARRAY":
-      return arrayText(bridgeSlot(param.intArray, "intArray", param.kind).map(timestamptzText));
+      return timestamptzArrayText(bridgeSlot(param.intArray, "intArray", param.kind));
     default:
       throw new PerennialDefect("caller_tx", `unsupported NativeCallerParam kind ${param.kind}`);
   }
@@ -475,39 +503,71 @@ function parsePgArray(val: unknown): unknown[] {
     }
 
     const items: string[] = [];
-    let current = "";
-    let inQuotes = false;
-    let escaped = false;
+    let i = 0;
 
-    for (let i = 0; i < inner.length; i += 1) {
-      const ch = inner[i];
+    while (i <= inner.length) {
+      if (inner[i] === '"') {
+        i += 1;
+        let segmentStart = i;
+        let parts: string[] | undefined;
 
-      if (escaped) {
-        current += ch;
-        escaped = false;
-        continue;
+        while (i < inner.length) {
+          const character = inner[i];
+
+          if (character === "\\") {
+            if (parts === undefined) {
+              parts = [];
+            }
+
+            if (i > segmentStart) {
+              parts.push(inner.slice(segmentStart, i));
+            }
+
+            i += 1;
+            segmentStart = i;
+
+            if (i < inner.length) {
+              i += 1;
+            }
+
+            continue;
+          }
+
+          if (character === '"') {
+            break;
+          }
+
+          i += 1;
+        }
+
+        const item =
+          parts === undefined
+            ? inner.slice(segmentStart, i)
+            : `${parts.join("")}${i > segmentStart ? inner.slice(segmentStart, i) : ""}`;
+
+        items.push(item);
+
+        if (i < inner.length && inner[i] === '"') {
+          i += 1;
+        }
+
+        if (i < inner.length && inner[i] === ",") {
+          i += 1;
+        } else {
+          break;
+        }
+      } else {
+        const comma = inner.indexOf(",", i);
+
+        if (comma === -1) {
+          items.push(inner.slice(i));
+          break;
+        }
+
+        items.push(inner.slice(i, comma));
+        i = comma + 1;
       }
-
-      if (ch === "\\" && inQuotes) {
-        escaped = true;
-        continue;
-      }
-
-      if (ch === '"') {
-        inQuotes = !inQuotes;
-        continue;
-      }
-
-      if (ch === "," && !inQuotes) {
-        items.push(current);
-        current = "";
-        continue;
-      }
-
-      current += ch;
     }
-
-    items.push(current);
 
     return items;
   }
@@ -1992,10 +2052,16 @@ function heldCalls(inner: TransactionCalls, running: Running) {
 // ---- Public factories ----
 
 function wireDispatcher(client: NativeCoreClient, connection: CallerConnection): CallerWireDispatcher {
-  return (call: WireCall): Promise<NativeWireReply> =>
-    unwrapAsyncAtOnce("CoreClient.runCallerWire", () =>
-      client.runCallerWire(call.meta, call.values, makeCallerStatementCallback(connection)),
+  // One callback serves every call of the transaction: the statements of a call name their call.
+  let onStatement: ((callId: bigint, arg: NativeCallerStatement) => void) | undefined;
+
+  return (call: WireCall): Promise<NativeWireReply> => {
+    const callback = onStatement ?? (onStatement = makeCallerStatementCallback(connection));
+
+    return unwrapAsyncAtOnce("CoreClient.runCallerWire", () =>
+      client.runCallerWire(call.meta, call.values, callback),
     );
+  };
 }
 
 /** The transaction object of the Perennial database. The calls record themselves as running in `state`. */

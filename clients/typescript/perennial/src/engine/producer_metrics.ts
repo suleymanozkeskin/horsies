@@ -96,7 +96,11 @@ interface Instruments {
 
 let cached: Instruments | undefined;
 
-function instruments(): Instruments | undefined {
+function isNoopMeterProvider(provider: object): boolean {
+  return provider.constructor?.name === "NoopMeterProvider";
+}
+
+function activeMeterProvider(): { readonly api: OtelMetricsApi; readonly provider: object } | undefined {
   const api = otelMetrics();
 
   if (api === undefined) {
@@ -106,6 +110,22 @@ function instruments(): Instruments | undefined {
   try {
     const provider = api.metrics.getMeterProvider();
 
+    return isNoopMeterProvider(provider) ? undefined : { api, provider };
+  } catch {
+    return undefined;
+  }
+}
+
+function instruments(): Instruments | undefined {
+  const active = activeMeterProvider();
+
+  if (active === undefined) {
+    return undefined;
+  }
+
+  const { api, provider } = active;
+
+  try {
     if (cached !== undefined && cached.provider === provider) {
       return cached;
     }
@@ -225,11 +245,27 @@ function resultLabel(outcome: RecordedWriteOutcome): CallResultValue {
   }
 }
 
-export function startProducerTimer(): number {
-  return performance.now();
+export function producerMetricsActive(): boolean {
+  return activeMeterProvider() !== undefined;
 }
 
-export function recordTaskSend(taskName: string, queueName: string, outcome: object, startedAtMs: number): void {
+/** When a send or a start began. `NOT_TIMED`: no meter provider was there, so no clock was read. */
+export type ProducerTimer = { readonly kind: "STARTED"; readonly atMs: number } | { readonly kind: "NOT_TIMED" };
+
+const NOT_TIMED: ProducerTimer = Object.freeze({ kind: "NOT_TIMED" });
+
+export function startProducerTimer(): ProducerTimer {
+  return producerMetricsActive() ? { kind: "STARTED", atMs: performance.now() } : NOT_TIMED;
+}
+
+/** Records the time since `timer`. A call that began before the program set its meter provider has no duration. */
+function recordDuration(histogram: Instruments["taskSendDuration"], timer: ProducerTimer, attributes: Record<string, string>): void {
+  if (timer.kind === "STARTED") {
+    histogram.record(Math.max(0, (performance.now() - timer.atMs) / 1000), attributes);
+  }
+}
+
+export function recordTaskSend(taskName: string, queueName: string, outcome: object, timer: ProducerTimer): void {
   const inst = instruments();
 
   if (inst === undefined) {
@@ -237,7 +273,6 @@ export function recordTaskSend(taskName: string, queueName: string, outcome: obj
   }
 
   const result = resultLabel(recordedWriteOutcomeOf(outcome));
-  const elapsedSeconds = Math.max(0, (performance.now() - startedAtMs) / 1000);
 
   try {
     inst.taskSent.add(1, {
@@ -245,15 +280,13 @@ export function recordTaskSend(taskName: string, queueName: string, outcome: obj
       [QUEUE_ATTRIBUTE]: queueName,
       [RESULT_ATTRIBUTE]: result,
     });
-    inst.taskSendDuration.record(elapsedSeconds, {
-      [QUEUE_ATTRIBUTE]: queueName,
-    });
+    recordDuration(inst.taskSendDuration, timer, { [QUEUE_ATTRIBUTE]: queueName });
   } catch {
     // The user's OpenTelemetry SDK must never fail a task send.
   }
 }
 
-export function recordWorkflowStart(workflowName: string, outcome: object, startedAtMs: number): void {
+export function recordWorkflowStart(workflowName: string, outcome: object, timer: ProducerTimer): void {
   const inst = instruments();
 
   if (inst === undefined) {
@@ -261,16 +294,13 @@ export function recordWorkflowStart(workflowName: string, outcome: object, start
   }
 
   const result = resultLabel(recordedWriteOutcomeOf(outcome));
-  const elapsedSeconds = Math.max(0, (performance.now() - startedAtMs) / 1000);
 
   try {
     inst.workflowStarted.add(1, {
       [WORKFLOW_ATTRIBUTE]: workflowName,
       [RESULT_ATTRIBUTE]: result,
     });
-    inst.workflowStartDuration.record(elapsedSeconds, {
-      [WORKFLOW_ATTRIBUTE]: workflowName,
-    });
+    recordDuration(inst.workflowStartDuration, timer, { [WORKFLOW_ATTRIBUTE]: workflowName });
   } catch {
     // The user's OpenTelemetry SDK must never fail a workflow start.
   }

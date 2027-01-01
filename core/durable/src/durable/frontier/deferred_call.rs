@@ -12,6 +12,9 @@
 //! - The value codec of the worker failed: its key service can answer later,
 //!   or a worker of the new deployment has the codec. The run is due after the
 //!   same delay, no crash is counted, and a warning names the setting.
+//! - The worker could not make the id of a new run: its clock is outside the
+//!   time range of an id. The run is due after the same delay, no crash is
+//!   counted, and a warning names the clock.
 //!   A codec that failed on the end of the run is no deferred call: it stops the
 //!   engine, and the end counts (`crate::durable::engine_failure`).
 
@@ -38,9 +41,9 @@ use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::workflow_engine::engine_clock::read_engine_time;
 use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
-/// How long a run waits before it makes a call again that a missing partition
-/// or a failed codec deferred: the delay of every release whose cause can still hold at the next
-/// claim.
+/// How long a run waits before it makes a call again that a missing partition,
+/// a failed codec or a failed id deferred: the delay of every release whose cause can still hold
+/// at the next claim.
 const CALL_AGAIN_DELAY: Duration = UNHOSTED_OR_CODEC_RELEASE_DELAY;
 
 /// Ends the wake-up `begun`, whose body made a call that `cause` defers, with
@@ -72,6 +75,18 @@ pub(super) async fn end_wake_up_of_deferred_call(
                 "the value codec of this worker failed on a value of a durable run; the worker \
                  releases the run, which is due again after {} s; check the value_codec setting \
                  of the app of this worker",
+                CALL_AGAIN_DELAY.as_secs()
+            );
+            suspend_to_call_again(pool, log, begun, steps_recorded).await
+        }
+        DeferredCallCause::IdGenerationFailed => {
+            tracing::warn!(
+                workflow_run_id = %begun.workflow_run_id,
+                wake_up_generation = begun.claim_generation,
+                delay_seconds = CALL_AGAIN_DELAY.as_secs(),
+                "this worker could not make the id of a run that a durable run sends or starts: \
+                 its clock is outside the time range of an id; the worker releases the run, \
+                 which is due again after {} s; check the clock of this host",
                 CALL_AGAIN_DELAY.as_secs()
             );
             suspend_to_call_again(pool, log, begun, steps_recorded).await

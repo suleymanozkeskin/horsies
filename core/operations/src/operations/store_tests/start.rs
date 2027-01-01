@@ -4,6 +4,7 @@ use crate::client_calls::refusal_of::stored_code::{stored_code_in_test, StoredRe
 use perennial_core_model::catalog::InvalidCallCode;
 use perennial_core_model::core::call_name::CallName;
 use perennial_core_model::core::task::SendOnce;
+use perennial_core_model::refusal::CallField;
 use perennial_core_store::workflow_engine::start::{
     prepare_workflow_start_batch, PrepareWorkflowStartConfig, WorkflowStartBatch,
     WorkflowStartItem, WorkflowStartValidationError,
@@ -32,8 +33,9 @@ fn rejects_empty_over_cap_and_duplicate_keys_in_batch() {
     ));
     assert_eq!(
         stored_code_in_test(err, CallName::Start),
-        Some(StoredRefusalCode::InvalidCall(
-            InvalidCallCode::KeyRepeatedInBatch
-        ))
+        Some(StoredRefusalCode::InvalidCall {
+            code: InvalidCallCode::KeyRepeatedInBatch,
+            field: CallField::Items,
+        })
     );
 }

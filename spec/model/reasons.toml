@@ -273,7 +273,7 @@ meaning = "The graph waits for its first wake-up to build its nodes."
 
 [reason.FeedGap]
 code = "FEED_GAP"
-retry = "NEVER"
+retry = "AFTER_CALL_CHANGE"
 fields = { lowest_position = "FeedPosition" }
 meaning = "feed.acknowledge_and_read: retention dropped unread events; resume from lowest_position."
 

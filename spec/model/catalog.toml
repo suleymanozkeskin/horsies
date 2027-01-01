@@ -138,7 +138,7 @@ members = [
   "DATABASE_CONNECTION_LIMIT_REACHED", "DATABASE_SERVER_RESOURCES_EXHAUSTED", "DATABASE_SERVER_OUT_OF_MEMORY",
   "DATABASE_TRANSACTION_CONFLICT", "DATABASE_TRANSACTION_ROLLED_BACK", "DATABASE_LOCK_WAIT_TIMED_OUT",
   "DATABASE_STATEMENT_TIMED_OUT", "DATABASE_SERVER_UNAVAILABLE", "DATABASE_STATEMENT_COMPLETION_UNKNOWN",
-  "ID_RANGE_NOT_OPEN", "KEY_MOVED_DURING_CALL", "APP_DATABASE_UNREACHABLE", "DATABASE_SERVER_INTERNAL_ERROR",
+  "ID_RANGE_NOT_OPEN", "KEY_MOVED_DURING_CALL", "APP_DATABASE_UNREACHABLE", "TEST_DATABASE_IN_USE", "DATABASE_SERVER_INTERNAL_ERROR",
   "DATABASE_CONNECTION_EXCEPTION",
   "DATABASE_CONNECTION_REJECTED",
   "DATABASE_CONNECTION_CLOSED",
@@ -174,7 +174,7 @@ members = [
   "WORKER_PLACEMENT_NOT_ON_LINUX", "WORKER_ALLOWED_CPUS_UNREADABLE", "WORKER_TOO_FEW_CORES_FOR_OWN_CORE",
   "WORKER_CPU_TOPOLOGY_UNREADABLE", "WORKER_THREADS_UNLISTED", "WORKER_THREADS_ABOVE_MAXIMUM",
   "WORKER_THREAD_CPUS_REFUSED", "CHILD_START_HOOK_FAILED", "CHILD_BOOT_ATTEMPTS_EXHAUSTED",
-  "CHILD_SLOT_DEFECTS_REPEATED", "CHILD_BASELINE_OVER_LIMIT", "APP_PRELOAD_REFUSED", "SESSION_URL_KEEPS_NO_SESSION_STATE",
+  "CHILD_BASELINE_OVER_LIMIT", "APP_PRELOAD_REFUSED", "SESSION_URL_KEEPS_NO_SESSION_STATE",
   "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED", "LISTENER_SUBSCRIPTION_LIMIT_REACHED", "DATABASE_DATA_CORRUPTED",
   "APP_DATABASE_IS_ENGINE_DATABASE", "APP_DATABASE_OUTBOX_SCHEMA_OLD",
   "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION",
@@ -185,7 +185,6 @@ members = [
   "DATABASE_SCHEMA_MISSING",
   "DATABASE_INSTALLATION_NOT_RECORDED",
   "DATABASE_INSTALLATION_TABLE_MISSING",
-  "WORKER_STOPPED_DURING_CHECK",
   "DATABASE_SERVER_VERSION_UNSUPPORTED", "WAKE_UP_ROUTE_NOT_REGISTERED", "TASK_NOT_QUEUED",
   "DATABASE_CONNECTION_VARIABLE_REFUSED",
   "DATABASE_PASSWORD_MISSING", "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT",
@@ -205,7 +204,7 @@ members = [
   "TIME_ZONE_MISSING", "NAME_INVALID", "TEXT_FORM_MALFORMED", "CALLER_TRANSACTION_NOT_OPEN", "TEXT_NOT_UTF8",
   "TEXT_OF_ANOTHER_KIND", "TEXT_FROM_NEWER_FORMAT", "TEXT_OF_ANOTHER_DEFINITION",
   "SIGNAL_NOT_DECLARED", "PUBLISHED_VALUE_NOT_DECLARED", "NOT_A_FIRE_TIME_OF_PATTERN",
-  "WORKER_CONFIG_MISSING", "WORKER_ENTRY_NOT_RERUNNABLE", "TEST_DATABASE_IS_PRODUCTION", "TEST_DATABASE_IN_USE",
+  "WORKER_CONFIG_MISSING", "WORKER_ENTRY_NOT_RERUNNABLE", "TEST_DATABASE_IS_PRODUCTION",
   "DURATION_OVER_MAXIMUM", "STEP_OF_ANOTHER_DEFINITION", "NODE_ID_ON_DURABLE_FUNCTION_RUN",
   "APP_DATABASE_NOT_IN_CONFIG", "CURSOR_OF_ANOTHER_LIST", "KEY_REPEATED_IN_BATCH",
   "BATCH_ITEM_OF_ANOTHER_DEFINITION", "CALL_OF_ANOTHER_DATABASE", "FEED_START_POSITION_OUT_OF_RANGE",
@@ -237,6 +236,7 @@ members = [
   "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
   "STEP_TRANSACTION_ABORTED",
   "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
+  "ATTEMPT_PASSED_CHILD_MEMORY_LIMIT",
   "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",
   "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED",
   "ATTEMPT_LOST_WITH_WORKER",
@@ -246,6 +246,10 @@ members = [
   "ATTEMPT_LOST_SEAT_DEFECT",
   "ATTEMPT_LOST_SEAT_START_TIMED_OUT",
   "ATTEMPT_LOST_SEAT_START_FAILED",
+  "ATTEMPT_LOST_BEFORE_BODY_START",
+  "ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED",
+  "ATTEMPT_LOST_AFTER_BODY_RETURNED",
+  "ATTEMPT_LOST_CLIENT_DEFECT",
   "NEIGHBOUR_BLOCKED_LOOP",
   "NEIGHBOUR_STUCK",
   "TASK_BLOCKED_EVENT_LOOP",
@@ -259,6 +263,7 @@ members = [
   "WORKER_RESOLUTION_ERROR",
   "RESULT_REFUSED_BY_VALUE_CODEC",
   "RESULT_REFUSED_BY_DATABASE",
+  "RESULT_ENCODE_RAISED",
   "TASK_CANCELLED",
   "VALUE_TOO_LARGE_TO_RECORD",
   "VALUE_TOO_LARGE_TO_PUBLISH",
@@ -490,6 +495,11 @@ catalog = "TransientCode"
 source = "core/operations/src/operations/reads/refusals.rs (v9 CTX-10): a call that reaches an app database"
 codes = ["APP_DATABASE_UNREACHABLE"]
 
+[family.t_test_database]
+catalog = "TransientCode"
+source = "core/src/testing/refusal.rs: another live test runtime holds the database; its lock goes when that runtime ends"
+codes = ["TEST_DATABASE_IN_USE"]
+
 [family.d_database]
 catalog = "DeployCode"
 source = "core/db/src/db/failure.rs: the SQLSTATE classes of a statement"
@@ -674,9 +684,8 @@ codes = [
   "WORKER_HOST_NAME_INVALID", "WORKER_PLACEMENT_NOT_ON_LINUX", "WORKER_ALLOWED_CPUS_UNREADABLE",
   "WORKER_TOO_FEW_CORES_FOR_OWN_CORE", "WORKER_CPU_TOPOLOGY_UNREADABLE", "WORKER_THREADS_UNLISTED",
   "WORKER_THREADS_ABOVE_MAXIMUM", "WORKER_THREAD_CPUS_REFUSED", "CHILD_START_HOOK_FAILED",
-  "CHILD_BOOT_ATTEMPTS_EXHAUSTED", "CHILD_SLOT_DEFECTS_REPEATED", "CHILD_BASELINE_OVER_LIMIT", "APP_PRELOAD_REFUSED",
+  "CHILD_BOOT_ATTEMPTS_EXHAUSTED", "CHILD_BASELINE_OVER_LIMIT", "APP_PRELOAD_REFUSED",
   "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED", "LISTENER_SUBSCRIPTION_LIMIT_REACHED",
-  "WORKER_STOPPED_DURING_CHECK",
 ]
 
 [family.i_option_key]
@@ -842,7 +851,7 @@ codes = ["WORKER_CONFIG_MISSING", "WORKER_ENTRY_NOT_RERUNNABLE"]
 [family.i_test_database]
 catalog = "InvalidCallCode"
 source = "core/src/testing/refusal.rs"
-codes = ["TEST_DATABASE_IS_PRODUCTION", "TEST_DATABASE_IN_USE"]
+codes = ["TEST_DATABASE_IS_PRODUCTION"]
 
 [family.i_feed_start]
 catalog = "InvalidCallCode"
@@ -887,12 +896,15 @@ codes = [
   "TASK_TIMEOUT", "TASK_STUCK", "TASK_STUCK_AFTER_RETURN",
   "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
   "STEP_TRANSACTION_ABORTED",
-  "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
+  "ATTEMPT_CRASHED_ITS_CHILD_PROCESS", "ATTEMPT_PASSED_CHILD_MEMORY_LIMIT",
   "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER",
   "ATTEMPT_LOST_NOT_HELD_BY_WORKER",
   "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT",
   "ATTEMPT_LOST_SEAT_START_TIMED_OUT", "ATTEMPT_LOST_SEAT_START_FAILED",
+  "ATTEMPT_LOST_BEFORE_BODY_START", "ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED", "ATTEMPT_LOST_AFTER_BODY_RETURNED",
+  "ATTEMPT_LOST_CLIENT_DEFECT",
   "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP",
+  "RESULT_ENCODE_RAISED",
 ]
 
 [family.b_step_start]
@@ -1161,6 +1173,7 @@ InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_text_nul", "i_option_key"]
 InvalidCall = ["i_text", "i_name", "i_duration", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.recorded_version_move]
+DeployError = ["d_version"]
 InvalidCall = ["i_text", "i_name", "i_count", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.state_read]
@@ -1432,7 +1445,7 @@ DeployError = ["d_database", "d_database_write", "d_connect", "d_migration", "d_
 InvalidCall = ["i_worker_config"]
 
 [profile.test_create]
-TransientError = ["t_database"]
+TransientError = ["t_database", "t_test_database"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_migration", "d_registration"]
 InvalidCall = ["i_test_database", "i_count"]
 
@@ -1466,16 +1479,16 @@ InvalidCall = ["i_parse", "i_call_database"]
 InvalidCall = ["i_time", "i_count", "i_parse", "i_window", "i_duration", "i_option_key"]
 
 [profile.recorded_send]
-InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_text_nul", "i_option_key"]
+InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_name", "i_queue_name", "i_text_nul", "i_option_key"]
 
 [profile.recorded_keyed_send]
-InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_text", "i_text_utf8", "i_text_nul", "i_option_key"]
+InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_name", "i_queue_name", "i_text", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.recorded_signal]
 InvalidCall = ["i_payload", "i_match_key", "i_text", "i_name", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.recorded_signal_or_start]
-InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_duration", "i_count", "i_due", "i_text_utf8", "i_time", "i_text_nul", "i_option_key"]
+InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_name", "i_duration", "i_count", "i_due", "i_text_utf8", "i_time", "i_text_nul", "i_option_key"]
 
 [profile.recorded_read]
 InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]

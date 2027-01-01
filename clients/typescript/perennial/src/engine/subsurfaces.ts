@@ -120,12 +120,12 @@ import type {
   TaskDefinitionInternal,
 } from "./definitions.ts";
 import {
-  FeedPosition as FeedPositionValue,
-  WorkerId as WorkerIdValue,
+  makeFeedPosition,
   makePageCursor,
   makeQuarantineIdFromParts,
   makeTaskRunIdFromUuid,
   makeTaskRunRef,
+  makeWorkerIdFromText,
   makeWorkflowRunIdFromUuid,
   makeWorkflowRunRef,
   taskRunIdToUuid,
@@ -329,20 +329,16 @@ export function isTaskRunRefValue(
 }
 
 export function parseFeedPositionTrusted(text: string): FeedPosition {
-  const parsed = FeedPositionValue.parse(text);
-
-  if (parsed.kind === "OK") {
-    return parsed.value;
+  if (text.startsWith("fp_")) {
+    return makeFeedPosition(text);
   }
 
   throw new PerennialDefect("wire.feedPosition", `core returned unparseable feed position ${JSON.stringify(text)}`);
 }
 
 export function parseWorkerIdTrusted(text: string): WorkerId {
-  const parsed = WorkerIdValue.parse(text);
-
-  if (parsed.kind === "OK") {
-    return parsed.value;
+  if (text.startsWith("wk_")) {
+    return makeWorkerIdFromText(text);
   }
 
   throw new PerennialDefect("wire.workerId", `core returned unparseable worker id ${JSON.stringify(text)}`);
@@ -1495,6 +1491,7 @@ function runsAloneCauseOf(cause: ReadTaskPlacementAnsStateRUNSALONECause): RunsA
     case "CRASHED_ALONE":
     case "BLOCKED_EVENT_LOOP":
     case "STUCK":
+    case "PASSED_MEMORY_LIMIT_ALONE":
       return { kind: cause.code, runId: makeTaskRunIdFromUuid(cause.taskRun) };
     case "SET_BY_OPERATOR":
       return { kind: "SET_BY_OPERATOR", reason: cause.reason };

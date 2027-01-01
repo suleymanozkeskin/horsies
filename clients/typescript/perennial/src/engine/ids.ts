@@ -61,11 +61,6 @@ export const WORKFLOW_RUN_ID_PREFIX = "wr_";
 const UTF8_DECODER: TextDecoder = new TextDecoder("utf-8", { fatal: true });
 const UTF8_ENCODER: TextEncoder = new TextEncoder();
 
-interface TextBrandedInternal {
-  readonly _text: string;
-  readonly _uuid?: string | undefined;
-}
-
 /** What a run ref keeps for the package alone: the definition that made it (`undefined` for a ref from an id, or the name
  * facts read from a run), and whether its values stay encoded. */
 export interface RunRefFacts {
@@ -295,49 +290,225 @@ export function heldCallOfAnswer(
   return makeHeldCall(call.text, verb, runsOf, targetDef, signalDef);
 }
 
-/** The members that give the text form of an id or a token: `toText()`, and `toJSON()` for `JSON.stringify`. Pure. */
-function textForm(text: string): { readonly toText: () => string; readonly toJSON: () => string } {
-  return { toText: () => text, toJSON: () => text };
+/** Prototype-backed branded text ID for kinds whose text form is known at construction (0 per-ID closures). */
+class TextIdValue<B extends string> {
+  readonly [brand]: B;
+  readonly _text: string;
+
+  constructor(tag: B, text: string) {
+    this[brand] = tag;
+    this._text = text;
+    Object.freeze(this);
+  }
+
+  toText(): string {
+    return this._text;
+  }
+
+  toJSON(): string {
+    return this._text;
+  }
 }
 
-/** Build a branded `TaskRunId` from its canonical UUID or text form. */
-export function makeTaskRunIdFromUuid(uuid: string): TaskRunIdType {
-  const formatted = unwrapSync("formatTaskRunId", () => getAddon().formatTaskRunId(uuid));
-  const text = formatted.ok && formatted.value !== null && formatted.value !== undefined ? formatted.value : uuid;
+/** Prototype-backed `TaskRunId` with lazy core text formatting and lazy UUID parsing (0 eager N-API calls, 0 per-ID closures). */
+class TaskRunIdValue {
+  readonly [brand] = "TaskRunId" as const;
+  readonly kind = "TASK_RUN_ID" as const;
+  /** The text of the id, or its uuid when the id was made from a uuid alone. A deep comparison reads public members only,
+   * so this member is what tells two ids apart. */
+  readonly _madeFrom: string;
+  #text: string | undefined;
+  #uuid: string | undefined;
 
-  return makeTaskRunIdRaw(text, uuid);
+  /** `uuid`: the uuid of the text `madeFrom`, when it is known already. */
+  constructor(madeFrom: string, uuid?: string) {
+    const isText = madeFrom.startsWith(TASK_RUN_ID_PREFIX);
+
+    this._madeFrom = madeFrom;
+    this.#text = isText ? madeFrom : undefined;
+    this.#uuid = isText ? uuid : madeFrom;
+    Object.freeze(this);
+  }
+
+  toText(): string {
+    if (this.#text === undefined) {
+      const uuid = this._madeFrom;
+      const formatted = unwrapSync("formatTaskRunId", () => getAddon().formatTaskRunId(uuid));
+
+      this.#text = formatted.ok && formatted.value !== null && formatted.value !== undefined ? formatted.value : uuid;
+    }
+
+    return this.#text;
+  }
+
+  toJSON(): string {
+    return this.toText();
+  }
+
+  static uuidOf(id: TaskRunIdType): string | undefined {
+    if (!(id instanceof TaskRunIdValue)) {
+      return undefined;
+    }
+
+    if (id.#uuid === undefined) {
+      const parsed = unwrapSync("parseTaskRunId", () => getAddon().parseTaskRunId(id._madeFrom));
+
+      if (!parsed.ok || typeof parsed.value !== "string") {
+        return id._madeFrom;
+      }
+
+      id.#uuid = parsed.value;
+    }
+
+    return id.#uuid;
+  }
+}
+
+/** Prototype-backed `WorkflowRunId` with lazy core text formatting and lazy UUID parsing (0 eager N-API calls, 0 per-ID closures). */
+class WorkflowRunIdValue {
+  readonly [brand] = "WorkflowRunId" as const;
+  readonly kind = "WORKFLOW_RUN_ID" as const;
+  /** The text of the id, or its uuid when the id was made from a uuid alone. A deep comparison reads public members only,
+   * so this member is what tells two ids apart. */
+  readonly _madeFrom: string;
+  #text: string | undefined;
+  #uuid: string | undefined;
+
+  /** `uuid`: the uuid of the text `madeFrom`, when it is known already. */
+  constructor(madeFrom: string, uuid?: string) {
+    const isText = madeFrom.startsWith(WORKFLOW_RUN_ID_PREFIX);
+
+    this._madeFrom = madeFrom;
+    this.#text = isText ? madeFrom : undefined;
+    this.#uuid = isText ? uuid : madeFrom;
+    Object.freeze(this);
+  }
+
+  toText(): string {
+    if (this.#text === undefined) {
+      const uuid = this._madeFrom;
+      const formatted = unwrapSync("formatWorkflowRunId", () => getAddon().formatWorkflowRunId(uuid));
+
+      this.#text = formatted.ok && formatted.value !== null && formatted.value !== undefined ? formatted.value : uuid;
+    }
+
+    return this.#text;
+  }
+
+  toJSON(): string {
+    return this.toText();
+  }
+
+  static uuidOf(id: WorkflowRunIdType): string | undefined {
+    if (!(id instanceof WorkflowRunIdValue)) {
+      return undefined;
+    }
+
+    if (id.#uuid === undefined) {
+      const parsed = unwrapSync("parseWorkflowRunId", () => getAddon().parseWorkflowRunId(id._madeFrom));
+
+      if (!parsed.ok || typeof parsed.value !== "string") {
+        return id._madeFrom;
+      }
+
+      id.#uuid = parsed.value;
+    }
+
+    return id.#uuid;
+  }
+}
+
+/** Prototype-backed `WorkerId` with lazy core text formatting (0 eager N-API calls, 0 per-ID closures). */
+class WorkerIdValue {
+  readonly [brand] = "WorkerId" as const;
+  /** The number of the worker, or the text of the id when the number was not read. A deep comparison reads public members
+   * only, so this member is what tells two ids apart. */
+  readonly _madeFrom: number | string;
+  #text: string | undefined;
+
+  /** `text`: the text of the worker number `madeFrom`, when it is known already. */
+  constructor(madeFrom: number | string, text?: string) {
+    this._madeFrom = madeFrom;
+    this.#text = typeof madeFrom === "string" ? madeFrom : text;
+    Object.freeze(this);
+  }
+
+  toText(): string {
+    if (this.#text === undefined) {
+      const workerNumber = Number(this._madeFrom);
+      const formatted = unwrapSync("formatWorkerId", () => getAddon().formatWorkerId(workerNumber));
+
+      if (!formatted.ok || typeof formatted.value !== "string") {
+        throw new PerennialDefect("formatWorkerId", `the core could not write the text form of the worker ${String(workerNumber)}`);
+      }
+
+      this.#text = formatted.value;
+    }
+
+    return this.#text;
+  }
+
+  toJSON(): string {
+    return this.toText();
+  }
+}
+
+/** Prototype-backed `ChildProcessIncidentId` with lazy core text formatting (0 eager N-API calls, 0 per-ID closures). */
+class ChildProcessIncidentIdValue {
+  readonly [brand] = "ChildProcessIncidentId" as const;
+  /** The text of the id, or the number of the incident. A deep comparison reads public members only, so this member is what
+   * tells two ids apart. */
+  readonly _madeFrom: string | bigint;
+  #text: string | undefined;
+
+  constructor(madeFrom: string | bigint) {
+    this._madeFrom = madeFrom;
+    Object.freeze(this);
+  }
+
+  toText(): string {
+    if (typeof this._madeFrom === "string") {
+      return this._madeFrom;
+    }
+
+    if (this.#text === undefined) {
+      const incident = this._madeFrom;
+      const formatted = unwrapSync("formatChildProcessIncidentId", () => getAddon().formatChildProcessIncidentId(incident));
+
+      if (!formatted.ok || typeof formatted.value !== "string") {
+        throw new PerennialDefect(
+          "formatChildProcessIncidentId",
+          `the core could not write the text form of the incident ${String(incident)}`,
+        );
+      }
+
+      this.#text = formatted.value;
+    }
+
+    return this.#text;
+  }
+
+  toJSON(): string {
+    return this.toText();
+  }
+}
+
+/** Build a branded `TaskRunId` from its canonical UUID. Formats lazily on `toText()` / `toJSON()`. */
+export function makeTaskRunIdFromUuid(uuid: string): TaskRunIdType {
+  return new TaskRunIdValue(uuid);
 }
 
 /** Build a branded `TaskRunId` from a validated or wire text form (or UUID). */
 export function makeTaskRunIdFromWire(textOrUuid: string): TaskRunIdType {
-  if (textOrUuid.startsWith(TASK_RUN_ID_PREFIX)) {
-    const parsed = unwrapSync("parseTaskRunId", () => getAddon().parseTaskRunId(textOrUuid));
-
-    return makeTaskRunIdRaw(textOrUuid, parsed.value ?? undefined);
-  }
-
-  return makeTaskRunIdFromUuid(textOrUuid);
-}
-
-function makeTaskRunIdRaw(text: string, uuid?: string): TaskRunIdType {
-  const obj = {
-    [brand]: "TaskRunId" as const,
-    kind: "TASK_RUN_ID" as const,
-    _text: text,
-    _uuid: uuid,
-    ...textForm(text),
-  };
-
-  return Object.freeze(obj);
+  return new TaskRunIdValue(textOrUuid);
 }
 
 /** Extract the raw canonical UUID string from a branded `TaskRunId`. */
 export function taskRunIdToUuid(id: TaskRunIdType): string {
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const internal = id as unknown as TextBrandedInternal;
+  const cached = TaskRunIdValue.uuidOf(id);
 
-  if (typeof internal._uuid === "string" && internal._uuid.length > 0) {
-    return internal._uuid;
+  if (cached !== undefined) {
+    return cached;
   }
 
   const text = id.toText();
@@ -353,44 +524,22 @@ export function taskRunIdToUuid(id: TaskRunIdType): string {
   return text;
 }
 
-/** Build a branded `WorkflowRunId` from its canonical UUID. */
+/** Build a branded `WorkflowRunId` from its canonical UUID. Formats lazily on `toText()` / `toJSON()`. */
 export function makeWorkflowRunIdFromUuid(uuid: string): WorkflowRunIdType {
-  const formatted = unwrapSync("formatWorkflowRunId", () => getAddon().formatWorkflowRunId(uuid));
-  const text = formatted.ok && formatted.value !== null && formatted.value !== undefined ? formatted.value : uuid;
-
-  return makeWorkflowRunIdRaw(text, uuid);
+  return new WorkflowRunIdValue(uuid);
 }
 
 /** Build a branded `WorkflowRunId` from a wire text form or UUID. */
 export function makeWorkflowRunIdFromWire(textOrUuid: string): WorkflowRunIdType {
-  if (textOrUuid.startsWith(WORKFLOW_RUN_ID_PREFIX)) {
-    const parsed = unwrapSync("parseWorkflowRunId", () => getAddon().parseWorkflowRunId(textOrUuid));
-
-    return makeWorkflowRunIdRaw(textOrUuid, parsed.value ?? undefined);
-  }
-
-  return makeWorkflowRunIdFromUuid(textOrUuid);
-}
-
-function makeWorkflowRunIdRaw(text: string, uuid?: string): WorkflowRunIdType {
-  const obj = {
-    [brand]: "WorkflowRunId" as const,
-    kind: "WORKFLOW_RUN_ID" as const,
-    _text: text,
-    _uuid: uuid,
-    ...textForm(text),
-  };
-
-  return Object.freeze(obj);
+  return new WorkflowRunIdValue(textOrUuid);
 }
 
 /** Extract the raw canonical UUID string from a branded `WorkflowRunId`. */
 export function workflowRunIdToUuid(id: WorkflowRunIdType): string {
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const internal = id as unknown as TextBrandedInternal;
+  const cached = WorkflowRunIdValue.uuidOf(id);
 
-  if (typeof internal._uuid === "string" && internal._uuid.length > 0) {
-    return internal._uuid;
+  if (cached !== undefined) {
+    return cached;
   }
 
   const text = id.toText();
@@ -407,17 +556,13 @@ export function workflowRunIdToUuid(id: WorkflowRunIdType): string {
 }
 
 export function makeQuarantineId(text: string): QuarantineIdType {
-  return Object.freeze({
-    [brand]: "QuarantineId" as const,
-    ...textForm(text),
-  });
+  return new TextIdValue("QuarantineId", text);
 }
 
 export function makeQuarantineIdFromParts(eventSeq: number | bigint, workflowRunUuid?: string): QuarantineIdType {
   const formatted = unwrapSync("formatQuarantineId", () =>
     getAddon().formatQuarantineId(BigInt(eventSeq), workflowRunUuid ?? null),
   );
-
 
   if (!formatted.ok || typeof formatted.value !== "string") {
     throw new PerennialDefect("formatQuarantineId", `the core could not write the text form of the quarantine of event ${String(eventSeq)}`);
@@ -427,53 +572,28 @@ export function makeQuarantineIdFromParts(eventSeq: number | bigint, workflowRun
 }
 
 export function makeWorkerId(workerNumber: number): WorkerIdType {
-  const formatted = unwrapSync("formatWorkerId", () => getAddon().formatWorkerId(workerNumber));
-
-  if (!formatted.ok || typeof formatted.value !== "string") {
-    throw new PerennialDefect("formatWorkerId", `the core could not write the text form of the worker ${String(workerNumber)}`);
-  }
-
-  const text = formatted.value;
-
-  return Object.freeze({
-    [brand]: "WorkerId" as const,
-    _workerNumber: workerNumber,
-    ...textForm(text),
-  });
+  return new WorkerIdValue(workerNumber);
 }
 
 export function makeWorkerIdFromText(text: string, workerNumber?: number): WorkerIdType {
-  return Object.freeze({
-    [brand]: "WorkerId" as const,
-    _workerNumber: workerNumber,
-    ...textForm(text),
-  });
+  return workerNumber === undefined ? new WorkerIdValue(text) : new WorkerIdValue(workerNumber, text);
 }
 
 export function makeChildProcessIncidentIdFromText(text: string): ChildProcessIncidentIdType {
-  return Object.freeze({
-    [brand]: "ChildProcessIncidentId" as const,
-    ...textForm(text),
-  });
+  return new ChildProcessIncidentIdValue(text);
 }
 
-/** The id of the incident that the database numbers `incident`. */
+/** The id of the incident that the database numbers `incident`. Formats lazily on `toText()` / `toJSON()`. */
 export function makeChildProcessIncidentId(incident: bigint): ChildProcessIncidentIdType {
-  const formatted = unwrapSync("formatChildProcessIncidentId", () => getAddon().formatChildProcessIncidentId(incident));
-
-  if (!formatted.ok || typeof formatted.value !== "string") {
-    throw new PerennialDefect("formatChildProcessIncidentId", `the core could not write the text form of the incident ${String(incident)}`);
-  }
-
-  return makeChildProcessIncidentIdFromText(formatted.value);
+  return new ChildProcessIncidentIdValue(incident);
 }
 
 export function workerIdToNumber(id: WorkerIdType): number {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const internal = id as unknown as { readonly _workerNumber?: number | undefined };
+  const internal = id as unknown as { readonly _madeFrom?: number | string };
 
-  if (typeof internal._workerNumber === "number") {
-    return internal._workerNumber;
+  if (typeof internal._madeFrom === "number") {
+    return internal._madeFrom;
   }
 
   const parsed = unwrapSync("parseWorkerId", () => getAddon().parseWorkerId(id.toText()));
@@ -486,17 +606,11 @@ export function workerIdToNumber(id: WorkerIdType): number {
 }
 
 export function makeFeedPosition(text: string): FeedPositionType {
-  return Object.freeze({
-    [brand]: "FeedPosition" as const,
-    ...textForm(text),
-  });
+  return new TextIdValue("FeedPosition", text);
 }
 
 export function makeChangeToken(text: string): ChangeTokenType {
-  return Object.freeze({
-    [brand]: "ChangeToken" as const,
-    ...textForm(text),
-  });
+  return new TextIdValue("ChangeToken", text);
 }
 
 /**
@@ -543,10 +657,7 @@ function changeTokenOfText(formatted: NativeTextOutcome): ChangeTokenType {
 }
 
 export function makePageCursor(text: string): PageCursorType {
-  return Object.freeze({
-    [brand]: "PageCursor" as const,
-    ...textForm(text),
-  });
+  return new TextIdValue("PageCursor", text);
 }
 
 /** The offset of the first invalid UTF-8 sequence, or `undefined` when the bytes are valid UTF-8. Pure. */
@@ -630,16 +741,17 @@ export function encodedValueDefect(bytes: Uint8Array): PerennialDefect | undefin
 
 /** The stored value of UTF-8 text, or a defect that names its value and the offset of its first invalid byte. */
 export function makeEncodedValue(bytes: Uint8Array): EncodedValue {
-  const defect = encodedValueDefect(bytes);
-
-  if (defect !== undefined) {
-    throw defect;
+  try {
+    return Object.freeze({
+      text: UTF8_DECODER.decode(bytes),
+      sizeBytes: bytes.byteLength,
+    });
+  } catch {
+    throw (
+      encodedValueDefect(bytes) ??
+      new PerennialDefect("EncodedValue", `the stored value is not UTF-8; the value has ${String(bytes.byteLength)} bytes`)
+    );
   }
-
-  return Object.freeze({
-    text: UTF8_DECODER.decode(bytes),
-    sizeBytes: bytes.byteLength,
-  });
 }
 
 export function makeErrorDataErased(): ErrorDataErased {
@@ -840,7 +952,7 @@ export const TaskRunId: TaskRunIdApi = Object.freeze({
       return invalidTextCall(PARSE_CODES, res);
     }
 
-    return ok(makeTaskRunIdRaw(text, res.value));
+    return ok(new TaskRunIdValue(text, res.value));
   },
 });
 
@@ -852,7 +964,7 @@ export const WorkflowRunId: WorkflowRunIdApi = Object.freeze({
       return invalidTextCall(PARSE_CODES, res);
     }
 
-    return ok(makeWorkflowRunIdRaw(text, res.value));
+    return ok(new WorkflowRunIdValue(text, res.value));
   },
 });
 
@@ -936,12 +1048,7 @@ export const TraceLink: TraceLinkApi = Object.freeze({
       return invalidTextCall(PARSE_CODES, res);
     }
 
-    return ok(
-      Object.freeze({
-        [brand]: "TraceLink" as const,
-        ...textForm(res.value),
-      }),
-    );
+    return ok(new TextIdValue("TraceLink", res.value));
   },
 });
 

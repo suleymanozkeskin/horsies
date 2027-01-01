@@ -907,10 +907,40 @@ pub(crate) fn runs_by_child_log(pid_file: &Path) -> PathBuf {
 /// each `run_lease` frame, and exits 3 at any other frame or after
 /// [`ANSWERING_CHILD_FRAMES`] frames.
 pub(crate) fn isolated_child_dying_at_its_run(pid_file: &Path, dying_run: usize) -> ChildCommand {
+    isolated_child_ending_at_its_run(pid_file, dying_run, RunDeath::Killed)
+}
+
+/// How a scripted child ends at the run that it dies at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunDeath {
+    /// It kills itself with `SIGKILL`.
+    Killed,
+    /// It exits with this code, as a child that ends itself does: for example
+    /// the memory limit (81) or a stop of its core (80).
+    ExitsWith(i32),
+}
+
+impl RunDeath {
+    /// The shell command of the end. Pure.
+    fn command(self) -> String {
+        match self {
+            Self::Killed => "kill -9 $$".to_owned(),
+            Self::ExitsWith(code) => format!("exit {code}"),
+        }
+    }
+}
+
+/// As [`isolated_child_dying_at_its_run`], and the child ends by `death` at
+/// its `dying_run`-th run, while it holds it.
+pub(crate) fn isolated_child_ending_at_its_run(
+    pid_file: &Path,
+    dying_run: usize,
+    death: RunDeath,
+) -> ChildCommand {
     shell(&format!(
         "echo $$ >> '{pid}'; {serve}",
         pid = pid_file.display(),
-        serve = dying_at_run_steps(pid_file, dying_run),
+        serve = dying_at_run_steps(pid_file, dying_run, death),
     ))
 }
 
@@ -930,7 +960,7 @@ pub(crate) fn isolated_child_dying_at_its_run_or_never_ready(
         pid = pid_file.display(),
         ticket = ticket(tickets),
         secs = not_ready_for.as_secs(),
-        serve = dying_at_run_steps(pid_file, dying_run),
+        serve = dying_at_run_steps(pid_file, dying_run, RunDeath::Killed),
     ))
 }
 
@@ -950,25 +980,27 @@ pub(crate) fn isolated_child_dying_at_its_run_or_slow_to_ready(
         pid = pid_file.display(),
         ticket = ticket(tickets),
         secs = ready_after.as_secs(),
-        serve = dying_at_run_steps(pid_file, dying_run),
+        serve = dying_at_run_steps(pid_file, dying_run, RunDeath::Killed),
     ))
 }
 
 /// The steps of a child of [`isolated_child_dying_at_its_run`] after it
-/// recorded its pid: the boot, then the runs.
-fn dying_at_run_steps(pid_file: &Path, dying_run: usize) -> String {
+/// recorded its pid: the boot, then the runs, and the end by `death` at the
+/// `dying_run`-th.
+fn dying_at_run_steps(pid_file: &Path, dying_run: usize, death: RunDeath) -> String {
     let format = frame_format_for_any_task(&result_frame(&task(0, ExecutionMode::Isolated), 7));
     format!(
         "{boot}n=0; for f in {{1..{ANSWERING_CHILD_FRAMES}}}; do {next}case $meta in \
          *'\"kind\":\"run_lease\"'*) ;; \
          *'\"kind\":\"run\"'*) n=$((n+1)); id=${{meta#*\\\"task_id\\\":\\\"}}; id=${{id%%\\\"*}}; \
          echo \"$$ $id\" >> '{runs}'; \
-         if [ \"$n\" -ge {dying_run} ]; then kill -9 $$; fi; \
+         if [ \"$n\" -ge {dying_run} ]; then {death}; fi; \
          printf '{format}' \"$id\" >&\"$0\";; \
          *) exit 3;; esac; done; exit 3",
         boot = boot_any_kind(),
         next = read_frame(),
         runs = runs_by_child_log(pid_file).display(),
+        death = death.command(),
     )
 }
 

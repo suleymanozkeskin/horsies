@@ -376,7 +376,8 @@ impl RefusalKind {
             | Self::ScheduleOwnedByCode
             | Self::KeyRunEndedKeyKeptForever { .. }
             | Self::BatchItemRefused { .. }
-            | Self::BatchItemKeyConflict { .. } => RetryCondition::AfterCallChange,
+            | Self::BatchItemKeyConflict { .. }
+            | Self::FeedGap { .. } => RetryCondition::AfterCallChange,
             Self::RunNotFound
             | Self::RunDroppedByRetention
             | Self::RunDroppedOutsideRetention
@@ -392,7 +393,6 @@ impl RefusalKind {
             | Self::QuarantineNotCurrent { .. }
             | Self::RerunRefusedSourceCompleted
             | Self::StepNotInGraph
-            | Self::FeedGap { .. }
             | Self::IdRangeClosed
             | Self::WorkerNotFound
             | Self::WorkerAlreadyDeclaredDead { .. }

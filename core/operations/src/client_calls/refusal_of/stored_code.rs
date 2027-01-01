@@ -1,9 +1,10 @@
 //! The closed code that a stored call or a recorded step keeps for a refusal.
 //!
-//! The relay stores the refusal of a held call, and the engine decides on the
-//! refusal of a recorded call. Both need only the deploy code or the
-//! invalid-call code of an error. The code is the one that the conversion of
-//! the error gives ([`RefusalOf`]): no second table of codes exists.
+//! The relay stores the refusal of a held call, and the engine records the
+//! refusal of a recorded call. Both need the deploy code of an error, or its
+//! invalid-call code and the argument that the code names. The code and the
+//! argument are the ones that the conversion of the error gives
+//! ([`RefusalOf`]): no second table of codes exists.
 
 #![deny(
     clippy::too_many_lines,
@@ -17,15 +18,18 @@
 use crate::client_calls::refusal_of::{Failure, RefusalOf};
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use perennial_core_model::catalog::{DeployCode, InvalidCallCode};
-use perennial_core_model::refusal::RefusalKind;
+use perennial_core_model::refusal::{CallField, RefusalKind};
 
 /// The code of a refusal that a call keeps when it is stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoredRefusalCode {
     /// The call is valid and the deployment is not ready.
     Deploy(DeployCode),
-    /// An argument of the call failed its boundary check.
-    InvalidCall(InvalidCallCode),
+    /// The argument `field` of the call failed its boundary check for `code`.
+    InvalidCall {
+        code: InvalidCallCode,
+        field: CallField,
+    },
 }
 
 /// The stored code of `error` at the call `call`, or the failure when the
@@ -46,9 +50,9 @@ pub fn stored_refusal_code_of<E: RefusalOf>(
             ..
         } => Ok(StoredRefusalCode::Deploy(code)),
         Failure::Refused {
-            kind: RefusalKind::InvalidCall { code, .. },
+            kind: RefusalKind::InvalidCall { code, field },
             ..
-        } => Ok(StoredRefusalCode::InvalidCall(code)),
+        } => Ok(StoredRefusalCode::InvalidCall { code, field }),
         other @ (Failure::Refused { .. } | Failure::Defect(_)) => Err(other),
     }
 }

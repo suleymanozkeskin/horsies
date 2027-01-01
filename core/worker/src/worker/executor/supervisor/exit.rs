@@ -4,7 +4,6 @@ use std::fmt;
 
 use crate::worker::executor::protocol::{
     ChildExitCode, ProcessId, CORE_STOPPED_EXIT_CODE, PARENT_GONE_EXIT_CODE,
-    RUN_LEASE_ENDED_EXIT_CODE,
 };
 use perennial_core_model::catalog::ChildProcessExitKind;
 use perennial_core_model::core::lifecycle::ExitFacts;
@@ -133,13 +132,57 @@ impl ChildExit {
         )
     }
 
-    /// True when the child exited because its seat occupant lease expired (`83`).
-    pub fn is_seat_lease_expired(self) -> bool {
-        matches!(
-            self,
-            Self::Reaped(ReapedExit::ExitedWith(RUN_LEASE_ENDED_EXIT_CODE))
-        )
+    /// What this exit of a child that ended by itself while it held occupants
+    /// says of the cause. Pure.
+    pub fn loss_reading(self) -> LossReading {
+        let reaped = match self {
+            Self::Reaped(reaped) => reaped,
+            Self::ReapedElsewhere | Self::ExitUnknown => return LossReading::Unexplained,
+        };
+        match reaped.meaning() {
+            ExitMeaning::Protocol(ChildExitCode::RunLeaseEnded) => LossReading::SeatLeaseExpired,
+            ExitMeaning::Protocol(
+                ChildExitCode::CoreStopped
+                | ChildExitCode::EnginePanicked
+                | ChildExitCode::BadParentFrame,
+            ) => LossReading::EngineDefect,
+            ExitMeaning::Protocol(ChildExitCode::MemoryLimit) => LossReading::MemoryLimitPassed,
+            ExitMeaning::Protocol(
+                ChildExitCode::ParentGone
+                | ChildExitCode::BadArguments
+                | ChildExitCode::StoppedWithExecutorThreads
+                | ChildExitCode::BootFailed
+                | ChildExitCode::ReparentFailed
+                | ChildExitCode::ProtocolMismatch
+                | ChildExitCode::SeatLost
+                | ChildExitCode::ChildHookFailed,
+            )
+            | ExitMeaning::Clean
+            | ExitMeaning::OtherCode(_)
+            | ExitMeaning::Signal(_) => LossReading::Unexplained,
+        }
     }
+}
+
+/// The cause of the loss of a child that ended by itself while it held
+/// occupants, as its exit names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LossReading {
+    /// Exit code [`ChildExitCode::RunLeaseEnded`]: the seat occupant lease of
+    /// the child expired.
+    SeatLeaseExpired,
+    /// A defect of Perennial ended the child: its core stopped
+    /// ([`ChildExitCode::CoreStopped`]), the engine of a wake-up panicked
+    /// ([`ChildExitCode::EnginePanicked`]), or the worker sent it a frame that
+    /// it cannot read ([`ChildExitCode::BadParentFrame`]). No occupant caused it.
+    EngineDefect,
+    /// Exit code [`ChildExitCode::MemoryLimit`]: the child went above its
+    /// memory limit and ended itself.
+    MemoryLimitPassed,
+    /// A signal, an exit code outside the protocol, a code of the protocol that
+    /// names no cause outside the occupants (a lost seat, a parent gone while it
+    /// lives), or an exit that was not seen.
+    Unexplained,
 }
 
 impl fmt::Display for ChildExit {

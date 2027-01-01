@@ -15,7 +15,7 @@ import {
   encodeWriteOutput,
 } from "../_catalog/wire_ops.ts";
 import { makeOutcome } from "../api/outcomes.ts";
-import type { LedgerSlot, OutcomeLedger } from "../api/outcomes.ts";
+import type { OutcomeLedger } from "../api/outcomes.ts";
 import { unwrapAsync, unwrapAsyncAtOnce, unwrapSync } from "./bridge.ts";
 import type { NativeCoreAttempt } from "./bridge.ts";
 import type { PublishedValueInternal } from "./definitions.ts";
@@ -101,7 +101,7 @@ export function requiredFencingToken(token: bigint | number | null | undefined):
 
 class AttemptOutputWriter implements OutputWriter {
   readonly #native: NativeCoreAttempt;
-  readonly #taskRunUuid: string;
+  readonly #runId: TaskRunId;
   readonly #retentionClassId: number | null;
   /** The end of the write before. Each write waits for it: the database numbers the chunks of an attempt in the order
    * in which it stores them, so one write at a time keeps the order of the calls. */
@@ -109,11 +109,11 @@ class AttemptOutputWriter implements OutputWriter {
 
   constructor(
     nativeAttempt: NativeCoreAttempt,
-    taskRunUuid: string,
+    runId: TaskRunId,
     retentionClassId: number | null,
   ) {
     this.#native = nativeAttempt;
-    this.#taskRunUuid = taskRunUuid;
+    this.#runId = runId;
     this.#retentionClassId = retentionClassId;
   }
 
@@ -132,7 +132,7 @@ class AttemptOutputWriter implements OutputWriter {
   /** Writes `chunk` as the next chunk of the attempt. Runs alone: `write` queues the calls. */
   async #writeNext(chunk: Uint8Array): Promise<void> {
     const retentionClass = requireRetentionClass(this.#retentionClassId, "output.write");
-    const call = encodeWriteOutput({ run: { id: this.#taskRunUuid, retentionClass }, chunk });
+    const call = encodeWriteOutput({ run: { id: taskRunIdToUuid(this.#runId), retentionClass }, chunk });
     const reply = await unwrapAsync("CoreAttempt.runWire", () => this.#native.runWire(call.meta, call.values));
 
     if (reply.answered) {
@@ -232,23 +232,44 @@ function isStopRequested(nativeAttempt: NativeCoreAttempt): boolean {
   return request !== null && request !== undefined;
 }
 
+/** The app of an attempt. Throws a defect when the module that owns the write calls is not loaded. */
+function makeNoWaitApp(...of: Parameters<NoWaitAppFactory>): NoWaitApp {
+  if (noWaitAppFactory === undefined) {
+    throw new PerennialDefect("attempt.app", "no factory of the attempt app is registered");
+  }
+
+  return noWaitAppFactory(...of);
+}
+
+/** Gives `attempt` its own property `app`, which `make` makes at the first read: most bodies never read it, and an app is
+ * expensive. */
+function defineAppAtFirstRead(attempt: Attempt, make: () => NoWaitApp): void {
+  let made: NoWaitApp | undefined;
+
+  Object.defineProperty(attempt, "app", { enumerable: true, get: () => (made ??= make()) });
+}
+
 class TaskAttemptRuntime implements Attempt {
+  // The members of `Attempt` that a copy (`{ ...attempt }`) keeps are own properties.
   readonly output: OutputWriter;
   readonly operationKey: string;
   readonly fencingToken: number;
-  readonly app: NoWaitApp;
+  declare readonly app: NoWaitApp;
   readonly runId: TaskRunId;
   readonly number: number;
   readonly worker: WorkerId | RanOnTestRuntime;
 
   readonly #native: NativeCoreAttempt;
-  readonly #taskRunUuid: string;
+  readonly #rawTaskRunId: string;
   readonly #valueCodec: ValueCodec | undefined;
-  readonly #ledger: LedgerSlot;
+  readonly #ledger: OutcomeLedger;
   readonly #retentionClassId: number | null;
-  readonly #origin: Origin | null;
-  readonly #rootOrigin: Origin | null;
+  readonly #originJson: string | null;
+  readonly #rootOriginJson: string | null;
   readonly #stop: StopSignalOfAttempt;
+
+  #origin: Origin | undefined;
+  #rootOrigin: Origin | undefined;
 
   constructor(
     nativeAttempt: NativeCoreAttempt,
@@ -257,41 +278,48 @@ class TaskAttemptRuntime implements Attempt {
     definitions: Definitions,
     stop: StopSignalOfAttempt,
   ) {
-    if (noWaitAppFactory === undefined) {
-      throw new PerennialDefect("attempt.app", "no factory of the attempt app is registered");
-    }
-
     this.#native = nativeAttempt;
     this.#valueCodec = valueCodec;
     this.#ledger = ledger;
     this.#stop = stop;
     const meta = unwrapSync("CoreAttempt.metadata", () => nativeAttempt.metadata());
-    this.runId = makeTaskRunIdFromWire(meta.taskRunId);
-    this.#taskRunUuid = taskRunIdToUuid(this.runId);
+    this.#rawTaskRunId = meta.taskRunId;
     this.operationKey = meta.operationKey;
     this.fencingToken = requiredFencingToken(meta.fencingToken);
     this.number = meta.attempt;
+    this.runId = makeTaskRunIdFromWire(meta.taskRunId);
     this.worker = meta.workerId === null || meta.workerId === undefined ? RAN_ON_TEST_RUNTIME : makeWorkerId(meta.workerId);
-    this.#origin =
-      typeof meta.originJson === "string" ? parseOriginJson(meta.originJson) : null;
-    this.#rootOrigin =
-      typeof meta.rootOriginJson === "string" ? parseOriginJson(meta.rootOriginJson) : null;
+    this.#originJson = typeof meta.originJson === "string" ? meta.originJson : null;
+    this.#rootOriginJson = typeof meta.rootOriginJson === "string" ? meta.rootOriginJson : null;
     this.#retentionClassId = meta.retentionClassId ?? null;
-    this.output = new AttemptOutputWriter(nativeAttempt, this.#taskRunUuid, this.#retentionClassId);
-    this.app = noWaitAppFactory(nativeAttempt, ledger, { definitions, valueCodec });
+    this.output = new AttemptOutputWriter(nativeAttempt, this.runId, this.#retentionClassId);
+    defineAppAtFirstRead(this, () => makeNoWaitApp(nativeAttempt, ledger, { definitions, valueCodec }));
+  }
+
+  /** The task run id as the core gave it, with no parse: the host reads it at each attempt. */
+  get rawTaskRunId(): string {
+    return this.#rawTaskRunId;
   }
 
   get origin(): Origin {
-    if (this.#origin === null) {
-      throw new PerennialDefect("attempt.origin", "core fact missing: this attempt names no origin");
+    if (this.#origin === undefined) {
+      if (this.#originJson === null) {
+        throw new PerennialDefect("attempt.origin", "core fact missing: this attempt names no origin");
+      }
+
+      this.#origin = parseOriginJson(this.#originJson);
     }
 
     return this.#origin;
   }
 
   get rootOrigin(): Origin {
-    if (this.#rootOrigin === null) {
-      throw new PerennialDefect("attempt.rootOrigin", "core fact missing: this attempt names no root origin");
+    if (this.#rootOrigin === undefined) {
+      if (this.#rootOriginJson === null) {
+        throw new PerennialDefect("attempt.rootOrigin", "core fact missing: this attempt names no root origin");
+      }
+
+      this.#rootOrigin = parseOriginJson(this.#rootOriginJson);
     }
 
     return this.#rootOrigin;
@@ -333,7 +361,7 @@ class TaskAttemptRuntime implements Attempt {
     const encodedValue = encoded.value;
 
     const call = encodePublishFromAttempt({
-      run: { id: this.#taskRunUuid, retentionClass },
+      run: { id: taskRunIdToUuid(this.runId), retentionClass },
       name: pub.name,
       value: encodedValue,
     });
@@ -358,7 +386,7 @@ class TaskAttemptRuntime implements Attempt {
     const subject = "attempt.readPublished";
 
     const call = encodeReadPublishedFromAttempt({
-      run: { id: this.#taskRunUuid, retentionClass },
+      run: { id: taskRunIdToUuid(this.runId), retentionClass },
       name: pub.name,
     });
 
@@ -410,6 +438,8 @@ class TaskAttemptRuntime implements Attempt {
 /** An attempt for its body, and what its runner calls when that body ended. */
 export interface AttemptOfBody {
   readonly attempt: Attempt;
+  /** The raw `taskRunId` string from `CoreAttempt.metadata()`, avoiding a second metadata crossing. */
+  readonly taskRunId: string;
   /** Ends the stop signal of the attempt. The runner calls it when the body ended, whatever way it ended. */
   readonly bodyEnded: () => void;
 }
@@ -428,6 +458,7 @@ export function createAttempt(
 
   return {
     attempt,
+    taskRunId: attempt.rawTaskRunId,
     bodyEnded: (): void => {
       stop.bodyEnded();
     },

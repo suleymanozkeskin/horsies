@@ -404,18 +404,6 @@ uses = [
 ]
 
 [[bound]]
-name = "SEAT_STOP_POLL_INTERVAL"
-value = 5
-unit = "milliseconds"
-kind = "ENGINE_TUNING"
-status = "reasoned"
-reason = "How often the main thread writes the stop request of an attempt into the shared stop cell of a busy thread-seat worker. A shorter interval delivers a stop to the body sooner and costs more writes; the cause and the requested time are the core's, so the value changes only the delay; chosen, no constraint, change freely."
-reason_source = "the poll of a busy seat in clients/typescript/perennial/src/engine/seat_pool.ts (the value changes only the delay of the stop)"
-uses = [
-  { language = "typescript", file = "clients/typescript/perennial/src/engine/seat_pool.ts", name = "STOP_POLL_INTERVAL_MS", expr = "5" },
-]
-
-[[bound]]
 name = "SEAT_WORKER_DEFECT_EXIT_CODE"
 value = 4
 unit = "exit code"
@@ -1469,8 +1457,8 @@ reason = "The position of each weekday of a closed enum, Monday 0 to Sunday 6 (`
 language = "python"
 file = "clients/python/perennial/_runs.py"
 scopes = ["WORKER_EXIT_CODE_NUMBERS"]
-values = [2, 3, 4, 5, 6, 64, 70]
-reason = "The process exit codes of the worker, one number per code of the closed set `WorkerExitCode` (0 to 6, 64 for a usage error, `EX_USAGE` of sysexits.h, and 70 for a worker that a defect ended, `EX_SOFTWARE`)."
+values = [2, 3, 4, 5, 6, 9, 64, 70]
+reason = "The process exit codes of the worker, one number per code of the closed set `WorkerExitCode` (0 to 6, 9 for a deployment problem whose cause can pass, 64 for a usage error, `EX_USAGE` of sysexits.h, and 70 for a worker that a defect ended, `EX_SOFTWARE`)."
 
 [[structural]]
 language = "python"
@@ -1809,7 +1797,7 @@ reason = "Base64 text (RFC 4648 section 4): a group of 3 bytes is 4 letters, and
 [[structural]]
 language = "typescript"
 file = "clients/typescript/perennial/src/engine/producer_metrics.ts"
-scopes = ["recordTaskSend", "recordWorkflowStart"]
+scopes = ["recordDuration"]
 values = [1000]
 reason = "Unit factor: milliseconds per second."
 
@@ -1844,8 +1832,8 @@ reason = "ECMAScript object key order: an integer key below 2^32 - 1 is an array
 [[structural]]
 language = "typescript"
 file = "clients/typescript/perennial/src/tools/worker-exit.ts"
-scopes = ["WORKER_CONFIG_MISSING_EXIT_STATUS", "DEPLOYMENT_PROBLEM_EXIT_STATUS", "DATABASE_UNREACHABLE_EXIT_STATUS"]
-values = [2, 3, 4]
+scopes = ["WORKER_CONFIG_MISSING_EXIT_STATUS", "DEPLOYMENT_PROBLEM_EXIT_STATUS", "TRANSIENT_ERROR_EXIT_STATUS", "DEPLOYMENT_PROBLEM_MAY_CLEAR_EXIT_STATUS"]
+values = [2, 3, 4, 9]
 reason = "The process exit codes of the worker command for a refusal of `serve`, one number per code of the closed set `WorkerExitCode`."
 
 [[structural]]
