@@ -888,6 +888,7 @@ fn batch_item_refusal(
 fn why_unknown_of(why: &CoreWhyUnknown) -> WhyUnknown {
     match why {
         CoreWhyUnknown::ReplyLost => WhyUnknown::ReplyLost,
+        CoreWhyUnknown::WorkEndedWithNoAnswer => WhyUnknown::WorkEndedWithNoAnswer,
         CoreWhyUnknown::RepeatRefusedFirstMayArrive {
             refusal,
             final_from,
@@ -1084,6 +1085,10 @@ mod tests {
         let final_from = chrono::DateTime::from_timestamp_micros(1_000_001).expect("a time");
         let cases = [
             (CoreWhyUnknown::ReplyLost, WhyUnknown::ReplyLost),
+            (
+                CoreWhyUnknown::WorkEndedWithNoAnswer,
+                WhyUnknown::WorkEndedWithNoAnswer,
+            ),
             (
                 CoreWhyUnknown::RepeatRefusedFirstMayArrive {
                     refusal: core_refusal::RefusalCode::TaskNotRegistered,

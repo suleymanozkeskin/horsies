@@ -22,7 +22,7 @@ use perennial_core::host::{
 };
 
 use crate::app_code::{
-    add_js_notice_handler, build_app_code_parts, build_child_start_hooks, CodeManifestDto,
+    add_js_notice_handler, build_app_code_parts_from_dto, build_child_start_hooks, CodeManifestDto,
     NativeHostCallbacks, NativeNoticeAnswer, NativeNoticeInvocation, RegisteredHostCallbacks,
 };
 use crate::call::callback::JsCallback;
@@ -119,11 +119,11 @@ pub fn serve_child<'env>(
             .map_err(|e| format!("failed to register host callbacks: {e}"))?;
         let manifest_dto: CodeManifestDto = serde_json::from_str(&code_manifest_json)
             .map_err(|e| format!("invalid code manifest JSON: {e}"))?;
-        let code_parts = build_app_code_parts(&code_manifest_json, &registered)?;
         let handler_start_hook = build_child_start_hooks(
             &manifest_dto.child_start_hooks,
             registered.child_start_hook.as_ref(),
         )?;
+        let code_parts = build_app_code_parts_from_dto(manifest_dto, &registered)?;
         let app_code = AppCode::new(code_parts);
 
         let mut notice_set = EventHandlerSet::new();

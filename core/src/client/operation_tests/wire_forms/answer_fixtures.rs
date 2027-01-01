@@ -275,8 +275,13 @@ const NAME_KINDS: [NameKind; 5] = [
 ];
 
 fn lost(keying: LostCallKeying, runs: Vec<RunId>) -> RefusalKind {
+    unknown(WhyUnknown::ReplyLost, keying, runs)
+}
+
+/// An unknown outcome of a send for the reason `why`.
+fn unknown(why: WhyUnknown, keying: LostCallKeying, runs: Vec<RunId>) -> RefusalKind {
     RefusalKind::OutcomeUnknown {
-        why: WhyUnknown::ReplyLost,
+        why,
         lost_call: LostCallRecord::new(
             CallName::Send,
             BoundedRunIds::new(runs).expect("a short list of ids"),
@@ -299,13 +304,19 @@ fn coded_classes() -> Vec<RefusalKind> {
     transient.chain(deploy).chain(invalid).collect()
 }
 
-/// A lost reply of each keying, and an unknowable outcome with and with no run.
-fn unsure_forms() -> [RefusalKind; 7] {
+/// A lost reply of each keying, a send whose work ended with no answer, and an unknowable outcome
+/// with and with no run.
+fn unsure_forms() -> [RefusalKind; 8] {
     [
         lost(LostCallKeying::Keyed, vec![task_run()]),
         lost(LostCallKeying::Keyed, vec![workflow_run()]),
         lost(LostCallKeying::Unkeyed, vec![workflow_run()]),
         lost(LostCallKeying::Unkeyed, Vec::new()),
+        unknown(
+            WhyUnknown::WorkEndedWithNoAnswer,
+            LostCallKeying::Unkeyed,
+            vec![task_run()],
+        ),
         RefusalKind::OutcomeUnknownReadsTheState,
         RefusalKind::OutcomeUnknowable {
             run_ids: RunsToReconcile::NoRunExists,

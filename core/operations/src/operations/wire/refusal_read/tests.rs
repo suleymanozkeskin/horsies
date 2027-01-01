@@ -275,9 +275,12 @@ fn a_caller_transaction_cause_with_another_code_is_unreadable() {
 fn an_outcome_unknown_record_carries_the_retry_of_its_keying_and_reads_back() {
     use crate::operations::{CallName, LostCallKeying, LostCallRecord, LostCallText};
     use perennial_core_model::refusal::BoundedRunIds;
-    for (keying, retry) in [
-        (LostCallKeying::Keyed, "SAME_CALL_AGAIN"),
-        (LostCallKeying::Unkeyed, "ONLY_AS_REPEAT"),
+    let lost = WhyUnknown::ReplyLost;
+    let ended = WhyUnknown::WorkEndedWithNoAnswer;
+    for (keying, why, retry) in [
+        (LostCallKeying::Keyed, lost, "SAME_CALL_AGAIN"),
+        (LostCallKeying::Unkeyed, lost, "ONLY_AS_REPEAT"),
+        (LostCallKeying::Unkeyed, ended, "ONLY_AS_REPEAT"),
     ] {
         let lost_call = LostCallRecord::new(
             CallName::Send,
@@ -287,10 +290,7 @@ fn an_outcome_unknown_record_carries_the_retry_of_its_keying_and_reads_back() {
             keying,
         );
         let refusal = Refusal::new(
-            RefusalKind::OutcomeUnknown {
-                lost_call,
-                why: WhyUnknown::ReplyLost,
-            },
+            RefusalKind::OutcomeUnknown { lost_call, why },
             subject(),
             RefusalDetail::new("the detail"),
         );

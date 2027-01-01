@@ -15,6 +15,7 @@ A task runs in one of three execution modes: an async seat of a shared child pro
 Graphs and durable functions call each other in both directions.
 
 The package has one entry point: `import { ... } from "perennial-engine"`. It is an ES module. It runs on Node 26 and later and on Bun 1.4 and later, and it loads the core as a native addon.
+The addon is there for Linux with glibc (x64, arm64) and for macOS (arm64). It does not load on Linux with musl, such as Alpine: use an image with glibc, for example `node:26-trixie-slim` or `oven/bun:debian`.
 Importing starts no thread and no connection.
 
 | File | Open it for |
@@ -82,7 +83,7 @@ export function buildApp(): Ok<Perennial> | Err<InvalidConfig> {
 The CLI takes the module path and the name of the function: `perennial check ./setup.ts:buildApp`, then `perennial worker ./setup.ts:buildApp`.
 The command calls the function with no argument, and so do each child and each thread seat of the worker. The function is not async and returns the result of `create`.
 When `create` refuses the app, the command prints each problem with its place and its fix: `check` exits with 8, `worker` with 1.
-Do not throw at the import of the module: the command then gives `APP_IMPORT_RAISED` and 6, and no problems.
+Do not throw at the import of the module or in the function: the command then gives `APP_IMPORT_RAISED` and 6, and no problems.
 A program that sends calls `buildApp()` too, and switches on `kind`. Send and wait with the app:
 
 ```ts

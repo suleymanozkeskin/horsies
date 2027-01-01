@@ -3876,8 +3876,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-codec-input-has-a-plain-maximum"
 file = "core/store/src/workflow_engine/args_merge.rs"
-find = "            (Some(_), size) if size > self.plain_maximum => {"
-replace = "            (Some(_), size) if size > usize::MAX - 1 => {"
+find = "        Some(_) if size > maximum => Err(ArgsMergeError::PlainInputTooLarge {"
+replace = "        Some(_) if size > usize::MAX - 1 => Err(ArgsMergeError::PlainInputTooLarge {"
 command = 'cargo test -p perennial-core-store --lib -- workflow_engine::args_merge::tests::a_codec_input_above_the_plain_maximum_is_refused_at_the_source_that_passes_it --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3915,5 +3915,92 @@ file = "core/worker/src/worker/worker.rs"
 find = "        if reconciled.not_tried > 0 && reconciled.released_unhosted > 0 {"
 replace = "        if false {"
 command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::releases_that_wait_and_then_succeed_end_at_the_one_bound_of_the_reconcile --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-wake-up-bounds-its-finished-inputs"
+file = "core/durable/src/durable/graph_steps/root_dispatch.rs"
+find = "        self.input_bytes <= STATEMENT_VALUES_BYTES_MAXIMUM"
+replace = "        self.input_bytes < usize::MAX"
+command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::values_on_demand::a_wake_up_holds_the_finished_inputs_of_a_few_large_nodes_and_not_of_sixty_four --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-last-brace-of-a-codec-input-counts"
+file = "core/store/src/workflow_engine/args_merge.rs"
+find = "                require_plain_size(encoding, object.size(), self.plain_maximum)?;"
+replace = ""
+command = 'cargo test -p perennial-core-store --lib -- workflow_engine::args_merge::tests::the_last_brace_of_a_codec_input_counts_for_the_plain_maximum --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-newer-text-format-is-named-before-the-size-bound"
+file = "core/model/src/core/id_texts/envelope.rs"
+find = 'Ordering::Greater => Err(TextFormError::NewerFormat { expected, version }),'
+replace = '''Ordering::Greater if text.len() > expected.max_bytes() => Err(malformed("above the bound")),
+        Ordering::Greater => Err(TextFormError::NewerFormat { expected, version }),'''
+command = 'cargo test -p perennial-core-model --lib -- core::id_texts::envelope::tests::text_form_newer_version_longer_than_cap_gives_newer_format --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-reader-of-a-cursor-leaves-the-size-bound-to-the-text-form"
+file = "core/store/src/broker/wire_forms/commands_fires.rs"
+find = 'ScheduleFiresCursor::parse(from.text()?)'
+replace = 'ScheduleFiresCursor::parse(&Text::<TEXT_FORM_MAX_PAGE_CURSOR>::read(from)?.0)'
+command = 'cargo test -p perennial-core-operations --lib -- operations::wire::text_form_bound_tests::a_reader_names_a_newer_format_before_the_size_bound_of_the_present_format --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-send-function-locks-the-id-range-after-its-checks"
+file = "core/store/baseline/0004_task_functions.sql"
+find = """                    WHERE k.retention_class_id = p_retention_class_id AND k.family = 1 AND k.kind = 1) THEN false
+                ELSE true END
+"""
+replace = """                    WHERE k.retention_class_id = p_retention_class_id AND k.family = 1 AND k.kind = 1) THEN false
+                ELSE perennial_id_range_admit_one((SELECT g.range_id FROM perennial_partition_ranges g
+                    WHERE g.retention_class_id = p_retention_class_id AND g.lower_id <= p_id AND g.upper_id > p_id)) END
+"""
+command = 'cargo test -p perennial-core-store --lib -- broker::send_in_one_statement::by_function::tests::a_call_that_writes_nothing_holds_no_lock_of_an_id_range --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-group-takes-the-call-lock-of-each-of-its-sends"
+file = "core/store/src/broker/send_in_one_statement/group.rs"
+find = "    let locked = values.items.ids.as_slice();"
+replace = "    let locked = &values.items.ids[..1];"
+command = 'cargo test -p perennial-core-store --lib -- broker::waiting_sends::tests::a_repeat_of_each_send_of_a_running_group_hears_that_the_first_copy_runs --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-value-limit-of-a-group-holds-for-its-largest-send"
+file = "core/store/src/broker/send_in_one_statement/group.rs"
+find = "    let largest = members.iter().map(|member| member.stored_bytes).max();"
+replace = "    let largest = Some(members.iter().map(|member| member.stored_bytes).sum());"
+command = 'cargo test -p perennial-core-store --lib -- broker::waiting_sends::tests::the_value_limit_holds_for_each_send_of_a_group_and_not_for_their_sum --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-panic-of-a-group-of-sends-is-caught"
+file = "core/store/src/broker/waiting_sends.rs"
+find = "        Ok(Some(last)) => send_caught(pools, last).await,"
+replace = "        Ok(Some(last)) => send_and_tell(&pools, last).await,"
+command = 'cargo test -p perennial-core-store --lib -- broker::waiting_sends::tests::a_group_that_panics_tells_each_of_its_calls_that_its_send_may_be_written --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-that-waited-with-no-other-keeps-its-connection"
+file = "core/store/src/broker/waiting_sends.rs"
+find = "    tell(call, GroupAnswer::AloneOn(Box::new(connection)));"
+replace = "    drop(connection);\n    tell(call, GroupAnswer::GoesAlone);"
+command = 'cargo test -p perennial-core-store --lib -- broker::waiting_sends::tests::a_send_that_waited_with_no_other_goes_before_a_checkout_that_waits_behind_it --exact'
 expect = "fail"
 timeout_minutes = 45

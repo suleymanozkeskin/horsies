@@ -694,7 +694,7 @@ impl<'a> StrictScanner<'a> {
 
     /// The refusal of the byte at the scanner, or of the end of the text there.
     #[cold]
-    fn unexpected(&self) -> StrictJsonError {
+    pub(super) fn unexpected(&self) -> StrictJsonError {
         match self.byte() {
             None => self.syntax(SyntaxReason::UnexpectedEnd),
             Some(_) => self.syntax(SyntaxReason::UnexpectedCharacter),
@@ -919,6 +919,30 @@ impl<'a> StrictScanner<'a> {
                     len: arena.len() - start,
                 })
             }
+        }
+    }
+
+    /// Read the name of a member and its colon, and record the name in the
+    /// object of `mark`.
+    #[inline]
+    pub(super) fn read_member_name(
+        &mut self,
+        keys: &mut KeyTracker,
+        mark: &mut ObjectKeyMark,
+        rule: TextRule,
+    ) -> Result<KeySpan, StrictJsonError> {
+        self.skip_ws();
+        let offset = self.pos;
+        let span = self.scan_key_span(&mut keys.arena)?;
+        if rule == TextRule::UserValue && is_engine_key(keys.span_str(self.bytes, span)) {
+            return Err(StrictJsonError::EngineKey { offset });
+        }
+        if !keys.insert(mark, self.bytes, span) {
+            return Err(StrictJsonError::DuplicateKey { offset });
+        }
+        match self.consume_byte(b':') {
+            true => Ok(span),
+            false => Err(self.unexpected()),
         }
     }
 
@@ -1161,22 +1185,15 @@ impl<'a> StrictScanner<'a> {
         rule: TextRule,
         base_depth: usize,
     ) -> Result<Range<usize>, StrictJsonError> {
-        fn skip<const USER_VALUE: bool>(
-            scanner: &mut StrictScanner<'_>,
-            keys: &mut KeyTracker,
-            around: usize,
-        ) -> Result<(), StrictJsonError> {
-            let start = StrictScanner::from_pos(scanner.bytes, scanner.pos);
-            let mut check = TextCheck::<USER_VALUE>::new(start, keys);
-            let outcome = check.value(around);
-            scanner.pos = check.scanner.pos;
-            outcome
-        }
         self.skip_ws();
         let start = self.pos;
         match rule {
-            TextRule::Stored => skip::<false>(self, keys, base_depth)?,
-            TextRule::UserValue => skip::<true>(self, keys, base_depth)?,
+            TextRule::Stored => {
+                TextCheck::<false>::at(self, keys, |check| check.value(base_depth))?;
+            }
+            TextRule::UserValue => {
+                TextCheck::<true>::at(self, keys, |check| check.value(base_depth))?;
+            }
         }
         Ok(start..self.pos)
     }
@@ -1267,10 +1284,67 @@ enum AfterItem {
     Closed,
 }
 
-/// An array or object below the levels of the call stack.
+/// An open array or object of a [`ValueSkip`].
 enum OpenValue {
     Array,
     Object(ObjectKeyMark),
+}
+
+/// Where a [`ValueSkip`] stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SkipStop {
+    /// The value is read. The scanner is behind it.
+    Ended,
+    /// The count of values is used up. The scanner is at the next value inside
+    /// the skipped one.
+    Paused,
+}
+
+/// The skip of one value that can stop before each value inside it and go on
+/// later. It holds the open arrays and objects, and the caller holds the
+/// scanner. So the call stack does not grow with the depth of the value. After
+/// one value it serves the next one, and its list is made once.
+#[derive(Default)]
+pub(super) struct ValueSkip {
+    open: Vec<OpenValue>,
+    /// The arrays and objects around the skipped value.
+    around: usize,
+}
+
+impl ValueSkip {
+    pub(super) const fn new(around: usize) -> Self {
+        Self {
+            open: Vec::new(),
+            around,
+        }
+    }
+
+    /// Makes an ended skip ready for values that have `around` arrays and
+    /// objects around them.
+    pub(super) fn serve(&mut self, around: usize) {
+        debug_assert!(self.open.is_empty(), "the skip before has ended");
+        self.around = around;
+    }
+
+    /// Goes on from the scanner, which is at a value, and takes one from
+    /// `values_left` for each value that it reads. After an error the skip is
+    /// over, and `keys` holds nothing of it.
+    pub(super) fn advance(
+        &mut self,
+        scanner: &mut StrictScanner<'_>,
+        keys: &mut KeyTracker,
+        rule: TextRule,
+        values_left: &mut u32,
+    ) -> Result<SkipStop, StrictJsonError> {
+        match rule {
+            TextRule::Stored => {
+                TextCheck::<false>::at(scanner, keys, |check| check.go_on(self, values_left))
+            }
+            TextRule::UserValue => {
+                TextCheck::<true>::at(scanner, keys, |check| check.go_on(self, values_left))
+            }
+        }
+    }
 }
 
 impl<'text, 'keys, const USER_VALUE: bool> TextCheck<'text, 'keys, USER_VALUE> {
@@ -1288,6 +1362,19 @@ impl<'text, 'keys, const USER_VALUE: bool> TextCheck<'text, 'keys, USER_VALUE> {
                 engine_key: None,
             },
         }
+    }
+
+    /// Runs `run` on a check that stands where `scanner` stands, and moves
+    /// `scanner` to the place where the check ends.
+    fn at<T>(
+        scanner: &mut StrictScanner<'text>,
+        keys: &'keys mut KeyTracker,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let mut check = Self::new(StrictScanner::from_pos(scanner.bytes, scanner.pos), keys);
+        let outcome = run(&mut check);
+        scanner.pos = check.scanner.pos;
+        outcome
     }
 
     /// A check of `text` whose scanner is at the bracket `open`, the first byte
@@ -1504,31 +1591,51 @@ impl<'text, 'keys, const USER_VALUE: bool> TextCheck<'text, 'keys, USER_VALUE> {
     }
 
     /// [`Self::value`] of an array or object below the levels of the call
-    /// stack: the open ones stand in a list.
+    /// stack: a skip that goes on to its end.
     #[cold]
     #[inline(never)]
     fn value_on_the_heap(&mut self, around: usize) -> Result<(), StrictJsonError> {
-        let mut open = Vec::new();
-        let outcome = self.values_on_the_heap(around, &mut open);
-        // A refusal leaves values open, and the caller goes on with the tracker.
-        for value in open.into_iter().rev() {
-            match value {
-                OpenValue::Array => {}
-                OpenValue::Object(mark) => self.keys.exit(mark),
+        let mut skip = ValueSkip::new(around);
+        loop {
+            // A text has fewer values than bytes, so one count is enough for
+            // each text below 4 GiB.
+            let mut values_left = u32::MAX;
+            match self.go_on(&mut skip, &mut values_left)? {
+                SkipStop::Ended => return Ok(()),
+                SkipStop::Paused => {}
             }
         }
-        outcome
     }
 
-    fn values_on_the_heap(
+    /// [`ValueSkip::advance`].
+    fn go_on(
         &mut self,
-        around: usize,
-        open: &mut Vec<OpenValue>,
-    ) -> Result<(), StrictJsonError> {
-        loop {
+        skip: &mut ValueSkip,
+        values_left: &mut u32,
+    ) -> Result<SkipStop, StrictJsonError> {
+        let stop = self.read_values(skip, values_left);
+        if stop.is_err() {
+            for value in skip.open.drain(..).rev() {
+                match value {
+                    OpenValue::Array => {}
+                    OpenValue::Object(mark) => self.keys.exit(mark),
+                }
+            }
+        }
+        stop
+    }
+
+    fn read_values(
+        &mut self,
+        skip: &mut ValueSkip,
+        values_left: &mut u32,
+    ) -> Result<SkipStop, StrictJsonError> {
+        let ValueSkip { open, around } = skip;
+        while *values_left > 0 {
+            *values_left -= 1;
             match self.scanner.byte() {
                 Some(b'[') => {
-                    self.open(around + open.len())?;
+                    self.open(*around + open.len())?;
                     if self.scanner.byte() != Some(b']') {
                         open.push(OpenValue::Array);
                         continue;
@@ -1536,7 +1643,7 @@ impl<'text, 'keys, const USER_VALUE: bool> TextCheck<'text, 'keys, USER_VALUE> {
                     self.scanner.pos += 1;
                 }
                 Some(b'{') => {
-                    self.open(around + open.len())?;
+                    self.open(*around + open.len())?;
                     if self.scanner.byte() != Some(b'}') {
                         let mut mark = self.keys.enter();
                         let first_key = self.key_in_the_tracker(&mut mark);
@@ -1548,12 +1655,12 @@ impl<'text, 'keys, const USER_VALUE: bool> TextCheck<'text, 'keys, USER_VALUE> {
                     self.scanner.pos += 1;
                 }
                 // Neither an array nor an object, so it calls no reader of one.
-                Some(_) | None => self.value(around)?,
+                Some(_) | None => self.value(*around)?,
             }
             // A value has ended. Go on in the one that holds it.
             loop {
                 match open.last_mut() {
-                    None => return Ok(()),
+                    None => return Ok(SkipStop::Ended),
                     Some(OpenValue::Array) => match self.after_item(b']')? {
                         AfterItem::Another => break,
                         AfterItem::Closed => {
@@ -1574,6 +1681,7 @@ impl<'text, 'keys, const USER_VALUE: bool> TextCheck<'text, 'keys, USER_VALUE> {
                 }
             }
         }
+        Ok(SkipStop::Paused)
     }
 
     /// The members of the object at the scanner: each key without its escapes,
@@ -4004,5 +4112,50 @@ mod tests {
             peak <= CHECK_OVERHEAD_BOUND_BYTES,
             "checking 2,000 nested objects peaked at {peak} bytes (bound {CHECK_OVERHEAD_BOUND_BYTES})",
         );
+    }
+
+    /// Skips `text` in stops of `values` values. Gives how often it stopped, or
+    /// the fault. The tracker is empty again in both cases.
+    fn skip_in_stops(text: &str, values: u32) -> Result<usize, StrictJsonError> {
+        let mut scanner = StrictScanner::new(text.as_bytes());
+        let mut keys = KeyTracker::new();
+        let mut skip = ValueSkip::new(0);
+        let mut stops = 0;
+        let answer = loop {
+            let mut values_left = values;
+            match skip.advance(&mut scanner, &mut keys, TextRule::Stored, &mut values_left) {
+                Ok(SkipStop::Paused) => stops += 1,
+                Ok(SkipStop::Ended) => break Ok(stops),
+                Err(fault) => break Err(fault),
+            }
+        };
+        assert!(keys.entries.is_empty() && keys.arena.is_empty());
+        assert!(answer.is_err() || scanner.pos() == text.len());
+        answer
+    }
+
+    #[test]
+    fn a_skip_that_stops_after_each_value_ends_at_the_same_place() {
+        let text = r#"{"a":[1,{"b\n":[]},"t"],"c":{"d":null}}"#;
+
+        // The values: the outer object, the array, 1, the object, the empty array, "t", the last object and null.
+        assert_eq!(skip_in_stops(text, 1), Ok(7));
+        assert_eq!(skip_in_stops(text, u32::MAX), Ok(0));
+    }
+
+    #[test]
+    fn a_skip_that_stops_refuses_the_fault_of_the_whole_text() {
+        for text in [
+            r#"{"a":{"b":1,"b":2}}"#,
+            r#"[[1,]]"#,
+            r#"{"a" 1}"#,
+            "[1 2]",
+            "[1",
+        ] {
+            let whole = check_json_text(text).expect_err("a fault");
+
+            assert_eq!(skip_in_stops(text, 1), Err(whole.clone()), "{text}");
+            assert_eq!(skip_in_stops(text, u32::MAX), Err(whole), "{text}");
+        }
     }
 }

@@ -29,19 +29,19 @@
 )]
 
 use super::{
-    send_failure, CallFacts, Doorbells, ItemTimes, OneStatementRequest, StatementRows,
-    CLOCK_SKEW_MICROS, RING_DOORBELL_STATEMENT,
+    send_failure, CallFacts, ConnectionOfSend, Doorbells, ItemTimes, OneStatementRequest,
+    StatementRows, CLOCK_SKEW_MICROS, RING_DOORBELL_STATEMENT,
 };
 use crate::broker::cluster_value_limit::within_value_limit;
-use crate::broker::core_rows::{checkout_batch, query_on, query_with_follower_on, StatementLog};
+use crate::broker::core_rows::{query_on, query_with_follower_on, StatementLog};
 use crate::broker::doorbells::ROUTE_DOORBELL_PREFIX;
 use crate::broker::enqueue_task::{SendTaskError, SEND_DOORBELL_PAYLOAD};
 use crate::history::enqueue::PreparedTaskSend;
 use crate::history::partitions::range_of_id::range_of_id;
 use chrono::{DateTime, Utc};
 use perennial_core_db::db::{
-    runs_at_read_committed, BoundStatement, CorePool, Followed, FollowerEnd, ParameterBinder,
-    ParameterType, Row, TypedStatement, WorkDeadline,
+    runs_at_read_committed, BoundStatement, Followed, FollowerEnd, ParameterBinder, ParameterType,
+    Row, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::core::defaults::LOCK_NS_CALL;
 use uuid::Uuid;
@@ -331,7 +331,7 @@ impl<'a> ItemValues<'a> {
 ///
 /// Errors: as [`super::send_in_one_statement`].
 pub(super) async fn send_one_item(
-    pool: &CorePool,
+    connection: ConnectionOfSend<'_>,
     log: StatementLog,
     (request, item): (&OneStatementRequest<'_>, &PreparedTaskSend),
     facts: (&CallFacts, bool, ItemTimes),
@@ -351,8 +351,8 @@ pub(super) async fn send_one_item(
         }
     };
     let rows = match doorbells {
-        Doorbells::RungWithTheWrite => send_and_ring(pool, log, &send, item, deadline).await,
-        Doorbells::OwedInTheOutbox => send_alone(pool, log, &send, item, deadline).await,
+        Doorbells::RungWithTheWrite => send_and_ring(connection, log, &send, item, deadline).await,
+        Doorbells::OwedInTheOutbox => send_alone(connection, log, &send, item, deadline).await,
     };
     rows.map(|rows| (statement, rows))
 }
@@ -362,13 +362,13 @@ pub(super) async fn send_one_item(
 ///
 /// Errors: as [`super::send_in_one_statement`].
 async fn send_alone(
-    pool: &CorePool,
+    connection: ConnectionOfSend<'_>,
     log: StatementLog,
     send: &BoundStatement<'_>,
     item: &PreparedTaskSend,
     deadline: WorkDeadline,
 ) -> Result<Vec<Row>, SendTaskError> {
-    let mut connection = checkout_batch(pool, send.statement(), deadline).await?;
+    let mut connection = connection.checked_out(send.statement(), deadline).await?;
     query_on(&mut connection, log, send, deadline)
         .await
         .map_err(|failure| send_failure(failure, std::slice::from_ref(item)))
@@ -384,7 +384,7 @@ async fn send_alone(
 ///
 /// Errors: as [`super::send_in_one_statement`], for the send.
 async fn send_and_ring(
-    pool: &CorePool,
+    connection: ConnectionOfSend<'_>,
     log: StatementLog,
     send: &BoundStatement<'_>,
     item: &PreparedTaskSend,
@@ -396,7 +396,7 @@ async fn send_and_ring(
         .value(&SEND_DOORBELL_PAYLOAD)
         .value(&item.task_run_id)
         .finish();
-    let mut connection = checkout_batch(pool, send.statement(), deadline).await?;
+    let mut connection = connection.checked_out(send.statement(), deadline).await?;
     let Followed { rows, follower } =
         query_with_follower_on(&mut connection, log, send, &ring, deadline)
             .await
@@ -419,9 +419,10 @@ mod plan_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        checkout_batch, StatementLog, WorkDeadline, RING_DOORBELL_OF_ONE_RUN,
-        ROUTE_DOORBELL_PREFIX, SEND_DOORBELL_PAYLOAD,
+        StatementLog, WorkDeadline, RING_DOORBELL_OF_ONE_RUN, ROUTE_DOORBELL_PREFIX,
+        SEND_DOORBELL_PAYLOAD,
     };
+    use crate::broker::core_rows::checkout_batch;
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
     use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use crate::test_support::task_send_fixture::TaskSendFixture;

@@ -15,6 +15,7 @@ use perennial_core::text_forms::{
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::ffi;
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{
     PyBool, PyBytes, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PySet, PyString, PyTuple,
 };
@@ -35,11 +36,13 @@ const STEP_CHECK_MASK: u32 = 3;
 const CORE_MAX_INT_DIGITS: usize = 4300;
 
 /// Read Python's active `sys.get_int_max_str_digits()`, capped at `CORE_MAX_INT_DIGITS`
-/// (4300) even if the process disables or raises Python's own limit.
+/// (4300) even if the process disables or raises Python's own limit. The program can
+/// change the limit at any time, so each value reads it.
 pub(super) fn py_int_max_str_digits(py: Python<'_>) -> usize {
-    let py_limit = py
-        .import("sys")
-        .and_then(|sys| sys.call_method0("get_int_max_str_digits"))
+    static LIMIT_OF_PYTHON: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+    let py_limit = LIMIT_OF_PYTHON
+        .import(py, "sys", "get_int_max_str_digits")
+        .and_then(|limit| limit.call0())
         .and_then(|v| v.extract::<usize>())
         .unwrap_or(CORE_MAX_INT_DIGITS);
     if py_limit == 0 {
@@ -260,10 +263,11 @@ enum DecodeFrame {
     },
     Dataclass {
         node: NodeId,
-        slots: Vec<Option<Py<PyAny>>>,
-        seen: Vec<bool>,
-        cur_field: Option<usize>,
-        cur_field_name: String,
+        /// Where the slots of the record begin in `DecodeState::record_slots`: one for each field.
+        slots_from: usize,
+        /// Where the marks of the record begin in `DecodeState::record_seen`: one for each field.
+        seen_from: usize,
+        current: CurrentMember,
         entry_pos: usize,
         need_comma: bool,
         /// Deferred first non-fatal field error while scanning remaining keys
@@ -273,9 +277,9 @@ enum DecodeFrame {
     TypedDict {
         node: NodeId,
         out: Py<PyDict>,
-        seen: Vec<bool>,
-        cur_field_name: String,
-        cur_py_key: Option<Py<PyString>>,
+        /// As in `Dataclass`.
+        seen_from: usize,
+        current: CurrentMember,
         entry_pos: usize,
         need_comma: bool,
         deferred_err: Option<WalkFailure>,
@@ -283,9 +287,9 @@ enum DecodeFrame {
     Pydantic {
         node: NodeId,
         out: Py<PyDict>,
-        seen: Vec<bool>,
-        cur_field_name: String,
-        cur_py_key: Option<Py<PyString>>,
+        /// As in `Dataclass`.
+        seen_from: usize,
+        current: CurrentMember,
         entry_pos: usize,
         need_comma: bool,
         deferred_err: Option<WalkFailure>,
@@ -301,6 +305,16 @@ enum DecodeFrame {
     },
 }
 
+/// The member of a record whose value its frame reads, or read last. The name of the member
+/// is in the plan, and only the path of a failure reads it.
+#[derive(Debug, Clone, Copy)]
+enum CurrentMember {
+    /// The frame has read no known member.
+    NoneYet,
+    /// The field of the plan node with this index.
+    At(usize),
+}
+
 /// Complete resumable state of a streaming JSON-bytes-to-Python decode.
 struct DecodeState {
     nodes: Arc<Vec<PlanNode>>,
@@ -314,6 +328,11 @@ struct DecodeState {
     pos: usize,
     started: bool,
     frames: Vec<DecodeFrame>,
+    /// The field values of the open dataclass records, the innermost record last. A record
+    /// ends before the record around it goes on, so its slots are always at the end.
+    record_slots: Vec<Option<Py<PyAny>>>,
+    /// Whether the text had each field of the open records, in the same order.
+    record_seen: Vec<bool>,
     scratch: Vec<u8>,
     ops: u32,
 }
@@ -340,6 +359,8 @@ impl DecodeState {
             pos: 0,
             started: false,
             frames: Vec::new(),
+            record_slots: Vec::new(),
+            record_seen: Vec::new(),
             scratch: Vec::new(),
             ops: 0,
         }
@@ -364,6 +385,8 @@ impl DecodeState {
             pos: 0,
             started: false,
             frames: Vec::new(),
+            record_slots: Vec::new(),
+            record_seen: Vec::new(),
             scratch: Vec::new(),
             ops: 0,
         }
@@ -419,17 +442,32 @@ impl DecodeState {
                 | DecodeFrame::TupleVariadic { index, .. }
                 | DecodeFrame::Set { index, .. } => path.push(PathSeg::Index(*index)),
                 DecodeFrame::Dict { entry_pos, .. } => path.push(PathSeg::Entry(*entry_pos)),
-                DecodeFrame::Dataclass { cur_field_name, .. }
-                | DecodeFrame::TypedDict { cur_field_name, .. }
-                | DecodeFrame::Pydantic { cur_field_name, .. } => {
-                    if !cur_field_name.is_empty() {
-                        path.push(PathSeg::Field(cur_field_name.clone()));
+                DecodeFrame::Dataclass { node, current, .. }
+                | DecodeFrame::TypedDict { node, current, .. }
+                | DecodeFrame::Pydantic { node, current, .. } => match current {
+                    CurrentMember::NoneYet => {}
+                    CurrentMember::At(field_idx) => {
+                        let name = self.member_name(*node, *field_idx);
+                        if !name.is_empty() {
+                            path.push(PathSeg::Field(name.to_owned()));
+                        }
                     }
-                }
+                },
                 DecodeFrame::AnyArray { .. } | DecodeFrame::AnyObject { .. } => {}
             }
         }
         path
+    }
+
+    /// The name of the field `field_idx` of the record node `node`.
+    #[cold]
+    fn member_name(&self, node: NodeId, field_idx: usize) -> &str {
+        match &self.nodes[node] {
+            PlanNode::Dataclass(spec) => &spec.fields[field_idx].name,
+            PlanNode::TypedDict(spec) => &spec.fields[field_idx].name,
+            PlanNode::PydanticModel(spec) => &spec.fields[field_idx].name,
+            _ => unreachable!("a record frame has a record node"),
+        }
     }
 
     /// Ensure the JSON text satisfies the core strict JSON read rule before
@@ -577,21 +615,30 @@ impl DecodeState {
                 }
             }
             DecodeFrame::Dataclass {
-                slots, cur_field, ..
-            } => {
-                if let Some(fidx) = cur_field.take() {
-                    slots[fidx] = Some(val);
+                slots_from,
+                current,
+                ..
+            } => match current {
+                CurrentMember::At(field_idx) => {
+                    self.record_slots[*slots_from + *field_idx] = Some(val);
                 }
-            }
+                CurrentMember::NoneYet => unreachable!("a record reads a value after its key"),
+            },
             DecodeFrame::TypedDict {
-                out, cur_py_key, ..
+                node, out, current, ..
             }
             | DecodeFrame::Pydantic {
-                out, cur_py_key, ..
+                node, out, current, ..
             } => {
-                if let Some(key) = cur_py_key.take() {
-                    out.bind(py).set_item(key, val)?;
-                }
+                let CurrentMember::At(field_idx) = *current else {
+                    unreachable!("a record reads a value after its key");
+                };
+                let key = match &self.nodes[*node] {
+                    PlanNode::TypedDict(spec) => &spec.fields[field_idx].py_name,
+                    PlanNode::PydanticModel(spec) => &spec.fields[field_idx].py_name,
+                    _ => unreachable!("a record frame has a record node"),
+                };
+                out.bind(py).set_item(key.bind(py), val)?;
             }
             DecodeFrame::AnyArray { out, .. } => {
                 out.bind(py).append(val)?;
@@ -1069,8 +1116,8 @@ impl DecodeState {
         if is_end {
             let Some(DecodeFrame::Dataclass {
                 node,
-                mut slots,
-                seen,
+                slots_from,
+                seen_from,
                 deferred_err,
                 ..
             }) = self.frames.pop()
@@ -1082,7 +1129,7 @@ impl DecodeState {
             };
             // Check missing required fields first (`unknown > missing > literal > field`).
             for (idx, field) in spec.fields.iter().enumerate() {
-                if field.required && !seen[idx] {
+                if field.required && !self.record_seen[seen_from + idx] {
                     let path = self.current_path();
                     return Err(WalkError::Failure(
                         WalkFailure::decode(FailureKind::MemberMissing {
@@ -1098,7 +1145,7 @@ impl DecodeState {
             }
             // Fill defaults for omitted optional init fields.
             for &fidx in &spec.init_indices {
-                if slots[fidx].is_none() {
+                if self.record_slots[slots_from + fidx].is_none() {
                     let val = match &spec.fields[fidx].default {
                         DefaultKind::Value(v) => v.clone_ref(py),
                         DefaultKind::Factory(f) => f.bind(py).call0()?.unbind(),
@@ -1113,16 +1160,19 @@ impl DecodeState {
                             ));
                         }
                     };
-                    slots[fidx] = Some(val);
+                    self.record_slots[slots_from + fidx] = Some(val);
                 }
             }
-            let obj = construct_dataclass(py, helpers, spec, &slots).map_err(|e| match e {
+            let slots = &self.record_slots[slots_from..];
+            let obj = construct_dataclass(py, helpers, spec, slots).map_err(|e| match e {
                 WalkError::Failure(f) => {
                     let path = self.current_path();
                     WalkError::Failure(f.with_path(&path))
                 }
                 WalkError::Py(e) => WalkError::Py(e),
             })?;
+            self.record_slots.truncate(slots_from);
+            self.record_seen.truncate(seen_from);
             return Ok(FrameStep::Finished(obj));
         }
 
@@ -1153,26 +1203,24 @@ impl DecodeState {
         let field = &spec.fields[field_idx];
         let field_node = field.node;
         let field_init = field.init;
-        let field_name = field.name.clone();
         let is_literal_field = spec.literal_fields.iter().any(|&(idx, _)| idx == field_idx);
 
         if let Some(DecodeFrame::Dataclass {
-            seen,
-            cur_field,
-            cur_field_name,
+            seen_from,
+            current,
             entry_pos: ep,
             ..
         }) = self.frames.last_mut()
         {
-            if seen[field_idx] {
+            let seen = &mut self.record_seen[*seen_from + field_idx];
+            if *seen {
                 return Err(scan_to_walk(ScanError::new(format!(
                     "JSON object repeats the key at byte {key_pos}"
                 ))));
             }
-            seen[field_idx] = true;
+            *seen = true;
             *ep += 1;
-            *cur_field = if field_init { Some(field_idx) } else { None };
-            *cur_field_name = field_name.clone();
+            *current = CurrentMember::At(field_idx);
         }
 
         if has_deferred {
@@ -1217,12 +1265,8 @@ impl DecodeState {
         if let Some(res) = self.try_decode_inline(py, helpers, scanner, field_node) {
             match res {
                 Ok(val) => {
-                    if let Some(DecodeFrame::Dataclass {
-                        slots, cur_field, ..
-                    }) = self.frames.last_mut()
-                    {
-                        slots[field_idx] = Some(val);
-                        *cur_field = None;
+                    if let Some(DecodeFrame::Dataclass { slots_from, .. }) = self.frames.last() {
+                        self.record_slots[*slots_from + field_idx] = Some(val);
                     }
                     // Continue directly to the next field in the same dataclass!
                     return self.step_dataclass_frame(py, helpers, scanner);
@@ -1291,7 +1335,7 @@ impl DecodeState {
             let Some(DecodeFrame::TypedDict {
                 node,
                 out,
-                seen,
+                seen_from,
                 deferred_err,
                 ..
             }) = self.frames.pop()
@@ -1302,7 +1346,7 @@ impl DecodeState {
                 unreachable!("expected TypedDict node");
             };
             for (idx, field) in spec.fields.iter().enumerate() {
-                if field.required && !seen[idx] {
+                if field.required && !self.record_seen[seen_from + idx] {
                     let path = self.current_path();
                     return Err(WalkError::Failure(
                         WalkFailure::decode(FailureKind::MemberMissing {
@@ -1316,6 +1360,7 @@ impl DecodeState {
             if let Some(err) = deferred_err {
                 return Err(WalkError::Failure(err));
             }
+            self.record_seen.truncate(seen_from);
             return Ok(FrameStep::Finished(out.into_any()));
         }
 
@@ -1343,27 +1388,24 @@ impl DecodeState {
 
         let field = &spec.fields[field_idx];
         let field_node = field.node;
-        let py_key = field.py_name.clone_ref(py);
-        let field_name = field.name.clone();
         let is_literal_field = spec.literal_fields.iter().any(|&(idx, _)| idx == field_idx);
 
         if let Some(DecodeFrame::TypedDict {
-            seen,
-            cur_field_name,
-            cur_py_key,
+            seen_from,
+            current,
             entry_pos: ep,
             ..
         }) = self.frames.last_mut()
         {
-            if seen[field_idx] {
+            let seen = &mut self.record_seen[*seen_from + field_idx];
+            if *seen {
                 return Err(scan_to_walk(ScanError::new(format!(
                     "JSON object repeats the key at byte {key_pos}"
                 ))));
             }
-            seen[field_idx] = true;
+            *seen = true;
             *ep += 1;
-            *cur_field_name = field_name;
-            *cur_py_key = Some(py_key.clone_ref(py));
+            *current = CurrentMember::At(field_idx);
         }
 
         if has_deferred {
@@ -1376,13 +1418,8 @@ impl DecodeState {
         if let Some(res) = self.try_decode_inline(py, helpers, scanner, field_node) {
             match res {
                 Ok(val) => {
-                    if let Some(DecodeFrame::TypedDict {
-                        out, cur_py_key, ..
-                    }) = self.frames.last_mut()
-                    {
-                        out.bind(py).set_item(py_key, val)?;
-                        *cur_py_key = None;
-                    }
+                    // The current member is this field, so its value goes the way of a child value.
+                    self.deliver_value(py, val)?;
                     return self.step_typed_dict_frame(py, helpers, scanner);
                 }
                 Err(WalkError::Failure(fail)) => {
@@ -1446,6 +1483,7 @@ impl DecodeState {
             let Some(DecodeFrame::Pydantic {
                 node,
                 out,
+                seen_from,
                 deferred_err,
                 ..
             }) = self.frames.pop()
@@ -1455,6 +1493,7 @@ impl DecodeState {
             if let Some(err) = deferred_err {
                 return Err(WalkError::Failure(err));
             }
+            self.record_seen.truncate(seen_from);
             let PlanNode::PydanticModel(spec) = &self.nodes[node] else {
                 unreachable!("expected PydanticModel node");
             };
@@ -1502,27 +1541,24 @@ impl DecodeState {
 
         let field = &spec.fields[field_idx];
         let field_node = field.node;
-        let py_key = field.py_name.clone_ref(py);
-        let field_name = field.name.clone();
         let is_literal_field = spec.literal_fields.iter().any(|&(idx, _)| idx == field_idx);
 
         if let Some(DecodeFrame::Pydantic {
-            seen,
-            cur_field_name,
-            cur_py_key,
+            seen_from,
+            current,
             entry_pos: ep,
             ..
         }) = self.frames.last_mut()
         {
-            if seen[field_idx] {
+            let seen = &mut self.record_seen[*seen_from + field_idx];
+            if *seen {
                 return Err(scan_to_walk(ScanError::new(format!(
                     "JSON object repeats the key at byte {key_pos}"
                 ))));
             }
-            seen[field_idx] = true;
+            *seen = true;
             *ep += 1;
-            *cur_field_name = field_name;
-            *cur_py_key = Some(py_key.clone_ref(py));
+            *current = CurrentMember::At(field_idx);
         }
 
         if has_deferred {
@@ -1535,13 +1571,8 @@ impl DecodeState {
         if let Some(res) = self.try_decode_inline(py, helpers, scanner, field_node) {
             match res {
                 Ok(val) => {
-                    if let Some(DecodeFrame::Pydantic {
-                        out, cur_py_key, ..
-                    }) = self.frames.last_mut()
-                    {
-                        out.bind(py).set_item(py_key, val)?;
-                        *cur_py_key = None;
-                    }
+                    // The current member is this field, so its value goes the way of a child value.
+                    self.deliver_value(py, val)?;
                     return self.step_pydantic_frame(py, helpers, scanner);
                 }
                 Err(WalkError::Failure(fail)) => {
@@ -1875,14 +1906,15 @@ impl DecodeState {
                 self.check_depth()?;
                 scanner.set_pos(scanner.pos() + 1);
                 let n = spec.fields.len();
-                let mut slots = Vec::with_capacity(n);
-                slots.resize_with(n, || None);
+                let slots_from = self.record_slots.len();
+                self.record_slots.resize_with(slots_from + n, || None);
+                let seen_from = self.record_seen.len();
+                self.record_seen.resize(seen_from + n, false);
                 self.frames.push(DecodeFrame::Dataclass {
                     node: node_id,
-                    slots,
-                    seen: vec![false; n],
-                    cur_field: None,
-                    cur_field_name: String::new(),
+                    slots_from,
+                    seen_from,
+                    current: CurrentMember::NoneYet,
                     entry_pos: 0,
                     need_comma: false,
                     deferred_err: None,
@@ -1903,13 +1935,14 @@ impl DecodeState {
                 }
                 self.check_depth()?;
                 scanner.set_pos(scanner.pos() + 1);
-                let n = spec.fields.len();
+                let seen_from = self.record_seen.len();
+                self.record_seen
+                    .resize(seen_from + spec.fields.len(), false);
                 self.frames.push(DecodeFrame::TypedDict {
                     node: node_id,
                     out: PyDict::new(py).unbind(),
-                    seen: vec![false; n],
-                    cur_field_name: String::new(),
-                    cur_py_key: None,
+                    seen_from,
+                    current: CurrentMember::NoneYet,
                     entry_pos: 0,
                     need_comma: false,
                     deferred_err: None,
@@ -1937,13 +1970,14 @@ impl DecodeState {
                 }
                 self.check_depth()?;
                 scanner.set_pos(scanner.pos() + 1);
-                let n = spec.fields.len();
+                let seen_from = self.record_seen.len();
+                self.record_seen
+                    .resize(seen_from + spec.fields.len(), false);
                 self.frames.push(DecodeFrame::Pydantic {
                     node: node_id,
                     out: PyDict::new(py).unbind(),
-                    seen: vec![false; n],
-                    cur_field_name: String::new(),
-                    cur_py_key: None,
+                    seen_from,
+                    current: CurrentMember::NoneYet,
                     entry_pos: 0,
                     need_comma: false,
                     deferred_err: None,
@@ -2489,7 +2523,7 @@ fn decode_uuid(
     let s = scanner.scan_str(scratch).map_err(scan_to_walk)?;
     // Fast path: standard 36-char hyphenated or 32-char hex UUID parsed in Rust.
     if let Ok(parsed) = uuid::Uuid::try_parse(&s) {
-        return Ok(parsed.into_pyobject(py)?.into_any().unbind());
+        return Ok(helpers.uuid_build.uuid(py, &helpers.py_uuid, parsed)?);
     }
     // Cold fallback: Python accepts URN / braced forms; refuse with exact ValueRefused.
     match helpers.py_uuid.bind(py).call1((s.as_ref(),)) {
@@ -2502,6 +2536,38 @@ fn decode_uuid(
         )),
         Err(err) => Err(WalkError::Py(err)),
     }
+}
+
+/// Whether `text` has the form `YYYY-MM-DDTHH:MM:SS`, then at most six digits of a fraction, then
+/// `Z` or `+HH:MM` or `-HH:MM`. RFC 3339 and `datetime.fromisoformat` read this form alike. It checks
+/// no range. Pure.
+fn is_common_datetime_form(text: &str) -> bool {
+    const SECONDS_END: usize = 19;
+    let bytes = text.as_bytes();
+    let Some((date_and_time, rest)) = bytes.split_at_checked(SECONDS_END) else {
+        return false;
+    };
+    let has_form = |part: &[u8], form: &[u8]| {
+        part.len() == form.len()
+            && part.iter().zip(form).all(|(byte, sign)| match sign {
+                b'0' => byte.is_ascii_digit(),
+                _ => byte == sign,
+            })
+    };
+    if !has_form(date_and_time, b"0000-00-00T00:00:00") {
+        return false;
+    }
+    let offset = match rest.split_first() {
+        Some((b'.', fraction)) => {
+            let digits = fraction.iter().take_while(|b| b.is_ascii_digit()).count();
+            if !(1..=6).contains(&digits) {
+                return false;
+            }
+            &fraction[digits..]
+        }
+        Some(_) | None => rest,
+    };
+    offset == b"Z" || has_form(offset, b"+00:00") || has_form(offset, b"-00:00")
 }
 
 fn decode_datetime(
@@ -2520,7 +2586,15 @@ fn decode_datetime(
         )));
     }
     let s = scanner.scan_str(scratch).map_err(scan_to_walk)?;
-    // Fast path: standard RFC 3339 timezone-aware timestamp parsed directly in Rust!
+    // Fast path: `datetime.fromisoformat` is C code, and it refuses a field out of its range.
+    if is_common_datetime_form(&s) {
+        match helpers.fn_datetime_fromisoformat.bind(py).call1((&*s,)) {
+            Ok(obj) => return Ok(obj.unbind()),
+            Err(err) if err.is_instance_of::<PyValueError>(py) => {}
+            Err(err) => return Err(WalkError::Py(err)),
+        }
+    }
+    // The other RFC 3339 forms: a small `t` or `z`, a space, a longer fraction, a leap second.
     if let Ok(dt) = DateTime::<FixedOffset>::parse_from_rfc3339(&s) {
         // Guard against year 0 or >9999 (Python datetime supports 1..=9999) and
         // sub-microsecond nanoseconds (Python truncates/refuses via fromisoformat).
@@ -2738,10 +2812,16 @@ fn decode_decimal(
             return Err(WalkError::Py(err));
         }
     };
-    let is_finite: bool = dec
-        .call_method0(helpers.attr_is_finite.bind(py))?
-        .extract()?;
-    if !is_finite {
+    // Every text of a value that is not finite has one of these letters (`Infinity`, `inf`, `NaN`, `sNaN`),
+    // and no text of a finite one has any.
+    let can_be_not_finite = text_cow
+        .bytes()
+        .any(|byte| matches!(byte, b'i' | b'I' | b'n' | b'N'));
+    if can_be_not_finite
+        && !dec
+            .call_method0(helpers.attr_is_finite.bind(py))?
+            .extract::<bool>()?
+    {
         return Err(WalkError::Failure(WalkFailure::decode(
             FailureKind::ValueRefused {
                 target: "Decimal".to_owned(),
@@ -4066,3 +4146,6 @@ fn decode_py_value_node(
         max_int_digits,
     )
 }
+
+#[cfg(all(test, not(target_env = "musl")))]
+mod allocation_tests;

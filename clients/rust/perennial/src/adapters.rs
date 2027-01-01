@@ -8,21 +8,23 @@ use uuid::Uuid;
 use crate::caller_adapter::{
     format_pg_array_text_elem, pg_bytea_array_text, pg_bytea_text, server_error_text,
 };
-use crate::client::{CallerConnection, CallerStatementError};
+use crate::client::{CallerConnection, CallerStatementError, DriverFailureCause, SqlState};
 
 fn pg_err(err: tokio_postgres::Error) -> CallerStatementError {
-    let sqlstate = err.code().map(|c| c.code().to_owned()).unwrap_or_else(|| {
-        if err.is_closed() {
-            "08006".to_owned()
-        } else {
-            String::new()
-        }
-    });
+    let answered = err
+        .code()
+        .and_then(|code| SqlState::parse(code.code()).ok());
+    let cause = match answered {
+        Some(sqlstate) => DriverFailureCause::RefusedByDatabase { sqlstate },
+        // The driver gives each error of its socket to the task of the connection, and this one to the statement.
+        None if err.is_closed() => DriverFailureCause::ConnectionLost,
+        None => DriverFailureCause::DriverFailed,
+    };
     let message = match err.as_db_error() {
         Some(server) => server_error_text(server.message(), server.detail(), server.hint()),
         None => err.to_string(),
     };
-    CallerStatementError { sqlstate, message }
+    CallerStatementError { cause, message }
 }
 
 /// A parameter as its PostgreSQL text. The server reads the text by the type that the statement gives the parameter.

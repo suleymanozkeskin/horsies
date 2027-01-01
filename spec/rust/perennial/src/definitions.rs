@@ -332,7 +332,6 @@ pub const PROCESS_LOSS_CODES: &[BuiltInCode] = &[
     BuiltInCode::AttemptLostWithSharedChildProcess,
     BuiltInCode::AttemptLostWhenReusedChildProcessDied,
     BuiltInCode::AttemptLostWithWorker,
-    BuiltInCode::AttemptLostNotHeldByWorker,
     BuiltInCode::AttemptLostAtWorkerShutdown,
     BuiltInCode::AttemptLostSeatLeaseExpired,
     BuiltInCode::AttemptLostSeatDefect,

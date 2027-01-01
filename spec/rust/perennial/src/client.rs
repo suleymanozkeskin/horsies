@@ -916,19 +916,79 @@ pub fn check(definitions: &Definitions) -> Result<CheckPassed, InvalidConfig> {
 // Caller transactions
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// A failed statement on the caller's connection, as its driver adapter reports it (a lost connection: SQLSTATE 08).
-#[derive(Debug, Clone)]
+/// A statement that failed on the caller's connection, as its driver adapter reports it. `cause` says what is known of
+/// the server, and Perennial decides by it whether the call can run again.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallerStatementError {
-    pub sqlstate: String,
+    pub cause: DriverFailureCause,
+    /// The text of the server or of the driver.
     pub message: String,
 }
+
+/// What the driver knows of a statement that failed on the caller's connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriverFailureCause {
+    /// The database refused the statement. The transaction can only roll back.
+    RefusedByDatabase {
+        /// The SQLSTATE that the database gave.
+        sqlstate: SqlState,
+    },
+    /// The connection is lost: nothing of its transaction commits. The call answers the cause
+    /// `DATABASE_CONNECTION_LOST`.
+    ConnectionLost,
+    /// The driver failed with no answer of the database, and its connection is not known to be lost: a parameter that it
+    /// cannot encode, a cell that it cannot read. The transaction can still be open. The call answers the cause
+    /// `CALLER_DRIVER_FAILED`.
+    DriverFailed,
+}
+
+/// A SQLSTATE of PostgreSQL: five ASCII digits or uppercase letters, such as `23505`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SqlState {
+    _private: (),
+}
+
+impl SqlState {
+    /// The SQLSTATE that `text` is.
+    pub fn parse(_text: &str) -> Result<SqlState, SqlStateRefused> {
+        unimplemented!("API design crate")
+    }
+
+    /// The five characters.
+    pub fn as_str(&self) -> &str {
+        unimplemented!("API design crate")
+    }
+}
+
+impl std::fmt::Display for SqlState {
+    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        unimplemented!("API design crate")
+    }
+}
+
+/// Why a text is no [`SqlState`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqlStateRefused {
+    /// The text is not five bytes long.
+    WrongLength { given_bytes: usize },
+    /// The byte at `position` (from 0) is not an ASCII digit or an uppercase letter.
+    InvalidByte { position: usize },
+}
+
+impl std::fmt::Display for SqlStateRefused {
+    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        unimplemented!("API design crate")
+    }
+}
+
+impl std::error::Error for SqlStateRefused {}
 
 /// The caller's own async driver connection, in an open transaction. Parameters use PostgreSQL `$1, $2, ...`.
 ///
 /// The server reads each parameter text by the type that the statement gives it. It refuses a text that does not fit the
 /// type with its SQLSTATE (`22P02` for a text that is no number), and the transaction is then aborted: it can only roll back. The
-/// adapter for `sqlx` reads the text before it sends the statement: its refusal has an empty SQLSTATE, and the
-/// transaction goes on. A call of Perennial on the connection that meets a refusal with an empty SQLSTATE answers
+/// adapter for `sqlx` reads the text before it sends the statement: its failure is [`DriverFailureCause::DriverFailed`],
+/// and the transaction goes on. A call of Perennial on the connection that meets such a failure answers
 /// `CALLER_DRIVER_FAILED`, and the transaction can only roll back.
 pub trait CallerConnection: Send {
     /// Executes a statement and answers the number of rows affected.

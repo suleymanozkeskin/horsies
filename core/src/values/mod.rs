@@ -12,8 +12,9 @@
 )]
 
 pub use perennial_core_model::core::codec::type_plan::{
-    CheckFailure, CheckFailureCode, CheckMode, CheckOk, CompiledTypePlan, HazardPathSeg, IntRange,
-    JsonParseHazard, JsonParseHazardKind, LiteralToken, NodeId, OpaqueIdKind, RecordFieldDesc,
+    ByteCheckStepper, CheckFailure, CheckFailureCode, CheckMode, CheckOk, CompiledTypePlan,
+    HazardPathSeg, IntRange, JsonParseHazard, JsonParseHazardKind, LiteralToken, NodeId,
+    OpaqueIdKind, PackedCheckOk, PackedCheckStep, ParseRanges, RecordFieldDesc,
     RecordUnionMemberDesc, TypeNodeDesc, TypePlanDesc, TypePlanError, UnionLiteralFieldDesc,
     UnionMemberDesc,
 };

@@ -29,6 +29,7 @@ use super::due_waits::{start_signal_wait_in, start_sleep_in};
 use super::limit_prelock::limit_key_of_node;
 use super::root_dispatch::{
     arrive_pending_roots_in, prepare_child_root_in, prepare_task_root_in, write_root_starts_in,
+    PendingRootStarts,
 };
 use super::run_steps::{CHILD_STEP, STEP_SUCCEEDED, TASK_STEP};
 use super::slice::{SliceContext, SliceState, RUN_ACTIVE};
@@ -118,12 +119,14 @@ impl StartPhase {
         }
     }
 
-    /// Whether the slice starts one more node. A slice that refused a node, or
-    /// that has no room, starts none until it ends. Reads the monotonic clock.
-    fn starts_one_more(&mut self) -> bool {
+    /// Whether the slice starts one more node, beside the `pending` starts of the pass. A
+    /// slice that refused a node, or that has no room, starts none until it ends; the next
+    /// wake-up, due at once, goes on. Reads the monotonic clock.
+    fn starts_one_more(&mut self, pending: &PendingRootStarts) -> bool {
         match self.more {
             MoreStarts::Possible => {
-                let has_room = self.room.admits(SlicePiece::with_statements(0));
+                let has_room = pending.takes_one_more_input()
+                    && self.room.admits(SlicePiece::with_statements(0));
                 if !has_room {
                     self.more = MoreStarts::NoRoom;
                 }
@@ -182,7 +185,7 @@ pub(super) async fn start_ready_nodes_in(
         return Ok(LeafAnswer::LeafGone);
     };
     for (place, step_seq) in nodes.iter().copied().enumerate() {
-        if !phase.starts_one_more() {
+        if !phase.starts_one_more(&state.starts) {
             break;
         }
         Box::pin(read_static_input_in(tx, ctx, state, &nodes[place..])).await?;

@@ -168,6 +168,8 @@ export function serveSeatWorker(options: SeatWorkerOptions): Promise<never> {
   let current: WorkerJob | undefined;
   let nextWireId = 1;
 
+  // A message to the main thread is copied, never transferred: its bytes can be those that the engine keeps for a later
+  // call (the stored input of an end hook, the stored retry of a step), and a transfer would empty them.
   const send = (message: SeatToMain): void => {
     port.postMessage(message);
   };

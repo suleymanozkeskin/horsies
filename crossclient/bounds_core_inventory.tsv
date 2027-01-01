@@ -18,6 +18,7 @@ clients/python/bridge/src/encode/plan.rs	KIND_STR	u8	1 << 4	no
 clients/python/bridge/src/encode/text.rs	B64_ENC	&[u8; 64]	b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"	no
 clients/python/bridge/src/encode/text.rs	HEX	&[u8; 16]	b"0123456789abcdef"	no
 clients/python/bridge/src/encode/walk_decode.rs	CORE_MAX_INT_DIGITS	usize	4300	no
+clients/python/bridge/src/encode/walk_decode.rs	SECONDS_END	usize	19	no
 clients/python/bridge/src/encode/walk_decode.rs	STEP_CHECK_MASK	u32	3	no
 clients/python/bridge/src/encode/walk_encode.rs	CORE_MAX_INT_DIGITS	usize	4300	no
 clients/python/bridge/src/encode/walk_encode.rs	STEP_CHECK_MASK	u32	3	no
@@ -107,6 +108,7 @@ clients/typescript/bridge/src/process_core/panic_rule.rs	ABORT_LOG_DRAIN_BOUND	D
 clients/typescript/bridge/src/process_core/runtime.rs	RUNTIME_MAX_BLOCKING_THREADS	NonZeroUsize	match NonZeroUsize::new(16) {	yes
 clients/typescript/bridge/src/process_core/runtime.rs	RUNTIME_WORKER_THREADS	NonZeroUsize	match NonZeroUsize::new(2) {	no
 clients/typescript/bridge/src/run_work.rs	NEXT_RUN_TOKEN	AtomicU64	AtomicU64::new(1)	no
+clients/typescript/bridge/src/type_plan.rs	DEFAULT_STEP_BUDGET_US	u32	5_000	no
 clients/typescript/bridge/src/values/boundary.rs	I64_RULE	&str	"an integer from -9223372036854775808 to 9223372036854775807"	no
 clients/typescript/bridge/src/values/boundary.rs	U64_RULE	&str	"an integer from 0 to 18446744073709551615"	no
 core/db/src/db/claim_of_call.rs	CLAIM_OF_CALL_LOCKED_SQLSTATE	&str	"22H04"	no
@@ -272,7 +274,19 @@ core/model/src/core/codec/strict_read.rs	MAX_INT_DIGITS	usize	4300	yes
 core/model/src/core/codec/strict_read.rs	MAX_JSON_DEPTH	usize	300	yes
 core/model/src/core/codec/strict_read.rs	STREAM_READ_BYTES	usize	64 * 1024	no
 core/model/src/core/codec/strict_read.rs	TAG_ROTATION	u32	17	no
+core/model/src/core/codec/type_plan/check.rs	FIRST_INSTANT_MICROS	i64	-62_135_596_800_000_000	no
 core/model/src/core/codec/type_plan/check.rs	JS_MAX_SAFE_INT	i64	9_007_199_254_740_991	no
+core/model/src/core/codec/type_plan/check.rs	LAST_INSTANT_MICROS	i64	253_402_300_799_999_999	no
+core/model/src/core/codec/type_plan/check.rs	MICROS_PER_DAY	i64	86_400_000_000	no
+core/model/src/core/codec/type_plan/check.rs	MICROS_PER_SECOND	i64	1_000_000	no
+core/model/src/core/codec/type_plan/check.rs	PACKED_SEG_INDEX	u8	0	no
+core/model/src/core/codec/type_plan/check.rs	PACKED_SEG_KEY	u8	1	no
+core/model/src/core/codec/type_plan/check.rs	PACKED_TAG_BIG_INT	u8	0	no
+core/model/src/core/codec/type_plan/check.rs	PACKED_TAG_INDEX_KEY_ORDER	u8	1	no
+core/model/src/core/codec/type_plan/check.rs	PACKED_TAG_INTEGRAL_FLOAT	u8	2	no
+core/model/src/core/codec/type_plan/check.rs	PACKED_TAG_NEGATIVE_ZERO_INT	u8	3	no
+core/model/src/core/codec/type_plan/check.rs	STEP_OPS_MASK	u32	1023	no
+core/model/src/core/codec/type_plan/check.rs	UTF8_STEP_CHUNK_BYTES	usize	4 * 1024 * 1024	no
 core/model/src/core/codec/type_plan/mod.rs	KIND_ARRAY	u8	1 << 5	no
 core/model/src/core/codec/type_plan/mod.rs	KIND_BOOL	u8	1 << 1	no
 core/model/src/core/codec/type_plan/mod.rs	KIND_FLOAT	u8	1 << 3	no
@@ -280,6 +294,13 @@ core/model/src/core/codec/type_plan/mod.rs	KIND_INT	u8	1 << 2	no
 core/model/src/core/codec/type_plan/mod.rs	KIND_NULL	u8	1 << 0	no
 core/model/src/core/codec/type_plan/mod.rs	KIND_OBJECT	u8	1 << 6	no
 core/model/src/core/codec/type_plan/mod.rs	KIND_STR	u8	1 << 4	no
+core/model/src/core/codec/type_plan/parse_ranges.rs	FILLED_PART_OF_RANGE	usize	2	no
+core/model/src/core/codec/type_plan/parse_ranges.rs	OPEN_ARRAY	u32	0	no
+core/model/src/core/codec/type_plan/parse_ranges.rs	OPEN_OBJECT_AT_MEMBER	u32	1	no
+core/model/src/core/codec/type_plan/parse_ranges.rs	OPEN_OBJECT_BETWEEN_MEMBERS	u32	2	no
+core/model/src/core/codec/type_plan/parse_ranges.rs	SPLIT_AROUND_STRING	u32	1	no
+core/model/src/core/codec/type_plan/parse_ranges.rs	SPLIT_AT_COMMA	u32	0	no
+core/model/src/core/codec/type_plan/parse_ranges.rs	STRING_PART_OF_RANGE	usize	4	no
 core/model/src/core/codec/user_value.rs	MAX_ENGINE_LEVELS	usize	16	no
 core/model/src/core/codec/user_value.rs	MAX_VALUE_JSON_DEPTH	usize	200	yes
 core/model/src/core/config/app_databases.rs	APP_DATABASE_NAME_MAX_BYTES	usize	63	no
@@ -534,6 +555,7 @@ core/model/src/core/id_texts/envelope.rs	ENVELOPE_HEADER_LEN	usize	2; // version
 core/model/src/core/id_texts/envelope.rs	OUTCOME_UNKNOWN_FORMAT_VERSION	u8	4	no
 core/model/src/core/id_texts/envelope.rs	PREFIX_LEN	usize	3	no
 core/model/src/core/id_texts/envelope.rs	RUN_ID_LEN	usize	16	no
+core/model/src/core/id_texts/envelope.rs	SHORTEST_BODY	usize	b64url_encoded_len(ENVELOPE_HEADER_LEN + CHECKSUM_LEN)	no
 core/model/src/core/id_texts/envelope.rs	TEXT_FORM_FORMAT_VERSION	u8	1	no
 core/model/src/core/id_texts/feed_position.rs	FEED_POSITION_PAYLOAD_BYTES	usize	11	no
 core/model/src/core/id_texts/feed_position.rs	FEED_POSITION_TAG_END_OF_GROUP	u8	2	no
@@ -908,6 +930,8 @@ core/store/src/broker/send_in_one_statement.rs	EXACT_MICROS_MAXIMUM	i64	1 << 53	
 core/store/src/broker/send_in_one_statement/by_function.rs	ORIGIN_SEND	i16	1	no
 core/store/src/broker/send_in_one_statement/by_function.rs	ORIGIN_SENT_BY_DURABLE_RUN	i16	7	no
 core/store/src/broker/send_in_one_statement/by_function.rs	ORIGIN_SENT_BY_TASK_RUN	i16	8	no
+core/store/src/broker/send_in_one_statement/group.rs	GROUP_BYTES_MAXIMUM	u64	PAYLOAD_LIMIT.size_bytes() / 2	no
+core/store/src/broker/send_in_one_statement/group.rs	GROUP_SENDS_MAXIMUM	usize	32	no
 core/store/src/broker/send_in_one_statement/one_item.rs	ONE_ITEM_PARAMETERS	&[ParameterType]	KEYED_ITEM_PARAMETERS.split_at(27).0	no
 core/store/src/broker/step_value_home.rs	STEP_VALUE_SIZE_COLUMNS	&str	"coalesce(octet_length(s.envelope), 0) \	no
 core/store/src/broker/task_waits.rs	DEFAULT_TASK_WAIT_REPOLL_SLICE	Duration	Duration::from_secs(1)	no

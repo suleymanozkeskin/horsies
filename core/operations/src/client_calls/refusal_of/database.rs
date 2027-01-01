@@ -48,9 +48,13 @@ enum Reach<'a> {
     /// The statement was never sent or the server refused it: nothing was
     /// written, and the SQLSTATE (if the server gave one) says why.
     NothingWritten(Option<&'a str>),
-    /// The statement was sent and its reply is lost or ended the session: it
-    /// may have committed.
-    MayHaveWritten(Option<&'a str>),
+    /// The statement was sent and its answer is not known, for the reason
+    /// `why`: it may have committed. The SQLSTATE is the one with which the
+    /// server ended the session.
+    MayHaveWritten {
+        sqlstate: Option<&'a str>,
+        why: WhyUnknown,
+    },
 }
 
 /// The detail of a call that an attempt made after it lost its claim.
@@ -72,15 +76,20 @@ pub fn database_failure(failure: &StatementFailure, site: &CallSite) -> Failure 
             &detail,
         ),
         StatementFailure::OutcomeUnknown { cause, .. } => {
-            let sqlstate = match cause {
-                UnknownOutcomeCause::SessionTerminated(error) => Some(error.code().code()),
+            let (sqlstate, why) = match cause {
+                UnknownOutcomeCause::SessionTerminated(error) => {
+                    (Some(error.code().code()), WhyUnknown::ReplyLost)
+                }
                 UnknownOutcomeCause::ConnectionLost(_)
                 | UnknownOutcomeCause::DriverFailed(_)
                 | UnknownOutcomeCause::NoReplyWithinBound { .. }
                 | UnknownOutcomeCause::CommitNotAnswered { .. }
-                | UnknownOutcomeCause::ReplicationWaitCancelled => None,
+                | UnknownOutcomeCause::ReplicationWaitCancelled => (None, WhyUnknown::ReplyLost),
+                UnknownOutcomeCause::WorkEndedWithNoAnswer => {
+                    (None, WhyUnknown::WorkEndedWithNoAnswer)
+                }
             };
-            classified(Reach::MayHaveWritten(sqlstate), site, &detail)
+            classified(Reach::MayHaveWritten { sqlstate, why }, site, &detail)
         }
     }
 }
@@ -270,17 +279,17 @@ const TRANSACTION_RESOLUTION_UNKNOWN: &str = "08007";
 /// The failure of a classified SQLSTATE at `site`.
 fn classified(reach: Reach<'_>, site: &CallSite, detail: &str) -> Failure {
     let (sqlstate, may_have_written) = match reach {
-        Reach::NothingWritten(sqlstate) => (sqlstate, false),
-        Reach::MayHaveWritten(sqlstate) => (sqlstate, true),
+        Reach::NothingWritten(sqlstate) => (sqlstate, None),
+        Reach::MayHaveWritten { sqlstate, why } => (sqlstate, Some(why)),
     };
     match (site.access, may_have_written) {
         // A write whose reply is lost or whose session ended may have
         // committed: every SQLSTATE answers `OutcomeUnknown`, because a
         // caller told "transient" may repeat an unkeyed write. The SQLSTATE
         // stays in `detail`.
-        (StatementAccess::Writes, true) => return outcome_unknown(site, detail),
+        (StatementAccess::Writes, Some(why)) => return outcome_unknown(site, why, detail),
         (StatementAccess::ReadOnly | StatementAccess::CallerTransaction, _)
-        | (StatementAccess::Writes, false) => {}
+        | (StatementAccess::Writes, None) => {}
     }
     // A statement of the caller's transaction that meets an aborted
     // transaction: the caller's own statement or an earlier call aborted it.
@@ -304,7 +313,9 @@ fn classified(reach: Reach<'_>, site: &CallSite, detail: &str) -> Failure {
     match classify_transient_or_deploy(sqlstate, is_read_only) {
         SqlStateClassification::Transient(code) => transient(code, site, detail),
         SqlStateClassification::Deploy(code) => deploy(code, site, detail),
-        SqlStateClassification::OutcomeUnknown => outcome_unknown(site, detail),
+        SqlStateClassification::OutcomeUnknown => {
+            outcome_unknown(site, WhyUnknown::ReplyLost, detail)
+        }
         SqlStateClassification::Unrecognized => unrecognized(sqlstate),
     }
 }
@@ -343,12 +354,15 @@ fn deploy(code: DeployCode, site: &CallSite, detail: &str) -> Failure {
     Failure::refused(kind, detail)
 }
 
-/// The refusal of a write whose reply is lost, by how the call is repaired.
-fn outcome_unknown(site: &CallSite, detail: &str) -> Failure {
+/// The refusal of a write whose outcome is unknown for the reason `why`, by how the call is
+/// repaired. The class of a call that a repeat repairs holds the reason. The two other classes of
+/// a write hold none: no call of theirs is a send, and only a send can end with
+/// [`WhyUnknown::WorkEndedWithNoAnswer`].
+fn outcome_unknown(site: &CallSite, why: WhyUnknown, detail: &str) -> Failure {
     match &site.lost_reply {
         LostReplyRepair::Repeat(record) => Failure::refused(
             RefusalKind::OutcomeUnknown {
-                why: WhyUnknown::ReplyLost,
+                why,
                 lost_call: record.clone(),
             },
             detail,

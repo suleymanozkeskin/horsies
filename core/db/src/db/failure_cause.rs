@@ -186,14 +186,16 @@ impl UnknownOutcomeCause {
     /// The cause of a statement whose reply was lost. A session that the
     /// server ended carries the server's error. A success reply after the
     /// replication-wait warning counts as no answer: the commit is not
-    /// confirmed. Pure.
+    /// confirmed. So does work of the core that ended before it gave the
+    /// answer. Pure.
     pub fn failure_cause(&self) -> FailureCause {
         match self {
             UnknownOutcomeCause::ConnectionLost(_)
             | UnknownOutcomeCause::DriverFailed(_)
             | UnknownOutcomeCause::NoReplyWithinBound { .. }
             | UnknownOutcomeCause::CommitNotAnswered { .. }
-            | UnknownOutcomeCause::ReplicationWaitCancelled => FailureCause::Connection,
+            | UnknownOutcomeCause::ReplicationWaitCancelled
+            | UnknownOutcomeCause::WorkEndedWithNoAnswer => FailureCause::Connection,
             UnknownOutcomeCause::SessionTerminated(error) => FailureCause::of_server_error(error),
         }
     }

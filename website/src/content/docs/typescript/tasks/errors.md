@@ -148,7 +148,7 @@ Every `NOT_...` outcome and `NOT_READ` carries a reason with the facts `code`, `
 | `DeployError` | from a call catalog | `AFTER_DEPLOYMENT_CHANGE` | The call is valid and the deployment is not ready. Nothing was written. |
 | `InvalidCall` | from a call catalog | `AFTER_CALL_CHANGE` | An argument failed the check at the boundary, or a clock gave no time for a run id (ID_GENERATION_FAILED: correct the clock). Nothing was written. `field` names the argument. |
 | `InvalidConfig` | `INVALID_CONFIG` | `AFTER_CALL_CHANGE` | create or check found problems in the configuration or the definitions. |
-| `LostReply` | `LOST_REPLY` | `SAME_CALL_AGAIN`, `ONLY_AS_REPEAT` or `SAME_CALL_READS_THE_STATE` | The reply of a write was lost after every repeat inside giveUpAfter; the write may have happened. SAME_CALL_AGAIN when the call had a key (a key, a dedup key, a feed reader name); ONLY_AS_REPEAT for a send, a start, a signal, a signalOrStart or a rerun with none; SAME_CALL_READS_THE_STATE for a command, a schedule write and a schedule fire. |
+| `LostReply` | `LOST_REPLY` | `SAME_CALL_AGAIN`, `ONLY_AS_REPEAT` or `SAME_CALL_READS_THE_STATE` | The outcome of a write is unknown after every repeat inside giveUpAfter: its reply was lost, or Perennial ended its work on the call before it had the answer. The write may have happened. SAME_CALL_AGAIN when the call had a key (a key, a dedup key, a feed reader name); ONLY_AS_REPEAT for a send, a start, a signal, a signalOrStart or a rerun with none; SAME_CALL_READS_THE_STATE for a command, a schedule write and a schedule fire. |
 | `OutcomeUnknowable` | `OUTCOME_UNKNOWABLE` | `RECONCILE_BY_IDS` | No call can tell whether the call committed. From `app.repeat`, `app.heldAnswer` and a repeated command: retention removed the record of the first call. From `app.inTransaction` (`MAYBE_COMMITTED`): no answer to the `COMMIT` came. Reconcile by `runIds`. They are empty for a command that names no run: read the state of its target. |
 | `CallerTransactionFailed` | `CALLER_TRANSACTION_FAILED` | `AFTER_CALLER_TRANSACTION_RESTART` | A statement failed on the caller connection; the caller transaction can only roll back. |
 | `ApplyRefused` | `APPLY_REFUSED` | `AFTER_DEPLOYMENT_CHANGE` | The caller transaction committed a held call, and its apply was refused. The call never applies. |
@@ -266,10 +266,13 @@ export function nextStepOf(reason: Reason): string {
 | `reason.why.kind` | What it means | What to do |
 |---|---|---|
 | `REPLY_LOST` | The reply was lost. | Repeat now: `app.repeat(maybe)`. |
+| `WORK_ENDED_WITH_NO_ANSWER` | Perennial ended its work on the call before it had the answer. The log of the process that made the call has the cause. | The same as for a lost reply: `app.repeat(maybe)`. |
 | `REPEAT_REFUSED_FIRST_MAY_ARRIVE` | The repeat was refused with the code in `refusal`. The first call did not run then, and it can still arrive. | Repeat at `finalFrom` or later. That answer is final. |
 | `REPEAT_REFUSED_FIRST_STILL_RUNS` | The repeat was refused with the code in `refusal`, while the first call ran. | Repeat again. The first call ends soon. |
 
 `finalFrom` is five minutes after the first call made its id.
+
+When a fault of the database stops `app.repeat`, the reason is `REPLY_LOST`, also when the first call had `WORK_ENDED_WITH_NO_ANSWER`: the text of a lost call does not hold its cause.
 
 The `refusal` of a repeat can be `OPTIONS_OF_DEFINITION_DIFFER`: the call left an option out, and the definition has another value for it now than when the call was made. The repeat wrote nothing. A send, a send batch and the start of one workflow run can give it. After the time in `finalFrom`, a repeat of the same lost call answers `REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED`: nothing was written, and the repeat can never send it. Make the call again; it takes the options that the definition has now.
 

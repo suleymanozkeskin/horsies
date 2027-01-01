@@ -23,7 +23,7 @@ it. The transaction has no call of its own. Perennial never commits or rolls bac
 `CALLER_CONNECTION_OTHER_DATABASE`, and it writes nothing there.
 
 The driver adapters are Cargo features: `tokio-postgres` for a `tokio_postgres::Transaction` and `sqlx` for a
-`sqlx::Transaction`. Any type that implements `CallerConnection` works. On `tokio_postgres::Transaction`, a parameter text that does not fit its type is refused by the server with SQLSTATE `22P02`, and the transaction is aborted.
+`sqlx::Transaction`. Any type that implements `CallerConnection` works: its `CallerStatementError` says in `cause` whether the database refused the statement (`RefusedByDatabase`, with the `SqlState`), the connection is lost (`ConnectionLost`) or the driver failed with no answer of the database (`DriverFailed`). On `tokio_postgres::Transaction`, a parameter text that does not fit its type is refused by the server with SQLSTATE `22P02`, and the transaction is aborted.
 
 ## Send in the Caller's Transaction
 

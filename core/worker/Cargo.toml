@@ -51,7 +51,7 @@ libc = "0.2"
 workspace = true
 
 [dev-dependencies]
-sha2 = "0.10"
+sha2 = "0.11"
 perennial-core-durable = { version = "0.9.0", path = "../durable", features = ["test-support"] }
 perennial-core-operations = { version = "0.9.0", path = "../operations", features = ["test-support"] }
 perennial-core-store = { version = "0.9.0", path = "../store", features = ["test-support"] }

@@ -646,10 +646,11 @@ export interface InvalidConfig extends FlatReason<"INVALID_CONFIG", "AFTER_CALL_
 
 // ── the reasons of a lost or unknowable write ────────────────────────────────────────────────────────────────────────
 
-/** The reply of a write was lost after every repeat inside `giveUpAfter`; the write may have happened. `R` says the
- * repair: `"SAME_CALL_AGAIN"` for a call with a key (a key, a dedup key, a feed reader name), `"ONLY_AS_REPEAT"` for a
- * send, a start, a signal, a signal-or-start or a rerun without one, `"SAME_CALL_READS_THE_STATE"` for a command, a schedule create and a
- * schedule fire. */
+/** The outcome of a write is unknown after every repeat inside `giveUpAfter`: its reply was lost, or Perennial ended its
+ * work on the call before it had the answer. The write may have happened. `R` says the repair: `"SAME_CALL_AGAIN"` for a
+ * call with a key (a key, a dedup key, a feed reader name), `"ONLY_AS_REPEAT"` for a send, a start, a signal, a
+ * signal-or-start or a rerun without one, `"SAME_CALL_READS_THE_STATE"` for a command, a schedule create and a schedule
+ * fire. */
 export interface LostReply<R extends LostReplyRetry = LostReplyRetry> extends ReasonShape<"LOST_REPLY", "LOST_REPLY", R> {
   /** What is unknown: after a refused repeat it holds the refusal, and from when a repeat gives a final answer. */
   readonly why: WhyUnknown;
@@ -657,6 +658,11 @@ export interface LostReply<R extends LostReplyRetry = LostReplyRetry> extends Re
 /** The reply of the call, or of its repeat, was lost. Repeat the call now, as `retry` says. */
 export interface ReplyLost {
   readonly kind: "REPLY_LOST";
+}
+/** Perennial ended its work on the call before it had the answer. The log of this process has the cause. Repeat the call
+ * now, as `retry` says. */
+export interface WorkEndedWithNoAnswer {
+  readonly kind: "WORK_ENDED_WITH_NO_ANSWER";
 }
 /** What can refuse a repeat while the first copy can still commit: any reason code, or `"KEY_CONFLICT"`. */
 export type RepeatRefusalCode = AnyReasonCode | "KEY_CONFLICT";
@@ -673,7 +679,11 @@ export interface RepeatRefusedFirstStillRuns {
   readonly refusal: RepeatRefusalCode;
 }
 /** Why the outcome of a write is unknown. */
-export type WhyUnknown = ReplyLost | RepeatRefusedFirstMayArrive | RepeatRefusedFirstStillRuns;
+export type WhyUnknown =
+  | ReplyLost
+  | WorkEndedWithNoAnswer
+  | RepeatRefusedFirstMayArrive
+  | RepeatRefusedFirstStillRuns;
 /** The lost reply of a command, a schedule create or a schedule fire: the same call again is safe, and its answer says
  * which state it found. `app.repeat` does not take the `MAYBE_…`. */
 export type LostReplyReadsTheState = LostReply<"SAME_CALL_READS_THE_STATE">;
@@ -4746,8 +4756,9 @@ export type RepeatOutcomeFor<Self extends WriteCaller> = Self extends "NO_WAIT"
   ? { readonly kind: Exclude<OutcomeKind, "RERUN" | "ALREADY_RERUN" | "NOT_RERUN" | "MAYBE_RERUN" | "MAYBE_KEYED_RERUN"> }
   : unknown;
 
-/** The calls that do not wait for another run, on the app and on `attempt.app`. Perennial repeats a lost write and
- * retries a passing fault inside `giveUpAfter`, always with the same run id. */
+/** The calls that do not wait for another run, on the app and on `attempt.app`. A call of the app repeats a lost write
+ * and retries a passing fault inside `giveUpAfter`, always with the same run id. A call of `attempt.app` is one try:
+ * repair its `MAYBE_…` with `attempt.app.repeat`. */
 export interface WriteCalls<Self extends WriteCaller> {
   /** Sends a task run with no key. A lost reply is repaired by `app.repeat`. */
   send<I, O, E>(

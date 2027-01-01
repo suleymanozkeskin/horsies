@@ -73,18 +73,17 @@ pub(super) fn register(registry: &mut TaskRegistry) {
 struct RelayAsync;
 
 impl AsyncTaskFn for RelayAsync {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let input = args.to_vec();
-        Box::pin(async move { script(&input).await })
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        Box::pin(async move { script(&args).await })
     }
 }
 
 struct RelayBlocking;
 
 impl BlockingTaskFn for RelayBlocking {
-    fn execute(&self, args: &[u8]) -> RawTaskResult {
+    fn execute(&self, args: Vec<u8>) -> RawTaskResult {
         let runtime = process_runtime().expect("the child runs on the process runtime");
-        runtime.handle().block_on(script(args))
+        runtime.handle().block_on(script(&args))
     }
 }
 

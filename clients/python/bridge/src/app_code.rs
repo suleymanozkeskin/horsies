@@ -556,8 +556,7 @@ impl PyAsyncTask {
 }
 
 impl AsyncTaskFn for PyAsyncTask {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let input = args.to_vec();
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             // Before the first use of the interpreter: another body can hold it for
             // seconds, and this one has not begun.
@@ -587,7 +586,7 @@ impl AsyncTaskFn for PyAsyncTask {
                 &self.loop_slot,
                 move |py| {
                     let py_attempt = Py::new(py, attempt)?;
-                    let py_input = PyBytes::new(py, &input);
+                    let py_input = PyBytes::new(py, &args);
                     callable.bind(py).call1((py_attempt, py_input))
                 },
                 occupant,
@@ -611,7 +610,7 @@ struct PyBlockingTask {
 }
 
 impl BlockingTaskFn for PyBlockingTask {
-    fn execute(&self, args: &[u8]) -> RawTaskResult {
+    fn execute(&self, args: Vec<u8>) -> RawTaskResult {
         let attempt_handle = match current_attempt() {
             Ok(handle) => handle,
             Err(err) => panic!("client defect: no AttemptHandle in blocking task scope: {err}"),
@@ -627,7 +626,7 @@ impl BlockingTaskFn for PyBlockingTask {
             let Ok(py_attempt) = Py::new(py, attempt) else {
                 return task_unhandled("failed to allocate CoreAttempt");
             };
-            let py_input = PyBytes::new(py, args);
+            let py_input = PyBytes::new(py, &args);
             match self.callable.bind(py).call1((py_attempt, py_input)) {
                 Ok(obj) => decode_raw_task_result(py, &obj.unbind()),
                 Err(err) => task_unhandled(&format_py_err(py, &err)),

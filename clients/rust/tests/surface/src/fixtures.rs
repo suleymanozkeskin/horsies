@@ -7,11 +7,11 @@ use std::time::Duration;
 use perennial::{
     Attempt, AttemptStop, BlockingDatabaseStepSpec, BlockingDatabaseStepTask, BlockingTask,
     BlockingTaskSpec, CallerConnection, CallerStatementError, CallerTransaction, Cap,
-    DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, DurableFunction, DurableFunctionSpec,
-    EndHook, Execution, Graph, GraphBuilder, GraphEnd, GraphRunEndHookInput, GraphSpec, NoError,
-    OnStopRequest, OutputLimit, PROCESS_LOSS_CODES, Patch, PerennialError, PlaceReuseDelay,
-    PublishedValue, Queue, Retention, Retry, RunEndHookInput, RunLimit, RunStop, SendOutcome,
-    Signal, StepEndHookInput, Task, TaskSpec, WhenFull, WorkflowContext, blocking,
+    DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, DriverFailureCause, DurableFunction,
+    DurableFunctionSpec, EndHook, Execution, Graph, GraphBuilder, GraphEnd, GraphRunEndHookInput,
+    GraphSpec, NoError, OnStopRequest, OutputLimit, PROCESS_LOSS_CODES, Patch, PerennialError,
+    PlaceReuseDelay, PublishedValue, Queue, Retention, Retry, RunEndHookInput, RunLimit, RunStop,
+    SendOutcome, Signal, StepEndHookInput, Task, TaskSpec, WhenFull, WorkflowContext, blocking,
 };
 use serde::{Deserialize, Serialize};
 
@@ -83,7 +83,7 @@ impl CallerConnection for TestConnection {
         _params: &[&str],
     ) -> Result<u64, CallerStatementError> {
         Err(CallerStatementError {
-            sqlstate: "08006".to_string(),
+            cause: DriverFailureCause::ConnectionLost,
             message: statement.to_string(),
         })
     }

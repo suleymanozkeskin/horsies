@@ -783,6 +783,89 @@ export interface BridgeAddon {
   idleSeatLost(): NativeEnvelope<undefined>;
   /** Ends this child at once, before it is ready, with the core's code `BAD_ARGUMENTS` (73): its seats cannot start. */
   endAtSeatSetupRefused(cause: string): never;
+  /** Shared compiled type plan and byte checker in the core. */
+  readonly NativeTypePlan: NativeTypePlanStatic;
+}
+
+/** A check that passed. */
+export interface NativeCheckPassed {
+  readonly ok: true;
+  /** The places that `JSON.parse` does not keep. Absent when there is none. */
+  readonly hazardsBuf?: Uint8Array;
+  /** The member names that `hazardsBuf` and `splits` name by index. Absent when both are. */
+  readonly pathKeys?: readonly string[];
+  /** The split points for a parse in ranges. Absent when there is none. */
+  readonly splits?: Uint32Array;
+  /** Present when an object of the text has its members in another order than its schema. */
+  readonly otherMemberOrder?: true;
+}
+
+/** The bytes are no strict JSON text. */
+export type NativeStrictJsonRefusal =
+  | {
+      readonly ok: false;
+      readonly code:
+        | "NOT_UTF8"
+        | "BYTES_NOT_JSON"
+        | "LONE_SURROGATE"
+        | "NON_STANDARD_CONSTANT"
+        | "NON_FINITE_FLOAT"
+        | "INTEGER_TOO_LONG"
+        | "TOO_DEEP"
+        | "ENGINE_KEY";
+      readonly reason: string;
+    }
+  | { readonly ok: false; readonly code: "DUPLICATE_KEY"; readonly reason: string; readonly byteOffset: number };
+
+/** The bytes are strict JSON text that does not fit the plan. `nodeId` is the node of the plan that refused. */
+export type NativeTypeRefusal =
+  | {
+      readonly ok: false;
+      readonly code: "MEMBER_MISSING";
+      readonly path: string;
+      readonly nodeId: number;
+      readonly member: string;
+    }
+  | {
+      readonly ok: false;
+      readonly code: "NO_UNION_BRANCH";
+      readonly path: string;
+      readonly nodeId: number;
+      readonly ambiguous: boolean;
+    }
+  | {
+      readonly ok: false;
+      readonly code: "WRONG_KIND" | "VALUE_REFUSED" | "MEMBER_NOT_IN_TYPE";
+      readonly path: string;
+      readonly nodeId: number;
+    };
+
+/** Compact answer of `NativeTypePlan.checkBytesPacked` and `NativeCheckStepper.step`. */
+export type NativePackedCheckResult = NativeCheckPassed | NativeStrictJsonRefusal | NativeTypeRefusal;
+
+/** Time-budgeted resumable byte checker over a caller-held `Uint8Array`. */
+export interface NativeCheckStepperHandle {
+  step(stored: Uint8Array, budgetUs?: number | null): NativePackedCheckResult | null;
+}
+
+/** Immutable compiled type plan handle held per TypeScript `Schema`. */
+export interface NativeTypePlanHandle {
+  readonly nodeCount: number;
+  checkBytesPacked(
+    stored: Uint8Array,
+    mode?: string | null,
+    emitIntegralFloatInAny?: boolean | null,
+  ): NativePackedCheckResult;
+  startCheckPacked(
+    expectedLen: number,
+    rangeMaximum: number,
+    mode?: string | null,
+    emitIntegralFloatInAny?: boolean | null,
+  ): NativeCheckStepperHandle;
+}
+
+export interface NativeTypePlanStatic {
+  compile(descJson: string): NativeTypePlanHandle;
 }
 
 /** The format of the stderr lines of the core log records, as the addon names it: text, or one JSON object per line. */

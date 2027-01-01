@@ -11,7 +11,7 @@ import { CANCEL_TASK_KEYS, CANCEL_WORKFLOW_KEYS, COMMAND_KEYS, END_HOOKS_KEYS, F
 import { readSeatMarker } from "./seat_marker.ts";
 import path from "node:path";
 import { sendTrace } from "./trace_context.ts";
-import { recordTaskSend, recordWorkflowStart, startProducerTimer } from "./producer_metrics.ts";
+import { producerMetricsActive, recordTaskSend, recordWorkflowStart, startProducerTimer } from "./producer_metrics.ts";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { CHILD_MODE_FLAG } from "./child_flag.ts";
@@ -266,7 +266,7 @@ import {
   decodeWorkflowRunEventRaw,
   isTaskRunRefValue,
 } from "./subsurfaces.ts";
-import { firstTextNotUtf8, hasLoneSurrogate, onceKeyText, type TextNotUtf8 } from "./text_utf8.ts";
+import { firstTextNotUtf8, hasLoneSurrogate, onceKeyText, textNotUtf8, type TextNotUtf8 } from "./text_utf8.ts";
 import {
   DurationNotWholeMicroseconds,
   durationToMicros,
@@ -652,19 +652,29 @@ function configProblemsBeforeCore(config: object): readonly ConfigProblem[] {
   const databases = (config as { readonly appDatabases?: readonly { readonly name?: unknown }[] | undefined }).appDatabases;
 
   if (databases !== undefined) {
-    const names = databases.map((entry) => (typeof entry.name === "string" ? entry.name : undefined));
+    const seen = new Set<string>();
     const repeated = new Set<string>();
 
-    for (const name of names) {
-      if (name !== undefined && names.filter((other) => other === name).length > 1 && !repeated.has(name)) {
-        repeated.add(name);
-        found.push({
-          severity: "PROBLEM",
-          location: { cause: "NOT_CAPTURED" },
-          code: "APP_DATABASE_NAME_REPEATED",
-          subject: checkSubject(`config appDatabases.${name}`),
-          detail: `app database \`${name}\` is listed twice; each app database has one entry`,
-        });
+    for (const entry of databases) {
+      const name = typeof entry.name === "string" ? entry.name : undefined;
+
+      if (name === undefined) {
+        continue;
+      }
+
+      if (seen.has(name)) {
+        if (!repeated.has(name)) {
+          repeated.add(name);
+          found.push({
+            severity: "PROBLEM",
+            location: { cause: "NOT_CAPTURED" },
+            code: "APP_DATABASE_NAME_REPEATED",
+            subject: checkSubject(`config appDatabases.${name}`),
+            detail: `app database \`${name}\` is listed twice; each app database has one entry`,
+          });
+        }
+      } else {
+        seen.add(name);
       }
     }
   }
@@ -1337,8 +1347,7 @@ export async function runTaskBodyAttempt(options: {
   // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
   const ledger = new OutcomeLedger();
-  const { attempt, bodyEnded } = createAttempt(nativeAttempt, { valueCodec, ledger, definitions });
-  const taskRunId = unwrapSync("attemptMetadata", () => nativeAttempt.metadata()).taskRunId;
+  const { attempt, taskRunId, bodyEnded } = createAttempt(nativeAttempt, { valueCodec, ledger, definitions });
 
   try {
     const decodedInput = await inTurns(decodeInPieces(def._signature.input, input));
@@ -1522,14 +1531,14 @@ export function createHostCallbacks(
 
           // SAFETY: public branded handle was constructed by this package with its internal metadata.
           const def = impl._definition as DurableFunctionDefinitionInternal<unknown, unknown, unknown>;
-          const ctx = createWorkflowContext(inv.context, { valueCodec, workflowName: inv.workflowName });
+          const meta = unwrapSync("CoreDurableContext.metadata", () => inv.context.metadata());
+          const ctx = createWorkflowContext(inv.context, { valueCodec, workflowName: inv.workflowName, meta });
           const ledger = ctx.ledger;
           const callBody = bodyCallerAt(inv.place, loopMarks, def._execution._mode === "SHARED_ASYNC");
 
           const code = (): string => `the body of the durable function ${JSON.stringify(def.name)} (${runOfOccupant(inv.place.occupant)})`;
 
           return durableBodyAnswer(ledger, code, async () => {
-            const meta = unwrapSync("CoreDurableContext.metadata", () => inv.context.metadata());
             const decodedInput = await inTurns(decodeInPieces(def._signature.input, meta.input));
 
             if (!decodedInput.ok) {
@@ -3495,33 +3504,35 @@ export function createPerennialApp(
 
     const subject = key === undefined ? "app.send" : "app.sendKeyed";
 
-    const refs: WriteRefs = {
-      task: (id) => task.ref(taskIdOf(id)),
-      workflow: () => failWrite("a send names a workflow run"),
+    const buildSpec = () => {
+      const refs: WriteRefs = {
+        task: (id) => task.ref(taskIdOf(id)),
+        workflow: () => failWrite("a send names a workflow run"),
+      };
+
+      return specWithPlan(
+        {
+          kinds: { not: "NOT_SENT", maybe: key !== undefined ? "MAYBE_KEYED_SENT" : "MAYBE_SENT" },
+          keyed: key !== undefined,
+          subject,
+          ledger,
+          maybeFields: (runs) => ({ run: refs.task(onlyRun(runs, subject)) }),
+          keyConflict: key === undefined ? undefined : (run) => ({ run: refs.task(run) }),
+        },
+        (repaired) => decodeRepairedWrite(repaired, refs, key !== undefined),
+      );
     };
 
-    const spec = specWithPlan(
-      {
-        kinds: { not: "NOT_SENT", maybe: key !== undefined ? "MAYBE_KEYED_SENT" : "MAYBE_SENT" },
-        keyed: key !== undefined,
-        subject,
-        ledger,
-        maybeFields: (runs) => ({ run: refs.task(onlyRun(runs, subject)) }),
-        keyConflict: key === undefined ? undefined : (run) => ({ run: refs.task(run) }),
-      },
-      (repaired) => decodeRepairedWrite(repaired, refs, key !== undefined),
-    );
-
-    const notUtf8 = firstTextNotUtf8({ key: onceKeyText(key) });
+    const notUtf8 = textNotUtf8("key", onceKeyText(key));
 
     if (notUtf8 !== undefined) {
-      return record(notWritten(spec, "TEXT_NOT_UTF8", "SEND", notUtf8.message, notUtf8.field));
+      return record(notWritten(buildSpec(), "TEXT_NOT_UTF8", "SEND", notUtf8.message, notUtf8.field));
     }
 
     const optionRefusal = firstSendOptionRefusal(sendOptions, key === undefined ? SEND_KEYS : KEYED_SEND_KEYS);
 
     if (optionRefusal !== undefined) {
-      return record(notWritten(spec, optionRefusal.code, "SEND", optionRefusal.message, optionRefusal.field));
+      return record(notWritten(buildSpec(), optionRefusal.code, "SEND", optionRefusal.message, optionRefusal.field));
     }
 
     let inputBytes: Uint8Array;
@@ -3530,18 +3541,18 @@ export function createPerennialApp(
       const encodedInputBytes = encodeSchemaBytes(def._signature.input, input);
 
       if (!encodedInputBytes.ok) {
-        return record(notWritten(spec, encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "SEND", encodedInputBytes.error.message, "input"));
+        return record(notWritten(buildSpec(), encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "SEND", encodedInputBytes.error.message, "input"));
       }
 
       inputBytes = encodedInputBytes.value;
     } catch (err) {
-      return record(notWritten(spec, "INPUT_REFUSED", "SEND", err, "input"));
+      return record(notWritten(buildSpec(), "INPUT_REFUSED", "SEND", err, "input"));
     }
 
     const runLimit = runLimitOrRefusal(def._runLimit, input, "send");
 
     if (!runLimit.ok) {
-      return record(notWritten(spec, "INPUT_REFUSED", "SEND", runLimit.error.message, "input"));
+      return record(notWritten(buildSpec(), "INPUT_REFUSED", "SEND", runLimit.error.message, "input"));
     }
 
     const encoded = encodingDurations(() =>
@@ -3562,7 +3573,7 @@ export function createPerennialApp(
     );
 
     if (encoded instanceof DurationNotWholeMicroseconds) {
-      return record(notWritten(spec, "DURATION_NOT_WHOLE_MICROSECONDS", "SEND", encoded, encoded.field));
+      return record(notWritten(buildSpec(), "DURATION_NOT_WHOLE_MICROSECONDS", "SEND", encoded, encoded.field));
     }
 
     const call = encoded;
@@ -3570,14 +3581,14 @@ export function createPerennialApp(
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
     if (!reply.answered) {
-      return record(failedWrite(refusalFromWireMeta(reply.meta), spec));
+      return record(failedWrite(refusalFromWireMeta(reply.meta), buildSpec()));
     }
 
     const ans = decodeSendTaskAnswer(reply.meta, reply.values);
 
     return record(
       sendAnswer(
-        refs.task(makeTaskRunIdFromUuid(ans.item.run)),
+        task.ref(makeTaskRunIdFromUuid(ans.item.run)),
         { replayed: ans.item.kind === "replayed", keyed: key !== undefined },
         subject,
       ),
@@ -3603,33 +3614,35 @@ export function createPerennialApp(
     const def = workflow as unknown as DurableFunctionDefinitionInternal<I, O, E> | GraphDefinitionInternal<I, O>;
     const subject = key === undefined ? "app.start" : "app.startKeyed";
 
-    const refs: WriteRefs = {
-      task: () => failWrite("a start names a task run"),
-      workflow: (id) => workflow.ref(workflowIdOf(id)),
+    const buildSpec = () => {
+      const refs: WriteRefs = {
+        task: () => failWrite("a start names a task run"),
+        workflow: (id) => workflow.ref(workflowIdOf(id)),
+      };
+
+      return specWithPlan(
+        {
+          kinds: { not: "NOT_STARTED", maybe: key !== undefined ? "MAYBE_KEYED_STARTED" : "MAYBE_STARTED" },
+          keyed: key !== undefined,
+          subject,
+          ledger,
+          maybeFields: (runs) => ({ run: refs.workflow(onlyRun(runs, subject)) }),
+          keyConflict: key === undefined ? undefined : (run) => ({ run: refs.workflow(run) }),
+        },
+        (repaired) => decodeRepairedWrite(repaired, refs, key !== undefined),
+      );
     };
 
-    const spec = specWithPlan(
-      {
-        kinds: { not: "NOT_STARTED", maybe: key !== undefined ? "MAYBE_KEYED_STARTED" : "MAYBE_STARTED" },
-        keyed: key !== undefined,
-        subject,
-        ledger,
-        maybeFields: (runs) => ({ run: refs.workflow(onlyRun(runs, subject)) }),
-        keyConflict: key === undefined ? undefined : (run) => ({ run: refs.workflow(run) }),
-      },
-      (repaired) => decodeRepairedWrite(repaired, refs, key !== undefined),
-    );
-
-    const notUtf8 = firstTextNotUtf8({ key: onceKeyText(key) });
+    const notUtf8 = textNotUtf8("key", onceKeyText(key));
 
     if (notUtf8 !== undefined) {
-      return record(notWritten(spec, "TEXT_NOT_UTF8", "START", notUtf8.message, notUtf8.field));
+      return record(notWritten(buildSpec(), "TEXT_NOT_UTF8", "START", notUtf8.message, notUtf8.field));
     }
 
     const startOptionRefusal = firstSendOptionRefusal(startOptions, key === undefined ? START_KEYS : KEYED_START_KEYS);
 
     if (startOptionRefusal !== undefined) {
-      return record(notWritten(spec, startOptionRefusal.code, "START", startOptionRefusal.message, startOptionRefusal.field));
+      return record(notWritten(buildSpec(), startOptionRefusal.code, "START", startOptionRefusal.message, startOptionRefusal.field));
     }
 
     let inputBytes: Uint8Array;
@@ -3638,18 +3651,18 @@ export function createPerennialApp(
       const encodedInputBytes = encodeSchemaBytes(def._signature.input, input);
 
       if (!encodedInputBytes.ok) {
-        return record(notWritten(spec, encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "START", encodedInputBytes.error.message, "input"));
+        return record(notWritten(buildSpec(), encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "START", encodedInputBytes.error.message, "input"));
       }
 
       inputBytes = encodedInputBytes.value;
     } catch (err) {
-      return record(notWritten(spec, "INPUT_REFUSED", "START", err, "input"));
+      return record(notWritten(buildSpec(), "INPUT_REFUSED", "START", err, "input"));
     }
 
     const runLimit = runLimitOrRefusal(def._runLimit, input, "send");
 
     if (!runLimit.ok) {
-      return record(notWritten(spec, "INPUT_REFUSED", "START", runLimit.error.message, "input"));
+      return record(notWritten(buildSpec(), "INPUT_REFUSED", "START", runLimit.error.message, "input"));
     }
 
     const encoded = encodingDurations(() =>
@@ -3669,7 +3682,7 @@ export function createPerennialApp(
     );
 
     if (encoded instanceof DurationNotWholeMicroseconds) {
-      return record(notWritten(spec, "DURATION_NOT_WHOLE_MICROSECONDS", "START", encoded, encoded.field));
+      return record(notWritten(buildSpec(), "DURATION_NOT_WHOLE_MICROSECONDS", "START", encoded, encoded.field));
     }
 
     const call = encoded;
@@ -3677,7 +3690,7 @@ export function createPerennialApp(
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
     if (!reply.answered) {
-      return record(failedWrite(refusalFromWireMeta(reply.meta), spec));
+      return record(failedWrite(refusalFromWireMeta(reply.meta), buildSpec()));
     }
 
     const ans = decodeStartWorkflowAnswer(reply.meta, reply.values);
@@ -3685,7 +3698,7 @@ export function createPerennialApp(
 
     return record(
       startAnswer(
-        refs.workflow(makeWorkflowRunIdFromUuid(item.run)),
+        workflow.ref(makeWorkflowRunIdFromUuid(item.run)),
         { replayed: item.kind === "replayed", keyed: key !== undefined },
         subject,
       ),
@@ -3701,39 +3714,52 @@ export function createPerennialApp(
     const startedAt = startProducerTimer();
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as unknown as TaskDefinitionInternal<I, O, E>;
-    // SAFETY: a caller bypassing the public signature may pass a database step task, whose `kind` is "DATABASE_STEP_TASK" and which has no `_execution`.
-    const isDatabaseStep = (def as { readonly kind?: string }).kind === "DATABASE_STEP_TASK";
-    const defaultQueueName = isDatabaseStep ? "(unknown)" : def._execution._queue.name;
-    const queueNames = new Set(items.map((item) => item.queue?.name ?? defaultQueueName));
-
-    const [firstQueueName, secondQueueName] = queueNames;
-
-    const queueName =
-      firstQueueName === undefined ? defaultQueueName : secondQueueName === undefined ? firstQueueName : "(unknown)";
 
     const record = (outcome: object): object => {
-      recordTaskSend(task.name, queueName, outcome, startedAt);
+      if (!producerMetricsActive()) {
+        return outcome;
+      }
+
+      // SAFETY: a caller bypassing the public signature may pass a database step task, whose `kind` is "DATABASE_STEP_TASK" and which has no `_execution`.
+      const isDatabaseStep = (def as { readonly kind?: string }).kind === "DATABASE_STEP_TASK";
+      const defaultQueueName = isDatabaseStep ? "(unknown)" : def._execution._queue.name;
+      let queueName: string | undefined;
+
+      for (const item of items) {
+        const name = item.queue?.name ?? defaultQueueName;
+
+        if (queueName === undefined) {
+          queueName = name;
+        } else if (queueName !== name) {
+          queueName = "(unknown)";
+          break;
+        }
+      }
+
+      recordTaskSend(task.name, queueName ?? defaultQueueName, outcome, startedAt);
 
       return outcome;
     };
 
     const subject = keyed ? "app.sendBatchKeyed" : "app.sendBatch";
 
-    const refs: WriteRefs = {
-      task: (id) => task.ref(taskIdOf(id)),
-      workflow: () => failWrite("a send batch names a workflow run"),
-    };
+    const buildSpec = () => {
+      const refs: WriteRefs = {
+        task: (id) => task.ref(taskIdOf(id)),
+        workflow: () => failWrite("a send batch names a workflow run"),
+      };
 
-    const spec = specWithPlan(
-      {
-        kinds: { not: "NOT_SENT", maybe: keyed ? "MAYBE_KEYED_BATCH_SENT" : "MAYBE_BATCH_SENT" },
-        keyed,
-        subject,
-        ledger,
-        maybeFields: (runs) => ({ runs: runs.map((id) => refs.task(id)) }),
-      },
-      (repaired) => decodeRepairedWrite(repaired, refs, keyed),
-    );
+      return specWithPlan(
+        {
+          kinds: { not: "NOT_SENT", maybe: keyed ? "MAYBE_KEYED_BATCH_SENT" : "MAYBE_BATCH_SENT" },
+          keyed,
+          subject,
+          ledger,
+          maybeFields: (runs) => ({ runs: runs.map((id) => refs.task(id)) }),
+        },
+        (repaired) => decodeRepairedWrite(repaired, refs, keyed),
+      );
+    };
 
     const wireItems: SendTaskBatchReqItemsItem[] = [];
 
@@ -3741,7 +3767,7 @@ export function createPerennialApp(
       const refused = firstItemRefusal(item, keyed ? KEYED_SEND_KEYS : SEND_KEYS);
 
       if (refused !== undefined) {
-        return record(itemNotWritten(spec, index, makeInvalidCall(refused.code, "SEND_BATCH", refused.message, refused.field)));
+        return record(itemNotWritten(buildSpec(), index, makeInvalidCall(refused.code, "SEND_BATCH", refused.message, refused.field)));
       }
 
       const runLimit = runLimitOrRefusal(def._runLimit, item.input, "send");
@@ -3750,11 +3776,11 @@ export function createPerennialApp(
         const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
 
         if (!encodedInputBytes.ok) {
-          return record(itemNotWritten(spec, index, makeInvalidCall(encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "SEND_BATCH", encodedInputBytes.error.message, "input")));
+          return record(itemNotWritten(buildSpec(), index, makeInvalidCall(encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "SEND_BATCH", encodedInputBytes.error.message, "input")));
         }
 
         if (!runLimit.ok) {
-          return record(itemNotWritten(spec, index, makeInvalidCall("INPUT_REFUSED", "SEND_BATCH", runLimit.error.message, "input")));
+          return record(itemNotWritten(buildSpec(), index, makeInvalidCall("INPUT_REFUSED", "SEND_BATCH", runLimit.error.message, "input")));
         }
 
         const inputBytes = encodedInputBytes.value;
@@ -3770,7 +3796,7 @@ export function createPerennialApp(
           runLimit: runLimit.value,
         });
       } catch (err) {
-        return record(itemNotWritten(spec, index, refusedByEncoder("SEND_BATCH", err)));
+        return record(itemNotWritten(buildSpec(), index, refusedByEncoder("SEND_BATCH", err)));
       }
     }
 
@@ -3778,7 +3804,7 @@ export function createPerennialApp(
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
     if (!reply.answered) {
-      return record(failedWrite(refusalFromWireMeta(reply.meta), spec));
+      return record(failedWrite(refusalFromWireMeta(reply.meta), buildSpec()));
     }
 
     const ans = decodeSendTaskBatchAnswer(reply.meta, reply.values);
@@ -3786,7 +3812,7 @@ export function createPerennialApp(
     return record(
       sendBatchAnswer(
         ans.items.map((it) =>
-          sendAnswer(refs.task(makeTaskRunIdFromUuid(it.run)), { replayed: it.kind === "replayed", keyed }, subject),
+          sendAnswer(task.ref(makeTaskRunIdFromUuid(it.run)), { replayed: it.kind === "replayed", keyed }, subject),
         ),
         keyed,
         subject,
@@ -4783,7 +4809,8 @@ export function createPerennialApp(
         }
 
         if (item.data.kind === "decoded") {
-          chunks.push({ number: item.seq, data: item.data.bytes });
+          // A copy: the bytes of a reply are a view into the buffer of the whole reply, and user code holds no view of it.
+          chunks.push({ number: item.seq, data: item.data.bytes.slice() });
         }
       }
 
