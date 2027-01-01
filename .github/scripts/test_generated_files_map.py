@@ -64,7 +64,8 @@ class TheMap(unittest.TestCase):
                 'the outcomes of the wire answers',
             },
         )
-        self.assertEqual(self.started_by('Cargo.lock'), self.started_by(CORE_FILE))
+        # The lock file also names the crates of the notices.
+        self.assertEqual(self.started_by('Cargo.lock'), self.started_by(CORE_FILE) | {'the licences of third-party code'})
 
     def test_a_change_of_the_script_or_of_the_map_starts_every_part(self) -> None:
         every = {part for part, row in self.rows.items() if isinstance(row, files_map.Reads)}

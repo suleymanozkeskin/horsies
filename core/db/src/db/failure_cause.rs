@@ -107,6 +107,7 @@ impl ConnectError {
             }
             ConnectFailure::PasswordMissing(_)
             | ConnectFailure::AuthenticationFailedInClient(_)
+            | ConnectFailure::ServerCertificateRefused(_)
             | ConnectFailure::SettingsRefusedByDriver(_)
             | ConnectFailure::RuntimeUnavailable(_) => FailureCause::PreconditionFailed,
         }

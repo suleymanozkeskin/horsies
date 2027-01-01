@@ -217,6 +217,7 @@ core/durable/src/host/running_body/run_work.rs	HOST_SEAT_READY	u8	2	no
 core/durable/src/host/running_body/run_work.rs	HOST_SEAT_STARTING	u8	1	no
 core/durable/src/host/running_body/run_work.rs	MAX_RUN_WORK	usize	10_000	no
 core/durable/src/host/running_body/run_work.rs	NO_POLL_IN_PROGRESS	u64	0	no
+core/durable/src/host/running_body/run_work.rs	SHORT_END_PATH_BYTES	usize	1 << 16	no
 core/durable/src/host/running_body/run_work.rs	SIGNAL_CLAIM_LOST	u64	3	no
 core/durable/src/host/running_body/run_work.rs	SIGNAL_DEADLINE	u64	1	no
 core/durable/src/host/running_body/run_work.rs	SIGNAL_END_PATH	u64	4	no
@@ -1117,6 +1118,7 @@ core/worker/src/worker/executor/child_host/host.rs	SMALL_RUNTIME_THREADS	usize	2
 core/worker/src/worker/executor/child_host/host_core.rs	CORE_STOPPED_FLUSH_BOUND	Duration	Duration::from_secs(1)	no
 core/worker/src/worker/executor/child_host/in_process_child.rs	PARENT_FRAMES	usize	4	no
 core/worker/src/worker/executor/child_host/rss.rs	BYTES_PER_MIB	f64	1024.0 * 1024.0	no
+core/worker/src/worker/executor/child_host/rss.rs	FIRST_NUMBERS_BYTES	usize	2 * (20 + 1)	no
 core/worker/src/worker/executor/child_host/run_lease.rs	LEASE_END_LOG_BOUND	Duration	Duration::from_millis(100)	no
 core/worker/src/worker/executor/child_host/run_lease.rs	LEASE_WATCH_TICK	Duration	Duration::from_millis(100)	no
 core/worker/src/worker/executor/child_host/seats.rs	CANCEL_REPORT_WAIT	Duration	Duration::from_secs(5)	no

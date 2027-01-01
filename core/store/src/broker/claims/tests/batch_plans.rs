@@ -174,9 +174,9 @@ async fn no_statement_before_the_bodies_compares_the_members_of_a_batch_with_eac
             begin_values.clone(),
         ),
         (
-            format!("{begin_types}, uuid[]"),
+            begin_types.to_owned(),
             BEGIN_UPDATE_BATCH_LOCKED.sql().to_owned(),
-            format!("{begin_values}, {ids}"),
+            begin_values.clone(),
         ),
         (
             format!("{begin_types}, smallint, uuid[]"),
