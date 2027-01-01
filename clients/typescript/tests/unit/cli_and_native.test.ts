@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { getAddon, unwrapSync } from "../../perennial/src/engine/bridge.ts";
 import { checkChildMode } from "../../perennial/src/engine/child_host.ts";
+import { WORKER_DEFECT_EXIT_STATUS } from "../../perennial/src/tools/worker-exit.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TS_ROOT = path.resolve(HERE, "../..");
@@ -447,6 +448,11 @@ describe("CLI perennial/src/tools/bin.ts subprocess execution", () => {
       assert.match(worker.stderr, /crash\.ts/u);
       assert.match(worker.stderr, /^WORKER_DEFECT: Error: planned$/mu);
       assert.equal(unwrapSync("checkExitCodeNamed", () => getAddon().checkExitCodeNamed("CHECK_CRASHED")), 70);
+
+      // The crash handler keeps its own constant; the table of the core is its source.
+      const ofTheCore = unwrapSync("workerExitCodeNamed", () => getAddon().workerExitCodeNamed("WORKER_DEFECT"));
+
+      assert.deepEqual([worker.status, WORKER_DEFECT_EXIT_STATUS], [ofTheCore, ofTheCore]);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

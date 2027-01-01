@@ -10,6 +10,8 @@ import types
 import pytest
 
 import perennial
+import perennial._core as _core
+from perennial._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
 from perennial.core import cli
 
 _MODULE = 'module_of_a_command_that_crashes'
@@ -51,3 +53,10 @@ def test_an_exception_of_the_worker_exits_70_with_its_traceback(
     error = capsys.readouterr().err
     assert error.startswith('Traceback (most recent call last):')
     assert error.endswith('WORKER_DEFECT: RuntimeError: planned\n')
+
+
+def test_the_status_of_a_worker_that_a_defect_ended_is_the_one_of_the_core() -> None:
+    # The core's table names it (`WorkerExitCode::WorkerDefect`); before, the client wrote 70 itself.
+    assert WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.WORKER_DEFECT] == _core.worker_exit_code_named('WORKER_DEFECT') == 70
+    with pytest.raises(ValueError, match='unknown worker exit code "DEFECT"'):
+        _core.worker_exit_code_named('DEFECT')

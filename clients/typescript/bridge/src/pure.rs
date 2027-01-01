@@ -15,7 +15,7 @@ use perennial_core::check::{
     CheckReport, CheckReportLine, CheckSeverity, CheckStream, DefinitionInputs, LostWorkerLine,
     NotRunCause,
 };
-use perennial_core::client::{ClientFamily, ConnectInputs, PoolProfile};
+use perennial_core::client::{ClientFamily, ConnectInputs, PoolProfile, WorkerExitCode};
 use perennial_core::definitions::{fire_times_between, parse_schedule_pattern, WorkflowForm};
 use perennial_core::host::{
     parse_graph_blueprint_data as core_parse_graph_blueprint_data, AppCode, AppCodeParts, AppCodec,
@@ -1090,6 +1090,22 @@ pub fn check_exit_code_named(name: String) -> Envelope<u32> {
             }),
         }
     })
+}
+
+/// The exit status of a worker that the wire text `name` names in the closed `WorkerExitCode` set of the core
+/// (`WORKER_DEFECT`, ...). Another text is a defect of the package.
+#[napi(ts_return_type = "NativeEnvelope<number>")]
+pub fn worker_exit_code_named(name: String) -> Envelope<i32> {
+    sync_call(
+        "worker_exit_code_named",
+        || match WorkerExitCode::from_text(&name) {
+            Some(code) => Envelope::Value(code.code()),
+            None => Envelope::Thrown(crate::call::thrown::NativeThrown::ClientDefect {
+                subject: "worker_exit_code_named".to_owned(),
+                rule: format!("unknown worker exit code {name:?}"),
+            }),
+        },
+    )
 }
 
 #[napi(ts_return_type = "NativeEnvelope<NativeTextOutcome>")]

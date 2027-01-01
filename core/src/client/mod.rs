@@ -92,6 +92,7 @@ pub use perennial_core_operations::client_calls::guards::{
 };
 use perennial_core_store::broker::connected::{ConnectedScope, ListenerAccess};
 pub use perennial_core_worker::worker::executor::child_host::{ProcessRole, ThreadRole};
+pub use perennial_core_worker::worker::run_end::WorkerExitCode;
 pub use serve::{ServeStopped, WorkerStopCause};
 pub use tokio_util::sync::CancellationToken;
 pub use wire_calls::refuse_app_call;

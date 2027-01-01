@@ -1858,7 +1858,8 @@ WORKER_EXIT_CODE_NUMBERS: Final[dict[WorkerExitCode, int]] = {
     WorkerExitCode.MODULE_IMPORT_FAILED: 6,
     WorkerExitCode.DEPLOYMENT_PROBLEM_MAY_CLEAR: 9,
     WorkerExitCode.USAGE_INVALID: 64,
-    WorkerExitCode.WORKER_DEFECT: 70,
+    # The core's table names it (`WorkerExitCode::WorkerDefect`, `EX_SOFTWARE` of sysexits.h).
+    WorkerExitCode.WORKER_DEFECT: _core.worker_exit_code_named('WORKER_DEFECT'),
 }
 
 

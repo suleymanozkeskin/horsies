@@ -623,6 +623,11 @@ marked **Breaking** below.
   that serves ended inside `app.serve()` before too. Nothing changes in the worker process.
 
 ### Fixed
+- **Rust: a defect that ends the worker exits 70**, as in Python and TypeScript: the
+  `worker` command catches a panic of `serve` (for example at repeated defects of a child
+  process slot), writes `WORKER_DEFECT: <cause>` on stderr and returns the new
+  `WorkerExitCode::WorkerDefect`. Before, the panic left `main`, and the process ended with
+  101. The number 70 comes from the exit table of the core in the three clients.
 - **`perennial worker` and the other commands end at a `SIGTERM` that comes before the app is
   loaded**, in Python and TypeScript, with the exit code 143. Such a signal did nothing when
   the command was the first process of a container: the worker started, and the container was
