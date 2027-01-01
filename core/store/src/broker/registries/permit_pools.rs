@@ -355,6 +355,11 @@ async fn lock_running(
 
 /// The statement that locks the claimed entries of `table`: every one when `$1`, else those
 /// of the queues `$2`. Pure.
+///
+/// It reads the ids first and has no order there, so no PostgreSQL version walks the primary
+/// key of the whole queue to save the sort. An entry that another transaction gave back while
+/// this one waited for its lock is left out: the condition of a claimed entry stands at the
+/// lock too.
 fn lock_running_sql(table: QueueTable) -> String {
     let QueueTableNames {
         table,
@@ -362,13 +367,19 @@ fn lock_running_sql(table: QueueTable) -> String {
         is_claimed,
     } = table.names();
     format!(
-        "SELECT q.{id} AS id \
+        "WITH claimed AS MATERIALIZED ( \
+             SELECT q.{id} AS id \
+             FROM perennial.{table} q \
+             WHERE {is_claimed} \
+               AND ($1::boolean OR q.route_id IN ( \
+                   SELECT r.route_id FROM perennial.perennial_claim_routes r \
+                   WHERE r.queue_id = ANY($2::int2[]) \
+               )) \
+         ) \
+         SELECT q.{id} AS id \
          FROM perennial.{table} q \
-         WHERE {is_claimed} \
-           AND ($1::boolean OR q.route_id IN ( \
-               SELECT r.route_id FROM perennial.perennial_claim_routes r \
-               WHERE r.queue_id = ANY($2::int2[]) \
-           )) \
+         WHERE q.{id} = ANY(ARRAY(SELECT c.id FROM claimed c)) \
+           AND {is_claimed} \
          ORDER BY q.{id} \
          FOR UPDATE OF q"
     )

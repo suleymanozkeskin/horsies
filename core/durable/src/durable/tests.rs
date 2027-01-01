@@ -1683,7 +1683,9 @@ async fn inline_step_time_limit_keeps_inline_phase_during_end_write() {
     let fx = DurableFixture::new().await;
     let run_id = fx.start_parent(b"{}").await;
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-    let phase = WakeUpPhaseTracker::new(WakeUpPhase::ReplayOrUserCode);
+    let limit =
+        tokio::time::Instant::now() + crate::durable_test_support::step_attempts::WAKE_UP_LIMIT;
+    let phase = WakeUpPhaseTracker::with_limit(WakeUpPhase::ReplayOrUserCode, limit.into_std());
     let body_started = Arc::new(tokio::sync::Notify::new());
     let body_started_in = Arc::clone(&body_started);
     let tight_opts = DurableRunOptions {
@@ -1784,6 +1786,10 @@ async fn inline_step_time_limit_keeps_inline_phase_during_end_write() {
         DurableTurnOutcome::WakeUpTimeLimit { .. }
     ));
     assert_eq!(phase_during_end, WakeUpPhase::InlineStep);
+    // The step wrote its end and left its phase. A host that wakes now reads where the
+    // limit passed.
+    assert_ne!(phase.current(), WakeUpPhase::InlineStep);
+    assert_eq!(phase.at_the_time_limit(), WakeUpPhase::InlineStep);
     assert_eq!(
         resolve_wake_up_time_limit_code(WakeUpSeatKind::Alone, phase_during_end, true),
         SeatEndCode::TimeLimitAloneInOwnCode

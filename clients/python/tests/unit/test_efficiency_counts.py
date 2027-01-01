@@ -632,6 +632,26 @@ def test_record_return_type_caches_type_hints(monkeypatch: pytest.MonkeyPatch) -
     assert calls[0] <= 1, f'_record_return_type called typing.get_type_hints {calls[0]} times for the same function'
 
 
+def test_record_return_type_keeps_no_answer_of_a_failed_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A return type whose name is not defined yet reads as `object`, and the next record reads it again: once the name
+    is defined, the record gets the type, and that found type is kept."""
+    spy, calls = _count_calls(typing.get_type_hints)
+    monkeypatch.setattr(typing, 'get_type_hints', spy)
+    # SAFETY: the globals mapping of `exec` holds names of any type; Python types it as a mapping from str to any value.
+    namespace: dict[str, typing.Any] = {}
+    exec("def compute() -> 'Later':\n    return Later()\n", namespace)  # noqa: S102
+    compute = namespace['compute']
+    assert context_calls._record_return_type(compute) is object
+
+    class Later:
+        """The return type that the record function names before the name is defined."""
+
+    namespace['Later'] = Later
+    assert context_calls._record_return_type(compute) is Later
+    assert context_calls._record_return_type(compute) is Later
+    assert calls[0] == 2, f'expected a failed read, then a found type that is kept; typing.get_type_hints ran {calls[0]} times'
+
+
 def test_value_codec_context_avoids_task_run_id_parse_ffi(monkeypatch: pytest.MonkeyPatch) -> None:
     tid = TaskRunId._from_uuid(uuid.UUID(int=99))
     spy, calls = _count_calls(_core.parse_task_run_id)

@@ -49,6 +49,7 @@ pub(super) const TRANSIENT_CODES: &[RefusalCode] = &[
     RefusalCode::DatabaseObjectNotInPrerequisiteState,
     RefusalCode::DatabaseObjectInUse,
     RefusalCode::DatabaseStorageFailed,
+    RefusalCode::ClientCallsInFlightLimitReached,
 ];
 
 /// The codes of the class `DeployError`.

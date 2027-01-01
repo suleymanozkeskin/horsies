@@ -703,9 +703,9 @@ where
 
         // 3. Commit fenced attempt end through `perennial_end_task_run_batch` + step CAS.
         // Keep `WakeUpPhase::InlineStep` when the wake-up limit fired inside the
-        // inline body, so the host's deadline timer racing this commit attributes
-        // the end to the inline step (`TimeLimitAloneInOwnCode` or
-        // `TimeLimitOnSharedSeat`), not to a Perennial DB call (`TimeLimitInDatabaseCall`).
+        // inline body: a host that gives up during this commit says that the inline step
+        // held the wake-up. The end at the limit has the phase of the moment of the limit
+        // anyway (`WakeUpPhaseTracker::at_the_time_limit`).
         let end_phase = match body_outcome {
             BodyRunOutcome::WakeUpTimeLimitHit(LimitFiredAt::InBody) => WakeUpPhase::InlineStep,
             BodyRunOutcome::WakeUpTimeLimitHit(LimitFiredAt::BeforeBody)

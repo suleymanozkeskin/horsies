@@ -15,8 +15,8 @@ use perennial_core_model::core::defaults::LOCK_NS_CALL;
 const ITEMS: usize = 250;
 
 /// The joins of the statement that have the items on one side and the targets on the
-/// other: the route priorities, the runs, the queue entries and the answer.
-const JOINS_WITH_THE_TARGETS: usize = 4;
+/// other: the one that gives each item the rows of the registry.
+const JOINS_WITH_THE_TARGETS: usize = 1;
 
 /// The rows that the joins at `node` and below it refused, in all their loops.
 fn rows_refused_by_joins(node: &Value) -> f64 {
@@ -31,8 +31,8 @@ fn rows_refused_by_joins(node: &Value) -> f64 {
 }
 
 /// The values of a batch of [`ITEMS`] items of `plain_task`, which go to the queues
-/// `queues` in turn; `NULL` is the queue of the task. The batch takes the lock of one id and
-/// owes its notices.
+/// `queues` in turn; `NULL` is the queue of the task. The batch is one call and owes its
+/// notices.
 fn send_values(class: i16, queues: &[&str]) -> String {
     let new_ids = || {
         let ids: Vec<String> = (0..ITEMS)
@@ -78,7 +78,7 @@ fn send_values(class: i16, queues: &[&str]) -> String {
         "'perennial_route_'".to_owned(),
         "'send'".to_owned(),
         LOCK_NS_CALL.to_string(),
-        "ARRAY[gen_random_uuid()]".to_owned(),
+        "false".to_owned(),
         "true".to_owned(),
     ]
     .join(", ")
@@ -94,7 +94,7 @@ async fn plan_of_a_send(client: &tokio_postgres::Client, planner: &str, values: 
                  timestamptz[], bigint[], timestamptz[], bigint[], smallint[], smallint[], \
                  smallint[], smallint[], bytea[], text[], bytea[], bigint[], boolean[], \
                  text[], text[], integer[], smallint[], smallint[], bigint, timestamptz, \
-                 timestamptz, bigint, text, text, int, uuid[], boolean) AS {}",
+                 timestamptz, bigint, text, text, int, boolean, boolean) AS {}",
             SEND_ITEMS.sql()
         ))
         .await

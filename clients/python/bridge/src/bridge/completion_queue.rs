@@ -33,20 +33,32 @@ use pyo3::sync::PyOnceLock;
 use pyo3::IntoPyObjectExt;
 use tokio::sync::oneshot;
 
+use perennial_core::operations::wire::run::{CallHolder, FullCallQueue};
 use perennial_core::refusal::CoreComponent;
 
 use super::service_run::StopSignal;
 use super::{guard, guarded_into_result, CallKind};
 use crate::defect::catch_defect;
-use crate::errors::TooManyPendingCalls;
 use crate::logging::RecordLevel;
 use crate::loop_turns::{turns_of_answers, LoopStep, LoopTurns, TurnUse};
 use crate::process_core::{running_core, Core};
 
 /// Most core calls that one event loop may have in flight, counted from the
-/// submit to the drain of the outcome. A call past it is refused with
-/// `TooManyPendingCalls`. It also bounds the outcomes waiting in the queue.
+/// submit to the drain of the outcome. A program can start app calls in any
+/// number, so an app call past the bound gets its refusal and does not start
+/// ([`call_async_unless_full`]). It bounds the outcomes waiting in the queue
+/// too, with the few calls that always start: a close, a service run, a call on
+/// an open transaction, a step of a workflow body, a web request. A connection,
+/// the step limit of a segment or the program itself bounds each of them.
 pub const MAX_CALLS_IN_FLIGHT_PER_LOOP: usize = 65_536;
+
+/// The full queue of one event loop, whose bound is `limit`.
+pub fn full_loop(limit: usize) -> FullCallQueue {
+    FullCallQueue {
+        holder: CallHolder::EventLoop,
+        limit,
+    }
+}
 
 /// Most outcomes one wake hands to their futures. When a wake takes this
 /// many, it wakes the loop again for the rest.
@@ -110,7 +122,12 @@ impl WakeChannel {
         }
     }
 
-    /// Count one more call in flight, or refuse it at the bound.
+    /// Count one more call in flight, also past the bound.
+    fn count(&self) {
+        let _previous = self.in_flight.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Count one more call in flight, or give the bound that is reached.
     fn reserve(&self) -> Result<(), usize> {
         self.in_flight
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
@@ -468,8 +485,8 @@ fn running_loop_queue(py: Python<'_>) -> PyResult<(Bound<'_, PyAny>, Arc<LoopQue
 /// Start `op` on the core runtime and return an asyncio future of its
 /// outcome, bound to the running loop of this thread.
 ///
-/// Failure exits at the call: `RuntimeError` (no running loop),
-/// `TooManyPendingCalls`, and errors of the loop methods. Failure exits of
+/// Failure exits at the call: `RuntimeError` (no running loop), and errors of
+/// the loop methods. Failure exits of
 /// the future: `PanicException`, `CoreStopped`, and the error of the outcome
 /// conversion.
 pub fn call_async<'py, T, F>(
@@ -491,6 +508,45 @@ where
         AnswerTurn::OneEach,
         op,
     )
+}
+
+/// [`call_async`] of the operation that `start` makes from `input`, for a call
+/// that a program can start in any number. On a loop that has the most calls in
+/// flight, nothing starts: `refuse` makes the answer from `input` and the bound,
+/// and the future that comes back has it already.
+///
+/// Failure exits: those of [`call_async`], and a defect of `refuse`.
+pub fn call_async_unless_full<'py, I, T, F>(
+    py: Python<'py>,
+    core: &'static Core,
+    subject: &'static str,
+    (kind, input): (CallKind, I),
+    refuse: impl FnOnce(&I, usize) -> T,
+    start: impl FnOnce(I) -> F,
+) -> PyResult<Bound<'py, PyAny>>
+where
+    T: for<'a> IntoPyObject<'a> + Send + 'static,
+    F: Future<Output = T> + Send + 'static,
+{
+    let running = running_loop_queue(py)?;
+    match running.1.channel.reserve() {
+        Ok(()) => submit_counted(
+            core,
+            subject,
+            CancelPlan::of(kind),
+            AnswerTurn::OneEach,
+            running,
+            start(input),
+        ),
+        Err(limit) => {
+            let answer = catch_defect(py, CoreComponent::ClientHandle, || {
+                refuse(&input, limit).into_py_any(py)
+            })?;
+            let future = running.0.call_method0("create_future")?;
+            let _none = future.call_method1("set_result", (answer,))?;
+            Ok(future)
+        }
+    }
 }
 
 /// [`call_async`] for a call whose answer never waits for a turn of the loop:
@@ -546,7 +602,22 @@ where
     )
 }
 
-/// The body of [`call_async`] and [`call_service_async`].
+/// A new future of `event_loop` with its call id, whose end `queue` hears of.
+fn registered_future<'py>(
+    event_loop: &Bound<'py, PyAny>,
+    queue: &Arc<LoopQueue>,
+) -> PyResult<(CallId, Bound<'py, PyAny>)> {
+    let future = event_loop.call_method0("create_future")?;
+    let id = queue.next_id.fetch_add(1, Ordering::Relaxed);
+    let done = CallDone {
+        queue: Arc::clone(queue),
+        id,
+    };
+    let _registered = future.call_method1("add_done_callback", (done,))?;
+    Ok((id, future))
+}
+
+/// The body of [`call_async`], [`call_async_at_once`] and [`call_service_async`].
 fn submit<'py, T, F>(
     py: Python<'py>,
     core: &'static Core,
@@ -559,19 +630,27 @@ where
     T: for<'a> IntoPyObject<'a> + Send + 'static,
     F: Future<Output = T> + Send + 'static,
 {
-    let (event_loop, queue) = running_loop_queue(py)?;
-    let future = event_loop.call_method0("create_future")?;
-    let id = queue.next_id.fetch_add(1, Ordering::Relaxed);
-    let _registered = future.call_method1(
-        "add_done_callback",
-        (CallDone {
-            queue: Arc::clone(&queue),
-            id,
-        },),
-    )?;
-    if let Err(bound) = queue.channel.reserve() {
-        return Err(TooManyPendingCalls::new_err((subject, bound)));
-    }
+    let running = running_loop_queue(py)?;
+    running.1.channel.count();
+    submit_counted(core, subject, plan, turn, running, op)
+}
+
+/// Starts `op`, which the queue of `running` counts already. An error gives the
+/// count back.
+fn submit_counted<'py, T, F>(
+    core: &'static Core,
+    subject: &'static str,
+    plan: CancelPlan,
+    turn: AnswerTurn,
+    (event_loop, queue): (Bound<'py, PyAny>, Arc<LoopQueue>),
+    op: F,
+) -> PyResult<Bound<'py, PyAny>>
+where
+    T: for<'a> IntoPyObject<'a> + Send + 'static,
+    F: Future<Output = T> + Send + 'static,
+{
+    let (id, future) =
+        registered_future(&event_loop, &queue).inspect_err(|_error| queue.channel.release())?;
     let (cancel, cancel_signal) = match plan {
         CancelPlan::DropOperation => {
             let (signal, signalled) = oneshot::channel();

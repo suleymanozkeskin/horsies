@@ -7,7 +7,7 @@
 //! transaction, and this module names none.
 //!
 //! Sends of one item that wait for a connection together can go in one list too: a group
-//! ([`group`]).
+//! ([`group`]). A list is one call or a group, and its [`WriteMode`] says which.
 //!
 //! A send that cannot take the statement, because its commit holds the claim of an attempt or
 //! because its caller owns the transaction, calls a function of the schema ([`by_function`]).
@@ -137,20 +137,63 @@ pub enum NotAsked {
     OutOfRange,
 }
 
+/// What the statement for a list does when a rule refuses one of its items.
+///
+/// Some rules hold for the whole list, and then no item is written in either mode: a call lock
+/// that is not free, an id range that is missing or not open, and ids that are too old or too
+/// new.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteMode {
+    /// The items are one call: it writes every item or none. It takes the call lock of the
+    /// first id, for which a repeat asks. The value limit holds for the bytes of all items
+    /// together.
+    AllOrNothing { total_bytes: i64 },
+    /// Each item is a call of its own ([`group`]): it leaves out an item that a rule refuses
+    /// and writes the others. It takes the call lock of every id. The value limit holds for
+    /// each item.
+    EachOnItsOwn,
+}
+
+/// A [`WriteMode`] as the statement takes it.
+struct ModeParameters {
+    /// What the value limit of a batch is compared with. `None`: each item is on its own, and
+    /// the statement compares its input.
+    bytes_of_the_batch: Option<i64>,
+    each_on_its_own: bool,
+}
+
+impl WriteMode {
+    /// The one place that turns a mode into parameters. Pure.
+    fn parameters(self) -> ModeParameters {
+        match self {
+            Self::AllOrNothing { total_bytes } => ModeParameters {
+                bytes_of_the_batch: Some(total_bytes),
+                each_on_its_own: false,
+            },
+            Self::EachOnItsOwn => ModeParameters {
+                bytes_of_the_batch: None,
+                each_on_its_own: true,
+            },
+        }
+    }
+}
+
 /// Parameters: the items `$1` to `$19`, the targets (a task with a queue) `$20` to `$24`,
 /// and the facts of the call `$25` to `$33`. The call locks come first, and the age of the ids
 /// is read after them, as in [`one_item`]. An expected fact of a target that is NULL is not
 /// compared.
 ///
-/// `$32` names the ids whose call lock the statement takes. A batch is one call, and a repeat
-/// of it asks for the lock of its first id. In a group each item is a call of its own, so the
-/// group takes the lock of every id. When one lock is not free, nothing is written.
+/// `$25` and `$32` say the [`WriteMode`]. An item whose target is not found is no row of
+/// `item`, and when each item is on its own, neither is one that a rule refuses: so nothing
+/// after that step sees it. A batch stops in `fits` for such an item.
 static SEND_ITEMS: TypedStatement = TypedStatement::new(
     "enqueue_send_in_one_statement",
     concat!("WITH held AS MATERIALIZED ( \
          SELECT CASE WHEN NOT (", runs_at_read_committed!(), ") THEN NULL \
                      WHEN (SELECT pg_catalog.bool_and(pg_try_advisory_xact_lock($31::integer, hashtext(k.id::text))) \
-                           FROM pg_catalog.unnest($32::uuid[]) AS k(id)) \
+                           FROM pg_catalog.unnest( \
+                               CASE WHEN $32::boolean THEN $1::uuid[] ELSE ($1::uuid[])[1:1] END \
+                           ) AS k(id)) \
                      THEN perennial.perennial_clock_timestamp() END AS at \
      ), call AS MATERIALIZED ( \
          SELECT c.db_now, c.called_at, greatest(c.called_at, c.db_now) AS counts_from, \
@@ -174,9 +217,7 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
            AND q.priority = coalesce(w.queue_priority, q.priority) \
            AND t.retention_class_id = coalesce(w.class_id, t.retention_class_id) \
      ), item AS MATERIALIZED ( \
-         SELECT u.*, d.due_at, \
-                coalesce(u.deadline_at, c.counts_from + u.deadline_after::float8 * interval '1 microsecond') \
-                    AS deadline \
+         SELECT u.*, d.due_at, d.deadline, t.task_name_id, t.options_id, t.route_id \
          FROM unnest( \
                   $1::uuid[], $2::bigint[], $3::uuid[], $4::uuid[], $5::uuid[], \
                   $6::timestamptz[], $7::timestamptz[], $8::bigint[], $9::timestamptz[], \
@@ -190,11 +231,17 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
                   class_id, input, trace_carrier, key_text, keep_micros, \
                   has_range, place \
               ) \
+         JOIN target t ON t.target = u.target \
          CROSS JOIN call c \
          CROSS JOIN LATERAL ( \
              SELECT coalesce(u.due_named, c.counts_from + u.due_after::float8 * interval '1 microsecond') \
-                 AS due_at \
+                        AS due_at, \
+                    coalesce(u.deadline_at, c.counts_from + u.deadline_after::float8 * interval '1 microsecond') \
+                        AS deadline \
          ) d \
+         WHERE NOT $32::boolean \
+            OR ((d.deadline <= d.due_at) IS NOT TRUE \
+                AND ", within_value_limit!("octet_length(u.input)", "c"), ") \
      ), id_range AS MATERIALIZED ( \
          SELECT DISTINCT p.range_id \
          FROM item i \
@@ -205,12 +252,12 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
          FROM call c \
          CROSS JOIN held \
          WHERE ", runs_at_read_committed!(), " \
-           AND ", within_value_limit!("$25::bigint", "c"), " \
+           AND ($32::boolean OR ", within_value_limit!("$25::bigint", "c"), ") \
            AND held.at IS NOT NULL \
            AND ($26::timestamptz IS NULL \
                 OR (held.at - $26::timestamptz <= $28::bigint::float8 * interval '1 microsecond' \
                     AND $27::timestamptz - c.called_at <= $28::bigint::float8 * interval '1 microsecond')) \
-           AND (SELECT count(*) FROM target) = pg_catalog.cardinality($20::text[]) \
+           AND ($32::boolean OR (SELECT count(*) FROM target) = pg_catalog.cardinality($20::text[])) \
            AND NOT EXISTS (SELECT 1 FROM item i WHERE i.deadline <= i.due_at) \
            AND NOT EXISTS (SELECT 1 FROM id_range g WHERE g.range_id IS NULL) \
      ), admitted AS MATERIALIZED ( \
@@ -220,8 +267,8 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
          SELECT 1 FROM admitted a WHERE pg_catalog.cardinality(a.not_open) = 0 \
      ), route_priority AS ( \
          INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
-         SELECT DISTINCT t.route_id, i.priority \
-         FROM item i JOIN target t ON t.target = i.target CROSS JOIN go \
+         SELECT DISTINCT i.route_id, i.priority \
+         FROM item i CROSS JOIN go \
          ORDER BY 1, 2 \
          ON CONFLICT (route_id, priority) DO NOTHING \
          RETURNING 1 \
@@ -247,10 +294,10 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
              answer_limit_kind, invocation, input, trace_carrier, key_text \
          ) \
          SELECT i.id, i.request_digest, i.key_digest, i.trace_id, \
-                i.sent_at, i.due_at, i.deadline, t.task_name_id, t.route_id, t.options_id, \
+                i.sent_at, i.due_at, i.deadline, i.task_name_id, i.route_id, i.options_id, \
                 i.priority, i.max_attempts, i.class_id, 1::smallint, i.deadline_scope, \
                 i.due_at, 1::smallint, 1::smallint, i.input, i.trace_carrier, i.key_text \
-         FROM item i JOIN target t ON t.target = i.target CROSS JOIN writes \
+         FROM item i CROSS JOIN writes \
          ORDER BY i.id \
          RETURNING id, origin, invocation, task_name_id, sent_at \
      ), feed AS ( \
@@ -273,9 +320,9 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
              task_run_id, due_at, deadline, route_id, task_name_id, priority, state, \
              attempt, claims, origin, suspect_count, retention_class_id \
          ) \
-         SELECT i.id, i.due_at, i.deadline, t.route_id, t.task_name_id, i.priority, 1::smallint, \
+         SELECT i.id, i.due_at, i.deadline, i.route_id, i.task_name_id, i.priority, 1::smallint, \
                 1::smallint, 0::smallint, 1::smallint, 0::smallint, i.class_id \
-         FROM item i JOIN target t ON t.target = i.target CROSS JOIN writes \
+         FROM item i CROSS JOIN writes \
          WHERE (SELECT count(*) FROM feed) = 1 \
          ORDER BY i.id \
          RETURNING 1 \
@@ -285,8 +332,8 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
          FROM (SELECT DISTINCT t.route_id FROM target t ORDER BY t.route_id) o \
          WHERE (SELECT count(*) FROM entry) > 0 \
      ) \
-     SELECT i.id, i.due_at, i.deadline, t.route_id \
-     FROM item i JOIN target t ON t.target = i.target CROSS JOIN writes \
+     SELECT i.id, i.due_at, i.deadline, i.route_id \
+     FROM item i CROSS JOIN writes \
      WHERE (SELECT count(*) FROM notice) > 0 \
      ORDER BY i.place"),
     &[
@@ -314,14 +361,14 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
         ParameterType::Int4Array,        // $22 expected options_id
         ParameterType::Int2Array,        // $23 expected queue priority
         ParameterType::Int2Array,        // $24 expected retention class of the task
-        ParameterType::Int8,             // $25 the bytes that the value limit is compared with
+        ParameterType::Int8,             // $25 the bytes of a batch, NULL: each item is on its own
         ParameterType::Timestamptz,      // $26 the oldest id time, NULL: not compared
         ParameterType::Timestamptz,      // $27 the newest id time
         ParameterType::Int8,             // $28 the clock skew in microseconds
         ParameterType::Text,             // $29 the prefix of a route doorbell
         ParameterType::Text,             // $30 the payload of the doorbell
         ParameterType::Int4,             // $31 the class id of the call lock
-        ParameterType::UuidArray,        // $32 the ids whose call lock is taken
+        ParameterType::Bool,             // $32 whether each item is on its own
         ParameterType::Bool, // $33 whether the commit owes the notices of the routes in the outbox
     ],
 );
@@ -857,9 +904,7 @@ struct ListValues<'a> {
     times: TimeColumns,
     has_range: Vec<bool>,
     targets: TargetColumns<'a>,
-    /// What the value limit is compared with: the bytes of a whole batch, or the largest item
-    /// of a group.
-    limited_bytes: i64,
+    mode: ModeParameters,
     /// The oldest and the newest time of the ids; the ages are not compared without them.
     oldest_id: Option<DateTime<Utc>>,
     newest_id: Option<DateTime<Utc>>,
@@ -868,8 +913,8 @@ struct ListValues<'a> {
 }
 
 impl ListValues<'_> {
-    /// [`SEND_ITEMS`] with these values. It takes the call lock of each id of `locked`.
-    fn bind<'b>(&'b self, locked: &'b &'b [Uuid]) -> BoundStatement<'b> {
+    /// [`SEND_ITEMS`] with these values.
+    fn bind(&self) -> BoundStatement<'_> {
         SEND_ITEMS
             .bind()
             .value(&self.items.ids)
@@ -896,22 +941,21 @@ impl ListValues<'_> {
             .value(&self.targets.options)
             .value(&self.targets.priorities)
             .value(&self.targets.classes)
-            .value(&self.limited_bytes)
+            .value(&self.mode.bytes_of_the_batch)
             .value(&self.oldest_id)
             .value(&self.newest_id)
             .value(&CLOCK_SKEW_MICROS)
             .value(&ROUTE_DOORBELL_PREFIX)
             .value(&SEND_DOORBELL_PAYLOAD)
             .value(&LOCK_NS_CALL)
-            .value(locked)
+            .value(&self.mode.each_on_its_own)
             .value(&self.owes)
             .finish()
     }
 }
 
-/// Sends the items of `request` with the form for a list, or writes no task run: then no
-/// row comes back. The items are one call: the statement takes the call lock of the first id,
-/// and the value limit holds for all of them together.
+/// Sends the items of `request`, which are one call, with the form for a list, or writes no
+/// task run: then no row comes back.
 async fn send_list(
     connection: ConnectionOfSend<'_>,
     log: StatementLog,
@@ -925,13 +969,15 @@ async fn send_list(
         times: TimeColumns::of(times.iter()),
         has_range,
         targets: TargetColumns::of(request.items, request.made_with),
-        limited_bytes: facts.total_bytes,
+        mode: WriteMode::AllOrNothing {
+            total_bytes: facts.total_bytes,
+        }
+        .parameters(),
         oldest_id,
         newest_id,
         owes: true,
     };
-    let first_id = values.items.ids.get(..1).unwrap_or_default();
-    let bound = values.bind(&first_id);
+    let bound = values.bind();
     let mut connection = connection.checked_out(&SEND_ITEMS, deadline).await?;
     query_on(&mut connection, log, &bound, deadline)
         .await

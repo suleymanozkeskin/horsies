@@ -28,7 +28,6 @@ use crate::broker::caller_transaction::values::{
     at_most_batch, column, param, param_opt, read, read_opt,
 };
 use crate::broker::core_rows::StatementLog;
-use crate::broker::doorbells::ROUTE_DOORBELL_PREFIX;
 use crate::broker::enqueue_task::{
     DurableSendLineage, SendItemOutcome, SendLimitDisposition, SendTaskError, SEND_DOORBELL_PAYLOAD,
 };
@@ -64,7 +63,7 @@ static SEND_ONE_ITEM_BY_FUNCTION: TypedStatement = TypedStatement::new(
          $13::boolean, $14::bytea, $15::text, $16::bigint, $17::text, $18::text, $19::integer, \
          $20::smallint, $21::smallint, $22::uuid, $23::integer, $24::timestamptz, $25::bigint, \
          $26::smallint, $27::uuid, $28::integer, $29::integer, $30::bigint, $31::smallint, \
-         $32::text, $33::text)",
+         $32::text)",
     &[
         ParameterType::Uuid,        // $1 id
         ParameterType::Uuid,        // $2 request_digest
@@ -97,8 +96,7 @@ static SEND_ONE_ITEM_BY_FUNCTION: TypedStatement = TypedStatement::new(
         ParameterType::Int4,        // $29 the worker of the claim
         ParameterType::Int8,        // $30 the generation of the claim
         ParameterType::Int2,        // $31 the attempt of the claim
-        ParameterType::Text,        // $32 the prefix of a route doorbell
-        ParameterType::Text,        // $33 the payload of the doorbell
+        ParameterType::Text,        // $32 the payload of the doorbell
     ],
 );
 
@@ -271,7 +269,6 @@ impl<'a> CallValues<'a> {
             .value(&self.claim_worker_id)
             .value(&self.claim_generation)
             .value(&self.claim_attempt)
-            .value(&ROUTE_DOORBELL_PREFIX)
             .value(&SEND_DOORBELL_PAYLOAD)
             .finish()
     }
@@ -311,7 +308,6 @@ impl<'a> CallValues<'a> {
             param_opt(self.claim_worker_id),
             param_opt(self.claim_generation),
             param_opt(self.claim_attempt),
-            param(ROUTE_DOORBELL_PREFIX.to_owned()),
             param(SEND_DOORBELL_PAYLOAD.to_owned()),
         ]
     }

@@ -34,12 +34,13 @@ use perennial_core_operations::client_calls::calls::ClientCalls;
 use perennial_core_operations::client_calls::checked_settings::CheckedSettings;
 use perennial_core_operations::operations::call_list::AppCodeName;
 use perennial_core_operations::operations::operation::EarlierCall;
+use perennial_core_operations::operations::prepare::refusal_at_prepare;
 use perennial_core_operations::operations::wire::families::feed_ops::ReplayTestRequest;
 use perennial_core_operations::operations::wire::operation::{
     BuildFailure, DefaultsFrom, ReachedFrom, WireAnswer, WireCallKind,
 };
 use perennial_core_operations::operations::wire::run::{
-    encode_answer, read_back, read_request, refusal_of_build,
+    encode_answer, read_back, read_request, refusal_of_build, FullCallQueue,
 };
 use perennial_core_operations::operations::wire::schema::{OperationSchema, WireEntry};
 use perennial_core_operations::operations::{CallCopy, CoreOperation};
@@ -188,6 +189,23 @@ pub(crate) async fn run(
     match name {
         AppCodeName::ReplayTest => in_own_frame(|| run_one::<ReplayTest>(core, call)).await,
         AppCodeName::CheckLive => in_own_frame(|| run_one::<CheckLive>(core, call)).await,
+    }
+}
+
+/// The refusal of a call of the operation `name` of a client that has the most
+/// calls in flight that it may have. Reads nothing.
+pub(crate) fn refuse_at_full_queue(name: AppCodeName, full: FullCallQueue) -> Refusal {
+    fn refusal_of<O: AppCodeOperation>(full: FullCallQueue) -> Refusal {
+        refusal_at_prepare(
+            O::CALL,
+            SubjectTarget::NoTarget,
+            full.failure(),
+            O::REFUSALS,
+        )
+    }
+    match name {
+        AppCodeName::ReplayTest => refusal_of::<ReplayTest>(full),
+        AppCodeName::CheckLive => refusal_of::<CheckLive>(full),
     }
 }
 

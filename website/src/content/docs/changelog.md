@@ -76,6 +76,14 @@ marked **Breaking** below.
   the new case. The sets of codes that each call can give, in
   `perennial.sets` (TypeScript: `perennial-engine/sets`, Rust: `perennial::sets`),
   have it too.
+- **Breaking: the code `CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED`**, a new member of
+  `TransientCode` in the Python and TypeScript clients. A client has at most 65,536 calls
+  in flight: for each event loop in Python, for the process in TypeScript. A call past the
+  limit now answers with its own refusal, for example `NotSent(TransientError)`: nothing was
+  sent, and a later call can work. Before, Python raised `TooManyPendingCalls`, which no
+  public module had, and TypeScript threw a `PerennialDefect`. A match over every member of
+  `TransientCode` needs the new case. A call in a caller transaction, `close` and `serve` are
+  never refused by this limit. The Rust client has no such limit.
 - **Breaking: the error code `ATTEMPT_LOST_NOT_HELD_BY_WORKER`**, a new member of
   `BuiltInCode` in the Python, TypeScript and Rust clients. The database shows
   the attempt begun, and its worker lives and does not hold it. The body has
@@ -126,6 +134,13 @@ marked **Breaking** below.
   package, and the crate `perennial-core` for the web UI build.
 
 ### Changed
+- **Breaking: `app.close()` returns a `CloseOutcome`**, in the Python, TypeScript and Rust
+  clients: `NeverConnected`, `AlreadyClosed`, `Closed`, or `ClosedWithWritesUnfinished` with
+  the count of the calls that write and did not end within 5 seconds. Nobody knows whether
+  these committed. Before, `close` returned nothing in each case. The app logs the last case
+  as a warning, also at the end of `async with`, `with` and `await using`. A close that comes
+  while another one runs waits for it and gives the same answer; before, it returned at once.
+  The union has its name in `perennial.sets` and `perennial-engine/sets`.
 - **Python: a typed read of a value takes less time.** A record of a dataclass or a
   `TypedDict` makes no Rust allocation of its own, and a `datetime`, a `UUID` and a
   `Decimal` are made with fewer calls into Python. A decode of 100 KB took 18 to
@@ -520,6 +535,11 @@ marked **Breaking** below.
   Rust client caught it with the body, and the run ended `UNHANDLED_EXCEPTION`. This holds
   for a task, a database step, the declared error of either, and a stand-in of the test
   runtime; a panic of the body stays `UNHANDLED_EXCEPTION`.
+- **A wake-up that passes its time limit in a step always gets the cause of that
+  moment.** The step and the wake-up have a timer each for the same limit. When the step
+  had written its end before the other timer woke, the wake-up ended with
+  `TIME_LIMIT_IN_DATABASE_CALL` in place of `TIME_LIMIT_ON_SHARED_SEAT`. Nobody was
+  blamed for it, but the run missed its one turn in an isolated child.
 - **A begin of several attempts, and a stop that cancels steps and asks running ones, take
   their locks in one order with the other writers.** So they no longer end in a deadlock
   that the server breaks (an error in the log and a retry).
