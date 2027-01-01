@@ -586,6 +586,14 @@ marked **Breaking** below.
   compile.
 
 ### Fixed
+- **Python: `perennial skills install` does not replace a link, and reads regular files only.**
+  With a symbolic link at `<target>/perennial`, `--force` put a folder in the place of the
+  link, failed to remove the old link and ended with exit code 1. The command now changes
+  nothing and names the link. A FIFO in the folder stopped the command with no end. A FIFO, a
+  link or a file above 1 MiB in the installed copy now counts as a changed file.
+- **Python: a child names a report of a failed start that it wrote only in part.** A write
+  that took no byte counted as the end of the report. The child now writes a line to stderr
+  with the bytes that it wrote.
 - **No write of an app runs after its `close` has returned.** A call that started at the
   moment of the close could still commit after it. Such a call now ends with the defect of a
   closed app, as a call after `close` does, and it writes nothing.
