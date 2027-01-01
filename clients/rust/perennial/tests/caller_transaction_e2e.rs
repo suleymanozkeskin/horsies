@@ -199,7 +199,7 @@ async fn a_send_whose_statement_fails_with_no_listed_code_is_refused_and_the_tra
                         sqlstate: SqlState::parse("26000").expect("a SQLSTATE"),
                     }),
                     CallerStatementCause::SqlstateNotClassified,
-                    "(SQLSTATE 26000)",
+                    "SQLSTATE 26000: ",
                 ),
                 (
                     FirstAnswer::Fails(DriverFailureCause::ConnectionLost),
