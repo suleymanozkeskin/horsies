@@ -73,11 +73,9 @@ def _ended_child(folder: pathlib.Path, module: str, before: str) -> tuple[subpro
             timeout=_WAIT_SECONDS,
             check=False,
         )
-        worker_end.setblocking(False)
-        try:
-            written = worker_end.recv(65536)
-        except BlockingIOError:
-            written = b''
+        # The child ended, so this is the last open end: a read gives what the child wrote, or the end of the socket.
+        child_end.close()
+        written = worker_end.recv(65536)
     return ended, written
 
 

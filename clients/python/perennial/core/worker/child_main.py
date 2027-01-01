@@ -279,6 +279,7 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: object) -> int:
     return result_box[0]
 
 
+# SAFETY: a program can call `serve` on any object that it exports; `extract_app_parts` reads the app of it, and refuses another object.
 def serve_child_to_its_end(socket_fd: int, worker_pid: int, app_obj: object) -> NoReturn:
     """Serves the app in this child and ends the process with the code of the core host. An error before the core host
     starts is a failed boot, and the worker gets its cause. An error beside the running host is a defect of Perennial."""
