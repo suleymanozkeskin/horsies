@@ -25,6 +25,8 @@
 # for a pattern that matches no file any more.
 
 every_package_uses = ["build", "lock-file"]
+# What `@pytest` stands for in a command: the locked tools of the Python client.
+pytest = ["uv", "run", "--project", "clients/python", "--no-sync", "--offline", "python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
 
 # --- The parts ------------------------------------------------------------------------------------------------------------------
 

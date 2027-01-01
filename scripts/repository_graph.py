@@ -72,6 +72,11 @@ class Selection:
     start_everything: tuple[str, ...]
 
 
+def command_of(target: Mapping[str, Any], declared: Mapping[str, Any]) -> tuple[str, ...]:
+    """The words of the command of a guard, with `@pytest` spelled out."""
+    return tuple(word for part in target['command'] for word in (declared['pytest'] if part == '@pytest' else (part,)))
+
+
 def covers(pattern: str, path: str) -> bool:
     return path.startswith(pattern.rstrip('*')) if pattern.endswith(('/', '*')) else path == pattern
 
@@ -128,6 +133,7 @@ class Graph:
         self.parts: Mapping[str, Mapping[str, Any]] = declared['parts']
         own = {f'{name}: unit tests': {'runs': [f'{name}:tests']} for name in self.packages}
         self.targets: dict[str, Mapping[str, Any]] = {**own, **declared['targets']}
+        self.declared = declared
         self.declared_uses: Mapping[str, Mapping[str, list[str]]] = declared['packages']
         self.every_package_uses: list[str] = declared['every_package_uses']
         self.nodes = frozenset({*self.parts, *self.packages, *(f'{name}:tests' for name in self.packages)})
@@ -336,9 +342,12 @@ def main() -> int:
         print(f'no rule owns it, so every target: {path}', file=sys.stderr)
     if given.json:
         # The facts of the declared file here, which is the one of the head: landing-turn runs on a clean head.
-        declared = tomllib.loads(DECLARED.read_text(encoding='utf-8'))['targets']
-        kept = ('check', 'command', 'server', 'first_stage', 'generator')
-        facts = {name: {key: target[key] for key in kept if key in target} for name, target in declared.items()}
+        declared = tomllib.loads(DECLARED.read_text(encoding='utf-8'))
+        kept = ('check', 'server', 'first_stage', 'generator')
+        facts = {name: {key: target[key] for key in kept if key in target} for name, target in declared['targets'].items()}
+        for name, target in declared['targets'].items():
+            if 'command' in target:
+                facts[name]['command'] = command_of(target, declared)
         print(json.dumps({'chosen': dict(chosen.targets), 'start_everything': chosen.start_everything, 'targets': facts}))
         return 0
     for target, path in chosen.targets.items():

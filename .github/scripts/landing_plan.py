@@ -45,7 +45,7 @@ from typing import Final
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[2] / 'scripts')]
 
 from core_crates import CoreCrate, CrateListRefused, read_core_crates, unit_test_arguments
-from repository_graph import Graph, Selection, read_graph, select_change
+from repository_graph import Graph, Selection, command_of, read_graph, select_change
 from rust_test_names import Match, read_crate
 
 REPOSITORY: Final[Path] = Path(__file__).resolve().parents[2]
@@ -84,12 +84,11 @@ class GuardOfFiles:
     server: bool
 
 
-PYTEST: Final[tuple[str, ...]] = ('uv', 'run', '--project', 'clients/python', '--no-sync', '--offline', 'python', '-m', 'pytest', '-q', '-p', 'no:cacheprovider')
 GRAPH: Final[Graph] = read_graph(REPOSITORY)
 # The checks of a landing, in the order of their targets in the graph.
 CHECKS: Final[tuple[str, ...]] = tuple(target['check'] for target in GRAPH.targets.values() if 'check' in target)
 GUARDS_OF_FILES: Final[tuple[GuardOfFiles, ...]] = tuple(
-    GuardOfFiles(name, tuple(word for part in target['command'] for word in (PYTEST if part == '@pytest' else (part,))), target.get('server', False))
+    GuardOfFiles(name, command_of(target, GRAPH.declared), target.get('server', False))
     for name, target in GRAPH.targets.items() if 'command' in target
 )
 
