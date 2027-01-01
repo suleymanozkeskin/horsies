@@ -8,6 +8,7 @@ use std::num::NonZeroUsize;
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
+use std::thread::{self, ThreadId};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -42,6 +43,7 @@ use perennial_core_model::events::{
     TaskRunNotice,
 };
 use perennial_core_model::process_exit::ProcessExit;
+use perennial_core_model::thread_end::before_this_thread_ends;
 use perennial_core_model::worker_manifest::EventHandlers;
 
 /// The longest wait of a test for a handler.
@@ -395,6 +397,54 @@ fn a_blocking_handler_drops_its_events_and_the_others_take_theirs() {
         small_runtime().block_on(running.stop(WAIT)),
         Drained::AllFinished
     );
+}
+
+/// A handler of the host language can hold something for its thread between two
+/// events. Both kinds of handler threads run what it left, when the queue is closed.
+#[test]
+fn the_thread_of_a_handler_runs_what_the_handler_left_for_the_end_of_the_thread() {
+    static ENDED: Mutex<Vec<ThreadId>> = Mutex::new(Vec::new());
+    fn leave_work() -> ThreadId {
+        let left = before_this_thread_ends(|| {
+            ENDED.lock().unwrap().push(thread::current().id());
+        });
+        assert_eq!(left, Ok(()));
+        thread::current().id()
+    }
+
+    let (ran, threads) = channel::<ThreadId>();
+    let ran_async = ran.clone();
+    let mut set = EventHandlerSet::new();
+    set.add_async::<FeedNotice>(
+        "async".to_owned(),
+        async move |_event: FeedNotice| -> Result<(), HandlerError> {
+            let _sent = ran_async.send(leave_work());
+            Ok(())
+        },
+    )
+    .unwrap();
+    set.add_blocking::<FeedNotice>("blocking".to_owned(), move |_event| {
+        let _sent = ran.send(leave_work());
+        Ok(())
+    })
+    .unwrap();
+    let running = set.start(roomy()).unwrap();
+    running.offer(&AnyEvent::from(task_ended(0)));
+    let used = [next(&threads), next(&threads)];
+    assert_ne!(used[0], used[1]);
+    assert_eq!(
+        small_runtime().block_on(running.stop(WAIT)),
+        Drained::AllFinished
+    );
+
+    // A thread gives the mark of its handler before it ends.
+    let started = std::time::Instant::now();
+    while ENDED.lock().unwrap().len() < used.len() && started.elapsed() < WAIT {
+        thread::sleep(Duration::from_millis(1));
+    }
+    let ended = ENDED.lock().unwrap();
+    assert_eq!(ended.len(), used.len());
+    assert!(used.iter().all(|id| ended.contains(id)));
 }
 
 /// At the stop, a handler that does not take the events of its queue within

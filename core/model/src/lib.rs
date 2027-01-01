@@ -49,5 +49,6 @@ pub mod own_frame;
 pub mod process_exit;
 pub mod refusal;
 pub mod scheduler_manifest;
+pub mod thread_end;
 pub mod wire;
 pub mod worker_manifest;
