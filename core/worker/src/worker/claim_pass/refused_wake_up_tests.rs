@@ -98,7 +98,7 @@ async fn one_round(
             {
                 Ok(ReleasedUnheldWakeUps {
                     reconciled: done,
-                    end: ReleasesEnd::EveryClaimTried,
+                    end: ReleasesEnd::WithoutAFailure,
                 }) => format!(
                     "released {} kept {} skipped {}",
                     done.released_unhosted, done.kept_hosted, done.skipped
