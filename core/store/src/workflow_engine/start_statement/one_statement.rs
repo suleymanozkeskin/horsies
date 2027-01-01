@@ -70,6 +70,7 @@ use perennial_core_model::core::declarations::{RetentionFamily, WorkflowForm};
 use perennial_core_model::core::defaults::{
     LOCK_NS_CALL, LOCK_NS_ROOT_START_ID, STORED_VALUE_MAXIMUM,
 };
+use perennial_core_model::wire::scalars::latest_readable_time;
 
 /// `held.at` is NULL when a repeat holds the call lock, and above READ COMMITTED, where
 /// the lock is not asked for; then nothing is written.
@@ -86,6 +87,11 @@ use perennial_core_model::core::defaults::{
 ///
 /// An expected retention class of the version that is NULL is not compared
 /// ([`ClassCompare`]).
+///
+/// The due time and the deadline are not after `$28`, the latest time that every client
+/// reads. The server compares them, because only it knows the clock of a delay and the run
+/// deadline of the version. The transaction compares with the same time and names the
+/// refusal (`start_statement/resolve.rs`).
 pub static START_ONE_RUN: TypedStatement = TypedStatement::new(
     "wf_start_one_run_in_one_statement",
     concat!("WITH held AS MATERIALIZED ( \
@@ -120,6 +126,7 @@ pub static START_ONE_RUN: TypedStatement = TypedStatement::new(
          WHERE ", within_value_limit!("$24::bigint", "s"), " \
              AND wv.retention_class_id = coalesce($26::smallint, wv.retention_class_id) \
              AND (e.deadline IS NULL OR e.deadline > t.due_at) \
+             AND greatest(t.due_at, e.deadline) <= $28::timestamptz \
              AND held.at IS NOT NULL \
              AND held.at - $19::timestamptz <= $20::bigint::float8 * interval '1 microsecond' \
              AND $19::timestamptz - c.called_at <= $20::bigint::float8 * interval '1 microsecond' \
@@ -231,6 +238,7 @@ pub static START_ONE_RUN: TypedStatement = TypedStatement::new(
         ParameterType::Int4, // $25 the class id of the call lock
         ParameterType::Int2, // $26 the expected retention class of the version, NULL: not compared
         ParameterType::Bool, // $27 whether the commit owes the notice of the route in the outbox
+        ParameterType::Timestamptz, // $28 the latest time that every client reads
     ],
 );
 
@@ -288,8 +296,9 @@ pub enum NotWritten {
     NotAsked(NotAsked),
     /// The server saw it: a version that is not registered or that has a run limit, a
     /// compared retention class that the version has no more, a key that exists, a closed
-    /// id range, a value over the limit, a time that the rules refuse, a call lock that a
-    /// repeat holds, or a statement that does not run at READ COMMITTED.
+    /// id range, a value over the limit, a time that the rules refuse or that not every
+    /// client reads, a call lock that a repeat holds, or a statement that does not run at
+    /// READ COMMITTED.
     AtTheServer,
 }
 
@@ -374,7 +383,8 @@ fn whole_micros(length: Duration) -> Option<i64> {
 ///
 /// Errors: [`NotAsked::OutOfRange`] for a delay that [`whole_micros`] does not take, and
 /// for an instant more than [`EXACT_MICROS_MAXIMUM`] microseconds after the id: the
-/// deadline of the version after such an instant can leave the range of the server.
+/// deadline of the version after such an instant can leave the range of the server. The
+/// statement compares an earlier one with the latest time that every client reads.
 fn due_of(item: &PreparedWorkflowStart, id_time: DateTime<Utc>) -> Result<DueAs, NotAsked> {
     match item.due {
         WorkflowStartDue::Immediate => Ok(DueAs::AfterCall(0)),
@@ -552,6 +562,7 @@ async fn run_statement(
     };
     let deadline_kind = asked.deadline.kind_code();
     let owes = doorbells.are_owed();
+    let latest = latest_readable_time();
     let bound = START_ONE_RUN
         .bind()
         .value(&item.workflow_run_id)
@@ -581,6 +592,7 @@ async fn run_statement(
         .value(&LOCK_NS_CALL)
         .value(&asked.expected_class)
         .value(&owes)
+        .value(&latest)
         .finish();
     match doorbells {
         Doorbells::RungWithTheWrite => start_and_ring(pool, log, &bound, item, deadline).await,

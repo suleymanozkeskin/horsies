@@ -124,12 +124,13 @@ use super::shared_wake_ups::{SeatStart, SeatWakeUpHosts, SharedSeatKind};
 use super::wake_up_seat::{serve_isolated_wake_up, WakeUpServed};
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
-    AttemptOccupant, BodyEnd, BodyReturnedFrame, CancelGraceMicros, CancelRunCause, CancelTarget,
-    CancelledBody, CancelledLoop, ChildFrame, DeadlineMovedFrame, FailureDetail, IsolatedWork,
-    LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame, LeftoverStuckFrame,
-    LoopBlockedFrame, LoopCulprit, NoLeftWork, ParentFrame, ResultFrame, RunCancelledFrame, RunEnd,
-    RunFrame, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, SharedRunFrame, SharedWork,
-    StoredOptionsRefusal, TaskInputText, TaskTimeoutMicros, TimeLeftMicros, LOOP_BLOCK_LIMIT,
+    AttemptOccupant, BodyEnd, BodyInProcess, BodyReturnedFrame, CancelGraceMicros, CancelRunCause,
+    CancelTarget, CancelledBody, CancelledLoop, ChildFrame, DeadlineMovedFrame, FailureDetail,
+    IsolatedWork, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame,
+    LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ParentFrame, ResultFrame,
+    RunCancelledFrame, RunEnd, RunFrame, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame,
+    SharedRunFrame, SharedWork, StoredOptionsRefusal, TaskInputText, TaskTimeoutMicros,
+    TimeLeftMicros, LOOP_BLOCK_LIMIT,
 };
 use perennial_core_durable::host::running_body::body_time::{BodyTimeLimit, LimitStep};
 use perennial_core_durable::host::running_body::end_path::{BlockingLatch, EndPathEntry};
@@ -198,19 +199,22 @@ pub(super) enum TaskServeEnd {
     /// The core of the child stopped ([`CoreStopCause::HostCore`]): a run
     /// met the stopped host core; or the seat of a run panicked outside its body
     /// ([`CoreStopCause::TaskSeat`]). The frames queued before are written (or
-    /// the flush reached its bound), and the cause is logged.
-    CoreStopped,
+    /// the flush reached its bound), and the cause is logged. With it: whether a
+    /// body of a run began in the child before.
+    CoreStopped(BodyInProcess),
     /// The workflow engine of a wake-up panicked outside its body
     /// ([`CoreStopCause::WakeUpEngine`]); the frames queued before are
-    /// written (or the flush reached its bound), and the panic is logged.
-    EnginePanicked,
+    /// written (or the flush reached its bound), and the panic is logged. With
+    /// it: whether a body of a run began in the child before.
+    EnginePanicked(BodyInProcess),
 }
 
-/// The end of the serve loop of a child that ends itself for `cause`. Pure.
-fn serve_end_of(cause: &CoreStopCause) -> TaskServeEnd {
+/// The end of the serve loop of a child that ends itself for `cause`, when
+/// `body` says whether a body of a run began in it before. Pure.
+pub(super) fn serve_end_of(cause: &CoreStopCause, body: BodyInProcess) -> TaskServeEnd {
     match cause {
-        CoreStopCause::HostCore(_) | CoreStopCause::TaskSeat(_) => TaskServeEnd::CoreStopped,
-        CoreStopCause::WakeUpEngine(_) => TaskServeEnd::EnginePanicked,
+        CoreStopCause::HostCore(_) | CoreStopCause::TaskSeat(_) => TaskServeEnd::CoreStopped(body),
+        CoreStopCause::WakeUpEngine(_) => TaskServeEnd::EnginePanicked(body),
     }
 }
 
@@ -286,8 +290,8 @@ pub(super) async fn serve_isolated(
                     AfterIsolatedRun::Held(frame) => held = Some(*frame),
                     AfterIsolatedRun::ParentGone => return TaskServeEnd::ParentGone,
                     AfterIsolatedRun::CoreStopped(end) => {
-                        end_after_core_stop(&context.writer, &CoreStopCause::HostCore(end)).await;
-                        return TaskServeEnd::CoreStopped;
+                        let cause = CoreStopCause::HostCore(end);
+                        return end_after_core_stop(&context.writer, &cause).await;
                     }
                 }
             }
@@ -299,8 +303,7 @@ pub(super) async fn serve_isolated(
                     WakeUpServed::NoDatabase => return TaskServeEnd::BadParentFrame,
                     WakeUpServed::EnginePanicked(panic) => {
                         let cause = CoreStopCause::WakeUpEngine(panic);
-                        end_after_core_stop(&context.writer, &cause).await;
-                        return serve_end_of(&cause);
+                        return end_after_core_stop(&context.writer, &cause).await;
                     }
                 }
             }
@@ -966,12 +969,6 @@ async fn first_core_stop(seen: &mut watch::Receiver<CoreStopNotice>) -> CoreStop
     }
 }
 
-/// End the serve of a shared child whose core stopped for `end`.
-async fn end_shared_child(context: &HostContext, end: &CoreStopCause) -> TaskServeEnd {
-    end_after_core_stop(&context.writer, end).await;
-    serve_end_of(end)
-}
-
 /// The next step of the serve loop of a shared child: a parent frame, or
 /// the stopped host core that a seat met.
 enum SharedNext {
@@ -1132,7 +1129,9 @@ pub(super) async fn serve_shared_async(
     loop {
         let next = match shared_next(frames, &mut seen).await {
             SharedNext::Frame(frame) => frame.map(|boxed| *boxed),
-            SharedNext::CoreStopped(end) => return end_shared_child(&context, &end).await,
+            SharedNext::CoreStopped(cause) => {
+                return end_after_core_stop(&context.writer, &cause).await;
+            }
         };
         let run = match next {
             None => return TaskServeEnd::ParentGone,
@@ -2071,7 +2070,9 @@ pub(super) async fn serve_shared_thread(
     loop {
         let next = match shared_next(frames, &mut seen).await {
             SharedNext::Frame(frame) => frame.map(|boxed| *boxed),
-            SharedNext::CoreStopped(end) => return end_shared_child(&context, &end).await,
+            SharedNext::CoreStopped(cause) => {
+                return end_after_core_stop(&context.writer, &cause).await;
+            }
         };
         let run = match next {
             None => return TaskServeEnd::ParentGone,

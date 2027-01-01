@@ -49,7 +49,9 @@ use super::seats::{
     POLL_WATCH_INTERVAL, SEAT_THREAD_NAME,
 };
 use super::wake_up_seat::WakeUpDatabase;
-use crate::worker::executor::protocol::{AttemptReplyFrame, ChildFrame, ParentFrame};
+use crate::worker::executor::protocol::{
+    body_in_process, AttemptReplyFrame, ChildFrame, ParentFrame,
+};
 use crate::worker::executor::supervisor::relay::{Accepted, ChannelRelay, ReplyLine, ReplyNotSent};
 use crate::worker::executor::supervisor::{
     Admissions, AttemptRoute, MailboxBound, CHILD_STOP_TIMEOUT,
@@ -225,11 +227,12 @@ impl InProcessChild {
 }
 
 /// The exit of a child process whose serve loop ended as `ended`. A serve loop
-/// that gave no end panicked: the core of the child stopped. Pure.
+/// that gave no end panicked: the core of the child stopped. Reads only whether a
+/// body of a run began in this process.
 fn exit_of(ended: Result<TaskServeEnd, JoinError>) -> ChildHostExit {
     match ended {
         Ok(end) => exit_of_serve(end),
-        Err(_no_end) => ChildHostExit::CoreStopped,
+        Err(_no_end) => ChildHostExit::CoreStopped(body_in_process()),
     }
 }
 
