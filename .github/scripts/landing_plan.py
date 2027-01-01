@@ -56,16 +56,17 @@ CHECKS: Final[dict[str, tuple[str, ...]]] = {
     'rust': (
         '.cargo/', 'Cargo.lock', 'Cargo.toml', 'clippy.toml', 'rust-toolchain.toml', 'rustfmt.toml', 'core/', 'clients/rust/',
         'clients/python/bridge/', 'clients/python/codegen/', 'clients/typescript/bridge/', 'clients/typescript/codegen/',
-        'tools/contract-check/', 'webui/src/', 'deploy/',
+        'tools/contract-check/', 'webui/src/', 'deploy/', '.github/scripts/build-core-tests.sh', '.github/scripts/cargo-test.sh',
+        '.github/scripts/contract-check.sh', '.github/scripts/core_crates.py', '.github/scripts/require-tests.sh', '.github/scripts/run-core-tests.sh',
     ),
     'generated': (
         'Cargo.lock', 'Cargo.toml', 'rustfmt.toml', 'core/', 'clients/', 'scripts/', 'spec/', 'tools/', 'website/', 'CHANGELOG.md',
-        'crossclient/',
+        'crossclient/', '.github/release-platforms.json', '.github/scripts/check-generated-files.sh', '.github/scripts/core_crates.py',
     ),
     'python': ('clients/python/', 'spec/python/', 'spec/model/', 'spec/programs/'),
     'typescript': (
         'clients/typescript/', 'spec/typescript/', 'spec/model/', 'spec/programs/', 'website/src/content/docs/typescript/',
-        'crossclient/', 'faults/tier1/clients/typescript/',
+        'crossclient/', 'faults/tier1/clients/typescript/', '.github/image-copies.json', '.github/release-platforms.json',
     ),
     # The page and its committed build, which the core embeds.
     'webui': ('webui/', 'core/webui-dist/', 'core/THIRD_PARTY_LICENSES', 'licences/'),
@@ -81,6 +82,7 @@ CHECKS: Final[dict[str, tuple[str, ...]]] = {
     'outside_crates': (
         '.cargo/', 'Cargo.toml', 'rust-toolchain.toml', 'core/model/', 'core/src/lib.rs', 'core/Cargo.toml', 'clients/rust/',
         'spec/rust/', 'spec/programs/rust/', 'spec/tests/rust/', 'crossclient/cross_language/rust/', 'faults/tier1/clients/rust/', 'tools/end-path-bench/rust/',
+        '.github/scripts/check-outside-crates.sh', '.github/scripts/surface-cargo.sh',
         'website/src/content/docs/rust/',  # clients/rust/tests/docs-check compiles the examples of these pages
     ),
     # The unit tests of the fault harness compare its numbers with the constants in the sources of the core.
@@ -99,7 +101,24 @@ SCRIPT_TESTS_OF_PATH: Final[dict[str, tuple[str, ...]]] = {
 # Known paths that none of the checks reads: named tests show a change of them, or the full run does.
 READ_BY_NO_CHECK: Final[tuple[str, ...]] = (
     'CONTRIBUTING.md', 'DOCUMENTATION_STANDARD.md', 'README.md', 'ci/', 'docs/',
+    '.github/dependabot.yml', '.github/rulesets/',
+    # The workflows that no landing starts. tests.yml is not one of them: see COMMANDS_OF_THE_CHECKS.
+    *(f'.github/workflows/{name}.yml' for name in (
+        'copy-images', 'coverage', 'deploy-docs', 'group-verify', 'group-verify-revert', 'performance', 'publish-crate', 'release', 'tests-full',
+        'typescript-packages', 'typescript-registry-check', 'worker-on-musl',
+    )),
+    # The scripts of the jobs that no landing starts, and of the plan itself. A new script is unknown until it has its place.
+    *(f'.github/scripts/{name}' for name in (
+        'add-swap.sh', 'copy-images.sh', 'crossclient-unit.sh', 'group-verify-step.sh', 'group_verify.py', 'musl_rows.py', 'prepare-test-server.sh',
+        'python-generated.sh', 'python-integration.sh', 'release-evidence-diff.sh', 'release-evidence-files.txt', 'release_crates.py',
+        'repeated_code.py', 'retry_release.py', 'rust_test_names.py', 'scenario-server.sh', 'worker-on-musl.sh',
+    )),
 )
+# The tests of the CI scripts. Each landing runs all of them, so a change of one needs no check.
+CI_SCRIPT_TEST: Final[re.Pattern[str]] = re.compile(r'(?:\.github/scripts|ci)/test_\w+\.py')
+# The file with the commands of the checks. A change of it starts each check but the crates outside the workspace: their command is
+# one script, check-outside-crates.sh, which has its place above.
+COMMANDS_OF_THE_CHECKS: Final[str] = '.github/workflows/tests.yml'
 
 # The core tests that compare a generated or recorded file with the code. They run with every change of Rust code.
 GUARDS_OF_GENERATED_FILES: Final[tuple[str, ...]] = (
@@ -224,7 +243,10 @@ def checks_of(paths: Sequence[str]) -> dict[str, str]:
     needed: dict[str, str] = {}
     for path in paths:
         readers = [check for check, patterns in CHECKS.items() if any(covers(pattern, path) for pattern in patterns)]
-        if not readers and path not in SCRIPT_TESTS_OF_PATH and not any(covers(pattern, path) for pattern in READ_BY_NO_CHECK):
+        if path == COMMANDS_OF_THE_CHECKS:
+            readers = [check for check in CHECKS if check != 'outside_crates']
+        known = path in SCRIPT_TESTS_OF_PATH or CI_SCRIPT_TEST.fullmatch(path) or any(covers(pattern, path) for pattern in READ_BY_NO_CHECK)
+        if not readers and not known:
             return dict.fromkeys(CHECKS, f'{path}, which no check knows')
         for check in readers:
             needed.setdefault(check, path)
@@ -261,7 +283,7 @@ def named_tests(names: Sequence[str], repository: Path) -> NamedTests | NameRefu
                 typescript.append(name.removeprefix('clients/typescript/'))
             elif file.startswith('clients/python/tests/') and file.endswith('.py'):
                 python.append(name)
-            elif re.fullmatch(r'(?:\.github/scripts|ci)/test_\w+\.py', file):
+            elif CI_SCRIPT_TEST.fullmatch(file):
                 ci_scripts.append(name)
             elif re.fullmatch(r'clients/rust/perennial/tests/\w+\.rs', name):
                 client_files.append(Path(name).stem)

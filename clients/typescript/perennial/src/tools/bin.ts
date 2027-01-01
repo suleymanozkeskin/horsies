@@ -157,6 +157,9 @@ const CHECK_CRASHED_EXIT_STATUS = 70;
 /** The exit status of a child that cannot serve, when its failure was reported before. */
 const CHILD_NOT_SERVED_EXIT_STATUS = 1;
 
+/** The exit status of a child that got arguments it cannot use (`BAD_ARGUMENTS_EXIT_CODE`). */
+const CHILD_BAD_ARGUMENTS_EXIT_STATUS = 73;
+
 type CommandArguments =
   | { readonly kind: "PARSED"; readonly modulePath: string | undefined; readonly flags: readonly string[] }
   | { readonly kind: "UNKNOWN_FLAG"; readonly flag: string }
@@ -204,6 +207,7 @@ async function runLiveCheck(
   }
 
   const { app } = served;
+  let exitStatus: number;
 
   try {
     const outcome = await app.ops.checkLive();
@@ -212,9 +216,10 @@ async function runLiveCheck(
 
     switch (outcome.kind) {
       case "LIVE_CHECK_PASSED":
-        return writeReport(renderLive("PASSED", outcome.installation, await oldestTransactionLine(), staticFindings, []));
+        exitStatus = writeReport(renderLive("PASSED", outcome.installation, await oldestTransactionLine(), staticFindings, []));
+        break;
       case "LIVE_CHECK_REPORT":
-        return writeReport(
+        exitStatus = writeReport(
           renderLive(
             "FOUND_PROBLEMS",
             outcome.installation,
@@ -223,8 +228,9 @@ async function runLiveCheck(
             [...outcome.problems, ...outcome.findings].map((found) => nativeProblemOf(found)),
           ),
         );
+        break;
       case "NOT_CHECKED":
-        return writeReport(
+        exitStatus = writeReport(
           renderLive(
             outcome.reason.kind === "TRANSIENT_ERROR" ? "TRANSIENT_FAULT" : "DEPLOY_REFUSAL",
             null,
@@ -235,12 +241,23 @@ async function runLiveCheck(
             outcome.reason.detail,
           ),
         );
+        break;
       default:
         return outcome satisfies never;
     }
-  } finally {
-    await app.close();
+  } catch (checkError: unknown) {
+    try {
+      await app.close();
+    } catch (closeError: unknown) {
+      process.stderr.write(`perennial check --live: close also failed: ${thrownText(closeError)}\n`);
+    }
+
+    throw checkError;
   }
+
+  await app.close();
+
+  return exitStatus;
 }
 
 /**
@@ -282,9 +299,7 @@ async function run(): Promise<number | CommandEnd> {
       return USAGE_INVALID_EXIT_STATUS;
     }
 
-    printUsage();
-
-    return 0;
+    return runTool(args, processToolDeps());
   }
 
   if (command !== "worker" && command !== "check") {
@@ -295,15 +310,19 @@ async function run(): Promise<number | CommandEnd> {
   }
 
   if (args.slice(1).some((a) => a === "--help" || a === "-h")) {
-    printUsage();
-
-    return 0;
+    return runTool(["--help"], processToolDeps());
   }
 
   const { checkChildMode, serveChildProcess } = await import("../engine/child_host.ts");
   const { loadCheckExits } = await import("./check-exit.ts");
   const exits = loadCheckExits();
   const childMode = checkChildMode();
+
+  if (childMode.mode === "BAD_ARGUMENTS") {
+    process.stderr.write(`Perennial child process: the arguments are refused: ${String(childMode.error)}\n`);
+
+    return CHILD_BAD_ARGUMENTS_EXIT_STATUS;
+  }
 
   if (childMode.mode === "CHILD") {
     // The launcher took the marker out of `process.argv`: its arguments are the ones of the worker command, `worker <module>`.
@@ -312,7 +331,7 @@ async function run(): Promise<number | CommandEnd> {
     if (modulePath === undefined || childMode.socketFd === undefined || childMode.workerPid === undefined) {
       process.stderr.write("Perennial child process: missing module path, socket fd, or worker pid\n");
 
-      return 2;
+      return CHILD_BAD_ARGUMENTS_EXIT_STATUS;
     }
 
     const { reportRefusedAtBoot, reportThrownAtBoot } = await import("../engine/child_boot_failure.ts");

@@ -142,6 +142,11 @@ marked **Breaking** below.
   in 573 to 595 µs in place of 935 to 943 µs (our measurement: the least of 7 runs, before and
   after in one job). The blueprint has the same bytes, and a field that cannot cross the wire
   is named in its defect as before.
+- **Python: a batch send or start of a run-limited target does less work for each item.**
+  The form of the run limit is built once for the batch, and each item adds only the key of
+  its own input. For 1,000 items of an unkeyed limit, a start batch built in 5.8 ms in place
+  of 6.8 ms, and a send batch in 5.3 ms in place of 6.1 ms (our measurement: the least time of
+  4 rounds, before and after in one job). The forms and the refusals do not change.
 - **Python: a typed read of a value takes less time.** A record of a dataclass or a
   `TypedDict` makes no Rust allocation of its own, and a `datetime`, a `UUID` and a
   `Decimal` are made with fewer calls into Python. A decode of 100 KB took 18 to
@@ -1064,6 +1069,17 @@ marked **Breaking** below.
   a lost call that a newer Perennial wrote can be longer than the bound that this version knows.
   Its refusal was then `TEXT_FORM_MALFORMED` or `TEXT_SIZE_OUT_OF_RANGE`. It is now
   `TEXT_FROM_NEWER_FORMAT`: the process that reads the text is too old for it.
+- **TypeScript: `perennial --help` writes the help to stdout.** So do `-h`, `check --help` and
+  `worker --help`. They wrote it to stderr, so a pipe got nothing. A usage error still writes to
+  stderr.
+- **TypeScript: `perennial check --live` names its own error when the close of the app fails too.**
+  The error of the close replaced it. Both are on stderr now, and the error of the check ends the
+  command.
+- **TypeScript: a child process with arguments that it cannot use ends with exit code 73
+  (`BAD_ARGUMENTS`).** It ended with 2 or 64, and the worker could not name the cause.
+- **TypeScript: a broken fact of the core is a `PerennialDefect` with its subject.** A time that is
+  no safe integer gave the `RangeError` of `BigInt`. A `RUN_ALREADY_ENDED` reason with no `end` or
+  `endedAt` threw only when a program read that member; now its decode throws.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and
