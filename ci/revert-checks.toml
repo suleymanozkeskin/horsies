@@ -133,7 +133,7 @@ env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_owedclose_" }
 id = "owed-notices-watched-commit-pokes"
 file = "core/store/src/broker/owed_notices.rs"
 find = '''            if committed {
-                Self::poke(&owner);
+                Self::poke_owner(&owner);
             }
 '''
 replace = '''            let _committed = committed;
