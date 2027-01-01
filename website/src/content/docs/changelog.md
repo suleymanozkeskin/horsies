@@ -545,6 +545,12 @@ marked **Breaking** below.
   compile.
 
 ### Fixed
+- **Rust: a panic in the `Serialize` of a returned value ends the run
+  `RESULT_ENCODE_RAISED`**, as a raise in the encode of a Python or TypeScript task does,
+  with the same detail form (`the encode of the returned value raised <text>`). Before, the
+  Rust client caught it with the body, and the run ended `UNHANDLED_EXCEPTION`. This holds
+  for a task, a database step, the declared error of either, and a stand-in of the test
+  runtime; a panic of the body stays `UNHANDLED_EXCEPTION`.
 - **A wake-up that passes its time limit in a step always gets the cause of that
   moment.** The step and the wake-up have a timer each for the same limit. When the step
   had written its end before the other timer woke, the wake-up ended with
