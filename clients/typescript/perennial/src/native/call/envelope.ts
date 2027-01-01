@@ -13,7 +13,6 @@ import {
   ForkedAfterCoreStart,
   ManifestRefused,
   PanicRuleFixed,
-  TooManyPendingCalls,
 } from "../../thrown-errors.ts";
 import type { CoreDefect, PanicRule, StateAfter } from "../../thrown-errors.ts";
 import { raiseDefect } from "./defect.ts";
@@ -29,7 +28,6 @@ export type NativeThrown =
       readonly stateAfter: StateAfter;
     }
   | { readonly code: "RUNTIME_START_FAILED"; readonly cause: string }
-  | { readonly code: "TOO_MANY_PENDING_CALLS"; readonly subject: string; readonly bound: number }
   | { readonly code: "FORKED_AFTER_CORE_START"; readonly corePid: number; readonly thisPid: number }
   | { readonly code: "MANIFEST_REFUSED"; readonly fieldPath: string; readonly cause: string }
   | { readonly code: "PANIC_RULE_FIXED"; readonly current: PanicRule }
@@ -48,8 +46,6 @@ export function thrownError(thrown: NativeThrown): CoreError | CoreDefect {
       return new CoreStopped(thrown);
     case "RUNTIME_START_FAILED":
       return new RuntimeStartFailed(thrown);
-    case "TOO_MANY_PENDING_CALLS":
-      return new TooManyPendingCalls(thrown);
     case "FORKED_AFTER_CORE_START":
       return new ForkedAfterCoreStart(thrown);
     case "MANIFEST_REFUSED":

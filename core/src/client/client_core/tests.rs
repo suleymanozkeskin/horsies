@@ -394,7 +394,11 @@ impl CoreOperation for WaitsForClose {
 #[derive(Clone)]
 struct SlowWrite {
     ended: Arc<AtomicBool>,
+    lasts: Duration,
 }
+
+/// A write that ends within the bound of a close.
+const SHORT_WRITE: Duration = Duration::from_millis(400);
 
 impl perennial_core_model::core::operation_form::sealed::Sealed for SlowWrite {}
 
@@ -413,7 +417,7 @@ impl CoreOperation for SlowWrite {
 
     fn apply<'a>(self, _on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, ()> {
         Box::pin(async move {
-            tokio::time::sleep(Duration::from_millis(400)).await;
+            tokio::time::sleep(self.lasts).await;
             self.ended.store(true, Ordering::Release);
             Ok(())
         })
@@ -1003,10 +1007,7 @@ async fn a_close_of_a_connected_client_closes_its_pools_and_answers_closed() {
 
     let outcome = client.close().await;
 
-    assert!(
-        matches!(outcome, CloseOutcome::Closed { .. }),
-        "{outcome:?}"
-    );
+    assert!(matches!(outcome, CloseOutcome::Closed), "{outcome:?}");
     let mut left = other_backends(&database).await;
     for _ in 0..100 {
         if left == 0 {
@@ -1032,7 +1033,17 @@ async fn a_write_in_flight_ends_before_the_pools_close() {
     let write = tokio::spawn({
         let client = Arc::clone(&client);
         let ended = Arc::clone(&ended);
-        async move { client.run(SlowWrite { ended }, CallForm::Async).await }
+        async move {
+            client
+                .run(
+                    SlowWrite {
+                        ended,
+                        lasts: SHORT_WRITE,
+                    },
+                    CallForm::Async,
+                )
+                .await
+        }
     });
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!ended.load(Ordering::Acquire));
@@ -1043,16 +1054,90 @@ async fn a_write_in_flight_ends_before_the_pools_close() {
         ended.load(Ordering::Acquire),
         "the write ended before close returned"
     );
-    assert!(matches!(
-        outcome,
-        CloseOutcome::Closed {
-            pools: PoolsCloseOutcome::Closed
-        }
-    ));
+    assert!(matches!(outcome, CloseOutcome::Closed));
     write
         .await
         .expect("the write task ends")
         .expect("the write answers");
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn two_closes_at_the_same_time_both_end_after_the_write_with_one_outcome() {
+    let database = perennial_core_store::test_support::installed_database().await;
+    let client = Arc::new(client_on(database.url()));
+    client
+        .run(ProbeWait, CallForm::Async)
+        .await
+        .expect("connects");
+    let ended = Arc::new(AtomicBool::new(false));
+    let write = tokio::spawn({
+        let client = Arc::clone(&client);
+        let ended = Arc::clone(&ended);
+        async move {
+            client
+                .run(
+                    SlowWrite {
+                        ended,
+                        lasts: SHORT_WRITE,
+                    },
+                    CallForm::Async,
+                )
+                .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let close_and_look = |after: Duration| {
+        let (client, ended) = (Arc::clone(&client), Arc::clone(&ended));
+        async move {
+            tokio::time::sleep(after).await;
+            let outcome = client.close().await;
+            (outcome, ended.load(Ordering::Acquire))
+        }
+    };
+    let (first, second) = tokio::join!(
+        close_and_look(Duration::ZERO),
+        close_and_look(Duration::from_millis(50)),
+    );
+
+    assert_eq!(first, (CloseOutcome::Closed, true));
+    assert_eq!(second, (CloseOutcome::Closed, true));
+    assert_eq!(client.close().await, CloseOutcome::AlreadyClosed);
+    write
+        .await
+        .expect("the write task ends")
+        .expect("the write answers");
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn a_close_after_a_dropped_one_gives_the_count_of_the_writes_that_did_not_end() {
+    let database = perennial_core_store::test_support::installed_database().await;
+    let client = Arc::new(client_on(database.url()));
+    client
+        .run(ProbeWait, CallForm::Async)
+        .await
+        .expect("connects");
+    let write = tokio::spawn({
+        let client = Arc::clone(&client);
+        let endless = SlowWrite {
+            ended: Arc::new(AtomicBool::new(false)),
+            lasts: Duration::from_secs(60),
+        };
+        async move { client.run(endless, CallForm::Async).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let dropped = tokio::time::timeout(Duration::from_millis(200), client.close()).await;
+    assert!(dropped.is_err(), "the first close still waits: {dropped:?}");
+
+    assert_eq!(
+        client.close().await,
+        CloseOutcome::ClosedWithWritesUnfinished { unfinished: 1 }
+    );
+    assert_eq!(client.close().await, CloseOutcome::AlreadyClosed);
+    write.abort();
     database.drop().await;
 }
 
@@ -1101,10 +1186,7 @@ async fn a_close_during_a_connect_stops_it_leaves_no_connection_and_ends_the_wai
         .await
         .expect("close returns while the connect waits for the install lock");
 
-    assert!(
-        matches!(outcome, CloseOutcome::Closed { .. }),
-        "{outcome:?}"
-    );
+    assert!(matches!(outcome, CloseOutcome::Closed), "{outcome:?}");
     let defect = tokio::time::timeout(Duration::from_secs(10), waiting)
         .await
         .expect("the waiting call ends at close")

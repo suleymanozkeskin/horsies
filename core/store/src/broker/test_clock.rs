@@ -22,7 +22,8 @@ CREATE OR REPLACE FUNCTION perennial.perennial_now() RETURNS timestamptz LANGUAG
     AS 'SELECT pg_catalog.now() + (SELECT offset_by FROM perennial.perennial_test_clock)'; \
 CREATE OR REPLACE FUNCTION perennial.perennial_clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE PARALLEL SAFE \
     AS 'SELECT pg_catalog.clock_timestamp() + (SELECT offset_by FROM perennial.perennial_test_clock)'; \
-CREATE FUNCTION perennial.perennial_test_clock_advance(p_by interval) RETURNS timestamptz LANGUAGE sql AS $$ \
+CREATE FUNCTION perennial.perennial_test_clock_advance(p_by interval) RETURNS timestamptz LANGUAGE sql \
+    SET search_path = perennial, pg_temp AS $$ \
     LOCK TABLE perennial.perennial_retention_clock IN SHARE ROW EXCLUSIVE MODE; \
     UPDATE perennial.perennial_retention_clock SET seen_at = seen_at + p_by; \
     UPDATE perennial.perennial_test_clock SET offset_by = offset_by + p_by WHERE only_row RETURNING pg_catalog.now() + offset_by \

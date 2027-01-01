@@ -3,6 +3,7 @@
 
 import { STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
 import type { SeatRunner } from "./seat_pool.ts";
+import type { CloseOutcome } from "../api/types.ts";
 import { withChildStartHook } from "./child_start_hook.ts";
 import { applyLogFormat } from "./log_format.ts";
 import { unknownConfigKeys } from "./config_keys.ts";
@@ -5506,8 +5507,8 @@ export function createPerennialApp(
       return createPerennialApp(bounded, definitions, { ...options, noticeHandlers });
     },
 
-    async close() {
-      await unwrapAsync("app.close", () => client.close());
+    close(): Promise<CloseOutcome> {
+      return unwrapAsync("app.close", () => client.close());
     },
 
     async [Symbol.asyncDispose]() {

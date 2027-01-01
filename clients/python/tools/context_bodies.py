@@ -21,7 +21,9 @@ Do not edit.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import threading
+import types
 import typing
 import uuid
 import weakref
@@ -174,27 +176,26 @@ def _encode_sleep_target(until: timedelta | datetime) -> wc.CtxSleepReqTarget:
     return wc.CtxSleepReqTargetUntil(instant=_instant_ctx(until))
 
 
-_RECORD_RETURN_TYPE_CACHE: weakref.WeakKeyDictionary[Callable[[], Any], object] = weakref.WeakKeyDictionary()
+# The return type that `typing.get_type_hints` found for each record function, while the function lives. A read that
+# fails (an annotation with a name that is not defined yet) is not kept: the next record reads it again. A callable that
+# is no Python function (a bound method, an instance with `__call__`) has no entry and is read at each record.
+_RECORD_RETURN_TYPES: Final[weakref.WeakKeyDictionary[types.FunctionType, object]] = weakref.WeakKeyDictionary()
 
 
 def _record_return_type(compute: Callable[[], Any]) -> object:
-    try:
-        cached = _RECORD_RETURN_TYPE_CACHE.get(compute)
-    except TypeError:
-        cached = None
-    if cached is not None:
-        return cached
+    """The return type that `compute` declares, or `object` when it declares none or when its annotations cannot be
+    read now. Keeps a found type only, never the answer of a failed read."""
+    kept = _RECORD_RETURN_TYPES.get(compute) if inspect.isfunction(compute) else None
+    if kept is not None:
+        return kept
     try:
         hints = typing.get_type_hints(compute)
     except (NameError, TypeError):
-        ret: object = object
-    else:
-        ret = hints.get('return', object)
-    try:
-        _RECORD_RETURN_TYPE_CACHE[compute] = ret
-    except TypeError:
-        pass
-    return ret
+        return object
+    found = hints.get('return', object)
+    if inspect.isfunction(compute):
+        _RECORD_RETURN_TYPES[compute] = found
+    return found
 
 
 def _encode_read_other_target(run: AnyRunRef, what: Any) -> tuple[bytes, bytes]:

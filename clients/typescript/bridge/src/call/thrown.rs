@@ -51,9 +51,6 @@ pub enum NativeThrown {
     },
     /// The core runtime or its log forwarder could not start.
     RuntimeStartFailed { cause: String },
-    /// The process already has the most core calls in flight that it may
-    /// have.
-    TooManyPendingCalls { subject: String, bound: u32 },
     /// This process was forked without exec after the core started in its
     /// parent.
     ForkedAfterCoreStart { core_pid: u32, this_pid: u32 },

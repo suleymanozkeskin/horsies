@@ -16,7 +16,7 @@
 use perennial_core_model::refusal::RefusalCode;
 
 /// Every code of the `TransientError` class.
-pub(super) const TRANSIENT_CODES: [RefusalCode; 31] = [
+pub(super) const TRANSIENT_CODES: [RefusalCode; 32] = [
     RefusalCode::DatabaseUnreachable,
     RefusalCode::DatabaseConnectionLost,
     RefusalCode::DatabasePoolWaitTimedOut,
@@ -48,6 +48,7 @@ pub(super) const TRANSIENT_CODES: [RefusalCode; 31] = [
     RefusalCode::DatabaseObjectNotInPrerequisiteState,
     RefusalCode::DatabaseObjectInUse,
     RefusalCode::DatabaseStorageFailed,
+    RefusalCode::ClientCallsInFlightLimitReached,
 ];
 
 /// Every code of the `DeployError` class.
