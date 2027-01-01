@@ -4752,3 +4752,30 @@ replace = "        if step.remaining_dependencies < 0 {"
 command = 'cargo test -p perennial-core-durable --lib -- durable::graph_steps::run_steps::tests::an_end_that_counts_twice_in_a_node_is_a_contract_breach --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-python-web-route-with-an-unknown-need-asks-no-rule"
+file = "clients/python/perennial/core/web.py"
+find = "                assert_never(need)"
+replace = "                level = await self._level_of(WebAccessRequest(method=method, path=path, headers=headers))"
+command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && .venv/bin/pytest -q -p no:cacheprovider tests/unit/test_web_access.py' '''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-python-child-names-a-boot-report-that-it-wrote-in-part"
+file = "clients/python/perennial/core/worker/child_main.py"
+find = "                return ShortWrite(written=len(frame) - len(view), total=len(frame))"
+replace = "                break"
+command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && .venv/bin/pytest -q -p no:cacheprovider tests/unit/test_named_failure_results.py' '''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-skills-install-replaces-no-link"
+file = "clients/python/perennial/core/skills_installer.py"
+find = "    is_link = destination.is_symlink()"
+replace = "    is_link = False"
+command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && .venv/bin/pytest -q -p no:cacheprovider tests/unit/test_cli_skills_docs_version.py' '''
+expect = "fail"
+timeout_minutes = 45

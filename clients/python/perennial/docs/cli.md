@@ -16,7 +16,7 @@ The docs site is at https://suleymanozkeskin.github.io/perennial/. Run `perennia
 | `perennial worker <app>` | Runs the worker of an app until a stop. The scheduler of the app runs in the same process. |
 | `perennial check <app> [--live]` | Checks the definitions of an app. With `--live`, it also checks the database. |
 | `perennial installation reset <app> --current <uuid>` | Gives a restored copy of a database a new installation id. |
-| `perennial skills install --target <dir> [--force]` | Copies the packaged agent skill files to `<dir>/perennial/`. `--force` replaces a copy that differs. |
+| `perennial skills install --target <dir> [--force]` | Copies the packaged agent skill files to `<dir>/perennial/`. `--force` replaces a copy that differs. It does not replace a symbolic link at `<dir>/perennial`. |
 | `perennial get-docs [--output <dir>] [--ref main]` | Downloads the docs of the installed version to `<dir>` (default `.perennial-docs`). `--ref main` downloads the main branch. It writes into a new or empty folder, or replaces a copy that it made before. It refuses each other folder and changes nothing there. |
 
 `skills install` and `get-docs` exit with 0, or with 1 for every failure.
