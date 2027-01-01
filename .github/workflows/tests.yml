@@ -31,6 +31,8 @@ on:
           - compile
           - core
           - clients
+          # The part of this file that a fast rehearsal runs (tests-full.yml).
+          - rehearsal
           # Checks nothing: runs the programs that write generated files, and
           # gives their difference as a patch.
           - writers
@@ -60,6 +62,10 @@ on:
     inputs:
       postgres_majors:
         description: The PostgreSQL majors of the core tests, as a JSON list of strings
+        required: true
+        type: string
+      scope:
+        description: full, or rehearsal for the part that a fast rehearsal runs
         required: true
         type: string
       report_every_job:
@@ -100,7 +106,7 @@ jobs:
   # builds the extension again, and no test imports the source folder.
   python-wheel:
     needs: scope
-    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
+    if: contains('full rehearsal clients', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -155,7 +161,7 @@ jobs:
 
   unit:
     needs: [scope, python-wheel]
-    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
+    if: contains('full rehearsal clients', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -401,7 +407,7 @@ jobs:
 
   python-integration:
     needs: [scope, python-wheel]
-    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
+    if: contains('full rehearsal clients', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
     # The Python client against a real server, on PostgreSQL 16. tests-full.yml
     # runs the same files on every supported major. The port: see `extension`.
     runs-on: ubuntu-latest
@@ -746,7 +752,7 @@ jobs:
   # smaller scope. It is a required check of main (a branch-protection setting
   # of the owner).
   contract-check:
-    if: contains('full landing', inputs.scope || 'full')
+    if: contains('full rehearsal landing', inputs.scope || 'full')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -930,7 +936,7 @@ jobs:
   # (clients/rust/tests/, each with its own manifest, run by --manifest-path).
   rust:
     needs: scope
-    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
+    if: contains('full rehearsal clients', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1261,7 +1267,7 @@ jobs:
   # the job core-tests.
   core-tests-build:
     needs: scope
-    if: contains('full compile core clients', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
+    if: contains('full rehearsal compile core clients', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
@@ -1318,7 +1324,7 @@ jobs:
   # it run, and the last part skips only that, so every test is in one part.
   core-tests:
     needs: [scope, core-tests-build]
-    if: contains('full core', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
+    if: contains('full rehearsal core', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -2060,7 +2066,7 @@ jobs:
   # typescript-addon.
   typescript:
     needs: [scope, typescript-addon]
-    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_typescript == 'true'
+    if: contains('full rehearsal clients', inputs.scope || 'full') && !cancelled() && needs.typescript-addon.outputs.built == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -2108,12 +2114,15 @@ jobs:
   # the addon twice in one run.
   typescript-addon:
     needs: scope
-    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_typescript == 'true'
+    if: contains('full rehearsal clients', inputs.scope || 'full') && needs.scope.outputs.run_typescript == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
       actions: write
+    outputs:
+      # The jobs that need the addon start when it is there, also when a test of this job is red.
+      built: ${{ steps.upload.outputs.artifact-id != '' }}
     env:
       PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
       PERENNIAL_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/perennial.linux-x64-gnu.node
@@ -2171,6 +2180,7 @@ jobs:
         run: bun run --cwd clients/typescript/bridge check:declarations
 
       - name: Upload the dev addon
+        id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: typescript-dev-addon
@@ -2265,7 +2275,7 @@ jobs:
   # runs it.
   typescript-e2e:
     needs: [scope, typescript-addon]
-    if: contains('full', inputs.scope || 'full') && needs.scope.outputs.run_typescript == 'true'
+    if: contains('full rehearsal', inputs.scope || 'full') && !cancelled() && needs.typescript-addon.outputs.built == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:

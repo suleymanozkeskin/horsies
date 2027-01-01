@@ -149,11 +149,19 @@ marked **Breaking** below.
   in 573 to 595 µs in place of 935 to 943 µs (our measurement: the least of 7 runs, before and
   after in one job). The blueprint has the same bytes, and a field that cannot cross the wire
   is named in its defect as before.
+- **Python: a batch send or start of a run-limited target does less work for each item.**
+  The form of the run limit is built once for the batch, and each item adds only the key of
+  its own input. For 1,000 items of an unkeyed limit, a start batch built in 5.8 ms in place
+  of 6.8 ms, and a send batch in 5.3 ms in place of 6.1 ms (our measurement: the least time of
+  4 rounds, before and after in one job). The forms and the refusals do not change.
 - **Python: a typed read of a value takes less time.** A record of a dataclass or a
   `TypedDict` makes no Rust allocation of its own, and a `datetime`, a `UUID` and a
   `Decimal` are made with fewer calls into Python. A decode of 100 KB took 18 to
   32 % less time in our measurement with three kinds of records. The values and the
   refusals do not change.
+  In a value of 96 KiB or more, a text of up to 7 bytes that repeats is one `str`
+  object, so the value needs 11 to 22 % less memory in our measurement, and the decode
+  takes up to 5 % less time.
 - **Python: a batch send and `ctx.start_steps` do less work for each item.** The queue
   label of the producer metrics of a batch send is one pass that reads the queue of the task
   once: for 1,000 items it took 16 to 28 µs in place of 168 to 173 µs. `ctx.start_steps`
@@ -334,6 +342,11 @@ marked **Breaking** below.
   write the send it writes nothing, and the statements of 0.9.0 answer it, so each
   refusal keeps its code. A batch, a keyed send and a send of a task with a run
   limit take the statements of 0.9.0.
+- **The server compares the times of a send with the latest time that every client
+  reads**, in the year 2255. Before, the client sent a delay of more than 100 years with
+  the statements of a transaction. Such a send takes one statement now, as every other
+  send. A later due time or a later deadline is refused with `DUE_TIME_OVER_MAXIMUM`, as
+  before.
 - **Sends that wait for a connection go together.** When every connection of the
   pool of an app is busy, the sends of one item that wait go in one statement and
   one commit, up to 32 at a time. Before, each of them took a connection and a

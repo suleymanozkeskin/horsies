@@ -1581,6 +1581,15 @@ fn budget_of(call: &DatabaseStepCall<'_>) -> Option<StepBudget> {
     budget_within(call.req.config.step_timeout, wake_up_left)
 }
 
+/// Whether the wake-up has less than one millisecond left, the part that a budget rounds
+/// down. An end at a time bound can come before: the SQL of the app can set a shorter
+/// `lock_timeout`, and the cancel of a wake-up comes at any time.
+fn budget_is_spent(call: &DatabaseStepCall<'_>) -> bool {
+    call.wake_up_deadline
+        .saturating_duration_since(tokio::time::Instant::now().into_std())
+        < Duration::from_millis(1)
+}
+
 /// The budget within `step_timeout` and `wake_up_left`, capped at the
 /// largest `statement_timeout` (`i32::MAX` ms). Pure.
 fn budget_within(step_timeout: Option<Duration>, wake_up_left: Duration) -> Option<StepBudget> {
@@ -1692,14 +1701,9 @@ where
     // of the attempt names what aborted it.
     let can_commit = watchdog.fired.read() == WatchdogFire::NotFired && tx.aborted_by().is_none();
     let result = match result {
-        Ok(output) if can_commit => {
-            let unit = WorkDeadline::database_step_body(Duration::from_millis(budget.millis));
-            call.log.log_script(&CHECK_DEFERRED_CONSTRAINTS_SCRIPT);
-            tx.run_script(&CHECK_DEFERRED_CONSTRAINTS_SCRIPT, unit)
-                .await
-                .map(|()| output)
-                .map_err(DatabaseStepBodyError::Sql)
-        }
+        Ok(output) if can_commit => check_deferred_constraints_in(tx, call.log, budget)
+            .await
+            .map(|()| output),
         ended => ended,
     };
     let ran = ran_against(budget.bound, started.elapsed(), body_time.waited());
@@ -1708,7 +1712,7 @@ where
         CancelRequest::NotSent => {}
         CancelRequest::MayArrive => tx.expect_late_cancel(),
     }
-    classify_body_end(
+    let end = classify_body_end(
         BodyRun {
             result,
             fired: limit_passed(watched.fired, ran, budget),
@@ -1717,7 +1721,28 @@ where
         },
         budget.bound,
         call.cancel.is_cancelled(),
-    )
+    );
+    if matches!(end, BodyEnd::StoppedByWakeUp) && budget_is_spent(call) {
+        call.phase
+            .stopped_by_the_limit(WakeUpPhase::DatabaseStepUserSql);
+    }
+    end
+}
+
+/// Checks the deferred constraints that the writes of the body broke
+/// ([`CHECK_DEFERRED_CONSTRAINTS_SCRIPT`]), within the limits of the body.
+///
+/// Errors: a broken constraint, or a check that failed, as the error of the body.
+async fn check_deferred_constraints_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    budget: StepBudget,
+) -> Result<(), DatabaseStepBodyError> {
+    let unit = WorkDeadline::database_step_body(Duration::from_millis(budget.millis));
+    log.log_script(&CHECK_DEFERRED_CONSTRAINTS_SCRIPT);
+    tx.run_script(&CHECK_DEFERRED_CONSTRAINTS_SCRIPT, unit)
+        .await
+        .map_err(DatabaseStepBodyError::Sql)
 }
 
 /// The time that counts against a budget of `bound` for a body that ended
