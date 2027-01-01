@@ -3487,7 +3487,7 @@ export function createPerennialApp(
     sendOptions: SendOptions | KeyedSendOptions | undefined,
     key: Once | undefined,
   ): Promise<object> => {
-    const startedAt = startProducerTimer();
+    const timer = startProducerTimer();
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as unknown as TaskDefinitionInternal<I, O, E>;
     // SAFETY: a caller bypassing the public signature may pass a database step task, whose `kind` is "DATABASE_STEP_TASK" and which has no `_execution`.
@@ -3496,7 +3496,7 @@ export function createPerennialApp(
     const queueName = sendOptions?.queue?.name ?? defaultQueueName;
 
     const record = (outcome: object): object => {
-      recordTaskSend(task.name, queueName, outcome, startedAt);
+      recordTaskSend(task.name, queueName, outcome, timer);
 
       return outcome;
     };
@@ -3601,10 +3601,10 @@ export function createPerennialApp(
     startOptions: StartOptions | KeyedStartOptions | undefined,
     key: Once | undefined,
   ): Promise<object> => {
-    const startedAt = startProducerTimer();
+    const timer = startProducerTimer();
 
     const record = (outcome: object): object => {
-      recordWorkflowStart(workflow.name, outcome, startedAt);
+      recordWorkflowStart(workflow.name, outcome, timer);
 
       return outcome;
     };
@@ -3710,7 +3710,7 @@ export function createPerennialApp(
     items: readonly (SendItem<I> | KeyedSendItem<I>)[],
     keyed: boolean,
   ): Promise<object> => {
-    const startedAt = startProducerTimer();
+    const timer = startProducerTimer();
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as unknown as TaskDefinitionInternal<I, O, E>;
 
@@ -3735,7 +3735,7 @@ export function createPerennialApp(
         }
       }
 
-      recordTaskSend(task.name, queueName ?? defaultQueueName, outcome, startedAt);
+      recordTaskSend(task.name, queueName ?? defaultQueueName, outcome, timer);
 
       return outcome;
     };
@@ -3825,10 +3825,10 @@ export function createPerennialApp(
     items: readonly (StartItem<I> | KeyedStartItem<I>)[],
     keyed: boolean,
   ): Promise<object> => {
-    const startedAt = startProducerTimer();
+    const timer = startProducerTimer();
 
     const record = (outcome: object): object => {
-      recordWorkflowStart(workflow.name, outcome, startedAt);
+      recordWorkflowStart(workflow.name, outcome, timer);
 
       return outcome;
     };

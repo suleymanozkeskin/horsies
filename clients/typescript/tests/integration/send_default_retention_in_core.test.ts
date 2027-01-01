@@ -20,6 +20,7 @@ import {
   ok,
 } from "perennial-engine";
 import { encodeRetentionOption } from "../../perennial/src/engine/app.ts";
+import { taskRunIdToUuid, workflowRunIdToUuid } from "../../perennial/src/engine/ids.ts";
 
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -130,13 +131,10 @@ describe("send and start default retention lives in the core", () => {
           ),
         );
 
-        // SAFETY: opaque run ids built by this package carry their backing UUID in `_uuid`.
-        const uuidOf = (id: object): string => (id as { readonly _uuid: string })._uuid;
-
-        assert.deepEqual(await classOfRun(dbUrl, "perennial_task_runs", uuidOf(sentDefault.run.id)), { kind: 1, period_days: 30 });
-        assert.deepEqual(await classOfRun(dbUrl, "perennial_task_runs", uuidOf(sentExplicit.run.id)), { kind: 2, period_days: null });
-        assert.deepEqual(await classOfRun(dbUrl, "perennial_workflow_runs", uuidOf(startedDefault.run.id)), { kind: 1, period_days: 30 });
-        assert.deepEqual(await classOfRun(dbUrl, "perennial_workflow_runs", uuidOf(startedExplicit.run.id)), { kind: 2, period_days: null });
+        assert.deepEqual(await classOfRun(dbUrl, "perennial_task_runs", taskRunIdToUuid(sentDefault.run.id)), { kind: 1, period_days: 30 });
+        assert.deepEqual(await classOfRun(dbUrl, "perennial_task_runs", taskRunIdToUuid(sentExplicit.run.id)), { kind: 2, period_days: null });
+        assert.deepEqual(await classOfRun(dbUrl, "perennial_workflow_runs", workflowRunIdToUuid(startedDefault.run.id)), { kind: 1, period_days: 30 });
+        assert.deepEqual(await classOfRun(dbUrl, "perennial_workflow_runs", workflowRunIdToUuid(startedExplicit.run.id)), { kind: 2, period_days: null });
 
         const client = new Client({ connectionString: dbUrl });
 
