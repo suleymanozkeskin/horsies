@@ -1648,9 +1648,9 @@ replace = '''
         )
         .await?;
         let mut prepared = self.prepared.clone();
-        prepared.retention_class_id = now
+        std::sync::Arc::make_mut(&mut prepared).retention_class_id = now
             .retention_class_id
-            .unwrap_or(prepared.retention_class_id);
+            .unwrap_or(self.prepared.retention_class_id);
         repeated_one(on, &site, &prepared, lineage, &self.options).await
 '''
 command = 'cargo test -p perennial-core --lib -- client::operation_tests::sends_remembered_options::the_second_try_of_a_send_finds_its_run_after_a_deploy_between_the_tries --exact'
