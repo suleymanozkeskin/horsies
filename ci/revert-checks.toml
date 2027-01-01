@@ -2635,6 +2635,22 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "the-end-of-a-task-run-does-not-wait-for-the-expiry-pass"
+file = "core/store/baseline/0004_task_functions.sql"
+find = '''        -- Re-enqueue retrying attempts in a subsequent command ID (after DELETE) while keeping
+'''
+replace = '''        IF v_has_permits THEN
+            PERFORM perennial_return_permits_of_entries(v_del_routes, v_del_qstripes, v_del_cstripes);
+            v_has_permits := false;
+        END IF;
+
+        -- Re-enqueue retrying attempts in a subsequent command ID (after DELETE) while keeping
+'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::claim_pass::kept_claim_tests::the_end_of_a_step_and_the_expiry_of_its_runs_wake_up_claim_do_not_wait_for_each_other --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "the-wake-up-claim-expiry-pass-returns-its-permits-in-one-call"
 file = "core/store/baseline/0005_workflow_functions.sql"
 find = '''        v_held_routes := array_append(v_held_routes, v_entry.route_id);
