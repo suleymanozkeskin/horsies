@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Runs every program that writes a generated file of the repository, in the order in which they read each other's output.
 #
-#   PERENNIAL_TEST_DATABASE_URL=postgresql://... scripts/write_generated_files.sh [--changed <file>]
+#   PERENNIAL_TEST_DATABASE_URL=postgresql://... scripts/write_generated_files.sh [--changed <file> [--inner <file>]]
 #   scripts/write_generated_files.sh --list
 #
 # --changed  only the parts that a change needs. <file> has one path in each line: the files that differ from a tree
 #            whose generated files are current. scripts/generated_files.toml says what each part reads. A part that is left
 #            out is named with its cause. Without this option every part runs; a release needs that.
+# --inner    beside --changed: <file> has those of the changed paths in which nothing changed that another crate can see. A part
+#            with `inner_changes_of` in scripts/repository_graph.toml starts for them only in the crates that it names there.
 # --list     the name of each part, in their order. It runs nothing.
 #
 # After it, `git diff` shows the generated files that were stale. A tree whose files are current stays as it is. The job
@@ -17,12 +19,19 @@
 # Exit status: nonzero at the first program that fails. The files that were written before it stay.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-changed="" list=no state=""
+changed="" inner="" list=no state=""
 case "${1:-}" in
   "") ;;
-  --changed) changed="${2:?the file with the changed paths}" ;;
+  --changed)
+    changed="${2:?the file with the changed paths}"
+    case "${3:-}" in
+      "") ;;
+      --inner) inner="${4:?the file with the paths of the inner changes}" ;;
+      *) echo "write_generated_files.sh: $3 is no option beside --changed" >&2; exit 2 ;;
+    esac
+    ;;
   --list) list=yes ;;
-  *) sed -n '2,16p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,18p' "$0" >&2; exit 2 ;;
 esac
 clean_up() {
   [ -z "$state" ] || rm -r "$state"
@@ -32,7 +41,7 @@ trap clean_up EXIT
 if [ "$list" = no ]; then
   : "${PERENNIAL_TEST_DATABASE_URL:?the URL of a test server}"
   state="$(mktemp -d)"
-  python3 -I scripts/generated_files_map.py begin "$state" ${changed:+"$changed"}
+  python3 -I scripts/generated_files_map.py begin "$state" ${changed:+"$changed"} ${inner:+"$inner"}
 fi
 
 # One written thing. `--after <preparation>` names what must be there first: the function prepare_<preparation> makes it,

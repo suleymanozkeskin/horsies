@@ -2,13 +2,16 @@
 
 The script calls it, in this order, with a folder of its own for the state:
 
-    generated_files_map.py begin <state> [<file with one changed path in each line>]
+    generated_files_map.py begin <state> [<file with one changed path in each line> [<file with the inner changes>]]
     generated_files_map.py asks <state> <part>     prints `run <cause>` or `skip <cause>`
     generated_files_map.py ran <state> <part>      after a part: the files that it changed count for the next ones
     generated_files_map.py end <state>             after the last part: each file that no part changed has its old time
 
 After a part, a file that it wrote with the content that was there gets its old time back. Cargo compares times: else it
 compiles the core again for each such file that a crate includes.
+
+An inner change is a changed path in which nothing changed that another crate can see. It does not start a part whose target has
+`inner_changes_of`, when its owner is not named there.
 
 It reads the repository in the working folder. It writes into `<state>`, and changes no content of the repository. Needs cargo for
 the names of the packages, no git, and it compiles nothing.
@@ -63,6 +66,8 @@ class Reach:
 
     owners: dict[str, str | None]
     nodes: dict[str, frozenset[str]]
+    # The nodes whose inner changes start a generator. A generator that is not in it starts for every change of its nodes.
+    inner_nodes: dict[str, frozenset[str]]
 
 
 def reach_of(tree: Path, paths: Iterable[str]) -> Reach:
@@ -70,25 +75,34 @@ def reach_of(tree: Path, paths: Iterable[str]) -> Reach:
     generators = [name for name, target in graph.targets.items() if target.get('generator')]
     wide = {name for name, part in graph.parts.items() if 'starts_everything' in part}
     nodes = {name: graph.nodes_of(name, Run.LANDING) | wide for name in generators}
-    return Reach({path: graph.owner_of(path) for path in paths}, nodes)
+    inner_nodes = {name: frozenset(graph.targets[name]['inner_changes_of']) for name in generators if 'inner_changes_of' in graph.targets[name]}
+    return Reach({path: graph.owner_of(path) for path in paths}, nodes, inner_nodes)
 
 
-def verdict(part: str, table: Table, reach: Reach, changed: list[str]) -> str:
-    """`run <cause>` or `skip <cause>` for a part, when `changed` are the changed paths. A path with no owner starts each part. Pure.
+def verdict(part: str, table: Table, reach: Reach, changed: list[str], inner: frozenset[str] = frozenset()) -> str:
+    """`run <cause>` or `skip <cause>` for a part, when `changed` are the changed paths, and `inner` those with only an inner change.
+    A path with no owner starts each part. Pure.
 
     Raises MapError for a part that is neither in the table nor a generator of the graph."""
     if part in table.always:
         return 'run it compiles nothing'
     if part not in reach.nodes:
         raise MapError(f'the part {part!r} is not under [always] of {MAP.name}, and no target with generator = true in {DECLARED.name}')
+    left_out: str | None = None
     for path in changed:
         if path in table.every_part:
             return f'run {path} can change what any part writes'
         owner = reach.owners.get(path)
         if owner is None:
             return f'run no rule of {DECLARED.name} owns {path}'
-        if owner in reach.nodes[part]:
-            return f'run {path} is in {owner}'
+        if owner not in reach.nodes[part]:
+            continue
+        if path in inner and part in reach.inner_nodes and owner not in reach.inner_nodes[part]:
+            left_out = path
+            continue
+        return f'run {path} is in {owner}'
+    if left_out is not None:
+        return f'skip nothing changed that another crate can see, as in {left_out}'
     return f'skip no changed file is in what it reads ({DECLARED.name})'
 
 
@@ -109,17 +123,26 @@ def digest(path: str) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def begin(state: Path, changed: list[str]) -> None:
+def begin(state: Path, changed: list[str], inner: list[str]) -> None:
+    strange = sorted(set(inner) - set(changed))
+    if strange:
+        raise MapError(f'{strange[0]} is an inner change, but no changed path')
     known = {path: [*facts, digest(path)] for path, facts in files().items()}
-    (state / 'state.json').write_text(json.dumps({'changed': changed, 'files': known}))
+    (state / 'state.json').write_text(json.dumps({'changed': changed, 'inner': inner, 'files': known}))
     reach = reach_of(Path.cwd(), {*known, *changed})
-    (state / 'reach.json').write_text(json.dumps({'owners': reach.owners, 'nodes': {name: sorted(nodes) for name, nodes in reach.nodes.items()}}))
+    keep_reach(state, reach)
     (state / 'times.json').write_text(json.dumps({path: facts[0] for path, facts in known.items()}))
+
+
+def keep_reach(state: Path, reach: Reach) -> None:
+    facts = {'owners': reach.owners, **{kind: {name: sorted(nodes) for name, nodes in of.items()} for kind, of in (('nodes', reach.nodes), ('inner_nodes', reach.inner_nodes))}}
+    (state / 'reach.json').write_text(json.dumps(facts))
 
 
 def kept_reach(state: Path) -> Reach:
     facts = json.loads((state / 'reach.json').read_text())
-    return Reach(facts['owners'], {name: frozenset(nodes) for name, nodes in facts['nodes'].items()})
+    nodes, inner_nodes = ({name: frozenset(of) for name, of in facts[kind].items()} for kind in ('nodes', 'inner_nodes'))
+    return Reach(facts['owners'], nodes, inner_nodes)
 
 
 def ran(state: Path, part: str) -> None:
@@ -138,6 +161,7 @@ def ran(state: Path, part: str) -> None:
             os.utime(path, ns=(before[0], before[0]))
             continue
         changed.append(path)
+        facts['inner'] = [one for one in facts['inner'] if one != path]
         known[path] = [time, size, content]
     for path in known.keys() - now.keys():
         changed.append(path)
@@ -147,8 +171,8 @@ def ran(state: Path, part: str) -> None:
     wrote = changed[before_it:]
     fresh = [path for path in wrote if path not in reach.owners]
     if fresh:
-        reach = Reach({**reach.owners, **reach_of(Path.cwd(), fresh).owners}, reach.nodes)
-        (state / 'reach.json').write_text(json.dumps({'owners': reach.owners, 'nodes': {name: sorted(nodes) for name, nodes in reach.nodes.items()}}))
+        reach = Reach({**reach.owners, **reach_of(Path.cwd(), fresh).owners}, reach.nodes, reach.inner_nodes)
+        keep_reach(state, reach)
     strange = [path for path in wrote if part in reach.nodes and reach.owners[path] not in reach.nodes[part]]
     if strange:
         raise MapError(f'the part {part!r} wrote {strange[0]}, which does not start it: name its part of {DECLARED.name} in the target')
@@ -165,16 +189,22 @@ def end(state: Path) -> None:
 
 def asks(state: Path, part: str) -> str:
     facts = json.loads((state / 'state.json').read_text())
-    return verdict(part, table_of(MAP.read_text()), kept_reach(state), facts['changed'])
+    return verdict(part, table_of(MAP.read_text()), kept_reach(state), facts['changed'], frozenset(facts['inner']))
+
+
+def lines_of(file: str) -> list[str]:
+    return [line for line in Path(file).read_text().splitlines() if line]
 
 
 def main(arguments: list[str]) -> int:
     try:
         match arguments:
             case ['begin', state]:
-                begin(Path(state), [])
+                begin(Path(state), [], [])
             case ['begin', state, named]:
-                begin(Path(state), [line for line in Path(named).read_text().splitlines() if line])
+                begin(Path(state), lines_of(named), [])
+            case ['begin', state, named, inner]:
+                begin(Path(state), lines_of(named), lines_of(inner))
             case ['asks', state, part]:
                 print(asks(Path(state), part))
             case ['ran', state, part]:

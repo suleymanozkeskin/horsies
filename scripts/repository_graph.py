@@ -140,12 +140,12 @@ class Graph:
         self._check_the_names()
 
     def _check_the_names(self) -> None:
-        named = [name for target in self.targets.values() for kind in ('runs', 'reads', 'in_a_landing', 'not_in_a_landing') for name in target.get(kind, [])]
+        named = [name for target in self.targets.values() for kind in ('runs', 'reads', 'in_a_landing', 'not_in_a_landing', 'inner_changes_of') for name in target.get(kind, [])]
         named += [name for part in self.parts.values() for name in part.get('uses', [])] + self.every_package_uses
         named += [name for package in self.declared_uses.values() for names in package.values() for name in names]
         unknown = {name for name in named if name not in self.nodes and name not in (CORE, WORKSPACE)} | (self.declared_uses.keys() - self.packages.keys())
         empty = [name for name, target in self.targets.items() if not target.get('runs') and not target.get('reads')]
-        unexplained = [name for name, target in self.targets.items() if ('in_a_landing' in target or 'not_in_a_landing' in target) != ('why' in target)]
+        unexplained = [name for name, target in self.targets.items() if any(key in target for key in ('in_a_landing', 'not_in_a_landing', 'inner_changes_of')) != ('why' in target)]
         if unknown or empty or unexplained:
             raise GraphRefused(f'{DECLARED.name}: unknown names {sorted(unknown)}; targets that nothing reaches {empty}; a rule by hand without why {unexplained}')
 
