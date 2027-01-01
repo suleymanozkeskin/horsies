@@ -1154,6 +1154,12 @@ function callNameOfSubject(subject: string): CallName {
   }
 }
 
+/** The refusal of a batch array that has no item at the index `item`: a hole, or `undefined`. A skipped item would move
+ * the index of every later run and refusal. */
+function missingBatchItem(call: "SEND_BATCH" | "START_BATCH", item: number): InvalidCall {
+  return makeInvalidCall("INPUT_REFUSED", call, `the batch has no item at index ${String(item)}`, "input");
+}
+
 /** Builds, dispatches and answers the calls of one transaction. The public objects `tx.now` and `tx.afterCommit` give each
  * public name its form (a keyed name sets `keyed`). */
 class TransactionCalls {
@@ -1894,7 +1900,7 @@ class TransactionCalls {
       const it = items[i];
 
       if (it === undefined) {
-        continue;
+        return this.#itemRefusedHere("NOT_SENT", subject, i, missingBatchItem("SEND_BATCH", i));
       }
 
       if (keyed && it.key === undefined) {
@@ -1974,7 +1980,7 @@ class TransactionCalls {
       const it = items[i];
 
       if (it === undefined) {
-        continue;
+        return this.#itemRefusedHere("NOT_STARTED", subject, i, missingBatchItem("START_BATCH", i));
       }
 
       if (keyed && it.key === undefined) {

@@ -195,6 +195,15 @@ function refusedBatches(calls: BatchCalls): Readonly<Record<string, RefusedBatch
   return batches;
 }
 
+/** Three places with no item at index 1. */
+function withHole<T>(first: T, last: T): readonly T[] {
+  const items: T[] = [first];
+
+  items[2] = last;
+
+  return items;
+}
+
 /** How many runs the database holds, of tasks and of workflows. */
 async function runCount(pg: Client): Promise<number> {
   const counted = await pg.query(
@@ -261,6 +270,33 @@ describe("a batch with an item that fails a check", () => {
 
             assert.ok(batch !== undefined, name);
             await assertItemRefused({ [name]: batch });
+          });
+
+          assert.equal(ended.kind, "ROLLED_BACK", name);
+        }
+
+        assert.equal(await runCount(pg), 0);
+      });
+    });
+  });
+
+  test("names the index of a hole in a caller transaction, which then rolls back", async () => {
+    await withRuntime(async ({ app }, url) => {
+      await withConnection(url, async (pg) => {
+        const keyed = (key: string) => ({ ...GOOD, key: Once(key, { keep: WINDOW }) });
+
+        const batches: Readonly<Record<string, (calls: BatchCalls) => Promise<unknown>>> = {
+          NOT_SENT: (calls) => calls.sendBatch(work, withHole(GOOD, GOOD)),
+          "NOT_SENT keyed": (calls) => calls.sendBatchKeyed(work, withHole(keyed("a"), keyed("b"))),
+          NOT_STARTED: (calls) => calls.startBatch(flow, withHole(GOOD, GOOD)),
+          "NOT_STARTED keyed": (calls) => calls.startBatchKeyed(flow, withHole(keyed("a"), keyed("b"))),
+        };
+
+        for (const [name, send] of Object.entries(batches)) {
+          const ended = await app.inTransaction(pg, async (tx) => {
+            const kind = name.startsWith("NOT_SENT") ? "NOT_SENT" : "NOT_STARTED";
+
+            await assertItemRefused({ [name]: [() => send({ ...tx.now, ...tx.afterCommit }), kind, "INPUT_REFUSED", "input"] });
           });
 
           assert.equal(ended.kind, "ROLLED_BACK", name);
