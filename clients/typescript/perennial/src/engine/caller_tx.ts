@@ -417,6 +417,25 @@ export function convertNativeCallerParam(param: NativeCallerParam): unknown {
   }
 }
 
+/** A boolean of the driver, or one of the texts of PostgreSQL for it: a driver with a text parser gives `"f"`. */
+function parseBoolCell(val: unknown): boolean {
+  switch (val) {
+    case true:
+    case "t":
+    case "true":
+      return true;
+    case false:
+    case "f":
+    case "false":
+      return false;
+    default:
+      throw new PerennialDefect(
+        "caller column",
+        `expected a boolean value, got ${typeof val === "string" ? `the text ${JSON.stringify(val)}` : typeof val}`,
+      );
+  }
+}
+
 function parseBigIntCell(val: unknown): bigint {
   if (typeof val === "bigint") {
     return val;
@@ -582,7 +601,7 @@ function convertJsCellToNative(val: unknown, valueType: string): NativeCallerCel
 
   switch (valueType) {
     case "BOOL":
-      return { isNull: false, boolValue: Boolean(val) };
+      return { isNull: false, boolValue: parseBoolCell(val) };
     case "INT2":
     case "INT4":
     case "INT8":

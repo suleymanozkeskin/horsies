@@ -1,16 +1,18 @@
-// An answer of the core that a caller transaction cannot read. The core ran that call, so its transaction can only roll back,
-// also when the body catches the defect.
+// The answers that a caller transaction reads: a boolean cell of the driver in each of its forms, and an answer of the core
+// that the client cannot read. The core ran that call, so its transaction can only roll back, also when the body catches
+// the defect.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import type { NativeCoreClient, NativeCoreStepTx } from "../../perennial/src/engine/bridge.ts";
-import { createInTransaction, inDatabaseStep } from "../../perennial/src/engine/caller_tx.ts";
+import { convertDriverResultToNative, createInTransaction, inDatabaseStep } from "../../perennial/src/engine/caller_tx.ts";
 import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../perennial/src/engine/ids.ts";
 import {
   Definitions,
   Duration,
   Once,
+  PerennialDefect,
   Queue,
   RunDeadline,
   defineDurableFunction,
@@ -153,4 +155,33 @@ describe("an answer of the core that the client cannot read", () => {
     assert.equal(core.calls[1], JSON.stringify({ refused_by_client: "SEND" }));
     assert.equal(thrown.length, 1);
   });
+});
+
+describe("a boolean cell of a caller statement", () => {
+  const columns = [{ name: "found", valueType: "BOOL" }];
+
+  for (const [value, expected] of [
+    [true, true],
+    ["t", true],
+    ["true", true],
+    [false, false],
+    ["f", false],
+    ["false", false],
+  ] as const) {
+    test(`${JSON.stringify(value)} is ${String(expected)}`, () => {
+      assert.deepEqual(convertDriverResultToNative([[value]], "ONE", columns), {
+        ok: true,
+        rows: [[{ isNull: false, boolValue: expected }]],
+      });
+    });
+  }
+
+  for (const value of ["", "no", 0, 1, {}]) {
+    test(`${JSON.stringify(value)} is a defect`, () => {
+      assert.throws(
+        () => convertDriverResultToNative([[value]], "ONE", columns),
+        (error: unknown) => error instanceof PerennialDefect && error.message.includes("expected a boolean value"),
+      );
+    });
+  }
 });

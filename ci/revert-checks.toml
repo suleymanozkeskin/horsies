@@ -4355,3 +4355,12 @@ replace = '''        continue;'''
 command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json --timeout 120000 tests/integration/refused_batch_item.test.ts -t "names the index of a hole"'''
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-boolean-text-of-the-driver-is-read-by-its-value"
+file = "clients/typescript/perennial/src/engine/caller_tx.ts"
+find = '''boolValue: parseBoolCell(val)'''
+replace = '''boolValue: Boolean(val)'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/caller_transaction_answers.test.ts -t "a boolean cell"'''
+expect = "fail"
+timeout_minutes = 45

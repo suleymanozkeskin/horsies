@@ -1064,6 +1064,10 @@ marked **Breaking** below.
   `undefined` was skipped, so the `runs` of the outcome and the `item` of a refusal did not fit
   the places in your array. The batch now answers `BATCH_ITEM_REFUSED` with the index of the
   hole, and writes nothing.
+- **TypeScript: a boolean that the driver gives as text is read by its value.** With a type parser
+  that keeps the text, a caller statement read `"f"` as `true`. It takes a boolean, or `t`,
+  `f`, `true` or `false`; another value is a `PerennialDefect`. The default parsers of `pg` and
+  postgres.js give a boolean.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and
