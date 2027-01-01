@@ -299,9 +299,7 @@ async function run(): Promise<number | CommandEnd> {
       return USAGE_INVALID_EXIT_STATUS;
     }
 
-    printUsage();
-
-    return 0;
+    return runTool(args, processToolDeps());
   }
 
   if (command !== "worker" && command !== "check") {
@@ -312,9 +310,7 @@ async function run(): Promise<number | CommandEnd> {
   }
 
   if (args.slice(1).some((a) => a === "--help" || a === "-h")) {
-    printUsage();
-
-    return 0;
+    return runTool(["--help"], processToolDeps());
   }
 
   const { checkChildMode, serveChildProcess } = await import("../engine/child_host.ts");
