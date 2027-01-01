@@ -1056,6 +1056,11 @@ marked **Breaking** below.
   a lost call that a newer Perennial wrote can be longer than the bound that this version knows.
   Its refusal was then `TEXT_FORM_MALFORMED` or `TEXT_SIZE_OUT_OF_RANGE`. It is now
   `TEXT_FROM_NEWER_FORMAT`: the process that reads the text is too old for it.
+- **The drop of old workflow runs and a read of such a run no longer end each other.** A
+  read, a signal or a wait on a workflow run took the locks of its tables in another order
+  than the drop of its retention range. When the two met, PostgreSQL could end one of them
+  with a deadlock (`40P01`). Both now take the locks in one order, and the read answers that
+  retention dropped the run.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and

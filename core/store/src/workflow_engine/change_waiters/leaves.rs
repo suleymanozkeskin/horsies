@@ -64,8 +64,10 @@ static HOLD_LEAVES: TypedStatement = TypedStatement::new(
     &[ParameterType::TextArray],
 );
 
-/// Holds the leaf tables `leaves` to the end of `tx`, and gives those that
-/// exist. A statement that names a table that does not exist aborts its
+/// Holds the leaf tables `leaves` to the end of `tx`, in their order, and gives
+/// those that exist. The first one of each id range is its leaf of
+/// [`FIRST_TABLE_OF_A_DROP`](crate::history::names::FIRST_TABLE_OF_A_DROP): with
+/// another leaf first, `tx` and the drop of the range can wait for each other. A statement that names a table that does not exist aborts its
 /// transaction, and the drop of an id range takes its leaves away between two
 /// statements, so a caller asks this before it reads them.
 pub async fn hold_leaves_in(

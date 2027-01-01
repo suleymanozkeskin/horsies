@@ -4337,3 +4337,45 @@ replace = '''        IF v_has_permits THEN
 command = 'cargo test -p perennial-core-worker --lib -- worker::claim_pass::kept_claim_tests::the_end_of_a_step_and_the_expiry_of_its_runs_wake_up_claim_do_not_wait_for_each_other --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-reader-of-a-workflow-run-holds-the-first-leaf-of-the-drop-first"
+file = "core/store/src/workflow_engine/signals/target_run.rs"
+find = '''
+    let in_drop_order = [leaf(FIRST_TABLE_OF_A_DROP)?, leaves.run.clone()];
+'''
+replace = '''
+    let _first = leaf(FIRST_TABLE_OF_A_DROP)?;
+    let in_drop_order = [leaves.run.clone()];
+'''
+command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::purge_and_drop::an_end_wait_that_meets_the_drop_at_the_workflow_leaves_does_not_deadlock_with_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-read-of-the-run-row-takes-the-first-leaf-of-the-drop-first"
+file = "core/store/src/broker/workflow_reads.rs"
+find = '''
+    let sql = format!("{}{sql}", leaves_in_drop_order(&[(table, &first)]));
+'''
+replace = '''
+    let _in_drop_order = leaves_in_drop_order(&[(table, &first)]);
+    let sql = sql.to_owned();
+'''
+command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::purge_and_drop::a_read_of_steps_that_meets_the_drop_at_the_workflow_leaves_does_not_deadlock_with_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-wait-on-many-runs-holds-the-first-leaf-of-the-drop-first"
+file = "core/durable/src/durable/waits/target_runs.rs"
+find = '''
+                .chain(own)
+'''
+replace = '''
+                .filter(|_first_of_the_drop| false)
+                .chain(own)
+'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::waits::target_runs::tests::a_read_of_a_workflow_run_and_a_task_run_of_one_range_does_not_deadlock_with_a_drop --exact'
+expect = "fail"
+timeout_minutes = 45
