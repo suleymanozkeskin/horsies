@@ -12,6 +12,7 @@ use perennial_core::host::{
     EndPathLatch, FencingToken, RunCancelSignal, RunStopRequest, TaskAttempt, TestRunPlace,
 };
 use perennial_core::operations::wire::families::attempts::refuse_attempt_call;
+use perennial_core::operations::wire::run::OnFullQueue;
 use perennial_core::operations::CallOrigin;
 use perennial_core::refusal::RunId;
 use perennial_core::testing::AttemptView;
@@ -360,8 +361,9 @@ impl CoreAttempt {
             env,
             "CoreAttempt.run_wire",
             move || (CallKind::Write, call),
-            |call, full| {
-                NativeWireReply::from(refuse_attempt_call(call, ClientFamily::TypeScript, full))
+            |call, full| match refuse_attempt_call(call, ClientFamily::TypeScript, full) {
+                OnFullQueue::Refused(reply) => Some(NativeWireReply::from(reply)),
+                OnFullQueue::Starts => None,
             },
             move |call| async move {
                 let reply = handle.run_wire(call, ClientFamily::TypeScript).await;

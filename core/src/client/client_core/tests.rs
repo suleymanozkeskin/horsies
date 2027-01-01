@@ -28,6 +28,9 @@ use perennial_core_model::core::sql_state::SqlStateOf;
 use perennial_core_model::core::PostgresConfig;
 use perennial_core_model::refusal::WhyUnknown;
 use perennial_core_model::refusal::{Failure, RefusalCode, RefusalKind, SubjectTarget};
+use perennial_core_operations::client_calls::calls::app_call::{BuildOfCall, OperationSource};
+use perennial_core_operations::operations::operation::EarlierCall;
+use perennial_core_operations::operations::wire::operation::DefaultsFrom;
 use perennial_core_operations::operations::{
     CallCopy, CallMode, CallOrigin, LostReplyRepair, OperationFuture,
 };
@@ -1139,6 +1142,103 @@ async fn a_close_after_a_dropped_one_gives_the_count_of_the_writes_that_did_not_
     assert_eq!(client.close().await, CloseOutcome::AlreadyClosed);
     write.abort();
     database.drop().await;
+}
+
+/// A write whose build ends only when the test says so: the call is connected
+/// then, and it has not told the close that it runs.
+struct WriteBuiltLate {
+    building: Arc<tokio::sync::Notify>,
+    go_on: Arc<tokio::sync::Notify>,
+    write: Option<SlowWrite>,
+}
+
+impl OperationSource for WriteBuiltLate {
+    type Operation = SlowWrite;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::NoTarget
+    }
+
+    fn earlier_call(&self) -> EarlierCall {
+        EarlierCall::NoneNamed
+    }
+
+    fn build_into<'a>(
+        &'a mut self,
+        _core: &'a ClientCalls,
+        _connected: &'a Connected,
+        _defaults: DefaultsFrom,
+        operation: &'a mut Option<SlowWrite>,
+    ) -> BuildOfCall<'a> {
+        Box::pin(async move {
+            self.building.notify_one();
+            self.go_on.notified().await;
+            *operation = self.write.take();
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_write_that_was_not_registered_at_the_close_does_not_run_after_it() {
+    let database = perennial_core_store::test_support::installed_database().await;
+    let client = Arc::new(client_on(database.url()));
+    client
+        .run(ProbeWait, CallForm::Async)
+        .await
+        .expect("connects");
+    let ended = Arc::new(AtomicBool::new(false));
+    let (building, go_on) = (Arc::default(), Arc::default());
+    let source = WriteBuiltLate {
+        building: Arc::clone(&building),
+        go_on: Arc::clone(&go_on),
+        write: Some(SlowWrite {
+            ended: Arc::clone(&ended),
+            lasts: Duration::ZERO,
+        }),
+    };
+    let write = tokio::spawn({
+        let client = Arc::clone(&client);
+        async move {
+            let terms = CallTerms {
+                form: CallForm::Async,
+                wait: ConnectWait::ForConnectBound,
+                give_up: CallGiveUp::AppDefault,
+                copy: CallCopy::First,
+            };
+            defect_of(client.calls().run_call(source, terms)).await
+        }
+    });
+    building.notified().await;
+
+    assert_eq!(client.close().await, CloseOutcome::Closed);
+    go_on.notify_one();
+
+    let defect = write
+        .await
+        .expect("the write task ends")
+        .expect("the write raises");
+    assert_eq!(defect.cause, DefectCause::ClientClosedDuringCall);
+    assert!(
+        !ended.load(Ordering::Acquire),
+        "the write ran after the close answered"
+    );
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn a_close_after_one_that_panicked_starts_its_own_work() {
+    let close = SharedClose::default();
+    let panicked = std::panic::AssertUnwindSafe(
+        close.outcome_of(|| Box::pin(async { panic!("planned panic of the close") })),
+    )
+    .catch_unwind()
+    .await;
+    assert!(panicked.is_err(), "the panic goes on to its caller");
+
+    let later = close.outcome_of(|| Box::pin(async { CloseOutcome::AlreadyClosed }));
+
+    assert_eq!(later.await, CloseOutcome::AlreadyClosed);
 }
 
 #[tokio::test]

@@ -113,7 +113,7 @@ marked **Breaking** below.
   `channel_binding=require`. The check can now exit with 7 where 0.9.0 gave 0, for
   example with the database in another container. A worker logs the same line
   before it connects. The default stays that of libpq: a URL with no `sslmode`
-  has `prefer`. The page Database Config has a new section, TLS.
+  has `prefer`. The shared page Database TLS and Rights has the TLS rules.
 - **The metric `perennial.recovery.runs.waiting_for_partition`.** A gauge of the
   runs whose timer passed and that a recovery pass could not settle, because a
   partition of the run is missing. Its label `step` is `task_deadlines` or
@@ -247,6 +247,15 @@ marked **Breaking** below.
   8.0 (release build, AMD EPYC Milan). A value of 64 KiB or more is read in pieces, so the
   event loop turns between them. The first read of a schema makes a plan of it, about 0.1 ms
   for 60 fields: define a schema one time, outside of a body.
+- **TypeScript on Node: an `await` in a shared async body costs much less.** At each
+  continuation of a body the client marks whose code the event loop runs, so that a blocked
+  loop names its run. A mark is now a write into memory that the client and the core share.
+  Before, it was a call into the native module, two times for each continuation. A body with
+  200 awaits that are ready at once takes 141 to 143 microseconds of processor time of its
+  child process in place of 766 to 875, and one child process runs 6,700 of these tasks in a
+  second in place of 1,300 to 1,600 (release build, Node 26, AMD EPYC Milan, 100 seats, both
+  builds in turns). A task with no work takes about 4 % less. Bun marks no continuation, so
+  nothing changes there.
 - **A Python child process takes about a third less processor time for a short async task.**
   A thread of the core keeps its Python thread state from one call of Python to the next.
   Before, each call made a state with its stack and dropped both: three times for an async
@@ -570,6 +579,17 @@ marked **Breaking** below.
   compile.
 
 ### Fixed
+- **No write of an app runs after its `close` has returned.** A call that started at the
+  moment of the close could still commit after it. Such a call now ends with the defect of a
+  closed app, as a call after `close` does, and it writes nothing.
+- **Rust: a dropped `serve` ends its wait for the stop signal.** A program that dropped the
+  future of `serve`, for example in `tokio::select!` or at a timeout, kept a task until the
+  process ended.
+- **Rust: `#[perennial::task]` and `#[perennial::workflow]` read an impl with a `for<'a>`
+  bound.** An impl such as `impl<F: for<'a> Fn(&'a str)> Task for Render<F>` was refused with
+  a message that did not fit.
+- **Rust: a call in a workflow body can have type arguments.** `X::step_call::<>(..)` gave
+  code that is not Rust, and `X::<fn() -> u8>::step_call(..)` was not read as a call of `X`.
 - **Python: a closed event loop leaves the memory also when a call on it had no answer.** The
   future of a call holds its loop. The close of the loop now drops the futures that have no
   answer, and a read ends with its future. Before, one call that nobody awaited kept the
@@ -577,6 +597,13 @@ marked **Breaking** below.
 - **TypeScript: a refused `ctx.signal` records no step.** A call with no run recorded its
   request id first and was refused after it. The run was quarantined, and after an unblock
   the corrected code met that step and was quarantined again with `JOURNAL_MISMATCH`.
+- **A lock that a deferred constraint does not get is an error of its database step.** The
+  case: the body sets a `lock_timeout` of its own with `SET LOCAL` and writes a row with a
+  deferred foreign key, while another session holds the row that the key names. Perennial
+  checks the constraint after the body. The refused lock counted as the time limit of the
+  wake-up, so the seat was held until that limit, or as `TASK_TIMEOUT` in a step with a
+  timeout of its own. The step now ends its attempt with the error, and its retry policy
+  decides. 0.9.0 has this fault.
 - **A start with a time that not every client can read is refused each time.** The latest
   time that the three clients read is in the year 2255. A later due time or a later deadline
   gives `NotStarted(InvalidCall)` with the code `DUE_TIME_OVER_MAXIMUM`. In 0.9.0 only the
@@ -765,6 +792,11 @@ marked **Breaking** below.
   and the standard library allows that only for an open descriptor. The child now asks
   the OS for the duplicate (`F_DUPFD_CLOEXEC`), which refuses a number with no
   descriptor.
+- **TypeScript: a body that blocks the event loop in the callback of a timer is named.** Its
+  attempt ends with `TASK_BLOCKED_EVENT_LOOP`, and the runs beside it in the child process
+  with `NEIGHBOUR_BLOCKED_LOOP`. Before, every run of that process ended with
+  `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, as after a crash with no known cause. This holds
+  for `setTimeout`, `setInterval` and `setImmediate`, on Node and on Bun.
 - **TypeScript: a child whose program fails before its child host tells the worker
   within 2 seconds, or not at all.** The report of the cause waited with no bound
   when the socket to the worker took no byte, so the process did not end. It now
@@ -831,8 +863,8 @@ marked **Breaking** below.
   is one write now. In a pipe the system guarantees this for lines of up to 4,096 bytes
   (Linux).
 - **A function and a statement of Perennial name `pg_catalog` for each built-in
-  that another schema can take over.** 126 functions run with the search path of
-  the session that calls them. The statements that Perennial sends behind a transaction pooler,
+  that another schema can take over.** A function that sets no search path runs with
+  that of the session that calls it. The statements that Perennial sends behind a transaction pooler,
   where it sets no search path, and those in the caller's own transaction, run
   with the search path of their connection. PostgreSQL takes a function or an
   operator of another schema of that path when its argument types fit better, for
@@ -1080,6 +1112,18 @@ marked **Breaking** below.
 - **TypeScript: a broken fact of the core is a `PerennialDefect` with its subject.** A time that is
   no safe integer gave the `RangeError` of `BigInt`. A `RUN_ALREADY_ENDED` reason with no `end` or
   `endedAt` threw only when a program read that member; now its decode throws.
+- **TypeScript: a caller transaction rolls back when the client cannot read the answer of a
+  call.** The core ran the call before, so its rows can be written. The client threw a
+  `PerennialDefect`, but a body that caught it went on, and the transaction or the database
+  step committed these rows.
+- **TypeScript: a batch with a hole is refused in a caller transaction.** An item that is
+  `undefined` was skipped, so the `runs` of the outcome and the `item` of a refusal did not fit
+  the places in your array. The batch now answers `BATCH_ITEM_REFUSED` with the index of the
+  hole, and writes nothing.
+- **TypeScript: a boolean that the driver gives as text is read by its value.** With a type parser
+  that keeps the text, a caller statement read `"f"` as `true`. It takes a boolean, or `t`,
+  `f`, `true` or `false`; another value is a `PerennialDefect`. The default parsers of `pg` and
+  postgres.js give a boolean.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and
