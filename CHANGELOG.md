@@ -621,6 +621,10 @@ marked **Breaking** below.
   nodes, before it compared an input with its limit. It now reads them in parts of at
   most 8 MiB, or one larger value alone. Without a codec, it refuses an input above the
   stored value limit from the stored sizes and does not read the rest of the values.
+  The finished inputs of the started nodes are bounded too: above 8 MiB together, the
+  wake-up starts no further node, and the next one, due at once, goes on. Before, up to
+  64 finished inputs stayed in memory, 512 MiB with the default limit. A graph with many
+  large inputs has more wake-ups now: 64 inputs of 1 MiB take 8 and not one.
 - **A graph run with large inputs no longer stops for ever.** The inputs of the
   steps that one wake-up starts, and those of a graph build, went to the database in
   one message. PostgreSQL refuses a message above 1 GiB, for example 64 inputs of

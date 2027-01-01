@@ -49,7 +49,9 @@ use crate::durable::step_deadline::{
     child_timing, resolve_child_deadline, resolve_step_deadline, step_timing, NoTimeToBegin,
     ResolvedStepDeadline,
 };
-use crate::durable::value_batches::{batches_of_statements, PlainBytes};
+use crate::durable::value_batches::{
+    batches_of_statements, PlainBytes, STATEMENT_VALUES_BYTES_MAXIMUM,
+};
 use crate::durable::InvalidDurableCall;
 use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use perennial_core_model::catalog::{BuiltInCode, CancelCause, DeployCode, InvalidCallCode};
@@ -673,9 +675,22 @@ pub struct PendingRootStarts {
     tasks: Vec<StartedTaskRoot>,
     children: Vec<StartedChildRoot>,
     pending_arrivals: Vec<PendingLimitedRoot>,
+    /// The stored bytes of the inputs that the pass finished and did not write yet.
+    input_bytes: usize,
 }
 
 impl PendingRootStarts {
+    /// Whether the pass finishes one more input before it writes those that it holds. So
+    /// they have at most [`STATEMENT_VALUES_BYTES_MAXIMUM`] and one input more. Pure.
+    pub fn takes_one_more_input(&self) -> bool {
+        self.input_bytes <= STATEMENT_VALUES_BYTES_MAXIMUM
+    }
+
+    /// Counts the finished input `input`, which stays in memory until the pass is written.
+    fn count_input(&mut self, input: &[u8]) {
+        self.input_bytes = self.input_bytes.saturating_add(input.len());
+    }
+
     /// Whether no root waits for its write.
     pub fn is_empty(&self) -> bool {
         self.tasks.is_empty() && self.children.is_empty()
@@ -1969,6 +1984,7 @@ pub(super) async fn prepare_task_root_in(
         Ok(assembled) => assembled,
         Err(answer) => return Ok(answer),
     };
+    starts.count_input(&input);
     let initial_deadline = match resolve_step_deadline(spec.deadline, ctx.db_now) {
         Ok(resolved) => resolved,
         Err(NoTimeToBegin::LaterThanReadable { deadline }) => {
@@ -2118,6 +2134,7 @@ pub(super) async fn prepare_child_root_in(
         Ok(assembled) => assembled,
         Err(answer) => return Ok(answer),
     };
+    starts.count_input(&input);
     let resolved = resolve_child_deadline(spec.deadline, meta.run_deadline, ctx.db_now);
     if let Err(refused @ InvalidDurableCall::ChildDeadlineOverMaximum { .. }) = &resolved {
         return Ok(quarantine_of_late_deadline(step_seq, refused));
