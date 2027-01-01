@@ -4271,10 +4271,10 @@ timeout_minutes = 45
 id = "the-sqlstate-comes-before-the-text-of-the-driver"
 file = "core/operations/src/operations/caller/failure.rs"
 find = '''
-        Some(code) => refused(cause, &format!("SQLSTATE {code}: {detail}")),
+            RefusalDetail::of_parts(&["SQLSTATE ", code, ": ", DRIVER_FAILED_TEXT, message]),
 '''
 replace = '''
-        Some(code) => refused(cause, &format!("{detail} (SQLSTATE {code})")),
+            RefusalDetail::of_parts(&[DRIVER_FAILED_TEXT, message, " (SQLSTATE ", code, ")"]),
 '''
 command = 'cargo test -p perennial-core-operations --lib -- operations::caller::failure::tests::the_sqlstate_stays_in_a_detail_whose_driver_text_passes_the_bound --exact'
 expect = "fail"
