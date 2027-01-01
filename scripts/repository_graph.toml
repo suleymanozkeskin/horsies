@@ -17,6 +17,8 @@
 #   in_a_landing       with `why`: a rule by hand, where the two above are too wide: only these nodes start it in a landing. A target
 #                      with no such rule keeps the whole reach, so a missing rule costs time and no test. The release run uses no rule.
 #   not_in_a_landing   with `why`: a rule by hand that only takes these nodes away.
+#   inner_changes_of   with `why`, for a generator: a Rust file in which nothing changed that another crate can see starts it only in
+#                      these nodes. The release run starts it for every change.
 #   check              the check of .github/scripts/landing_plan.py that it belongs to.
 #   command, server    a guard: landing-turn starts the command; it needs a PostgreSQL server where `server` is true.
 #   first_stage        a check of the first stage of a landing turn with this title.
@@ -268,13 +270,19 @@ reads = [
 generator = true
 runs = ["perennial-codegen"]
 reads = ["python-catalogs"]
+inner_changes_of = ["perennial-codegen"]
+why = "It writes what other crates see of the core. The release run starts it for every change."
 [targets."the catalogs of the TypeScript client"]
 generator = true
 runs = ["perennial-typescript-codegen"]
 reads = ["typescript-catalogs"]
+inner_changes_of = ["perennial-typescript-codegen"]
+why = "It writes what other crates see of the core. The release run starts it for every change."
 [targets."the wire answers and the refusals"]
 generator = true
 runs = ["perennial-core:tests"]
+inner_changes_of = ["perennial-core:tests"]
+why = "It writes what other crates see of the core. The release run starts it for every change."
 [targets."the event fixtures"]
 generator = true
 runs = ["perennial-core-model:tests"]
@@ -282,6 +290,8 @@ runs = ["perennial-core-model:tests"]
 generator = true
 runs = ["perennial-core:tests"]
 reads = ["webui-source"]
+inner_changes_of = ["perennial-core:tests"]
+why = "It writes what other crates see of the core. The release run starts it for every change."
 # It reads the source text, and its program holds no crate of the core.
 [targets."the public surface of the core"]
 generator = true
@@ -294,6 +304,8 @@ runs = ["perennial-core-telemetry:tests"]
 generator = true
 runs = ["perennial-contract-check"]
 reads = ["contract"]
+inner_changes_of = ["perennial-contract-check"]
+why = "It writes what other crates see of the core. The release run starts it for every change."
 [targets."the build of the web UI"]
 generator = true
 reads = ["webui", "webui-source", "webui-build", "licences", "git-settings"]
@@ -305,7 +317,8 @@ generator = true
 runs = ["running-python"]
 reads = ["python-live-tests", "spec-model"]
 not_in_a_landing = ["build-texts"]
-why = "The digests of the build texts change only with a catalog or a bridge, and those start it. A digest alone changes no answer."
+inner_changes_of = ["perennial-python"]
+why = "The digests of the build texts change only with a catalog or a bridge, and those start it. A digest alone changes no answer. Of the core it writes what other crates see."
 
 # --- The checks of the first stage of a landing ---------------------------------------------------------------------------------
 # `first_stage` is the title of the check in the landing turn. A check that no target names runs in every landing.

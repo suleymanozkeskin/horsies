@@ -60,6 +60,24 @@ class TheMap(unittest.TestCase):
         compiled = whole_core - only_read | {'the event fixtures', 'the snapshot of the metric catalog'}
         self.assertEqual(self.started_by('Cargo.lock'), compiled | {'the licences of third-party code'})
 
+    def test_an_inner_change_of_the_core_starts_no_generator_that_writes_what_other_crates_see(self) -> None:
+        declared = set(self.reach.inner_nodes)
+        self.assertIn('the catalogs of the Python client', declared & self.started_by(CORE_FILE))
+        inner = frozenset({CORE_FILE})
+        started = {part for part in self.reach.nodes if files_map.verdict(part, self.table, self.reach, [CORE_FILE], inner).startswith('run ')}
+        self.assertEqual(started, self.started_by(CORE_FILE) - declared)
+        self.assertIn('the inventory of the numeric constants', started, 'it reads the inside of every function')
+
+    def test_an_inner_change_of_the_program_of_a_generator_starts_it(self) -> None:
+        for part, path in (
+            ('the catalogs of the Python client', 'clients/python/codegen/src/core_stub.rs'), ('the catalogs of the TypeScript client', 'clients/typescript/codegen/src/main.rs'),
+            ('the contract snapshot', 'tools/contract-check/src/main.rs'), ('the contract of the web pages', 'core/src/web/page_contract_tests.rs'),
+            ('the outcomes of the wire answers', 'clients/python/bridge/src/lib.rs'),
+        ):
+            with self.subTest(part):
+                self.assertIn(path, self.tracked)
+                self.assertEqual(files_map.verdict(part, self.table, self.reach, [path], frozenset({path})).split()[0], 'run')
+
     def test_a_test_file_of_a_crate_starts_only_what_reads_every_source(self) -> None:
         self.assertEqual(
             self.started_by('core/durable/src/durable/step_pool_tests.rs'),
@@ -109,6 +127,11 @@ others = { files = ["others/", "changed"] }
 [targets."the event fixtures"]
 generator = true
 reads = ["inputs", "outputs"]
+[targets."the wire answers and the refusals"]
+generator = true
+reads = ["inputs", "outputs"]
+inner_changes_of = ["outputs"]
+why = "a rule for this test"
 """
 
 
@@ -149,6 +172,22 @@ class ARun(unittest.TestCase):
         self.input.write_text('2')
         self.after()
         self.assertEqual(self.answer(), 'run inputs/one is in inputs\n')
+
+    def test_an_inner_change_counts_in_full_after_a_part_wrote_the_file(self) -> None:
+        part = 'the wire answers and the refusals'
+        (self.tree / 'changed').write_text('inputs/one\n')
+        self.call('begin', str(self.state), 'changed', 'changed')
+        self.assertEqual(self.call('asks', str(self.state), part), 'skip nothing changed that another crate can see, as in inputs/one\n')
+        self.assertEqual(self.answer(), 'run inputs/one is in inputs\n', 'a generator without the rule starts as before')
+        self.input.write_text('2')
+        self.after()
+        self.assertEqual(self.call('asks', str(self.state), part), 'run inputs/one is in inputs\n')
+
+    def test_an_inner_change_that_is_no_changed_path_is_refused(self) -> None:
+        (self.tree / 'others/text').write_text('inputs/one\n')
+        done = self.run_it('begin', str(self.state), 'changed', 'others/text')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('inputs/one is an inner change, but no changed path', done.stderr)
 
     def test_a_file_that_a_part_wrote_with_the_same_content_starts_nothing(self) -> None:
         self.input.unlink()
@@ -234,7 +273,7 @@ exec(sys.argv[2])
 class TheScript(unittest.TestCase):
     """The functions of the script, with small programs in the place of the real ones."""
 
-    def run_parts(self, body: str, changed: str | None) -> subprocess.CompletedProcess[str]:
+    def run_parts(self, body: str, changed: str | None, inner: str | None = None) -> subprocess.CompletedProcess[str]:
         """Runs `body` behind the functions of the script, in a copy that has the files that the script reads for itself."""
         text = SCRIPT.read_text()
         functions = text[: text.index('# The model gives the code sets')]
@@ -253,6 +292,9 @@ class TheScript(unittest.TestCase):
             if changed is not None:
                 (Path(made) / 'changed').write_text(changed)
                 arguments = ['--changed', str(Path(made) / 'changed')]
+                if inner is not None:
+                    (Path(made) / 'inner').write_text(inner)
+                    arguments += ['--inner', str(Path(made) / 'inner')]
             environment = {'PATH': os.environ['PATH'], 'HOME': os.environ['HOME'], 'PERENNIAL_TEST_DATABASE_URL': 'none'}
             return subprocess.run(['bash', str(tree / 'scripts/write.sh'), *arguments], capture_output=True, text=True, env=environment)
 
@@ -263,7 +305,7 @@ core = { files = ["core/"] }
 others = { files = ["scripts/", "Cargo.toml", "CHANGELOG.md"] }
 [targets]
 "the event fixtures" = { generator = true, reads = ["core"] }
-"the wire answers and the refusals" = { generator = true, reads = ["core"] }
+"the wire answers and the refusals" = { generator = true, reads = ["core"], inner_changes_of = ["others"], why = "a rule for this test" }
 """
     BODY = """
 prepare_a_program() { echo "prepared"; }
@@ -287,6 +329,12 @@ echo "the end"
         self.assertIn('left out  the event fixtures: no changed file is in what it reads (repository_graph.toml)', done.stdout)
         self.assertNotIn('prepared', done.stdout)
         self.assertIn('s  the row rules', done.stdout)
+
+    def test_the_script_passes_the_inner_changes_on(self) -> None:
+        done = self.run_parts(self.BODY, f'{CORE_FILE}\n', f'{CORE_FILE}\n')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('s  the event fixtures', done.stdout)
+        self.assertIn(f'left out  the wire answers and the refusals: nothing changed that another crate can see, as in {CORE_FILE}', done.stdout)
 
     def test_a_program_that_fails_ends_the_script_with_its_output(self) -> None:
         done = self.run_parts('part "the row rules" bash -c "echo the cause; exit 3"\necho "the end"\n', None)
