@@ -1531,7 +1531,7 @@ id = "a-graph-signal-wait-start-ends-the-slice-with-no-signals-leaf"
 file = "core/durable/src/durable/graph_steps.rs"
 find = '''        // The leaf of the signals is gone: the step cannot start.
         Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
-replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(false)),'''
+replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(None)),'''
 command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::leaf_gone::a_signal_wait_whose_signals_leaf_is_gone_at_its_start_answers_that_the_run_is_absent --exact'
 expect = "fail"
 timeout_minutes = 45
