@@ -2267,7 +2267,7 @@ jobs:
   # the renderer's own tests.
   typescript-codegen:
     needs: scope
-    if: contains('full', inputs.scope || 'full') && needs.scope.outputs.run_typescript == 'true'
+    if: contains('full rehearsal', inputs.scope || 'full') && needs.scope.outputs.run_typescript == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

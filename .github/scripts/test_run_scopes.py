@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 import yaml
 
-from rehearsal_suites import ALL
+from rehearsal_suites import ALL, suites_of
 
 WORKFLOW = Path(__file__).resolve().parents[1] / 'workflows' / 'tests.yml'
 CONDITION = re.compile(r"^contains\('([a-z ]+)', inputs\.scope \|\| 'full'\)(?: && .+)?$")
@@ -23,7 +23,7 @@ JOBS_OF_SCOPE = {
     'clients': COMPILE | {'python-wheel', 'unit', 'python-integration', 'typescript-addon', 'typescript', 'rust'},
     'rehearsal': frozenset({
         'contract-check', 'core-tests-build', 'core-tests', 'python-wheel', 'python-integration', 'rust', 'typescript', 'typescript-addon',
-        'typescript-e2e', 'unit',
+        'typescript-codegen', 'typescript-e2e', 'unit',
     }),
 }
 
@@ -152,6 +152,21 @@ def test_each_step_of_the_job_rust_that_tests_something_is_in_one_part() -> None
     # What the job tested before it had parts. A new step belongs here too.
     assert len(part_of) == 10
     assert set(part_of.values()) == set(lists[-1])
+
+
+def test_a_change_of_a_bridge_runs_the_tests_inside_its_crate_in_a_fast_rehearsal() -> None:
+    def jobs_with(command: str, jobs: dict[str, Any]) -> set[str]:
+        return {name for name, job in jobs.items() if any(command in step.get('run', '') for step in job.get('steps', []))}
+
+    assert suites_of('clients/python/bridge/src/lib.rs') == ('python',)
+    python = FULL_SUITE['jobs']['rust-serverless-tests']
+    assert 'rust-serverless-tests' in jobs_with('cargo test -p perennial-python', FULL_SUITE['jobs'])
+    # It runs in each fast rehearsal: no condition, and no job before it that a choice leaves out.
+    assert 'if' not in python and 'needs' not in python
+    assert suites_of('clients/typescript/bridge/src/lib.rs') == ('typescript',)
+    (typescript,) = jobs_with('cargo test -p perennial-typescript ', JOBS)
+    assert 'rehearsal' in scopes_of(typescript)
+    assert JOBS[typescript]['if'].endswith(" && needs.scope.outputs.run_typescript == 'true'")
 
 
 def runs_in(arguments: str, test: str) -> bool:
