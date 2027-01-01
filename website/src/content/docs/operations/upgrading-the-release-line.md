@@ -23,7 +23,7 @@ A build of Perennial ships its database schema with it. The first worker of a bu
 | Time before a drain reaches a worker | `Worker(beat_interval=)` | `worker: { beatInterval }` | `Worker::new(name).beat_interval(..)` |
 | Time that a stopping worker waits | `Worker(shutdown_wait_limit=)` | `worker: { shutdownWaitLimit }` | `Worker::new(name).shutdown_wait_limit(..)` |
 
-The refusals, the exit codes and the schema rules are the same in each client. A refused worker prints `worker refused (<code>)` in Python and Rust. TypeScript prints `perennial worker refused [<code>]: <detail>`. The text and the code examples of this page name the Python forms.
+The refusals, the exit codes of a refusal and the schema rules are the same in each client. A refused worker prints `worker refused (<code>)` in Python and Rust. TypeScript prints `perennial worker refused [<code>]: <detail>`. The text and the code examples of this page name the Python forms.
 
 ## What a Worker Does at Its Start
 
