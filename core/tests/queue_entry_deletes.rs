@@ -13,10 +13,9 @@
 
 use std::collections::BTreeSet;
 
-use perennial_core::BASELINE_SQL_FILE_TEXTS;
 use proc_macro2::{TokenStream, TokenTree};
 
-use crate::core_crates::production_sources_of_the_core;
+use crate::core_crates::{baseline_sql_files, production_sources_of_the_core};
 
 /// The table of the live attempts.
 const QUEUE: &str = "perennial_attempt_queue";
@@ -128,11 +127,19 @@ fn a_literal(stream: TokenStream, is_wrong: fn(&str) -> bool) -> bool {
     })
 }
 
-/// The name and the count of deletes of each function of the baseline that has one.
-fn deleting_functions() -> Vec<(String, usize)> {
-    BASELINE_SQL_FILE_TEXTS
+/// The text of each function of the baseline, from its name on.
+fn functions_of_the_baseline() -> Vec<String> {
+    baseline_sql_files()
         .iter()
         .flat_map(|(_, text)| text.split("\nCREATE FUNCTION ").skip(1))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The name and the count of deletes of each function of the baseline that has one.
+fn deleting_functions() -> Vec<(String, usize)> {
+    functions_of_the_baseline()
+        .iter()
         .map(|function| {
             let name = function.split('(').next().unwrap_or(function);
             (name.trim().to_owned(), deletes(function))
@@ -148,7 +155,7 @@ fn one_statement_of_the_schema_deletes_queue_entries() {
         [(END_BATCH.to_owned(), 1)],
         "{REASON}"
     );
-    let in_the_files: usize = BASELINE_SQL_FILE_TEXTS
+    let in_the_files: usize = baseline_sql_files()
         .iter()
         .map(|(_, text)| deletes(text))
         .sum();
@@ -201,9 +208,8 @@ fn the_scan_finds_each_form_of_a_delete_and_no_other_statement() {
 /// wait for the test for ever otherwise.
 #[test]
 fn each_text_that_clears_the_mark_gives_the_test_back() {
-    let functions: Vec<String> = BASELINE_SQL_FILE_TEXTS
+    let functions: Vec<String> = functions_of_the_baseline()
         .iter()
-        .flat_map(|(_, text)| text.split("\nCREATE FUNCTION ").skip(1))
         .filter(|function| loses_the_mark(function))
         .map(|function| function.split('(').next().unwrap_or(function).to_owned())
         .collect();

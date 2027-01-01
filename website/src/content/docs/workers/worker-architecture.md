@@ -75,6 +75,10 @@ With `ChildPreload.APP`:
 
 On other platforms `child_preload` has no effect. There, and for the Rust and TypeScript clients, each child starts as a new process: a Rust child is the program itself, and a TypeScript child loads its own copy of the library.
 
+### Child Processes on macOS
+
+On macOS a child process can go on for a while after its worker ended. macOS has no signal that ends a child with its parent, so a child ends when its socket to the worker closes. The worker makes this socket in two steps: the socket, and then the mark that no other program gets it. A program that another thread of the worker process starts between the two steps gets a copy of the socket, and the child ends only when that program ends too. On Linux both steps are one, and the kernel ends each child with its worker.
+
 ### The Files of a Running Worker
 
 A child process loads the files of the program when it starts: the modules in Python and TypeScript, the binary in Rust. The worker starts children during its whole life, for example after a crash, a kill or a recycle limit. So when the files change under a running worker, each later child has the new code. A child that the preload process forked has the Perennial library of the start of the worker, and the new code of your app. With `ChildPreload.APP` it has the app code of the start of the worker too.

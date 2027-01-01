@@ -596,6 +596,17 @@ marked **Breaking** below.
   `tzinfo`), and that code, or another thread, can add or remove a key. The encode now takes
   the pairs of the dict first and writes them. Before, the native module panicked, and the
   caller got a `PanicException`, which `except Exception` does not catch.
+- **Graphs: a missing step row and an end that counts twice stop the run with their cause.** The
+  text names the run and the steps. Before, the run went on with a wrong count of the steps
+  that a node waits for, or left the node out.
+- **Python: `perennial skills install` does not replace a link, and reads regular files only.**
+  With a symbolic link at `<target>/perennial`, `--force` put a folder in the place of the
+  link, failed to remove the old link and ended with exit code 1. The command now changes
+  nothing and names the link. A FIFO in the folder stopped the command with no end. A FIFO, a
+  link or a file above 1 MiB in the installed copy now counts as a changed file.
+- **Python: a child names a report of a failed start that it wrote only in part.** A write
+  that took no byte counted as the end of the report. The child now writes a line to stderr
+  with the bytes that it wrote.
 - **No write of an app runs after its `close` has returned.** A call that started at the
   moment of the close could still commit after it. Such a call now ends with the defect of a
   closed app, as a call after `close` does, and it writes nothing.
@@ -1131,8 +1142,9 @@ marked **Breaking** below.
 - **TypeScript: `perennial check --live` names its own error when the close of the app fails too.**
   The error of the close replaced it. Both are on stderr now, and the error of the check ends the
   command.
-- **TypeScript: a child process with arguments that it cannot use ends with exit code 73
-  (`BAD_ARGUMENTS`).** It ended with 2 or 64, and the worker could not name the cause.
+- **Rust and TypeScript: a child process with arguments that it cannot use ends with exit code 73
+  (`BAD_ARGUMENTS`), as in Python.** It ended with 2, in TypeScript also with 64. These are no
+  codes of a child process, so the exit code in the log of the worker did not show the cause.
 - **TypeScript: a broken fact of the core is a `PerennialDefect` with its subject.** A time that is
   no safe integer gave the `RangeError` of `BigInt`. A `RUN_ALREADY_ENDED` reason with no `end` or
   `endedAt` threw only when a program read that member; now its decode throws.
@@ -1140,10 +1152,10 @@ marked **Breaking** below.
   call.** The core ran the call before, so its rows can be written. The client threw a
   `PerennialDefect`, but a body that caught it went on, and the transaction or the database
   step committed these rows.
-- **TypeScript: a batch with a hole is refused in a caller transaction.** An item that is
+- **TypeScript: a batch with a hole is refused.** In a caller transaction, an item that is
   `undefined` was skipped, so the `runs` of the outcome and the `item` of a refusal did not fit
-  the places in your array. The batch now answers `BATCH_ITEM_REFUSED` with the index of the
-  hole, and writes nothing.
+  the places in your array. The batch calls of `app` threw a `TypeError`. Each of them now
+  answers `BATCH_ITEM_REFUSED` with the index of the hole, and writes nothing.
 - **TypeScript: a boolean that the driver gives as text is read by its value.** With a type parser
   that keeps the text, a caller statement read `"f"` as `true`. It takes a boolean, or `t`,
   `f`, `true` or `false`; another value is a `PerennialDefect`. The default parsers of `pg` and

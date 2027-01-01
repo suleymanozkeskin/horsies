@@ -840,8 +840,9 @@ value = 1048576
 unit = "bytes"
 kind = "RESOURCE"
 status = "open"
-question = "The largest skill file that the read of an installed copy takes in the TypeScript tools. No reason for 1 MiB is written. Give a reason."
+question = "The largest skill file that a read takes in the Python and TypeScript tools. No reason for 1 MiB is written. Give a reason."
 uses = [
+  { language = "python", file = "clients/python/perennial/core/skills_installer.py", name = "MAX_SKILL_FILE_BYTES", expr = "1024 * 1024" },
   { language = "typescript", file = "clients/typescript/perennial/src/tools/skills.ts", name = "MAX_SKILL_FILE_BYTES", expr = "1024 * 1024" },
 ]
 
@@ -1856,13 +1857,6 @@ file = "clients/typescript/perennial/src/tools/worker-exit.ts"
 scopes = ["WORKER_DEFECT_EXIT_STATUS"]
 values = [70]
 reason = "The process exit code of a worker that a defect ended (`EX_SOFTWARE` of sysexits.h)."
-
-[[structural]]
-language = "typescript"
-file = "clients/typescript/perennial/src/tools/bin.ts"
-scopes = ["CHILD_BAD_ARGUMENTS_EXIT_STATUS"]
-values = [73]
-reason = "The process exit code of a child that got arguments it cannot use (`BAD_ARGUMENTS_EXIT_CODE` of the child protocol)."
 
 [[structural]]
 language = "typescript"

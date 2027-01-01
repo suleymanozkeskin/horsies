@@ -1203,14 +1203,14 @@ lane = "live"
 targets = ["tests::"]
 
 [groups.core-contracts]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --test core_integration -- --test-threads 4"
+command = "cargo test --offline -p perennial-core -p perennial-core-source-scans -p perennial-core-store-scans --features perennial-core/web,perennial-core/metrics-endpoint --test core_integration --test source_scans --test store_scans -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"
-targets = ["core_integration"]
+targets = ["core_integration", "source_scans", "store_scans"]
 
 [groups.fallback]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --test core_integration -- public_surface:: --test-threads 4"
+command = "cargo test --offline -p perennial-core-source-scans --test source_scans -- public_surface:: --test-threads 4"
 timeout_seconds = 180
 runner = "cargo"
 lane = "live"

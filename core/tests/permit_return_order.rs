@@ -35,10 +35,9 @@ use std::fs;
 use std::path::Path;
 use std::str::FromStr;
 
-use perennial_core::BASELINE_SQL_FILE_TEXTS;
 use proc_macro2::{TokenStream, TokenTree};
 
-use crate::core_crates::{place_in_the_core, production_sources_of_the_core};
+use crate::core_crates::{baseline_sql_files, place_in_the_core, production_sources_of_the_core};
 use crate::production_sources::without_test_items;
 
 /// The one function that writes the stripes of a returned permit.
@@ -211,7 +210,7 @@ fn order_breaks(sql: &str, returning: &BTreeSet<&str>) -> Vec<OrderBreak> {
 /// The name and the text of each `CREATE FUNCTION` of the baseline.
 fn baseline_functions() -> Vec<(String, String)> {
     let mut found = Vec::new();
-    for (_, sql) in BASELINE_SQL_FILE_TEXTS {
+    for (_, sql) in baseline_sql_files() {
         for text in sql.split("\nCREATE FUNCTION ").skip(1) {
             let name_end = text.find('(').expect("a function has an argument list");
             found.push((text[..name_end].trim().to_owned(), text.to_owned()));

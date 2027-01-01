@@ -6,7 +6,7 @@ import importlib
 import os
 import socket
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Buffer, Iterator
 from pathlib import Path
 from types import ModuleType
 
@@ -23,6 +23,7 @@ from perennial.core.worker.child_entry import MODULE_KIND, SCRIPT_KIND, ChildSta
 from perennial.core.telemetry import _OpenTelemetryModules, _OpenTelemetryNotInstalled, _active_trace, _load_opentelemetry  # pyright: ignore[reportPrivateUsage]  # SAFETY: the tests pin the private result contract; no public name exposes it
 # SAFETY: the tests pin the private result contracts of these functions; no public name exposes them
 from perennial.core.worker.child_launch import _read_child_words  # pyright: ignore[reportPrivateUsage]
+from perennial.core.worker.child_main import ShortWrite
 # SAFETY: the tests pin the private result contracts of these functions; no public name exposes them
 from perennial.core.worker.child_main import _write_frame  # pyright: ignore[reportPrivateUsage]
 
@@ -45,6 +46,10 @@ def _git_answers_129(*_args: object, **_kwargs: object) -> subprocess.CompletedP
 
 def _write_frame_fails(_fd: int, _frame: bytes) -> OSError:
     return OSError('broken pipe')
+
+
+def _write_frame_short(_fd: int, _frame: bytes) -> ShortWrite:
+    return ShortWrite(written=2, total=5)
 
 
 def _write_frame_works(_fd: int, _frame: bytes) -> None:
@@ -198,6 +203,21 @@ def test_write_frame_gives_none_when_every_byte_is_written() -> None:
         assert reader.recv(16) == b'frame'
 
 
+def test_write_frame_gives_short_write_when_os_write_gives_zero_before_the_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answers = iter((2, 0))
+
+    def partial_then_zero(_fd: int, _data: Buffer) -> int:
+        return next(answers)
+
+    monkeypatch.setattr(child_main.os, 'write', partial_then_zero)
+
+    failure = _write_frame(3, b'frame')
+
+    assert failure == ShortWrite(written=2, total=5)
+
+
 def test_write_frame_gives_the_os_error_of_a_closed_descriptor() -> None:
     reader, writer = socket.socketpair()
     descriptor = writer.detach()
@@ -230,6 +250,18 @@ def test_a_failed_write_of_the_boot_failed_frame_writes_one_stderr_line_and_stil
         child_main.report_boot_failure(3, RuntimeError('boom'), 'TASK_LOOP_CREATE_FAILED')
 
     assert capsys.readouterr().err == 'perennial child: cannot write the boot_failed frame: broken pipe\n'
+
+
+def test_a_short_write_of_the_boot_failed_frame_writes_one_stderr_line_and_still_exits(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(child_main, '_write_frame', _write_frame_short)
+    monkeypatch.setattr(os, '_exit', _exit_by_exception)
+
+    with pytest.raises(_ProcessExit):
+        child_main.report_boot_failure(3, RuntimeError('boom'), 'TASK_LOOP_CREATE_FAILED')
+
+    assert capsys.readouterr().err == 'perennial child: short write of the boot_failed frame: wrote 2 of 5 bytes\n'
 
 
 def test_a_written_boot_failed_frame_writes_nothing_on_stderr(

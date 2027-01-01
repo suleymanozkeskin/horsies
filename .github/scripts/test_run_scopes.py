@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -73,18 +74,27 @@ def test_the_jobs_of_a_landing_run_are_in_no_other_scope() -> None:
         assert job['needs'] == 'scope', name
 
 
-def test_a_landing_run_skips_only_the_core_integration_tests_that_need_a_server() -> None:
+def test_a_landing_run_skips_only_the_scans_that_need_a_server() -> None:
     # landing_plan.py refuses the name of a file of core/tests/, because this step runs them.
-    steps = [step for step in JOBS['generated-files']['steps'] if '--test core_integration' in step.get('run', '')]
-    assert len(steps) == 1
-    skipped = re.findall(r'--skip (\S+)', steps[0]['run'])
+    (step,) = [step for step in JOBS['generated-files']['steps'] if '--test store_scans' in step.get('run', '')]
+    assert 'cargo test --locked -p perennial-core-source-scans --test source_scans\n' in step['run']
+    skipped = re.findall(r'--skip (\S+)', step['run'])
     # A name that matches nothing skips nothing, so each of them must be in the sources.
     for name in skipped:
         module, _, test = name.partition('::')
         source = (WORKFLOW.parents[2] / 'core' / 'tests' / f'{module}.rs').read_text(encoding='utf-8')
-        assert re.search(r'\b(?:test|installed)_database::', source), f'{name} needs no server'
+        assert re.search(r'\binstalled_database::', source), f'{name} needs no server'
         assert not test or f'async fn {test}(' in source, f'{name} is in no source'
-    assert {name.partition('::')[0] for name in skipped} == {'built_ins_by_schema', 'db_statement_layer', 'listener_contract', 'writer_inventory'}
+    assert {name.partition('::')[0] for name in skipped} == {'built_ins_by_schema', 'end_writers_of_the_server'}
+
+
+def test_a_full_run_has_each_program_of_the_tests_folder_of_the_core() -> None:
+    manifests = [WORKFLOW.parents[2] / 'core' / folder / 'Cargo.toml' for folder in ('', 'source-scans', 'store-scans')]
+    programs = {test['name'] for manifest in manifests for test in tomllib.loads(manifest.read_text(encoding='utf-8'))['test']}
+    assert programs == {'core_integration', 'source_scans', 'store_scans'}
+    (step,) = [step for step in JOBS['rust']['steps'] if step.get('name') == 'Test the core from outside its library']
+    assert "-p perennial-core --features web,metrics-endpoint --test '*'" in step['run']
+    assert all(f'--test {program}' in step['run'] for program in programs - {'core_integration'})
 
 
 def test_the_writers_run_only_in_their_scope_and_beside_no_check() -> None:
