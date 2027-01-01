@@ -142,6 +142,11 @@ marked **Breaking** below.
   in 573 to 595 µs in place of 935 to 943 µs (our measurement: the least of 7 runs, before and
   after in one job). The blueprint has the same bytes, and a field that cannot cross the wire
   is named in its defect as before.
+- **Python: a batch send or start of a run-limited target does less work for each item.**
+  The form of the run limit is built once for the batch, and each item adds only the key of
+  its own input. For 1,000 items of an unkeyed limit, a start batch built in 5.8 ms in place
+  of 6.8 ms, and a send batch in 5.3 ms in place of 6.1 ms (our measurement: the least time of
+  4 rounds, before and after in one job). The forms and the refusals do not change.
 - **Python: a typed read of a value takes less time.** A record of a dataclass or a
   `TypedDict` makes no Rust allocation of its own, and a `datetime`, a `UUID` and a
   `Decimal` are made with fewer calls into Python. A decode of 100 KB took 18 to
