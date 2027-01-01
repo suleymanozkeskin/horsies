@@ -1701,14 +1701,9 @@ where
     // of the attempt names what aborted it.
     let can_commit = watchdog.fired.read() == WatchdogFire::NotFired && tx.aborted_by().is_none();
     let result = match result {
-        Ok(output) if can_commit => {
-            let unit = WorkDeadline::database_step_body(Duration::from_millis(budget.millis));
-            call.log.log_script(&CHECK_DEFERRED_CONSTRAINTS_SCRIPT);
-            tx.run_script(&CHECK_DEFERRED_CONSTRAINTS_SCRIPT, unit)
-                .await
-                .map(|()| output)
-                .map_err(DatabaseStepBodyError::Sql)
-        }
+        Ok(output) if can_commit => check_deferred_constraints_in(tx, call.log, budget)
+            .await
+            .map(|()| output),
         ended => ended,
     };
     let ran = ran_against(budget.bound, started.elapsed(), body_time.waited());
@@ -1732,6 +1727,22 @@ where
             .stopped_by_the_limit(WakeUpPhase::DatabaseStepUserSql);
     }
     end
+}
+
+/// Checks the deferred constraints that the writes of the body broke
+/// ([`CHECK_DEFERRED_CONSTRAINTS_SCRIPT`]), within the limits of the body.
+///
+/// Errors: a broken constraint, or a check that failed, as the error of the body.
+async fn check_deferred_constraints_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    budget: StepBudget,
+) -> Result<(), DatabaseStepBodyError> {
+    let unit = WorkDeadline::database_step_body(Duration::from_millis(budget.millis));
+    log.log_script(&CHECK_DEFERRED_CONSTRAINTS_SCRIPT);
+    tx.run_script(&CHECK_DEFERRED_CONSTRAINTS_SCRIPT, unit)
+        .await
+        .map_err(DatabaseStepBodyError::Sql)
 }
 
 /// The time that counts against a budget of `bound` for a body that ended
