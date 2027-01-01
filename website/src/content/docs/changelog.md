@@ -545,6 +545,9 @@ marked **Breaking** below.
   compile.
 
 ### Fixed
+- **No write of an app runs after its `close` has returned.** A call that started at the
+  moment of the close could still commit after it. Such a call now ends with the defect of a
+  closed app, as a call after `close` does, and it writes nothing.
 - **A start with a time that not every client can read is refused each time.** The latest
   time that the three clients read is in the year 2255. A later due time or a later deadline
   gives `NotStarted(InvalidCall)` with the code `DUE_TIME_OVER_MAXIMUM`. In 0.9.0 only the
