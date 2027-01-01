@@ -446,21 +446,22 @@ impl ConnectError {
         ConnectError { masked_url, cause }
     }
 
-    /// Whether the failure may clear. A refused server certificate is
-    /// permanent: it is the one failure whose answer to a call
-    /// (`DATABASE_UNREACHABLE`, a transient code) does not say so, because no
-    /// code names that cause. Permanent are a missing password, a login that the client
-    /// cannot complete and settings that the driver refuses; other transport
-    /// failures are transient; a server refusal and a failed session setup
-    /// follow the SQLSTATE class (a setup failure with no server error is
-    /// transient).
+    /// Whether the failure may clear. A refused server certificate follows the
+    /// code that a call answers for it, `DATABASE_SERVER_CERTIFICATE_REFUSED`
+    /// ([`Transience::of_deploy_code`]). Permanent are a missing password, a
+    /// login that the client cannot complete and settings that the driver
+    /// refuses; other transport failures are transient; a server refusal and a
+    /// failed session setup follow the SQLSTATE class (a setup failure with no
+    /// server error is transient).
     pub fn transience(&self) -> Transience {
         match &self.cause {
             ConnectFailure::TimedOut { .. } => Transience::Transient,
             ConnectFailure::ServerRefused(error) => sqlstate_transience(error.code()),
+            ConnectFailure::ServerCertificateRefused(_) => {
+                Transience::of_deploy_code(DeployCode::DatabaseServerCertificateRefused)
+            }
             ConnectFailure::PasswordMissing(_)
             | ConnectFailure::AuthenticationFailedInClient(_)
-            | ConnectFailure::ServerCertificateRefused(_)
             | ConnectFailure::SettingsRefusedByDriver(_) => Transience::Permanent,
             ConnectFailure::TransportFailed(_) => Transience::Transient,
             ConnectFailure::SessionSetupFailed { error, .. } => match error.as_db_error() {

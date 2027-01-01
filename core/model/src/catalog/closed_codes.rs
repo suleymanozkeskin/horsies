@@ -1491,6 +1491,7 @@ impl DeployCode {
             | Self::DatabaseInstallationNotRecorded
             | Self::DatabaseInstallationTableMissing
             | Self::DatabaseServerVersionUnsupported
+            | Self::DatabaseServerCertificateRefused
             | Self::WakeUpRouteNotRegistered
             | Self::TaskNotQueued
             | Self::DatabaseConnectionVariableRefused
