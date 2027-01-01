@@ -70,18 +70,10 @@ def test_the_changed_paths_choose_the_checks(paths: list[str], checks: set[str])
     assert set(landing_plan.checks_of(paths)) == checks
 
 
-def test_each_folder_of_the_repository_is_known() -> None:
-    listed = subprocess.run(['git', 'ls-files'], cwd=REPOSITORY, capture_output=True, text=True, check=True).stdout.split('\n')
-    known = [*landing_plan.READ_BY_NO_CHECK, *(pattern for patterns in landing_plan.CHECKS.values() for pattern in patterns)]
-    unknown = {path.split('/')[0] for path in listed if path and not any(landing_plan.covers(pattern, path) for pattern in known)}
-    # A change of these starts every check. A new entry here is a decision: give it a check, or let it start all.
-    assert unknown <= {'.gitattributes', '.github', '.gitignore', 'LICENSE'}
-
-
 def test_each_file_of_the_ci_folder_has_its_place() -> None:
     listed = subprocess.run(['git', 'ls-files', '.github'], cwd=REPOSITORY, capture_output=True, text=True, check=True).stdout.split()
-    unknown = [path for path in listed if any('no check knows' in cause for cause in landing_plan.checks_of([path]).values())]
-    assert not unknown, 'give each of these a check that reads it, or a place in READ_BY_NO_CHECK'
+    unknown = [path for path in listed if any('no target of the graph knows' in cause for cause in landing_plan.checks_of([path]).values())]
+    assert not unknown, 'give each of these a part in scripts/repository_graph.toml'
 
 
 def test_a_ci_script_that_a_crate_outside_the_workspace_uses_starts_their_check() -> None:
@@ -457,6 +449,13 @@ def run_plan(repository: Path, tests: str) -> subprocess.CompletedProcess[str]:
     for lower in (each for each in listed if each.root_file != CORE.root_file):
         crate(repository, lower.root_file, '')
     crate(repository, CORE.root_file, MACRO_OF_TESTS + 'mod walks { cases!(a_walk_ends); }')
+    # A graph of one part, for a tree with one package.
+    (repository / 'scripts').mkdir()
+    shutil.copy2(REPOSITORY / 'scripts/repository_graph.py', repository / 'scripts/repository_graph.py')
+    (repository / 'scripts/repository_graph.toml').write_text(
+        'every_package_uses = []\npackages = {}\nparts = { all = { files = ["core/"] } }\n[targets.all]\ncheck = "rust"\nreads = ["all"]\n', encoding='utf-8'
+    )
+    (repository / 'Cargo.toml').write_text('[package]\nname = "a-tree"\nversion = "0.0.0"\n[lib]\npath = "core/src/lib.rs"\n', encoding='utf-8')
     crate(repository, landing_plan.RUST_CLIENT_LIBRARY, 'mod calls { #[test] fn a() {} }')
     (repository / 'clients/rust/perennial/Cargo.toml').write_text('[[test]]\nname = "a_program"\n', encoding='utf-8')
     author = ['-c', 'user.name=test', '-c', 'user.email=test@localhost', '-c', 'commit.gpgsign=false']
@@ -485,7 +484,7 @@ def test_the_plan_names_each_filter_that_the_source_does_not_decide(tmp_path: Pa
     ('path', 'words'),
     [
         ('core/model/src/events/feed_codes.rs', ['metric labels', 'scans of the source of the core', 'installed schema', 'statement layer']),
-        ('core/telemetry/src/telemetry/catalog_snapshot.txt', ['metric labels', 'alerts', 'scans of the source of the core', 'installed schema', 'statement layer']),
+        ('core/telemetry/src/telemetry/catalog_snapshot.txt', ['metric labels', 'alerts', 'installed schema']),
         ('deploy/prometheus/perennial-alerts.yaml', ['alerts']),
         ('clients/python/perennial/core/docs_fetcher.py', ['may raise', 'types of the Python client']),
         ('clients/python/tests/unit/test_codec.py', ['types of the Python client']),
@@ -495,7 +494,8 @@ def test_the_plan_names_each_filter_that_the_source_does_not_decide(tmp_path: Pa
             ['lint of the TypeScript client', 'Oxlint on the TypeScript client', 'types of the TypeScript client'],
         ),
         ('core/store/baseline/0001_schema.sql', ['row rules', 'scans of the source of the core', 'installed schema', 'contract of the schema']),
-        ('core/contract/contract.snapshot', ['scans of the source of the core', 'installed schema', 'contract of the schema']),
+        ('core/contract/contract.snapshot', ['installed schema', 'contract of the schema']),
+        ('clients/python/tests/unit/test_raise_discipline.py', ['may raise', 'types of the Python client']),
         ('core/worker/src/worker/claim_pass.rs', ['scans of the source of the core', 'installed schema']),
         ('README.md', []),
     ],

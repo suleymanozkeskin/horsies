@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -28,11 +29,34 @@ def test_a_file_with_no_owner_starts_every_target() -> None:
     assert set(chosen.targets) == set(GRAPH.targets)
 
 
-def test_each_name_in_the_declared_file_is_a_part_or_a_package() -> None:
-    known = {repository_graph.SOURCE_OF_THE_CORE, *GRAPH.parts, *GRAPH.packages, *(f'{name}:tests' for name in GRAPH.packages)}
-    named = [name for target in GRAPH.targets.values() for name in target['reads']]
-    named += [name for part in GRAPH.parts.values() for name in part.get('uses', [])]
-    assert set(named) <= known
+@pytest.mark.parametrize(
+    ('change', 'named'),
+    [
+        ({'targets': {'a test': {'reads': ['a part that is gone']}}}, 'a part that is gone'),
+        ({'targets': {'a test': {}}}, 'a test'),
+        ({'targets': {'a test': {'reads': ['texts'], 'in_a_landing': ['texts']}}}, 'in_a_landing without why'),
+        ({'packages': {'a-package-that-is-gone': {'uses': ['build']}}}, 'a-package-that-is-gone'),
+    ],
+)
+def test_a_declared_file_with_a_name_that_leads_nowhere_is_refused(change: dict[str, object], named: str) -> None:
+    declared = {**tomllib.loads(repository_graph.DECLARED.read_text(encoding='utf-8')), **change}
+    with pytest.raises(repository_graph.GraphRefused, match=named):
+        repository_graph.Graph(ROOT, GRAPH.packages.values(), declared)
+
+
+def test_a_file_that_a_crate_includes_reaches_what_uses_the_crate() -> None:
+    assert 'schema' in GRAPH.with_all_uses(['perennial-core-store'])
+    assert 'metric-snapshot' in GRAPH.included['perennial-core-telemetry']
+
+
+def test_a_rule_by_hand_counts_in_a_landing_and_not_in_the_release_run() -> None:
+    name = 'the crates outside the workspace'
+    assert name not in GRAPH.select(['core/worker/src/worker/claim_pass.rs'], repository_graph.Run.LANDING).targets
+    assert name in GRAPH.select(['core/worker/src/worker/claim_pass.rs'], repository_graph.Run.RELEASE).targets
+    for target, facts in GRAPH.targets.items():
+        if 'in_a_landing' in facts:
+            outer = GRAPH.nodes_of(target, repository_graph.Run.RELEASE)
+            assert GRAPH.nodes_of(target, repository_graph.Run.LANDING) <= outer | {'rust-scripts', 'perennial-engine:tests', 'perennial-core-derive'}, target
 
 
 @pytest.mark.parametrize(
@@ -40,7 +64,7 @@ def test_each_name_in_the_declared_file_is_a_part_or_a_package() -> None:
     [
         # A file that only the tests of its crate compile changes no other program.
         ('core/durable/src/durable/step_pool_tests.rs', 'perennial-core-durable: unit tests', 'the catalogs of the clients'),
-        ('core/worker/src/worker/claim_pass.rs', 'the native module of Python', 'the event fixtures'),
+        ('core/worker/src/worker/claim_pass.rs', 'the outcomes of the wire answers', 'the event fixtures'),
         ('core/worker/src/worker/claim_pass.rs', 'perennial-core: unit tests', 'perennial-core-store: unit tests'),
         ('clients/python/bridge/src/lib.rs', 'perennial-python: unit tests', 'TypeScript unit tests'),
         ('clients/typescript/bridge/src/lib.rs', 'perennial-typescript: unit tests', 'Python live tests'),

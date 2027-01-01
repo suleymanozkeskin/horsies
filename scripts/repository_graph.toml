@@ -1,101 +1,289 @@
-# What cargo cannot see of the dependency graph of the repository. scripts/repository_graph.py reads it, and takes every edge between
-# Rust crates from `cargo metadata`. Never write such an edge here.
+# What cargo cannot see of the dependency graph of the repository. scripts/repository_graph.py reads it, and takes the packages, every
+# edge between Rust crates and the files of `include_str!` by itself. Never write such an edge here.
 #
-# [parts.<name>]  files that belong together.
-#   files  a path that ends with `/` stands for the folder; the longest match owns a file. A Rust package owns its folder by itself.
-#   uses   the parts and packages whose change can change this one.
-# [targets.<name>]  a test, a guard or a generator.
-#   reads  the parts and packages that it compiles or reads while it runs. `<package>` is its production code, `<package>:tests` the
-#          files that only its own tests compile.
-# A file with no owner, or one that reaches no target, starts every target. `reaches_no_target` gives the reason of a part that may.
+# A node is the production code of a Rust package (`perennial-core-store`), the files that only its tests compile
+# (`perennial-core-store:tests`), or a part of this file. `@core` stands for both nodes of each package below core/.
+#
+# [parts.<name>]     files that belong together.
+#   files              `x/` is a folder, `x*` a beginning, else one file. The longest pattern owns a file. A package owns its folder.
+#   uses               the nodes whose change can change this one.
+#   reaches_no_target  why a change of it starts nothing.
+# [packages.<name>]  uses, tests_use: parts that a package compiles or reads, where its source does not name the files.
+# [targets.<name>]   a test, a guard or a generator.
+#   runs               the nodes that it compiles or starts, with everything that they use.
+#   reads              the nodes whose files it reads as text. What they use does not count.
+#   in_a_landing       with `why`: a rule by hand, where the two above are too wide: only these nodes start it in a landing. A target
+#                      with no such rule keeps the whole reach, so a missing rule costs time and no test. The release run uses no rule.
+#   check              the check of .github/scripts/landing_plan.py that it belongs to.
+#   command, server    a guard: landing-turn starts the command; it needs a PostgreSQL server where `server` is true.
+#   generator          a part of scripts/write_generated_files.sh with this name.
+# A file with no owner, or one that reaches no target, starts every target.
 
-[parts.build]
-files = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/", "clippy.toml", "rustfmt.toml"]
-[parts.schema]
-files = ["core/store/baseline/"]
-[parts.core-fixtures]
-files = ["core/tests/fixtures/"]
-[parts.contract]
-files = ["core/contract/"]
-[parts.core-scans]
-files = ["core/tests/"]
-[parts.webui]
-files = ["webui/", "core/webui-dist/", "licences/", "core/THIRD_PARTY_LICENSES"]
-[parts.python-client]
-files = ["clients/python/"]
-uses = ["perennial-python"]
-[parts.python-unit-tests]
-files = ["clients/python/tests/unit/"]
-[parts.python-live-tests]
-files = ["clients/python/tests/"]
-[parts.typescript-client]
-files = ["clients/typescript/"]
-uses = ["perennial-typescript"]
-[parts.typescript-unit-tests]
-files = ["clients/typescript/tests/unit/"]
-[parts.typescript-live-tests]
-files = ["clients/typescript/tests/"]
-[parts.rust-live-tests]
-files = ["clients/rust/tests/"]
-[parts.rust-scripts]
-files = ["clients/rust/"]
-[parts.spec]
-files = ["spec/"]
-[parts.crossclient]
-files = ["crossclient/"]
-[parts.faults]
-files = ["faults/"]
-[parts.website]
-files = ["website/", "CHANGELOG.md"]
-[parts.deploy]
-files = ["deploy/"]
-[parts.tools]
-files = ["tools/"]
-[parts.scripts]
-files = ["scripts/"]
-[parts.ci]
-files = [".github/", "ci/"]
+every_package_uses = ["build", "lock-file"]
+
+# --- The parts ------------------------------------------------------------------------------------------------------------------
+
+[parts]
+build = { files = ["Cargo.toml", "rust-toolchain.toml", ".cargo/"] }
+lock-file = { files = ["Cargo.lock"] }
+lints = { files = ["clippy.toml", "rustfmt.toml"] }
+# The core, without the files of its packages.
+core-root = { files = ["core/src/lib.rs", "core/Cargo.toml"] }
+schema = { files = ["core/store/baseline/"] }
+schema-tests = { files = ["core/src/sql_tests/"] }
+metric-snapshot = { files = ["core/telemetry/src/telemetry/catalog_snapshot.txt"] }
+core-fixtures = { files = ["core/tests/fixtures/"] }
+contract = { files = ["core/contract/"] }
+core-scans = { files = ["core/tests/"] }
+core-linked-tests = { files = ["core/tests/common/", "core/tests/core_integration.rs", "core/tests/db_statement_layer.rs", "core/tests/listener_contract.rs"] }
+webui = { files = ["webui/"] }
+webui-source = { files = ["webui/src/"] }
+webui-build = { files = ["core/webui-dist/", "core/THIRD_PARTY_LICENSES"] }
+licences = { files = ["licences/", "clients/python/THIRD_PARTY_LICENSES", "clients/typescript/bridge/THIRD_PARTY_LICENSES"] }
+# The clients: their files, and the running form with the native module in it.
+python-client = { files = ["clients/python/"], uses = ["python-catalogs", "build-texts"] }
+python-catalogs = { files = ["clients/python/perennial/_catalog/", "clients/python/perennial/_core.pyi"] }
+python-unit-tests = { files = ["clients/python/tests/unit/"] }
+python-live-tests = { files = ["clients/python/tests/"] }
+raise-discipline-test = { files = ["clients/python/tests/unit/test_raise_discipline.py"] }
+deploy-checks = { files = ["clients/python/tests/deploy_checks.py", "clients/python/tests/unit/test_deploy_files_against_catalog.py"] }
+running-python = { files = [], uses = ["python-client", "perennial-python"] }
+typescript-client = { files = ["clients/typescript/"], uses = ["typescript-catalogs", "build-texts"] }
+typescript-catalogs = { files = ["clients/typescript/perennial/src/_catalog/", "clients/typescript/perennial/src/engine/reason_codes.ts", "clients/typescript/perennial/package.json"] }
+typescript-unit-tests = { files = ["clients/typescript/tests/unit/"] }
+typescript-live-tests = { files = ["clients/typescript/tests/"] }
+running-typescript = { files = [], uses = ["typescript-client", "perennial-typescript"] }
+rust-live-tests = { files = ["clients/rust/tests/"] }
+rust-surface = { files = ["clients/rust/tests/surface/"] }
+rust-scripts = { files = ["clients/rust/"] }
+# Digests of other files, written by scripts/gen_build_text.py. They change only with a catalog or a bridge.
+build-texts = { files = ["clients/python/perennial/_build_text.py", "clients/python/bridge/src/build_text.rs", "clients/typescript/perennial/src/native/build_text.ts", "clients/typescript/bridge/src/build_text.rs"] }
+spec-model = { files = ["spec/model/"] }
+spec-programs = { files = ["spec/programs/"] }
+spec-rust-client = { files = ["spec/rust/perennial/src/"] }
+spec-rust = { files = ["spec/rust/", "spec/programs/rust/", "spec/tests/rust/"] }
+spec-python = { files = ["spec/python/"] }
+spec-typescript = { files = ["spec/typescript/"] }
+spec = { files = ["spec/"] }
+crossclient = { files = ["crossclient/"] }
+crossclient-rust = { files = ["crossclient/cross_language/rust/"] }
+faults = { files = ["faults/"] }
+faults-rust = { files = ["faults/tier1/clients/rust/"] }
+faults-typescript = { files = ["faults/tier1/clients/typescript/"] }
+changelog = { files = ["CHANGELOG.md", "website/src/content/docs/changelog.md"] }
+website = { files = ["website/"] }
+rust-pages = { files = ["website/src/content/docs/rust/"] }
+typescript-pages = { files = ["website/src/content/docs/typescript/"] }
+deploy = { files = ["deploy/"] }
+tools = { files = ["tools/"] }
+tools-rust = { files = ["tools/end-path-bench/rust/"] }
+scripts = { files = ["scripts/"] }
+ci-maps = { files = ["ci/"] }
+# The files of .github by name: a new script has no owner until it has its place here.
+ci-tests = { files = [".github/scripts/test_*"] }
+ci-commands = { files = [".github/workflows/tests.yml"] }
+ci-core-tests = { files = [".github/scripts/build-core-tests.sh", ".github/scripts/cargo-test.sh", ".github/scripts/contract-check.sh", ".github/scripts/require-tests.sh", ".github/scripts/run-core-tests.sh"] }
+ci-core-crates = { files = [".github/scripts/core_crates.py"] }
+ci-generated = { files = [".github/scripts/check-generated-files.sh"] }
+ci-outside-crates = { files = [".github/scripts/check-outside-crates.sh", ".github/scripts/surface-cargo.sh"] }
+ci-platforms = { files = [".github/release-platforms.json"] }
+ci-images = { files = [".github/image-copies.json"] }
+ci-fault-suite = { files = [".github/workflows/fault-suite.yml"] }
+
+[parts.ci-of-no-landing]
+files = [
+    ".github/dependabot.yml", ".github/rulesets/", ".github/workflows/copy-images.yml", ".github/workflows/coverage.yml", ".github/workflows/deploy-docs.yml",
+    ".github/workflows/group-verify.yml", ".github/workflows/group-verify-revert.yml", ".github/workflows/performance.yml", ".github/workflows/publish-crate.yml",
+    ".github/workflows/release.yml", ".github/workflows/tests-full.yml", ".github/workflows/typescript-packages.yml", ".github/workflows/typescript-registry-check.yml",
+    ".github/workflows/worker-on-musl.yml", ".github/scripts/add-swap.sh", ".github/scripts/copy-images.sh", ".github/scripts/crossclient-unit.sh",
+    ".github/scripts/group-verify-step.sh", ".github/scripts/group_verify.py", ".github/scripts/landing_plan.py", ".github/scripts/musl_rows.py",
+    ".github/scripts/prepare-test-server.sh", ".github/scripts/python-generated.sh", ".github/scripts/python-integration.sh",
+    ".github/scripts/release-evidence-diff.sh", ".github/scripts/release-evidence-files.txt", ".github/scripts/release_crates.py",
+    ".github/scripts/repeated_code.py", ".github/scripts/retry_release.py", ".github/scripts/rust_test_names.py", ".github/scripts/scenario-server.sh",
+    ".github/scripts/worker-on-musl.sh",
+]
+
+[parts.git-settings]
+files = [".gitignore", ".gitattributes"]
+
 [parts.texts]
-files = ["README.md", "CONTRIBUTING.md", "DOCUMENTATION_STANDARD.md", "LICENSE", ".gitignore", ".gitattributes", "docs/"]
-reaches_no_target = "Texts for a reader on GitHub. No program reads them."
+files = ["README.md", "CONTRIBUTING.md", "DOCUMENTATION_STANDARD.md", "LICENSE", "docs/"]
+reaches_no_target = "Texts for a reader on GitHub. No program of the repository depends on them."
 
-[targets."the scans of the source of the core"]
-reads = ["core-scans", "core-fixtures", "schema", "@source of the core"]
-[targets."the scans against an installed schema"]
-reads = ["core-scans", "core-fixtures", "schema", "perennial-core-store", "@source of the core"]
-[targets."the statement layer of the core"]
-reads = ["core-scans", "perennial-core-db"]
-[targets."the catalogs of the clients"]
-reads = ["perennial-codegen", "perennial-typescript-codegen"]
-[targets."the event fixtures"]
-reads = ["perennial-core-model", "perennial-core-model:tests", "core-fixtures"]
-[targets."the metric catalog"]
-reads = ["perennial-core-telemetry", "perennial-core-telemetry:tests"]
-[targets."the wire answers and the page contract"]
-reads = ["perennial-core", "perennial-core:tests", "core-fixtures", "webui"]
-[targets."the contract snapshot"]
-reads = ["perennial-contract-check", "schema", "contract"]
-[targets."the schema cases and the row rules"]
-reads = ["schema"]
-[targets."the native module of Python"]
-reads = ["perennial-python"]
-[targets."the addon of TypeScript"]
-reads = ["perennial-typescript"]
-[targets."Python unit tests"]
-reads = ["python-client", "python-unit-tests", "python-live-tests", "typescript-client", "perennial-engine", "rust-scripts", "website", "deploy", "spec", "crossclient", "core-fixtures"]
-[targets."Python live tests"]
-reads = ["python-client", "python-live-tests", "schema"]
-[targets."TypeScript unit tests"]
-reads = ["typescript-client", "typescript-unit-tests", "crossclient", "core-fixtures", "spec"]
-[targets."TypeScript live tests"]
-reads = ["typescript-client", "typescript-live-tests", "schema"]
-[targets."Rust client live tests"]
-reads = ["perennial-engine", "rust-live-tests", "schema"]
+[packages]
+perennial-core = { uses = ["core-root", "webui-build"], tests_use = ["schema-tests", "core-fixtures", "schema", "webui-source"] }
+perennial-core-model = { tests_use = ["core-fixtures"] }
+perennial-core-telemetry = { tests_use = ["metric-snapshot"] }
+perennial-core-store = { uses = ["schema"] }
+perennial-python = { uses = ["build-texts"] }
+perennial-typescript = { uses = ["build-texts"] }
+
+# --- The checks of a landing ----------------------------------------------------------------------------------------------------
+
+[targets."the Rust code"]
+check = "rust"
+reads = [
+    "@core", "build", "lock-file", "lints", "core-root", "schema", "schema-tests", "metric-snapshot", "core-fixtures", "contract", "core-scans", "core-linked-tests",
+    "webui-source", "webui-build", "deploy", "perennial-engine", "perennial-engine:tests", "perennial-derive", "rust-live-tests", "rust-surface", "rust-scripts", "perennial-python",
+    "perennial-python:tests", "perennial-codegen", "perennial-typescript", "perennial-typescript:tests", "perennial-typescript-codegen", "perennial-contract-check",
+    "perennial-contract-check:tests", "perennial-outside-client", "ci-core-tests", "ci-core-crates", "ci-commands",
+]
+[targets."the generated files"]
+check = "generated"
+reads = [
+    "@core", "build", "lock-file", "lints", "core-root", "schema", "schema-tests", "metric-snapshot", "core-fixtures", "contract", "core-scans", "core-linked-tests",
+    "webui-build", "licences", "perennial-engine", "perennial-engine:tests", "perennial-derive", "rust-live-tests", "rust-surface", "rust-scripts", "perennial-python", "perennial-python:tests",
+    "perennial-codegen", "perennial-typescript", "perennial-typescript:tests", "perennial-typescript-codegen", "perennial-contract-check", "perennial-contract-check:tests",
+    "perennial-outside-client", "python-client", "python-catalogs", "python-unit-tests", "python-live-tests", "raise-discipline-test", "deploy-checks", "typescript-client", "typescript-catalogs",
+    "typescript-unit-tests", "typescript-live-tests", "build-texts", "spec-model", "spec-programs", "spec-rust", "spec-rust-client", "spec-python", "spec-typescript", "spec", "crossclient",
+    "crossclient-rust", "changelog", "website", "rust-pages", "typescript-pages", "tools", "tools-rust", "scripts", "ci-platforms", "ci-generated", "ci-core-crates", "ci-commands",
+]
+[targets."the files of the Python client"]
+check = "python"
+reads = [
+    "python-client", "python-catalogs", "python-unit-tests", "python-live-tests", "raise-discipline-test", "deploy-checks", "build-texts", "perennial-python", "perennial-python:tests",
+    "perennial-codegen", "spec-python", "spec-model", "spec-programs", "ci-commands",
+]
+[targets."the files of the TypeScript client"]
+check = "typescript"
+reads = [
+    "typescript-client", "typescript-catalogs", "typescript-unit-tests", "typescript-live-tests", "build-texts", "perennial-typescript", "perennial-typescript:tests",
+    "perennial-typescript-codegen", "spec-typescript", "spec-model", "spec-programs", "typescript-pages", "crossclient", "crossclient-rust",
+    "faults-typescript", "ci-images", "ci-platforms", "ci-commands",
+]
+[targets."the page and its committed build"]
+check = "webui"
+reads = ["webui", "webui-source", "webui-build", "licences", "ci-commands"]
+[targets."the generator of the TypeScript catalogs"]
+check = "typescript_codegen"
+runs = ["perennial-typescript-codegen"]
+reads = ["typescript-catalogs", "ci-commands"]
 [targets."the crates outside the workspace"]
-reads = ["perennial-engine", "rust-live-tests", "spec", "crossclient", "tools", "faults", "website"]
-[targets."the tests of the scripts"]
-reads = ["ci", "scripts", "build"]
+check = "outside_crates"
+runs = ["perennial-engine", "rust-live-tests", "rust-surface", "spec-rust", "spec-rust-client", "crossclient-rust", "faults-rust", "tools-rust", "rust-pages", "ci-outside-crates"]
+in_a_landing = [
+    "build", "core-root", "perennial-core-model", "perennial-engine", "perennial-engine:tests", "perennial-derive", "rust-live-tests", "rust-surface", "rust-scripts", "spec-rust",
+    "spec-rust-client", "crossclient-rust", "faults-rust", "tools-rust", "rust-pages", "ci-outside-crates",
+]
+why = "Of the core they use only names of its model and of its root. A change below them compiles in the workspace, and the release run has it."
 [targets."the unit tests of the fault harness"]
-reads = ["faults", "@source of the core"]
-[targets."the pages and the texts"]
-reads = ["website", "spec", "scripts", "python-client", "typescript-client"]
+check = "fault_harness"
+reads = [
+    "@core", "core-root", "schema", "schema-tests", "metric-snapshot", "core-fixtures", "contract", "core-scans", "core-linked-tests", "webui-build", "faults",
+    "faults-rust", "faults-typescript", "ci-fault-suite", "ci-commands",
+]
+# Every landing runs them, whatever changed.
+[targets."the tests of the scripts"]
+reads = ["ci-tests", "ci-maps", "ci-of-no-landing", "ci-commands", "ci-core-tests", "ci-core-crates", "ci-generated", "ci-outside-crates", "ci-platforms", "ci-images", "ci-fault-suite", "scripts"]
+
+# --- The guards: tests that read files or count names ---------------------------------------------------------------------------
+
+[targets."the metric labels and the text fields of the events"]
+runs = ["perennial-core-telemetry:tests"]
+in_a_landing = ["build", "lock-file", "perennial-core-telemetry", "perennial-core-telemetry:tests", "metric-snapshot", "perennial-core-model", "perennial-core-derive"]
+why = "The fixtures and the schema reach it only through unit tests inside the model."
+command = ["cargo", "test", "--offline", "-p", "perennial-core-telemetry", "--lib"]
+[targets."the alerts and the dashboard against the metric catalog"]
+reads = ["deploy", "metric-snapshot", "deploy-checks"]
+command = ["@pytest", "clients/python/tests/unit/test_deploy_files_against_catalog.py"]
+[targets."the functions of the Python library that may raise"]
+reads = ["python-client", "python-catalogs", "raise-discipline-test"]
+command = ["@pytest", "clients/python/tests/unit/test_raise_discipline.py"]
+[targets."the types of the Python client, its tools and its tests"]
+reads = ["python-client", "python-catalogs", "python-unit-tests", "python-live-tests", "raise-discipline-test", "deploy-checks"]
+command = ["clients/python/tools/typecheck.sh"]
+[targets."the public enums of the Rust client are exhaustive"]
+reads = ["perennial-engine", "spec-rust-client", "rust-surface"]
+command = ["cargo", "test", "--offline", "--manifest-path", "clients/rust/tests/surface/Cargo.toml", "--test", "exhaustive_enums"]
+[targets."the lint of the TypeScript client: dropped outcomes, thrown values and switch cases"]
+reads = ["typescript-client", "typescript-catalogs", "typescript-unit-tests", "typescript-live-tests"]
+command = ["node", "clients/typescript/eslint-plugin/lint-client.ts"]
+[targets."Oxlint on the TypeScript client, its tests and its examples"]
+reads = ["typescript-client", "typescript-catalogs", "typescript-unit-tests", "typescript-live-tests"]
+command = ["bun", "run", "--cwd", "clients/typescript", "lint"]
+[targets."the types of the TypeScript client, its tests and its examples"]
+reads = ["typescript-client", "typescript-catalogs", "typescript-unit-tests", "typescript-live-tests"]
+command = ["bun", "--cwd", "clients/typescript", "check"]
+[targets."the schema cases and the row rules"]
+reads = ["schema", "schema-tests"]
+command = ["cargo", "test", "--offline", "-p", "perennial-core", "--features", "web,metrics-endpoint", "--lib", "--", "sql_tests::v57::v57_ddl_checks", "sql_tests::v57::v57_row_rules_equivalence_proof"]
+server = true
+# They read every source file of the core, and their program holds no crate of it.
+[targets."the scans of the source of the core"]
+reads = ["@core", "core-root", "schema", "schema-tests", "core-fixtures", "core-scans", "core-linked-tests"]
+command = ["cargo", "test", "--offline", "--locked", "-p", "perennial-core-source-scans", "--test", "source_scans"]
+# They read every source file of the core too. Their program holds the store and the crates below it.
+[targets."the scans of the source of the core against an installed schema"]
+runs = ["perennial-core-store-scans", "perennial-core-store-scans:tests"]
+reads = ["@core", "core-root", "schema", "schema-tests", "core-fixtures", "core-scans", "core-linked-tests"]
+command = ["cargo", "test", "--offline", "--locked", "-p", "perennial-core-store-scans", "--test", "store_scans"]
+server = true
+# The program holds the whole core, but its tests use only the statement layer and the crates below it.
+[targets."the statement layer of the core"]
+runs = ["perennial-core-db"]
+reads = ["core-root", "core-linked-tests"]
+in_a_landing = ["build", "lock-file", "core-root", "perennial-core-db", "perennial-core-telemetry", "perennial-core-model", "perennial-core-derive", "core-linked-tests"]
+why = "The fixtures and the schema reach it only through unit tests inside the crates below it. Its build takes the whole core."
+command = ["scripts/core_integration_tests.sh"]
+server = true
+# Builds of two versions work on one database, so the tests pin what both must name in the same way.
+[targets."the contract of the schema: the notice channels, the functions and the stored forms"]
+reads = ["schema", "contract", "perennial-contract-check", "perennial-contract-check:tests"]
+command = ["cargo", "test", "--offline", "-p", "perennial-contract-check", "--lib"]
+
+# --- The generators that compile something --------------------------------------------------------------------------------------
+# Every other part of scripts/write_generated_files.sh ends in seconds and always runs (scripts/generated_files.toml).
+# The files that a part writes count too: a change of one by hand must meet its program.
+
+[targets."the catalogs of the Python client"]
+generator = true
+runs = ["perennial-codegen"]
+reads = ["python-catalogs"]
+[targets."the catalogs of the TypeScript client"]
+generator = true
+runs = ["perennial-typescript-codegen"]
+reads = ["typescript-catalogs"]
+[targets."the wire answers and the refusals"]
+generator = true
+runs = ["perennial-core:tests"]
+[targets."the event fixtures"]
+generator = true
+runs = ["perennial-core-model:tests"]
+[targets."the contract of the web pages"]
+generator = true
+runs = ["perennial-core:tests"]
+reads = ["webui-source"]
+[targets."the snapshot of the metric catalog"]
+generator = true
+runs = ["perennial-core-telemetry:tests"]
+[targets."the contract snapshot"]
+generator = true
+runs = ["perennial-contract-check"]
+reads = ["contract"]
+[targets."the build of the web UI"]
+generator = true
+reads = ["webui", "webui-source", "webui-build", "licences", "git-settings"]
+[targets."the licences of third-party code"]
+generator = true
+reads = ["lock-file", "webui", "webui-build", "licences", "ci-platforms", "scripts"]
+[targets."the outcomes of the wire answers"]
+generator = true
+runs = ["running-python"]
+reads = ["python-live-tests", "spec-model"]
+
+# --- The tests of the clients ---------------------------------------------------------------------------------------------------
+
+[targets."Python unit tests"]
+runs = ["running-python", "python-unit-tests"]
+reads = ["python-live-tests", "raise-discipline-test", "deploy-checks", "typescript-client", "typescript-catalogs", "perennial-engine", "perennial-derive", "rust-scripts", "rust-live-tests", "rust-surface", "website", "rust-pages", "typescript-pages", "deploy", "spec", "spec-model", "crossclient", "core-fixtures", "lock-file"]
+[targets."the Python tests of the changelog and the pages"]
+reads = ["changelog", "website", "rust-pages", "typescript-pages"]
+[targets."Python live tests"]
+runs = ["running-python", "python-live-tests", "schema"]
+[targets."TypeScript unit tests"]
+runs = ["running-typescript", "typescript-unit-tests"]
+reads = ["crossclient", "core-fixtures", "spec", "spec-typescript", "spec-model"]
+[targets."TypeScript live tests"]
+runs = ["running-typescript", "typescript-live-tests", "schema"]
+[targets."Rust client live tests"]
+runs = ["perennial-engine", "rust-live-tests", "schema"]

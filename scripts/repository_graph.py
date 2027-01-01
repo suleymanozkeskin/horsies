@@ -18,18 +18,20 @@ import sys
 import tomllib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from enum import Enum
 from functools import cached_property
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 REPOSITORY: Final[Path] = Path(__file__).resolve().parents[1]
 DECLARED: Final[Path] = Path(__file__).with_suffix('.toml')
-# Stands for every file of each crate in core/, its tests too, for a target that reads source text and compiles none of it.
-SOURCE_OF_THE_CORE: Final[str] = '@source of the core'
+# Stands for every file of each package below core/, the tests too.
+CORE: Final[str] = '@core'
 MODULE: Final[re.Pattern[str]] = re.compile(
     r'(?P<attributes>(?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?mod\s+(?P<name>\w+)\s*;'
 )
 PATH_OF_A_MODULE: Final[re.Pattern[str]] = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
+INCLUDED: Final[re.Pattern[str]] = re.compile(r'\binclude(?:_str|_bytes)?!\s*\(\s*(?:"([^"]+)"|concat!\(\s*env!\("CARGO_MANIFEST_DIR"\),\s*"/?([^"]+)"\s*,?\s*\))')
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,14 +43,24 @@ class Package:
     tests_use: frozenset[str]
 
 
+class Run(Enum):
+    LANDING = 'a landing'
+    RELEASE = 'the release run'
+
+
 @dataclass(frozen=True, slots=True)
 class Selection:
-    targets: tuple[str, ...]
+    # Each chosen target with the first changed path that starts it.
+    targets: Mapping[str, str]
     # The changed files that start every target: no part owns them, or they reach no target and their part gives no reason.
     start_everything: tuple[str, ...]
 
 
-def packages_of(metadata: Mapping[str, object], root: Path) -> tuple[Package, ...]:
+def covers(pattern: str, path: str) -> bool:
+    return path.startswith(pattern.rstrip('*')) if pattern.endswith(('/', '*')) else path == pattern
+
+
+def packages_of(metadata: Mapping[str, Any], root: Path) -> tuple[Package, ...]:
     found: list[Package] = []
     members = {package['name'] for package in metadata['packages']}
     for package in metadata['packages']:
@@ -80,67 +92,115 @@ def files_of_the_tests(source: Path) -> frozenset[Path]:
     return frozenset(tests - production)
 
 
+class GraphRefused(Exception):
+    """The declared file names a node that does not exist, or a target with no way to reach it."""
+
+
 class Graph:
-    def __init__(self, root: Path, packages: Iterable[Package], declared: Mapping[str, Mapping[str, Mapping[str, list[str]]]]) -> None:
-        self.root = root
+    """Who owns a file, what a node uses, and which targets a changed file can turn red."""
+
+    def __init__(self, root: Path, packages: Iterable[Package], declared: Mapping[str, Any]) -> None:
+        self.root = root.resolve()
         self.packages = {package.name: package for package in packages}
-        self.parts = declared['parts']
-        own = {f'{name}: unit tests': {'reads': [f'{name}:tests']} for name in self.packages}
-        self.targets = {**own, **declared['targets']}
+        self.parts: Mapping[str, Mapping[str, Any]] = declared['parts']
+        own = {f'{name}: unit tests': {'runs': [f'{name}:tests']} for name in self.packages}
+        self.targets: dict[str, Mapping[str, Any]] = {**own, **declared['targets']}
+        self.declared_uses: Mapping[str, Mapping[str, list[str]]] = declared['packages']
+        self.every_package_uses: list[str] = declared['every_package_uses']
+        self.nodes = frozenset({*self.parts, *self.packages, *(f'{name}:tests' for name in self.packages)})
+        self._check_the_names()
+
+    def _check_the_names(self) -> None:
+        named = [name for target in self.targets.values() for kind in ('runs', 'reads', 'in_a_landing') for name in target.get(kind, [])]
+        named += [name for part in self.parts.values() for name in part.get('uses', [])] + self.every_package_uses
+        named += [name for package in self.declared_uses.values() for names in package.values() for name in names]
+        unknown = {name for name in named if name not in self.nodes and name != CORE} | (self.declared_uses.keys() - self.packages.keys())
+        empty = [name for name, target in self.targets.items() if not target.get('runs') and not target.get('reads')]
+        unexplained = [name for name, target in self.targets.items() if ('in_a_landing' in target) != ('why' in target)]
+        if unknown or empty or unexplained:
+            raise GraphRefused(f'{DECLARED.name}: unknown names {sorted(unknown)}; targets that nothing reaches {empty}; in_a_landing without why {unexplained}')
 
     @cached_property
     def places(self) -> list[tuple[str, str]]:
         """Each pattern with its owner, the longest first."""
         declared = [(pattern, name) for name, part in self.parts.items() for pattern in part['files']]
         owned = [(f'{package.folder}/', package.name) for package in self.packages.values()]
-        return sorted([*declared, *owned], key=lambda one: -len(one[0]))
+        return sorted([*declared, *owned], key=lambda one: -len(one[0].rstrip('*')))
 
     @cached_property
     def test_files(self) -> frozenset[str]:
-        found = (files_of_the_tests((self.root / package.folder / 'src').resolve()) for package in self.packages.values())
-        return frozenset(file.relative_to(self.root.resolve()).as_posix() for files in found for file in files)
+        found = (files_of_the_tests(self.root / package.folder / 'src') for package in self.packages.values())
+        return frozenset(file.relative_to(self.root).as_posix() for files in found for file in files)
 
     def owner_of(self, path: str) -> str | None:
-        owner = next((name for pattern, name in self.places if (path.startswith(pattern) if pattern.endswith('/') else path == pattern)), None)
+        owner = next((name for pattern, name in self.places if covers(pattern, path)), None)
         return f'{owner}:tests' if owner in self.packages and path in self.test_files else owner
 
-    def used_by(self, node: str) -> frozenset[str]:
-        """`node` and everything that it uses, over all steps."""
+    @cached_property
+    def included(self) -> dict[str, frozenset[str]]:
+        """For each node of a package the owners of the files that its source includes."""
+        found: dict[str, set[str]] = {}
+        for package in self.packages.values():
+            for file in (self.root / package.folder / 'src').rglob('*.rs'):
+                for near, from_the_manifest in INCLUDED.findall(file.read_text(encoding='utf-8')):
+                    place = (file.parent / near if near else self.root / package.folder / from_the_manifest).resolve()
+                    if place.is_relative_to(self.root) and (owner := self.owner_of(place.relative_to(self.root).as_posix())) is not None:
+                        holder = self.owner_of(file.relative_to(self.root).as_posix())
+                        found.setdefault(holder if holder in self.nodes and holder.partition(':')[0] in self.packages else f'{package.name}:tests', set()).add(owner)
+        return {node: frozenset(owners) for node, owners in found.items()}
+
+    def direct_uses(self, node: str) -> frozenset[str]:
+        name, _, kind = node.partition(':')
+        if name not in self.packages:
+            return frozenset(self.parts[node].get('uses', []))
+        package, declared = self.packages[name], self.declared_uses.get(name, {})
+        if kind == 'tests':
+            return frozenset({name, *package.tests_use, *declared.get('tests_use', []), *self.included.get(node, ())})
+        return frozenset({*package.uses, *declared.get('uses', []), *self.every_package_uses, *self.included.get(node, ())})
+
+    def with_all_uses(self, nodes: Iterable[str]) -> frozenset[str]:
+        """`nodes` and everything that they use, over all steps."""
         found: set[str] = set()
-        waiting = [node]
+        waiting = list(nodes)
         while waiting:
-            one = waiting.pop()
-            if one in found:
-                continue
-            found.add(one)
-            name, _, kind = one.partition(':')
-            if one == SOURCE_OF_THE_CORE:
-                found |= {name + kind for name, package in self.packages.items() if package.folder.split('/')[0] == 'core' for kind in ('', ':tests')}
-            elif name in self.packages:
-                package = self.packages[name]
-                waiting += [name, *package.tests_use] if kind == 'tests' else [*package.uses, 'build']
-            else:
-                waiting += self.parts[one].get('uses', [])
+            if (node := waiting.pop()) not in found:
+                found.add(node)
+                waiting += self.direct_uses(node)
         return frozenset(found)
 
-    @cached_property
-    def targets_of_node(self) -> dict[str, frozenset[str]]:
+    def spelled_out(self, nodes: Iterable[str]) -> frozenset[str]:
+        core = {name + kind for name, package in self.packages.items() if package.folder.split('/')[0] == 'core' for kind in ('', ':tests')}
+        return frozenset(one for node in nodes for one in (core if node == CORE else (node,)))
+
+    def nodes_of(self, target: str, run: Run) -> frozenset[str]:
+        """The nodes whose change starts `target`."""
+        facts = self.targets[target]
+        if run is Run.LANDING and 'in_a_landing' in facts:
+            return self.spelled_out(facts['in_a_landing'])
+        return self.with_all_uses(self.spelled_out(facts.get('runs', []))) | self.spelled_out(facts.get('reads', []))
+
+    def targets_of_nodes(self, run: Run) -> dict[str, frozenset[str]]:
         found: dict[str, set[str]] = {}
-        for target, facts in self.targets.items():
-            for node in {node for read in facts['reads'] for node in self.used_by(read)}:
+        for target in self.targets:
+            for node in self.nodes_of(target, run):
                 found.setdefault(node, set()).add(target)
         return {node: frozenset(targets) for node, targets in found.items()}
 
-    def select(self, changed: Iterable[str]) -> Selection:
-        chosen: set[str] = set()
+    def select(self, changed: Iterable[str], run: Run = Run.LANDING) -> Selection:
+        """Each target that a changed path starts, with the first path that does."""
+        reached = self.targets_of_nodes(run)
+        because: dict[str, str] = {}
         everything: list[str] = []
         for path in changed:
             owner = self.owner_of(path)
-            reached = self.targets_of_node.get(owner, frozenset()) if owner is not None else frozenset()
-            if not reached and not (owner in self.parts and self.parts[owner].get('reaches_no_target')):
+            targets = reached.get(owner, frozenset()) if owner is not None else frozenset()
+            if not targets and not (owner in self.parts and self.parts[owner].get('reaches_no_target')):
                 everything.append(path)
-            chosen |= reached
-        return Selection(tuple(name for name in self.targets if everything or name in chosen), tuple(everything))
+            for target in targets:
+                because.setdefault(target, path)
+        if everything:
+            because = {target: because.get(target, everything[0]) for target in self.targets}
+        return Selection({target: because[target] for target in self.targets if target in because}, tuple(everything))
 
 
 def read_graph(root: Path) -> Graph:
