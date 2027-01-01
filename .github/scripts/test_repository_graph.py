@@ -40,7 +40,7 @@ def test_a_file_with_no_owner_starts_every_target() -> None:
     [
         ({'targets': {'a test': {'reads': ['a part that is gone']}}}, 'a part that is gone'),
         ({'targets': {'a test': {}}}, 'a test'),
-        ({'targets': {'a test': {'reads': ['texts'], 'in_a_landing': ['texts']}}}, 'in_a_landing without why'),
+        ({'targets': {'a test': {'reads': ['texts'], 'in_a_landing': ['texts']}}}, 'a rule by hand without why'),
         ({'packages': {'a-package-that-is-gone': {'uses': ['build']}}}, 'a-package-that-is-gone'),
     ],
 )

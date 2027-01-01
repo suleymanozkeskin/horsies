@@ -130,14 +130,14 @@ class Graph:
         self._check_the_names()
 
     def _check_the_names(self) -> None:
-        named = [name for target in self.targets.values() for kind in ('runs', 'reads', 'in_a_landing') for name in target.get(kind, [])]
+        named = [name for target in self.targets.values() for kind in ('runs', 'reads', 'in_a_landing', 'not_in_a_landing') for name in target.get(kind, [])]
         named += [name for part in self.parts.values() for name in part.get('uses', [])] + self.every_package_uses
         named += [name for package in self.declared_uses.values() for names in package.values() for name in names]
         unknown = {name for name in named if name not in self.nodes and name not in (CORE, WORKSPACE)} | (self.declared_uses.keys() - self.packages.keys())
         empty = [name for name, target in self.targets.items() if not target.get('runs') and not target.get('reads')]
-        unexplained = [name for name, target in self.targets.items() if ('in_a_landing' in target) != ('why' in target)]
+        unexplained = [name for name, target in self.targets.items() if ('in_a_landing' in target or 'not_in_a_landing' in target) != ('why' in target)]
         if unknown or empty or unexplained:
-            raise GraphRefused(f'{DECLARED.name}: unknown names {sorted(unknown)}; targets that nothing reaches {empty}; in_a_landing without why {unexplained}')
+            raise GraphRefused(f'{DECLARED.name}: unknown names {sorted(unknown)}; targets that nothing reaches {empty}; a rule by hand without why {unexplained}')
 
     @cached_property
     def places(self) -> list[tuple[str, str]]:
@@ -206,7 +206,8 @@ class Graph:
         facts = self.targets[target]
         if run is Run.LANDING and 'in_a_landing' in facts:
             return self.spelled_out(facts['in_a_landing'])
-        return self.with_all_uses(self.spelled_out(facts.get('runs', []))) | self.spelled_out(facts.get('reads', []))
+        whole = self.with_all_uses(self.spelled_out(facts.get('runs', []))) | self.spelled_out(facts.get('reads', []))
+        return whole - self.spelled_out(facts.get('not_in_a_landing', [])) if run is Run.LANDING else whole
 
     def targets_of_nodes(self, run: Run) -> dict[str, frozenset[str]]:
         found: dict[str, set[str]] = {}

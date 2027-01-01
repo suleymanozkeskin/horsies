@@ -16,6 +16,7 @@
 #   reads              the nodes whose files it reads as text. What they use does not count.
 #   in_a_landing       with `why`: a rule by hand, where the two above are too wide: only these nodes start it in a landing. A target
 #                      with no such rule keeps the whole reach, so a missing rule costs time and no test. The release run uses no rule.
+#   not_in_a_landing   with `why`: a rule by hand that only takes these nodes away.
 #   check              the check of .github/scripts/landing_plan.py that it belongs to.
 #   command, server    a guard: landing-turn starts the command; it needs a PostgreSQL server where `server` is true.
 #   generator          a part of scripts/write_generated_files.sh with this name.
@@ -272,6 +273,8 @@ reads = ["lock-file", "webui", "webui-build", "licences", "ci-platforms", "scrip
 generator = true
 runs = ["running-python"]
 reads = ["python-live-tests", "spec-model"]
+not_in_a_landing = ["build-texts"]
+why = "The digests of the build texts change only with a catalog or a bridge, and those start it. A digest alone changes no answer."
 
 # --- The tests of the clients ---------------------------------------------------------------------------------------------------
 

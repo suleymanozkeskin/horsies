@@ -23,56 +23,46 @@ def parts_of_the_script() -> list[str]:
 
 
 class TheMap(unittest.TestCase):
-    rows = files_map.rows_of(files_map.MAP.read_text())
+    table = files_map.table_of(files_map.MAP.read_text())
+    tracked = subprocess.run(['git', '-C', str(ROOT), 'ls-files'], capture_output=True, text=True, check=True).stdout.splitlines()
+    reach = files_map.reach_of(ROOT, tracked)
 
     def started_by(self, *changed: str) -> set[str]:
-        """The parts of [reads] that a change of these files starts."""
-        return {
-            part
-            for part, row in self.rows.items()
-            if isinstance(row, files_map.Reads) and files_map.verdict(row, list(changed)).startswith('run ')
-        }
+        """The generators of the graph that a change of these files starts."""
+        return {part for part in self.reach.nodes if files_map.verdict(part, self.table, self.reach, list(changed)).startswith('run ')}
 
-    def test_each_part_has_one_row_and_each_row_a_part(self) -> None:
+    def test_each_part_of_the_script_always_runs_or_is_a_generator_of_the_graph(self) -> None:
         parts = parts_of_the_script()
         self.assertEqual(len(parts), len(set(parts)), 'two parts have one name')
-        self.assertEqual(set(parts), set(self.rows))
+        self.assertEqual(set(parts), self.table.always | self.reach.nodes.keys())
+        self.assertFalse(self.table.always & self.reach.nodes.keys())
 
-    def test_each_path_of_a_row_is_there(self) -> None:
-        tracked = subprocess.run(['git', '-C', str(ROOT), 'ls-files'], capture_output=True, text=True, check=True).stdout.splitlines()
-        for part, row in self.rows.items():
-            if isinstance(row, files_map.Reads):
-                for glob in row.globs:
-                    pattern = files_map.pattern_of(glob)
-                    self.assertTrue(any(map(pattern.fullmatch, tracked)), f'{part}: no tracked file matches {glob}')
+    def test_each_file_that_starts_every_part_is_there_and_does(self) -> None:
+        for path in self.table.every_part:
+            with self.subTest(path):
+                self.assertIn(path, self.tracked)
+                self.assertEqual(self.started_by(path), set(self.reach.nodes))
 
     def test_a_change_of_a_page_starts_no_part_that_compiles(self) -> None:
         self.assertEqual(self.started_by('website/src/content/docs/cli.md', 'CHANGELOG.md'), set())
 
-    def test_a_change_of_the_core_starts_each_part_that_contains_it(self) -> None:
-        self.assertEqual(
-            self.started_by(CORE_FILE),
-            {
-                'the catalogs of the Python client',
-                'the catalogs of the TypeScript client',
-                'the wire answers and the refusals',
-                'the event fixtures',
-                'the contract of the web pages',
-                    'the snapshot of the metric catalog',
-                'the contract snapshot',
-                'the outcomes of the wire answers',
-            },
-        )
+    def test_a_change_of_the_core_starts_what_contains_it(self) -> None:
+        whole_core = {
+            'the catalogs of the Python client', 'the catalogs of the TypeScript client', 'the wire answers and the refusals',
+            'the contract of the web pages', 'the contract snapshot', 'the outcomes of the wire answers',
+        }
+        self.assertEqual(self.started_by(CORE_FILE), whole_core)
+        # These two are tests of a crate low in the core.
+        self.assertEqual(self.started_by('core/model/src/lib.rs'), whole_core | {'the event fixtures', 'the snapshot of the metric catalog'})
         # The lock file also names the crates of the notices.
-        self.assertEqual(self.started_by('Cargo.lock'), self.started_by(CORE_FILE) | {'the licences of third-party code'})
+        self.assertEqual(self.started_by('Cargo.lock'), self.started_by('core/model/src/lib.rs') | {'the licences of third-party code'})
 
-    def test_a_change_of_the_script_or_of_the_map_starts_every_part(self) -> None:
-        every = {part for part, row in self.rows.items() if isinstance(row, files_map.Reads)}
-        for path in (
-            'scripts/write_generated_files.sh', 'scripts/one_core_build.sh', 'scripts/generated_files.toml', 'scripts/generated_files_map.py',
-        ):
-            with self.subTest(path):
-                self.assertEqual(self.started_by(path), every)
+    def test_a_test_file_of_a_crate_and_a_digest_start_nothing(self) -> None:
+        self.assertEqual(self.started_by('core/durable/src/durable/step_pool_tests.rs'), set())
+        self.assertEqual(self.started_by('clients/python/perennial/_build_text.py', 'clients/python/bridge/src/build_text.rs'), set())
+
+    def test_a_file_with_no_owner_starts_every_part(self) -> None:
+        self.assertEqual(self.started_by('a_new_folder/x'), set(self.reach.nodes))
 
     def test_a_hand_edit_of_a_generated_file_starts_its_program(self) -> None:
         for path, part in {
@@ -84,36 +74,27 @@ class TheMap(unittest.TestCase):
             'core/contract/contract.snapshot': 'the contract snapshot',
             'core/webui-dist/index.html': 'the build of the web UI',
             'core/tests/fixtures/wire_answers/outcomes.jsonl': 'the outcomes of the wire answers',
+            'core/tests/fixtures/event_contract/v1.txt': 'the event fixtures',
+            'core/telemetry/src/telemetry/catalog_snapshot.txt': 'the snapshot of the metric catalog',
         }.items():
             with self.subTest(path):
                 self.assertIn(part, self.started_by(path))
 
+    def test_a_part_that_stands_twice_is_refused(self) -> None:
+        with self.assertRaisesRegex(files_map.MapError, "'a'"):
+            files_map.table_of('[every_part]\npaths = []\n[always]\nparts = ["a", "a"]\n')
 
-class TheRows(unittest.TestCase):
-    def refused(self, text: str) -> str:
-        with self.assertRaises(files_map.MapError) as raised:
-            files_map.rows_of(text)
-        return str(raised.exception)
 
-    def test_a_part_with_two_rows_is_refused(self) -> None:
-        self.assertIn("'a'", self.refused('[every_part]\npaths = []\n[sets]\n[always]\nparts = ["a", "a"]\n[reads]\n'))
-        self.assertIn("'a'", self.refused('[every_part]\npaths = []\n[sets]\n[always]\nparts = ["a"]\n[reads]\na = ["x"]\n'))
-
-    def test_an_unknown_set_and_an_empty_row_are_refused(self) -> None:
-        self.assertIn("'@gone'", self.refused('[every_part]\npaths = []\n[sets]\n[always]\nparts = []\n[reads]\na = ["@gone"]\n'))
-        self.assertIn('would never run', self.refused('[every_part]\npaths = []\n[sets]\n[always]\nparts = []\n[reads]\na = []\n'))
-
-    def test_the_stars_of_a_path(self) -> None:
-        for glob, path, matches in (
-            ('core/**', 'core/src/lib.rs', True),
-            ('core/**', 'website/core/a.md', False),
-            ('spec/**/gen.py', 'spec/gen.py', True),
-            ('spec/**/gen.py', 'spec/rust/tools/gen.py', True),
-            ('spec/*.toml', 'spec/model/a.toml', False),
-            ('a.toml', 'aXtoml', False),
-        ):
-            with self.subTest(glob=glob, path=path):
-                self.assertEqual(files_map.pattern_of(glob).fullmatch(path) is not None, matches)
+RULES = """every_package_uses = []
+packages = {}
+[parts]
+inputs = { files = ["inputs/", "Cargo.toml", "scripts/", "src/"] }
+outputs = { files = ["outputs/"] }
+others = { files = ["others/", "changed"] }
+[targets."the event fixtures"]
+generator = true
+reads = ["inputs", "outputs"]
+"""
 
 
 class ARun(unittest.TestCase):
@@ -124,58 +105,85 @@ class ARun(unittest.TestCase):
         self.addCleanup(made.cleanup)
         self.tree, self.state = Path(made.name) / 'tree', Path(made.name) / 'state'
         self.state.mkdir()
-        (self.tree / 'core').mkdir(parents=True)
-        (self.tree / 'core/Cargo.toml').write_text('1')
-        self.time = (self.tree / 'core/Cargo.toml').stat().st_mtime_ns
-        (self.tree / 'changed').write_text('CHANGELOG.md\n')
+        for path, text in {
+            'Cargo.toml': '[package]\nname = "a-tree"\nversion = "0.0.0"\n', 'src/lib.rs': '', 'scripts/repository_graph.toml': RULES,
+            'inputs/one': '1', 'outputs/made': '1', 'others/text': '1', 'changed': 'others/text\n',
+        }.items():
+            (self.tree / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.tree / path).write_text(text)
+        self.input = self.tree / 'inputs/one'
+        self.time = self.input.stat().st_mtime_ns
         self.call('begin', str(self.state), 'changed')
 
+    def run_it(self, *arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, '-I', str(files_map.__file__), *arguments], cwd=self.tree, capture_output=True, text=True)
+
     def call(self, *arguments: str) -> str:
-        done = subprocess.run([sys.executable, '-I', str(files_map.__file__), *arguments], cwd=self.tree, capture_output=True, text=True)
+        done = self.run_it(*arguments)
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout
 
     def answer(self) -> str:
         return self.call('asks', str(self.state), 'the event fixtures')
 
+    def after(self, part: str = 'the row rules') -> None:
+        self.call('ran', str(self.state), part)
+
     def test_a_file_that_a_part_changed_starts_a_later_part(self) -> None:
         self.assertTrue(self.answer().startswith('skip '))
-        (self.tree / 'core/Cargo.toml').write_text('2')
-        self.call('ran', str(self.state))
-        self.assertEqual(self.answer(), 'run core/Cargo.toml matches core/**\n')
+        self.input.write_text('2')
+        self.after()
+        self.assertEqual(self.answer(), 'run inputs/one is in inputs\n')
 
     def test_a_file_that_a_part_wrote_with_the_same_content_starts_nothing(self) -> None:
-        (self.tree / 'core/Cargo.toml').unlink()
-        (self.tree / 'core/Cargo.toml').write_text('1')
-        os.utime(self.tree / 'core/Cargo.toml', ns=(0, 0))
-        self.call('ran', str(self.state))
+        self.input.unlink()
+        self.input.write_text('1')
+        os.utime(self.input, ns=(0, 0))
+        self.after()
         self.assertTrue(self.answer().startswith('skip '))
-        self.assertEqual((self.tree / 'core/Cargo.toml').stat().st_mtime_ns, self.time, 'cargo compares the time of the file')
+        self.assertEqual(self.input.stat().st_mtime_ns, self.time, 'cargo compares the time of the file')
 
     def test_a_file_that_a_part_changed_keeps_its_new_time(self) -> None:
-        (self.tree / 'core/Cargo.toml').write_text('2')
-        os.utime(self.tree / 'core/Cargo.toml', ns=(self.time + 5, self.time + 5))
-        self.call('ran', str(self.state))
-        self.assertEqual((self.tree / 'core/Cargo.toml').stat().st_mtime_ns, self.time + 5)
+        self.input.write_text('2')
+        os.utime(self.input, ns=(self.time + 5, self.time + 5))
+        self.after()
+        self.assertEqual(self.input.stat().st_mtime_ns, self.time + 5)
         self.call('end', str(self.state))
 
     def test_the_end_refuses_an_unchanged_file_with_a_new_time(self) -> None:
-        os.utime(self.tree / 'core/Cargo.toml', ns=(self.time + 5, self.time + 5))
-        done = subprocess.run([sys.executable, '-I', str(files_map.__file__), 'end', str(self.state)], cwd=self.tree, capture_output=True, text=True)
+        os.utime(self.input, ns=(self.time + 5, self.time + 5))
+        done = self.run_it('end', str(self.state))
         self.assertEqual(done.returncode, 1)
-        self.assertIn('core/Cargo.toml', done.stderr)
-        self.call('ran', str(self.state))
+        self.assertIn('inputs/one', done.stderr)
+        self.after()
         self.call('end', str(self.state))
 
     def test_a_file_that_a_part_removed_or_made_starts_a_later_part(self) -> None:
-        (self.tree / 'core/Cargo.toml').unlink()
-        self.call('ran', str(self.state))
-        self.assertTrue(self.answer().startswith('run core/Cargo.toml'))
+        self.input.unlink()
+        self.after()
+        self.assertTrue(self.answer().startswith('run inputs/one'))
 
-    def test_a_part_with_no_row_is_refused(self) -> None:
-        done = subprocess.run([sys.executable, '-I', str(files_map.__file__), 'asks', str(self.state), 'no such part'], cwd=self.tree, capture_output=True, text=True)
+    def test_a_new_file_in_a_known_folder_and_one_in_no_folder_start_a_later_part(self) -> None:
+        for path, cause in {'inputs/two': 'run inputs/two is in inputs\n', 'nowhere/three': 'run no rule of repository_graph.toml owns nowhere/three\n'}.items():
+            with self.subTest(path):
+                self.setUp()
+                (self.tree / path).parent.mkdir(exist_ok=True)
+                (self.tree / path).write_text('new')
+                self.after()
+                self.assertEqual(self.answer(), cause)
+
+    def test_a_generator_that_writes_a_file_that_does_not_start_it_is_refused(self) -> None:
+        (self.tree / 'outputs/made').write_text('2')
+        self.after('the event fixtures')
+        (self.tree / 'others/text').write_text('2')
+        done = self.run_it('ran', str(self.state), 'the event fixtures')
         self.assertEqual(done.returncode, 1)
-        self.assertIn("'no such part' has no row", done.stderr)
+        self.assertIn("'the event fixtures' wrote others/text, which does not start it", done.stderr)
+
+    def test_a_part_that_neither_file_names_is_refused(self) -> None:
+        done = self.run_it('asks', str(self.state), 'no such part')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("'no such part' is not under [always]", done.stderr)
 
 
 class ThePageOfTheErrors(unittest.TestCase):
@@ -218,16 +226,29 @@ class TheScript(unittest.TestCase):
         with tempfile.TemporaryDirectory() as made:
             tree = Path(made) / 'tree'
             (tree / 'scripts').mkdir(parents=True)
-            for name in ('generated_files_map.py', 'generated_files.toml', 'one_core_build.sh'):
+            for name in ('generated_files_map.py', 'generated_files.toml', 'one_core_build.sh', 'repository_graph.py'):
                 (tree / 'scripts' / name).write_text((ROOT / 'scripts' / name).read_text())
+            (tree / 'scripts/repository_graph.toml').write_text(self.RULES)
+            (tree / 'Cargo.toml').write_text('[package]\nname = "a-tree"\nversion = "0.0.0"\n[lib]\npath = "core/lib.rs"\n')
+            (tree / 'core').mkdir()
+            (tree / 'core/lib.rs').write_text('')
             (tree / 'scripts/write.sh').write_text(functions + body)
             arguments = []
             if changed is not None:
                 (Path(made) / 'changed').write_text(changed)
                 arguments = ['--changed', str(Path(made) / 'changed')]
-            environment = {'PATH': os.environ['PATH'], 'PERENNIAL_TEST_DATABASE_URL': 'none'}
+            environment = {'PATH': os.environ['PATH'], 'HOME': os.environ['HOME'], 'PERENNIAL_TEST_DATABASE_URL': 'none'}
             return subprocess.run(['bash', str(tree / 'scripts/write.sh'), *arguments], capture_output=True, text=True, env=environment)
 
+    RULES = """every_package_uses = []
+packages = {}
+[parts]
+core = { files = ["core/"] }
+others = { files = ["scripts/", "Cargo.toml", "CHANGELOG.md"] }
+[targets]
+"the event fixtures" = { generator = true, reads = ["core"] }
+"the wire answers and the refusals" = { generator = true, reads = ["core"] }
+"""
     BODY = """
 prepare_a_program() { echo "prepared"; }
 part --after a_program "the event fixtures" true
@@ -247,7 +268,7 @@ echo "the end"
     def test_a_part_that_is_left_out_names_its_cause_and_prepares_nothing(self) -> None:
         done = self.run_parts(self.BODY, 'CHANGELOG.md\n')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn('left out  the event fixtures: no changed file matches core/**', done.stdout)
+        self.assertIn('left out  the event fixtures: no changed file is in what it reads (repository_graph.toml)', done.stdout)
         self.assertNotIn('prepared', done.stdout)
         self.assertIn('s  the row rules', done.stdout)
 
