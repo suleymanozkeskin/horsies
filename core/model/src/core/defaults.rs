@@ -218,7 +218,7 @@ pub const PURGE_TX_STATEMENT_TIMEOUT_SECS: u64 = 10;
 /// deleted whatever the value is.
 pub const PURGE_ROWS_PER_DELETE: u32 = 100_000;
 
-/// Deleted-row threshold that triggers a non-blocking `VACUUM (TRUNCATE ON)` on a pinned leaf.
+/// Deleted-row threshold that triggers a `VACUUM` of the leaves of a purging range.
 pub const PURGE_VACUUM_ROW_THRESHOLD: u64 = 10_000;
 
 // ---------------------------------------------------------------------------

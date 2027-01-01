@@ -4811,3 +4811,71 @@ replace = ''
 command = 'cargo test -p perennial-core-worker --lib -- worker::executor::slots::first_bound::tests::a_question_reads_one_bound_while_none_is_near --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-reader-of-a-run-holds-the-first-leaf-of-the-drop-first"
+file = "core/store/src/workflow_engine/signals/target_run.rs"
+find = '''
+    let in_drop_order = [leaf(FIRST_TABLE_OF_A_DROP)?, leaves.run.clone()];
+'''
+replace = '''
+    let _first = leaf(FIRST_TABLE_OF_A_DROP)?;
+    let in_drop_order = [leaves.run.clone()];
+'''
+command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::purge_and_drop::an_end_wait_that_meets_the_drop_at_the_workflow_leaves_does_not_deadlock_with_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-read-of-the-run-row-takes-the-first-leaf-of-the-drop-first"
+file = "core/store/src/broker/workflow_reads.rs"
+find = '''
+    let sql = format!("{}{sql}", leaves_in_drop_order(&[(table, &first)]));
+'''
+replace = '''
+    let _in_drop_order = leaves_in_drop_order(&[(table, &first)]);
+    let sql = sql.to_owned();
+'''
+command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::purge_and_drop::a_read_of_steps_that_meets_the_drop_at_the_workflow_leaves_does_not_deadlock_with_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-wait-on-many-runs-holds-the-first-leaf-of-the-drop-first"
+file = "core/durable/src/durable/waits/target_runs.rs"
+find = '''
+                .chain(own)
+'''
+replace = '''
+                .filter(|_first_of_the_drop| false)
+                .chain(own)
+'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::waits::target_runs::tests::a_read_of_a_workflow_run_and_a_task_run_of_one_range_does_not_deadlock_with_a_drop --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-vacuum-of-a-pinned-range-keeps-the-empty-pages"
+file = "core/store/src/history/purge/leaf_upkeep.rs"
+find = '''
+        EmptyPages::Keep => "OFF",
+'''
+replace = '''
+        EmptyPages::Keep => "ON",
+'''
+command = 'cargo test -p perennial-core-store --lib -- history::purge::upkeep_tests::a_pass_keeps_the_empty_pages_of_a_leaf_that_a_live_run_writes --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "autovacuum-keeps-the-empty-pages-of-a-purging-leaf"
+file = "core/store/src/history/purge/leaf_upkeep.rs"
+find = '''
+             vacuum_truncate = off"
+'''
+replace = '''
+             vacuum_truncate = on"
+'''
+command = 'cargo test -p perennial-core-store --lib -- history::purge::upkeep_tests::a_pass_keeps_the_empty_pages_of_a_leaf_that_a_live_run_writes --exact'
+expect = "fail"
+timeout_minutes = 45

@@ -8,7 +8,8 @@
 //! - A drop takes every leaf of an id range in one transaction. A wait and a
 //!   signal that meet an open drop wait for it and give the same refusal, and
 //!   their transactions go on. A drop waits for a transaction that holds the
-//!   run leaf.
+//!   run leaf. A read that meets a drop between its task leaves and its workflow
+//!   leaves does not hold a leaf that the drop takes later.
 //!
 //! The purge stands in as the deletes of a task run's rows. It holds a table
 //! that the read reaches after its first rows, so it commits between two
@@ -47,7 +48,8 @@ use perennial_core_durable::durable_test_support::graph_harness::{
 use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
 use perennial_core_store::broker::workflow_reads::{
-    hold_leaf_in, LeafPresence, WorkflowAbsenceReason,
+    hold_leaf_in, read_workflow_steps, LeafPresence, WorkflowAbsenceReason,
+    WorkflowStepsReadOutcome,
 };
 use perennial_core_store::history::names::{fact_tables_for_family, TASK_FACT_TABLES};
 use perennial_core_store::workflow_engine::change_waiters::{
@@ -211,6 +213,31 @@ async fn beside_an_open_drop<T>(
     let (output, ()) = tokio::join!(reader, async {
         let _reader_waits =
             wait_until_blocked_by(&observer, dropper.pid(), LockWait::Relation).await;
+        dropper.commit().await;
+    });
+    output
+}
+
+/// Runs `reader` beside the drop of `range`, a range of workflow runs, that has taken
+/// the task leaves and not yet the workflow leaves: it takes those when `reader` waits
+/// for it, and commits. Returns the output of `reader`.
+async fn beside_a_drop_at_its_workflow_leaves<T>(
+    h: &GraphTestHarness,
+    range: &DetachedRange,
+    reader: impl Future<Output = T>,
+) -> T {
+    let observer = h.db.connect().await;
+    let dropper = Holder::connect(h.db.url()).await;
+    dropper.begin().await;
+    for leaf in &range.leaves[..TASK_FACT_TABLES.len()] {
+        dropper
+            .batch(&format!("DROP TABLE IF EXISTS perennial.{leaf}"))
+            .await;
+    }
+    let (output, ()) = tokio::join!(reader, async {
+        let _reader_waits =
+            wait_until_blocked_by(&observer, dropper.pid(), LockWait::Relation).await;
+        drop_leaves_in(&dropper, range).await;
         dropper.commit().await;
     });
     output
@@ -393,6 +420,45 @@ async fn an_end_wait_that_meets_the_open_drop_of_its_workflow_run_is_refused_as_
     let read = beside_an_open_drop(&h, &range, registration).await;
 
     assert_dropped(&read);
+    h.teardown().await;
+}
+
+/// A wait on the end of a workflow run reads the leaf of the task ends after it holds
+/// the run. It meets the drop of its id range between the two: neither ends the other.
+#[tokio::test]
+async fn an_end_wait_that_meets_the_drop_at_the_workflow_leaves_does_not_deadlock_with_it() {
+    let h = signals_fixture().await;
+    let (run, range) = ended_workflow_run_to_drop(&h).await;
+    let end = watched(&h, run, WorkflowRunFact::End);
+
+    let registration = register(&h, end, SeenToken::NotSeenYet, run);
+    let read = beside_a_drop_at_its_workflow_leaves(&h, &range, registration).await;
+
+    assert_dropped(&read);
+    h.teardown().await;
+}
+
+/// A read of the steps of a workflow run reads the run, and then the steps with the leaf
+/// of the task ends. It meets the drop of its id range between the two: neither ends the
+/// other.
+#[tokio::test]
+async fn a_read_of_steps_that_meets_the_drop_at_the_workflow_leaves_does_not_deadlock_with_it() {
+    let h = signals_fixture().await;
+    let (run, range) = ended_workflow_run_to_drop(&h).await;
+
+    let class = Some(h.workflow_class_id);
+    let steps = read_workflow_steps(&h.pool, StatementLog::Off, run, class, None);
+    let read = beside_a_drop_at_its_workflow_leaves(&h, &range, steps).await;
+
+    assert!(
+        matches!(
+            read,
+            Ok(WorkflowStepsReadOutcome::Absent(
+                WorkflowAbsenceReason::RunDroppedByRetention
+            ))
+        ),
+        "got {read:?}"
+    );
     h.teardown().await;
 }
 

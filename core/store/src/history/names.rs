@@ -128,6 +128,10 @@ pub const ALL_FACT_TABLES: [FactTableSpec; 13] = [
     WORKFLOW_FACT_TABLES[6],
 ];
 
+/// The fact table whose leaf the drop of an id range takes first, in both families. A
+/// transaction that holds this leaf of a range holds off the drop before it takes any leaf.
+pub const FIRST_TABLE_OF_A_DROP: &str = ALL_FACT_TABLES[0].table_name;
+
 /// Returns the fact tables that carry partitions for a retention class of
 /// `family`.
 ///
