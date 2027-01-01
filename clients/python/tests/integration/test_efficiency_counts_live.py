@@ -7,8 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import builtins
-import contextvars
-from collections.abc import Callable
 from datetime import timedelta
 from types import ModuleType
 
