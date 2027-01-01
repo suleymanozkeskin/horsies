@@ -141,6 +141,12 @@ marked **Breaking** below.
   `Decimal` are made with fewer calls into Python. A decode of 100 KB took 18 to
   32 % less time in our measurement with three kinds of records. The values and the
   refusals do not change.
+- **Python: a batch send and `ctx.start_steps` do less work for each item.** The queue
+  label of the producer metrics of a batch send is one pass that reads the queue of the task
+  once: for 1,000 items it took 16 to 28 µs in place of 168 to 173 µs. `ctx.start_steps`
+  reads the run limit rule of its task once for the call, not once for each item: the encode
+  of 1,000 items took 4.2 to 4.3 ms in place of 4.3 to 4.6 ms (our measurement: the least of
+  7 runs, before and after in one job). The labels, the keys and the refusals do not change.
 - **Breaking: a refused server certificate has its own code**, the deployment code
   `DATABASE_SERVER_CERTIFICATE_REFUSED`, in the three clients. Before, an unknown authority
   or a wrong host name gave the passing fault `DATABASE_UNREACHABLE`: a worker tried again
