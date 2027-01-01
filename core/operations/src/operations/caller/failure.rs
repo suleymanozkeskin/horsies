@@ -31,6 +31,10 @@ use perennial_core_model::refusal::{
 /// The failure of a statement that the caller's driver failed with `sqlstate`. `detail`
 /// has the text of the driver. Every failure is a refusal of the call: the server or the
 /// driver made it, and no caller can rule it out.
+///
+/// A SQLSTATE comes before the text of the driver (`SQLSTATE XX000: ...`). The text has no
+/// bound: the server adds the whole SQL of a schema function as its CONTEXT, and the bound
+/// of the detail cuts the end of a long text, so a code after it would be lost.
 fn driver_failure(sqlstate: &SqlStateOf, detail: &str) -> Failure {
     let refused = |cause: CallerStatementCause, detail: &str| {
         Failure::refused(RefusalKind::CallerTransactionFailed { cause }, detail)
@@ -56,7 +60,7 @@ fn driver_failure(sqlstate: &SqlStateOf, detail: &str) -> Failure {
         SqlStateClassification::Unrecognized => CallerStatementCause::SqlstateNotClassified,
     };
     match code {
-        Some(code) => refused(cause, &format!("{detail} (SQLSTATE {code})")),
+        Some(code) => refused(cause, &format!("SQLSTATE {code}: {detail}")),
         None => refused(cause, detail),
     }
 }
@@ -231,6 +235,7 @@ impl RefusalOf for CallerTxError {
 mod tests {
     use super::*;
     use perennial_core_model::core::sql_state::SqlStateCode;
+    use perennial_core_model::refusal::{REFUSAL_DETAIL_MAXIMUM_BYTES, TRUNCATION_MARK};
 
     /// The cause and the detail of the refusal for a driver failure with `sqlstate`.
     fn refused_for(sqlstate: SqlStateOf) -> (CallerStatementCause, String) {
@@ -277,9 +282,34 @@ mod tests {
     fn a_sqlstate_that_perennial_does_not_classify_is_a_refusal_with_the_sqlstate() {
         for code in ["26000", "42P05", "0A000", "54001"] {
             let sqlstate = SqlStateOf::Database(SqlStateCode::parse(code).expect("a code"));
-            let detail = format!("the text of the driver (SQLSTATE {code})");
+            let detail = format!("SQLSTATE {code}: the text of the driver");
             let expected = (CallerStatementCause::SqlstateNotClassified, detail);
             assert_eq!(refused_for(sqlstate), expected);
+        }
+    }
+
+    /// `XX000` to `XX002`: a failure of the server inside a schema function, whose text holds
+    /// the whole SQL of the function as its CONTEXT. `26000`: a code that Perennial does
+    /// not classify.
+    #[test]
+    fn the_sqlstate_stays_in_a_detail_whose_driver_text_passes_the_bound() {
+        let long_text = "c".repeat(REFUSAL_DETAIL_MAXIMUM_BYTES * 2);
+        for code in ["XX000", "XX001", "XX002", "26000"] {
+            let sqlstate = SqlStateOf::Database(SqlStateCode::parse(code).expect("a code"));
+            let Failure::Refused { detail, .. } = driver_failure(&sqlstate, &long_text) else {
+                panic!("a driver failure is a refusal");
+            };
+            let detail = detail.as_str();
+            assert!(
+                detail.starts_with(&format!("SQLSTATE {code}: cc")),
+                "{code}: {}",
+                &detail[..40]
+            );
+            assert!(
+                detail.ends_with(TRUNCATION_MARK),
+                "{code}: the detail is cut"
+            );
+            assert_eq!(detail.len(), REFUSAL_DETAIL_MAXIMUM_BYTES, "{code}");
         }
     }
 

@@ -551,6 +551,11 @@ marked **Breaking** below.
   first start of a process was refused. A later one was stored, and the TypeScript client
   could not read its answer. This holds also for the run deadline that the version of the
   workflow adds to a late due time.
+- **The detail of a failed statement in a caller's transaction starts with its
+  SQLSTATE** (`SQLSTATE XX000: <the text of the driver>`). Before, the SQLSTATE came
+  at the end, and a long text of the driver (the whole SQL of a schema function as its
+  CONTEXT) passed the bound of the detail and cut it off. This holds for the Python,
+  TypeScript and Rust clients.
 - **Rust: a panic in the `Serialize` of a returned value ends the run
   `RESULT_ENCODE_RAISED`**, as a raise in the encode of a Python or TypeScript task does,
   with the same detail form (`the encode of the returned value raised <text>`). Before, the

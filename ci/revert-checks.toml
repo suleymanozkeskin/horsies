@@ -4266,3 +4266,16 @@ replace = "             AND $28::timestamptz IS NOT NULL "
 command = 'cargo test -p perennial-core-durable --lib -- durable::workflow_state_tests::start_statement_one_statement_inside::a_start_with_a_time_that_not_every_client_reads_is_refused_on_both_ways --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "the-sqlstate-comes-before-the-text-of-the-driver"
+file = "core/operations/src/operations/caller/failure.rs"
+find = '''
+        Some(code) => refused(cause, &format!("SQLSTATE {code}: {detail}")),
+'''
+replace = '''
+        Some(code) => refused(cause, &format!("{detail} (SQLSTATE {code})")),
+'''
+command = 'cargo test -p perennial-core-operations --lib -- operations::caller::failure::tests::the_sqlstate_stays_in_a_detail_whose_driver_text_passes_the_bound --exact'
+expect = "fail"
+timeout_minutes = 45
