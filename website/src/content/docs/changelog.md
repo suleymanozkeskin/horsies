@@ -584,6 +584,13 @@ marked **Breaking** below.
 - **TypeScript: a refused `ctx.signal` records no step.** A call with no run recorded its
   request id first and was refused after it. The run was quarantined, and after an unblock
   the corrected code met that step and was quarantined again with `JOURNAL_MISMATCH`.
+- **A lock that a deferred constraint does not get is an error of its database step.** The
+  case: the body sets a `lock_timeout` of its own with `SET LOCAL` and writes a row with a
+  deferred foreign key, while another session holds the row that the key names. Perennial
+  checks the constraint after the body. The refused lock counted as the time limit of the
+  wake-up, so the seat was held until that limit, or as `TASK_TIMEOUT` in a step with a
+  timeout of its own. The step now ends its attempt with the error, and its retry policy
+  decides. 0.9.0 has this fault.
 - **A start with a time that not every client can read is refused each time.** The latest
   time that the three clients read is in the year 2255. A later due time or a later deadline
   gives `NotStarted(InvalidCall)` with the code `DUE_TIME_OVER_MAXIMUM`. In 0.9.0 only the
