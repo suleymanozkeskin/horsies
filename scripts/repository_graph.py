@@ -116,6 +116,9 @@ class Graph:
     """Who owns a file, what a node uses, and which targets a changed file can turn red."""
 
     def __init__(self, root: Path, packages: Iterable[Package], declared: Mapping[str, Any]) -> None:
+        missing = {'every_package_uses', 'parts', 'packages', 'targets'} - declared.keys()
+        if missing:
+            raise GraphRefused(f'{DECLARED.name} has no {", ".join(sorted(missing))}: it has another form')
         self.root = root.resolve()
         self.packages = {package.name: package for package in packages}
         self.parts: Mapping[str, Mapping[str, Any]] = declared['parts']

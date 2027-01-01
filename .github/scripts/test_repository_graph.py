@@ -210,6 +210,15 @@ def test_a_rule_that_names_a_crate_that_is_gone_is_refused(trees: Trees) -> None
         chosen_between(trees, BASE, after)
 
 
+@pytest.mark.parametrize('rules', ['parts = {}\n', RULES.replace('["upper"]', '["a crate that is gone"]')])
+def test_a_base_whose_rules_cannot_be_read_gives_the_graph_of_the_head_and_each_removed_file_everything(trees: Trees, rules: str) -> None:
+    before = {**BASE, 'pages/two.md': 'two', 'scripts/repository_graph.toml': rules}
+    changed = chosen_between(trees, before, {**BASE, 'pages/two.md': 'another', 'scripts/repository_graph.toml': RULES})
+    assert set(changed.targets) == {'the pages', 'the workspace'}
+    removed = chosen_between(trees, before, {**BASE, 'scripts/repository_graph.toml': RULES})
+    assert removed.start_everything == ('pages/two.md',)
+
+
 def test_a_new_generator_with_no_target_is_named() -> None:
     assert GRAPH.faults([], ['a new generator'])[-1].startswith('a new generator: a generator with no target.')
 
