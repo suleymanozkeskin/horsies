@@ -586,6 +586,31 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "python-database-step-integer-outside-64-bits-is-refused"
+file = "clients/python/perennial/core/caller_tx.py"
+find = '''        if not INT64_MINIMUM <= val <= INT64_MAXIMUM:
+            raise _refused_statement(
+                f'an integer parameter has {val.bit_length()} bits; a parameter of a database step is a 64-bit integer',
+                StatementRefusalCode.PARAMETER_REFUSED,
+            )
+'''
+replace = ''''''
+command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && .venv/bin/pytest -q -p no:cacheprovider tests/unit/test_python_fixes_2.py::test_a_database_step_integer_outside_64_bits_is_a_parameter_refusal' '''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-database-step-json-too-deep-is-refused"
+file = "clients/python/perennial/core/caller_tx.py"
+find = '''        except (TypeError, ValueError, RecursionError) as err:
+'''
+replace = '''        except (TypeError, ValueError) as err:
+'''
+command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && .venv/bin/pytest -q -p no:cacheprovider tests/unit/test_python_fixes_2.py::test_a_database_step_json_parameter_nested_past_the_recursion_limit_is_a_parameter_refusal' '''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "the-input-read-is-held-prepared-for-its-leaf"
 file = "core/store/src/broker/claims.rs"
 find = '''    read_leaf_on(

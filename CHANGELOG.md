@@ -557,6 +557,11 @@ marked **Breaking** below.
   compile.
 
 ### Fixed
+- **Python: a database step parameter that a statement cannot hold is the documented refusal.**
+  An integer outside 64 bits, or a JSON value nested deeper than `json.dumps` can walk, gives
+  `DatabaseStatementFailed` with `StatementRefusedByEngine(PARAMETER_REFUSED)`. Before, the
+  body got an `OverflowError` of the native module or a `RecursionError`, which a handler of
+  `DatabaseStatementFailed` does not catch.
 - **Python: a closed event loop leaves the memory also when a call on it had no answer.** The
   future of a call holds its loop. The close of the loop now drops the futures that have no
   answer, and a read ends with its future. Before, one call that nobody awaited kept the

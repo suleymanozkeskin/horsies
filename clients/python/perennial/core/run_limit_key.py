@@ -23,8 +23,10 @@ if TYPE_CHECKING:
     from perennial._definitions import KeyedRunLimit
     from perennial.core.codec_failures import EncodeFailure
 
-_KEY_INTEGER_MINIMUM: Final[int] = -(2**63)
-_KEY_INTEGER_MAXIMUM: Final[int] = 2**63 - 1
+# The range of a signed 64-bit integer: the PostgreSQL `bigint` and the `i64` of the core. A run limit key and a parameter
+# of a database step hold an integer of this range.
+INT64_MINIMUM: Final[int] = -(2**63)
+INT64_MAXIMUM: Final[int] = 2**63 - 1
 
 
 # SAFETY: `input_val` is the caller's input of any type; `top_level_field` and `encode_value` read it as the encoder of an input does.
@@ -40,7 +42,7 @@ def limit_key_json(run_limit: KeyedRunLimit, input_val: object, subject: str) ->
     if isinstance(key, str):
         return encode_value(key)
     if type(key) is int:
-        if _KEY_INTEGER_MINIMUM <= key <= _KEY_INTEGER_MAXIMUM:
+        if INT64_MINIMUM <= key <= INT64_MAXIMUM:
             return encode_value(key)
         return Err(KeyKindNotCanonical('an integer outside the signed 64-bit range'))
     return Err(KeyKindNotCanonical(type(key).__name__))
