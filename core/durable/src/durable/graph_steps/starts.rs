@@ -33,6 +33,7 @@ use super::root_dispatch::{
 use super::run_steps::{CHILD_STEP, STEP_SUCCEEDED, TASK_STEP};
 use super::slice::{SliceContext, SliceState, RUN_ACTIVE};
 use super::{DispatchStepResult, StaticInput, StepRow};
+use crate::durable::value_batches::{bytes_parameter, STATEMENT_VALUES_BYTES_MAXIMUM};
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{ParameterType, Transaction, WorkDeadline};
 use perennial_core_store::broker::contract_breach::ContractBreach;
@@ -176,18 +177,21 @@ pub(super) async fn start_ready_nodes_in(
         return Ok(LeafAnswer::Answered(()));
     }
     let sources = ended_sources_of(ctx.start.shape, &state.steps.rows, &nodes);
-    let read = Box::pin(state.outcomes.read_in(tx, &ctx.start, &sources));
+    let read = Box::pin(state.outcomes.read_what_fits_in(tx, &ctx.start, &sources));
     let LeafAnswer::Answered(()) = read.await? else {
         return Ok(LeafAnswer::LeafGone);
     };
-    Box::pin(read_static_inputs_in(tx, ctx, state, &nodes)).await?;
-    for step_seq in nodes {
+    for (place, step_seq) in nodes.iter().copied().enumerate() {
         if !phase.starts_one_more() {
             break;
         }
+        Box::pin(read_static_input_in(tx, ctx, state, &nodes[place..])).await?;
         match Box::pin(start_node_in(tx, ctx, state, step_seq)).await? {
             LeafAnswer::Answered(start) => phase.note(step_seq, start),
             LeafAnswer::LeafGone => return Ok(LeafAnswer::LeafGone),
+        }
+        if let Some(step) = state.steps.rows.get_mut(&step_seq) {
+            step.static_input.let_copy_go();
         }
     }
     let arrived = Box::pin(arrive_pending_roots_in(
@@ -232,47 +236,57 @@ fn ended_sources_of(
         .collect()
 }
 
-/// Reads the static inputs of the task and child nodes of `nodes` into their step
-/// rows, in one statement. A build holds them already and reads nothing.
+/// Reads the static input of the first of `nodes` into its step row, when it is a task or a
+/// child node and the input is not in memory. The same statement reads those of the nodes
+/// after it, as long as all have at most [`STATEMENT_VALUES_BYTES_MAXIMUM`] together.
+/// `nodes` are in the order of the steps. A build holds them already and reads nothing.
 ///
 /// Errors: the statement failed, or a row does not decode.
-async fn read_static_inputs_in(
+async fn read_static_input_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
     nodes: &[i32],
 ) -> Result<(), BrokerError> {
-    let not_read = |step: &StepRow| {
-        matches!(step.kind, TASK_STEP | CHILD_STEP) && step.static_input == StaticInput::NotRead
+    let not_read = |step_seq: &i32| {
+        state.steps.row(*step_seq).is_some_and(|step| {
+            matches!(step.kind, TASK_STEP | CHILD_STEP) && step.static_input == StaticInput::NotRead
+        })
     };
-    let missing: Vec<i32> = nodes
-        .iter()
-        .copied()
-        .filter(|step_seq| state.steps.row(*step_seq).is_some_and(not_read))
-        .collect();
-    if missing.is_empty() {
+    if !nodes.first().is_some_and(not_read) {
         return Ok(());
     }
+    let missing: Vec<i32> = nodes.iter().copied().filter(not_read).collect();
     let sql = format!(
-        "SELECT step_seq, static_input \
-         FROM perennial.{} \
-         WHERE workflow_run_id = $1 AND retention_class_id = $2 \
-           AND step_seq = ANY($3::int4[])",
+        "SELECT i.step_seq, i.is_here, CASE WHEN i.is_here THEN i.static_input END AS static_input \
+         FROM (SELECT step_seq, static_input, \
+                      row_number() OVER by_step = 1 \
+                      OR coalesce(sum(octet_length(static_input)) OVER by_step, 0) <= $4 AS is_here \
+               FROM perennial.{} \
+               WHERE workflow_run_id = $1 AND retention_class_id = $2 \
+                 AND step_seq = ANY($3::int4[]) \
+               WINDOW by_step AS (ORDER BY step_seq)) i",
         ctx.leaves.steps
     );
     let types = [
         ParameterType::Uuid,
         ParameterType::Int2,
         ParameterType::Int4Array,
+        ParameterType::Int8,
     ];
-    let run = ctx.run();
+    let (run, most_bytes) = (ctx.run(), bytes_parameter(STATEMENT_VALUES_BYTES_MAXIMUM));
     let rows = query_unnamed_in(
         tx,
         ctx.start.log,
         READ_STATIC_INPUTS,
         &sql,
         &types,
-        &[&run.workflow_run_id, &run.retention_class_id, &missing],
+        &[
+            &run.workflow_run_id,
+            &run.retention_class_id,
+            &missing,
+            &most_bytes,
+        ],
         ctx.start.deadline,
     )
     .await?;
@@ -284,12 +298,16 @@ async fn read_static_inputs_in(
                 cause,
             }
         };
+        let is_here: bool = row.try_get("is_here").map_err(column_error("is_here"))?;
+        if !is_here {
+            continue;
+        }
         let step_seq: i32 = row.try_get("step_seq").map_err(column_error("step_seq"))?;
         let input: Option<Vec<u8>> = row
             .try_get("static_input")
             .map_err(column_error("static_input"))?;
         if let Some(step) = state.steps.rows.get_mut(&step_seq) {
-            step.static_input = StaticInput::Held(input);
+            step.static_input = StaticInput::Read(input);
         }
     }
     Ok(())

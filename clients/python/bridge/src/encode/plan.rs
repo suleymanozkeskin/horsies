@@ -159,6 +159,8 @@ impl CodecHelpers {
             attr_is_finite: intern("is_finite"),
             attr_model_fields: intern("model_fields"),
             attr_model_extra: intern("model_extra"),
+            // SAFETY: the type `object` lives for the whole process; the slot is only kept as a
+            // number to compare.
             obj_tp_getattro: unsafe {
                 ffi::PyType_GetSlot(py.get_type::<PyAny>().as_type_ptr(), ffi::Py_tp_getattro)
                     as usize

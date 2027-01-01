@@ -928,9 +928,10 @@ fn kernel_support(
 /// Open a pidfd of this process and close it again.
 #[cfg(target_os = "linux")]
 fn open_own_pidfd() -> io::Result<()> {
+    let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits pid_t");
     // SAFETY: pidfd_open of this process's own pid; it returns a new
     // descriptor or -1 and touches no memory of this process.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0) };
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, own, 0) };
     match RawFd::try_from(fd) {
         Ok(fd) if fd >= 0 => {
             // SAFETY: the kernel returned a new descriptor that nothing else

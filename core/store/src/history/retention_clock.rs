@@ -12,8 +12,14 @@
 //!
 //! Why no record goes early: of all steps ahead after the end of a record, take the last moment at which the clock showed
 //! the cutoff or an earlier time. Every step ahead after it ended above the cutoff, so its gap is subtracted. The time
-//! from that moment to now, without the gaps, is the whole period at least, and the record is as old or older. Only a
-//! step ahead of at most [`RETENTION_CLOCK_TRUSTED_SECS`] is no gap and can make a record go early by its length.
+//! from that moment to now, without the gaps, is the whole period at least, and the record is as old or older.
+//!
+//! Two cases are outside that reason, because no pass sees them:
+//!
+//! - A step ahead of at most [`RETENTION_CLOCK_TRUSTED_SECS`] is no gap. A record can go early by its length.
+//! - A clock that goes back and ahead again between two passes shows the passes no step. A run that ends in between
+//!   has the end time of the clock that was back, or of its begin when that is later. It can go early by the length of
+//!   the step, or by its running time when that is shorter.
 
 #![deny(
     clippy::too_many_lines,

@@ -109,8 +109,7 @@ fn boot_and_stop(init: InitFrame) -> (ChildHostExit, ChildFrame) {
             .write_all(&bytes.to_bytes())
             .expect("the parent side writes");
     }
-    // SAFETY: getppid takes no argument.
-    let parent_pid = u32::try_from(unsafe { libc::getppid() }).expect("a parent pid");
+    let parent_pid = std::os::unix::process::parent_id();
     // SAFETY: `into_raw_fd` gives the host the only owner of the child end of
     // the pair.
     let exit = unsafe {
