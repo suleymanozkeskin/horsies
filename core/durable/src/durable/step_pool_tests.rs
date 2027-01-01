@@ -41,8 +41,10 @@ use crate::host::{
 use perennial_core_db::db::{CheckoutClass, CorePool, PooledConnection};
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::declarations::AppCodec;
+use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateOf};
 use perennial_core_model::core::TaskRegistry;
 use perennial_core_model::refusal::RegisteredName;
+use perennial_core_operations::operations::caller::runner::CallerTxError;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::pools::handle_for_test_url;
@@ -505,4 +507,75 @@ async fn a_call_that_waits_for_the_run_row_is_a_database_call() {
 
     assert!(seen.is_database_call_phase(), "{seen:?}");
     assert!(ended.is_ok(), "{ended:?}");
+}
+
+/// The phase that a wake-up keeps as the one of its limit, after a database step whose body
+/// lets `passes` of [`WAKE_UP_LIMIT`] pass and then gives `end`. The tracker sees its limit
+/// a day later, so only the step can say that the limit stopped its SQL. The step says to
+/// its caller that the wake-up stopped it.
+async fn phase_of_the_limit_after_a_step(
+    passes: Duration,
+    end: fn() -> Result<Vec<u8>, DatabaseStepBodyError>,
+) -> WakeUpPhase {
+    let fx = DurableFixture::new().await;
+    create_ledger(&fx).await;
+    let _run = fx.start_parent(b"{}").await;
+    let target = database_target(&fx);
+    let a_day_later = tokio::time::Instant::now() + Duration::from_secs(86_400);
+    let code = WakeUpPhase::ReplayOrUserCode;
+    let phase = WakeUpPhaseTracker::with_limit(code, a_day_later.into_std());
+    let options = DurableRunOptions {
+        wake_up_time_limit: WAKE_UP_LIMIT,
+        ..options_with(&fx, &phase)
+    };
+    let ended = turn_with(&fx, options, move |ctx| {
+        Box::pin(async move {
+            let (input, config) = (b"{}".to_vec(), DatabaseStepConfig::default());
+            let _step = ctx
+                .database_step(&target, "work.db", input, config, &[], |_db_tx| {
+                    Box::pin(async move {
+                        pass_time(passes).await;
+                        end()
+                    })
+                })
+                .await?;
+            Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+        })
+    })
+    .await
+    .expect("the end of the wake-up is written");
+    assert!(
+        matches!(ended.outcome, DurableTurnOutcome::WakeUpTimeLimit { .. }),
+        "{ended:?}"
+    );
+    assert_eq!(phase.current(), code);
+    phase.at_the_time_limit()
+}
+
+/// The limit of the wake-up stops a database step a moment before it passes: the budget of
+/// the step is rounded down. A host that wakes after the step reads that its SQL held the
+/// wake-up at the limit.
+#[tokio::test]
+async fn a_database_step_that_the_limit_stops_early_is_the_phase_of_the_limit() {
+    let late = || Ok(b"\"late\"".to_vec());
+    let kept = phase_of_the_limit_after_a_step(WAKE_UP_LIMIT, late).await;
+    assert_eq!(kept, WakeUpPhase::DatabaseStepUserSql);
+}
+
+/// The SQL of the app set a `lock_timeout` of its own, and the lock did not come. The step
+/// ends as stopped by its wake-up, and the wake-up has nearly all of its time left: the
+/// limit can still pass in any other phase.
+#[tokio::test]
+async fn a_database_step_that_its_own_lock_timeout_stops_is_not_the_phase_of_the_limit() {
+    let refused = || {
+        let state = SqlStateCode::parse("55P03").expect("a SQLSTATE");
+        Err(DatabaseStepBodyError::CallerStatement(
+            CallerTxError::Driver {
+                sqlstate: SqlStateOf::Database(state),
+                message: "the lock did not come".to_owned(),
+            },
+        ))
+    };
+    let kept = phase_of_the_limit_after_a_step(Duration::ZERO, refused).await;
+    assert_eq!(kept, WakeUpPhase::ReplayOrUserCode);
 }

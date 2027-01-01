@@ -116,7 +116,8 @@ def test_a_red_native_test_does_not_hide_the_jobs_that_need_only_the_addon() -> 
 
 def test_a_fast_rehearsal_has_its_jobs_and_the_jobs_that_they_need() -> None:
     fast = {name for name, job in FULL_SUITE['jobs'].items() if 'if' not in job}
-    assert fast == {'wheel', 'tests', 'count-tests', 'python-scenarios', 'typescript-addon', 'typescript-live'}
+    # rust-serverless-tests: no other fast job runs the tests inside the crate of the Python bridge.
+    assert fast == {'wheel', 'tests', 'count-tests', 'python-scenarios', 'rust-serverless-tests', 'typescript-addon', 'typescript-live'}
     for name, job in FULL_SUITE['jobs'].items():
         assert job.get('if', '${{ !inputs.fast }}') == '${{ !inputs.fast }}', name
         needs = job.get('needs', [])

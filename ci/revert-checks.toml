@@ -4375,6 +4375,42 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "a-phase-before-the-limit-is-not-kept"
+file = "core/durable/src/host/running_body/wake_up_host.rs"
+find = "            TurnLimit::At(limit) => now_of_the_timers() >= limit,"
+replace = "            TurnLimit::At(limit) => now_of_the_timers() + Duration::from_millis(1) >= limit,"
+command = 'cargo test -p perennial-core-durable --lib -- host::running_body::wake_up_host::tests::a_tracker_keeps_the_phase_that_its_turn_leaves_at_the_limit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-turn-reads-the-clock-of-the-timers"
+file = "core/durable/src/host/running_body/wake_up_host/turn.rs"
+find = "        let started = now_of_the_timers();"
+replace = "        let started = Instant::now();"
+command = 'cargo test -p perennial-core-durable --lib -- host::running_body::wake_up_host::tests::a_turn_reads_its_limit_on_the_clock_of_the_timers --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-database-step-says-that-the-limit-stopped-it"
+file = "core/durable/src/durable/database_step.rs"
+find = "        call.phase\n            .stopped_by_the_limit(WakeUpPhase::DatabaseStepUserSql);"
+replace = ""
+command = 'cargo test -p perennial-core-durable --lib -- durable::step_pool_tests::a_database_step_that_the_limit_stops_early_is_the_phase_of_the_limit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-early-time-bound-of-the-app-is-not-the-limit"
+file = "core/durable/src/durable/database_step.rs"
+find = "    if matches!(end, BodyEnd::StoppedByWakeUp) && budget_is_spent(call) {"
+replace = "    if matches!(end, BodyEnd::StoppedByWakeUp) {"
+command = 'cargo test -p perennial-core-durable --lib -- durable::step_pool_tests::a_database_step_that_its_own_lock_timeout_stops_is_not_the_phase_of_the_limit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "a-broken-child-marker-ends-the-child-with-bad-arguments"
 file = "clients/typescript/perennial/src/tools/bin.ts"
 find = '''  if (childMode.mode === "BAD_ARGUMENTS") {'''
