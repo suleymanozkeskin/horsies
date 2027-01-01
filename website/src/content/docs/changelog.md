@@ -601,8 +601,8 @@ marked **Breaking** below.
   x86_64 processor before. The core takes `sha2` 0.11, which looks for them when a program
   runs. No digest changes. A program of the Rust client has five to seven fewer packages to
   compile.
-- **Breaking: Python: `app.serve()` in a child process no longer raises an error into your
-  program.** A child runs your program again up to `app.serve()`. When the child cannot start its
+- **Breaking: Python: a child process that cannot start its work ends inside `app.serve()`, and
+  raises no error into your program.** A child runs your program again up to `app.serve()`. When the child cannot start its
   work there, for example because the system gives it no thread, the process now ends at once with
   its exit code, and the worker logs the cause. Before, the error came back into the program of the
   child. So an `except` or a `finally` around `app.serve()` does not run in such a child. A child
