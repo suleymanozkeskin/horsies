@@ -1,11 +1,11 @@
 // The options of a send or a start that the wire cannot carry: a count that is no whole number, and a time that is not
 // a safe number of microseconds. The core refuses the bounds of a count and of a time; these cases never reach it.
 
-import { firstRefusedArgument } from "./call_arguments.ts";
+import { countOutOfRange } from "./call_arguments.ts";
 import { itemKeys, unknownOption } from "./option_keys.ts";
 import type { RetentionInternal } from "./definitions.ts";
 import type { Duration, Once, Retention, StartBy } from "./types.ts";
-import { firstTextNotUtf8, onceKeyText } from "./text_utf8.ts";
+import { onceKeyText, textNotUtf8 } from "./text_utf8.ts";
 import { isTime, timeToMicros } from "./value_kinds.ts";
 import type { Instant } from "./value_kinds.ts";
 
@@ -43,7 +43,7 @@ export function firstSendOptionRefusal(
 
   // SAFETY: a retention is made by `Retention`, which builds a `RetentionInternal`.
   const retention = options.retention as unknown as RetentionInternal | undefined;
-  const count = firstRefusedArgument({ counts: { priority: options.priority, retention: retention?._days } });
+  const count = countOutOfRange("priority", options.priority) ?? countOutOfRange("retention", retention?._days);
 
   if (count !== undefined) {
     return { code: "COUNT_OUT_OF_RANGE", field: count.field, message: count.message };
@@ -61,7 +61,7 @@ export function firstItemRefusal(
   item: CheckedOptions & { readonly key?: Once | undefined },
   known: Readonly<Record<string, true>>,
 ): SendOptionRefusal | { readonly code: "TEXT_NOT_UTF8"; readonly field: string; readonly message: string } | undefined {
-  const notUtf8 = firstTextNotUtf8({ key: onceKeyText(item.key) });
+  const notUtf8 = textNotUtf8("key", onceKeyText(item.key));
 
   return notUtf8 !== undefined ? { code: "TEXT_NOT_UTF8", ...notUtf8 } : firstSendOptionRefusal(item, itemKeys(known));
 }

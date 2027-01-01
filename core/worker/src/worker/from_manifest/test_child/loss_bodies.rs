@@ -185,16 +185,15 @@ fn flag_of(input: &[u8], key: &str) -> Option<PathBuf> {
 struct TimeoutOnce;
 
 impl AsyncTaskFn for TimeoutOnce {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let output = args.to_vec();
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
-            let flag = flag_of(&output, "timeout_flag");
+            let flag = flag_of(&args, "timeout_flag");
             if let Some(flag) = flag {
                 if std::fs::remove_file(&flag).is_ok() {
-                    tokio::time::sleep(pause_of(&output)).await;
+                    tokio::time::sleep(pause_of(&args)).await;
                 }
             }
-            RawTaskResult::Ok(ResultBlocks::from_vec(output))
+            RawTaskResult::Ok(ResultBlocks::from_vec(args))
         })
     }
 }
@@ -203,16 +202,15 @@ impl AsyncTaskFn for TimeoutOnce {
 struct ShowsItsStop;
 
 impl AsyncTaskFn for ShowsItsStop {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let input = args.to_vec();
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
-            let waits = input_value(&input).get("waits").and_then(Value::as_bool);
+            let waits = input_value(&args).get("waits").and_then(Value::as_bool);
             if waits == Some(true) {
                 let signal = run_cancel_signal().expect("the body runs in a run");
                 signal.cancelled().await;
             }
             let state = run_cancel_state();
-            let seen_file = flag_of(&input, "seen_file").expect("the input names a file");
+            let seen_file = flag_of(&args, "seen_file").expect("the input names a file");
             let mut seen = OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -222,7 +220,7 @@ impl AsyncTaskFn for ShowsItsStop {
             match state {
                 RunCancelState::Requested { .. } => RawTaskResult::StopRequested,
                 RunCancelState::NotRequested | RunCancelState::NotInARun => {
-                    RawTaskResult::Ok(ResultBlocks::from_vec(input))
+                    RawTaskResult::Ok(ResultBlocks::from_vec(args))
                 }
             }
         })
@@ -328,9 +326,9 @@ fn blocking_step_flow() -> Arc<dyn DurableBody> {
 struct StuckOnce;
 
 impl BlockingTaskFn for StuckOnce {
-    fn execute(&self, args: &[u8]) -> RawTaskResult {
-        hold_the_thread_once(args);
-        RawTaskResult::Ok(ResultBlocks::from_vec(args.to_vec()))
+    fn execute(&self, args: Vec<u8>) -> RawTaskResult {
+        hold_the_thread_once(&args);
+        RawTaskResult::Ok(ResultBlocks::from_vec(args))
     }
 }
 
@@ -338,8 +336,8 @@ impl BlockingTaskFn for StuckOnce {
 struct Blocking;
 
 impl BlockingTaskFn for Blocking {
-    fn execute(&self, args: &[u8]) -> RawTaskResult {
-        std::thread::sleep(pause_of(args));
-        RawTaskResult::Ok(ResultBlocks::from_vec(args.to_vec()))
+    fn execute(&self, args: Vec<u8>) -> RawTaskResult {
+        std::thread::sleep(pause_of(&args));
+        RawTaskResult::Ok(ResultBlocks::from_vec(args))
     }
 }

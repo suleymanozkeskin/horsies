@@ -566,8 +566,7 @@ export function scalarTextWithin(scalar: null | boolean | number | bigint | stri
   }
 }
 
-/** `writeJsonText` in pieces, but `undefined` as soon as the text is longer than `maximum` UTF-8 bytes, before its parts are
- * joined. The join of the parts is one piece. */
+/** `writeJsonText` in pieces, but `undefined` as soon as the text is longer than `maximum` UTF-8 bytes. */
 export function* writeJsonTextInPieces(value: WireValue, maximum: number, work: WalkWork): Pieces<string | undefined> {
   if (value === null || typeof value !== "object") {
     const text = scalarTextWithin(value, maximum);
@@ -575,18 +574,21 @@ export function* writeJsonTextInPieces(value: WireValue, maximum: number, work: 
     return text === undefined || utf8Length(text) > maximum ? undefined : text;
   }
 
-  const parts: string[] = [];
+  let written = Array.isArray(value) ? "[" : "{";
   const stack: WriteFrame[] = [frameOf(value)];
-
-  parts.push(Array.isArray(value) ? "[" : "{");
   let length = 1;
 
   /** Adds `part`; `false` when the text is then longer than `maximum`. */
   const add = (part: string): boolean => {
-    parts.push(part);
     length += utf8Length(part);
 
-    return length <= maximum;
+    if (length > maximum) {
+      return false;
+    }
+
+    written += part;
+
+    return true;
   };
 
   while (stack.length > 0) {
@@ -654,5 +656,5 @@ export function* writeJsonTextInPieces(value: WireValue, maximum: number, work: 
     stack.push(frameOf(member));
   }
 
-  return parts.join("");
+  return written;
 }

@@ -6,7 +6,7 @@
 //! discriminant literal property) plus a union `type` alias. Every generated
 //! name is derived from its root prefix and field path, so names are unique.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use perennial_core::operations::wire::shape::{Presence, WireField, WireType, WireVariant};
 
@@ -28,10 +28,14 @@ pub enum Direction {
 pub struct ShapeEmitter {
     /// Emitted type declarations (`export interface ...`, `export type ...`).
     pub type_sections: Vec<String>,
+    /// Emitted module-level hoisted `ReadonlySet` constants for wire choice checks.
+    pub choice_sections: Vec<String>,
     /// Emitted private encoder and decoder helper functions.
     pub helper_sections: Vec<String>,
     /// Set of declared type names to guarantee uniqueness.
     declared: BTreeSet<String>,
+    /// Deduplicated choice literal lists mapped to their hoisted constant name.
+    choice_sets: BTreeMap<Vec<String>, String>,
     /// Whether any decoder helper throws `WireDecodeError` directly.
     pub uses_decode_error: bool,
 }
@@ -40,6 +44,24 @@ impl ShapeEmitter {
     /// Create an empty emitter.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Register a hoisted `ReadonlySet` constant for `texts` and return its identifier.
+    pub fn choice_set_const(&mut self, texts: &[&str]) -> String {
+        let key: Vec<String> = texts.iter().map(|t| (*t).to_owned()).collect();
+        if let Some(existing) = self.choice_sets.get(&key) {
+            return existing.clone();
+        }
+        let name = format!("CHOICE_SET_{}", self.choice_sets.len());
+        let literals: Vec<String> = texts.iter().map(|t| string_literal(t)).collect();
+        let union_ty = literals.join(" | ");
+        let decl = format!(
+            "const {name}: ReadonlySet<{union_ty}> = new Set<{union_ty}>([{}]);",
+            literals.join(", "),
+        );
+        self.choice_sections.push(decl);
+        let _inserted = self.choice_sets.insert(key, name.clone());
+        name
     }
 
     /// Emit all types and helpers for `ty` under `root_name`, returning the
@@ -263,7 +285,8 @@ impl ShapeEmitter {
             match field.presence {
                 Presence::Required => {
                     self.uses_decode_error = true;
-                    let dec_call = decode_expr(&raw_local, &child_prefix, &field.ty, &path_lit, 0);
+                    let dec_call =
+                        self.decode_expr(&raw_local, &child_prefix, &field.ty, &path_lit, 0);
                     out.push_str(&format!(
                         "\n  if (!Object.hasOwn(obj, {wire_key})) {{\n\
                          \x20   throw new WireDecodeError({});\n\
@@ -275,7 +298,8 @@ impl ShapeEmitter {
                 }
                 Presence::Optional => {
                     let inner_ty = unwrap_optional(&field.ty);
-                    let dec_call = decode_expr(&raw_local, &child_prefix, inner_ty, &path_lit, 0);
+                    let dec_call =
+                        self.decode_expr(&raw_local, &child_prefix, inner_ty, &path_lit, 0);
                     out.push_str(&format!(
                         "  const {raw_local} = obj[{wire_key}];\n\
                          \x20 const {out_local} = {raw_local} === undefined || {raw_local} === null ? null : {dec_call};\n"
@@ -354,6 +378,57 @@ impl ShapeEmitter {
         ));
         self.helper_sections.push(out);
     }
+
+    /// Build a decoder expression for any `WireType`, hoisting choice sets to module-level `ReadonlySet` constants.
+    pub fn decode_expr(
+        &mut self,
+        var: &str,
+        prefix: &str,
+        ty: &WireType,
+        path_lit: &str,
+        depth: usize,
+    ) -> String {
+        match ty {
+            WireType::Bool => format!("dec.expectBool({var}, {path_lit})"),
+            WireType::Text { .. } => format!("dec.expectStr({var}, {path_lit})"),
+            WireType::Integer { .. } => format!("dec.expectInt({var}, {path_lit})"),
+            WireType::DecimalText { .. } => format!("dec.expectDecimalBigInt({var}, {path_lit})"),
+            WireType::Uuid => format!("dec.expectUuid({var}, {path_lit})"),
+            WireType::EpochMicros => format!("dec.expectEpochMicros({var}, {path_lit})"),
+            WireType::Micros { .. } => format!("dec.expectMicros({var}, {path_lit})"),
+            WireType::Slot { .. } => format!("dec.expectSlot({var}, {path_lit})"),
+            WireType::Document { .. } => format!("dec.expectJson({var}, {path_lit})"),
+            WireType::Choice(texts) => {
+                let set_name = self.choice_set_const(texts);
+                format!("dec.expectChoice({var}, {set_name}, {path_lit})")
+            }
+            WireType::List { item, .. } => {
+                let item_var = format!("item{depth}");
+                let item_expr = self.decode_expr(
+                    &item_var,
+                    &format!("{prefix}Item"),
+                    item,
+                    path_lit,
+                    depth + 1,
+                );
+                format!("dec.expectArray({var}, {path_lit}).map(({item_var}) => {item_expr})")
+            }
+            WireType::Map { value, .. } => {
+                let mk = format!("mk{depth}");
+                let mv = format!("mv{depth}");
+                let val_expr =
+                    self.decode_expr(&mv, &format!("{prefix}Value"), value, path_lit, depth + 1);
+                format!(
+                    "Object.fromEntries(Object.entries(dec.expectObject({var}, {path_lit})).map(([{mk}, {mv}]) => [{mk}, {val_expr}]))"
+                )
+            }
+            WireType::Optional(inner) => {
+                let inner_expr = self.decode_expr(var, prefix, inner, path_lit, depth);
+                format!("({var} === null || {var} === undefined ? null : {inner_expr})")
+            }
+            WireType::Record(_) | WireType::Tagged { .. } => format!("dec{prefix}({var}, dec)"),
+        }
+    }
 }
 
 /// Build an encoder expression for any `WireType`.
@@ -385,52 +460,6 @@ pub fn encode_expr(var: &str, prefix: &str, ty: &WireType, depth: usize) -> Stri
             format!("({var} === null ? null : {inner_expr})")
         }
         WireType::Record(_) | WireType::Tagged { .. } => format!("enc{prefix}({var}, enc)"),
-    }
-}
-
-/// Build a decoder expression for any `WireType`.
-pub fn decode_expr(var: &str, prefix: &str, ty: &WireType, path_lit: &str, depth: usize) -> String {
-    match ty {
-        WireType::Bool => format!("dec.expectBool({var}, {path_lit})"),
-        WireType::Text { .. } => format!("dec.expectStr({var}, {path_lit})"),
-        WireType::Integer { .. } => format!("dec.expectInt({var}, {path_lit})"),
-        WireType::DecimalText { .. } => format!("dec.expectDecimalBigInt({var}, {path_lit})"),
-        WireType::Uuid => format!("dec.expectUuid({var}, {path_lit})"),
-        WireType::EpochMicros => format!("dec.expectEpochMicros({var}, {path_lit})"),
-        WireType::Micros { .. } => format!("dec.expectMicros({var}, {path_lit})"),
-        WireType::Slot { .. } => format!("dec.expectSlot({var}, {path_lit})"),
-        WireType::Document { .. } => format!("dec.expectJson({var}, {path_lit})"),
-        WireType::Choice(texts) => {
-            let allowed: Vec<String> = texts.iter().map(|t| string_literal(t)).collect();
-            format!(
-                "dec.expectChoice({var}, [{}] as const, {path_lit})",
-                allowed.join(", ")
-            )
-        }
-        WireType::List { item, .. } => {
-            let item_var = format!("item{depth}");
-            let item_expr = decode_expr(
-                &item_var,
-                &format!("{prefix}Item"),
-                item,
-                path_lit,
-                depth + 1,
-            );
-            format!("dec.expectArray({var}, {path_lit}).map(({item_var}) => {item_expr})")
-        }
-        WireType::Map { value, .. } => {
-            let mk = format!("mk{depth}");
-            let mv = format!("mv{depth}");
-            let val_expr = decode_expr(&mv, &format!("{prefix}Value"), value, path_lit, depth + 1);
-            format!(
-                "Object.fromEntries(Object.entries(dec.expectObject({var}, {path_lit})).map(([{mk}, {mv}]) => [{mk}, {val_expr}]))"
-            )
-        }
-        WireType::Optional(inner) => {
-            let inner_expr = decode_expr(var, prefix, inner, path_lit, depth);
-            format!("({var} === null || {var} === undefined ? null : {inner_expr})")
-        }
-        WireType::Record(_) | WireType::Tagged { .. } => format!("dec{prefix}({var}, dec)"),
     }
 }
 

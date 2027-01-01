@@ -321,6 +321,12 @@ function mergePublishedNames(
   merged: { readonly name: string; readonly site: ReturnType<typeof siteDto> }[],
   version: readonly { readonly name: string; readonly site: ReturnType<typeof siteDto> }[],
 ): void {
+  const heldCounts = new Map<string, number>();
+
+  for (const entry of merged) {
+    heldCounts.set(entry.name, (heldCounts.get(entry.name) ?? 0) + 1);
+  }
+
   const listed = new Map<string, number>();
 
   for (const entry of version) {
@@ -328,8 +334,11 @@ function mergePublishedNames(
   }
 
   for (const entry of version) {
-    if (merged.filter((held) => held.name === entry.name).length < (listed.get(entry.name) ?? 0)) {
+    const held = heldCounts.get(entry.name) ?? 0;
+
+    if (held < (listed.get(entry.name) ?? 0)) {
       merged.push(entry);
+      heldCounts.set(entry.name, held + 1);
     }
   }
 }

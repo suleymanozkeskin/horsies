@@ -109,19 +109,37 @@ export type LedgerSlot = OutcomeLedger | undefined;
 
 const madeOutcomeKinds = new WeakMap<object, string>();
 
-/** The kind of an outcome that `makeOutcome` made, read without marking the outcome as looked at; `undefined` for any
- * other object. Library code that only describes an outcome (a metric label) reads the kind here, because reading
+/** The kind of an outcome that `makeOutcome` made, read without marking the outcome as looked at. An outcome that no
+ * ledger tracks has its kind as a plain data property: its text is the kind. `undefined` for an object with no such
+ * property. Library code that only describes an outcome (a metric label) reads the kind here, because reading
  * `kind` of the outcome itself is what a body does to look at it. */
 export function kindOfMadeOutcome(outcome: object): string | undefined {
-  return madeOutcomeKinds.get(outcome);
+  const tracked = madeOutcomeKinds.get(outcome);
+
+  if (tracked !== undefined) {
+    return tracked;
+  }
+
+  // Fast-path non-tracked outcomes carry `kind` as a plain own data property. Every `ERR` outcome is registered in
+  // `madeOutcomeKinds`, so a plain user object `{ kind: "ERR" }` is never mistaken for `Err`.
+  // The descriptor reads a data property without running a getter of the object.
+  const member = Object.getOwnPropertyDescriptor(outcome, "kind");
+
+  if (member === undefined || !("value" in member)) {
+    return undefined;
+  }
+
+  // `makeOutcome` writes the kind as a text.
+  const kind = String(member.value);
+
+  return kind === "ERR" ? undefined : kind;
 }
 
-const MARK_KEYS = new Set<string>(["kind"]);
-
 /**
- * Makes an outcome: an object whose `kind` is a getter. Reading `kind` marks the outcome as looked at in `ledger`.
- * `fields` are the data of the outcome (never `kind`). `subject` names the call, for the failure text of an
- * unlooked outcome. Pure apart from the registration.
+ * Makes an outcome: an object whose `kind` is a getter when `ledger` tracks a failed outcome, or a plain data property
+ * otherwise. Reading `kind` on a tracked failure marks it as looked at in `ledger`. `fields` are the data of the
+ * outcome (never `kind`). `subject` names the call, for the failure text of an unlooked outcome. Pure apart from the
+ * registration.
  */
 export function makeOutcome<K extends string, F extends object>(
   kind: K,
@@ -129,10 +147,19 @@ export function makeOutcome<K extends string, F extends object>(
   ledger: LedgerSlot,
   subject: string,
 ): { readonly kind: K } & F {
-  for (const key of Object.keys(fields)) {
-    if (MARK_KEYS.has(key)) {
-      throw new PerennialDefect("makeOutcome", `an outcome field is named ${key}`);
+  if (Object.hasOwn(fields, "kind")) {
+    throw new PerennialDefect("makeOutcome", "an outcome field is named kind");
+  }
+
+  if (ledger === undefined || !FAILED_OUTCOME_KINDS.has(kind)) {
+    const plain: object = { kind, ...fields };
+
+    if (kind === "ERR") {
+      madeOutcomeKinds.set(plain, kind);
     }
+
+    // SAFETY: the object holds `kind` and `fields` matching the return type.
+    return plain as { readonly kind: K } & F;
   }
 
   const outcome: object = { ...fields };
@@ -141,13 +168,13 @@ export function makeOutcome<K extends string, F extends object>(
     enumerable: true,
     configurable: false,
     get(): K {
-      ledger?.looked(outcome);
+      ledger.looked(outcome);
 
       return kind;
     },
   });
   madeOutcomeKinds.set(outcome, kind);
-  ledger?.register(outcome, kind, subject);
+  ledger.register(outcome, kind, subject);
 
   // SAFETY: the object holds `fields` and the `kind` accessor that the return type names.
   return outcome as { readonly kind: K } & F;
