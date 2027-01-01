@@ -507,6 +507,11 @@ marked **Breaking** below.
   compile.
 
 ### Fixed
+- **A wake-up that passes its time limit in a step always gets the cause of that
+  moment.** The step and the wake-up have a timer each for the same limit. When the step
+  had written its end before the other timer woke, the wake-up ended with
+  `TIME_LIMIT_IN_DATABASE_CALL` in place of `TIME_LIMIT_ON_SHARED_SEAT`. Nobody was
+  blamed for it, but the run missed its one turn in an isolated child.
 - **A begin of several attempts, and a stop that cancels steps and asks running ones, take
   their locks in one order with the other writers.** So they no longer end in a deadlock
   that the server breaks (an error in the log and a retry).
