@@ -87,7 +87,7 @@ fn a_json_line_has_the_same_keys_in_the_same_order_with_or_without_correlation()
         ..full_record()
     };
     for record in [full_record(), bare] {
-        let value = json_of(&render_json(&record, 4242));
+        let value = json_of(&render_json(record.line(), 4242));
         let keys: Vec<&str> = value
             .as_object()
             .expect("an object")
@@ -118,7 +118,7 @@ fn a_json_line_has_the_same_keys_in_the_same_order_with_or_without_correlation()
 
 #[test]
 fn a_json_line_holds_each_correlation_field_with_its_value() {
-    let value = json_of(&render_json(&full_record(), 4242));
+    let value = json_of(&render_json(full_record().line(), 4242));
     assert_eq!(value["workflow_run_id"], run_id_text());
     assert_eq!(value["step_seq"], 4);
     assert_eq!(value["wake_up_generation"], 7);
@@ -138,7 +138,7 @@ fn a_json_line_without_correlation_has_null_in_each_context_key() {
         correlation: Correlation::none(),
         ..full_record()
     };
-    let value = json_of(&render_json(&bare, 4242));
+    let value = json_of(&render_json(bare.line(), 4242));
     for key in [
         "workflow_run_id",
         "step_seq",
@@ -161,7 +161,7 @@ fn a_message_with_non_ascii_characters_reads_back_equal_in_the_json_line() {
         message: message.to_owned(),
         ..full_record()
     };
-    let value = json_of(&render_json(&record, 1));
+    let value = json_of(&render_json(record.line(), 1));
     assert_eq!(value["message"], message);
 }
 
@@ -196,7 +196,7 @@ fn a_field_of_the_wrong_form_stays_visible_in_both_formats() {
         ..full_record()
     };
     assert!(render_text(&record).ends_with(" attempt=two"));
-    assert_eq!(json_of(&render_json(&record, 1))["attempt"], "two");
+    assert_eq!(json_of(&render_json(record.line(), 1))["attempt"], "two");
 }
 
 /// Runs `emit` under a subscriber of `format` and returns the lines.

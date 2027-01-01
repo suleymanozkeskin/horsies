@@ -36,7 +36,7 @@ use chrono::{DateTime, Utc};
 use crate::worker::executor::protocol::{RunLease, RUN_LEASE_ENDED_EXIT_CODE};
 use perennial_core_model::client_settings::app_settings::LogFormat;
 use perennial_core_model::process_exit::exit_after_within;
-use perennial_core_telemetry::telemetry::logs::{render_json, Correlation, LogLevel, LogRecord};
+use perennial_core_telemetry::telemetry::logs::{render_json, Correlation, LineRecord, LogLevel};
 
 /// How often the watch thread reads the lease.
 ///
@@ -283,14 +283,14 @@ pub(super) fn lease_end_line(
     match format {
         LogFormat::Text => format!("Perennial child {pid}: {cause}\n"),
         LogFormat::Json => {
-            let record = LogRecord {
+            let record = LineRecord {
                 at,
                 level: LogLevel::Error,
-                logger: LEASE_END_LOGGER.to_owned(),
-                message: cause,
-                correlation: Correlation::none(),
+                logger: LEASE_END_LOGGER,
+                message: &cause,
+                correlation: &Correlation::none(),
             };
-            let mut line = render_json(&record, pid);
+            let mut line = render_json(record, pid);
             line.push('\n');
             line
         }
