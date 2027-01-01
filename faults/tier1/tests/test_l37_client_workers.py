@@ -78,7 +78,6 @@ from faults.tier1.harness.verdicts import (
     client_execution_mode_matches_marker,
     decide_l02_verdict,
     decide_l03_verdict,
-    count_lost_begin_answers,
     decide_l3_start_reply_verdict,
     decide_l05_verdict,
 )
@@ -1205,7 +1204,7 @@ async def _run_client_l3_start(
                 ),
             )
             resets.disarm()
-        lost_begin_answers = count_lost_begin_answers(_begin_and_body_times(env, run_id, all_terminal_details))
+        lost_begin_answers = resets.lost_rows
 
         worker_state = env.docker.inspect(spec.worker_service)
 

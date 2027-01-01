@@ -86,11 +86,12 @@ ASYNC_MAX_ACK_WAIT_RATIO: Final = 0.48
 
 # Default-bounds reference constants retained for direct unit tests and documentation.
 
-# Named offsets for L24-deadline-below-rtt (D strictly above the profile's end-write deadline):
-# +2500 ms keeps D > end_write_deadline on every profile while staying below fast claim_lease (4 s);
-# the worker sends the end again when its first write had no answer within the deadline. After the worker counted that
-# send, 1 s more covers the wait before it (0.5 s) and the send. The kill comes 0.5 s before the WAL can arrive at the latest.
-DEADLINE_BELOW_RTT_EXTRA_MS: Final = 2_500
+# Named offsets for L24-deadline-below-rtt (D above the time in which the worker gives up the commit of an end).
+# The commit of an end also returns its run permits. The server ends that return at the deadline, so the core waits for the
+# answer up to CANCEL_GRACE longer (core/db/src/db/statement.rs). Then the worker counts the failed send and sends the end
+# again: 1 s more covers the wait before that send (0.5 s) and the send. The kill comes 0.5 s before the WAL can arrive at the latest.
+END_COMMIT_ANSWER_GRACE_S: Final = 5.0
+DEADLINE_BELOW_RTT_EXTRA_MS: Final = 8_000
 DEADLINE_BELOW_RTT_RESEND_OBSERVE_S: Final = 1.0
 DEADLINE_BELOW_RTT_KILL_RESERVE_S: Final = 0.5
 
@@ -253,7 +254,7 @@ def derive_l24_deadline_below_rtt_bounds(timing: ProfileTiming) -> L24DeadlineBe
     repl_latency_ms = end_write_deadline_ms + DEADLINE_BELOW_RTT_EXTRA_MS
     repl_latency_s = repl_latency_ms / 1_000.0
     latest_kill_s = round(repl_latency_s - DEADLINE_BELOW_RTT_KILL_RESERVE_S, 3)
-    if latest_kill_s < end_write_deadline_s + DEADLINE_BELOW_RTT_RESEND_OBSERVE_S:
+    if latest_kill_s < end_write_deadline_s + END_COMMIT_ANSWER_GRACE_S + DEADLINE_BELOW_RTT_RESEND_OBSERVE_S:
         raise ValueError(
             f'latest_kill_s={latest_kill_s} leaves no time for a send after the '
             f'end_write_deadline_s={end_write_deadline_s}',

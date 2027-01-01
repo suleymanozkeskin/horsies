@@ -15,6 +15,7 @@ MARKER = b'SET state = 3'
 STARTUP = struct.pack('!II', 8, 196608)
 IDLE = b'Z' + struct.pack('!I', 5) + b'I'
 IN_TRANSACTION = b'Z' + struct.pack('!I', 5) + b'T'
+ROW = b'D' + struct.pack('!I', 6) + b'\x00\x00'
 
 
 def _message(kind: bytes, body: bytes) -> bytes:
@@ -98,14 +99,17 @@ def _run(client: socket.socket, statement: bytes, answer: bytes = IDLE) -> None:
     assert _read(client, len(answer)) == answer
 
 
-def test_an_armed_proxy_resets_at_the_answer_to_the_chosen_statement_and_once(proxy: StatementReplyResetProxy) -> None:
+def test_an_armed_proxy_resets_at_the_answer_to_the_chosen_statement_and_once(
+    server: _Server, proxy: StatementReplyResetProxy,
+) -> None:
     first, second = _connect(proxy), _connect(proxy)
     proxy.arm()
     _run(first, b'read')
+    server.states.append(ROW + ROW + IDLE)
     first.sendall(_bind(b'begin') + SYNC)
     with pytest.raises(ConnectionResetError):
         first.recv(1)
-    assert proxy.reset_count == 1
+    assert (proxy.reset_count, proxy.lost_rows) == (1, 2)
     _run(second, b'begin')
     assert proxy.reset_count == 1
 
@@ -122,9 +126,36 @@ def test_a_proxy_that_is_not_armed_passes_everything(proxy: StatementReplyResetP
 def test_in_a_transaction_the_reset_waits_for_the_commit(server: _Server, proxy: StatementReplyResetProxy) -> None:
     client = _connect(proxy)
     proxy.arm()
-    server.states.append(IN_TRANSACTION)
-    _run(client, b'begin', IN_TRANSACTION)
+    server.states.append(ROW + IN_TRANSACTION)
+    _run(client, b'begin', ROW + IN_TRANSACTION)
     client.sendall(_bind(b'read') + SYNC)
     with pytest.raises(ConnectionResetError):
         client.recv(1)
     assert proxy.reset_count == 1
+
+
+def test_the_answer_to_an_earlier_statement_of_a_pipeline_passes(
+    server: _Server, proxy: StatementReplyResetProxy,
+) -> None:
+    client = _connect(proxy)
+    proxy.arm()
+    server.states += [ROW + IDLE, ROW + IDLE]
+    client.sendall(_bind(b'read') + SYNC + _bind(b'begin') + SYNC)
+    with pytest.raises(ConnectionResetError):
+        while client.recv(1):
+            pass
+    assert (proxy.reset_count, proxy.lost_rows) == (1, 1)
+
+
+def test_a_chosen_statement_that_gave_no_row_passes_and_the_reset_stays_due(
+    server: _Server, proxy: StatementReplyResetProxy,
+) -> None:
+    client = _connect(proxy)
+    proxy.arm()
+    _run(client, b'begin')
+    assert proxy.reset_count == 0
+    server.states.append(ROW + IDLE)
+    client.sendall(_bind(b'begin') + SYNC)
+    with pytest.raises(ConnectionResetError):
+        client.recv(1)
+    assert (proxy.reset_count, proxy.lost_rows) == (1, 1)

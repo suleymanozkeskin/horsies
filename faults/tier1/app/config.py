@@ -35,9 +35,6 @@ DEFAULT_CONNECT_TIMEOUT_MS: Final = 10_000
 # Pinned against the core in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 END_SEND_FIRST_WAIT_MS: Final = 500
 END_SEND_LONGEST_WAIT_MS: Final = 5_000
-# START_RETRY_FIRST_WAIT of core/worker/src/worker/backoff.rs: the wait before a claim or a begin is sent again the first time.
-# Pinned against the core in faults/tier1/tests_unit/test_rubric_and_invariants.py.
-CLAIM_RETRY_INITIAL_MS: Final = 500
 # Parts of the stop of a worker (`ProfileTiming.worker_stop_bound_ms`). The parts below are pinned against the core in
 # faults/tier1/tests_unit/test_rubric_and_invariants.py; the others are read from the core (core_durations.py).
 # core/db/src/db/statement.rs CANCEL_REQUEST_BOUND and CANCEL_GRACE.

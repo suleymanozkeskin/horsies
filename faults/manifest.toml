@@ -3731,7 +3731,7 @@ runner = "harness-row"
 id = "L24-deadline-below-rtt"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Linux Docker host (Docker socket); the synchronous primary is killed and its standby promoted. Before that, the replication is slower (3.5 s on fast, 32.5 s on default-bounds) than the time limit of an end write. The worker repeats the write and acknowledges no end that the standby does not have, keeps the end, and stores it once with its exact result after the promotion, with 0 restarts"
+note = "Linux Docker host (Docker socket); the synchronous primary is killed and its standby promoted. Before that, the replication is slower (9 s on fast, 38 s on default-bounds) than the time limit of an end write. The worker repeats the write and acknowledges no end that the standby does not have, keeps the end, and stores it once with its exact result after the promotion, with 0 restarts"
 
 [[entry]]
 cell = "P13/long-failover"

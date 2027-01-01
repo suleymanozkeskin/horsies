@@ -928,21 +928,12 @@ def test_decide_l03_verdict_all_outcomes() -> None:
     ).verdict is Verdict.RED
 
 
-def test_a_lost_begin_answer_leaves_a_retry_wait_between_the_begin_and_the_body() -> None:
-    from faults.tier1.app.config import CLAIM_RETRY_INITIAL_MS
+def test_the_begins_of_attempts_have_the_marker_of_the_proxy() -> None:
     from faults.tier1.harness.statement_reply_reset import BEGIN_OF_ATTEMPTS_MARKER
-    from faults.tier1.harness.verdicts import LOST_BEGIN_MIN_GAP_S, count_lost_begin_answers
 
-    backoff_rs = (Path(__file__).resolve().parents[3] / 'core/worker/src/worker/backoff.rs').read_text(encoding='utf-8')
-    assert 'START_RETRY_JITTER_SHARE: f64 = 0.25;' in backoff_rs
-    assert f'START_RETRY_FIRST_WAIT: Duration = Duration::from_millis({CLAIM_RETRY_INITIAL_MS});' in backoff_rs
     claims_rs = (Path(__file__).resolve().parents[3] / 'core/store/src/broker/claims.rs').read_text(encoding='utf-8')
     begins = re.sub(r'\\\n\s*', '', claims_rs).encode()
-    assert begins.count(BEGIN_OF_ATTEMPTS_MARKER) == 2, 'the begin of tasks and the begin of steps have the marker of the proxy'
-    assert LOST_BEGIN_MIN_GAP_S == CLAIM_RETRY_INITIAL_MS * 0.75 / 1_000.0 == 0.375
-    assert count_lost_begin_answers([]) == 0
-    assert count_lost_begin_answers([(100.0, 100.02), (100.0, 100.3)]) == 0
-    assert count_lost_begin_answers([(100.0, 100.02), (100.0, 100.6), (101.0, 103.0)]) == 2
+    assert begins.count(BEGIN_OF_ATTEMPTS_MARKER) == 2, 'the begin of tasks and the begin of steps'
 
 
 def test_decide_l04_verdict_all_outcomes() -> None:

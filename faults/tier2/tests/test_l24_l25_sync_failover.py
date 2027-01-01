@@ -12,9 +12,9 @@ Per-cell manifest rows produced by this module:
   The held ends are read during the outage as ``perennial_finalize_held_ends`` summed over the
   ``worker`` and ``reaper`` containers, which both serve the held runs' queue.
 - ``L24-deadline-below-rtt`` (``P13/short-failover``): installs latency toxic
-  ``D_above = end_write_deadline_ms + 2500 ms`` (``3500 ms`` on ``fast``, ``32500 ms`` on
-  ``default-bounds``) strictly above the profile's end-write deadline so the commit of the end gets no
-  answer in time (the core does not cancel it) and the worker sends the end again; proves the worker never emits
+  ``D_above = end_write_deadline_ms + 8000 ms`` (``9000 ms`` on ``fast``, ``38000 ms`` on
+  ``default-bounds``) above the end-write deadline and the 5 s for which the core
+  waits longer for the answer to the commit of an end, so that commit gets no answer in time (the core does not cancel it) and the worker sends the end again; proves the worker never emits
   ``AttemptRecordCompleted`` for an un-replicated end, keeps the end held across fenced primary
   ``SIGKILL`` before ``D_above`` elapses, and completes the task once after standby promotion with
   zero worker restarts.

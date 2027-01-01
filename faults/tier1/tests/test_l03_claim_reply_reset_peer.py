@@ -37,7 +37,6 @@ from faults.tier1.harness.statement_reply_reset import StatementReplyResetProxy,
 from faults.tier1.harness.verdicts import (
     L3Observation,
     L3StartReplyObservation,
-    count_lost_begin_answers,
     decide_l03_verdict,
     decide_l3_start_reply_verdict,
 )
@@ -362,8 +361,7 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
     """Fault Row L3-start: the connection is reset at the answer to a committed begin.
 
     A proxy between Toxiproxy and PostgreSQL reads the messages and resets the connection at the answer to the next
-    begin, once for each burst. The row proves from public data that the answer was lost: at least one attempt for each
-    reset has its begin time in the database a retry wait before its body started. No task ends as lost without a body
+    begin, once for each burst. The worker gets no byte of that answer, and the proxy counts the attempts that began in it. No task ends as lost without a body
     run, no body runs twice, every task completes on one attempt, and the worker stays up.
     """
     with begin_reply_resets(fault_env.toxiproxy) as resets:
@@ -398,7 +396,7 @@ async def _run_l3_start(fault_env: FaultEnv, resets: StatementReplyResetProxy) -
         all_task_uuids.extend(batch_uuids)
         all_terminal_details.extend(await wait_tasks_detail(instance.app, batch_uuids, timeout_s=wait_bound_s))
         resets.disarm()
-    lost_begin_answers = count_lost_begin_answers(_begin_and_body_times(fault_env, run_id, all_terminal_details))
+    lost_begin_answers = resets.lost_rows
 
     worker_state = fault_env.docker.inspect('worker')
 

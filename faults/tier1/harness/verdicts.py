@@ -15,7 +15,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Final, assert_never, final
 
-from faults.tier1.app.config import CLAIM_RETRY_INITIAL_MS, ProfileTiming
+from faults.tier1.app.config import ProfileTiming
 from faults.tier1.harness.db import PostgresProbeResult
 from faults.tier1.harness.docker_ctl import ChildProcState
 from faults.tier1.harness.metrics import FLEET_STATE_GAUGES_ALWAYS_WRITTEN
@@ -653,7 +653,7 @@ class L3StartReplyObservation:
     resets_done: int
     """The connections that the proxy reset at the answer to a committed begin."""
     lost_begin_answers: int
-    """The attempts whose begin committed and whose answer was lost (:func:`count_lost_begin_answers`)."""
+    """The attempts that began in the committed answers that the proxy kept from the worker."""
     multi_claim_completed_count: int
     extra_claims_on_completed_tasks: int
     single_attempt_completed_count: int
@@ -662,27 +662,12 @@ class L3StartReplyObservation:
     setup_failed: bool = False
 
 
-# A worker sends a begin with no answer again after its first retry wait, less the jitter of 25 %
-# (START_RETRY_FIRST_WAIT and START_RETRY_JITTER_SHARE of core/worker/src/worker/backoff.rs).
-LOST_BEGIN_MIN_GAP_S: Final = CLAIM_RETRY_INITIAL_MS * 0.75 / 1_000.0
-
-
-def count_lost_begin_answers(begun_at_and_body_start: Sequence[tuple[float, float]]) -> int:
-    """The attempts whose begin committed a retry wait or more before their body started. Pure.
-
-    A worker hands a begun attempt to a waiting child at once. When the answer to the begin is lost, the attempt has its
-    begin time, and its body starts only after the worker sent the same begin again. A begin that did not reach the
-    server leaves no such gap: its begin time is the one of the second send. Both times are of one host clock.
-    """
-    return sum(body - begun >= LOST_BEGIN_MIN_GAP_S for begun, body in begun_at_and_body_start)
-
-
 def decide_l3_start_reply_verdict(obs: L3StartReplyObservation) -> VerdictDecision:
     """Decide lost-begin-reply verdict (``begin`` reply reset after commit). Pure.
 
     Proves the fault exercised from public data:
     - the proxy reset a connection at the answer to a committed begin, as often as the row asked;
-    - at least one attempt for each reset began a retry wait before its body started;
+    - each answer that the worker did not get had at least one begun attempt;
     - every task completed on one attempt, with one body run, and zero
       ``ATTEMPT_LOST_*`` ends with no body run or zero-overlap body duplicates;
     - the worker stayed running.
@@ -3558,6 +3543,7 @@ def evaluate_l22_lock_subcase(obs: L22LockSubcaseObservation) -> L22SubcaseDecis
             pass
     if (
         obs.worker_running_throughout
+        and obs.actual_lock_s > obs.beat_interval_s
         and obs.beats_gone_in_lock == 0
         and (obs.longest_beat_wait_s is None or obs.longest_beat_wait_s < obs.beat_interval_s)
     ):

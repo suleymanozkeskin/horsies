@@ -1,8 +1,10 @@
 """A proxy of the PostgreSQL wire protocol that resets the connection at the answer to a chosen statement.
 
-It reads the messages of both directions. When a connection runs a statement whose text has the marker, and the
-server says that the connection is idle again, the statement has committed. The proxy then drops this answer and sends
-a TCP reset to the client. So a row that asks for a reset gets it at the statement that it names, and not by luck.
+It reads the messages of both directions. A client can send statements without a wait for the answers, so the proxy
+pairs each ReadyForQuery of the server with its Sync or its simple query. When the answer to a statement with the marker
+gives rows, and the server says that the connection is idle again, the statement has written these rows and committed.
+The proxy then sends a TCP reset to the client and no byte of this answer. So a row that asks for a reset gets it at the
+statement that it names, and not by luck, and `lost_rows` says what the client was not told.
 
 The proxy runs on a thread of its own: a blocking call of a test does not hold back the traffic.
 """
@@ -13,6 +15,7 @@ import asyncio
 import socket
 import struct
 import threading
+from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Final
@@ -31,11 +34,15 @@ START_BOUND_S: Final = 10.0
 class _LinkState:
     """What the two directions of one connection know of the statement that the client runs."""
 
-    __slots__ = ('chosen_statements', 'runs_a_chosen_statement')
+    __slots__ = ('chosen_statements', 'chosen_since_sync', 'answers_due', 'rows_not_committed')
 
     def __init__(self) -> None:
         self.chosen_statements: set[bytes] = set()
-        self.runs_a_chosen_statement = False
+        self.chosen_since_sync = False
+        self.answers_due: deque[bool] = deque()
+        """For each Sync and simple query with no ReadyForQuery yet: whether a chosen statement is part of it."""
+        self.rows_not_committed = 0
+        """The rows that chosen statements gave in the transaction that is open."""
 
 
 class StatementReplyResetProxy:
@@ -51,6 +58,8 @@ class StatementReplyResetProxy:
         self._links: set[asyncio.Task[None]] = set()
         self._resets_left = 0
         self.reset_count = 0
+        self.lost_rows = 0
+        """The rows of chosen statements in the committed answers that no client got."""
         self.port = 0
 
     def start(self) -> None:
@@ -130,9 +139,12 @@ class StatementReplyResetProxy:
                     state.chosen_statements.discard(name)
             case b'B' if self._resets_left > 0:  # Bind: the name of the portal, then of the statement
                 _portal, name, _rest = body.split(b'\x00', 2)
-                state.runs_a_chosen_statement |= name in state.chosen_statements
-            case b'Q' if self._resets_left > 0:  # a simple query
-                state.runs_a_chosen_statement |= self._marker in body
+                state.chosen_since_sync |= name in state.chosen_statements
+            case b'S':  # Sync
+                state.answers_due.append(state.chosen_since_sync)
+                state.chosen_since_sync = False
+            case b'Q':  # a simple query
+                state.answers_due.append(self._resets_left > 0 and self._marker in body)
             case _:
                 pass
 
@@ -143,14 +155,31 @@ class StatementReplyResetProxy:
             await to_client.drain()
             first = await server.readexactly(1)
         kind, body = first, await _body(server)
+        answer = bytearray()
+        rows = 0
         while True:
-            # ReadyForQuery with the state `I`: no transaction is open, so the statement has committed.
-            if kind == b'Z' and body == b'I' and state.runs_a_chosen_statement and self._resets_left > 0:
-                self._resets_left -= 1
-                self.reset_count += 1
-                _reset(to_client)
-                return
-            to_client.write(kind + struct.pack('!I', len(body) + 4) + body)
+            answer += kind + struct.pack('!I', len(body) + 4) + body
+            chosen = bool(state.answers_due) and state.answers_due[0]
+            if kind == b'D':
+                rows += chosen
+            if kind == b'Z':  # ReadyForQuery: the end of one answer. With the state `I` no transaction is open.
+                if state.answers_due:
+                    state.answers_due.popleft()
+                state.rows_not_committed += rows
+                rows = 0
+                if body == b'I':
+                    if state.rows_not_committed > 0 and self._resets_left > 0:
+                        self._resets_left -= 1
+                        self.reset_count += 1
+                        self.lost_rows += state.rows_not_committed
+                        _reset(to_client)
+                        return
+                    state.rows_not_committed = 0
+            elif chosen or state.rows_not_committed > 0:
+                kind, body = await _message(server)
+                continue
+            to_client.write(bytes(answer))
+            answer.clear()
             await to_client.drain()
             kind, body = await _message(server)
 
