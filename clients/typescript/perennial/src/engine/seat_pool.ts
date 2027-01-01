@@ -57,8 +57,12 @@ function seatNotStartedAnswer(message: string): NativeTaskAnswer {
 /** How a seat worker that holds a run was lost. `THREAD_ENDED`: its thread ended or failed, so the body that it ran ended
  * with it; the child ends with `SEAT_LOST`, and the core's blame rule of a lost child applies. `SEAT_DEFECT`: the seat
  * protocol broke (an unreadable message, a message outside the protocol, a failed post, a failed read of the attempt); the
- * child ends with `CORE_STOPPED`, a defect that blames no run. */
+ * child ends at a defect of Perennial: `DEFECT_BEFORE_ANY_BODY` (86) while no body began in the child, which blames no
+ * run, else `CORE_STOPPED` (80). */
 type SeatLoss = "THREAD_ENDED" | "SEAT_DEFECT";
+
+/** How a post to a seat ended: it went out, the seat was dead already, or the post was refused and lost the seat. */
+type SeatPost = "POSTED" | "SEAT_DEAD" | "POST_REFUSED";
 
 /** Writes a defect text to the stop cell. When the text is longer than the cell, the cell gets the defect that
  * refuses it, so the seat reads which defect limits the text. */
@@ -362,8 +366,8 @@ class SeatPool {
     const read = readAttemptMetadata(job.inv);
 
     if (read.kind === "FAILED") {
-      // The failure is in our bridge, not in the body: a defect of the seat. The child ends as a defect, which blames no
-      // run; no answer that blames the body goes out first.
+      // The failure is in our bridge, not in the body: a defect of the seat, before the body of this run began. No answer
+      // that blames the body goes out first.
       this.#onSlotLost(slot, read.message, "SEAT_DEFECT");
 
       return;
@@ -377,9 +381,7 @@ class SeatPool {
       this.#watchStop(slot, job);
     }
 
-    // The body begins on the seat now: a defect from here on can come from the code of the run.
-    this.#noteABodyBegan();
-    this.#post(slot, {
+    const posted = this.#post(slot, {
       kind: "run",
       protocol: SEAT_PROTOCOL_VERSION,
       jobId: job.id,
@@ -387,6 +389,20 @@ class SeatPool {
       input: job.inv.input,
       metadata: read.envelope,
     });
+
+    switch (posted) {
+      case "POSTED":
+        // The body begins on the seat now: a defect from here on can come from the code of the run.
+        this.#noteABodyBegan();
+
+        return;
+      case "SEAT_DEAD":
+      case "POST_REFUSED":
+        // The run did not reach the seat, so its body did not begin, and no body is noted for it.
+        return;
+      default:
+        return posted satisfies never;
+    }
   }
 
   #watchStop(slot: SeatSlot, job: ActiveJob): void {
@@ -619,9 +635,10 @@ class SeatPool {
     );
   }
 
-  #post(slot: SeatSlot, message: MainToSeat): void {
+  /** Posts `message` to the seat of `slot`, and says whether it went out. A refused post loses the seat. */
+  #post(slot: SeatSlot, message: MainToSeat): SeatPost {
     if (slot.state === "dead") {
-      return;
+      return "SEAT_DEAD";
     }
 
     // The message is copied, never transferred: the input of a run and the bytes of a reply are external buffers of the
@@ -630,7 +647,11 @@ class SeatPool {
       slot.worker.postMessage(message);
     } catch (cause) {
       this.#onSlotLost(slot, `a message to the seat worker failed: ${seatFailureText(cause)}`, "SEAT_DEFECT");
+
+      return "POST_REFUSED";
     }
+
+    return "POSTED";
   }
 
   #finishJob(job: ActiveJob, answer: NativeTaskAnswer): void {
@@ -773,9 +794,9 @@ function endChildProcess(message: string): void {
   getAddon().endAtSeatLoss(message);
 }
 
-/** Ends this process after the seat protocol broke while a seat held a run: a defect of Perennial, so the parent ends the
- * attempts of the child as lost to a seat defect and blames none. Effects: as `endChildProcess`, with the core's code
- * `CORE_STOPPED`. */
+/** Ends this process after the seat protocol broke while a seat held a run: a defect of Perennial. Effects: as
+ * `endChildProcess`, with the core's code `DEFECT_BEFORE_ANY_BODY` (86) while no body began in this child, which blames no
+ * run, else `CORE_STOPPED` (80), which blames a run alone in a fresh child. */
 function endChildProcessAtDefect(message: string): void {
   getAddon().endAtSeatDefect(message);
 }
@@ -795,15 +816,15 @@ export interface SeatRunnerParts {
   /** Called when the thread of a ready seat worker ends or fails while it holds a run. Default: ends this process with
    * `SEAT_LOST`. */
   readonly endChild?: (message: string) => void;
-  /** Called when the seat protocol breaks while a ready seat worker holds a run. Default: ends this process with
-   * `CORE_STOPPED`. */
+  /** Called when the seat protocol breaks while a ready seat worker holds a run. Default: ends this process at a defect
+   * of Perennial (`DEFECT_BEFORE_ANY_BODY` before any body began in it, else `CORE_STOPPED`). */
   readonly endChildAtDefect?: (message: string) => void;
   /** Starts a seat worker thread. Default: a `worker_threads` worker. */
   readonly startWorker?: SeatWorkerStarter;
   /** Called when a ready seat worker that holds no run is lost. Default: tells the core, which counts the ready seats. */
   readonly idleSeatLost?: () => void;
-  /** Called right before a run is posted to a seat: a body begins in this child. Default: tells the core, whose defect
-   * exits then blame a lone run of a fresh child. */
+  /** Called right after a run is posted to a seat: a body begins in this child. Not called when the post is refused.
+   * Default: tells the core, whose defect exits then blame a lone run of a fresh child. */
   readonly noteABodyBegan?: () => void;
 }
 
