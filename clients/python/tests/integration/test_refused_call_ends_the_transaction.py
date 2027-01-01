@@ -1,4 +1,5 @@
-"""A refused call of `tx` leaves the transaction able only to roll back, also when the client refuses the call itself.
+"""A refused call of `tx` leaves the transaction able only to roll back, also when the client refuses the call itself, and
+so does a call that ends with a defect.
 
 The rows of the caller and the runs of its calls are stored together, or not at all, also when the caller forgets the
 refusal and commits. The rule is the same on a connection of the caller and in the transaction of a database step. A
@@ -179,6 +180,51 @@ async def test_a_call_that_the_client_refuses_leaves_an_asyncpg_transaction_able
             await transaction.start()
             await connection.execute("INSERT INTO app_orders (id) VALUES ('row')")
             assert await _refused_send(rt.app.transaction(connection), by_the_core=False) == 'INPUT_REFUSED'
+            with pytest.raises(Exception, match='current transaction is aborted'):
+                await connection.execute('SELECT 1')
+            await transaction.commit()
+        finally:
+            await connection.close()
+        assert await _stored(db_url) == (0, 0)
+
+
+class _ClockRowTwice:
+    """An asyncpg connection whose answer to the clock statement of a call has its row twice: a statement of one row that
+    every call in the transaction runs. The client reads it as an asyncpg connection: it has `fetch` and an async
+    `execute`."""
+
+    # SAFETY: the asyncpg package has no type stubs; the real connection is kept as it is.
+    def __init__(self, connection: Any) -> None:
+        self._connection = connection
+
+    async def execute(self, sql: str, *params: object) -> object:
+        return await self._connection.execute(sql, *params)
+
+    async def fetch(self, sql: str, *params: object) -> list[object]:
+        rows: list[object] = await self._connection.fetch(sql, *params)
+        return [*rows, *rows] if 'perennial_clock_timestamp' in sql else rows
+
+    def is_in_transaction(self) -> bool:
+        return bool(self._connection.is_in_transaction())
+
+    def is_closed(self) -> bool:
+        return bool(self._connection.is_closed())
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_call_that_ends_with_a_defect_leaves_the_transaction_able_only_to_roll_back(db_url: str) -> None:
+    async with await _open(db_url) as rt:
+        # SAFETY: the asyncpg package has no type stubs; the real connection is passed to the wrapper
+        connection: Any = await cast('Any', asyncpg).connect(db_url)
+        try:
+            transaction = connection.transaction()
+            await transaction.start()
+            await connection.execute("INSERT INTO app_orders (id) VALUES ('row')")
+            # A batch: a send of one item runs one statement of another shape.
+            items = [perennial.SendItem(1), perennial.SendItem(2)]
+            with pytest.raises(perennial.PerennialDefect, match='OneRowStatementGaveRows'):
+                _ = await rt.app.transaction(_ClockRowTwice(connection)).now.send_batch(_work, items)
             with pytest.raises(Exception, match='current transaction is aborted'):
                 await connection.execute('SELECT 1')
             await transaction.commit()

@@ -615,6 +615,12 @@ marked **Breaking** below.
   x86_64 processor before. The core takes `sha2` 0.11, which looks for them when a program
   runs. No digest changes. A program of the Rust client has five to seven fewer packages to
   compile.
+- **Breaking: Python: a child process that cannot start its work ends inside `app.serve()`, and
+  raises no error into your program.** A child runs your program again up to `app.serve()`. When the child cannot start its
+  work there, for example because the system gives it no thread, the process now ends at once with
+  its exit code, and the worker logs the cause. Before, the error came back into the program of the
+  child. So an `except` or a `finally` around `app.serve()` does not run in such a child. A child
+  that serves ended inside `app.serve()` before too. Nothing changes in the worker process.
 
 ### Fixed
 - **`perennial worker` and the other commands end at a `SIGTERM` that comes before the app is
@@ -665,6 +671,18 @@ marked **Breaking** below.
   lost one, and could declare the new worker dead while it still ran its work. The watch
   and the declaration of a death now name the registration (the number and its start
   time), so the silence of a new registration counts from its own first reading.
+- **A statement of Perennial that gives one row tells no row from 2 or more rows.** When
+  the driver of a caller's transaction gave another count, 0.9.0 raised one defect for
+  both counts, with no count: `CALLER_DRIVER_FAILED` in Python and TypeScript, and
+  `CONTRACT_BROKEN` in Rust; the core's own transaction took the first of 2 or more rows
+  with no error. It is now the defect `CONTRACT_BROKEN` with a cause for each count,
+  `OneRowStatementGaveNoRow` or `OneRowStatementGaveRows`, whose text names the statement
+  and the count, in the three clients and in the core's own transaction.
+- **A defect of a call inside the caller's transaction leaves the transaction able only to
+  roll back, in the three clients.** The core raised the defect before it made the
+  transaction able only to roll back, as it does for a refusal, so a caller that caught the
+  defect and committed could store a part of the call with its own rows. The core now ends
+  the transaction that way first, and the defect goes on after it.
 - **Python: a closed event loop leaves the memory also when a call on it had no answer.** The
   future of a call holds its loop. The close of the loop now drops the futures that have no
   answer, and a read ends with its future. Before, one call that nobody awaited kept the
@@ -1200,6 +1218,15 @@ marked **Breaking** below.
   ended with 2. A host thread that the system refuses is a failed boot now (75). A panic of the host
   before any body of a run began is a defect of Perennial (86), for which the worker blames no run;
   after a body began it is 80.
+- **Python and TypeScript: a child process that cannot run its child host ends with a code of a
+  child process, and the worker gets the cause of a failed boot.**
+  - Python: a host thread that the system refuses is a failed boot (75) with its cause. A child of
+    `perennial worker` ended with 1, and no child sent the cause.
+  - Python: a panic of the host is a defect of Perennial: 86 before any body of a run began, 80
+    after one. It was 75. In TypeScript such a child gave no code of its own.
+  - Python: a child of the preload process that fails before its program runs is a failed boot (75).
+    It ended with 1.
+  - TypeScript: a defect after the host started ended the child with 1. It is 86 or 80 now.
 - **TypeScript: a broken fact of the core is a `PerennialDefect` with its subject.** A time that is
   no safe integer gave the `RangeError` of `BigInt`. A `RUN_ALREADY_ENDED` reason with no `end` or
   `endedAt` threw only when a program read that member; now its decode throws.

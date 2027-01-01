@@ -107,6 +107,20 @@ impl SharedClose {
     }
 }
 
+/// Makes the transaction `caller` able only to roll back after the call
+/// `call` failed in it, with no subject target: the call ended before its
+/// target was known, or it ended with a defect.
+///
+/// A transaction that is not confirmed as able only to roll back is the
+/// defect `CallerTransactionNotAborted`.
+async fn leave_rollback_only<T: CallerTransaction>(call: CallName, caller: &mut T) {
+    let subject = RefusalSubject {
+        call,
+        target: perennial_core_model::refusal::SubjectTarget::NoTarget,
+    };
+    let _confirmed = end_failed_call(caller, &subject).await;
+}
+
 /// The core part of one client.
 pub struct ClientCore {
     /// What the calls of the client run on.
@@ -305,21 +319,18 @@ impl ClientCore {
     /// caller decides. A transient failure of the lazy connect is a refusal
     /// that the caller's transaction did not meet.
     ///
-    /// A refusal leaves the transaction able only to roll back
-    /// ([`perennial_core_store::broker::caller_transaction::rollback_only`]). The call commits and
-    /// rolls back nothing itself.
+    /// A refusal and a defect leave the transaction able only to roll back
+    /// ([`perennial_core_store::broker::caller_transaction::rollback_only`], and
+    /// [`ClientCore::end_caller_call`]). The call commits and rolls back nothing itself.
     pub async fn run_caller<O: CallerOperation, T: CallerTransaction>(
         &self,
         op: O,
         caller: &mut T,
         form: CallForm,
     ) -> Result<O::Answer, Refusal> {
-        let result = self
-            .calls
-            .run_caller_leaving_transaction(op, caller, form)
-            .await;
-        self.close_failed_call(&result, caller).await;
-        result
+        let ended =
+            output_or_panic(self.calls.run_caller_leaving_transaction(op, caller, form)).await;
+        self.end_caller_call(O::CALL, ended, caller).await
     }
 
     /// Builds the caller-transaction operation `O` from `request` and runs it
@@ -338,20 +349,52 @@ impl ClientCore {
         caller: &mut T,
         form: CallForm,
     ) -> Result<O::Answer, Refusal> {
-        let result = match self
-            .build_caller::<O>(request, form)
-            .await
-            .map_err(lift_refusal)
-        {
-            Ok(operation) => {
-                self.calls
-                    .run_caller_leaving_transaction(operation, caller, form)
-                    .await
+        let ended = output_or_panic(async {
+            match self
+                .build_caller::<O>(request, form)
+                .await
+                .map_err(lift_refusal)
+            {
+                Ok(operation) => {
+                    self.calls
+                        .run_caller_leaving_transaction(operation, &mut *caller, form)
+                        .await
+                }
+                Err(refusal) => Err(refusal),
             }
-            Err(refusal) => Err(refusal),
-        };
-        self.close_failed_call(&result, caller).await;
-        result
+        })
+        .await;
+        self.end_caller_call(O::CALL, ended, caller).await
+    }
+
+    /// The end of the call `call` in the transaction `caller`, from what its
+    /// run `ended` with: an answer, a refusal, or the payload of a defect
+    /// panic. A refusal and a defect both leave the transaction able only to
+    /// roll back, because the core can have written a part of the call before
+    /// it; the defect then goes on with its payload. An answer changes
+    /// nothing.
+    ///
+    /// Errors: the refusal of the call. A defect panics again, after the
+    /// transaction can only roll back; a transaction that is not confirmed as
+    /// able only to roll back is the defect `CallerTransactionNotAborted` in
+    /// its place.
+    pub(crate) async fn end_caller_call<A, T: CallerTransaction>(
+        &self,
+        call: CallName,
+        ended: Result<Result<A, Refusal>, Box<dyn std::any::Any + Send>>,
+        caller: &mut T,
+    ) -> Result<A, Refusal> {
+        match ended {
+            Ok(result) => {
+                self.close_failed_call(&result, caller).await;
+                result
+            }
+            Err(defect) => {
+                leave_rollback_only(call, caller).await;
+                // `resume_unwind` runs no panic hook: the hook ran at the panic.
+                std::panic::resume_unwind(defect)
+            }
+        }
     }
 
     /// Makes the caller's transaction able only to roll back when `result` is
@@ -382,11 +425,7 @@ impl ClientCore {
         call: CallName,
         caller: &mut T,
     ) {
-        let subject = RefusalSubject {
-            call,
-            target: perennial_core_model::refusal::SubjectTarget::NoTarget,
-        };
-        let _confirmed = end_failed_call(caller, &subject).await;
+        leave_rollback_only(call, caller).await;
     }
 
     /// The facts of this client that the attempts of its test runtime read for

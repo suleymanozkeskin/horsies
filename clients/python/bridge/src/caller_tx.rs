@@ -501,15 +501,7 @@ fn decode_driver_answer(
                 .ok()
                 .flatten()
                 .ok_or_else(|| driver_err("missing 'rows' in driver answer"))?;
-            let rows = decode_rows(&rows_val, columns)?;
-            let mut iter = rows.into_iter();
-            let Some(first) = iter.next() else {
-                return Err(driver_err("expected 1 row, driver returned 0"));
-            };
-            if iter.next().is_some() {
-                return Err(driver_err("expected 1 row, driver returned more than 1"));
-            }
-            Ok(CallerResult::One(first))
+            one_row_result(&rows_val, columns)
         }
         RowShape::AtMost(bound) => {
             let rows_val = dict
@@ -554,6 +546,27 @@ fn decode_one_row(
         )));
     }
     Ok(CallerRow::new(values))
+}
+
+/// The result of a statement of one row from the `rows` of a driver answer, by the rule of the
+/// core ([`CallerResult::of_one_row_statement`]): only the one row is read.
+///
+/// Errors: a driver error for `rows` that is no list or tuple, and for a row that does not read.
+fn one_row_result(
+    rows_val: &Bound<'_, PyAny>,
+    columns: &[CallerColumn],
+) -> Result<CallerResult, PyDriverError> {
+    if let Ok(rows_list) = rows_val.cast::<PyList>() {
+        return CallerResult::of_one_row_statement(rows_list.iter(), |row| {
+            decode_one_row(&row, columns)
+        });
+    }
+    if let Ok(rows_tuple) = rows_val.cast::<PyTuple>() {
+        return CallerResult::of_one_row_statement(rows_tuple.iter(), |row| {
+            decode_one_row(&row, columns)
+        });
+    }
+    Err(driver_err("'rows' must be a list or tuple"))
 }
 
 fn decode_rows(
@@ -683,6 +696,52 @@ fn format_py_err(py: Python<'_>, err: &PyErr) -> String {
     match err.get_type(py).name() {
         Ok(name) => format!("{}: {msg}", name.to_string_lossy()),
         Err(read_error) => format!("{msg} ({read_error})"),
+    }
+}
+
+#[cfg(test)]
+mod one_row_tests {
+    use super::*;
+
+    static COLUMNS: [CallerColumn; 1] = [CallerColumn {
+        name: "n",
+        value_type: CallerType::Int4,
+    }];
+
+    /// A driver answer that succeeded with one row of one `int4` cell for each of `values`.
+    fn answer_with_rows<'py>(py: Python<'py>, values: &[i32]) -> Bound<'py, PyDict> {
+        let rows = PyList::empty(py);
+        for value in values {
+            rows.append(PyTuple::new(py, [*value]).expect("a row"))
+                .expect("the row is added");
+        }
+        let answer = PyDict::new(py);
+        answer.set_item("ok", true).expect("ok is set");
+        answer.set_item("rows", rows).expect("rows are set");
+        answer
+    }
+
+    #[test]
+    fn an_answer_of_no_row_or_more_rows_to_a_one_row_statement_is_a_result_of_its_own() {
+        Python::initialize();
+        Python::attach(|py| {
+            let decode = |values: &[i32]| {
+                let answer = answer_with_rows(py, values);
+                decode_driver_answer(py, answer.as_any(), "s", &COLUMNS, RowShape::One)
+            };
+            assert!(matches!(
+                decode(&[]),
+                Ok(CallerResult::OneRowStatementGaveNoRow)
+            ));
+            assert!(matches!(
+                decode(&[1, 2]),
+                Ok(CallerResult::OneRowStatementGaveRows { given: 2 })
+            ));
+            let Ok(CallerResult::One(row)) = decode(&[7]) else {
+                panic!("one row is the result");
+            };
+            assert_eq!(row.values(), &[StatementValue::Int4(7)]);
+        });
     }
 }
 

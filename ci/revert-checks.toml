@@ -3909,6 +3909,27 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "two-rows-of-a-one-row-statement-have-a-cause-of-their-own"
+file = "core/store/src/history/rerun/caller.rs"
+find = "            given => Ok(CallerResult::OneRowStatementGaveRows { given }),"
+replace = "            _ => Ok(CallerResult::OneRowStatementGaveNoRow),"
+command = 'cargo test -p perennial-core-store --lib -- history::rerun::caller::contract_tests::the_result_of_a_one_row_statement_reads_only_a_single_row --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-defect-of-a-caller-call-leaves-it-able-only-to-roll-back"
+file = "core/src/client/client_core.rs"
+find = '''                leave_rollback_only(call, caller).await;
+                // `resume_unwind` runs no panic hook: the hook ran at the panic.
+'''
+replace = '''                // `resume_unwind` runs no panic hook: the hook ran at the panic.
+'''
+command = 'cargo test -p perennial-engine --features tokio-postgres --test client_integration -- caller_transaction_e2e::a_defect_in_a_send_leaves_the_caller_transaction_able_only_to_roll_back --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "a-new-segment-of-self-names-the-type-of-the-impl"
 file = "clients/rust/macros/src/workflow.rs"
 find = "        let target = with_self_named(&segment.target, self_type);"
@@ -5019,5 +5040,43 @@ file = "core/db/src/db/send_defaults_cache.rs"
 find = "            .filter(|tasks| tasks.registry == defaults.registry);"
 replace = "            .filter(|_tasks| true);"
 command = 'cargo test -p perennial-core-db --lib -- db::send_defaults_cache::tests::a_read_of_another_registry_forgets_the_tasks_of_the_one_before --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-panic-of-the-child-host-is-an-exit-of-the-child"
+file = "core/worker/src/worker/executor/child_host/host.rs"
+find = '''Err(_panicked) => ChildHostExit::CoreStopped(body_in_process()),'''
+replace = '''Err(panicked) => std::panic::resume_unwind(panicked),'''
+command = '''cargo test -p perennial-core-worker --lib -- worker::executor::child_host::host_panic_tests::a_host_that_panics_gives_86_before_any_body_and_80_after_one --exact'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-python-child-with-no-host-thread-sends-its-cause"
+file = "clients/python/perennial/core/worker/child_main.py"
+find = '''            report_boot_failure(socket_fd, error, 'THREAD_START_REFUSED')'''
+replace = '''            raise'''
+command = '''cargo build -p perennial-python --features perennial-python/extension-module --lib && cp "${CARGO_TARGET_DIR:-target}/debug/lib_core.so" clients/python/perennial/_core.abi3.so && cd clients/python && uv sync --frozen --dev --no-install-project && uv run --no-sync pytest -q tests/unit/test_a_child_host_that_cannot_run_ends_with_a_code_of_the_core.py -k no_thread'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-defect-beside-a-python-child-host-has-the-code-of-a-defect"
+file = "clients/python/perennial/core/worker/child_main.py"
+find = '''        exit_code = _core.host_defect_exit_code()
+    end_child(exit_code)'''
+replace = '''        exit_code = 1
+    end_child(exit_code)'''
+command = '''cargo build -p perennial-python --features perennial-python/extension-module --lib && cp "${CARGO_TARGET_DIR:-target}/debug/lib_core.so" clients/python/perennial/_core.abi3.so && cd clients/python && uv sync --frozen --dev --no-install-project && uv run --no-sync pytest -q tests/unit/test_a_child_host_that_cannot_run_ends_with_a_code_of_the_core.py -k beside'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-defect-of-a-started-typescript-host-has-the-code-of-a-defect"
+file = "clients/typescript/perennial/src/engine/child_boot_failure.ts"
+find = '''  process.exit(unwrapSync("childExitCodes", () => getAddon().childExitCodes()).hostDefect);'''
+replace = '''  process.exit(1);'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/child_host_defect.test.ts -t "after its host started"'''
 expect = "fail"
 timeout_minutes = 45

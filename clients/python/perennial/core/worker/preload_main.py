@@ -354,7 +354,8 @@ def _run_child(
     preload_sock: socket.socket, entry: ChildEntryWords, child_fd: int, pid_writer: int, worker_pid: int, child_name: str
 ) -> NoReturn:
     """The forked child, from its first step. Never returns or raises: nothing of the child may reach the code of the
-    preload process that called the fork, whose exit code 0 would hide the failure from the worker."""
+    preload process that called the fork, whose exit code 0 would hide the failure from the worker. A failure before the
+    program of the child runs is a failed boot, and the worker gets its cause."""
     try:
         os.close(pid_writer)
         preload_sock.close()
@@ -362,11 +363,12 @@ def _run_child(
         _set_process_name(child_name)
         _bind_to_worker(worker_pid)
         _run_entry(entry, child_fd, worker_pid)
-    except BaseException:  # the end of the process: an interpreter that `exec` started prints the error and ends with 1
+    except BaseException as error:  # the end of the process
         traceback.print_exc()
+        child_main.report_boot_failure(child_fd, error, 'APP_LOAD_FAILED')
     finally:
         sys.stderr.flush()
-        os._exit(1)
+        os._exit(_core.protocol_numbers().boot_failed_exit_code)
 
 
 def _run_middle(
