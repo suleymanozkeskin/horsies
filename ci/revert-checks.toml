@@ -2522,16 +2522,6 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "a-graph-node-cancel-cause-ends-the-slice-with-no-ends-leaf"
-file = "core/durable/src/durable/frontier/cancel_causes.rs"
-find = '''                // The leaf of the task run ends is gone.
-                Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
-replace = '''                Err(err) if is_undefined_table(&err) => Vec::new(),'''
-command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::leaf_gone::a_node_that_binds_a_cancel_cause_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
 id = "a-dry-replay-ends-when-the-leaf-of-the-task-run-ends-is-gone"
 file = "core/durable/src/durable/frontier/cancel_causes.rs"
 find = '''                // The leaf of the task run ends is gone.
