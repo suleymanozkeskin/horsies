@@ -266,7 +266,6 @@ def _run_limit_full(run_limit: RunLimit | KeyedRunLimit | None, max_open: int, s
     return RunLimitFull(limit=limit_name, max_open=max_open, subject=subject, detail='run limit full')
 
 
-# SAFETY: `input_val` is the caller's input of any type; it goes unchanged to `limit_key_json`, which reads the key field of the limit from it.
 @dataclass(frozen=True, slots=True)
 class _KeyedByInputField:
     """A step target whose run limit is keyed by a field of its input: each step carries the key of its own input."""
@@ -300,6 +299,7 @@ def _step_key_rule(run_limit: RunLimit | KeyedRunLimit | None, subject: str) -> 
             raise PerennialDefect(subject, f'a keyed run limit has the scope {other!r}, which the wire does not name')
 
 
+# SAFETY: `input_val` is the caller's input of any type; it goes unchanged to `limit_key_json`, which reads the key field of the limit from it.
 def _step_key_of(rule: _KeyedByInputField, input_val: object, subject: str) -> bytes:
     """The plain canonical JSON of the key value of `input_val`, as a send of the same input carries it. A key value that
     does not encode is a defect, as a step input that does not encode is."""
@@ -309,6 +309,7 @@ def _step_key_of(rule: _KeyedByInputField, input_val: object, subject: str) -> b
     return encoded.value
 
 
+# SAFETY: `input_val` is the caller's input of any type; it goes unchanged to `limit_key_json`, which reads the key field of the limit from it.
 def _step_limit_key(run_limit: RunLimit | KeyedRunLimit | None, input_val: object, subject: str) -> bytes | None:
     """The plain canonical JSON of the key value of a step's target limit keyed by an input field, as a send of the same
     input carries it; `None` for a target whose limit has another scope or that names no limit. A key value that does
