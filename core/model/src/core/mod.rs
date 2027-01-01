@@ -35,6 +35,8 @@ pub mod rerun_error_code;
 pub mod schedule_digest;
 pub mod schedule_times;
 pub mod served_app;
+#[cfg(test)]
+mod sha2_vectors_tests;
 pub mod sql_state;
 pub mod task;
 pub mod trace_carrier;
