@@ -4660,3 +4660,21 @@ replace = '''boolValue: Boolean(val)'''
 command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/caller_transaction_answers.test.ts -t "a boolean cell"'''
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-hole-in-a-send-batch-of-the-app-is-refused"
+file = "clients/typescript/perennial/src/engine/app.ts"
+find = '''        return record(itemNotWritten(buildSpec(), index, missingBatchItem("SEND_BATCH", index)));'''
+replace = '''        throw new TypeError("no item");'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json --timeout 120000 tests/integration/refused_batch_item.test.ts -t "names the index of a hole in app.sendBatch,"'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-hole-in-a-start-batch-of-the-app-is-refused"
+file = "clients/typescript/perennial/src/engine/app.ts"
+find = '''        return record(itemNotWritten(spec, index, missingBatchItem("START_BATCH", index)));'''
+replace = '''        throw new TypeError("no item");'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json --timeout 120000 tests/integration/refused_batch_item.test.ts -t "names the index of a hole in app.startBatch,"'''
+expect = "fail"
+timeout_minutes = 45

@@ -234,7 +234,7 @@ import {
 } from "../api/write_outcomes.ts";
 import type { FailedWriteSpec, MaybeWrittenKind, RepeatPlan } from "../api/write_outcomes.ts";
 import { decodeStepFacts } from "./step_run.ts";
-import { PerennialDefect, isWireReason, makeBatchItemRefused, makeInvalidCall, makeRunValueUnreadable, makeValueUnreadable, ok, refusalFromWireMeta, requireKeyOfReplay } from "./results.ts";
+import { PerennialDefect, isWireReason, makeBatchItemRefused, makeInvalidCall, makeRunValueUnreadable, makeValueUnreadable, missingBatchItem, ok, refusalFromWireMeta, requireKeyOfReplay } from "./results.ts";
 import type { WireRefusal } from "./results.ts";
 import {
   checkSchemaBytes,
@@ -3739,7 +3739,7 @@ export function createPerennialApp(
   /** Sends one batch of task runs (`sendBatch`, `sendBatchKeyed`). */
   const writeTaskBatch = async <I, O, E>(
     task: TaskDefinition<I, O, E>,
-    items: readonly (SendItem<I> | KeyedSendItem<I>)[],
+    items: readonly (SendItem<I> | KeyedSendItem<I> | undefined)[],
     keyed: boolean,
   ): Promise<object> => {
     const timer = startProducerTimer();
@@ -3757,7 +3757,7 @@ export function createPerennialApp(
       let queueName: string | undefined;
 
       for (const item of items) {
-        const name = item.queue?.name ?? defaultQueueName;
+        const name = item?.queue?.name ?? defaultQueueName;
 
         if (queueName === undefined) {
           queueName = name;
@@ -3795,6 +3795,10 @@ export function createPerennialApp(
     const wireItems: SendTaskBatchReqItemsItem[] = [];
 
     for (const [index, item] of items.entries()) {
+      if (item === undefined) {
+        return record(itemNotWritten(buildSpec(), index, missingBatchItem("SEND_BATCH", index)));
+      }
+
       const refused = firstItemRefusal(item, keyed ? KEYED_SEND_KEYS : SEND_KEYS);
 
       if (refused !== undefined) {
@@ -3854,7 +3858,7 @@ export function createPerennialApp(
   /** Starts one batch of workflow runs (`startBatch`, `startBatchKeyed`). */
   const writeWorkflowBatch = async <I, O, E>(
     workflow: WorkflowDefinition<I, O, E>,
-    items: readonly (StartItem<I> | KeyedStartItem<I>)[],
+    items: readonly (StartItem<I> | KeyedStartItem<I> | undefined)[],
     keyed: boolean,
   ): Promise<object> => {
     const timer = startProducerTimer();
@@ -3888,6 +3892,10 @@ export function createPerennialApp(
     const wireItems: StartWorkflowBatchReqItemsItem[] = [];
 
     for (const [index, item] of items.entries()) {
+      if (item === undefined) {
+        return record(itemNotWritten(spec, index, missingBatchItem("START_BATCH", index)));
+      }
+
       const refused = firstItemRefusal(item, keyed ? KEYED_START_KEYS : START_KEYS);
 
       if (refused !== undefined) {
