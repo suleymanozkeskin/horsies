@@ -118,7 +118,7 @@ use crate::durable::step_hooks::{read_declared_step_hook_plan_in, read_step_hook
 use crate::durable::step_retry::{AfterFailure, StepRetry};
 use crate::durable::{DeferredCallCause, DurableBodyError};
 use crate::host::running_body::body_time::{HostWait, StepBodyTime};
-use crate::host::running_body::wake_up_host::WakeUpPhaseTracker;
+use crate::host::running_body::wake_up_host::{now_of_the_timers, WakeUpPhaseTracker};
 use crate::host::running_body::wake_up_report::WakeUpPhase;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{
@@ -1671,7 +1671,9 @@ where
         wake_up_cancel: call.cancel.clone(),
         run_stopped: run_stopped.clone(),
     });
-    let started = Instant::now();
+    // The clock of the watchdog: the limit wins also when the body ends before the watchdog
+    // has its turn ([`limit_passed`]).
+    let started = now_of_the_timers();
     let result = {
         let step_tx = DatabaseStepTx {
             tx: &mut *tx,
@@ -1707,7 +1709,7 @@ where
             .map(|()| output),
         ended => ended,
     };
-    let elapsed = started.elapsed();
+    let elapsed = now_of_the_timers().saturating_duration_since(started);
     let ran = ran_against(budget.bound, elapsed, body_time.waited());
     let watched = watchdog.disarm_and_join().await;
     match watched.request {

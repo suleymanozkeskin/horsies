@@ -472,7 +472,7 @@ paths = ["core/src/ops_cli/**"]
 groups = ["core-ops-cli", "core-contracts"]
 
 [[rules]]
-paths = ["core/model/src/caught_future.rs", "core/model/src/process_exit.rs", "core/model/src/model_test_support/**", "core/model/src/manifest.rs", "core/model/src/manifest/**", "core/model/src/manifest_schema.rs", "core/model/src/scheduler_manifest.rs", "core/model/src/scheduler_manifest/**", "core/model/src/worker_manifest.rs", "core/model/src/worker_manifest/**"]
+paths = ["core/model/src/caught_future.rs", "core/model/src/process_exit.rs", "core/model/src/model_test_support/**", "core/model/src/manifest.rs", "core/model/src/manifest/**", "core/model/src/manifest_schema.rs", "core/model/src/scheduler_manifest.rs", "core/model/src/scheduler_manifest/**", "core/model/src/thread_end.rs", "core/model/src/worker_manifest.rs", "core/model/src/worker_manifest/**"]
 groups = ["core-manifests", "core-contracts"]
 
 [[rules]]
@@ -1156,11 +1156,11 @@ targets = ["ops_cli::"]
 
 # The manifests, and the parts of the model with no folder of their own.
 [groups.core-manifests]
-command = "cargo test --offline -p perennial-core-model --lib -- caught_future:: manifest:: manifest_schema:: model_test_support:: process_exit:: worker_manifest:: --test-threads 4"
+command = "cargo test --offline -p perennial-core-model --lib -- caught_future:: manifest:: manifest_schema:: model_test_support:: process_exit:: thread_end:: worker_manifest:: --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"
-targets = ["caught_future::", "manifest::", "manifest_schema::", "model_test_support::", "process_exit::", "worker_manifest::"]
+targets = ["caught_future::", "manifest::", "manifest_schema::", "model_test_support::", "process_exit::", "thread_end::", "worker_manifest::"]
 
 # The catalog of the codes, and the refusals.
 [groups.core-refusals]

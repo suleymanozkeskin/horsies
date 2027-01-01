@@ -27,6 +27,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinHandle;
 
+use perennial_core_model::thread_end::{thread_begins, thread_ends};
+
 /// Worker threads of the runtime of a producer process. Two gave the same
 /// single-call latency as eight in the bridge measurement, and an idle
 /// producer keeps one OS thread per worker.
@@ -262,25 +264,27 @@ fn start() -> Result<&'static ProcessRuntime, ProcessRuntimeRefusal> {
 }
 
 /// Builds a runtime of `shape`: the one of the process, or the one of a task
-/// child that lives in the process of its parent.
+/// child that lives in the process of its parent. Each thread of it tells its end
+/// ([`perennial_core_model::thread_end`]), also a blocking thread that ends because it
+/// has no work for a time.
 ///
 /// Errors: [`ProcessRuntimeRefusal::StartFailed`]; no runtime runs then.
 pub fn build_runtime(shape: &RuntimeShape) -> Result<Runtime, ProcessRuntimeRefusal> {
-    let mut builder = tokio::runtime::Builder::new_multi_thread();
-    let _configured = builder
+    let on_thread_start = shape.on_thread_start.clone();
+    tokio::runtime::Builder::new_multi_thread()
         .worker_threads(shape.worker_threads.get())
         .max_blocking_threads(shape.max_blocking_threads.get())
         .thread_name(shape.thread_name)
         .thread_stack_size(RUNTIME_THREAD_STACK_BYTES)
-        .enable_all();
-    match &shape.on_thread_start {
-        ThreadStart::Nothing => {}
-        ThreadStart::Run(on_start) => {
-            let on_start = Arc::clone(on_start);
-            let _configured = builder.on_thread_start(move || on_start());
-        }
-    }
-    builder
+        .enable_all()
+        .on_thread_start(move || {
+            thread_begins();
+            match &on_thread_start {
+                ThreadStart::Nothing => {}
+                ThreadStart::Run(on_start) => on_start(),
+            }
+        })
+        .on_thread_stop(thread_ends)
         .build()
         .map_err(|error| ProcessRuntimeRefusal::StartFailed {
             cause: error.to_string(),
@@ -293,6 +297,10 @@ pub fn build_runtime(shape: &RuntimeShape) -> Result<Runtime, ProcessRuntimeRefu
 
 #[cfg(test)]
 mod tests {
+    use std::thread::{self, ThreadId};
+
+    use perennial_core_model::thread_end::before_this_thread_ends;
+
     use super::*;
 
     /// The runtime is the process's: a use starts it once, and every later
@@ -347,6 +355,46 @@ mod tests {
             .join()
             .expect("the thread ends");
         assert_eq!(answered.blocking_recv(), Some(42));
+    }
+
+    /// Both kinds of its threads, a worker and a blocking one, run the work that was left
+    /// with them, and the start hook of the shape runs on each.
+    #[test]
+    fn each_thread_of_a_runtime_begins_with_the_hook_of_its_shape_and_tells_its_end() {
+        static ENDED: Mutex<Vec<ThreadId>> = Mutex::new(Vec::new());
+        fn note_the_end() {
+            let mut ended = ENDED.lock().expect("the list of the test");
+            ended.push(thread::current().id());
+        }
+        fn leave_work() -> ThreadId {
+            before_this_thread_ends(note_the_end).expect("the thread tells its end");
+            thread::current().id()
+        }
+
+        let (starts, started) = std::sync::mpsc::channel::<ThreadId>();
+        let shape = RuntimeShape {
+            worker_threads: NonZeroUsize::MIN,
+            on_thread_start: ThreadStart::Run(Arc::new(move || {
+                let _sent = starts.send(thread::current().id());
+            })),
+            ..RuntimeShape::producer()
+        };
+        let runtime = build_runtime(&shape).expect("the runtime starts");
+        let used = runtime.block_on(async {
+            let worker = tokio::spawn(async { leave_work() });
+            let blocking = tokio::task::spawn_blocking(leave_work);
+            [worker.await, blocking.await].map(|ran| ran.expect("the work is left"))
+        });
+        assert_ne!(used[0], used[1]);
+
+        // It waits for the end of each thread.
+        drop(runtime);
+        let started = started.try_iter().collect::<Vec<_>>();
+        let ended = ENDED.lock().expect("the list of the test");
+        assert_eq!(ended.len(), used.len());
+        assert!(used
+            .iter()
+            .all(|id| ended.contains(id) && started.contains(id)));
     }
 
     #[test]
