@@ -39,7 +39,7 @@ A number has one meaning, whichever command gives it. A supervisor or a CI job c
 | 5 | The worker stopped itself because its liveness check failed (`SELF_STOPPED_BY_LIVENESS`). | `worker` |
 | 6 | Importing the module raised (`MODULE_IMPORT_FAILED`). For `check` also: the module has no app and no `definitions`. | `worker`, `check` |
 | 7 | The check listed findings only. | `check` |
-| 8 | The check listed at least one problem. | `check` |
+| 8 | The check listed at least one problem, or the function of the module refused the app. | `check` |
 | 9 | The deployment refused the command for a cause that can pass with no change of the deployment (`DEPLOYMENT_PROBLEM_MAY_CLEAR`): `CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and `DATABASE_SERVER_DISK_FULL`. The same command again can succeed. | `worker`, `check --live` |
 | 64 | The command line is wrong (`USAGE_INVALID`), or the module of `check --live` has `definitions` and no `app`. | all |
 | 70 | A defect ended the command, for example a service loop of the worker that died. The stack and `WORKER_DEFECT: <error>` or `CHECK_CRASHED: <error>` are on stderr. | `worker`, `check` |
@@ -155,7 +155,7 @@ live check passed
 | Findings only | the `installation id` line and the `[TRANSACTION]` line on stdout and three lines per finding on stderr | 7 |
 | At least one problem | the `installation id` line and the `[TRANSACTION]` line on stdout and three lines per problem and finding on stderr | 8 |
 | The live check did not run, for a transient cause | The findings of the static check, if there are some, then `transient error (CODE): detail` on stderr | 4 |
-| The live check did not run, because the deployment refused it (for example, a database with no schema: `DATABASE_SCHEMA_OBJECT_MISSING`) | The findings of the static check, if there are some, then `deploy error (CODE): detail` on stderr | 3 |
+| The live check did not run, because the deployment refused it (for example, a database with no schema: `DATABASE_SCHEMA_OBJECT_MISSING`) | The findings of the static check, if there are some, then `deploy error (CODE): detail` on stderr | 3, or 9 when the cause can pass with no change of the deployment (`DATABASE_SERVER_DISK_FULL`) |
 | No `app` export | a message on stderr | 64 |
 
 ## `perennial worker`
