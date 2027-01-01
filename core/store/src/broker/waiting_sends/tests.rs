@@ -24,7 +24,7 @@ use crate::broker::round_trip_ceilings::{
 };
 use crate::broker::send_in_one_statement::send_in_one_statement;
 use crate::history::enqueue::{
-    prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendItem,
+    prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendDue, TaskSendItem,
 };
 use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::test_support::route_doorbells::RouteDoorbells;
@@ -147,17 +147,31 @@ struct RefusedSend {
 
 /// One send for each rule that holds for a send alone. The client sees none of them before it
 /// asks the server.
-fn refused_sends(fx: &TaskSendFixture) -> [RefusedSend; 5] {
+fn refused_sends(fx: &TaskSendFixture) -> [RefusedSend; 7] {
     let refused = |rule, item| RefusedSend {
         rule,
         item,
         made_with: None,
     };
-    let mut late = TaskSendItem::new("plain_task", fx.period_14d_class, b"1".to_vec());
-    late.deadline = Some(TaskSendDeadline::At {
+    let timed = |due, deadline| {
+        let plain = TaskSendItem::new("plain_task", fx.period_14d_class, b"1".to_vec());
+        prepared(&TaskSendItem {
+            due,
+            deadline,
+            ..plain
+        })
+    };
+    let scope = DeadlineScope::BeforeFirstAttempt;
+    let passed = TaskSendDeadline::At {
         instant: chrono::Utc::now() - chrono::Duration::hours(1),
-        scope: DeadlineScope::BeforeFirstAttempt,
-    });
+        scope,
+    };
+    // The latest time that every client reads is in the year 2255.
+    let after_2255 = Duration::from_secs(240 * 365 * 86_400);
+    let ends_after_2255 = TaskSendDeadline::AfterDue {
+        duration: after_2255,
+        scope,
+    };
     let of_an_old_deploy = TaskSendDefaults {
         options_id: i32::MAX,
         max_attempts: 1,
@@ -174,7 +188,18 @@ fn refused_sends(fx: &TaskSendFixture) -> [RefusedSend; 5] {
             "the task has a run limit",
             send_of(fx, "capped_limited_task", b"1"),
         ),
-        refused("the deadline has passed", prepared(&late)),
+        refused(
+            "the deadline has passed",
+            timed(TaskSendDue::Immediate, Some(passed)),
+        ),
+        refused(
+            "not every client reads the due time",
+            timed(TaskSendDue::AfterDelay(after_2255), None),
+        ),
+        refused(
+            "not every client reads the deadline",
+            timed(TaskSendDue::Immediate, Some(ends_after_2255)),
+        ),
         refused("the value is over the limit", plain_of(fx, 1_048_600)),
         RefusedSend {
             rule: "the registry has other options",

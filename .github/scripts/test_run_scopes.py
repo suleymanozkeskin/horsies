@@ -18,9 +18,15 @@ JOBS_OF_SCOPE = {
     'compile': COMPILE,
     'core': COMPILE | {'core-tests'},
     'clients': COMPILE | {'python-wheel', 'unit', 'python-integration', 'typescript-addon', 'typescript', 'rust'},
+    'rehearsal': frozenset({
+        'contract-check', 'core-tests-build', 'core-tests', 'python-wheel', 'python-integration', 'rust', 'typescript', 'typescript-addon',
+        'typescript-e2e', 'unit',
+    }),
 }
 
 document: dict[Any, Any] = yaml.safe_load(WORKFLOW.read_text(encoding='utf-8'))
+FULL_SUITE: dict[Any, Any] = yaml.safe_load((WORKFLOW.parent / 'tests-full.yml').read_text(encoding='utf-8'))
+SCOPE_OF_A_CALL = 'full, or rehearsal for the part that a fast rehearsal runs'
 # YAML 1.1 reads the key `on` as true.
 SCOPE_INPUT: dict[str, Any] = document[True]['workflow_dispatch']['inputs']['scope']
 # The job `scope` names the scope of the run, so it runs in each one. The writers change files and check nothing, so they
@@ -86,8 +92,35 @@ def test_the_writers_run_only_in_their_scope_and_beside_no_check() -> None:
     assert not any('writers' in scopes_of(job) for job in JOBS)
 
 
-def test_only_a_run_that_is_started_by_hand_has_a_scope() -> None:
-    assert 'scope' not in document[True]['workflow_call']['inputs']
+def test_the_caller_names_the_scope_and_the_release_gets_every_job() -> None:
+    assert document[True]['workflow_call']['inputs']['scope'] == {
+        'description': SCOPE_OF_A_CALL, 'required': True, 'type': 'string',
+    }
+    # A release calls the full suite with no input, so `fast` is empty there.
+    assert FULL_SUITE[True]['workflow_call'] is None
+    assert FULL_SUITE[True]['workflow_dispatch']['inputs']['fast']['default'] is False
+    called = FULL_SUITE['jobs']['tests']['with']
+    assert called['scope'] == "${{ inputs.fast && 'rehearsal' || 'full' }}"
+    assert called['postgres_majors'] == """${{ inputs.fast && '["18"]' || '["16", "17", "18"]' }}"""
+
+
+def test_a_red_native_test_does_not_hide_the_jobs_that_need_only_the_addon() -> None:
+    addon = JOBS['typescript-addon']
+    (upload,) = [step for step in addon['steps'] if step.get('id') == 'upload']
+    assert upload['with']['name'] == 'typescript-dev-addon'
+    assert addon['outputs'] == {'built': "${{ steps.upload.outputs.artifact-id != '' }}"}
+    for name in ('typescript', 'typescript-e2e'):
+        # Without a status function in its condition, a job is skipped after a red job that it needs.
+        assert JOBS[name]['if'].endswith(" && !cancelled() && needs.typescript-addon.outputs.built == 'true'"), name
+
+
+def test_a_fast_rehearsal_has_its_jobs_and_the_jobs_that_they_need() -> None:
+    fast = {name for name, job in FULL_SUITE['jobs'].items() if 'if' not in job}
+    assert fast == {'wheel', 'tests', 'count-tests', 'python-scenarios', 'typescript-addon', 'typescript-live'}
+    for name, job in FULL_SUITE['jobs'].items():
+        assert job.get('if', '${{ !inputs.fast }}') == '${{ !inputs.fast }}', name
+        needs = job.get('needs', [])
+        assert name not in fast or ({needs} if isinstance(needs, str) else set(needs)) <= fast, name
 
 
 def runs_in(arguments: str, test: str) -> bool:

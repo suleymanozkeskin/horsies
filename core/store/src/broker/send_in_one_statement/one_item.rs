@@ -44,6 +44,7 @@ use perennial_core_db::db::{
     Row, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::core::defaults::LOCK_NS_CALL;
+use perennial_core_model::wire::scalars::latest_readable_time;
 use uuid::Uuid;
 
 /// The steps `held` and `go` of both statements, with the parameters of
@@ -90,6 +91,7 @@ macro_rules! held_and_go {
              AND t.retention_class_id = coalesce($20::smallint, t.retention_class_id) \
              AND ", within_value_limit!("$23::bigint", "s"), " \
              AND (d.deadline IS NULL OR d.deadline > d.due_at) \
+             AND greatest(d.due_at, d.deadline) <= $28::timestamptz \
              AND held.at IS NOT NULL \
              AND ($21::timestamptz IS NULL \
                  OR (held.at - $21::timestamptz <= $22::bigint::float8 * interval '1 microsecond' \
@@ -178,14 +180,15 @@ const KEYED_ITEM_PARAMETERS: &[ParameterType] = &[
     ParameterType::Bool,        // $25 whether the commit owes the notice of the route in the outbox
     ParameterType::Text,        // $26 the prefix of a route doorbell
     ParameterType::Text,        // $27 the payload of the doorbell
-    ParameterType::Uuid,        // $28 key_digest
-    ParameterType::Bytea,       // $29 key_text
-    ParameterType::Int8,        // $30 keep_micros
+    ParameterType::Timestamptz, // $28 the latest time that every client reads
+    ParameterType::Uuid,        // $29 key_digest
+    ParameterType::Bytea,       // $30 key_text
+    ParameterType::Int8,        // $31 keep_micros
 ];
 
-/// The parameters `$1` to `$27`, which both statements have. [`ItemValues::bind`] gives
+/// The parameters `$1` to `$28`, which both statements have. [`ItemValues::bind`] gives
 /// their values.
-const ONE_ITEM_PARAMETERS: &[ParameterType] = KEYED_ITEM_PARAMETERS.split_at(27).0;
+const ONE_ITEM_PARAMETERS: &[ParameterType] = KEYED_ITEM_PARAMETERS.split_at(28).0;
 
 /// The send of one item that has no key. It has no step for a key, so it never waits for
 /// another send.
@@ -210,10 +213,10 @@ static SEND_ONE_KEYED_ITEM: TypedStatement = TypedStatement::new(
     concat!("WITH ", held_and_go!(), ", new_key AS ( \
          INSERT INTO perennial.perennial_idempotency_keys ( \
              key_digest, subject_id, request_digest, expires_at, keep, subject_kind, state, end_kind) \
-         SELECT $28::uuid, $1::uuid, $2::uuid, NULL, $30::bigint::float8 * interval '1 microsecond', 1::smallint, 1::smallint, NULL \
+         SELECT $29::uuid, $1::uuid, $2::uuid, NULL, $31::bigint::float8 * interval '1 microsecond', 1::smallint, 1::smallint, NULL \
          FROM go \
          ON CONFLICT (key_digest) DO NOTHING RETURNING 1 \
-     ), ", run!(", key_digest, key_text", ", $28::uuid, $29::bytea", " WHERE (SELECT count(*) FROM new_key) = 1"), ", ",
+     ), ", run!(", key_digest, key_text", ", $29::uuid, $30::bytea", " WHERE (SELECT count(*) FROM new_key) = 1"), ", ",
         feed_entry_and_answer!()),
     KEYED_ITEM_PARAMETERS,
 );
@@ -261,6 +264,7 @@ struct ItemValues<'a> {
     id_time: Option<DateTime<Utc>>,
     total_bytes: i64,
     owes: bool,
+    latest_time: DateTime<Utc>,
 }
 
 impl<'a> ItemValues<'a> {
@@ -288,10 +292,11 @@ impl<'a> ItemValues<'a> {
             id_time: facts.id_times.map(|(oldest, _newest)| oldest),
             total_bytes: facts.total_bytes,
             owes: doorbells.are_owed(),
+            latest_time: latest_readable_time(),
         }
     }
 
-    /// `statement` with the values of `$1` to `$27`.
+    /// `statement` with the values of `$1` to `$28`.
     fn bind<'b>(&'b self, statement: &'b TypedStatement) -> ParameterBinder<'b> {
         statement
             .bind()
@@ -322,6 +327,7 @@ impl<'a> ItemValues<'a> {
             .value(&self.owes)
             .value(&ROUTE_DOORBELL_PREFIX)
             .value(&SEND_DOORBELL_PAYLOAD)
+            .value(&self.latest_time)
     }
 }
 
