@@ -229,9 +229,9 @@ class TheScript(unittest.TestCase):
             for name in ('generated_files_map.py', 'generated_files.toml', 'one_core_build.sh', 'repository_graph.py'):
                 (tree / 'scripts' / name).write_text((ROOT / 'scripts' / name).read_text())
             (tree / 'scripts/repository_graph.toml').write_text(self.RULES)
-            (tree / 'Cargo.toml').write_text('[package]\nname = "a-tree"\nversion = "0.0.0"\n[lib]\npath = "core/lib.rs"\n')
-            (tree / 'core').mkdir()
-            (tree / 'core/lib.rs').write_text('')
+            (tree / 'Cargo.toml').write_text('[package]\nname = "a-tree"\nversion = "0.0.0"\n[lib]\npath = "core/src/lib.rs"\n')
+            (tree / 'core/src').mkdir(parents=True)
+            (tree / 'core/src/lib.rs').write_text('')
             (tree / 'scripts/write.sh').write_text(functions + body)
             arguments = []
             if changed is not None:
