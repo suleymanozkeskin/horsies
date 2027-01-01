@@ -522,7 +522,7 @@ async fn a_lock_of_another_session_costs_the_stop_one_wait_and_the_claim_passes_
 
     worker.note_wake_up_claim_reconcile_needed();
     let releases = reconcile_claimed_wake_ups_at_the_stop(&worker).await;
-    assert_eq!(releases, ReleasesAtTheStop::WaitedForALock);
+    assert_eq!(releases, ReleasesAtTheStop::TimeUsedUp);
     let waited_once = Instant::now();
     let stopped = write_own_stop_past_lost_ends(&worker, own, releases).await;
     assert!(matches!(stopped, OwnStopWrite::NotMatched), "{stopped:?}");
@@ -611,6 +611,73 @@ async fn the_releases_of_one_reconcile_share_one_wait_and_count_what_they_releas
         vec![(Vec::new(), SampleValue::Counter(2))]
     );
     holder.batch_execute("COMMIT").await.expect("commit");
+    stop(worker, h).await;
+}
+
+/// The wake-ups of the test below, each held by a session of its own.
+const HELD_ONE_AFTER_THE_OTHER: u32 = 8;
+
+/// The time from the end of one hold to the end of the next one: shorter than the first wait
+/// of a release, so each release waits and then succeeds.
+const HOLD: Duration = Duration::from_millis(800);
+
+/// Each release waits for its session and then succeeds, 6.4 s together. The reconcile ends
+/// at its one bound of 3 s all the same, and the next claim pass goes on with the rest.
+#[tokio::test]
+async fn releases_that_wait_and_then_succeed_end_at_the_one_bound_of_the_reconcile() {
+    let mut h = fixture().await;
+    let url = h.db.url().to_owned();
+    h.pool = Arc::new(session_core_pool_for_test_url_with_timeout(
+        &url,
+        4,
+        SHORT_BOUND_SECONDS,
+    ));
+    let worker = coordinator(&h).await;
+    let mut held = Vec::new();
+    for _ in 0..HELD_ONE_AFTER_THE_OTHER {
+        let run = h.start_graph(FLOW, 1, b"{}").await;
+        let wake_up = next_wake_up(&worker).await.expect("the wake-up");
+        let _begun = begun_of(&h, &wake_up).await;
+        let holder = h.db.connect().await;
+        holder.batch_execute("BEGIN").await.expect("begin");
+        let entries = holder
+            .execute(
+                "SELECT 1 FROM perennial.perennial_wake_up_queue \
+                 WHERE workflow_run_id = $1 FOR UPDATE",
+                &[&run],
+            )
+            .await
+            .expect("the holder takes the entry");
+        assert_eq!(entries, 1);
+        held.push((run, holder));
+    }
+    let _older_request = worker.take_wake_up_claim_reconcile_needed();
+
+    let began = Instant::now();
+    let (runs, holders): (Vec<Uuid>, Vec<_>) = held.into_iter().unzip();
+    let ends = (1..).zip(holders).map(|(number, holder)| async move {
+        tokio::time::sleep_until((began + HOLD * number).into()).await;
+        holder.batch_execute("COMMIT").await.expect("commit");
+    });
+    let holds = tokio::spawn(futures::future::join_all(ends));
+    let _first = worker
+        .reconcile_claimed_wake_ups_while_serving(HashSet::new())
+        .await;
+    let took = began.elapsed();
+    let bound = Duration::from_secs(SHORT_BOUND_SECONDS.into());
+    assert!(took < bound + HOLD, "{took:?}");
+    assert_eq!(claim_and_end_of(&h, runs[0]).await.0, None, "the first run");
+    let last = runs[runs.len() - 1];
+    assert_ne!(claim_and_end_of(&h, last).await.0, None, "the last run");
+    assert!(worker.take_wake_up_claim_reconcile_needed(), "the rest");
+
+    let _all_committed = holds.await.expect("the holders end");
+    let rest = worker
+        .reconcile_claimed_wake_ups_while_serving(HashSet::new())
+        .await
+        .expect("no session holds a run");
+    assert_eq!(rest.not_tried, 0);
+    assert_eq!(claim_and_end_of(&h, last).await.0, None, "the last run");
     stop(worker, h).await;
 }
 

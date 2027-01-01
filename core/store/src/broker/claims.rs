@@ -175,8 +175,13 @@ macro_rules! claim_named_by_the_batch {
 
 /// Locks the entries of the ids in the array parameter `$ids` in the order of the ids, before
 /// the statement changes a row of [`entries_are_locked`]. The renewal of the leases locks
-/// several entries in this order, so a transaction that holds one entry and waits for one with
+/// several entries in this order, so a statement that holds one entry and waits for one with
 /// a lower id can meet it in a deadlock.
+///
+/// The order comes from the form of the statement: the locks are taken on the sorted rows. The
+/// order of an update alone comes from its plan, and a session behind a pooler does not have
+/// the planner settings of the core. The lock is the one that the update takes, so a call of a
+/// body that holds its claim (`FOR KEY SHARE`) does not wait for it.
 macro_rules! with_locked_entries {
     ($ids:literal) => {
         concat!(
@@ -187,7 +192,7 @@ macro_rules! with_locked_entries {
             $ids,
             "::uuid[]) \
                  ORDER BY q.task_run_id \
-                 FOR UPDATE \
+                 FOR NO KEY UPDATE \
              ) "
         )
     };
@@ -238,17 +243,16 @@ static BEGIN_UPDATE_BATCH: TypedStatement = TypedStatement::new(
     ],
 );
 
-/// [`BEGIN_UPDATE_BATCH`] in a transaction that settles the items that it does not begin: it
-/// locks the entries of `$5` first ([`entries_to_lock`]).
+/// [`BEGIN_UPDATE_BATCH`] for two or more items: it locks their entries first
+/// ([`with_locked_entries`]).
 static BEGIN_UPDATE_BATCH_LOCKED: TypedStatement = TypedStatement::new(
     "claims_begin_update_batch_locked",
-    begin_update_batch!(with_locked_entries!("$5"), entries_are_locked!()),
+    begin_update_batch!(with_locked_entries!("$1"), entries_are_locked!()),
     &[
         ParameterType::UuidArray,
         ParameterType::Int8Array,
         ParameterType::UuidArray,
         ParameterType::Int4,
-        ParameterType::UuidArray,
     ],
 );
 
@@ -2543,7 +2547,16 @@ fn update_values(update_items: &[&BeginAttemptItem]) -> (Vec<Uuid>, Vec<i64>, Ve
     )
 }
 
-/// The entries that a begin in one transaction locks before its first update: those of all
+/// The batch update of a Group A of `items`. A single item has no order, so it takes no lock
+/// before its update. Pure.
+fn begin_statement_of(items: &[&BeginAttemptItem]) -> &'static TypedStatement {
+    match items.len() > 1 {
+        true => &BEGIN_UPDATE_BATCH_LOCKED,
+        false => &BEGIN_UPDATE_BATCH,
+    }
+}
+
+/// The entries that a begin of step attempts locks before its first update: those of all
 /// `items`. None for a single item, which has no order. Pure.
 fn entries_to_lock(items: &[&BeginAttemptItem]) -> Vec<Uuid> {
     match items.len() > 1 {
@@ -2569,7 +2582,8 @@ async fn begin_in_autocommit(
     let mut update_items: Vec<&BeginAttemptItem> = group.items.to_vec();
     update_items.sort_by_key(|item| item.task_run_id);
     let (ids, generations, clears) = update_values(&update_items);
-    let bound = BEGIN_UPDATE_BATCH
+    let statement = begin_statement_of(group.items);
+    let bound = statement
         .bind()
         .value(&ids)
         .value(&generations)
@@ -2579,7 +2593,7 @@ async fn begin_in_autocommit(
     let rows = query_on(conn, log, &bound, deadline).await?;
     let mut begun = HashMap::with_capacity(group.items.len());
     for row in &rows {
-        let (id, outcome) = begun_of_row(row, BEGIN_UPDATE_BATCH.name())?;
+        let (id, outcome) = begun_of_row(row, statement.name())?;
         begun.insert(id, outcome);
     }
     let remaining = items_not_begun(group.items, &begun);
@@ -2753,17 +2767,16 @@ async fn update_group_a_in(
     let mut update_items: Vec<&BeginAttemptItem> = group.items.to_vec();
     update_items.sort_by_key(|item| item.task_run_id);
     let (ids, generations, clears) = update_values(&update_items);
-    let to_lock = entries_to_lock(group.items);
-    let bound = BEGIN_UPDATE_BATCH_LOCKED
+    let statement = begin_statement_of(group.items);
+    let bound = statement
         .bind()
         .value(&ids)
         .value(&generations)
         .value(&clears)
         .value(&group.worker_id)
-        .value(&to_lock)
         .finish();
     for row in &query_in(tx, log, &bound, deadline).await? {
-        let (id, begun) = begun_of_row(row, BEGIN_UPDATE_BATCH_LOCKED.name())?;
+        let (id, begun) = begun_of_row(row, statement.name())?;
         outcomes.insert(id, begun);
     }
     Ok(())
