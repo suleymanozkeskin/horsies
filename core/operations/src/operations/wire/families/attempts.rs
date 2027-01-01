@@ -49,8 +49,8 @@ use crate::operations::wire::operation::{
     built, BuildContext, BuildFuture, ReachedFrom, WireAnswer, WireCallKind, WireOperation,
 };
 use crate::operations::wire::run::{
-    encode_answer, parse_meta, raise_shape, read_request, reply_of, FullCallQueue, UnsentCause,
-    WireHost, WireRequest,
+    encode_answer, parse_meta, raise_shape, read_request, reply_of, FullCallQueue, OnFullQueue,
+    UnsentCause, WireHost, WireRequest,
 };
 use crate::operations::wire::schema::OperationSchema;
 use crate::operations::wire::{WireCall, WireReply};
@@ -177,9 +177,15 @@ pub(crate) fn refuse_large_call(call: &WireCall, family: ClientFamily) -> WireRe
     refuse_call_without_run(call, family, UnsentCause::ValuesTooLarge)
 }
 
-/// The refusal of the attempt call `call` of a client that has the most calls
-/// in flight that it may have, in the argument texts of the client family
-/// `family`. Nothing is sent to the worker parent, and no database is read.
+/// What becomes of the attempt call `call` of a client that has the most calls
+/// in flight that it may have. A refusal has the argument texts of the client
+/// family `family`; nothing is sent to the worker parent, and no database is
+/// read.
+///
+/// A progress write (`attempt.output.write`, `attempt.publish`) always starts:
+/// its caller has no refusal for a fault that is not its own, and a dropped
+/// write would leave a hole in the output. The body that makes these writes
+/// bounds them.
 ///
 /// A metadata that is no call of an attempt raises the defect
 /// `CallShapeRefused`, as in [`run_attempt_wire`].
@@ -187,8 +193,14 @@ pub fn refuse_attempt_call(
     call: &WireCall,
     family: ClientFamily,
     full: FullCallQueue,
-) -> WireReply {
-    refuse_call_without_run(call, family, UnsentCause::CallQueueFull(full))
+) -> OnFullQueue {
+    let meta = parse_meta(&call.meta, ATTEMPT_CALL_META_MAXIMUM);
+    match Name::of_text(meta.op_and_args().0) {
+        Some(Name::WriteOutput | Name::PublishFromAttempt) => OnFullQueue::Starts,
+        Some(Name::ReadPublishedFromAttempt) | None => OnFullQueue::Refused(
+            refuse_call_without_run(call, family, UnsentCause::CallQueueFull(full)),
+        ),
+    }
 }
 
 /// The body of [`refuse_large_call`] and [`refuse_attempt_call`].

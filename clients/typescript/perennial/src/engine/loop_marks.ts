@@ -9,65 +9,35 @@
 //   test runtime and the worker process have no loop (`OFF`).
 // - A body holds its occupant around the synchronous part of its call: from the call of the body to the promise that
 //   it gives back. A block before the first `await` of the body names the occupant.
-// - On Node, the culprit method marks the occupant at each continuation of a Promise that its code made
-//   (`v8.promiseHooks` and an `AsyncLocalStorage` that holds the occupant): a block after an `await` names the occupant.
-//   It starts at the first body with the execution kind `SHARED_ASYNC` in the process (only a shared async child watches
-//   its loop). Bun has no Promise hooks (its `createHook` throws when it is called), so on Bun a block after an `await`
-//   names no culprit: the core then ends each attempt of the dead child with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`,
-//   and an attempt whose retry policy lists that code runs again alone, in an isolated child.
+// - On Node, the culprit method marks the occupant at each continuation of its code (`continuation_hooks.ts`, and an
+//   `AsyncLocalStorage` that holds the occupant): a block after an `await` names the occupant. It starts at the first body
+//   with the execution kind `SHARED_ASYNC` in the process (only a shared async child watches its loop). Bun announces no
+//   continuation, so on Bun a block after an `await` names no culprit: the core then ends each attempt of the dead child
+//   with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, and an attempt whose retry policy lists that code runs again alone, in
+//   an isolated child.
 //
-// The core's mark has no nesting: a mark gives the holder before it, and the end of the marked code puts that holder back.
+// A mark has no nesting: it gives whose code the loop ran before it, and the end of the marked code marks that again.
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import * as v8 from "node:v8";
 
-import { PerennialDefect } from "../defect.ts";
 import type { NativeEnvelope } from "../native/call/envelope.ts";
-import type { NativeLoopOccupant } from "./bridge.ts";
+import { unwrapSync, type NativeLoopHolderCell, type NativeLoopOccupant } from "./bridge.ts";
+import { hookContinuations, type ContinuationCalls } from "./continuation_hooks.ts";
+import { LoopHolder, type LoopMark, type MarkedOccupant } from "./loop_holder.ts";
 
-/** The marks of the addon that this module calls. */
+/** The call of the addon that this module makes, once. */
 export interface LoopMarkNative {
-  loopHold(taskId: string): NativeEnvelope<undefined>;
-  loopHoldWakeUp(workflowRunId: string): NativeEnvelope<undefined>;
-  loopRelease(): NativeEnvelope<undefined>;
+  loopHolder(): NativeEnvelope<NativeLoopHolderCell>;
 }
 
-/** Whose code the loop runs now, as this module last marked it. */
-type LoopHolder = { readonly kind: "NO_OCCUPANT" } | NativeLoopOccupant;
-
-const NO_OCCUPANT: LoopHolder = Object.freeze({ kind: "NO_OCCUPANT" });
-
-/** The callbacks of a Promise hook: a Promise is made, and a continuation of it starts and ends. */
-export interface PromiseHookCallbacks {
-  init(promise: Promise<unknown>): void;
-  before(promise: Promise<unknown>): void;
-  after(promise: Promise<unknown>): void;
-}
-
-/** The culprit method of the runtime: the Promise hooks of Node, or none (Bun). */
+/** How the runtime tells whose code runs after an `await`: it announces each continuation (Node), or it does not (Bun). */
 export type CulpritMethod =
-  | { readonly kind: "PROMISE_HOOKS"; readonly createHook: (callbacks: PromiseHookCallbacks) => () => void }
+  | { readonly kind: "CONTINUATION_HOOKS"; readonly start: (calls: ContinuationCalls) => void }
   | { readonly kind: "NONE" };
 
 /** The culprit method of this runtime. Pure apart from reading the runtime. */
 export function runtimeCulpritMethod(): CulpritMethod {
-  // Bun's `node:v8` names `promiseHooks`, but its `createHook` throws when it is called: Bun has no method.
-  const hooks = "bun" in process.versions ? undefined : v8.promiseHooks;
-
-  if (hooks === undefined) {
-    return { kind: "NONE" };
-  }
-
-  return {
-    kind: "PROMISE_HOOKS",
-    createHook: (callbacks) => {
-      const stop = hooks.createHook(callbacks);
-
-      return () => {
-        Reflect.apply(stop, undefined, []);
-      };
-    },
-  };
+  return "bun" in process.versions ? { kind: "NONE" } : { kind: "CONTINUATION_HOOKS", start: hookContinuations };
 }
 
 /** The marks of a served child. */
@@ -90,101 +60,62 @@ export type LoopMarks = LoopMarksOn | LoopMarksOff;
 
 export const LOOP_MARKS_OFF: LoopMarksOff = Object.freeze({ kind: "OFF" });
 
-/** Applies a mark of the addon; a refused mark is a defect of the package (the marks start after the serve). */
-function applied(subject: string, envelope: NativeEnvelope<undefined>): void {
-  if (envelope.kind !== "value") {
-    throw new PerennialDefect(subject, `the addon refused the loop mark: ${JSON.stringify(envelope.thrown)}`);
+/** Starts to mark the occupant at each continuation of its code, until the process ends: a served child serves until it
+ * exits. */
+function startCulpritMethod(method: CulpritMethod, holder: LoopHolder, occupantOfCode: AsyncLocalStorage<MarkedOccupant>): void {
+  switch (method.kind) {
+    case "NONE":
+      return;
+    case "CONTINUATION_HOOKS": {
+      // Whose code the loop ran before each continuation that is open. A continuation is inside another one only as a call is
+      // inside another one, so this is as deep as the call stack at most.
+      const before: LoopMark[] = [];
+
+      method.start({
+        starts: () => {
+          const occupant = occupantOfCode.getStore();
+
+          before.push(occupant === undefined ? holder.current : holder.mark(occupant));
+        },
+        ends: () => {
+          const outer = before.pop();
+
+          // The continuation in which the calls begin has no start: it is the one that called the first body.
+          if (outer !== undefined) {
+            holder.mark(outer);
+          }
+        },
+      });
+    }
   }
 }
 
 /** The marks of a served child on the addon `native`, with the culprit method `method` of its runtime. */
 export function loopMarksOn(native: LoopMarkNative, method: CulpritMethod): LoopMarksOn {
-  let current: LoopHolder = NO_OCCUPANT;
-  const occupantOfCode = new AsyncLocalStorage<NativeLoopOccupant>();
-
-  /** Marks `holder`, and gives the holder before it. */
-  const mark = (holder: LoopHolder): LoopHolder => {
-    const before = current;
-
-    current = holder;
-
-    switch (holder.kind) {
-      case "NO_OCCUPANT":
-        applied("loopMarks.release", native.loopRelease());
-
-        return before;
-      case "taskRun":
-        applied("loopMarks.hold", native.loopHold(holder.taskRunId));
-
-        return before;
-      case "wakeUp":
-        applied("loopMarks.holdWakeUp", native.loopHoldWakeUp(holder.workflowRunId));
-
-        return before;
-    }
-  };
-
+  const occupantOfCode = new AsyncLocalStorage<MarkedOccupant>();
+  // The serve makes the loop, and it gets these marks: the first body takes the memory.
+  let holderOfLoop: LoopHolder | undefined;
   let culpritStarted = false;
-
-  const startCulpritMethod = (): void => {
-    culpritStarted = true;
-
-    switch (method.kind) {
-      case "NONE":
-        return;
-      case "PROMISE_HOOKS": {
-        const owners = new WeakMap<Promise<unknown>, NativeLoopOccupant>();
-        // Continuations nest only as calls nest, so this stack is as deep as the call stack at most.
-        const before: LoopHolder[] = [];
-
-        // The hook runs until the process ends: a served child serves until it exits.
-        void method.createHook({
-          init: (promise) => {
-            const occupant = occupantOfCode.getStore();
-
-            if (occupant !== undefined) {
-              owners.set(promise, occupant);
-            }
-          },
-          before: (promise) => {
-            const occupant = owners.get(promise);
-
-            if (occupant !== undefined) {
-              before.push(mark(occupant));
-            }
-          },
-          after: (promise) => {
-            if (owners.has(promise)) {
-              const holder = before.pop();
-
-              if (holder === undefined) {
-                throw new PerennialDefect("loopMarks.after", "a continuation ended that did not start");
-              }
-
-              mark(holder);
-            }
-          },
-        });
-
-        return;
-      }
-    }
-  };
 
   return {
     kind: "ON",
     heldCall<T>(occupant: NativeLoopOccupant, sharedAsync: boolean, call: () => T): T {
+      const holder = (holderOfLoop ??= new LoopHolder(unwrapSync("loopHolder", () => native.loopHolder())));
+
       if (sharedAsync && !culpritStarted) {
-        startCulpritMethod();
+        culpritStarted = true;
+        startCulpritMethod(method, holder, occupantOfCode);
       }
 
-      return occupantOfCode.run(occupant, () => {
-        const before = mark(occupant);
+      const mark = holder.markOf(occupant);
+
+      return occupantOfCode.run(mark, () => {
+        const before = holder.mark(mark);
 
         try {
           return call();
         } finally {
-          mark(before);
+          holder.mark(before);
         }
       });
     },
