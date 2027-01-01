@@ -51,9 +51,9 @@ _PROGRESS = perennial.PublishedValue('fq_progress', int)
     published=(_PROGRESS,),
 )
 async def _progress_task(attempt: perennial.AsyncAttempt, number: int) -> perennial.TaskResult[int]:
-    wrote = await attempt.output.write(b'a chunk')
-    published = await attempt.publish(_PROGRESS, number)
-    return perennial.Ok(number if isinstance(wrote, perennial.Ok) and isinstance(published, perennial.Ok) else -1)
+    await attempt.output.write(b'a chunk')
+    await attempt.publish(_PROGRESS, number)
+    return perennial.Ok(number)
 
 
 _DEFINITIONS = perennial.Definitions(tasks=(_task, _progress_task))
@@ -154,7 +154,12 @@ async def test_on_a_full_queue_a_repeat_keeps_its_lost_call_an_outbox_install_is
 
         ended = await rt.app.wait(sent.run, max_wait=timedelta(seconds=30))
         assert isinstance(ended, perennial.Completed), ended
-        assert ended.value == 7, 'the body wrote its output and its value'
+        output = await rt.app.wait_output(sent.run, max_wait=timedelta(seconds=5))
+        assert isinstance(output, perennial.OutputRead), output
+        assert [chunk.data for chunk in output.chunks] == [b'a chunk']
+        progress = await rt.app.wait_published(sent.run, _PROGRESS, max_wait=timedelta(seconds=5))
+        assert isinstance(progress, perennial.Seen), progress
+        assert progress.value == 7
 
 
 @pytest.mark.integration
