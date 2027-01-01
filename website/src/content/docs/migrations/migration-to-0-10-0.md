@@ -241,6 +241,10 @@ A `ctx` call with no `InvalidCall` outcome can be refused by the client before t
 
 `app.inTransaction` refuses a connection that already has an open transaction, with a `PerennialDefect` before its `BEGIN`. In 0.9.0 the call gave `COMMITTED`, and its `COMMIT` also committed what your program wrote before the call. Remove the `BEGIN` of your program and put its statements in the body. See [Send in Your Transaction](/perennial/typescript/operations/send-in-your-transaction/).
 
+## TypeScript: A Stored Value with a Byte Order Mark
+
+In 0.9.0 the TypeScript client read an output, a signal or a published value that begins with a UTF-8 byte order mark (the bytes `EF BB BF`), and dropped the mark. In 0.10.0 it refuses the value, as the core and the Python and Rust clients do: a wait gives `NOT_READ` with the code `RUN_VALUE_UNREADABLE`. The mark is no part of a JSON text, and Perennial writes none. Only a program with a `valueCodec` can meet one: when its `decode` gives bytes with the mark, remove the mark there.
+
 ## Rust: The Core Is Divided into Crates
 
 `perennial-core` depends on seven internal crates: `perennial-core-model`, `perennial-core-telemetry`, `perennial-core-db`, `perennial-core-store`, `perennial-core-operations`, `perennial-core-durable` and `perennial-core-worker`.
