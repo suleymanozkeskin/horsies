@@ -153,7 +153,7 @@ Each child process starts the same command again with the child marker after its
 
 ## Stop the Worker
 
-Send `SIGTERM` or `SIGINT` to the process. The worker drains and the process exits with the code 0. A second signal does not end the stop again. Give the supervisor a stop time of at least the time that the worker logs at its start (562 s with the default times). On a platform with a shorter stop time, set `shutdownWaitLimit` so that it and the steps after the drain fit inside the stop time: see [Restart Settings](/perennial/workers/worker-architecture/#restart-settings).
+Send `SIGTERM` or `SIGINT` to the process. The worker drains and the process exits with the code 0. A second signal does not end the stop again. Give the supervisor a stop time of at least the time that the worker logs at its start (287 s with the default times). On a platform with a shorter stop time, set `shutdownWaitLimit` so that it and the steps after the drain fit inside the stop time: see [Restart Settings](/perennial/workers/worker-architecture/#restart-settings).
 
 ## Next Steps
 

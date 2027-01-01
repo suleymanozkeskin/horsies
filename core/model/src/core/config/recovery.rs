@@ -74,7 +74,7 @@ pub struct RecoveryConfig {
     #[serde(default = "default_claim_lease_micros")]
     pub claim_lease_micros: u64,
 
-    /// Maximum time a stopping worker waits for active work to drain (1s–1hr, default 300s).
+    /// Maximum time a stopping worker waits for active work to drain (1s–1hr, default 25s).
     #[serde(default = "default_shutdown_wait_limit_micros")]
     pub shutdown_wait_limit_micros: u64,
 
@@ -371,7 +371,7 @@ mod tests {
         assert_eq!(config.self_stop_after_micros, 120_000_000);
         assert_eq!(config.liveness_margin_micros, 30_000_000);
         assert_eq!(config.claim_lease_micros, 60_000_000);
-        assert_eq!(config.shutdown_wait_limit_micros, 300_000_000);
+        assert_eq!(config.shutdown_wait_limit_micros, 25_000_000);
         assert_eq!(config.wake_up_crash_limit, None);
         assert_eq!(config.wake_up_time_limit_micros, 60_000_000);
         assert_eq!(config.wake_up_time_slice_micros, 10_000_000);

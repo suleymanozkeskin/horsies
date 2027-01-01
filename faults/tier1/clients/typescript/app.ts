@@ -638,7 +638,7 @@ export function buildApp(
 
   if (workerProfile !== undefined) {
     const reaper = workerProfile === "fault-reaper";
-    const drainTimeout = isDefaultBounds ? Duration.seconds(300) : Duration.seconds(10);
+    const drainTimeout = isDefaultBounds ? Duration.seconds(25) : Duration.seconds(10);
     worker = {
       name: workerProfile,
       isolated: { count: reaper ? 2 : 4 },
