@@ -2,12 +2,14 @@
 # edge between Rust crates and the files of `include_str!` by itself. Never write such an edge here.
 #
 # A node is the production code of a Rust package (`perennial-core-store`), the files that only its tests compile
-# (`perennial-core-store:tests`), or a part of this file. `@core` stands for both nodes of each package below core/.
+# (`perennial-core-store:tests`), or a part of this file. `@core` stands for both nodes of each package below core/, `@workspace` for
+# those of each package.
 #
 # [parts.<name>]     files that belong together.
 #   files              `x/` is a folder, `x*` a beginning, else one file. The longest pattern owns a file. A package owns its folder.
 #   uses               the nodes whose change can change this one.
 #   reaches_no_target  why a change of it starts nothing.
+#   starts_everything  why a change of it starts every target.
 # [packages.<name>]  uses, tests_use: parts that a package compiles or reads, where its source does not name the files.
 # [targets.<name>]   a test, a guard or a generator.
 #   runs               the nodes that it compiles or starts, with everything that they use.
@@ -17,7 +19,8 @@
 #   check              the check of .github/scripts/landing_plan.py that it belongs to.
 #   command, server    a guard: landing-turn starts the command; it needs a PostgreSQL server where `server` is true.
 #   generator          a part of scripts/write_generated_files.sh with this name.
-# A file with no owner, or one that reaches no target, starts every target.
+# A file with no owner, or one that reaches no target, starts every target, and a test is red until a rule has it. The same test is red
+# for a pattern that matches no file any more.
 
 every_package_uses = ["build", "lock-file"]
 
@@ -79,7 +82,7 @@ tools = { files = ["tools/"] }
 tools-rust = { files = ["tools/end-path-bench/rust/"] }
 scripts = { files = ["scripts/"] }
 ci-maps = { files = ["ci/"] }
-# The files of .github by name: a new script has no owner until it has its place here.
+# Files of .github with a narrower place than their folder.
 ci-tests = { files = [".github/scripts/test_*"] }
 ci-commands = { files = [".github/workflows/tests.yml"] }
 ci-core-tests = { files = [".github/scripts/build-core-tests.sh", ".github/scripts/cargo-test.sh", ".github/scripts/contract-check.sh", ".github/scripts/require-tests.sh", ".github/scripts/run-core-tests.sh"] }
@@ -90,17 +93,20 @@ ci-platforms = { files = [".github/release-platforms.json"] }
 ci-images = { files = [".github/image-copies.json"] }
 ci-fault-suite = { files = [".github/workflows/fault-suite.yml"] }
 
+# The rest of .github. A new file there starts everything, until a rule by hand gives it a narrower place above or below.
+[parts.ci]
+files = [".github/"]
+starts_everything = "A workflow or a script of it can change what any check does."
+
 [parts.ci-of-no-landing]
 files = [
     ".github/dependabot.yml", ".github/rulesets/", ".github/workflows/copy-images.yml", ".github/workflows/coverage.yml", ".github/workflows/deploy-docs.yml",
-    ".github/workflows/group-verify.yml", ".github/workflows/group-verify-revert.yml", ".github/workflows/performance.yml", ".github/workflows/publish-crate.yml",
-    ".github/workflows/release.yml", ".github/workflows/tests-full.yml", ".github/workflows/typescript-packages.yml", ".github/workflows/typescript-registry-check.yml",
-    ".github/workflows/worker-on-musl.yml", ".github/scripts/add-swap.sh", ".github/scripts/copy-images.sh", ".github/scripts/crossclient-unit.sh",
-    ".github/scripts/group-verify-step.sh", ".github/scripts/group_verify.py", ".github/scripts/landing_plan.py", ".github/scripts/musl_rows.py",
-    ".github/scripts/prepare-test-server.sh", ".github/scripts/python-generated.sh", ".github/scripts/python-integration.sh",
-    ".github/scripts/release-evidence-diff.sh", ".github/scripts/release-evidence-files.txt", ".github/scripts/release_crates.py",
-    ".github/scripts/repeated_code.py", ".github/scripts/retry_release.py", ".github/scripts/rust_test_names.py", ".github/scripts/scenario-server.sh",
-    ".github/scripts/worker-on-musl.sh",
+    ".github/workflows/group-verify*", ".github/workflows/performance.yml", ".github/workflows/publish-crate.yml", ".github/workflows/release.yml",
+    ".github/workflows/tests-full.yml", ".github/workflows/typescript-*", ".github/workflows/worker-on-musl.yml", ".github/scripts/add-swap.sh",
+    ".github/scripts/copy-images.sh", ".github/scripts/crossclient-unit.sh", ".github/scripts/group-verify-step.sh", ".github/scripts/group_verify.py",
+    ".github/scripts/landing_plan.py", ".github/scripts/musl_rows.py", ".github/scripts/prepare-test-server.sh", ".github/scripts/python-*",
+    ".github/scripts/release*", ".github/scripts/repeated_code.py", ".github/scripts/retry_release.py", ".github/scripts/rust_test_names.py",
+    ".github/scripts/scenario-server.sh", ".github/scripts/worker-on-musl.sh",
 ]
 
 [parts.git-settings]
@@ -123,18 +129,14 @@ perennial-typescript = { uses = ["build-texts"] }
 [targets."the Rust code"]
 check = "rust"
 reads = [
-    "@core", "build", "lock-file", "lints", "core-root", "schema", "schema-tests", "metric-snapshot", "core-fixtures", "contract", "core-scans", "core-linked-tests",
-    "webui-source", "webui-build", "deploy", "perennial-engine", "perennial-engine:tests", "perennial-derive", "rust-live-tests", "rust-surface", "rust-scripts", "perennial-python",
-    "perennial-python:tests", "perennial-codegen", "perennial-typescript", "perennial-typescript:tests", "perennial-typescript-codegen", "perennial-contract-check",
-    "perennial-contract-check:tests", "perennial-outside-client", "ci-core-tests", "ci-core-crates", "ci-commands",
+    "@workspace", "build", "lock-file", "lints", "core-root", "schema", "schema-tests", "metric-snapshot", "core-fixtures", "contract", "core-scans", "core-linked-tests",
+    "webui-source", "webui-build", "deploy", "rust-live-tests", "rust-surface", "rust-scripts", "ci-core-tests", "ci-core-crates", "ci-commands",
 ]
 [targets."the generated files"]
 check = "generated"
 reads = [
-    "@core", "build", "lock-file", "lints", "core-root", "schema", "schema-tests", "metric-snapshot", "core-fixtures", "contract", "core-scans", "core-linked-tests",
-    "webui-build", "licences", "perennial-engine", "perennial-engine:tests", "perennial-derive", "rust-live-tests", "rust-surface", "rust-scripts", "perennial-python", "perennial-python:tests",
-    "perennial-codegen", "perennial-typescript", "perennial-typescript:tests", "perennial-typescript-codegen", "perennial-contract-check", "perennial-contract-check:tests",
-    "perennial-outside-client", "python-client", "python-catalogs", "python-unit-tests", "python-live-tests", "raise-discipline-test", "deploy-checks", "typescript-client", "typescript-catalogs",
+    "@workspace", "build", "lock-file", "lints", "core-root", "schema", "schema-tests", "metric-snapshot", "core-fixtures", "contract", "core-scans", "core-linked-tests",
+    "webui-build", "licences", "rust-live-tests", "rust-surface", "rust-scripts", "python-client", "python-catalogs", "python-unit-tests", "python-live-tests", "raise-discipline-test", "deploy-checks", "typescript-client", "typescript-catalogs",
     "typescript-unit-tests", "typescript-live-tests", "build-texts", "spec-model", "spec-programs", "spec-rust", "spec-rust-client", "spec-python", "spec-typescript", "spec", "crossclient",
     "crossclient-rust", "changelog", "website", "rust-pages", "typescript-pages", "tools", "tools-rust", "scripts", "ci-platforms", "ci-generated", "ci-core-crates", "ci-commands",
 ]

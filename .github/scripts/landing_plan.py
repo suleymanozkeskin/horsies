@@ -45,7 +45,7 @@ from typing import Final
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[2] / 'scripts')]
 
 from core_crates import CoreCrate, CrateListRefused, read_core_crates, unit_test_arguments
-from repository_graph import Graph, read_graph
+from repository_graph import Graph, Selection, read_graph, select_change
 from rust_test_names import Match, read_crate
 
 REPOSITORY: Final[Path] = Path(__file__).resolve().parents[2]
@@ -127,17 +127,26 @@ class CoreRun:
     crates: tuple[CoreCrate, ...]
 
 
-def checks_of(paths: Sequence[str]) -> dict[str, str]:
-    """Each check that `paths` need, with the first path that asks for it."""
-    chosen = GRAPH.select(paths)
+def checks_in(chosen: Selection) -> dict[str, str]:
+    """Each check of the chosen targets, with the first path that asks for it."""
     every = f'{chosen.start_everything[0]}, which no target of the graph knows' if chosen.start_everything else None
-    return {GRAPH.targets[name]['check']: every or path for name, path in chosen.targets.items() if 'check' in GRAPH.targets[name]}
+    facts = ((GRAPH.targets.get(name, {}).get('check'), path) for name, path in chosen.targets.items())
+    return {check: every or path for check, path in facts if check is not None}
+
+
+def guards_in(chosen: Selection) -> tuple[tuple[GuardOfFiles, str], ...]:
+    """Each guard of the chosen targets, with the first path that asks for it."""
+    return tuple((guard, chosen.targets[guard.name]) for guard in GUARDS_OF_FILES if guard.name in chosen.targets)
+
+
+def checks_of(paths: Sequence[str]) -> dict[str, str]:
+    """Each check that a change of the content of `paths` needs."""
+    return checks_in(GRAPH.select(paths))
 
 
 def guards_of(paths: Sequence[str]) -> tuple[tuple[GuardOfFiles, str], ...]:
-    """Each guard that `paths` ask for, with the first path that asks for it."""
-    chosen = GRAPH.select(paths).targets
-    return tuple((guard, chosen[guard.name]) for guard in GUARDS_OF_FILES if guard.name in chosen)
+    """Each guard that a change of the content of `paths` needs."""
+    return guards_in(GRAPH.select(paths))
 
 
 def named_tests(names: Sequence[str], repository: Path) -> NamedTests | NameRefused:
@@ -250,26 +259,17 @@ def outputs_of(checks: dict[str, str], tests: NamedTests, core: CoreRun) -> dict
     }
 
 
-def changed_paths(base: str) -> tuple[str, ...] | None:
-    """The paths that HEAD changes against its merge base with `base`, of a renamed file both names. None without a base."""
+def merge_base(base: str) -> str | None:
     found = subprocess.run(['git', 'merge-base', base, 'HEAD'], cwd=REPOSITORY, capture_output=True, text=True, check=False)
-    if found.returncode != 0:
-        return None
+    return found.stdout.strip() if found.returncode == 0 else None
+
+
+def changed_paths(since: str) -> tuple[str, ...]:
+    """The paths that HEAD changes against the commit `since`, of a renamed file both names."""
     listed = subprocess.run(
-        ['git', 'diff', '--name-only', '--no-renames', '-z', found.stdout.strip(), 'HEAD'],
-        cwd=REPOSITORY, capture_output=True, text=True, check=True,
+        ['git', 'diff', '--name-only', '--no-renames', '-z', since, 'HEAD'], cwd=REPOSITORY, capture_output=True, text=True, check=True
     )
     return tuple(path for path in listed.stdout.split('\0') if path)
-
-
-def print_guards(base: str) -> int:
-    paths = changed_paths(base)
-    if paths is None:
-        print(f'::error::git finds no merge base of HEAD and {base}', file=sys.stderr)
-        return EXIT_REFUSED
-    for guard, path in guards_of(paths):
-        print(json.dumps({'name': guard.name, 'because': path, 'command': guard.command, 'server': guard.server}))
-    return 0
 
 
 def main() -> int:
@@ -279,21 +279,24 @@ def main() -> int:
     asked.add_argument('--tests', help='the names of the tests, or none')
     asked.add_argument('--guards', action='store_true', help='print the guards of the changed paths, each as one JSON object')
     arguments = parser.parse_args()
+    since = merge_base(arguments.base)
+    if since is None:
+        print(f'::error::git finds no merge base of HEAD and {arguments.base}', file=sys.stderr)
+        return EXIT_REFUSED
     if arguments.guards:
-        return print_guards(arguments.base)
+        for guard, path in guards_in(select_change(REPOSITORY, since)):
+            print(json.dumps({'name': guard.name, 'because': path, 'command': guard.command, 'server': guard.server}))
+        return 0
     tests = named_tests(arguments.tests.split(), REPOSITORY)
     if isinstance(tests, NameRefused):
         print(f'::error::{tests.name or "no test"}: {tests.cause}', file=sys.stderr)
         return EXIT_REFUSED
-    paths = changed_paths(arguments.base)
-    if paths is None:
-        print(f'::error::git finds no merge base of HEAD and {arguments.base}', file=sys.stderr)
-        return EXIT_REFUSED
+    paths = changed_paths(since)
     core_crates = read_core_crates(REPOSITORY)
     if isinstance(core_crates, CrateListRefused):
         print(f'::error::{core_crates.entry}: {core_crates.cause}', file=sys.stderr)
         return EXIT_REFUSED
-    checks = checks_of(paths)
+    checks = checks_in(select_change(REPOSITORY, since))
     tests = with_the_guards_of(paths, tests)
     filters = check_filters(core_filters_of(checks, tests), tests.rust_client_filters, core_crates, REPOSITORY)
     if isinstance(filters, NameRefused):

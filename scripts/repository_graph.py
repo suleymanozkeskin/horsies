@@ -1,22 +1,31 @@
 #!/usr/bin/env python3
-"""The dependency graph of the repository: changed files give the test targets that they can turn red.
+"""The dependency graph of the repository: a change gives the test targets that it can turn red.
 
-    python3 -I scripts/repository_graph.py --base <ref> [--head <ref>]
+    python3 -I scripts/repository_graph.py --base <ref> [--head <ref>] [--release]
 
-Each tracked file has one owner: the production code of a Rust package, the tests of one (`<package>:tests`), or a part of
-scripts/repository_graph.toml. The edges between packages come from `cargo metadata`, and so do the unit tests of each package: they
-are targets with no entry in that file. A file with no owner starts every target, and so does a file that reaches none, unless its part
-says why (`reaches_no_target`).
+The graph is made new for each change, from the tree of the base and the tree of the head, and no list of files is kept:
+- a package owns what is below its folder, and a part of scripts/repository_graph.toml what its patterns match;
+- the packages, the edges between them and their test programs come from `cargo metadata` in each of the two trees, the files of
+  `include_str!` and the modules behind `#[cfg(test)]` from the sources;
+- an added file selects by its owner in the head, a removed one by its owner in the base, a changed one by both. A renamed file is
+  a removed and an added one.
+A file that no rule owns starts every target, and `faults` names the rule to add. `faults` also names each rule that matches no file
+any more. .github/scripts/test_repository_graph.py is red while there is one.
+Exit codes: 0 the targets are printed, 2 git finds no merge base, or the declared file is refused.
 """
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import re
 import subprocess
 import sys
+import tarfile
+import tempfile
 import tomllib
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
@@ -25,8 +34,15 @@ from typing import Any, Final
 
 REPOSITORY: Final[Path] = Path(__file__).resolve().parents[1]
 DECLARED: Final[Path] = Path(__file__).with_suffix('.toml')
-# Stands for every file of each package below core/, the tests too.
+# Each stands for every file of a set of packages, their tests too: those below core/, and all of the workspace. A new package is in
+# them with no edit.
 CORE: Final[str] = '@core'
+WORKSPACE: Final[str] = '@workspace'
+# What a graph needs of a tree: a pathspec of git, and the files that it matches.
+READ_FROM_A_TREE: Final[Mapping[str, re.Pattern[str]]] = {
+    ':(glob)**/*.rs': re.compile(r'.*\.rs'), ':(glob)**/Cargo.toml': re.compile(r'(?:.*/)?Cargo\.toml'), 'Cargo.lock': re.compile(r'Cargo\.lock'),
+    '.cargo': re.compile(r'\.cargo/.*'), 'scripts/repository_graph.toml': re.compile(r'scripts/repository_graph\.toml'),
+}
 MODULE: Final[re.Pattern[str]] = re.compile(
     r'(?P<attributes>(?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?mod\s+(?P<name>\w+)\s*;'
 )
@@ -114,7 +130,7 @@ class Graph:
         named = [name for target in self.targets.values() for kind in ('runs', 'reads', 'in_a_landing') for name in target.get(kind, [])]
         named += [name for part in self.parts.values() for name in part.get('uses', [])] + self.every_package_uses
         named += [name for package in self.declared_uses.values() for names in package.values() for name in names]
-        unknown = {name for name in named if name not in self.nodes and name != CORE} | (self.declared_uses.keys() - self.packages.keys())
+        unknown = {name for name in named if name not in self.nodes and name not in (CORE, WORKSPACE)} | (self.declared_uses.keys() - self.packages.keys())
         empty = [name for name, target in self.targets.items() if not target.get('runs') and not target.get('reads')]
         unexplained = [name for name, target in self.targets.items() if ('in_a_landing' in target) != ('why' in target)]
         if unknown or empty or unexplained:
@@ -169,8 +185,18 @@ class Graph:
         return frozenset(found)
 
     def spelled_out(self, nodes: Iterable[str]) -> frozenset[str]:
-        core = {name + kind for name, package in self.packages.items() if package.folder.split('/')[0] == 'core' for kind in ('', ':tests')}
-        return frozenset(one for node in nodes for one in (core if node == CORE else (node,)))
+        found: set[str] = set()
+        for node in nodes:
+            match node:
+                case '@core':
+                    packages = [name for name, package in self.packages.items() if package.folder.split('/')[0] == 'core']
+                case '@workspace':
+                    packages = list(self.packages)
+                case _:
+                    found.add(node)
+                    continue
+            found |= {name + kind for name in packages for kind in ('', ':tests')}
+        return frozenset(found)
 
     def nodes_of(self, target: str, run: Run) -> frozenset[str]:
         """The nodes whose change starts `target`."""
@@ -184,6 +210,9 @@ class Graph:
         for target in self.targets:
             for node in self.nodes_of(target, run):
                 found.setdefault(node, set()).add(target)
+        for name, part in self.parts.items():
+            if 'starts_everything' in part:
+                found[name] = set(self.targets)
         return {node: frozenset(targets) for node, targets in found.items()}
 
     def select(self, changed: Iterable[str], run: Run = Run.LANDING) -> Selection:
@@ -194,7 +223,7 @@ class Graph:
         for path in changed:
             owner = self.owner_of(path)
             targets = reached.get(owner, frozenset()) if owner is not None else frozenset()
-            if not targets and not (owner in self.parts and self.parts[owner].get('reaches_no_target')):
+            if not targets and not (owner in self.parts and 'reaches_no_target' in self.parts[owner]):
                 everything.append(path)
             for target in targets:
                 because.setdefault(target, path)
@@ -202,24 +231,102 @@ class Graph:
             because = {target: because.get(target, everything[0]) for target in self.targets}
         return Selection({target: because[target] for target in self.targets if target in because}, tuple(everything))
 
+    def faults(self, tracked: Iterable[str], generators: Iterable[str] = ()) -> list[str]:
+        """What is wrong between the rules and the files of the tree. Each line names the rule to add or to take away.
+
+        `generators`: the parts of scripts/write_generated_files.sh that do not always run."""
+        files = list(tracked)
+        reached = self.targets_of_nodes(Run.LANDING)
+        found: list[str] = []
+        for path in files:
+            owner = self.owner_of(path)
+            if owner is None:
+                found.append(f'{path}: no rule owns it. Add its folder to a part of {DECLARED.name}')
+            elif owner not in reached and 'reaches_no_target' not in self.parts.get(owner, {}):
+                found.append(f'{path}: {owner} reaches no target. Name it in a target of {DECLARED.name}')
+        for name, part in self.parts.items():
+            for pattern in part['files']:
+                if not any(covers(pattern, path) for path in files):
+                    found.append(f'[parts.{name}] {pattern}: no file matches it any more. Take it away')
+        declared = {name for name, target in self.targets.items() if target.get('generator')}
+        found += [f'{name}: a generator with no target. Add [targets."{name}"] with generator = true' for name in generators if name not in declared]
+        return found
+
 
 def read_graph(root: Path) -> Graph:
-    listed = subprocess.run(['cargo', 'metadata', '--offline', '--no-deps', '--format-version', '1'], cwd=root, capture_output=True, text=True, check=True)
-    return Graph(root, packages_of(json.loads(listed.stdout), root), tomllib.loads(DECLARED.read_text(encoding='utf-8')))
+    """The graph of the tree in the folder `root`.
+
+    Raises GraphRefused when cargo cannot read its packages, or when the declared file does not fit them."""
+    listed = subprocess.run(['cargo', 'metadata', '--offline', '--no-deps', '--format-version', '1'], cwd=root, capture_output=True, text=True, check=False)
+    if listed.returncode != 0:
+        raise GraphRefused(f'cargo metadata in {root}: {listed.stderr.strip()[-400:]}')
+    declared = root / 'scripts' / DECLARED.name
+    if not declared.is_file():
+        raise GraphRefused(f'{root} has no scripts/{DECLARED.name}')
+    return Graph(root, packages_of(json.loads(listed.stdout), root), tomllib.loads(declared.read_text(encoding='utf-8')))
+
+
+def git(repository: Path, *arguments: str) -> str:
+    return subprocess.run(['git', *arguments], cwd=repository, capture_output=True, text=True, check=True).stdout
+
+
+@contextmanager
+def tree_of(repository: Path, commit: str) -> Iterator[Path]:
+    """A folder with the files of `commit` that a graph reads. It goes away at the end."""
+    kept = git(repository, 'ls-tree', '-r', '--name-only', commit).splitlines()
+    # `git archive` fails for a pathspec that matches no file.
+    wanted = [pathspec for pathspec, files in READ_FROM_A_TREE.items() if any(map(files.fullmatch, kept))]
+    with tempfile.TemporaryDirectory() as folder:
+        if wanted:
+            packed = subprocess.run(['git', 'archive', commit, '--', *wanted], cwd=repository, capture_output=True, check=True)
+            with tarfile.open(fileobj=io.BytesIO(packed.stdout)) as archive:
+                archive.extractall(folder, filter='data')
+        yield Path(folder)
+
+
+def select_change(repository: Path, base: str, head: str = 'HEAD', run: Run = Run.LANDING) -> Selection:
+    """The targets of the change from `base` to `head`, from the graphs of both trees.
+
+    Raises GraphRefused when the graph of the head cannot be made. Without a graph of the base each removed path starts everything."""
+    status = git(repository, 'diff', '--name-status', '--no-renames', '-z', base, head).split('\0')
+    changes = list(zip(status[::2], status[1::2]))
+    in_the_head = [path for kind, path in changes if kind != 'D']
+    in_the_base = [path for kind, path in changes if kind != 'A']
+    with tree_of(repository, head) as tree:
+        graph = read_graph(tree)
+        after = graph.select(in_the_head, run)
+    try:
+        with tree_of(repository, base) as tree:
+            before = read_graph(tree).select(in_the_base, run) if in_the_base else Selection({}, ())
+    except GraphRefused:
+        # A base with no graph, or with one that does not fit its packages. The head has the changed files, so only the removed ones are left.
+        before = Selection({}, tuple(path for kind, path in changes if kind == 'D'))
+    everything = (*after.start_everything, *before.start_everything)
+    because = {**before.targets, **after.targets}
+    if everything:
+        because = {**dict.fromkeys(graph.targets, everything[0]), **because}
+    return Selection(because, everything)
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description='The test targets that the changed files can turn red.')
+    parser = argparse.ArgumentParser(description='The test targets that a change can turn red.')
     parser.add_argument('--base', required=True)
     parser.add_argument('--head', default='HEAD')
+    parser.add_argument('--release', action='store_true', help='without the rules by hand of a landing')
     given = parser.parse_args()
-    changed = subprocess.run(
-        ['git', 'diff', '--name-only', '--no-renames', f'{given.base}...{given.head}'], cwd=REPOSITORY, capture_output=True, text=True, check=True
-    ).stdout.splitlines()
-    chosen = read_graph(REPOSITORY).select(changed)
+    found = subprocess.run(['git', 'merge-base', given.base, given.head], cwd=REPOSITORY, capture_output=True, text=True, check=False)
+    if found.returncode != 0:
+        print(f'git finds no merge base of {given.base} and {given.head}', file=sys.stderr)
+        return 2
+    try:
+        chosen = select_change(REPOSITORY, found.stdout.strip(), given.head, Run.RELEASE if given.release else Run.LANDING)
+    except GraphRefused as refused:
+        print(refused, file=sys.stderr)
+        return 2
     for path in chosen.start_everything:
-        print(f'no owner or no target, so every target: {path}', file=sys.stderr)
-    print('\n'.join(chosen.targets))
+        print(f'no rule owns it, so every target: {path}', file=sys.stderr)
+    for target, path in chosen.targets.items():
+        print(f'{target}\t{path}')
     return 0
 
 
