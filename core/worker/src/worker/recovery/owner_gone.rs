@@ -7,10 +7,13 @@
 //!   reads spanning at least the death span that this worker registered
 //!   (`perennial_workers.death_span`) is declared dead via a compare-and-swap on
 //!   `perennial_workers`. The settings of the reaping worker play no part: a
-//!   worker with slow beats is healthy beside a reaper with fast ones.
+//!   worker with slow beats is healthy beside a reaper with fast ones. A worker
+//!   is one registration: its number and its start time (`booted_at`), because a
+//!   failover can lose a registration and give its number to another process.
 //!   `UPDATE perennial_workers SET dead_at = greatest(perennial_now(), alive_at)
-//!    WHERE worker_id = $1 AND dead_at IS NULL AND stopped_at IS NULL AND beat_count = $2
-//!    RETURNING dead_at`. A stopped worker (`stopped_at` set) is not read and not declared.
+//!    WHERE worker_id = $1 AND booted_at = $3 AND dead_at IS NULL AND stopped_at IS NULL
+//!    AND beat_count = $2 RETURNING dead_at`.
+//!   A stopped worker (`stopped_at` set) is not read and not declared.
 //! - [`reap_unreaped_workers`] reads `perennial_workers_unreaped`
 //!   (`dead_at IS NOT NULL AND reaped_at IS NULL`) and releases the claimed
 //!   `perennial_attempt_queue` entries at once (atomically returning held queue
@@ -45,6 +48,7 @@ use perennial_core_model::core::defaults::END_BATCH_MAXIMUM;
 use perennial_core_store::broker::core_rows::{
     column, count_column, execute_in, first_row, one_row, query_in, StatementLog,
 };
+use perennial_core_store::broker::registries::WorkerRegistration;
 use perennial_core_store::broker::BrokerError;
 use perennial_core_store::workflow_engine::unbegun_wake_up::{
     decode_release_outcome, WakeUpReleaseOutcome,
@@ -68,28 +72,35 @@ const MAX_TRACKED_WORKERS: usize = 100_000;
 
 static READ_LIVE_WORKERS: TypedStatement = TypedStatement::new(
     "read_live_workers",
-    "SELECT worker_id, beat_count, extract(epoch FROM death_span)::float8 AS death_span_seconds \
+    "SELECT worker_id, booted_at, beat_count, \
+            extract(epoch FROM death_span)::float8 AS death_span_seconds \
      FROM perennial.perennial_workers \
      WHERE dead_at IS NULL AND stopped_at IS NULL \
      ORDER BY worker_id",
     &[],
 );
 
-/// The compare-and-swap of one death. It owes the notice to the dead worker: a
-/// worker that still runs then sends a beat at once, which tells it that it is
-/// dead.
+/// The compare-and-swap of one death: of the registration that the reaper saw
+/// stand still, not of a later one with its number. It owes the notice to the
+/// dead worker: a worker that still runs then sends a beat at once, which tells
+/// it that it is dead.
 static DECLARE_WORKER_DEAD_CAS: TypedStatement = TypedStatement::new(
     "declare_worker_dead_cas",
     "WITH dead AS ( \
          UPDATE perennial.perennial_workers \
          SET dead_at = greatest(perennial.perennial_now(), alive_at) \
-         WHERE worker_id = $1 AND dead_at IS NULL AND stopped_at IS NULL AND beat_count = $2 \
+         WHERE worker_id = $1 AND booted_at = $3 AND dead_at IS NULL AND stopped_at IS NULL \
+           AND beat_count = $2 \
          RETURNING worker_id, dead_at \
      ) \
      SELECT dead.dead_at, \
             perennial.perennial_owe_notice('perennial_worker_' || dead.worker_id::text, 'declared_dead') \
      FROM dead",
-    &[ParameterType::Int4, ParameterType::Int8],
+    &[
+        ParameterType::Int4,
+        ParameterType::Int8,
+        ParameterType::Timestamptz,
+    ],
 );
 
 static SELECT_UNREAPED_WORKERS: TypedStatement = TypedStatement::new(
@@ -323,8 +334,11 @@ static DELETE_REAPED_WORKER_WORKFLOW_VERSIONS: TypedStatement = TypedStatement::
     &[ParameterType::Int4],
 );
 
+/// What a tracker remembers of one worker number: the registration that it saw
+/// last under that number, its beat count, and when that pair was first seen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ObservedWorker {
+    booted_at: DateTime<Utc>,
     beat_count: i64,
     first_observed_at: Instant,
 }
@@ -332,18 +346,27 @@ struct ObservedWorker {
 /// One live worker as a reaper reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LiveWorker {
-    pub worker_id: i32,
+    pub registration: WorkerRegistration,
     pub beat_count: i64,
     /// The time that `beat_count` may stand still before the worker is dead, as
     /// the worker registered it.
     pub death_span: Duration,
 }
 
+/// A live worker whose beat count stood still for its death span: the
+/// registration and the count that the declaration compares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StalledWorker {
+    pub registration: WorkerRegistration,
+    pub beat_count: i64,
+}
+
 /// Pure local monotonic clock tracker judging live workers stalled past
 /// their own death span.
 ///
-/// Completely immune to PostgreSQL wall-clock steps: only changes in a
-/// worker's integer `beat_count` reset its observation timer.
+/// Completely immune to PostgreSQL wall-clock steps: only a change of a
+/// worker's integer `beat_count`, or a new registration under its number,
+/// resets its observation timer.
 #[derive(Debug, Clone, Default)]
 pub struct OwnerDeathTracker {
     observed: BTreeMap<i32, ObservedWorker>,
@@ -371,20 +394,21 @@ impl OwnerDeathTracker {
     /// Feeds one snapshot of the live workers read at local monotonic instant
     /// `now`, excluding `self_worker_id`.
     ///
-    /// - Updates `(beat_count, first_observed_at = now)` whenever a worker is
-    ///   newly seen or its `beat_count` changed.
+    /// - Updates `(booted_at, beat_count, first_observed_at = now)` whenever a
+    ///   worker number is newly seen, holds another registration (a failover
+    ///   gave the number again), or its `beat_count` changed.
     /// - Prunes any worker no longer present in `live_rows`.
-    /// - Returns `(worker_id, stalled_beat_count)` for every live peer whose
-    ///   `beat_count` has stayed unchanged for at least its `death_span`.
+    /// - Returns every live peer whose registration and `beat_count` have
+    ///   stayed unchanged for at least its `death_span`, by worker number.
     pub fn observe_live_workers(
         &mut self,
         live_rows: &[LiveWorker],
         now: Instant,
         self_worker_id: Option<i32>,
-    ) -> Vec<(i32, i64)> {
+    ) -> Vec<StalledWorker> {
         let live_ids: HashSet<i32> = live_rows
             .iter()
-            .map(|live| live.worker_id)
+            .map(|live| live.registration.worker_id)
             .filter(|&worker_id| self_worker_id != Some(worker_id))
             .collect();
         self.observed
@@ -396,36 +420,38 @@ impl OwnerDeathTracker {
 
         let mut stalled = Vec::new();
         for &LiveWorker {
-            worker_id,
+            registration,
             beat_count,
             death_span,
         } in live_rows
         {
-            if self_worker_id == Some(worker_id) {
+            if self_worker_id == Some(registration.worker_id) {
                 continue;
             }
-            match self.observed.get_mut(&worker_id) {
-                Some(entry) if entry.beat_count == beat_count => {
+            let seen_now = ObservedWorker {
+                booted_at: registration.booted_at,
+                beat_count,
+                first_observed_at: now,
+            };
+            match self.observed.get_mut(&registration.worker_id) {
+                Some(entry)
+                    if entry.booted_at == registration.booted_at
+                        && entry.beat_count == beat_count =>
+                {
                     if now.saturating_duration_since(entry.first_observed_at) >= death_span {
-                        stalled.push((worker_id, beat_count));
+                        stalled.push(StalledWorker {
+                            registration,
+                            beat_count,
+                        });
                     }
                 }
-                Some(entry) => {
-                    entry.beat_count = beat_count;
-                    entry.first_observed_at = now;
-                }
+                Some(entry) => *entry = seen_now,
                 None => {
-                    self.observed.insert(
-                        worker_id,
-                        ObservedWorker {
-                            beat_count,
-                            first_observed_at: now,
-                        },
-                    );
+                    let _first = self.observed.insert(registration.worker_id, seen_now);
                 }
             }
         }
-        stalled.sort_unstable_by_key(|&(worker_id, _)| worker_id);
+        stalled.sort_unstable_by_key(|stalled| stalled.registration.worker_id);
         stalled
     }
 }
@@ -590,10 +616,14 @@ pub async fn declare_stalled_workers_dead(
     let mut live_rows = Vec::with_capacity(rows.len());
     for row in &rows {
         let worker_id: i32 = column(row, read_stmt, "worker_id")?;
+        let booted_at: DateTime<Utc> = column(row, read_stmt, "booted_at")?;
         let beat_count: i64 = column(row, read_stmt, "beat_count")?;
         let death_span: f64 = column(row, read_stmt, "death_span_seconds")?;
         live_rows.push(LiveWorker {
-            worker_id,
+            registration: WorkerRegistration {
+                worker_id,
+                booted_at,
+            },
             beat_count,
             // A span past the range of a duration holds for ever.
             death_span: Duration::try_from_secs_f64(death_span).unwrap_or(Duration::MAX),
@@ -603,10 +633,10 @@ pub async fn declare_stalled_workers_dead(
     let stalled = tracker.observe_live_workers(&live_rows, now, self_worker_id);
     let mut declared = Vec::new();
     let mut first_failure = None;
-    for (worker_id, stalled_beat_count) in stalled {
-        match declare_dead(pool, log, worker_id, stalled_beat_count).await {
+    for worker in stalled {
+        match declare_dead(pool, log, worker).await {
             Ok(Some(dead)) => {
-                tracker.forget_worker(worker_id);
+                tracker.forget_worker(worker.registration.worker_id);
                 declared.push(dead);
             }
             Ok(None) => {}
@@ -623,18 +653,26 @@ pub async fn declare_stalled_workers_dead(
 }
 
 /// The compare-and-swap of one death: `None` when the worker wrote a beat, was
-/// declared dead or stopped meanwhile.
+/// declared dead or stopped meanwhile, or its number holds another registration
+/// now.
 async fn declare_dead(
     pool: &CorePool,
     log: StatementLog,
-    worker_id: i32,
-    stalled_beat_count: i64,
+    stalled: StalledWorker,
 ) -> Result<Option<DeadWorkerDeclared>, BrokerError> {
+    let StalledWorker {
+        registration: WorkerRegistration {
+            worker_id,
+            booted_at,
+        },
+        beat_count: stalled_beat_count,
+    } = stalled;
     let statement = &DECLARE_WORKER_DEAD_CAS;
     let bound = statement
         .bind()
         .value(&worker_id)
         .value(&stalled_beat_count)
+        .value(&booted_at)
         .finish();
     log.log(statement);
     let rows = pool

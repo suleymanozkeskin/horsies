@@ -4662,6 +4662,62 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "python-database-step-integer-outside-64-bits-is-refused"
+file = "clients/python/perennial/core/caller_tx.py"
+find = '''        if not INT64_MINIMUM <= val <= INT64_MAXIMUM:
+            raise _refused_statement(
+                f'an integer parameter has {val.bit_length()} bits; a parameter of a database step is a 64-bit integer',
+                StatementRefusalCode.PARAMETER_REFUSED,
+            )
+'''
+replace = ''''''
+command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && cd ../.. && clients/python/.venv/bin/pytest -q -p no:cacheprovider clients/python/tests/unit/test_python_fixes_2.py::test_a_database_step_integer_outside_64_bits_is_a_parameter_refusal' '''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-database-step-json-too-deep-is-refused"
+file = "clients/python/perennial/core/caller_tx.py"
+find = '''        except (TypeError, ValueError, RecursionError) as err:
+'''
+replace = '''        except (TypeError, ValueError) as err:
+'''
+command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && cd ../.. && clients/python/.venv/bin/pytest -q -p no:cacheprovider clients/python/tests/unit/test_python_fixes_2.py::test_a_database_step_json_parameter_nested_past_the_recursion_limit_is_a_parameter_refusal' '''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-flat-dict-encode-takes-its-pairs-first"
+file = "clients/python/bridge/src/encode/walk_encode.rs"
+find = '''        let pairs: Vec<(Bound<'_, PyAny>, Bound<'_, PyAny>)> = dict.iter().collect();
+        for (idx, (k, v)) in pairs.into_iter().enumerate() {
+'''
+replace = '''        for (idx, (k, v)) in dict.iter().enumerate() {
+'''
+command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && cd ../.. && clients/python/.venv/bin/pytest -q -p no:cacheprovider clients/python/tests/unit/test_encode_of_a_changing_dict.py::test_a_dict_that_grows_during_its_encode_is_written_as_it_was_when_the_encode_began' '''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-death-declaration-names-the-registration-that-stood-still"
+file = "core/worker/src/worker/recovery/owner_gone.rs"
+find = '''         WHERE worker_id = $1 AND booted_at = $3 AND dead_at IS NULL AND stopped_at IS NULL \'''
+replace = '''         WHERE worker_id = $1 AND booted_at IS NOT NULL AND dead_at IS NULL AND stopped_at IS NULL \'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::recovery::owner_gone::tests::the_declaration_of_a_lost_registration_leaves_the_new_one_live --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-new-registration-under-a-number-starts-its-own-silence"
+file = "core/worker/src/worker/recovery/owner_gone.rs"
+find = '''                    if entry.booted_at == registration.booted_at
+                        && entry.beat_count == beat_count =>'''
+replace = '''                    if entry.beat_count == beat_count =>'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::recovery::owner_gone::tests::a_new_registration_with_the_number_of_a_lost_one_is_not_declared_dead_early --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "a-hole-in-a-send-batch-of-the-app-is-refused"
 file = "clients/typescript/perennial/src/engine/app.ts"
 find = '''        return record(itemNotWritten(buildSpec(), index, missingBatchItem("SEND_BATCH", index)));'''

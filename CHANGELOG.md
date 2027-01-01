@@ -579,6 +579,16 @@ marked **Breaking** below.
   compile.
 
 ### Fixed
+- **Python: a database step parameter that a statement cannot hold is the documented refusal.**
+  An integer outside 64 bits, or a JSON value nested deeper than `json.dumps` can walk, gives
+  `DatabaseStatementFailed` with `StatementRefusedByEngine(PARAMETER_REFUSED)`. Before, the
+  body got an `OverflowError` of the native module or a `RecursionError`, which a handler of
+  `DatabaseStatementFailed` does not catch.
+- **Python: a dict that changes its size during its typed encode no longer panics.** The
+  encode of a dict with inline values runs Python code for some of them (the `utcoffset` of a
+  `tzinfo`), and that code, or another thread, can add or remove a key. The encode now takes
+  the pairs of the dict first and writes them. Before, the native module panicked, and the
+  caller got a `PanicException`, which `except Exception` does not catch.
 - **No write of an app runs after its `close` has returned.** A call that started at the
   moment of the close could still commit after it. Such a call now ends with the defect of a
   closed app, as a call after `close` does, and it writes nothing.
@@ -590,6 +600,13 @@ marked **Breaking** below.
   a message that did not fit.
 - **Rust: a call in a workflow body can have type arguments.** `X::step_call::<>(..)` gave
   code that is not Rust, and `X::<fn() -> u8>::step_call(..)` was not read as a call of `X`.
+- **A worker that gets the number of a lost registration is not declared dead too early.**
+  A failover to a standby that lacks the last registrations can give the number of one
+  of them to another worker, which starts at beat count 0 again. A worker that watched
+  the lost one counted the silence of the new one from the time when it first saw the
+  lost one, and could declare the new worker dead while it still ran its work. The watch
+  and the declaration of a death now name the registration (the number and its start
+  time), so the silence of a new registration counts from its own first reading.
 - **Python: a closed event loop leaves the memory also when a call on it had no answer.** The
   future of a call holds its loop. The close of the loop now drops the futures that have no
   answer, and a read ends with its future. Before, one call that nobody awaited kept the
