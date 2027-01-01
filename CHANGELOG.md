@@ -282,6 +282,11 @@ marked **Breaking** below.
   tasks with no work, the reading took about 2 microseconds of processor time in place of
   about 14 (release build, AMD EPYC Milan under load). The number is the same; a read that
   ends inside the number is refused, as an unreadable file is.
+- **A worker spends less on a shared child process with many seats.** For each message of
+  such a child the worker looked at every run of it. Now it looks at the run of the
+  message. With 1,000 async seats and bodies that wait 100 ms, the worker process takes 69
+  to 73 microseconds of processor time for a task in place of 77 to 80 (release build,
+  Python 3.13, AMD EPYC Milan, both builds in turns).
 - **The worker process and its child processes read the metadata of a frame in about a
   third of the time.** They read its text one time and copy none of its names and texts. The
   frame of a task run, with 645 bytes of metadata, takes 2.9 microseconds in place of 9.6,
@@ -615,6 +620,11 @@ marked **Breaking** below.
   link, failed to remove the old link and ended with exit code 1. The command now changes
   nothing and names the link. A FIFO in the folder stopped the command with no end. A FIFO, a
   link or a file above 1 MiB in the installed copy now counts as a changed file.
+- **TypeScript: `perennial skills install` does not replace a link, and opens regular files
+  only.** With `--force`, a symbolic link at `<target>/perennial` was replaced by a folder. The
+  command now changes nothing and names the link, as the Python command does. A FIFO in the
+  folder stopped the command with no end. A FIFO or a link in the installed copy now counts
+  as a changed file.
 - **Python: a child names a report of a failed start that it wrote only in part.** A write
   that took no byte counted as the end of the report. The child now writes a line to stderr
   with the bytes that it wrote.

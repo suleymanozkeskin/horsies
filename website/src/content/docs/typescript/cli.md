@@ -14,7 +14,7 @@ The `perennial` bin of the package has two commands for a module, and two tool c
 | `perennial check <module> [--live]` | Validates the definitions of the module. With `--live`, also checks the database. |
 | `perennial worker <module>` | Runs `app.serve()` on the app that the module exports. |
 | `perennial get-docs [--output DIR] [--ref main]` | Fetches the docs of this release. It writes into a new or empty folder, or replaces a copy that it made before. It refuses each other folder and changes nothing there. |
-| `perennial skills install --target DIR [--force]` | Copies the agent skill folder of this release to `DIR/perennial/`. |
+| `perennial skills install --target DIR [--force]` | Copies the agent skill folder of this release to `DIR/perennial/`. `--force` replaces a copy that differs. It does not replace a symbolic link at `DIR/perennial`. |
 | `perennial --version`, `perennial -V` | Prints `perennial <version>`. |
 
 `<module>` is the path of a TypeScript or JavaScript module, or such a path with [an export](#name-an-export-of-the-module): `app.ts:buildApp`. The command imports it. The runtime that starts the bin must run the module: Bun runs `.ts` files, and Node 26 strips the types of `.ts` files.

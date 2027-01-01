@@ -451,12 +451,74 @@ impl<P> RunResult<P> {
     }
 }
 
+/// How many runs this thread read through [`SeatRuns::iter`], for the count test of the
+/// slot.
+#[cfg(test)]
+pub mod reads_of_runs {
+    use std::cell::Cell;
+
+    thread_local! {
+        static SO_FAR: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub fn so_far() -> usize {
+        SO_FAR.with(Cell::get)
+    }
+
+    pub(super) fn one_more() {
+        SO_FAR.with(|read| read.set(read.get() + 1));
+    }
+}
+
+/// How many runs are out of time ([`RunStopReport::out_of_time`]), as a child of
+/// each kind counts them. It changes with the report of a run, so the slot asks
+/// for it at each frame without a look at every run.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct OutOfTime {
+    on_async_seats: usize,
+    on_thread_seats: usize,
+}
+
+impl OutOfTime {
+    fn of(self, kind: SharedChildKind) -> usize {
+        match kind {
+            SharedChildKind::Async => self.on_async_seats,
+            SharedChildKind::Thread => self.on_thread_seats,
+        }
+    }
+
+    /// Counts a run with `report`, which comes.
+    fn add(&mut self, report: &RunStopReport) {
+        self.on_async_seats += usize::from(report.out_of_time(SharedChildKind::Async));
+        self.on_thread_seats += usize::from(report.out_of_time(SharedChildKind::Thread));
+    }
+
+    /// Takes a run with `report`, which was counted, out of the count.
+    fn remove(&mut self, report: &RunStopReport) {
+        let less = |count: usize, kind| {
+            count
+                .checked_sub(usize::from(report.out_of_time(kind)))
+                .expect("each run out of time is in the count")
+        };
+        self.on_async_seats = less(self.on_async_seats, SharedChildKind::Async);
+        self.on_thread_seats = less(self.on_thread_seats, SharedChildKind::Thread);
+    }
+
+    /// Gives a counted run the report `next` in place of `report`.
+    fn change(&mut self, report: &mut RunStopReport, next: RunStopReport) {
+        self.remove(report);
+        self.add(&next);
+        *report = next;
+    }
+}
+
 /// The runs in flight on one shared child, by dispatch number; at most
 /// `seats` of them.
 #[derive(Debug)]
 pub struct SeatRuns<P> {
     seats: NonZeroUsize,
     runs: BTreeMap<DispatchNumber, SeatRun<P>>,
+    out_of_time: OutOfTime,
 }
 
 impl<P> SeatRuns<P> {
@@ -464,6 +526,7 @@ impl<P> SeatRuns<P> {
         Self {
             seats,
             runs: BTreeMap::new(),
+            out_of_time: OutOfTime::default(),
         }
     }
 
@@ -484,6 +547,7 @@ impl<P> SeatRuns<P> {
             run.run.dispatch.get()
         );
         let dispatch = run.run.dispatch;
+        self.out_of_time.add(&run.report);
         let previous = self.runs.insert(dispatch, run);
         assert!(
             previous.is_none(),
@@ -497,7 +561,10 @@ impl<P> SeatRuns<P> {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &SeatRun<P>> {
-        self.runs.values()
+        let runs = self.runs.values();
+        #[cfg(test)]
+        let runs = runs.inspect(|_run| reads_of_runs::one_more());
+        runs
     }
 
     /// What the slot keeps with each run, to change. The stop reports
@@ -520,6 +587,7 @@ impl<P> SeatRuns<P> {
 
     /// Drop every run, and return them in dispatch order.
     pub fn drain(&mut self) -> Vec<SeatRun<P>> {
+        self.out_of_time = OutOfTime::default();
         std::mem::take(&mut self.runs).into_values().collect()
     }
 
@@ -527,13 +595,22 @@ impl<P> SeatRuns<P> {
         self.runs.values().map(|seat| seat.run.task_id).collect()
     }
 
-    /// Whether a run is in flight and no run has time left.
-    pub fn all_out_of_time(&self, kind: SharedChildKind) -> bool {
-        !self.runs.is_empty() && self.runs.values().all(|seat| seat.report.out_of_time(kind))
+    /// How many runs have no time left.
+    pub fn out_of_time(&self, kind: SharedChildKind) -> usize {
+        self.out_of_time.of(kind)
     }
 
-    fn checked(&mut self, run: RunRef) -> Result<&mut SeatRun<P>, FrameOutOfTurn> {
-        match self.runs.get_mut(&run.dispatch) {
+    /// Whether a run is in flight and no run has time left.
+    pub fn all_out_of_time(&self, kind: SharedChildKind) -> bool {
+        !self.runs.is_empty() && self.out_of_time(kind) == self.runs.len()
+    }
+
+    /// The run `run` of `runs`, to change.
+    fn checked(
+        runs: &mut BTreeMap<DispatchNumber, SeatRun<P>>,
+        run: RunRef,
+    ) -> Result<&mut SeatRun<P>, FrameOutOfTurn> {
+        match runs.get_mut(&run.dispatch) {
             None => Err(out_of_turn(run, OutOfTurn::NoRunInFlight)),
             Some(seat) if seat.run.task_id != run.task_id => {
                 Err(out_of_turn(run, OutOfTurn::AnotherTask))
@@ -549,7 +626,7 @@ impl<P> SeatRuns<P> {
     /// failure of its own worker code is a seat defect: the run stays in
     /// flight, and the exit of the child that the slot kills ends it.
     pub fn end_run(&mut self, frame: SharedResultFrame) -> Result<RunResult<P>, FrameOutOfTurn> {
-        let seat = self.checked(frame.run)?;
+        let seat = Self::checked(&mut self.runs, frame.run)?;
         let end = match (frame.end, &seat.report, seat.work) {
             (SeatEnd::Finished(end), _, _) => match AttemptEnd::reported(end, frame.started_at) {
                 ReportedEnd::Attempt(end) => end,
@@ -605,6 +682,7 @@ impl<P> SeatRuns<P> {
             .runs
             .remove(&frame.run.dispatch)
             .expect("the run was found in flight just above");
+        self.out_of_time.remove(&seat.report);
         Ok(RunResult::Ended(seat, end))
     }
 
@@ -613,7 +691,7 @@ impl<P> SeatRuns<P> {
     /// before it read an operator cancel is the deadline report; a thread
     /// run that the child applied the cancel to runs on past its deadline.
     pub fn note_deadline(&mut self, run: RunRef) -> Result<TaskTimeoutMicros, FrameOutOfTurn> {
-        let seat = self.checked(run)?;
+        let seat = Self::checked(&mut self.runs, run)?;
         let (timeout, report) = match (seat.work, &seat.report) {
             (
                 RunWork::AsyncTask { timeout, .. } | RunWork::ThreadTask { timeout },
@@ -628,7 +706,7 @@ impl<P> SeatRuns<P> {
                 return Err(out_of_turn(run, OutOfTurn::StepOutOfOrder))
             }
         };
-        seat.report = report;
+        self.out_of_time.change(&mut seat.report, report);
         Ok(timeout)
     }
 
@@ -645,14 +723,16 @@ impl<P> SeatRuns<P> {
                 RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. },
                 RunStopReport::NotReported,
             ) => {
-                seat.report = RunStopReport::CancelRequested { cause };
+                let report = RunStopReport::CancelRequested { cause };
+                self.out_of_time.change(&mut seat.report, report);
                 CancelSend::Send(seat.run)
             }
             (
                 RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. },
                 RunStopReport::EndPathReported { .. },
             ) => {
-                seat.report = RunStopReport::CancelRequested { cause };
+                let report = RunStopReport::CancelRequested { cause };
+                self.out_of_time.change(&mut seat.report, report);
                 CancelSend::SendAfterEndPath {
                     run: seat.run,
                     rearm: FirstRearm::end_path_window(seat.work),
@@ -679,7 +759,7 @@ impl<P> SeatRuns<P> {
     /// give the cause of that stop and the move of the first backstop. Valid
     /// only after the parent sent it.
     pub fn note_cancel_fired(&mut self, run: RunRef) -> Result<CancelApplied, FrameOutOfTurn> {
-        let seat = self.checked(run)?;
+        let seat = Self::checked(&mut self.runs, run)?;
         match (seat.work, &seat.report) {
             (RunWork::Refusal, _) => Err(out_of_turn(run, OutOfTurn::NoSuchStep)),
             (
@@ -687,7 +767,8 @@ impl<P> SeatRuns<P> {
                 RunStopReport::CancelRequested { cause },
             ) => {
                 let cause = *cause;
-                seat.report = RunStopReport::CancelReported { cause };
+                let report = RunStopReport::CancelReported { cause };
+                self.out_of_time.change(&mut seat.report, report);
                 Ok(CancelApplied {
                     cause,
                     rearm: FirstRearm::after_cancel_fired(seat.work),
@@ -710,14 +791,15 @@ impl<P> SeatRuns<P> {
         &mut self,
         frame: &EndProgressFrame,
     ) -> Result<FirstRearm, FrameOutOfTurn> {
-        let seat = self.checked(frame.run)?;
+        let seat = Self::checked(&mut self.runs, frame.run)?;
         match (seat.work, &seat.report) {
             (RunWork::Refusal, _) => Err(out_of_turn(frame.run, OutOfTurn::NoSuchStep)),
             (
                 RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. },
                 RunStopReport::NotReported,
             ) => {
-                seat.report = RunStopReport::EndPathReported { work: frame.work };
+                let report = RunStopReport::EndPathReported { work: frame.work };
+                self.out_of_time.change(&mut seat.report, report);
                 Ok(FirstRearm::end_path_window(seat.work))
             }
             (
@@ -725,7 +807,8 @@ impl<P> SeatRuns<P> {
                 RunStopReport::EndPathReported { work: previous },
             ) => match frame.work > *previous {
                 true => {
-                    seat.report = RunStopReport::EndPathReported { work: frame.work };
+                    let report = RunStopReport::EndPathReported { work: frame.work };
+                    self.out_of_time.change(&mut seat.report, report);
                     Ok(FirstRearm::end_path_window(seat.work))
                 }
                 false => Err(out_of_turn(frame.run, OutOfTurn::StepOutOfOrder)),
@@ -760,7 +843,7 @@ impl<P> SeatRuns<P> {
         report: HostSeatReport,
         now: Instant,
     ) -> Result<FirstRearm, FrameOutOfTurn> {
-        let seat = self.checked(run)?;
+        let seat = Self::checked(&mut self.runs, run)?;
         match seat.work {
             RunWork::ThreadTask { .. } => {}
             RunWork::AsyncTask { .. } | RunWork::Refusal => {
@@ -814,7 +897,7 @@ impl<P> SeatRuns<P> {
     ) -> Result<FirstRearm, FrameOutOfTurn> {
         let run = frame.run;
         let left = Duration::from_micros(frame.left.get());
-        let seat = self.checked(run)?;
+        let seat = Self::checked(&mut self.runs, run)?;
         let grace = match seat.work {
             RunWork::AsyncTask { grace, .. } => Duration::from_micros(grace.get()),
             RunWork::ThreadTask { .. } | RunWork::Refusal => {
@@ -849,7 +932,7 @@ impl<P> SeatRuns<P> {
         frame: &StopReportFrame,
     ) -> Result<StopStep, FrameOutOfTurn> {
         let run = frame.run();
-        let seat = self.checked(run)?;
+        let seat = Self::checked(&mut self.runs, run)?;
         match seat.work {
             RunWork::AsyncTask { .. } => {}
             RunWork::ThreadTask { .. } | RunWork::Refusal => {
@@ -907,7 +990,7 @@ impl<P> SeatRuns<P> {
                 _,
             ) => return Err(out_of_turn(run, OutOfTurn::StepOutOfOrder)),
         };
-        seat.report = report;
+        self.out_of_time.change(&mut seat.report, report);
         Ok(step)
     }
 
