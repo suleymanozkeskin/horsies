@@ -223,7 +223,54 @@ afterEach(() => {
   otel.metrics.disable();
 });
 
+/** The measurements of a call that runs while the program sets its first meter provider. */
+async function measuredAcrossTheFirstProvider(call: (client: NativeCoreClient) => Promise<unknown>, reply: NativeWireReply): Promise<ResourceMetrics> {
+  otel.metrics.disable();
+  let answer: (() => void) | undefined;
+
+  const client = {
+    runWire: () =>
+      new Promise((resolve) => {
+        answer = () => {
+          resolve({ kind: "value", value: reply });
+        };
+      }),
+  } as unknown as NativeCoreClient;
+
+  const running = call(client);
+
+  assert.ok(answer !== undefined, "the call waits for the core");
+  // A reader serves one provider, and the one of `beforeEach` has its own.
+  const firstReader = new CollectReader();
+
+  otel.metrics.setGlobalMeterProvider(new MeterProvider({ readers: [firstReader] }));
+  answer();
+  await running;
+
+  return (await firstReader.collect()).resourceMetrics;
+}
+
 describe("producer metrics of the core catalog", () => {
+  test("a send that began before the meter provider counts and has no duration", async () => {
+    const metrics = await measuredAcrossTheFirstProvider(
+      (client) => createPerennialApp(client, DEFS, {}).sendKeyed(Charge, 1, { key: Once.forever("k") }),
+      sendReplayedReply(),
+    );
+
+    assert.equal(findMetric(metrics, TASK_SENT_NAME)?.dataPoints[0]?.value, 1);
+    assert.equal(findMetric(metrics, TASK_SEND_DURATION_NAME)?.dataPoints.length ?? 0, 0);
+  });
+
+  test("a start that began before the meter provider counts and has no duration", async () => {
+    const metrics = await measuredAcrossTheFirstProvider(
+      (client) => createPerennialApp(client, DEFS, {}).startKeyed(Order, 1, { key: Once.forever("k") }),
+      startReplayedReply(),
+    );
+
+    assert.equal(findMetric(metrics, WORKFLOW_STARTED_NAME)?.dataPoints[0]?.value, 1);
+    assert.equal(findMetric(metrics, WORKFLOW_START_DURATION_NAME)?.dataPoints.length ?? 0, 0);
+  });
+
   test("send and start record counters and duration histograms with catalog labels and outcomes", async () => {
     const okApp = createPerennialApp(fakeClient(sendReplayedReply()), DEFS, {});
     const sent = await okApp.sendKeyed(Charge, 1, { key: Once.forever("k") });

@@ -1797,7 +1797,7 @@ reason = "Base64 text (RFC 4648 section 4): a group of 3 bytes is 4 letters, and
 [[structural]]
 language = "typescript"
 file = "clients/typescript/perennial/src/engine/producer_metrics.ts"
-scopes = ["recordTaskSend", "recordWorkflowStart"]
+scopes = ["recordDuration"]
 values = [1000]
 reason = "Unit factor: milliseconds per second."
 
