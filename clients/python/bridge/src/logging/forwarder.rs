@@ -35,6 +35,7 @@ use super::{
     RecordLevel, RecordOutput, RecordSource,
 };
 use crate::process_core::{background_task_panicked, take_panic_cause, PanicReport};
+use crate::thread_state::attach_once;
 use perennial_core::telemetry::logs::write_line;
 
 /// How often the forwarder reads Python's effective levels again.
@@ -177,7 +178,7 @@ fn hand_batch(
 ) -> Handed {
     match record_output() {
         RecordOutput::PythonLogging => {
-            match Python::try_attach(|py| forward_batch(py, loggers, sink, batch, refresh_due)) {
+            match attach_once(|py| forward_batch(py, loggers, sink, batch, refresh_due)) {
                 Some(()) => Handed::All,
                 None => Handed::InterpreterGone,
             }
@@ -187,7 +188,7 @@ fn hand_batch(
             if refresh_due {
                 // A gone interpreter keeps the levels read last; the lines
                 // still go to stderr.
-                let _attached = Python::try_attach(|py| {
+                let _attached = attach_once(|py| {
                     if let Err(error) = refresh_levels(py, loggers, sink) {
                         error.write_unraisable(py, None);
                     }
@@ -581,7 +582,7 @@ mod tests {
     /// A push that arrives after the forwarder stops handling records and
     /// before the receiver drops must spill to stderr rather than stay
     /// stranded in the dropped channel. Runs in its own process so no Python
-    /// interpreter is initialized and `Python::try_attach` returns `None`.
+    /// interpreter is initialized and `attach_once` returns `None`.
     #[test]
     fn a_push_during_forwarder_shutdown_is_not_stranded_in_the_channel() {
         const ENV: &str = "PERENNIAL_TEST_FORWARDER_SHUTDOWN_PUSH";

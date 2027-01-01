@@ -51,6 +51,7 @@ mod run_tasks;
 mod shared_object;
 mod stop_waits;
 mod test_runtime;
+mod thread_state;
 mod value_codec;
 mod web_handler;
 

@@ -312,6 +312,10 @@ CallerStatementError {
 
 A `ctx` call with no `InvalidCall` outcome can be refused by the client before the call reaches the core: an `until` with no time zone (`ctx.sleep(datetime.now())`), an argument of another type, a member list that the wait does not take, a `ctx.cancel` with no `scope=` or `running_steps=`. In 0.9.0 an `except` around some of these calls hid the refusal: the sleep or the step did not run, and the run could end completed. Such a run is now quarantined with `WORKFLOW_CODE_RAISED`, and the detail names the call and the cause. Such an argument raises `PerennialDefect` now, also where Python raised `TypeError` or `AttributeError` before. Correct the call.
 
+## Python: Thread Locals of a `def` Body
+
+In 0.9.0 each `def` body began with no `threading.local` value, also when a body before it ran on the same thread. In 0.10.0 the values stay on the thread, as in every thread pool: a client that your program keeps in a thread local is made once for each thread. The same holds for the other code of your app that Perennial calls on a thread of its own: a graph builder, a value codec, an event handler. A context variable that a body sets still ends with the body. When a later body must not see a value, remove it at the end of the body.
+
 ## Rust: `with_give_up_after` Gives a `Result`
 
 `Client::with_give_up_after(bound)` returns `Result<Client, InvalidConfig>`, also in the blocking client. Add `?`, or match on the result. 0.9.0 panicked for a bound with a part below a microsecond, and for a bound above the maximum. Now the method gives the same problem as `Config::give_up_after` for the same bound. A bound with a part below a microsecond has the code `DURATION_NOT_WHOLE_MICROSECONDS`; the config gave `VALUE_OUT_OF_BOUND` for it.
