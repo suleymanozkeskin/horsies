@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The dependency graph of the repository: a change gives the test targets that it can turn red.
 
-    python3 -I scripts/repository_graph.py --base <ref> [--head <ref>] [--release] [--left-out-of-the-first-stage]
+    python3 -I scripts/repository_graph.py --base <ref> [--head <ref>] [--release] [--json]
 
 The graph is made new for each change, from the tree of the base and the tree of the head, and no list of files is kept:
 - a package owns what is below its folder, and a part of scripts/repository_graph.toml what its patterns match;
@@ -41,11 +41,11 @@ WORKSPACE: Final[str] = '@workspace'
 # What a graph needs of a tree: a pathspec of git, and the files that it matches.
 READ_FROM_A_TREE: Final[Mapping[str, re.Pattern[str]]] = {
     ':(glob)**/*.rs': re.compile(r'.*\.rs'), ':(glob)**/Cargo.toml': re.compile(r'(?:.*/)?Cargo\.toml'), 'Cargo.lock': re.compile(r'Cargo\.lock'),
-    '.cargo': re.compile(r'\.cargo/.*'), 'scripts/repository_graph.toml': re.compile(r'scripts/repository_graph\.toml'),
+    'rust-toolchain.toml': re.compile(r'rust-toolchain\.toml'), '.cargo': re.compile(r'\.cargo/.*'), 'scripts/repository_graph.toml': re.compile(r'scripts/repository_graph\.toml'),
 }
-MODULE: Final[re.Pattern[str]] = re.compile(
-    r'(?P<attributes>(?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?mod\s+(?P<name>\w+)\s*;'
-)
+MODULE: Final[re.Pattern[str]] = re.compile(r'(?:\bpub(?:\([^)]*\))?\s+)?\bmod\s+(?P<name>\w+)\s*;')
+# The attributes that end where a module begins. The search starts at the module and goes back, so a file costs one pass.
+ATTRIBUTES_BEFORE: Final[re.Pattern[str]] = re.compile(r'(?:#\[[^\]]*\]\s*)+\Z')
 PATH_OF_A_MODULE: Final[re.Pattern[str]] = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
 INCLUDED: Final[re.Pattern[str]] = re.compile(r'\binclude(?:_str|_bytes)?!\s*\(\s*(?:"([^"]+)"|concat!\(\s*env!\("CARGO_MANIFEST_DIR"\),\s*"/?([^"]+)"\s*,?\s*\))')
 
@@ -100,9 +100,13 @@ def files_of_the_tests(source: Path) -> frozenset[Path]:
             continue
         seen.add(file)
         folder = file.parent if file.name in ('lib.rs', 'main.rs', 'mod.rs') else file.with_suffix('')
-        for module in MODULE.finditer(file.read_text(encoding='utf-8')):
-            behind = is_test or re.search(r'#\[cfg\(test\)\]', module['attributes']) is not None
-            named = PATH_OF_A_MODULE.search(module['attributes'])
+        text = file.read_text(encoding='utf-8')
+        for module in MODULE.finditer(text):
+            # No module of the repository has attributes longer than this; a longer row would count as production code.
+            found = ATTRIBUTES_BEFORE.search(text, max(0, module.start() - 600), module.start())
+            attributes = found[0] if found else ''
+            behind = is_test or '#[cfg(test)]' in attributes
+            named = PATH_OF_A_MODULE.search(attributes)
             places = [file.parent / named[1]] if named else [folder / f'{module["name"]}.rs', folder / module['name'] / 'mod.rs']
             waiting += [(place.resolve(), behind) for place in places if place.is_file()]
     return frozenset(tests - production)
@@ -317,7 +321,7 @@ def main() -> int:
     parser.add_argument('--base', required=True)
     parser.add_argument('--head', default='HEAD')
     parser.add_argument('--release', action='store_true', help='without the rules by hand of a landing')
-    parser.add_argument('--left-out-of-the-first-stage', action='store_true', help='print the titles of the checks that the change does not ask for')
+    parser.add_argument('--json', action='store_true', help='print one JSON object for landing-turn: the chosen targets, and the facts of every target')
     given = parser.parse_args()
     found = subprocess.run(['git', 'merge-base', given.base, given.head], cwd=REPOSITORY, capture_output=True, text=True, check=False)
     if found.returncode != 0:
@@ -330,10 +334,12 @@ def main() -> int:
         return 2
     for path in chosen.start_everything:
         print(f'no rule owns it, so every target: {path}', file=sys.stderr)
-    if given.left_out_of_the_first_stage:
-        # The titles of the declared file here, which is the one of the head: landing-turn runs on a clean head.
+    if given.json:
+        # The facts of the declared file here, which is the one of the head: landing-turn runs on a clean head.
         declared = tomllib.loads(DECLARED.read_text(encoding='utf-8'))['targets']
-        print('\n'.join(facts['first_stage'] for name, facts in declared.items() if 'first_stage' in facts and name not in chosen.targets))
+        kept = ('check', 'command', 'server', 'first_stage', 'generator')
+        facts = {name: {key: target[key] for key in kept if key in target} for name, target in declared.items()}
+        print(json.dumps({'chosen': dict(chosen.targets), 'start_everything': chosen.start_everything, 'targets': facts}))
         return 0
     for target, path in chosen.targets.items():
         print(f'{target}\t{path}')

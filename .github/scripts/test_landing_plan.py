@@ -469,8 +469,9 @@ def run_plan(repository: Path, tests: str) -> subprocess.CompletedProcess[str]:
     (repository / 'scripts').mkdir()
     shutil.copy2(REPOSITORY / 'scripts/repository_graph.py', repository / 'scripts/repository_graph.py')
     (repository / 'scripts/repository_graph.toml').write_text(
-        'every_package_uses = []\npackages = {}\nparts = { all = { files = ["core/", "clients/", "scripts/", ".github/", "Cargo.toml"] } }\n[targets.all]\ncheck = "rust"\nreads = ["all"]\n', encoding='utf-8'
+        'every_package_uses = []\npackages = {}\nparts = { all = { files = ["core/", "clients/", "scripts/", ".github/", "Cargo.toml", "rust-toolchain.toml"] } }\n[targets.all]\ncheck = "rust"\nreads = ["all"]\n', encoding='utf-8'
     )
+    shutil.copy2(REPOSITORY / 'rust-toolchain.toml', repository / 'rust-toolchain.toml')
     (repository / 'Cargo.toml').write_text('[package]\nname = "a-tree"\nversion = "0.0.0"\n[lib]\npath = "core/src/lib.rs"\n', encoding='utf-8')
     crate(repository, landing_plan.RUST_CLIENT_LIBRARY, 'mod calls { #[test] fn a() {} }')
     (repository / 'clients/rust/perennial/Cargo.toml').write_text('[[test]]\nname = "a_program"\n', encoding='utf-8')

@@ -118,7 +118,7 @@ def test_a_change_asks_for_the_checks_of_the_first_stage_that_read_it(path: str,
 RULES = '''every_package_uses = []
 packages = {}
 [parts]
-root = { files = ["Cargo.toml", "scripts/"] }
+root = { files = ["Cargo.toml", "rust-toolchain.toml", "scripts/"] }
 pages = { files = ["pages/"] }
 texts = { files = ["README.md"], reaches_no_target = "A text." }
 [targets."the program"]
@@ -150,7 +150,7 @@ class Trees:
         for old in self.git('ls-files').splitlines():
             (self.folder / old).unlink()
         members = sorted(path.split('/')[0] for path in files if path.endswith('/Cargo.toml'))
-        for path, text in {'Cargo.toml': f'[workspace]\nresolver = "2"\nmembers = {members}\n'.replace("'", '"'), 'scripts/repository_graph.toml': RULES, **files}.items():
+        for path, text in {'Cargo.toml': f'[workspace]\nresolver = "2"\nmembers = {members}\n'.replace("'", '"'), 'scripts/repository_graph.toml': RULES, 'rust-toolchain.toml': (ROOT / 'rust-toolchain.toml').read_text(), **files}.items():
             (self.folder / path).parent.mkdir(parents=True, exist_ok=True)
             (self.folder / path).write_text(text, encoding='utf-8')
         self.git('add', '-A')

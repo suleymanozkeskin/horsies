@@ -103,7 +103,7 @@ class TheMap(unittest.TestCase):
 RULES = """every_package_uses = []
 packages = {}
 [parts]
-inputs = { files = ["inputs/", "Cargo.toml", "scripts/", "src/"] }
+inputs = { files = ["inputs/", "Cargo.toml", "rust-toolchain.toml", "scripts/", "src/"] }
 outputs = { files = ["outputs/"] }
 others = { files = ["others/", "changed"] }
 [targets."the event fixtures"]
@@ -122,7 +122,7 @@ class ARun(unittest.TestCase):
         self.state.mkdir()
         for path, text in {
             'Cargo.toml': '[package]\nname = "a-tree"\nversion = "0.0.0"\n', 'src/lib.rs': '', 'scripts/repository_graph.toml': RULES,
-            'inputs/one': '1', 'outputs/made': '1', 'others/text': '1', 'changed': 'others/text\n',
+            'rust-toolchain.toml': (ROOT / 'rust-toolchain.toml').read_text(), 'inputs/one': '1', 'outputs/made': '1', 'others/text': '1', 'changed': 'others/text\n',
         }.items():
             (self.tree / path).parent.mkdir(parents=True, exist_ok=True)
             (self.tree / path).write_text(text)
@@ -245,6 +245,7 @@ class TheScript(unittest.TestCase):
                 (tree / 'scripts' / name).write_text((ROOT / 'scripts' / name).read_text())
             (tree / 'scripts/repository_graph.toml').write_text(self.RULES)
             (tree / 'Cargo.toml').write_text('[package]\nname = "a-tree"\nversion = "0.0.0"\n[lib]\npath = "core/src/lib.rs"\n')
+            (tree / 'rust-toolchain.toml').write_text((ROOT / 'rust-toolchain.toml').read_text())
             (tree / 'core/src').mkdir(parents=True)
             (tree / 'core/src/lib.rs').write_text('')
             (tree / 'scripts/write.sh').write_text(functions + body)

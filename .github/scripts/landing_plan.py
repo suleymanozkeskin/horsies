@@ -279,6 +279,11 @@ def main() -> int:
     asked.add_argument('--tests', help='the names of the tests, or none')
     asked.add_argument('--guards', action='store_true', help='print the guards of the changed paths, each as one JSON object')
     arguments = parser.parse_args()
+    if not arguments.guards:
+        tests = named_tests(arguments.tests.split(), REPOSITORY)
+        if isinstance(tests, NameRefused):
+            print(f'::error::{tests.name or "no test"}: {tests.cause}', file=sys.stderr)
+            return EXIT_REFUSED
     since = merge_base(arguments.base)
     if since is None:
         print(f'::error::git finds no merge base of HEAD and {arguments.base}', file=sys.stderr)
@@ -287,10 +292,6 @@ def main() -> int:
         for guard, path in guards_in(select_change(REPOSITORY, since)):
             print(json.dumps({'name': guard.name, 'because': path, 'command': guard.command, 'server': guard.server}))
         return 0
-    tests = named_tests(arguments.tests.split(), REPOSITORY)
-    if isinstance(tests, NameRefused):
-        print(f'::error::{tests.name or "no test"}: {tests.cause}', file=sys.stderr)
-        return EXIT_REFUSED
     paths = changed_paths(since)
     core_crates = read_core_crates(REPOSITORY)
     if isinstance(core_crates, CrateListRefused):
