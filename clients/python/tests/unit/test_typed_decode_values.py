@@ -19,6 +19,7 @@ import pytest
 from perennial import _outcomes
 from perennial.core import codec
 from tests.codec_support import CodecError, decode_bytes
+from tests.codec_support import encode_value as encode_bytes
 
 _COMMON_FORMS = (
     '2026-12-31T23:59:59Z',
@@ -184,3 +185,58 @@ def test_a_refusal_names_the_member_that_was_read(text: bytes, target: type[obje
 def test_a_repeated_key_is_refused_also_after_a_nested_record() -> None:
     with pytest.raises(CodecError, match='repeats the key'):
         decode_bytes(b'{"first": {"a": 1}, "after": 1, "first": {"a": 1}, "many": []}', _Branch)
+
+
+@dataclass(frozen=True)
+class _Card:
+    brand: str
+    card: int
+
+
+@dataclass(frozen=True)
+class _Wallet:
+    provider: str
+    wallet: int
+
+
+@dataclass(frozen=True)
+class _Sale:
+    state: str
+    note: str
+    labels: dict[str, str]
+    payment: _Card | _Wallet
+
+
+def _sales() -> tuple[bytes, list[_Sale]]:
+    """More than 96 KiB of sales, the least input whose short texts are looked up."""
+    sales = [
+        _Sale(
+            state=('OPEN', 'İPTAL', '高耐')[number % 3],
+            note=f'note number {number} of the day',
+            labels={'region': 'EU', 'id': f'n{number}'},
+            payment=_Card('VISA', number) if number % 2 else _Wallet('VISA', number),
+        )
+        for number in range(1_500)
+    ]
+    encoded = encode_bytes(sales)
+    assert len(encoded) > 96 * 1024
+    return encoded, sales
+
+
+def test_a_short_text_that_repeats_is_one_object_of_its_decode() -> None:
+    encoded, sales = _sales()
+    decoded = decode_bytes(encoded, list[_Sale])
+    again = decode_bytes(encoded, list[_Sale])
+    assert decoded == sales
+    assert again == sales
+    assert isinstance(decoded, list) and isinstance(again, list)
+    first, later, other = decoded[0], decoded[3], again[0]
+    assert first.state is later.state
+    assert next(iter(first.labels)) is next(iter(later.labels)), 'the key of a map'
+    assert first.payment.provider is decoded[1].payment.brand, 'two members of a union'
+    assert first.state is not other.state, 'a decode keeps nothing for the next one'
+
+
+def test_an_input_whose_short_texts_all_differ_keeps_each_text() -> None:
+    texts = [f'{number:07d}' for number in range(12_000)]
+    assert decode_bytes(json.dumps(texts).encode(), list[str]) == texts
