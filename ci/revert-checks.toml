@@ -4801,3 +4801,13 @@ replace = ""
 command = "cd clients/typescript && bun install --frozen-lockfile && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/tools/skills.test.ts"
 expect = "fail"
 timeout_minutes = 10
+
+[[check]]
+id = "a-frame-of-a-shared-child-reads-one-backstop-while-none-is-near"
+file = "core/worker/src/worker/executor/slots/first_bound.rs"
+find = '''            Self::NotBefore(at) if at >= until => Some(until),
+'''
+replace = ''
+command = 'cargo test -p perennial-core-worker --lib -- worker::executor::slots::first_bound::tests::a_question_reads_one_bound_while_none_is_near --exact'
+expect = "fail"
+timeout_minutes = 45
