@@ -232,7 +232,10 @@ pub enum ContractDefect {
     OneRowStatementGaveNoRow { statement: &'static str },
     /// A statement of the core that gives one row got `given` rows, 2 or more,
     /// from the driver of the caller's transaction.
-    OneRowStatementGaveRows { statement: &'static str, given: usize },
+    OneRowStatementGaveRows {
+        statement: &'static str,
+        given: usize,
+    },
     /// A refusal that names a fact of the refused run (its key, its workflow
     /// name) reached the conversion before the call read that fact.
     RefusalFactsNotRead,

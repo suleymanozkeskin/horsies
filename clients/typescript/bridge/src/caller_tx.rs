@@ -308,9 +308,11 @@ fn decode_caller_answer(
             Ok(CallerResult::Affected(count))
         }
         // The rule of the core: only the one row is read.
-        RowShape::One => CallerResult::of_one_row_statement(answer.rows.unwrap_or_default(), |row| {
-            decode_row(row, columns)
-        }),
+        RowShape::One => {
+            CallerResult::of_one_row_statement(answer.rows.unwrap_or_default(), |row| {
+                decode_row(row, columns)
+            })
+        }
         RowShape::AtMost(bound) => {
             let rows = decode_rows(answer.rows.unwrap_or_default(), columns)?;
             let bounded = BoundedRows::new(stmt_name, bound, rows)

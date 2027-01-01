@@ -388,12 +388,10 @@ impl CallerResult {
                 | CallerResult::OneRowStatementGaveRows { .. }
                 | CallerResult::Rows(_),
                 _,
-            ) => {
-                Err(CallerRowRefused::ResultOfAnotherShape {
-                    statement: statement.name(),
-                    declared,
-                })
-            }
+            ) => Err(CallerRowRefused::ResultOfAnotherShape {
+                statement: statement.name(),
+                declared,
+            }),
         }
     }
 }
@@ -690,7 +688,10 @@ pub enum CallerRowRefused {
     #[error("statement `{statement}` gives one row; the driver gave none")]
     OneRowStatementGaveNoRow { statement: &'static str },
     #[error("statement `{statement}` gives one row; the driver gave {given}")]
-    OneRowStatementGaveRows { statement: &'static str, given: usize },
+    OneRowStatementGaveRows {
+        statement: &'static str,
+        given: usize,
+    },
     #[error("statement `{statement}` gives at most {bound} rows; the driver gave {given}")]
     MoreRowsThanBound {
         statement: &'static str,
