@@ -10,6 +10,7 @@ pub mod declarations;
 pub mod defaults;
 pub mod error;
 
+pub mod body_in_process;
 pub mod bounded_values;
 pub mod call_name;
 pub mod call_site;

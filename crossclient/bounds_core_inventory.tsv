@@ -1191,6 +1191,7 @@ core/worker/src/worker/executor/protocol/exit_codes.rs	BAD_PARENT_FRAME_EXIT_COD
 core/worker/src/worker/executor/protocol/exit_codes.rs	BOOT_FAILED_EXIT_CODE	i32	75	no
 core/worker/src/worker/executor/protocol/exit_codes.rs	CHILD_HOOK_FAILED_EXIT_CODE	i32	173	no
 core/worker/src/worker/executor/protocol/exit_codes.rs	CORE_STOPPED_EXIT_CODE	i32	80	no
+core/worker/src/worker/executor/protocol/exit_codes.rs	DEFECT_BEFORE_ANY_BODY_EXIT_CODE	i32	86	no
 core/worker/src/worker/executor/protocol/exit_codes.rs	ENGINE_PANICKED_EXIT_CODE	i32	84	no
 core/worker/src/worker/executor/protocol/exit_codes.rs	MEMORY_LIMIT_EXIT_CODE	i32	81	no
 core/worker/src/worker/executor/protocol/exit_codes.rs	PARENT_GONE_EXIT_CODE	i32	71	no

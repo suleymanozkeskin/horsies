@@ -342,11 +342,11 @@ pub use child_frames::{
 };
 pub use event_batch::{EventBatch, EventCountOutOfBounds, WireEvent, WireEventRefusal};
 pub use exit_codes::{
-    ChildExitCode, BAD_ARGUMENTS_EXIT_CODE, BAD_PARENT_FRAME_EXIT_CODE, BOOT_FAILED_EXIT_CODE,
-    CHILD_HOOK_FAILED_EXIT_CODE, CORE_STOPPED_EXIT_CODE, ENGINE_PANICKED_EXIT_CODE,
-    MEMORY_LIMIT_EXIT_CODE, PARENT_GONE_EXIT_CODE, PROTOCOL_MISMATCH_EXIT_CODE,
-    REPARENT_FAILED_EXIT_CODE, RUN_LEASE_ENDED_EXIT_CODE, SEAT_LOST_EXIT_CODE,
-    STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE,
+    ChildExitCode, DefectExit, BAD_ARGUMENTS_EXIT_CODE, BAD_PARENT_FRAME_EXIT_CODE,
+    BOOT_FAILED_EXIT_CODE, CHILD_HOOK_FAILED_EXIT_CODE, CORE_STOPPED_EXIT_CODE,
+    DEFECT_BEFORE_ANY_BODY_EXIT_CODE, ENGINE_PANICKED_EXIT_CODE, MEMORY_LIMIT_EXIT_CODE,
+    PARENT_GONE_EXIT_CODE, PROTOCOL_MISMATCH_EXIT_CODE, REPARENT_FAILED_EXIT_CODE,
+    RUN_LEASE_ENDED_EXIT_CODE, SEAT_LOST_EXIT_CODE, STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE,
 };
 pub use header::{
     parse_header, BodySlices, EncodedFrame, FrameBody, FrameEncodeError, FrameOverBound,
@@ -374,6 +374,9 @@ pub use perennial_core_durable::host::running_body::host_seat::HOST_SEAT_START_B
 pub use perennial_core_durable::host::running_body::wake_up_report::WakeUpCancelCause;
 pub use perennial_core_durable::host::running_body::wake_up_report::{
     ChildAfterFrame, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
+};
+pub use perennial_core_model::core::body_in_process::{
+    body_in_process, note_a_body_began, BodyInProcess,
 };
 pub use perennial_core_model::core::boot_failure::ShortageErrno;
 pub use perennial_core_model::core::bounded_values::MAX_BODY_BYTES;

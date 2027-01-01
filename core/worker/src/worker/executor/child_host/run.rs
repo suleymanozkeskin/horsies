@@ -430,6 +430,7 @@ pub(super) fn async_body_in(
 ) -> CatchPanic<Instrumented<impl Future<Output = RawTaskResult> + Send>> {
     CatchPanic::new(
         with_async_attempt(calls, async move {
+            perennial_core_model::core::body_in_process::note_a_body_began();
             let fut = task.execute(input);
             drop(not_begun);
             fut.await
