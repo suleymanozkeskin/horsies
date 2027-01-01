@@ -34,18 +34,19 @@ A number has one meaning, whichever command gives it. A supervisor or a CI job c
 | 0 | The command did its work: the worker stopped by a stop signal or a drain request (`STOPPED`), the check listed nothing, the copy is done. | all |
 | 1 | `worker`: it was refused for its configuration, or the function of the module refused the app (`CONFIG_INVALID`). The other commands: they failed. | `worker`, `get-docs`, `skills install`, `--version` |
 | 2 | The module has no `app`, or the app has no `worker` (`WORKER_CONFIG_MISSING`). | `worker` |
-| 3 | The deployment refused the command (a `DeployError`, `DEPLOYMENT_PROBLEM`). For `worker`: for example child processes that cannot start, or a stored schema that serves only newer builds, at start or while the worker runs. For `check --live`: for example a database with no schema (`DATABASE_SCHEMA_OBJECT_MISSING`), because no worker installed it yet. | `worker`, `check --live` |
-| 4 | A transient cause stopped the command, for example a database that could not be reached (`DATABASE_UNREACHABLE`). The same command again can succeed. | `worker`, `check --live` |
+| 3 | The deployment refused the command (a `DeployError`, `DEPLOYMENT_PROBLEM`), and the same command again is refused too. For `worker`: for example a stored schema that serves only newer builds, at start or while the worker runs. For `check --live`: for example a database with no schema (`DATABASE_SCHEMA_OBJECT_MISSING`), until a worker installs it. | `worker`, `check --live` |
+| 4 | A transient cause stopped the command (`TRANSIENT_ERROR`), for example an unreachable database, a deadlock or a serialization conflict. The code in the printed line tells which. The same command again can succeed. | `worker`, `check --live` |
 | 5 | The worker stopped itself because its liveness check failed (`SELF_STOPPED_BY_LIVENESS`). | `worker` |
 | 6 | Importing the module raised (`MODULE_IMPORT_FAILED`). For `check` also: the module has no app and no `definitions`. | `worker`, `check` |
 | 7 | The check listed findings only. | `check` |
 | 8 | The check listed at least one problem. | `check` |
+| 9 | The deployment refused the command for a cause that can pass with no change of the deployment (`DEPLOYMENT_PROBLEM_MAY_CLEAR`): `CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and `DATABASE_SERVER_DISK_FULL`. The same command again can succeed. | `worker`, `check --live` |
 | 64 | The command line is wrong (`USAGE_INVALID`), or the module of `check --live` has `definitions` and no `app`. | all |
 | 70 | A defect ended the command, for example a service loop of the worker that died. The stack and `WORKER_DEFECT: <error>` or `CHECK_CRASHED: <error>` are on stderr. | `worker`, `check` |
 
 - `check` never exits with 1. The runtime itself exits with 1 after an error that nobody caught, so a CI job that accepts findings (7) does not accept such a crash. A module that calls `process.exit` itself ends the command with its own code.
-- Start `perennial worker` again after 4, 5 and 70. After the other codes, except 3, a restart alone ends in the same way.
-- After 3, look at the code in the output. A schema, a registration or a setting needs a change of the deployment, and a restart alone ends in the same way. Child processes that cannot start any more (`CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`) can have a cause that passes, such as a short outage of the service that a start hook calls: a restart then helps. With systemd, do not put 3 in the prevent list: `RestartPreventExitStatus=1 2 6 64`.
+- Start `perennial worker` again after 4, 5, 9 and 70, and after a crash. After the other codes a restart alone ends in the same way (systemd: `RestartPreventExitStatus=1 2 3 6 64`).
+- A cause that does not pass gives 9 at each start, for example a start hook with a defect. So put an alert on a worker that starts again and again: the code in its output names what to repair. The default start limit of systemd (5 starts in 10 s) does not end such restarts when one start takes longer than 2 s.
 
 A panic in a background thread of the core is a defect of Perennial. `perennial worker` then writes one line on stderr and ends with the signal `SIGABRT`, not with a code of this table.
 

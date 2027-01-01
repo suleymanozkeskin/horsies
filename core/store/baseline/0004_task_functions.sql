@@ -2066,7 +2066,7 @@ BEGIN
         array_agg(c.lookup_key_digest ORDER BY c.task_run_id),
         array_agg(c.sent_alone ORDER BY c.task_run_id),
         array_agg(CASE WHEN c.has_attempt THEN c.ended_how END ORDER BY c.task_run_id),
-        coalesce(bool_or(c.sent_alone IS NOT NULL OR (NOT c.is_direct AND c.has_attempt AND c.ended_how IN (8, 13, 14))), false),
+        coalesce(bool_or(c.sent_alone IS NOT NULL OR (NOT c.is_direct AND c.has_attempt AND c.ended_how IN (8, 13, 14, 32))), false),
         coalesce(bool_or(c.queue_stripe IS NOT NULL OR c.cluster_stripe IS NOT NULL), false),
         coalesce(bool_or(c.will_retry AND NOT c.is_direct), false),
         coalesce(bool_or(NOT c.will_retry AND NOT c.is_direct AND c.run_limit_id IS NOT NULL), false),
@@ -2144,7 +2144,7 @@ BEGIN
             )
             FROM generate_series(1, v_del_count) AS u(i)
             WHERE v_del_sent_alone[u.i] IS NOT NULL
-               OR (NOT v_del_is_direct[u.i] AND v_del_ended_hows[u.i] IN (8, 13, 14));
+               OR (NOT v_del_is_direct[u.i] AND v_del_ended_hows[u.i] IN (8, 13, 14, 32));
         END IF;
 
         -- Re-enqueue retrying attempts in a subsequent command ID (after DELETE) while keeping
@@ -3293,8 +3293,9 @@ $perennial$;
 -- the ends that prove a culprit. The arrays have one element for each such end. perennial_end_task_run_batch calls it in
 -- its transaction, and only for a batch that holds such an end.
 -- What an end says:
---   - proof: seat end 8 (crashed alone in a fresh child process), 13 (blocked the event loop of its child process) and 14
---     (its body was stuck; not TASK_STUCK_AFTER_RETURN, where the body had returned). The task runs alone from now on;
+--   - proof: seat end 8 (crashed alone in a fresh child process), 13 (blocked the event loop of its child process), 14
+--     (its body was stuck; not TASK_STUCK_AFTER_RETURN, where the body had returned) and 32 (alone in a fresh child
+--     process that passed its memory limit). The task runs alone from now on;
 --   - pass: seat ends 9, 17 and 19: the body ran to its end or to its time limit, and it did not end its process. A task on test that has no test left shares a
 --     process again. It keeps its incident_streak, but the streak 6 becomes 0: it passed 32 tests, so its crash share is
 --     below 9 percent with 95 percent confidence. A task that runs alone shares again after c_runs_to_share_again such
@@ -3333,6 +3334,7 @@ BEGIN
             WHEN v_end.ended_how = 8 THEN 1
             WHEN v_end.ended_how = 13 THEN 2
             WHEN v_end.ended_how = 14 AND v_end.error_code IS DISTINCT FROM 'TASK_STUCK_AFTER_RETURN' THEN 3
+            WHEN v_end.ended_how = 32 THEN 4
         END;
 
         UPDATE perennial_task_names tn
@@ -3382,7 +3384,11 @@ BEGIN
 
         SELECT tn.placement INTO v_is FROM perennial_task_names tn WHERE tn.task_name_id = v_end.task_name_id;
         IF v_was <> 3 AND v_is = 3 THEN
-            PERFORM perennial_feed_task_placement(v_end.task_name_id, v_end.task_run_id, 3::smallint, v_found_by, v_now, NULL);
+            -- The feed names the cause of found_by 4 with its own code 7: its code 4 is the run_alone of an operator.
+            PERFORM perennial_feed_task_placement(
+                v_end.task_name_id, v_end.task_run_id, 3::smallint,
+                CASE v_found_by WHEN 4 THEN 7::smallint ELSE v_found_by END, v_now, NULL
+            );
         ELSIF v_was = 3 AND v_is = 1 THEN
             PERFORM perennial_feed_task_placement(v_end.task_name_id, NULL, 1::smallint, 5::smallint, v_now, NULL);
         END IF;

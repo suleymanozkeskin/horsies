@@ -707,6 +707,9 @@ fn alone_detail(because: &AloneBecause, since: DateTime<Utc>) -> String {
                     "it blocked the event loop of its child process in run"
                 }
                 FoundBy::Stuck => "its body did not stop in run",
+                FoundBy::PassedMemoryLimitAlone => {
+                    "it passed the memory limit of its child process in run"
+                }
             };
             format!("{what} {run}, so each of its runs runs alone since {since}")
         }

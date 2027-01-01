@@ -169,6 +169,7 @@ fn transient_answer(code: TransientCode) -> (StatusCode, ApiCode) {
         | TransientCode::KeyMovedDuringCall
         | TransientCode::DatabaseServerInternalError
         | TransientCode::AppDatabaseUnreachable
+        | TransientCode::TestDatabaseInUse
         | TransientCode::DatabaseConnectionException
         | TransientCode::DatabaseConnectionRejected
         | TransientCode::DatabaseConnectionClosed
@@ -246,7 +247,6 @@ macro_rules! deploy_answer_arms {
             | DeployCode::DatabaseDataCorrupted
             | DeployCode::DatabaseInstallationNotRecorded
             | DeployCode::DatabaseInstallationTableMissing
-            | DeployCode::WorkerStoppedDuringCheck
             | DeployCode::AppDatabaseIsEngineDatabase
             | DeployCode::AppDatabaseOutboxSchemaOld
             | DeployCode::AppDatabaseOutboxOfAnotherInstallation
@@ -288,7 +288,6 @@ macro_rules! deploy_answer_arms {
             | DeployCode::WorkerThreadCpusRefused
             | DeployCode::ChildStartHookFailed
             | DeployCode::ChildBootAttemptsExhausted
-            | DeployCode::ChildSlotDefectsRepeated
             | DeployCode::ChildBaselineOverLimit
             | DeployCode::AppPreloadRefused
             | DeployCode::DatabaseServerVersionUnsupported => {

@@ -149,12 +149,23 @@ fn crash_without_loss_codes_problem(
         .filter(|loss| !names(**loss))
         .map(|loss| loss.as_str())
         .collect();
-    if names(BuiltInCode::AttemptCrashedItsChildProcess) && !missing.is_empty() {
+    // The blamed ends of a child process that the attempt ended alone: a crash,
+    // and a memory limit that the child passed.
+    let blamed_ends = [
+        BuiltInCode::AttemptCrashedItsChildProcess,
+        BuiltInCode::AttemptPassedChildMemoryLimit,
+    ];
+    let Some(retried) = blamed_ends.into_iter().find(|end| names(*end)) else {
+        return;
+    };
+    if !missing.is_empty() {
         found.add(
             CheckProblemCode::CertainCrashRetryWithoutLossCodes,
             owner,
             &format!(
-                "the policy retries a crash of the child process and does not name {}",
+                "the policy retries `{}`, an end of a child process that the attempt caused alone, \
+                 and does not name {}",
+                retried.as_str(),
                 missing.join(", ")
             ),
             task.site.location(),

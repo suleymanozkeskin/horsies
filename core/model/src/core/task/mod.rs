@@ -17,7 +17,7 @@ pub mod unstorable_result;
 
 pub use declared_options::check_max_attempts;
 pub use error::{
-    error_code_label, BuiltInTaskCode, CatalogOnlyCode, ContractCode, CustomCode,
+    error_code_label, BuiltInTaskCode, CatalogOnlyCode, ClientEnd, ContractCode, CustomCode,
     CustomCodeRefused, DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode,
     DeclaredErrorCodes, ErrorCodeLabel, ExceptionRecord, OperationalCode, OutcomeCode,
     StoredErrorRefused, SubWorkflowFailure, TaskError, TaskErrorCode, TaskErrorKind,

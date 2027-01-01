@@ -107,7 +107,8 @@ pub(crate) fn perennial_database_fault(kind: &RefusalKind) -> Option<CallerState
             | TransientCode::IdRangeNotOpen => Some(CallerStatementCause::Transient(*code)),
             TransientCode::KeyMovedDuringCall
             | TransientCode::AppDatabaseUnreachable
-            | TransientCode::ClientCallsInFlightLimitReached => None,
+            | TransientCode::ClientCallsInFlightLimitReached
+            | TransientCode::TestDatabaseInUse => None,
         };
     }
     let RefusalKind::Deploy(code) = kind else {

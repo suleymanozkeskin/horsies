@@ -838,6 +838,28 @@ fn replay_cursor_classifies_all_divergences_and_bounds() {
     );
 }
 
+#[test]
+fn the_digest_of_a_recorded_input_and_of_a_sleep_is_its_stored_value() {
+    // The values are computed outside this crate, from the form that the functions document. A replay compares them with the
+    // digests of the run, so they must not change.
+    let input = compute_durable_input_digest(
+        DurableStepKind::QueuedTask,
+        "orders.charge",
+        b"{\"order\":7}",
+    );
+    assert_eq!(input.to_string(), "75cbccdb-6900-41ed-6bea-5c0a504417a3");
+    let minute = GraphTimerTarget::after_duration(Duration::from_secs(60));
+    assert_eq!(
+        compute_sleep_input_digest(&minute).to_string(),
+        "669e9793-c5a0-d35e-4869-91fcf7504921"
+    );
+    let time = chrono::DateTime::<Utc>::from_timestamp_millis(1_796_688_123_456).expect("a time");
+    assert_eq!(
+        compute_sleep_input_digest(&GraphTimerTarget::Until(time)).to_string(),
+        "e5eb1e87-9f46-115c-166a-9abcb058e19f"
+    );
+}
+
 /// Replaying 1,000 recorded steps shares each `Arc<RecordedStepRow>` without
 /// cloning or boxing step rows, and borrows `DurableReplayOp` names and slices.
 #[test]
@@ -4510,6 +4532,8 @@ async fn a_run_with_every_recorded_call_and_both_waits_reads_back_step_by_step()
 
 /// Sends a task with a deadline that is not after its due time, so the send
 /// is a recorded refusal, then sleeps so its next wake-up replays the refusal.
+/// The first call and the replay both give the code and the field of the
+/// refusal (`DEADLINE_NOT_AFTER_DUE_TIME` at `start_by`).
 async fn send_with_refused_deadline(
     ctx: &mut DurableContext,
     task_class_id: i16,
@@ -4526,9 +4550,13 @@ async fn send_with_refused_deadline(
     assert!(
         matches!(
             sent,
-            RecordedSend::Refused(RecordedRunRefusal::InputRefused { .. })
+            RecordedSend::Refused(RecordedRunRefusal::InvalidCall {
+                code: InvalidCallCode::DeadlineNotAfterDueTime,
+                field: CallField::StartBy,
+                ..
+            })
         ),
-        "the send is a recorded refusal, got {sent:?}"
+        "the send is a recorded refusal of its start_by, got {sent:?}"
     );
     ctx.sleep(DurableSleepRequest::after(Duration::from_secs(60)))
         .await?;

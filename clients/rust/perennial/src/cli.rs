@@ -38,6 +38,7 @@ use perennial_core::check::{
 };
 
 use crate::blocking::Client;
+use crate::mirror::deploy_code_to_core;
 use crate::{
     CheckPassed, Config, ConfigProblem, Definitions, InvalidConfig, LiveCheckAnswer, Timestamp,
     WorkerExitCode, WorkerStopCause, WorkerStopped,
@@ -308,7 +309,9 @@ fn report_live(
         ),
         Err(OpsReadReason::DeployError(reason)) => render_live_check_not_run(
             &static_core,
-            NotRunCause::DeployRefusal,
+            NotRunCause::DeployRefusal(
+                deploy_code_to_core(crate::DeployCode::from(reason.code)).cause_passes(),
+            ),
             reason.code.text(),
             &reason.detail,
         ),
@@ -463,15 +466,15 @@ fn execute(
 ///
 /// - `worker`: serves until a stop signal or a drain request. Exit 0 when the worker stopped; 2 when the worker config
 ///   is missing; 3 for a deployment problem, which includes a stored schema that serves only newer builds, at start or
-///   while the worker runs; 4 when the database is unreachable (`WorkerExitCode::of_serve_reason`). A liveness
-///   self-stop ends the process with 5 from inside the worker. `Client::create` refuses an invalid config before
+///   while the worker runs; 9 for a deployment problem whose cause can pass with no change of the deployment; 4 for a
+///   transient cause (`WorkerExitCode::of_serve_reason`). A liveness self-stop ends the process with 5 from inside the worker. `Client::create` refuses an invalid config before
 ///   `run` starts; [`create_and_run`] reports it.
 /// - `check`: checks the definitions with no database. Exit 0 for no finding, 7 for findings only, 8 for a problem.
 ///   It prints `check passed: <definitions> definitions, <builders> builders` and each default that a definition uses
 ///   (`[DEFAULT] <option> (<subject>): <value>`) and the times of a lost worker (`[WORKER]`, when the config has a
 ///   worker) on standard output, and each problem and finding on standard error.
 /// - `check --live`: the same static check; when it passes, the live check against the database. Exit 0, 7 or 8 as
-///   above, 4 when a transient fault stopped the live check, 3 when the deployment refused it. The warnings of the core
+///   above, 4 when a transient fault stopped the live check, 3 or 9 when the deployment refused it. The warnings of the core
 ///   go to standard error, unless the process has a `tracing` subscriber of its own.
 /// - A panic that goes through a check ends it with 70 and the line `CHECK_CRASHED: <cause>` on standard error.
 /// - Any other command line: the usage on standard error and exit 64. `--help` prints the usage and exits 0.
@@ -967,7 +970,7 @@ mod tests {
     }
 
     #[test]
-    fn a_live_check_that_could_not_run_exits_4_for_a_transient_fault_and_3_for_a_refusal() {
+    fn a_live_check_that_could_not_run_exits_by_its_cause() {
         let mut transient = app(Ok(passed(Vec::new())));
         transient.live = Err(OpsReadReason::TransientError(TransientError {
             code: OpsReadTransient::DatabaseUnreachable,
@@ -990,6 +993,18 @@ mod tests {
             stderr,
             "deploy error (DATABASE_SCHEMA_OBJECT_MISSING): no schema\n"
         );
+        let mut may_clear = app(Ok(passed(Vec::new())));
+        may_clear.live = Err(OpsReadReason::DeployError(DeployError {
+            code: OpsReadDeploy::DatabaseServerDiskFull,
+            subject: subject_of(crate::CallName::CheckLive),
+            detail: "no space".to_owned(),
+        }));
+        let (status, _, stderr) = ran(&may_clear, "check --live");
+        assert_eq!(status, 9);
+        assert_eq!(
+            stderr,
+            "deploy error (DATABASE_SERVER_DISK_FULL): no space\n"
+        );
     }
 
     #[test]
@@ -1001,7 +1016,7 @@ mod tests {
             detail: "no route".to_owned(),
         }));
         let (status, _, stderr) = ran(&transient, "worker");
-        assert_eq!(status, WorkerExitCode::DatabaseUnreachable.number());
+        assert_eq!(status, WorkerExitCode::TransientError.number());
         assert_eq!(
             stderr,
             "worker transient error (DATABASE_UNREACHABLE): no route\n"

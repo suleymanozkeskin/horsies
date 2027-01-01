@@ -690,7 +690,7 @@ describe("ok, err, PerennialDefect, and refusalFromRecord exhaustive coverage", 
     );
 
     assert.equal(feedGap.kind, "FEED_GAP");
-    assert.equal(feedGap.retry, "NEVER");
+    assert.equal(feedGap.retry, "AFTER_CALL_CHANGE");
 
     if (feedGap.kind === "FEED_GAP") {
       assert.equal(feedGap.lowestPosition.toText(), fpText);

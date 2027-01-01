@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use perennial_core::catalog::BuiltInCode as CoreBuiltInCode;
 use perennial_core::check::CheckText;
 use perennial_core::host::{
-    AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartHook, CodePlace,
+    AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartHook, ClientEnd, CodePlace,
     DatabaseStepBody, DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody,
     DurableBodyError, DurableBodyFuture, DurableBodyResult, DurableContextHandle, EndPathEntry,
     EndPathRefused, EndPathWork, GraphBuildContext, GraphBuildFuture, GraphBuilder, HostBodyEnd,
@@ -191,12 +191,18 @@ fn first_event_of_run() -> FirstEvent {
 /// of the runtime for its time, as the body did that made the value, or a short one leaves the runtime for nothing.
 #[derive(Debug, Default)]
 struct LongestEncodeSeen {
+    /// 0: no text yet. Each text has a byte or more.
     bytes: AtomicUsize,
 }
 
 impl LongestEncodeSeen {
+    /// Before the first text nobody knows anything. So when many bodies of a task end at once, each with its first large
+    /// output, their encodes do not hold all threads of the runtime.
     fn next_work(&self) -> EndPathWork {
-        EndPathWork::on_bytes(self.bytes.load(Ordering::Relaxed))
+        match self.bytes.load(Ordering::Relaxed) {
+            0 => EndPathWork::MayBeLong,
+            longest => EndPathWork::on_bytes(longest),
+        }
     }
 
     /// Takes in the encode of `returned`, which gave `result`.
@@ -480,9 +486,11 @@ where
             Ok(ended) => step_end(ended, deciding_failure),
             Err(join_error) => match join_error.try_into_panic() {
                 Ok(payload) => Err(step_unhandled(payload.as_ref())),
-                Err(cancelled) => Err(DatabaseStepBodyError::Unhandled(format!(
-                    "the blocking database step body did not finish: {cancelled}"
-                ))),
+                // A blocking thread is never cancelled once it runs: the runtime ended before the body began.
+                Err(cancelled) => Err(DatabaseStepBodyError::ClientEnd {
+                    end: ClientEnd::BeforeBodyStart,
+                    message: format!("the blocking database step body did not begin: {cancelled}"),
+                }),
             },
         }
     })
@@ -1217,13 +1225,13 @@ mod task_body_tests {
         longest.next_work()
     }
 
-    /// The first encode of a task runs in place, and each one after short texts. After one long text each later encode
-    /// leaves the threads of the runtime.
+    /// The first encode of a task leaves the threads of the runtime. Each one after short texts runs in place. After one
+    /// long text each later encode leaves them again.
     #[test]
     fn an_encode_counts_on_the_longest_text_of_its_task_so_far() {
         let text = |bytes| Ok("a".repeat(bytes));
 
-        assert_eq!(next_work_after::<String>([]), EndPathWork::Short);
+        assert_eq!(next_work_after::<String>([]), EndPathWork::MayBeLong);
         assert_eq!(next_work_after([text(10), text(1_000)]), EndPathWork::Short);
         assert_eq!(
             next_work_after([text(1 << 20), text(10)]),
@@ -1237,7 +1245,7 @@ mod task_body_tests {
     async fn a_wrong_hint_changes_no_answer() {
         let longest = Arc::new(LongestEncodeSeen::default());
         for (bytes, hint) in [
-            (10, EndPathWork::Short),
+            (10, EndPathWork::MayBeLong),
             (1 << 20, EndPathWork::Short),
             (10, EndPathWork::MayBeLong),
         ] {

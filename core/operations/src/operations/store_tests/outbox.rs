@@ -5,6 +5,7 @@ use perennial_core_model::catalog::InvalidCallCode;
 use perennial_core_model::core::call_name::CallName;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::defaults::{BATCH_ITEM_MAXIMUM, TEXT_FORM_MAX_DEFERRED_CALL};
+use perennial_core_model::refusal::CallField;
 use perennial_core_store::broker::outbox::{
     CallerCommandKind, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
     Keying, RunDefinition,
@@ -49,8 +50,9 @@ fn deferred_call_record_text_round_trip_up_to_1000_items_within_32kib() {
         .expect_err("must reject mismatched app database");
     assert_eq!(
         stored_code_in_test(err, CallName::Send),
-        Some(StoredRefusalCode::InvalidCall(
-            InvalidCallCode::CallOfAnotherDatabase
-        ))
+        Some(StoredRefusalCode::InvalidCall {
+            code: InvalidCallCode::CallOfAnotherDatabase,
+            field: CallField::Call,
+        })
     );
 }

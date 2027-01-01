@@ -196,7 +196,7 @@ perennial get-docs                           # download the docs of the installe
 ```
 
 `module:attr` is a Python locator. `attr` is a function that returns the result of `create`, an `AsyncPerennial`, a `Perennial` or a `Definitions` (`--live` and `worker` need the function or an app).
-Exit codes of `check`: 0 passed, 3 the deployment refused the live check, 4 transient fault, 6 the import of the locator raised or the module has no such attribute, 7 findings only, 8 a problem or an app that `create` refused, 64 usage invalid or the locator gives no app and no `Definitions`, 70 an exception stopped the check.
+Exit codes of `check`: 0 passed, 3 the deployment refused the live check, 4 transient fault, 6 the import of the locator raised or the module has no such attribute, 7 findings only, 8 a problem or an app that `create` refused, 9 the deployment refused the live check for a cause that can pass (run it again), 64 usage invalid or the locator gives no app and no `Definitions`, 70 an exception stopped the check.
 Each problem and finding is three lines on stderr. The third line is the suggested fix:
 
 ```text
@@ -206,7 +206,7 @@ Each problem and finding is three lines on stderr. The third line is the suggest
 ```
 
 A problem with no place in the code prints `--> no source:` and its cause, for example `a setting of the database server`.
-Exit codes of `worker`: 0 stopped, 1 config invalid (the problems are on stderr) or the locator gives no app, 2 no worker profile (`WORKER_CONFIG_MISSING`), 3 deployment problem, 4 database unreachable,
+Exit codes of `worker`: 0 stopped, 1 config invalid (the problems are on stderr) or the locator gives no app, 2 no worker profile (`WORKER_CONFIG_MISSING`), 3 deployment problem (change the deployment), 4 any transient cause, 9 a deployment problem that may clear (`DEPLOYMENT_PROBLEM_MAY_CLEAR`),
 5 the worker stopped itself by liveness, 6 the import of the locator raised or the module has no such attribute, 64 usage invalid, 70 a defect ended the worker (start it again; when it ends the same way again, a restart does not repair it: read the log).
 Let the supervisor start the worker again after 4, 5 and 70. After 1, 2, 3, 6 and 64, first change the configuration, the code or the deployment.
 
@@ -232,7 +232,7 @@ async def run_check_example(url: str) -> None:
 
 - `Ok(CheckPassed)` holds `definitions`, `builders_run`, `findings` and `defaults` (the defaults that each definition uses). A finding is advice: it does not stop the app. Examples: `BODY_SOURCE_NOT_AVAILABLE` (the check could not read a body) and `WORKER_HAS_NO_SCHEDULER`. A finding never refuses `create`, and `perennial check` exits with 7.
 - `Err(InvalidConfig(problems=...))` lists every problem. A `ConfigProblem` has `code` (`CheckProblemCode`), `severity` (`PROBLEM` or `FINDING`), `subject`, `detail` and `location`: `SourceLocation(file, line, column)` or `NoSourceLocation(cause)`.
-- Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` must also name `PROCESS_LOSS_CODES`),
+- Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` or `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT` must also name `PROCESS_LOSS_CODES`),
   `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`.
   `OUTCOME_DISCARDED_WITHOUT_IGNORE`, `WAIT_TARGET_NOT_NAMED` and `STOP_REQUEST_NOT_READ` are findings: `check` exits 7 and `create` does not refuse.
 - `await app.ops.check_live()` (or `perennial check --live`) reads the database: the connections of one worker against the server limit, workers that disagree on settings or modes, waiting work on an unserved route,

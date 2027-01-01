@@ -1349,6 +1349,8 @@ export async function runTaskBodyAttempt(options: {
   const ledger = new OutcomeLedger();
   const { attempt, taskRunId, bodyEnded } = createAttempt(nativeAttempt, { valueCodec, ledger, definitions });
 
+  let step: RunnerStep = "BEFORE_BODY";
+
   try {
     const decodedInput = await inTurns(decodeInPieces(def._signature.input, input));
 
@@ -1356,7 +1358,10 @@ export async function runTaskBodyAttempt(options: {
       return storedInputUnreadableAnswer(decodedInput.error);
     }
 
+    step = "BODY";
     const result = await whileRunning(taskRunId, () => callBody(() => bodyOfTask(impl)(attempt, decodedInput.value))).finally(bodyEnded);
+
+    step = "AFTER_BODY";
 
     if (!answersStopRequest(result)) {
       const first = await unwrapAsyncAtOnce("CoreAttempt.enterEndPath", () => nativeAttempt.enterEndPath());
@@ -1366,6 +1371,7 @@ export async function runTaskBodyAttempt(options: {
       }
     }
 
+    step = "ENCODE";
     const pieces = taskResultInPieces(result, def._signature.output, def._signature.errors ?? [], ledger);
 
     // The core counts each piece: a run whose body returned must show progress until its end is written.
@@ -1373,12 +1379,35 @@ export async function runTaskBodyAttempt(options: {
       unwrapSync("CoreAttempt.endPathStep", () => nativeAttempt.endPathStep());
     });
   } catch (err) {
-    logThrown(`the body of the task ${JSON.stringify(def.name)} (task run ${attempt.runId.toText()}, attempt ${attempt.number})`, err);
+    return thrownEnd(step, `the body of the task ${JSON.stringify(def.name)} (task run ${attempt.runId.toText()}, attempt ${attempt.number})`, err);
+  }
+}
 
-    return {
-      kind: "UNHANDLED",
-      message: thrownEndText(err),
-    };
+/** The part of the wrapper of a body that runs. A throw ends the attempt by the part that threw (`thrownAnswer`). */
+export type RunnerStep = "BEFORE_BODY" | "BODY" | "AFTER_BODY" | "ENCODE";
+
+/** The answer of a body whose wrapper met `err` in `step`, with one error log record that names `subject`. */
+function thrownEnd(step: RunnerStep, subject: string, err: unknown): NativeTaskAnswer {
+  logThrown(subject, err);
+
+  return thrownAnswer(step, err);
+}
+
+/** The answer of a body or a stand-in whose wrapper met `err` in `step`: a throw of the body ends it unhandled; a throw in
+ * the encode of the returned value, which runs code of the app, ends it `RESULT_ENCODE_RAISED`; a throw in the wrapper
+ * itself is a defect of the client. Pure. */
+export function thrownAnswer(step: RunnerStep, err: unknown): NativeTaskAnswer {
+  const text = thrownEndText(err);
+
+  switch (step) {
+    case "BODY":
+      return { kind: "UNHANDLED", message: text };
+    case "ENCODE":
+      return { kind: "ENCODE_RAISED", message: `the encode of the returned value threw ${text}` };
+    case "BEFORE_BODY":
+      return { kind: "CLIENT_DEFECT", message: `the wrapper before the body threw ${text}` };
+    case "AFTER_BODY":
+      return { kind: "CLIENT_DEFECT", message: `the wrapper after the body returned threw ${text}` };
   }
 }
 
@@ -1445,8 +1474,9 @@ export function createHostCallbacks(
           const impl = taskMap.get(inv.taskName);
 
           if (impl === undefined) {
+            // The core gives only a task that the app of this child registered.
             return {
-              kind: "UNHANDLED",
+              kind: "CLIENT_DEFECT",
               message: `task ${JSON.stringify(inv.taskName)} is not registered`,
             };
           }
@@ -1477,8 +1507,9 @@ export function createHostCallbacks(
           const impl = dbStepMap.get(inv.taskName);
 
           if (impl === undefined) {
+            // The core gives only a step that the app of this child registered.
             return {
-              kind: "UNHANDLED",
+              kind: "CLIENT_DEFECT",
               message: `database step ${JSON.stringify(inv.taskName)} is not registered`,
             };
           }
@@ -1486,6 +1517,7 @@ export function createHostCallbacks(
           // SAFETY: public branded handle was constructed by this package with its internal metadata.
           const def = impl._definition as DatabaseStepTaskDefinitionInternal<unknown, unknown, unknown>;
           const ledger = new OutcomeLedger();
+          let step: RunnerStep = "BEFORE_BODY";
 
           try {
             const decodedInput = await inTurns(decodeInPieces(def._signature.input, inv.input));
@@ -1496,19 +1528,17 @@ export function createHostCallbacks(
 
             // The durable body of the wake-up ran before this step: it started the culprit method of a shared async child.
             const callBody = bodyCallerAt(inv.place, loopMarks, false);
+            step = "BODY";
             const result = await inDatabaseStep(inv.tx, { valueCodec, ledger }, (tx) => callBody(() => bodyOfTask(impl)(tx, decodedInput.value)));
+
+            step = "ENCODE";
 
             // The transaction is still open: this work waits for no other body.
             return await inTurns(
               taskResultInPieces(result, def._signature.output, def._signature.errors ?? [], ledger),
             );
           } catch (err) {
-            logThrown(`the body of the database step ${JSON.stringify(def.name)} (${runOfOccupant(inv.place.occupant)})`, err);
-
-            return {
-              kind: "UNHANDLED",
-              message: thrownEndText(err),
-            };
+            return thrownEnd(step, `the body of the database step ${JSON.stringify(def.name)} (${runOfOccupant(inv.place.occupant)})`, err);
           }
         })
       : null;
@@ -3488,7 +3518,7 @@ export function createPerennialApp(
     sendOptions: SendOptions | KeyedSendOptions | undefined,
     key: Once | undefined,
   ): Promise<object> => {
-    const startedAt = startProducerTimer();
+    const timer = startProducerTimer();
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as unknown as TaskDefinitionInternal<I, O, E>;
     // SAFETY: a caller bypassing the public signature may pass a database step task, whose `kind` is "DATABASE_STEP_TASK" and which has no `_execution`.
@@ -3497,7 +3527,7 @@ export function createPerennialApp(
     const queueName = sendOptions?.queue?.name ?? defaultQueueName;
 
     const record = (outcome: object): object => {
-      recordTaskSend(task.name, queueName, outcome, startedAt);
+      recordTaskSend(task.name, queueName, outcome, timer);
 
       return outcome;
     };
@@ -3602,10 +3632,10 @@ export function createPerennialApp(
     startOptions: StartOptions | KeyedStartOptions | undefined,
     key: Once | undefined,
   ): Promise<object> => {
-    const startedAt = startProducerTimer();
+    const timer = startProducerTimer();
 
     const record = (outcome: object): object => {
-      recordWorkflowStart(workflow.name, outcome, startedAt);
+      recordWorkflowStart(workflow.name, outcome, timer);
 
       return outcome;
     };
@@ -3711,7 +3741,7 @@ export function createPerennialApp(
     items: readonly (SendItem<I> | KeyedSendItem<I>)[],
     keyed: boolean,
   ): Promise<object> => {
-    const startedAt = startProducerTimer();
+    const timer = startProducerTimer();
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as unknown as TaskDefinitionInternal<I, O, E>;
 
@@ -3736,7 +3766,7 @@ export function createPerennialApp(
         }
       }
 
-      recordTaskSend(task.name, queueName ?? defaultQueueName, outcome, startedAt);
+      recordTaskSend(task.name, queueName ?? defaultQueueName, outcome, timer);
 
       return outcome;
     };
@@ -3826,10 +3856,10 @@ export function createPerennialApp(
     items: readonly (StartItem<I> | KeyedStartItem<I>)[],
     keyed: boolean,
   ): Promise<object> => {
-    const startedAt = startProducerTimer();
+    const timer = startProducerTimer();
 
     const record = (outcome: object): object => {
-      recordWorkflowStart(workflow.name, outcome, startedAt);
+      recordWorkflowStart(workflow.name, outcome, timer);
 
       return outcome;
     };

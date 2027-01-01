@@ -1,5 +1,6 @@
-// The seat pool of a child, with seat workers that the test plays itself: a seat worker that cannot serve its run ends
-// the child instead of answering as a body that threw; a call of an ended job never reaches the next job; the end of
+// The seat pool of a child, with seat workers that the test plays itself: a seat worker that does not start answers that
+// its seat did not start, and a ready one that is lost ends the child (as a lost seat, or as a defect of the seat
+// protocol) instead of answering as a body that threw; a call of an ended job never reaches the next job; the end of
 // the host ends the runs and the stop polls; the seat target is read when the first worker starts.
 
 import assert from "node:assert/strict";
@@ -208,7 +209,8 @@ describe("the seat runner", () => {
     assert.equal(played.workers.length, 0);
   });
 
-  test("ends the child, and not the body, when the target cannot be named", async () => {
+  // Before, each of these ended the child, so a run alone in a fresh child was blamed as a crash, and no body had run.
+  test("answers that the seat did not start, and ends no child, when the target cannot be named", async () => {
     const ended: string[] = [];
     const played = playedPool();
 
@@ -216,21 +218,22 @@ describe("the seat runner", () => {
       () => {
         throw new Error("the child has no script argument");
       },
-      { endChild: (message) => ended.push(message), startWorker: played.start },
+      { endChild: (message) => ended.push(message), endChildAtDefect: (message) => ended.push(message), startWorker: played.start },
     );
 
     const answer = await runner.run(countedRun("work").inv);
 
-    assert.equal(ended.length, 1, JSON.stringify(ended));
-    assert.match(ended[0] ?? "", /did not start: Error: the child has no script argument/u);
-    assert.equal(answer.kind, "UNHANDLED");
+    assert.deepEqual(ended, []);
+    assert.equal(answer.kind, "SEAT_NOT_STARTED");
+    assert.match(answer.message ?? "", /did not start: Error: the child has no script argument/u);
   });
 
-  test("ends the child, and not the body, when a seat worker thread cannot start", async () => {
+  test("answers that the seat did not start, and ends no child, when a seat worker thread cannot start", async () => {
     const ended: string[] = [];
 
     const runner = createSeatRunner(() => TARGET, {
       endChild: (message) => ended.push(message),
+      endChildAtDefect: (message) => ended.push(message),
       startWorker: () => {
         throw new Error("the thread limit of the process is reached");
       },
@@ -238,8 +241,9 @@ describe("the seat runner", () => {
 
     const answer = await runner.run(countedRun("work").inv);
 
-    assert.equal(answer.kind, "UNHANDLED");
-    assert.deepEqual(ended, ["the seat worker did not start: Error: the thread limit of the process is reached"]);
+    assert.equal(answer.kind, "SEAT_NOT_STARTED");
+    assert.equal(answer.message, "the seat worker did not start: Error: the thread limit of the process is reached");
+    assert.deepEqual(ended, []);
   });
 
   test("ends the child before it answers when a worker ends while it holds a run", async () => {
@@ -254,20 +258,50 @@ describe("the seat runner", () => {
     worker.emit("exit", 9);
     await answering;
 
-    assert.deepEqual(order, ["end: the seat worker ended with exit code 9", "answer: UNHANDLED"]);
+    assert.deepEqual(order, ["end: the seat worker ended with exit code 9", "answer: CHILD_PROCESS_ENDED"]);
     assert.equal(worker.terminated, true);
   });
 
-  test("ends the child when a worker fails before it is ready", async () => {
+  test("answers that the seat did not start, and ends no child, when a worker fails before it is ready", async () => {
     const ended: string[] = [];
     const played = playedPool();
-    const runner = createSeatRunner(() => TARGET, { endChild: (message) => ended.push(message), startWorker: played.start });
+
+    const runner = createSeatRunner(() => TARGET, {
+      endChild: (message) => ended.push(message),
+      endChildAtDefect: (message) => ended.push(message),
+      startWorker: played.start,
+    });
+
     const answering = runner.run(countedRun("work").inv);
 
     played.workers[0]?.emit("error", new Error("the program threw"));
 
-    assert.equal((await answering).kind, "UNHANDLED");
-    assert.deepEqual(ended, ["the seat worker failed: Error: the program threw"]);
+    const answer = await answering;
+
+    assert.equal(answer.kind, "SEAT_NOT_STARTED");
+    assert.equal(answer.message, "the seat worker failed: Error: the program threw");
+    assert.deepEqual(ended, []);
+  });
+
+  test("ends the child as a seat defect, and not as a lost seat, when a ready worker sends an unreadable message", async () => {
+    const order: string[] = [];
+    const played = playedPool();
+
+    const runner = createSeatRunner(() => TARGET, {
+      endChild: (message) => order.push(`lost: ${message}`),
+      endChildAtDefect: (message) => order.push(`defect: ${message}`),
+      startWorker: played.start,
+    });
+
+    const answering = runner.run(countedRun("work").inv).then((answer) => order.push(`answer: ${answer.kind}`));
+    const worker = played.workers[0];
+
+    assert.ok(worker !== undefined);
+    worker.say({ kind: "ready", seatIndex: 0 });
+    worker.emit("messageerror", new Error("the value does not clone"));
+    await answering;
+
+    assert.deepEqual(order, ["defect: the seat worker sent an unreadable message: Error: the value does not clone", "answer: CLIENT_DEFECT"]);
   });
 
   test("lets an idle worker end without ending the child", async () => {
@@ -375,7 +409,7 @@ describe("the seat runner", () => {
       envelope: { kind: "thrown", thrown: { code: "CLIENT_DEFECT", subject: "CoreAttempt.enterEndPath", rule: "Error: planned" } },
     });
     runner.close();
-    assert.equal((await answering).kind, "UNHANDLED");
+    assert.equal((await answering).kind, "CHILD_PROCESS_ENDED");
   });
 
   test("does not ask the core for the return of a body whose run ended", async () => {
@@ -399,14 +433,20 @@ describe("the seat runner", () => {
     assert.deepEqual([first.returns(), second.returns()], [0, 0]);
     assert.equal(worker.posted.some((message) => message["kind"] === "endPath"), false);
     runner.close();
-    assert.equal((await secondAnswer).kind, "UNHANDLED");
+    assert.equal((await secondAnswer).kind, "CHILD_PROCESS_ENDED");
   });
 
   for (const behaviour of ["THROWS", "ANSWERS_THROWN_ENVELOPE"] as const) {
-    test(`ends the child, and not the body, when the metadata of the attempt fails (${behaviour}), on a new worker`, async () => {
+    test(`ends the child as a seat defect, and not the body, when the metadata of the attempt fails (${behaviour}), on a new worker`, async () => {
       const order: string[] = [];
       const played = playedPool();
-      const runner = createSeatRunner(() => TARGET, { endChild: (message) => order.push(`end: ${message}`), startWorker: played.start });
+
+      const runner = createSeatRunner(() => TARGET, {
+        endChild: (message) => order.push(`lost: ${message}`),
+        endChildAtDefect: (message) => order.push(`end: ${message}`),
+        startWorker: played.start,
+      });
+
       const run = countedRun("work", behaviour);
       const answering = runner.run(run.inv).then((answer) => order.push(`answer: ${answer.kind}`));
       const worker = played.workers[0];
@@ -417,7 +457,7 @@ describe("the seat runner", () => {
 
       assert.equal(order.length, 2, JSON.stringify(order));
       assert.match(order[0] ?? "", /^end: the metadata of the attempt failed: /u);
-      assert.equal(order[1], "answer: UNHANDLED");
+      assert.equal(order[1], "answer: CLIENT_DEFECT");
       assert.equal(worker.terminated, true);
       assert.deepEqual(worker.posted, [], "a run whose metadata failed reached the seat worker");
 
@@ -427,10 +467,16 @@ describe("the seat runner", () => {
       assert.equal(run.stopPolls(), pollsAtEnd, "the stop poll ran after the run ended");
     });
 
-    test(`ends the child, and not the body, when the metadata of the attempt fails (${behaviour}), on a reused worker`, async () => {
+    test(`ends the child as a seat defect, and not the body, when the metadata of the attempt fails (${behaviour}), on a reused worker`, async () => {
       const order: string[] = [];
       const played = playedPool();
-      const runner = createSeatRunner(() => TARGET, { endChild: (message) => order.push(`end: ${message}`), startWorker: played.start });
+
+      const runner = createSeatRunner(() => TARGET, {
+        endChild: (message) => order.push(`lost: ${message}`),
+        endChildAtDefect: (message) => order.push(`end: ${message}`),
+        startWorker: played.start,
+      });
+
       const first = runner.run(countedRun("first").inv);
       const worker = played.workers[0];
 
@@ -441,7 +487,7 @@ describe("the seat runner", () => {
 
       const second = await runner.run(countedRun("second", behaviour).inv);
 
-      assert.equal(second.kind, "UNHANDLED");
+      assert.equal(second.kind, "CLIENT_DEFECT");
       assert.equal(order.length, 1, JSON.stringify(order));
       assert.match(order[0] ?? "", /^end: the metadata of the attempt failed: /u);
       assert.equal(worker.terminated, true);
@@ -469,11 +515,11 @@ describe("the seat runner", () => {
 
     runner.close();
 
-    assert.equal((await answering).kind, "UNHANDLED");
+    assert.equal((await answering).kind, "CHILD_PROCESS_ENDED");
     assert.equal(worker.terminated, true);
     assert.equal(run.stopWaitEnds(), 1, "ending the host ends the stop wait");
     assert.equal(run.stopPolls(), 1, "no stop poll ran after the host ended");
-    assert.equal((await runner.run(countedRun("later").inv)).kind, "UNHANDLED");
+    assert.equal((await runner.run(countedRun("later").inv)).kind, "NOT_STARTED");
     assert.equal(played.workers.length, 1);
   });
 
@@ -615,7 +661,7 @@ describe("a defect of the protocol code of a real seat worker", () => {
 
     assert.equal(seat.ended.length, 1, `the pool did not end the child: ${JSON.stringify(seat.ended)}`);
     assert.match(seat.ended[0] ?? "", /the seat worker ended with exit code 4/u);
-    assert.equal((await answering).kind, "UNHANDLED");
+    assert.equal((await answering).kind, "CHILD_PROCESS_ENDED");
     seat.runner.close();
   });
 
@@ -637,7 +683,7 @@ describe("a defect of the protocol code of a real seat worker", () => {
 
     assert.equal(seat.ended.length, 1, `the pool did not end the child: ${JSON.stringify(seat.ended)}`);
     assert.match(seat.ended[0] ?? "", /the seat worker ended with exit code 4/u);
-    assert.equal((await answering).kind, "UNHANDLED");
+    assert.equal((await answering).kind, "CHILD_PROCESS_ENDED");
     seat.runner.close();
   });
 
@@ -650,7 +696,7 @@ describe("a defect of the protocol code of a real seat worker", () => {
 
     assert.equal(seat.ended.length, 1, `the pool did not end the child: ${JSON.stringify(seat.ended)}`);
     assert.match(seat.ended[0] ?? "", /the seat worker ended with exit code 4/u);
-    assert.equal((await answering).kind, "UNHANDLED");
+    assert.equal((await answering).kind, "CHILD_PROCESS_ENDED");
     seat.runner.close();
   });
 });

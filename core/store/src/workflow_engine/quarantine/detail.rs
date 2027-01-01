@@ -1081,7 +1081,7 @@ pub const fn deploy_code_number(code: DeployCode) -> u8 {
         DeployCode::WorkerThreadCpusRefused => 48,
         DeployCode::ChildStartHookFailed => 49,
         DeployCode::ChildBootAttemptsExhausted => 50,
-        DeployCode::ChildSlotDefectsRepeated => 51,
+        // 51 was `CHILD_SLOT_DEFECTS_REPEATED`. A stored detail can have it, so no code takes it again.
         DeployCode::ChildBaselineOverLimit => 52,
         DeployCode::SessionUrlKeepsNoSessionState => 53,
         DeployCode::AppDatabaseRelayListenNotDelivered => 54,
@@ -1097,7 +1097,7 @@ pub const fn deploy_code_number(code: DeployCode) -> u8 {
         DeployCode::DatabaseSchemaMissing => 64,
         DeployCode::DatabaseInstallationNotRecorded => 65,
         DeployCode::DatabaseInstallationTableMissing => 66,
-        DeployCode::WorkerStoppedDuringCheck => 67,
+        // 67 was `WORKER_STOPPED_DURING_CHECK`. A stored detail can have it, so no code takes it again.
         DeployCode::DatabaseServerVersionUnsupported => 68,
         DeployCode::WakeUpRouteNotRegistered => 69,
         DeployCode::TaskNotQueued => 70,

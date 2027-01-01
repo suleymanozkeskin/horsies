@@ -80,9 +80,9 @@ use super::connect::{open_connection, ConnectPlan, DriverConnection};
 use super::ddl::PartitionDdl;
 use super::deadline::{PartitionDdlBound, WorkDeadline, WORST_END_AFTER_DEADLINE};
 use super::failure::{
-    error_scope, is_undefined_table, sqlstate_subject, CancelRequestOutcome, CheckoutFailure,
-    ConnectError, ConnectFailure, ErrorScope, NotSentCause, RefusalCause, ServerState,
-    SqlStateSubject, StatementFailure, UnknownOutcomeCause,
+    error_scope, is_undefined_table, CancelRequestOutcome, CheckoutFailure, ConnectError,
+    ConnectFailure, ErrorScope, NotSentCause, RefusalCause, StatementFailure, UnknownOutcomeCause,
+    READ_ONLY_SQL_TRANSACTION,
 };
 use super::feed_tap::FeedTap;
 use super::idle_transaction::{
@@ -3736,14 +3736,9 @@ enum SessionAfterRefusal {
 /// session. `idle_in_transaction_session_timeout` (25P03) comes with
 /// severity FATAL, whose scope discards the connection on its own. Pure.
 fn session_after_refusal(code: &SqlState) -> SessionAfterRefusal {
-    match sqlstate_subject(code.code()) {
-        SqlStateSubject::ServerState(ServerState::TakesNoWrites) => {
-            SessionAfterRefusal::OnServerThatTakesNoWrites
-        }
-        SqlStateSubject::ServerState(
-            ServerState::IdleSessionEnded | ServerState::StorageFailed,
-        )
-        | SqlStateSubject::Request => SessionAfterRefusal::Usable,
+    match code.code() {
+        READ_ONLY_SQL_TRANSACTION => SessionAfterRefusal::OnServerThatTakesNoWrites,
+        _ => SessionAfterRefusal::Usable,
     }
 }
 

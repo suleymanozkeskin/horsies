@@ -197,11 +197,12 @@ The CLI has no installation reset.
 | Code | Meaning |
 |---|---|
 | 0 | Nothing was listed. |
-| 3 | The deployment refused the live check, for example a database with no schema, or `DATABASE_SERVER_CERTIFICATE_REFUSED`. |
+| 3 | The deployment refused the live check, for example a database with no schema, or `DATABASE_SERVER_CERTIFICATE_REFUSED`. Change the deployment. |
 | 4 | A transient fault stopped the live check. Run it again. |
 | 6 | The module raised on import, its function threw, or it exports no app and no `definitions`. |
 | 7 | Findings only. |
 | 8 | At least one problem, or an app that `create` refused. |
+| 9 | The deployment refused the live check for a cause that can pass: `DATABASE_SERVER_DISK_FULL`. Run it again. |
 | 64 | The command line is wrong, the function returned no result of `create`, or `--live` finds `definitions` and no app. |
 | 70 | An error stopped the check. The stack is on stderr. |
 
@@ -222,10 +223,11 @@ A problem with no place in the code prints `--> no source:` and its cause, for e
 | 0 | `STOPPED` | The worker stopped. |
 | 1 | `CONFIG_INVALID` | `create` or `serve` refused the settings, or the function returned no result of `create`. |
 | 2 | `WORKER_CONFIG_MISSING` | The module exports no `app`, or the app has no `worker`. |
-| 3 | `DEPLOYMENT_PROBLEM` | A deploy error, for example `DATABASE_SERVER_CERTIFICATE_REFUSED`, also child processes that cannot start or a stored schema that serves only newer builds (at start or while the worker runs). Change the deployment. |
-| 4 | `DATABASE_UNREACHABLE` | A transient error. Start it again. |
+| 3 | `DEPLOYMENT_PROBLEM` | A deploy error, for example `DATABASE_SERVER_CERTIFICATE_REFUSED`, also a stored schema that serves only newer builds (at start or while the worker runs). Change the deployment. |
+| 4 | `TRANSIENT_ERROR` | Any transient cause: an unreachable database, a deadlock, a serialization conflict. The code in the line on stderr tells which. Start it again. |
 | 5 | `SELF_STOPPED_BY_LIVENESS` | The worker stopped itself after it lost its liveness. |
 | 6 | `MODULE_IMPORT_FAILED` | The module raised on import, or its function threw. |
+| 9 | `DEPLOYMENT_PROBLEM_MAY_CLEAR` | A deploy error whose cause can pass with no change: a start hook that failed, child processes that cannot start, an older worker that still runs, a read-only server. Start it again. |
 | 64 | `USAGE_INVALID` | The command line is wrong. |
 | 70 | `WORKER_DEFECT` | A defect ended the worker, for example a service loop that died. Start it again. When it ends the same way again, a restart does not repair it: read the log. |
 
@@ -270,7 +272,7 @@ export async function runCheckExample(_url: string): Promise<void> {
 
 - `OK` holds `{ definitions, buildersRun, findings, defaults }`: the counts that the check covered, the findings, and the options that took their default. The CLI prints each default as a `[DEFAULT]` line.
 - `ERR` holds `InvalidConfig` with `problems`, all at once. A `ConfigProblem` has `severity` (`"PROBLEM"` or `"FINDING"`), `code`, `subject.text`, `detail` and `location`: a `SourceLocation` (`file`, `line`, `column`) or a `NoSourceLocation` (`cause`).
-- Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` must also name `PROCESS_LOSS_CODES`),
+- Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` or `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT` must also name `PROCESS_LOSS_CODES`),
   `DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_READS_RANDOMNESS`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`, `EXECUTION_MODE_BODY_KIND_MISMATCH`.
 - A dropped outcome is a lint error, not a check problem: turn on `perennial/no-dropped-result` of `eslint-plugin-perennial`, and `@typescript-eslint/switch-exhaustiveness-check` for a `switch` that misses an outcome.
 - Turn on `perennial/implement-return-type` too: it asks for the return type of each `implement` body, so that a new declared error of a step is reported on its `return`.

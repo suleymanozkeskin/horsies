@@ -102,6 +102,8 @@ fn transform_retry() -> Retry<NoError> {
         BuiltInCode::AttemptLostSeatDefect,
         BuiltInCode::AttemptLostSeatStartTimedOut,
         BuiltInCode::AttemptLostSeatStartFailed,
+        BuiltInCode::AttemptLostBeforeBodyStart,
+        BuiltInCode::AttemptLostAsChildProcessEnded,
         BuiltInCode::NeighbourBlockedLoop,
         BuiltInCode::NeighbourStuck,
     ])

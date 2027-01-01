@@ -210,7 +210,8 @@ export function serveSeatWorker(options: SeatWorkerOptions): Promise<never> {
       const impl = taskMap.get(taskName);
 
       if (impl === undefined) {
-        answer = { kind: "UNHANDLED", message: `task ${JSON.stringify(taskName)} is not registered in the seat` };
+        // The main thread gives a seat only a task that the app of this child registered.
+        answer = { kind: "CLIENT_DEFECT", message: `task ${JSON.stringify(taskName)} is not registered in the seat` };
       } else {
         answer = await runTaskBodyAttempt({
           impl,
@@ -223,7 +224,8 @@ export function serveSeatWorker(options: SeatWorkerOptions): Promise<never> {
         });
       }
     } catch (cause) {
-      answer = { kind: "UNHANDLED", message: seatFailureText(cause) };
+      // runTaskBodyAttempt answers every throw of the body: a throw here is of the seat code.
+      answer = { kind: "CLIENT_DEFECT", message: seatFailureText(cause) };
     }
 
     // The job ends with its result. A core call that the body did not await is refused, and a reply that comes later

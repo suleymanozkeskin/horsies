@@ -46,7 +46,7 @@ macro_rules! impl_str_code_boilerplate {
 }
 
 // ---------------------------------------------------------------------------
-// 1. BuiltInCode (42 variants) + PROCESS_LOSS_CODES (10) + TIMEOUT_CODES (2)
+// 1. BuiltInCode (48 variants) + PROCESS_LOSS_CODES (12) + TIMEOUT_CODES (2)
 // ---------------------------------------------------------------------------
 
 /// Built-in failure codes written by Perennial for task runs, attempts, and steps.
@@ -88,7 +88,14 @@ pub enum BuiltInCode {
     /// The body of a database step went on after a refused call or a failed
     /// statement of its transaction, so its writes could only roll back.
     StepTransactionAborted,
+    /// The attempt was alone in a fresh child process, and the child died for
+    /// no cause that the protocol names: a signal, or an exit code that is not a
+    /// code of the protocol. The attempt is blamed.
     AttemptCrashedItsChildProcess,
+    /// The attempt was alone in a fresh child process, and the child went above
+    /// its memory limit (`recycle_above`) and ended itself. The body ran. The
+    /// attempt is blamed, so its next attempt runs alone.
+    AttemptPassedChildMemoryLimit,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
     AttemptLostWithWorker,
@@ -104,6 +111,23 @@ pub enum BuiltInCode {
     AttemptLostSeatStartTimedOut,
     /// The seat of the run cannot start: no body ran.
     AttemptLostSeatStartFailed,
+    /// The client process could not begin the body: its runtime was ending, or
+    /// the run could not be handed to the body. No body ran. The attempt is not
+    /// blamed.
+    AttemptLostBeforeBodyStart,
+    /// The body began, and the child process that ran it was ending, so its
+    /// runtime stopped under the body: the body may have run in part, and no
+    /// result is there. The attempt is not blamed.
+    AttemptLostAsChildProcessEnded,
+    /// The body returned, and the runtime of the client process stopped before
+    /// its result went out: the result is lost. The attempt is not blamed. A
+    /// retry runs a body again that had returned, so a retry policy names the
+    /// code itself.
+    AttemptLostAfterBodyReturned,
+    /// A defect of the client library or its bridge ended the attempt, for
+    /// example an answer of a shape that the bridge cannot read. The attempt is
+    /// not blamed. The body can have run.
+    AttemptLostClientDefect,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -129,14 +153,17 @@ pub enum BuiltInCode {
     /// The body ran, and PostgreSQL refused a field of the attempt end
     /// (SQLSTATE class 22 or 23).
     ResultRefusedByDatabase,
+    /// The body returned, and the encode of its value raised: code of the app
+    /// that the encode runs (a method of a value of the app) raised.
+    ResultEncodeRaised,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
 }
 
-/// The 10 codes of an attempt that a process loss ended and that the attempt did
+/// The 12 codes of an attempt that a process loss ended and that the attempt did
 /// not cause.
-pub const PROCESS_LOSS_CODES: [BuiltInCode; 10] = [
+pub const PROCESS_LOSS_CODES: [BuiltInCode; 12] = [
     BuiltInCode::AttemptLostWithSharedChildProcess,
     BuiltInCode::AttemptLostWhenReusedChildProcessDied,
     BuiltInCode::AttemptLostWithWorker,
@@ -145,6 +172,8 @@ pub const PROCESS_LOSS_CODES: [BuiltInCode; 10] = [
     BuiltInCode::AttemptLostSeatDefect,
     BuiltInCode::AttemptLostSeatStartTimedOut,
     BuiltInCode::AttemptLostSeatStartFailed,
+    BuiltInCode::AttemptLostBeforeBodyStart,
+    BuiltInCode::AttemptLostAsChildProcessEnded,
     BuiltInCode::NeighbourBlockedLoop,
     BuiltInCode::NeighbourStuck,
 ];
@@ -161,7 +190,7 @@ pub const TIMEOUT_CODES: [BuiltInCode; 2] = [BuiltInCode::TaskTimeout, BuiltInCo
 pub const RETIRED_BUILT_IN_CODES: [&str; 1] = ["WORKER_SERIALIZATION_ERROR"];
 
 impl BuiltInCode {
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 48] = [
         Self::UnhandledException,
         Self::ReturnTypeMismatch,
         Self::ReturnNotATaskResult,
@@ -179,6 +208,7 @@ impl BuiltInCode {
         Self::InlineStepStoppedByDatabaseFailure,
         Self::StepTransactionAborted,
         Self::AttemptCrashedItsChildProcess,
+        Self::AttemptPassedChildMemoryLimit,
         Self::AttemptLostWithSharedChildProcess,
         Self::AttemptLostWhenReusedChildProcessDied,
         Self::AttemptLostWithWorker,
@@ -188,6 +218,10 @@ impl BuiltInCode {
         Self::AttemptLostSeatDefect,
         Self::AttemptLostSeatStartTimedOut,
         Self::AttemptLostSeatStartFailed,
+        Self::AttemptLostBeforeBodyStart,
+        Self::AttemptLostAsChildProcessEnded,
+        Self::AttemptLostAfterBodyReturned,
+        Self::AttemptLostClientDefect,
         Self::NeighbourBlockedLoop,
         Self::NeighbourStuck,
         Self::TaskBlockedEventLoop,
@@ -201,6 +235,7 @@ impl BuiltInCode {
         Self::WorkerResolutionError,
         Self::ResultRefusedByValueCodec,
         Self::ResultRefusedByDatabase,
+        Self::ResultEncodeRaised,
         Self::TaskCancelled,
         Self::ValueTooLargeToRecord,
         Self::ValueTooLargeToPublish,
@@ -225,6 +260,7 @@ impl BuiltInCode {
             Self::InlineStepStoppedByDatabaseFailure => "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
             Self::StepTransactionAborted => "STEP_TRANSACTION_ABORTED",
             Self::AttemptCrashedItsChildProcess => "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
+            Self::AttemptPassedChildMemoryLimit => "ATTEMPT_PASSED_CHILD_MEMORY_LIMIT",
             Self::AttemptLostWithSharedChildProcess => "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",
             Self::AttemptLostWhenReusedChildProcessDied => {
                 "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
@@ -236,6 +272,10 @@ impl BuiltInCode {
             Self::AttemptLostSeatDefect => "ATTEMPT_LOST_SEAT_DEFECT",
             Self::AttemptLostSeatStartTimedOut => "ATTEMPT_LOST_SEAT_START_TIMED_OUT",
             Self::AttemptLostSeatStartFailed => "ATTEMPT_LOST_SEAT_START_FAILED",
+            Self::AttemptLostBeforeBodyStart => "ATTEMPT_LOST_BEFORE_BODY_START",
+            Self::AttemptLostAsChildProcessEnded => "ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED",
+            Self::AttemptLostAfterBodyReturned => "ATTEMPT_LOST_AFTER_BODY_RETURNED",
+            Self::AttemptLostClientDefect => "ATTEMPT_LOST_CLIENT_DEFECT",
             Self::NeighbourBlockedLoop => "NEIGHBOUR_BLOCKED_LOOP",
             Self::NeighbourStuck => "NEIGHBOUR_STUCK",
             Self::TaskBlockedEventLoop => "TASK_BLOCKED_EVENT_LOOP",
@@ -249,6 +289,7 @@ impl BuiltInCode {
             Self::WorkerResolutionError => "WORKER_RESOLUTION_ERROR",
             Self::ResultRefusedByValueCodec => "RESULT_REFUSED_BY_VALUE_CODEC",
             Self::ResultRefusedByDatabase => "RESULT_REFUSED_BY_DATABASE",
+            Self::ResultEncodeRaised => "RESULT_ENCODE_RAISED",
             Self::TaskCancelled => "TASK_CANCELLED",
             Self::ValueTooLargeToRecord => "VALUE_TOO_LARGE_TO_RECORD",
             Self::ValueTooLargeToPublish => "VALUE_TOO_LARGE_TO_PUBLISH",
@@ -278,6 +319,7 @@ impl BuiltInCode {
             }
             "STEP_TRANSACTION_ABORTED" => Some(Self::StepTransactionAborted),
             "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" => Some(Self::AttemptCrashedItsChildProcess),
+            "ATTEMPT_PASSED_CHILD_MEMORY_LIMIT" => Some(Self::AttemptPassedChildMemoryLimit),
             "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" => {
                 Some(Self::AttemptLostWithSharedChildProcess)
             }
@@ -291,6 +333,10 @@ impl BuiltInCode {
             "ATTEMPT_LOST_SEAT_DEFECT" => Some(Self::AttemptLostSeatDefect),
             "ATTEMPT_LOST_SEAT_START_TIMED_OUT" => Some(Self::AttemptLostSeatStartTimedOut),
             "ATTEMPT_LOST_SEAT_START_FAILED" => Some(Self::AttemptLostSeatStartFailed),
+            "ATTEMPT_LOST_BEFORE_BODY_START" => Some(Self::AttemptLostBeforeBodyStart),
+            "ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED" => Some(Self::AttemptLostAsChildProcessEnded),
+            "ATTEMPT_LOST_AFTER_BODY_RETURNED" => Some(Self::AttemptLostAfterBodyReturned),
+            "ATTEMPT_LOST_CLIENT_DEFECT" => Some(Self::AttemptLostClientDefect),
             "NEIGHBOUR_BLOCKED_LOOP" => Some(Self::NeighbourBlockedLoop),
             "NEIGHBOUR_STUCK" => Some(Self::NeighbourStuck),
             "TASK_BLOCKED_EVENT_LOOP" => Some(Self::TaskBlockedEventLoop),
@@ -304,6 +350,7 @@ impl BuiltInCode {
             "WORKER_RESOLUTION_ERROR" => Some(Self::WorkerResolutionError),
             "RESULT_REFUSED_BY_VALUE_CODEC" => Some(Self::ResultRefusedByValueCodec),
             "RESULT_REFUSED_BY_DATABASE" => Some(Self::ResultRefusedByDatabase),
+            "RESULT_ENCODE_RAISED" => Some(Self::ResultEncodeRaised),
             "TASK_CANCELLED" => Some(Self::TaskCancelled),
             "VALUE_TOO_LARGE_TO_RECORD" => Some(Self::ValueTooLargeToRecord),
             "VALUE_TOO_LARGE_TO_PUBLISH" => Some(Self::ValueTooLargeToPublish),
@@ -324,6 +371,8 @@ impl BuiltInCode {
                 | Self::AttemptLostSeatDefect
                 | Self::AttemptLostSeatStartTimedOut
                 | Self::AttemptLostSeatStartFailed
+                | Self::AttemptLostBeforeBodyStart
+                | Self::AttemptLostAsChildProcessEnded
                 | Self::NeighbourBlockedLoop
                 | Self::NeighbourStuck
         )
@@ -837,6 +886,7 @@ pub enum TransientCode {
     IdRangeNotOpen,
     KeyMovedDuringCall,
     AppDatabaseUnreachable,
+    TestDatabaseInUse,
     DatabaseServerInternalError,
     DatabaseConnectionException,
     DatabaseConnectionRejected,
@@ -856,7 +906,7 @@ pub enum TransientCode {
 }
 
 impl TransientCode {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 32] = [
         Self::DatabaseUnreachable,
         Self::DatabaseConnectionLost,
         Self::DatabasePoolWaitTimedOut,
@@ -872,6 +922,7 @@ impl TransientCode {
         Self::IdRangeNotOpen,
         Self::KeyMovedDuringCall,
         Self::AppDatabaseUnreachable,
+        Self::TestDatabaseInUse,
         Self::DatabaseServerInternalError,
         Self::DatabaseConnectionException,
         Self::DatabaseConnectionRejected,
@@ -907,6 +958,7 @@ impl TransientCode {
             Self::IdRangeNotOpen => "ID_RANGE_NOT_OPEN",
             Self::KeyMovedDuringCall => "KEY_MOVED_DURING_CALL",
             Self::AppDatabaseUnreachable => "APP_DATABASE_UNREACHABLE",
+            Self::TestDatabaseInUse => "TEST_DATABASE_IN_USE",
             Self::DatabaseServerInternalError => "DATABASE_SERVER_INTERNAL_ERROR",
             Self::DatabaseConnectionException => "DATABASE_CONNECTION_EXCEPTION",
             Self::DatabaseConnectionRejected => "DATABASE_CONNECTION_REJECTED",
@@ -951,6 +1003,7 @@ impl TransientCode {
             "ID_RANGE_NOT_OPEN" => Some(Self::IdRangeNotOpen),
             "KEY_MOVED_DURING_CALL" => Some(Self::KeyMovedDuringCall),
             "APP_DATABASE_UNREACHABLE" => Some(Self::AppDatabaseUnreachable),
+            "TEST_DATABASE_IN_USE" => Some(Self::TestDatabaseInUse),
             "DATABASE_SERVER_INTERNAL_ERROR" => Some(Self::DatabaseServerInternalError),
             "DATABASE_CONNECTION_EXCEPTION" => Some(Self::DatabaseConnectionException),
             "DATABASE_CONNECTION_REJECTED" => Some(Self::DatabaseConnectionRejected),
@@ -983,7 +1036,7 @@ impl TransientCode {
 impl_str_code_boilerplate!(TransientCode, "TransientCode");
 
 // ---------------------------------------------------------------------------
-// 7. DeployCode (71 variants)
+// 7. DeployCode
 // ---------------------------------------------------------------------------
 
 /// Causes of a deployment failure (retry after deployment change).
@@ -1047,7 +1100,6 @@ pub enum DeployCode {
     WorkerThreadCpusRefused,
     ChildStartHookFailed,
     ChildBootAttemptsExhausted,
-    ChildSlotDefectsRepeated,
     ChildBaselineOverLimit,
     /// The preload process of the children did not load the app that they would
     /// share: its import failed, or it left a thread or a socket behind. The
@@ -1067,7 +1119,6 @@ pub enum DeployCode {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
-    WorkerStoppedDuringCheck,
     DatabaseServerVersionUnsupported,
     WakeUpRouteNotRegistered,
     TaskNotQueued,
@@ -1079,7 +1130,7 @@ pub enum DeployCode {
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 81] = [
+    pub const ALL: [Self; 79] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -1135,7 +1186,6 @@ impl DeployCode {
         Self::WorkerThreadCpusRefused,
         Self::ChildStartHookFailed,
         Self::ChildBootAttemptsExhausted,
-        Self::ChildSlotDefectsRepeated,
         Self::ChildBaselineOverLimit,
         Self::AppPreloadRefused,
         Self::SessionUrlKeepsNoSessionState,
@@ -1152,7 +1202,6 @@ impl DeployCode {
         Self::DatabaseSchemaMissing,
         Self::DatabaseInstallationNotRecorded,
         Self::DatabaseInstallationTableMissing,
-        Self::WorkerStoppedDuringCheck,
         Self::DatabaseServerVersionUnsupported,
         Self::WakeUpRouteNotRegistered,
         Self::TaskNotQueued,
@@ -1224,7 +1273,6 @@ impl DeployCode {
             Self::WorkerThreadCpusRefused => "WORKER_THREAD_CPUS_REFUSED",
             Self::ChildStartHookFailed => "CHILD_START_HOOK_FAILED",
             Self::ChildBootAttemptsExhausted => "CHILD_BOOT_ATTEMPTS_EXHAUSTED",
-            Self::ChildSlotDefectsRepeated => "CHILD_SLOT_DEFECTS_REPEATED",
             Self::ChildBaselineOverLimit => "CHILD_BASELINE_OVER_LIMIT",
             Self::AppPreloadRefused => "APP_PRELOAD_REFUSED",
             Self::SessionUrlKeepsNoSessionState => "SESSION_URL_KEEPS_NO_SESSION_STATE",
@@ -1245,7 +1293,6 @@ impl DeployCode {
             Self::DatabaseSchemaMissing => "DATABASE_SCHEMA_MISSING",
             Self::DatabaseInstallationNotRecorded => "DATABASE_INSTALLATION_NOT_RECORDED",
             Self::DatabaseInstallationTableMissing => "DATABASE_INSTALLATION_TABLE_MISSING",
-            Self::WorkerStoppedDuringCheck => "WORKER_STOPPED_DURING_CHECK",
             Self::DatabaseServerVersionUnsupported => "DATABASE_SERVER_VERSION_UNSUPPORTED",
             Self::WakeUpRouteNotRegistered => "WAKE_UP_ROUTE_NOT_REGISTERED",
             Self::TaskNotQueued => "TASK_NOT_QUEUED",
@@ -1324,7 +1371,6 @@ impl DeployCode {
             "WORKER_THREAD_CPUS_REFUSED" => Some(Self::WorkerThreadCpusRefused),
             "CHILD_START_HOOK_FAILED" => Some(Self::ChildStartHookFailed),
             "CHILD_BOOT_ATTEMPTS_EXHAUSTED" => Some(Self::ChildBootAttemptsExhausted),
-            "CHILD_SLOT_DEFECTS_REPEATED" => Some(Self::ChildSlotDefectsRepeated),
             "CHILD_BASELINE_OVER_LIMIT" => Some(Self::ChildBaselineOverLimit),
             "APP_PRELOAD_REFUSED" => Some(Self::AppPreloadRefused),
             "SESSION_URL_KEEPS_NO_SESSION_STATE" => Some(Self::SessionUrlKeepsNoSessionState),
@@ -1347,7 +1393,6 @@ impl DeployCode {
             "DATABASE_SCHEMA_MISSING" => Some(Self::DatabaseSchemaMissing),
             "DATABASE_INSTALLATION_NOT_RECORDED" => Some(Self::DatabaseInstallationNotRecorded),
             "DATABASE_INSTALLATION_TABLE_MISSING" => Some(Self::DatabaseInstallationTableMissing),
-            "WORKER_STOPPED_DURING_CHECK" => Some(Self::WorkerStoppedDuringCheck),
             "DATABASE_SERVER_VERSION_UNSUPPORTED" => Some(Self::DatabaseServerVersionUnsupported),
             "WAKE_UP_ROUTE_NOT_REGISTERED" => Some(Self::WakeUpRouteNotRegistered),
             "TASK_NOT_QUEUED" => Some(Self::TaskNotQueued),
@@ -1363,10 +1408,108 @@ impl DeployCode {
     }
 }
 
+/// Whether the cause of a [`DeployCode`] can pass while the deployment stays as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DeployCausePasses {
+    /// The cause can pass by itself, for example an older worker that still runs, or a service
+    /// that a start hook calls: the same worker can start later.
+    WithNoChange,
+    /// A person changes the deployment first: the same worker is refused again.
+    AfterAChange,
+}
+
+impl DeployCode {
+    /// Whether the cause of this code can pass with no change of the deployment. The exit codes of
+    /// `perennial worker` and `perennial check --live` follow it. Pure.
+    pub const fn cause_passes(self) -> DeployCausePasses {
+        match self {
+            Self::DatabaseServerDiskFull
+            | Self::SchemaMigrationBlockedByOlderWorkers
+            | Self::DatabaseReadOnly
+            | Self::RunLimitWaitCycleWithAnotherBuild
+            | Self::ChildStartHookFailed
+            | Self::ChildBootAttemptsExhausted => DeployCausePasses::WithNoChange,
+            Self::DatabaseAuthenticationRefused
+            | Self::DatabasePermissionDenied
+            | Self::DatabaseSchemaObjectMissing
+            | Self::DatabaseSchemaNewerThanClient
+            | Self::DatabaseSchemaOlderThanClient
+            | Self::DatabaseSchemaNotOwnChain
+            | Self::DatabaseSchemaHasNoUpgradePath
+            | Self::DatabaseSchemaVersionDiffersFromClient
+            | Self::DatabaseOfOtherClientFamily
+            | Self::DatabaseConfigurationLimitReached
+            | Self::DatabaseDropped
+            | Self::TaskNotRegistered
+            | Self::WorkflowVersionNotRegistered
+            | Self::NameNeverRegistered
+            | Self::QueueNotRegistered
+            | Self::QueueNotServedForTaskMode
+            | Self::RetentionClassNotRegistered
+            | Self::RunLimitNotRegistered
+            | Self::RunLimitOfDefinitionDiffers
+            | Self::OptionsOfDefinitionDiffer
+            | Self::ScheduleNotRegistered
+            | Self::ScheduleTargetNotRegistered
+            | Self::ClusterSettingsNotRegistered
+            | Self::SendsAndStartsTurnedOff
+            | Self::ClientClockSkewTooLarge
+            | Self::ValueOverRegisteredLimit
+            | Self::BatchTooLarge
+            | Self::CallerConnectionOtherDatabase
+            | Self::AppDatabaseReadRefused
+            | Self::RunValueUnreadable
+            | Self::RunErrorCodeUnknown
+            | Self::ValueCodecRefused
+            | Self::EndHookTargetMaximumReached
+            | Self::DatabaseConnectionSettingsUnreadable
+            | Self::RunLimitDefinitionConflict
+            | Self::TaskRunLimitConflict
+            | Self::WorkflowFormConflict
+            | Self::VersionDefinitionConflict
+            | Self::ScheduleNameOwnedByData
+            | Self::ScheduleNameOwnedByOtherSet
+            | Self::WorkerHostNameInvalid
+            | Self::RegistryIdRangeExhausted
+            | Self::WorkerPlacementNotOnLinux
+            | Self::WorkerAllowedCpusUnreadable
+            | Self::WorkerTooFewCoresForOwnCore
+            | Self::WorkerCpuTopologyUnreadable
+            | Self::WorkerThreadsUnlisted
+            | Self::WorkerThreadsAboveMaximum
+            | Self::WorkerThreadCpusRefused
+            | Self::ChildBaselineOverLimit
+            | Self::AppPreloadRefused
+            | Self::SessionUrlKeepsNoSessionState
+            | Self::AppDatabaseRelayListenNotDelivered
+            | Self::ListenerSubscriptionLimitReached
+            | Self::DatabaseDataCorrupted
+            | Self::AppDatabaseIsEngineDatabase
+            | Self::AppDatabaseOutboxSchemaOld
+            | Self::AppDatabaseOutboxOfAnotherInstallation
+            | Self::DatabaseAuthorizationSpecificationInvalid
+            | Self::DatabaseTableMissing
+            | Self::DatabaseColumnMissing
+            | Self::DatabaseFunctionMissing
+            | Self::DatabaseSchemaMissing
+            | Self::DatabaseInstallationNotRecorded
+            | Self::DatabaseInstallationTableMissing
+            | Self::DatabaseServerVersionUnsupported
+            | Self::DatabaseServerCertificateRefused
+            | Self::WakeUpRouteNotRegistered
+            | Self::TaskNotQueued
+            | Self::DatabaseConnectionVariableRefused
+            | Self::DatabasePasswordMissing
+            | Self::DatabaseAuthenticationFailedInClient
+            | Self::DatabasePartitionMissing => DeployCausePasses::AfterAChange,
+        }
+    }
+}
+
 impl_str_code_boilerplate!(DeployCode, "DeployCode");
 
 // ---------------------------------------------------------------------------
-// 8. InvalidCallCode (52 variants)
+// 8. InvalidCallCode
 // ---------------------------------------------------------------------------
 
 /// Causes of an invalid call rejected at the client boundary.
@@ -1393,7 +1536,6 @@ pub enum InvalidCallCode {
     NotAFireTimeOfPattern,
     WorkerConfigMissing,
     TestDatabaseIsProduction,
-    TestDatabaseInUse,
     DurationOverMaximum,
     StepOfAnotherDefinition,
     NodeIdOnDurableFunctionRun,
@@ -1428,7 +1570,7 @@ pub enum InvalidCallCode {
 }
 
 impl InvalidCallCode {
-    pub const ALL: [Self; 52] = [
+    pub const ALL: [Self; 51] = [
         Self::InputRefused,
         Self::PayloadRefused,
         Self::ValueTooLarge,
@@ -1449,7 +1591,6 @@ impl InvalidCallCode {
         Self::NotAFireTimeOfPattern,
         Self::WorkerConfigMissing,
         Self::TestDatabaseIsProduction,
-        Self::TestDatabaseInUse,
         Self::DurationOverMaximum,
         Self::StepOfAnotherDefinition,
         Self::NodeIdOnDurableFunctionRun,
@@ -1505,7 +1646,6 @@ impl InvalidCallCode {
             Self::NotAFireTimeOfPattern => "NOT_A_FIRE_TIME_OF_PATTERN",
             Self::WorkerConfigMissing => "WORKER_CONFIG_MISSING",
             Self::TestDatabaseIsProduction => "TEST_DATABASE_IS_PRODUCTION",
-            Self::TestDatabaseInUse => "TEST_DATABASE_IN_USE",
             Self::DurationOverMaximum => "DURATION_OVER_MAXIMUM",
             Self::StepOfAnotherDefinition => "STEP_OF_ANOTHER_DEFINITION",
             Self::NodeIdOnDurableFunctionRun => "NODE_ID_ON_DURABLE_FUNCTION_RUN",
@@ -1562,7 +1702,6 @@ impl InvalidCallCode {
             "NOT_A_FIRE_TIME_OF_PATTERN" => Some(Self::NotAFireTimeOfPattern),
             "WORKER_CONFIG_MISSING" => Some(Self::WorkerConfigMissing),
             "TEST_DATABASE_IS_PRODUCTION" => Some(Self::TestDatabaseIsProduction),
-            "TEST_DATABASE_IN_USE" => Some(Self::TestDatabaseInUse),
             "DURATION_OVER_MAXIMUM" => Some(Self::DurationOverMaximum),
             "STEP_OF_ANOTHER_DEFINITION" => Some(Self::StepOfAnotherDefinition),
             "NODE_ID_ON_DURABLE_FUNCTION_RUN" => Some(Self::NodeIdOnDurableFunctionRun),
@@ -2010,7 +2149,7 @@ impl EndedBy {
 impl_str_code_boilerplate!(EndedBy, "EndedBy");
 
 // ---------------------------------------------------------------------------
-// 14. SeatEndCode (30 variants, DB smallint 1..=30)
+// 14. SeatEndCode (32 variants, DB smallint 1..=32)
 // ---------------------------------------------------------------------------
 
 /// How a seat occupant (attempt or wake-up) ended on its seat (`ended_how`).
@@ -2073,10 +2212,14 @@ pub enum SeatEndCode {
     /// The database showed the attempt or the wake-up begun, and its worker lived and did not hold
     /// it: a failover lost the record of its end.
     NotHeldByWorker,
+    /// The occupant was alone in a fresh child process, and the child went
+    /// above its memory limit and ended itself (exit code 81). The occupant is
+    /// blamed, as for [`Self::CrashedAloneInFreshChildProcess`].
+    MemoryLimitAloneInFreshChildProcess,
 }
 
 impl SeatEndCode {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 32] = [
         Self::Suspended,
         Self::ReArmed,
         Self::Yielded,
@@ -2108,6 +2251,7 @@ impl SeatEndCode {
         Self::RecordUnreadable,
         Self::ResultRefusedByValueCodec,
         Self::NotHeldByWorker,
+        Self::MemoryLimitAloneInFreshChildProcess,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -2143,6 +2287,9 @@ impl SeatEndCode {
             Self::RecordUnreadable => "RECORD_UNREADABLE",
             Self::ResultRefusedByValueCodec => "RESULT_REFUSED_BY_VALUE_CODEC",
             Self::NotHeldByWorker => "NOT_HELD_BY_WORKER",
+            Self::MemoryLimitAloneInFreshChildProcess => {
+                "MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS"
+            }
         }
     }
 
@@ -2183,6 +2330,9 @@ impl SeatEndCode {
             "RECORD_UNREADABLE" => Some(Self::RecordUnreadable),
             "RESULT_REFUSED_BY_VALUE_CODEC" => Some(Self::ResultRefusedByValueCodec),
             "NOT_HELD_BY_WORKER" => Some(Self::NotHeldByWorker),
+            "MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS" => {
+                Some(Self::MemoryLimitAloneInFreshChildProcess)
+            }
             _ => None,
         }
     }
@@ -2220,6 +2370,7 @@ impl SeatEndCode {
             Self::RecordUnreadable => 29,
             Self::ResultRefusedByValueCodec => 30,
             Self::NotHeldByWorker => 31,
+            Self::MemoryLimitAloneInFreshChildProcess => 32,
         }
     }
 
@@ -2256,11 +2407,12 @@ impl SeatEndCode {
             29 => Some(Self::RecordUnreadable),
             30 => Some(Self::ResultRefusedByValueCodec),
             31 => Some(Self::NotHeldByWorker),
+            32 => Some(Self::MemoryLimitAloneInFreshChildProcess),
             _ => None,
         }
     }
 
-    /// Valid for `perennial_task_run_ends.ended_how` (codes 7..=14, 16, 19..=25, 27, 31).
+    /// Valid for `perennial_task_run_ends.ended_how` (codes 7..=14, 16, 19..=25, 27, 31, 32).
     pub const fn is_attempt_code(self) -> bool {
         matches!(
             self,
@@ -2282,6 +2434,7 @@ impl SeatEndCode {
                 | Self::SeatDefect
                 | Self::InlineStepStoppedByDatabaseFailure
                 | Self::NotHeldByWorker
+                | Self::MemoryLimitAloneInFreshChildProcess
         )
     }
 
@@ -2296,7 +2449,7 @@ impl SeatEndCode {
     }
 
     /// Valid for `perennial_workflow_run_wake_ups.ended_how` (codes 1..=18, 21, 24..=26,
-    /// 28, 29, 30, 31).
+    /// 28, 29, 30, 31, 32).
     pub const fn is_wake_up_code(self) -> bool {
         matches!(
             self,
@@ -2326,11 +2479,12 @@ impl SeatEndCode {
                 | Self::RecordUnreadable
                 | Self::ResultRefusedByValueCodec
                 | Self::NotHeldByWorker
+                | Self::MemoryLimitAloneInFreshChildProcess
         )
     }
 
-    /// Whether this seat end counts as a blamed culprit verdict (codes 8, 9, 13, 14
-    /// on wake-ups; see [`Self::is_blamed_attempt`] for attempts). A blamed wake-up
+    /// Whether this seat end counts as a blamed culprit verdict (codes 8, 9, 13, 14,
+    /// 32 on wake-ups; see [`Self::is_blamed_attempt`] for attempts). A blamed wake-up
     /// moves its run to the `ISOLATED` route. Codes 28, 29 and 30 count toward
     /// `wake_up_crash_limit` too, but no child process is their culprit, so they
     /// are not blamed.
@@ -2341,17 +2495,19 @@ impl SeatEndCode {
                 | Self::TimeLimitAloneInOwnCode
                 | Self::BlockedSharedEventLoop
                 | Self::StuckChildKilled
+                | Self::MemoryLimitAloneInFreshChildProcess
         )
     }
 
     /// Whether an attempt ending with this code is blamed as the culprit and
-    /// routed to `ISOLATED` for the rest of its task run (codes 8, 13, 14).
+    /// routed to `ISOLATED` for the rest of its task run (codes 8, 13, 14, 32).
     pub const fn is_blamed_attempt(self) -> bool {
         matches!(
             self,
             Self::CrashedAloneInFreshChildProcess
                 | Self::BlockedSharedEventLoop
                 | Self::StuckChildKilled
+                | Self::MemoryLimitAloneInFreshChildProcess
         )
     }
 
@@ -2361,6 +2517,7 @@ impl SeatEndCode {
             self,
             Self::WorkerShutdownDrainBound
                 | Self::CrashedAloneInFreshChildProcess
+                | Self::MemoryLimitAloneInFreshChildProcess
                 | Self::LostWithSharedChildProcess
                 | Self::KilledAsNeighbourOfBlockedLoop
                 | Self::BlockedSharedEventLoop
@@ -2393,6 +2550,9 @@ impl SeatEndCode {
             Self::WorkerShutdownDrainBound => Some(BuiltInCode::AttemptLostAtWorkerShutdown),
             Self::CrashedAloneInFreshChildProcess => {
                 Some(BuiltInCode::AttemptCrashedItsChildProcess)
+            }
+            Self::MemoryLimitAloneInFreshChildProcess => {
+                Some(BuiltInCode::AttemptPassedChildMemoryLimit)
             }
             Self::TimeLimitAloneInOwnCode => Some(BuiltInCode::TaskTimeout),
             Self::WorkerLost => Some(BuiltInCode::AttemptLostWithWorker),
@@ -2494,10 +2654,13 @@ pub enum WakeUpEndCode {
     /// The database showed the wake-up begun, and its worker lived and did not hold
     /// it: a failover lost the record of its end.
     NotHeldByWorker,
+    /// The wake-up was alone in a fresh child process, and the child went above
+    /// its memory limit and ended itself. The wake-up is blamed.
+    MemoryLimitAloneInFreshChildProcess,
 }
 
 impl WakeUpEndCode {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::Suspended,
         Self::ReArmed,
         Self::Yielded,
@@ -2524,6 +2687,7 @@ impl WakeUpEndCode {
         Self::RecordUnreadable,
         Self::ResultRefusedByValueCodec,
         Self::NotHeldByWorker,
+        Self::MemoryLimitAloneInFreshChildProcess,
     ];
 
     /// The seat end code of this wake-up end code.
@@ -2555,6 +2719,9 @@ impl WakeUpEndCode {
             Self::RecordUnreadable => SeatEndCode::RecordUnreadable,
             Self::ResultRefusedByValueCodec => SeatEndCode::ResultRefusedByValueCodec,
             Self::NotHeldByWorker => SeatEndCode::NotHeldByWorker,
+            Self::MemoryLimitAloneInFreshChildProcess => {
+                SeatEndCode::MemoryLimitAloneInFreshChildProcess
+            }
         }
     }
 
@@ -2593,6 +2760,9 @@ impl WakeUpEndCode {
             SeatEndCode::RecordUnreadable => Some(Self::RecordUnreadable),
             SeatEndCode::ResultRefusedByValueCodec => Some(Self::ResultRefusedByValueCodec),
             SeatEndCode::NotHeldByWorker => Some(Self::NotHeldByWorker),
+            SeatEndCode::MemoryLimitAloneInFreshChildProcess => {
+                Some(Self::MemoryLimitAloneInFreshChildProcess)
+            }
             SeatEndCode::BodyEnded
             | SeatEndCode::StoppedAtStopRequest
             | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
@@ -3656,6 +3826,25 @@ mod tests {
     /// refused (`REFUSED_BY_RUN_LIMIT`) and the stored code 23. The former
     /// name is not a code.
     #[test]
+    fn the_deploy_causes_that_pass_with_no_change_are_these_six() {
+        let passing: Vec<DeployCode> = DeployCode::ALL
+            .into_iter()
+            .filter(|code| code.cause_passes() == DeployCausePasses::WithNoChange)
+            .collect();
+        assert_eq!(
+            passing,
+            [
+                DeployCode::DatabaseServerDiskFull,
+                DeployCode::SchemaMigrationBlockedByOlderWorkers,
+                DeployCode::DatabaseReadOnly,
+                DeployCode::RunLimitWaitCycleWithAnotherBuild,
+                DeployCode::ChildStartHookFailed,
+                DeployCode::ChildBootAttemptsExhausted,
+            ]
+        );
+    }
+
+    #[test]
     fn the_run_limit_refusal_state_change_cause_has_the_name_of_the_refusal() {
         let cause = WorkflowStateChangeCause::RefusedByRunLimit;
         assert_eq!(cause.as_str(), "REFUSED_BY_RUN_LIMIT");
@@ -3759,20 +3948,20 @@ mod tests {
 
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
-        assert_eq!(BuiltInCode::ALL.len(), 42);
-        assert_eq!(PROCESS_LOSS_CODES.len(), 10);
+        assert_eq!(BuiltInCode::ALL.len(), 48);
+        assert_eq!(PROCESS_LOSS_CODES.len(), 12);
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);
-        assert_eq!(TransientCode::ALL.len(), 31);
-        assert_eq!(DeployCode::ALL.len(), 81);
-        assert_eq!(InvalidCallCode::ALL.len(), 52);
+        assert_eq!(TransientCode::ALL.len(), 32);
+        assert_eq!(DeployCode::ALL.len(), 79);
+        assert_eq!(InvalidCallCode::ALL.len(), 51);
         assert_eq!(RetryCondition::ALL.len(), 10);
         assert_eq!(RunEndKind::ALL.len(), 4);
         assert_eq!(TaskRunStateCode::ALL.len(), 6);
         assert_eq!(LimitPlace::ALL.len(), 5);
         assert_eq!(AttemptEndedBy::ALL.len(), 10);
-        assert_eq!(SeatEndCode::ALL.len(), 31);
+        assert_eq!(SeatEndCode::ALL.len(), 32);
         assert_eq!(ChildProcessExitKind::ALL.len(), 5);
         assert_eq!(WorkflowCommand::ALL.len(), 7);
         assert_eq!(WorkflowRunStateCode::ALL.len(), 7);
@@ -4056,12 +4245,12 @@ mod tests {
         assert_eq!(AttemptEndedBy::from_db_code(0), None);
         assert_eq!(AttemptEndedBy::from_db_code(11), None);
 
-        // SeatEndCode: 1..=31
+        // SeatEndCode: 1..=32
         let mut attempt_codes = Vec::new();
         let mut wake_up_codes = Vec::new();
         let mut blamed_codes = Vec::new();
-        for code in 1..=31_i16 {
-            let seat = SeatEndCode::from_db_code(code).expect("valid 1..=31");
+        for code in 1..=32_i16 {
+            let seat = SeatEndCode::from_db_code(code).expect("valid 1..=32");
             assert_eq!(seat.to_db_code(), code);
             if seat.is_attempt_code() {
                 attempt_codes.push(code);
@@ -4074,19 +4263,26 @@ mod tests {
             }
         }
         assert_eq!(SeatEndCode::from_db_code(0), None);
-        assert_eq!(SeatEndCode::from_db_code(32), None);
+        assert_eq!(SeatEndCode::from_db_code(33), None);
         assert_eq!(
             attempt_codes,
-            vec![7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27, 31]
+            vec![7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27, 31, 32]
         );
         assert_eq!(
             wake_up_codes,
             vec![
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21, 24, 25, 26, 28,
-                29, 30, 31
+                29, 30, 31, 32
             ]
         );
-        assert_eq!(blamed_codes, vec![8, 9, 13, 14]);
+        assert_eq!(blamed_codes, vec![8, 9, 13, 14, 32]);
+        let memory_limit = SeatEndCode::MemoryLimitAloneInFreshChildProcess;
+        assert!(memory_limit.is_blamed_attempt() && memory_limit.requires_exit_facts());
+        assert_eq!(
+            memory_limit.attempt_built_in_code(),
+            Some(BuiltInCode::AttemptPassedChildMemoryLimit)
+        );
+        assert!(!BuiltInCode::AttemptPassedChildMemoryLimit.is_process_loss());
         for (code, number, name) in [
             (
                 SeatEndCode::DatabaseStatementRefused,

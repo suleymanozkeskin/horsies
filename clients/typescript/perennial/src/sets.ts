@@ -303,6 +303,7 @@ export type {
   RecordedStateReadReason,
   RecordedValueFaults,
   RecordedValueInvalid,
+  RecordedVersionMoveDeploy,
   RecordedVersionMoveFaults,
   RecordedVersionMoveInvalid,
   RepeatBatchSendDeploy,

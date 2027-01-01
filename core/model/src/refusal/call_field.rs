@@ -5,6 +5,10 @@
 //! is a member. The text of a member differs by client family: Python and Rust
 //! write `max_wait`, TypeScript writes `maxWait`. The core renders the text
 //! ([`CallField::text`]), so a binding holds no copy of it.
+//!
+//! The record of a refused durable call keeps the field by the name of its
+//! variant (`StartBy`), so a variant that changes its name changes that stored
+//! form.
 
 #![deny(
     clippy::too_many_lines,
@@ -15,10 +19,12 @@
     clippy::unused_result_ok
 )]
 
+use serde::{Deserialize, Serialize};
+
 use crate::core::client_family::ClientFamily;
 
 /// The argument of a call that failed its boundary check.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CallField {
     Key,
     KeyKeep,
