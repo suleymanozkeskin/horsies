@@ -76,40 +76,8 @@ fn driver_failure(sqlstate: &SqlStateOf, detail: &str) -> Failure {
 /// an earlier try of the call ([`crate::operations::repair`]).
 pub(crate) fn perennial_database_fault(kind: &RefusalKind) -> Option<CallerStatementCause> {
     if let RefusalKind::Transient(code) = kind {
-        return match code {
-            TransientCode::DatabaseUnreachable
-            | TransientCode::DatabaseConnectionLost
-            | TransientCode::DatabasePoolWaitTimedOut
-            | TransientCode::DatabaseConnectionLimitReached
-            | TransientCode::DatabaseServerResourcesExhausted
-            | TransientCode::DatabaseServerOutOfMemory
-            | TransientCode::DatabaseTransactionConflict
-            | TransientCode::DatabaseTransactionRolledBack
-            | TransientCode::DatabaseLockWaitTimedOut
-            | TransientCode::DatabaseStatementTimedOut
-            | TransientCode::DatabaseServerUnavailable
-            | TransientCode::DatabaseServerInternalError
-            | TransientCode::DatabaseStatementCompletionUnknown
-            | TransientCode::DatabaseConnectionException
-            | TransientCode::DatabaseConnectionRejected
-            | TransientCode::DatabaseConnectionClosed
-            | TransientCode::DatabaseConnectionDiscarded
-            | TransientCode::DatabaseProtocolViolation
-            | TransientCode::DatabaseIdleInTransactionSessionTimeout
-            | TransientCode::DatabaseTransactionResolutionUnknown
-            | TransientCode::DatabaseDeadlockDetected
-            | TransientCode::DatabaseTransactionIntegrityViolation
-            | TransientCode::DatabaseServerAdminShutdown
-            | TransientCode::DatabaseServerCrashShutdown
-            | TransientCode::DatabaseObjectNotInPrerequisiteState
-            | TransientCode::DatabaseObjectInUse
-            | TransientCode::DatabaseStorageFailed
-            | TransientCode::IdRangeNotOpen => Some(CallerStatementCause::Transient(*code)),
-            TransientCode::KeyMovedDuringCall
-            | TransientCode::AppDatabaseUnreachable
-            | TransientCode::ClientCallsInFlightLimitReached
-            | TransientCode::TestDatabaseInUse => None,
-        };
+        return is_transient_database_fault(*code)
+            .then_some(CallerStatementCause::Transient(*code));
     }
     let RefusalKind::Deploy(code) = kind else {
         return None;
@@ -146,6 +114,46 @@ pub(crate) fn perennial_database_fault(kind: &RefusalKind) -> Option<CallerState
             | DeployCode::DatabasePartitionMissing
     );
     is_fault.then_some(CallerStatementCause::Deploy(*code))
+}
+
+/// Whether `code` names a fault of the Perennial database. A key that moved, an
+/// app database, a full queue of the client and a test database in use are none.
+/// Pure.
+const fn is_transient_database_fault(code: TransientCode) -> bool {
+    match code {
+        TransientCode::DatabaseUnreachable
+        | TransientCode::DatabaseConnectionLost
+        | TransientCode::DatabasePoolWaitTimedOut
+        | TransientCode::DatabaseConnectionLimitReached
+        | TransientCode::DatabaseServerResourcesExhausted
+        | TransientCode::DatabaseServerOutOfMemory
+        | TransientCode::DatabaseTransactionConflict
+        | TransientCode::DatabaseTransactionRolledBack
+        | TransientCode::DatabaseLockWaitTimedOut
+        | TransientCode::DatabaseStatementTimedOut
+        | TransientCode::DatabaseServerUnavailable
+        | TransientCode::DatabaseServerInternalError
+        | TransientCode::DatabaseStatementCompletionUnknown
+        | TransientCode::DatabaseConnectionException
+        | TransientCode::DatabaseConnectionRejected
+        | TransientCode::DatabaseConnectionClosed
+        | TransientCode::DatabaseConnectionDiscarded
+        | TransientCode::DatabaseProtocolViolation
+        | TransientCode::DatabaseIdleInTransactionSessionTimeout
+        | TransientCode::DatabaseTransactionResolutionUnknown
+        | TransientCode::DatabaseDeadlockDetected
+        | TransientCode::DatabaseTransactionIntegrityViolation
+        | TransientCode::DatabaseServerAdminShutdown
+        | TransientCode::DatabaseServerCrashShutdown
+        | TransientCode::DatabaseObjectNotInPrerequisiteState
+        | TransientCode::DatabaseObjectInUse
+        | TransientCode::DatabaseStorageFailed
+        | TransientCode::IdRangeNotOpen => true,
+        TransientCode::KeyMovedDuringCall
+        | TransientCode::AppDatabaseUnreachable
+        | TransientCode::ClientCallsInFlightLimitReached
+        | TransientCode::TestDatabaseInUse => false,
+    }
 }
 
 /// The failure of a call inside the caller's transaction that its steps on
