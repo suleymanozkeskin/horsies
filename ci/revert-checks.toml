@@ -4344,12 +4344,6 @@ file = "core/store/src/broker/send_in_one_statement/one_item.rs"
 find = "             AND greatest(d.due_at, d.deadline) <= $28::timestamptz "
 replace = "             AND $28::timestamptz IS NOT NULL "
 command = 'cargo test -p perennial-core-durable --lib -- durable::store_call_tests::send_equivalence::a_send_with_a_time_that_not_every_client_reads_is_refused_on_each_way --exact'
-
-id = "an-unreadable-answer-stops-the-commit-of-a-database-step"
-file = "clients/typescript/perennial/src/engine/caller_tx.ts"
-find = '''        await this.#runOnCore(callRefusedHere(call));'''
-replace = '''        await Promise.resolve(call);'''
-command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/caller_transaction_answers.test.ts -t "stops the commit of a database step"'''
 expect = "fail"
 timeout_minutes = 45
 
@@ -4359,12 +4353,6 @@ file = "core/store/src/broker/send_in_one_statement.rs"
 find = "WHERE i.deadline <= i.due_at OR greatest(i.due_at, i.deadline) > $34::timestamptz) "
 replace = "WHERE i.deadline <= i.due_at) "
 command = 'cargo test -p perennial-core-store --lib -- broker::waiting_sends::tests::a_batch_with_one_item_that_a_rule_refuses_writes_nothing --exact'
-
-id = "a-hole-in-a-batch-of-a-caller-transaction-is-refused"
-file = "clients/typescript/perennial/src/engine/caller_tx.ts"
-find = '''        return this.#itemRefusedHere("NOT_SENT", subject, i, missingBatchItem("SEND_BATCH", i));'''
-replace = '''        continue;'''
-command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json --timeout 120000 tests/integration/refused_batch_item.test.ts -t "names the index of a hole"'''
 expect = "fail"
 timeout_minutes = 45
 
@@ -4546,12 +4534,6 @@ replace = '''
             Self::Registration(RegistrationError::Statement(_)) => true,
 '''
 command = 'cargo test -p perennial-core-worker --lib -- worker::run_end::tests::boot_causes_map_to_closed_exit_codes --exact'
-
-id = "a-boolean-text-of-the-driver-is-read-by-its-value"
-file = "clients/typescript/perennial/src/engine/caller_tx.ts"
-find = '''boolValue: parseBoolCell(val)'''
-replace = '''boolValue: Boolean(val)'''
-command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/caller_transaction_answers.test.ts -t "a boolean cell"'''
 expect = "fail"
 timeout_minutes = 45
 
@@ -4585,3 +4567,30 @@ replace = '''  setNextTurn(turn);
 command = 'node --test --test-name-pattern "does not get the async context" clients/typescript/tests/unit/loop_turns.test.ts'
 expect = "fail"
 timeout_minutes = 15
+
+[[check]]
+id = "an-unreadable-answer-stops-the-commit-of-a-database-step"
+file = "clients/typescript/perennial/src/engine/caller_tx.ts"
+find = '''        await this.#runOnCore(callRefusedHere(call));'''
+replace = '''        await Promise.resolve(call);'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/caller_transaction_answers.test.ts -t "stops the commit of a database step"'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-hole-in-a-batch-of-a-caller-transaction-is-refused"
+file = "clients/typescript/perennial/src/engine/caller_tx.ts"
+find = '''        return this.#itemRefusedHere("NOT_SENT", subject, i, missingBatchItem("SEND_BATCH", i));'''
+replace = '''        continue;'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json --timeout 120000 tests/integration/refused_batch_item.test.ts -t "names the index of a hole"'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-boolean-text-of-the-driver-is-read-by-its-value"
+file = "clients/typescript/perennial/src/engine/caller_tx.ts"
+find = '''boolValue: parseBoolCell(val)'''
+replace = '''boolValue: Boolean(val)'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/caller_transaction_answers.test.ts -t "a boolean cell"'''
+expect = "fail"
+timeout_minutes = 45
