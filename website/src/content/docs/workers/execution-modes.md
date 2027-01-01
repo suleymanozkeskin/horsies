@@ -32,6 +32,8 @@ The code examples on this page are Python.
 
 - A shared child serves `seats_per_process` runs at the same time. The runs share the memory of the process.
 - An isolated child serves one run at a time. A new run reuses the child until `recycle_after_count` or `recycle_above_memory_bytes` retires it.
+- Python: a `def` body runs on a thread that lives longer than the body. A `threading.local` value that the body sets is there for a later body on the same thread, as in every thread pool.
+- Python: a body starts with each context variable at its default, also when another body, the start hook or the import of your app set it.
 - A shared thread task takes no cancel grace, because a thread cannot be cancelled.
   - Python: a `def` body of a shared task with `cancel_grace` is refused with `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`.
   - TypeScript: the type of `"SHARED_THREAD"` has no `cancelGrace` key.

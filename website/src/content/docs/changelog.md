@@ -161,6 +161,12 @@ marked **Breaking** below.
   dropped the mark and read the value. A wait for such an output now gives `NOT_READ` with
   the code `RUN_VALUE_UNREADABLE`. Perennial writes no mark. Only the `decode` of a value
   codec of the app can give one: remove it there.
+- **Breaking: Python: a `threading.local` value that a `def` body sets stays on its thread
+  for later bodies**, as in every thread pool. Before, each body began with no value, so a
+  client that a program kept in a thread local was made again for each run. The same holds
+  for the other code of the app that Perennial calls on a thread of its own: a graph
+  builder, a value codec, an event handler. A context variable that a body sets still ends
+  with the body. When a later body must not see a value, remove it at the end of the body.
 - **Breaking: the web UI refuses a frame on another origin and scripts that are not
   its own.** Each answer has a content security policy, `X-Frame-Options:
   SAMEORIGIN`, `X-Content-Type-Options: nosniff` and `Referrer-Policy:
@@ -211,6 +217,12 @@ marked **Breaking** below.
   8.0 (release build, AMD EPYC Milan). A value of 64 KiB or more is read in pieces, so the
   event loop turns between them. The first read of a schema makes a plan of it, about 0.1 ms
   for 60 fields: define a schema one time, outside of a body.
+- **A Python child process takes about a third less processor time for a short async task.**
+  A thread of the core keeps its Python thread state from one call of Python to the next.
+  Before, each call made a state with its stack and dropped both: three times for an async
+  task and once for a blocking one. For a task with no work, a child with 100 async seats
+  takes 130 microseconds of processor time in place of 194 to 212, and one with 16 thread
+  seats 152 to 167 in place of 183 to 222 (release build, AMD EPYC Milan under load).
 - **A child process reads its memory use after each task from a file that it keeps open.**
   It opens `/proc/self/statm` once and reads it at its start after each task, in place of
   an open, two reads and a close for each task. In a Rust child process with 100 seats and

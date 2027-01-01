@@ -22,7 +22,7 @@
 //! and an async form whose cancel asks the run to stop.
 //!
 //! For the other direction, the core calling Python, core threads attach with
-//! `Python::try_attach`. No Rust lock is held across an attach, across Python
+//! `thread_state::attach`. No Rust lock is held across an attach, across Python
 //! code, or across the drop of a `Py`.
 
 pub mod blocking;
