@@ -306,6 +306,27 @@ async fn the_health_read_answers_every_check_in_order_and_the_schema_passes() {
     assert!(body["checks"][0]["detail"].is_string());
 }
 
+/// A task run waits and no worker serves its queue, so one check fails. A checker that
+/// reads only the status sees it, and the body still has every check.
+#[tokio::test]
+async fn the_health_read_answers_503_with_its_checks_when_one_fails() {
+    let fx = TaskSendFixture::new().await;
+    let _waits = send_plain_task(&fx).await;
+    let handler = handler_on(fx.pool.url());
+
+    let (status, body) = get(&handler, "/api/health").await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    let failing: Vec<&str> = body["checks"]
+        .as_array()
+        .expect("checks")
+        .iter()
+        .filter(|check| check["status"] == "FAILING")
+        .map(|check| check["name"].as_str().expect("a name"))
+        .collect();
+    assert_eq!(failing, ["UNSERVED_ROUTES"], "{body}");
+}
+
 #[tokio::test]
 async fn a_pending_group_is_counted_by_the_sequencer_check_and_its_first_sight_is_a_wait_of_zero() {
     let fx = TaskSendFixture::new().await;

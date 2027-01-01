@@ -136,6 +136,10 @@ marked **Breaking** below.
   as a warning, also at the end of `async with`, `with` and `await using`. A close that comes
   while another one runs waits for it and gives the same answer; before, it returned at once.
   The union has its name in `perennial.sets` and `perennial-engine/sets`.
+- **Breaking: `GET /api/health` of the web UI answers 503 when a check fails**, in the
+  Python, TypeScript and Rust clients. It answered 200, so an uptime checker that reads only
+  the status saw nothing. The body is the same: each check with `PASSING` or `FAILING`. A 503
+  with a `code` and no `checks` is a read that failed, as before.
 - **Python: a graph builds faster when its nodes have inputs with fields.** The static
   fields of a node input are encoded once. Before, each field was encoded, read back and
   encoded again with the others. A graph of 10 nodes, each with an input of 50 rows, built

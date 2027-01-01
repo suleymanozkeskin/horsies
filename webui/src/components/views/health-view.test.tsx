@@ -48,8 +48,18 @@ describe('the health page', () => {
     expect(screen.queryByText(/failing/)).toBeNull();
   });
 
-  it('shows the failure of a read, and no tile', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ code: 'READ_FAILED', detail: 'broken' }), { status: 500 })));
+  it('has its tiles when a check fails and the read answers 503', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(health), { status: 503 })));
+    renderHealth();
+    expect(await screen.findByLabelText('Feed readers: failing')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it.each([
+    { status: 500, code: 'READ_FAILED' },
+    { status: 503, code: 'DATABASE_UNREACHABLE' },
+  ])('shows the failure of a read that answers $status with $code, and no tile', async ({ status, code }) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ code, detail: 'broken' }), { status })));
     renderHealth();
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(screen.queryAllByRole('listitem')).toEqual([]);
