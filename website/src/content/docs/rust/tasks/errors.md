@@ -106,7 +106,7 @@ The other repair is the same call again. That call has a run id of its own, so i
 
 ## Programmer Defects
 
-No Perennial call panics. Only a defect of the program panics, with a `PerennialDefect` payload that names the subject and the cause. A `PerennialDefect` that unwinds prints its subject and cause as `perennial defect at <subject>: <cause>` with the panic location, not `Box<dyn Any>`. `Client::create` installs the panic hook once per process; every other panic goes to the hook that was there before. A panic in a task body is stored as a run failure (the code `UNHANDLED_EXCEPTION`). Return `Err(error.into())` for an expected failure; do not use a panic for it.
+No Perennial call panics. Only a defect of the program panics, with a `PerennialDefect` payload that names the subject and the cause. A `PerennialDefect` that unwinds prints its subject and cause as `perennial defect at <subject>: <cause>` with the panic location, not `Box<dyn Any>`. `Client::create` installs the panic hook once per process; every other panic goes to the hook that was there before. A panic in a task body is stored as a run failure (the code `UNHANDLED_EXCEPTION`). A panic in the `Serialize` of the value that the body returned, or of its declared error, is not a panic of the body: the run fails with `RESULT_ENCODE_RAISED`, and the detail is `the encode of the returned value raised <the text of the panic>`, as in Python and TypeScript. Return `Err(error.into())` for an expected failure; do not use a panic for it.
 
 ## Reading a Stored Error
 

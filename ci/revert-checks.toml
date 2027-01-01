@@ -4244,3 +4244,16 @@ replace = '''
 command = 'cargo test -p perennial-core-worker --lib -- worker::executor::slots::child_exit::tests::a_child_that_ended_itself_is_read_by_its_exit_code --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-panic-of-the-rust-encode-is-a-raised-encode"
+file = "clients/rust/perennial/src/panics.rs"
+find = '''
+    catch_unwind(AssertUnwindSafe(encode)).map_err(|payload| encode_raised_text(payload.as_ref()))
+'''
+replace = '''
+    Ok(encode())
+'''
+command = 'cargo test -p perennial-engine --lib -- bodies::task_body_tests::a_panic_of_the_encode_of_a_returned_value_ends_the_attempt_as_a_raised_encode --exact'
+expect = "fail"
+timeout_minutes = 45

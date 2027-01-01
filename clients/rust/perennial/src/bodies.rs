@@ -233,14 +233,30 @@ fn result_of_return<T: serde::Serialize, E: PerennialError>(
     }
     match first_event_of_run() {
         FirstEvent::Return => {
-            let result = in_end_path(longest.next_work(), || match &returned {
-                Ok(output) => result_of_output(output),
-                Err(stop) => result_of_stop(stop),
-            });
+            let result = in_end_path(longest.next_work(), || encoded_return(&returned));
             longest.wrote(&returned, &result);
             result
         }
         FirstEvent::Stop => RawTaskResult::StopRequested,
+    }
+}
+
+/// The encode of what a task body returned: its output, or its declared error. A panic of the encode, which runs the
+/// `Serialize` of the types of the app, ends the attempt `RESULT_ENCODE_RAISED`, as in the Python and TypeScript
+/// clients; a panic of the body stays `UNHANDLED_EXCEPTION`.
+fn encoded_return<T: serde::Serialize, E: PerennialError>(
+    returned: &Result<T, AttemptStop<E>>,
+) -> RawTaskResult {
+    let encoded = panics::caught_encode(|| match returned {
+        Ok(output) => result_of_output(output),
+        Err(stop) => result_of_stop(stop),
+    });
+    match encoded {
+        Ok(result) => result,
+        Err(text) => RawTaskResult::Err(TaskError::of_client_end(
+            ClientEnd::ResultEncodeRaised,
+            text,
+        )),
     }
 }
 
@@ -385,9 +401,23 @@ fn step_result_of<T: serde::Serialize, E: PerennialError>(
     returned: Result<T, DatabaseStepStop<E>>,
 ) -> Result<Vec<u8>, DatabaseStepBodyError> {
     match returned {
-        Ok(output) => step_output_bytes(&output),
-        Err(DatabaseStepStop::Failed(error)) => Err(step_declared_error(&error)),
+        Ok(output) => step_encode(|| step_output_bytes(&output)),
+        Err(DatabaseStepStop::Failed(error)) => step_encode(|| Err(step_declared_error(&error))),
         Err(DatabaseStepStop::CallFailed(failure)) => Err(step_call_failure(&failure)),
+    }
+}
+
+/// `encode`, the encode of what a step body returned. A panic of it, which runs the `Serialize` of the types of the
+/// app, ends the step `RESULT_ENCODE_RAISED`; a panic of the body stays `UNHANDLED_EXCEPTION`.
+fn step_encode(
+    encode: impl FnOnce() -> Result<Vec<u8>, DatabaseStepBodyError>,
+) -> Result<Vec<u8>, DatabaseStepBodyError> {
+    match panics::caught_encode(encode) {
+        Ok(given) => given,
+        Err(message) => Err(DatabaseStepBodyError::ClientEnd {
+            end: ClientEnd::ResultEncodeRaised,
+            message,
+        }),
     }
 }
 
@@ -1187,6 +1217,51 @@ mod task_body_tests {
             &AttemptStop::<crate::definitions::NoError>::CallFailed(failure),
         ));
         assert!(error.message.expect("a message").contains("MaybeSent"));
+    }
+
+    /// An output whose `Serialize` panics: code of the app that the encode runs.
+    struct PanicsAtItsEncode;
+
+    impl serde::Serialize for PanicsAtItsEncode {
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            panic!("the serialize of the app broke")
+        }
+    }
+
+    /// A panic of the encode of a returned value ends the attempt `RESULT_ENCODE_RAISED` with the text of the Python
+    /// and TypeScript clients, not as a panic of the body (`UNHANDLED_EXCEPTION`). Before, the panic went through to
+    /// the body's catch.
+    #[test]
+    fn a_panic_of_the_encode_of_a_returned_value_ends_the_attempt_as_a_raised_encode() {
+        let returned: Result<PanicsAtItsEncode, AttemptStop<crate::definitions::NoError>> =
+            Ok(PanicsAtItsEncode);
+        let error = error_of(encoded_return(&returned));
+        assert_eq!(
+            error.built_in_code(),
+            Some(CoreBuiltInCode::ResultEncodeRaised),
+            "{:?}",
+            error.error_code
+        );
+        assert_eq!(
+            error.message.as_deref(),
+            Some("the encode of the returned value raised the serialize of the app broke")
+        );
+        let step = step_result_of::<_, crate::definitions::NoError>(Ok(PanicsAtItsEncode));
+        let Err(DatabaseStepBodyError::ClientEnd { end, message }) = step else {
+            panic!("a raised encode of a step: {step:?}");
+        };
+        assert_eq!(end, ClientEnd::ResultEncodeRaised);
+        assert_eq!(
+            message,
+            "the encode of the returned value raised the serialize of the app broke"
+        );
+    }
+
+    /// An output that encodes gives its text, as before: the catch of the encode changes only the end of a panic.
+    #[test]
+    fn a_returned_value_that_encodes_gives_its_text() {
+        let returned: Result<i64, AttemptStop<crate::definitions::NoError>> = Ok(7);
+        assert!(matches!(encoded_return(&returned), RawTaskResult::Ok(_)));
     }
 
     #[test]

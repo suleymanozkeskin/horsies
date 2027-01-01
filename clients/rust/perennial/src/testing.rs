@@ -519,6 +519,17 @@ fn stand_in_end_of(ended: Result<StandInResult, Box<dyn std::any::Any + Send>>) 
 fn stand_in_result_of<T: serde::Serialize, E: PerennialError>(
     result: Result<T, AttemptStop<E>>,
 ) -> StandInResult {
+    // A panic of the encode, which runs the `Serialize` of the types of the app, is not a panic of the stand-in.
+    match crate::panics::caught_encode(|| stand_in_encoded(result)) {
+        Ok(ended) => ended,
+        Err(text) => stand_in_failure(BuiltInCode::ResultEncodeRaised.text(), text, None),
+    }
+}
+
+/// The encode of what a stand-in body returned, as the core's result form.
+fn stand_in_encoded<T: serde::Serialize, E: PerennialError>(
+    result: Result<T, AttemptStop<E>>,
+) -> StandInResult {
     match result {
         Ok(output) => match json_bytes_of(&output) {
             Ok(bytes) => StandInResult::Completed(bytes),
