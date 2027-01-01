@@ -109,6 +109,7 @@ use EndPathEntry
 use EndPathLatch
 use EndPathRefused
 use EndPathStep
+use EndPathWork
 use EndRequestAnswer
 use EndRequestRefusal
 use EndRequested

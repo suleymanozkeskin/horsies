@@ -1,3 +1,4 @@
 node_modules/
 dist/
 *.tsbuildinfo
+third-party-licences.txt

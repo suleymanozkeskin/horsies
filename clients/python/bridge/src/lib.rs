@@ -18,6 +18,9 @@
 //!   `attempt`, `durable_context`, `test_runtime`).
 //! - Child processes serve through `serve_child_blocking` (`child`) and Linux
 //!   preload parents speak the preload frame protocol (`frames`).
+//! - Every `unsafe` block states why it is sound in a `// SAFETY:` note; the
+//!   lint `clippy::undocumented_unsafe_blocks` of the workspace (`Cargo.toml`
+//!   at the root) refuses one without it.
 
 #![cfg_attr(not(test), deny(clippy::large_futures))]
 // The futures of `serve` nest deeply: the trait solver needs the same limit as the core to prove `Send` for them.
@@ -32,6 +35,8 @@ mod child;
 mod client;
 mod defect;
 mod durable_context;
+#[cfg(test)]
+mod efficiency_counts;
 mod encode;
 mod errors;
 mod frames;
@@ -58,6 +63,11 @@ use crate::process_core::{CoreStatus, PanicRule};
 #[cfg(target_env = "musl")]
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// Thread-local counting allocator for the exact count tests.
+#[cfg(all(test, not(target_env = "musl")))]
+#[global_allocator]
+static TEST_ALLOCATOR: efficiency_counts::CountingAllocator = efficiency_counts::CountingAllocator;
 
 /// Current state of the core in this process (`not_started`, `running`,
 /// `stopped`, or `inherited`). Starts nothing.

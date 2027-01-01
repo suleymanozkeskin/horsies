@@ -1232,10 +1232,10 @@ timeout_minutes = 45
 [[check]]
 id = "no-code-of-a-future-runs-under-the-lock-of-the-stop-waits"
 file = "clients/python/bridge/src/stop_waits.rs"
-find = '''        let ended: Vec<&Py<PyAny>> = known.iter().filter(|one| is_done(one.bind(py))).collect();
+find = '''        known.retain(|one| is_done(one.bind(py)));
 '''
 replace = '''        let held = self.lock();
-        let ended: Vec<&Py<PyAny>> = known.iter().filter(|one| is_done(one.bind(py))).collect();
+        known.retain(|one| is_done(one.bind(py)));
         drop(held);
 '''
 command = 'cargo test -p perennial-python --lib -- stop_waits::tests::no_code_of_a_future_runs_while_the_list_is_locked --exact'
@@ -1538,7 +1538,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-graph-node-input-ends-the-slice-with-no-signals-leaf"
-file = "core/durable/src/durable/graph_steps.rs"
+file = "core/durable/src/durable/graph_steps/signal_sources.rs"
 find = '''        // The leaf of the signals is gone: the input has no payload to take.
         Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
 replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(BTreeMap::new())),'''
@@ -2415,10 +2415,10 @@ timeout_minutes = 45
 [[check]]
 id = "a-graph-node-limit-key-ends-the-slice-with-no-outcomes-leaf"
 file = "core/durable/src/durable/graph_steps/root_dispatch.rs"
-find = '''    let LeafAnswer::Answered(()) = outcomes.read_in(tx, ctx, &sources).await? else {
+find = '''    let LeafAnswer::Answered(()) = outcomes.read_what_fits_in(tx, ctx, &sources).await? else {
         return Ok(LeafAnswer::LeafGone);
     };'''
-replace = '''    let _read: LeafAnswer<()> = outcomes.read_in(tx, ctx, &sources).await?;'''
+replace = '''    let _read: LeafAnswer<()> = outcomes.read_what_fits_in(tx, ctx, &sources).await?;'''
 command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::leaf_gone::a_limit_key_from_an_outcome_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -2426,13 +2426,11 @@ timeout_minutes = 45
 [[check]]
 id = "a-graph-run-output-ends-the-slice-with-no-outcomes-leaf"
 file = "core/durable/src/durable/graph_steps/slice_end.rs"
-find = '''    let needed = BTreeSet::from([output_node]);
-    let read = state.outcomes.read_in(tx, &ctx.start, &needed);
+find = '''    let read = state.outcomes.read_value_in(tx, &ctx.start, output_node);
     let LeafAnswer::Answered(()) = read.await? else {
         return Ok(LeafAnswer::LeafGone);
     };'''
-replace = '''    let needed = BTreeSet::from([output_node]);
-    let _read: LeafAnswer<()> = state.outcomes.read_in(tx, &ctx.start, &needed).await?;'''
+replace = '''    let _read: LeafAnswer<()> = state.outcomes.read_value_in(tx, &ctx.start, output_node).await?;'''
 command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::leaf_gone::a_run_whose_output_has_no_task_run_ends_leaf_answers_that_the_run_is_absent --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3642,7 +3640,7 @@ timeout_minutes = 45
 [[check]]
 id = "a-stop-waits-for-one-lock-once"
 file = "core/worker/src/worker/from_manifest/serve.rs"
-find = "                true => ReleasesAtTheStop::WaitedForALock,"
+find = "                true => ReleasesAtTheStop::TimeUsedUp,"
 replace = "                true => ReleasesAtTheStop::MayTry,"
 command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::a_lock_of_another_session_costs_the_stop_one_wait_and_the_claim_passes_one --exact'
 expect = "fail"
@@ -3678,8 +3676,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-begin-in-one-transaction-locks-its-entries-first"
 file = "core/store/src/broker/claims.rs"
-find = "    match items.len() > 1 {\n        true => items.iter().map(|item| item.task_run_id).collect(),"
-replace = "    match items.is_empty() {\n        true => items.iter().map(|item| item.task_run_id).collect(),"
+find = "        true => &BEGIN_UPDATE_BATCH_LOCKED,"
+replace = "        true => &BEGIN_UPDATE_BATCH,"
 command = 'cargo test -p perennial-core-store --lib -- broker::task_placements::tests::a_begin_in_one_transaction_locks_its_entries_in_the_order_of_their_ids --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3768,8 +3766,8 @@ timeout_minutes = 45
 [[check]]
 id = "the-releases-of-one-reconcile-share-one-wait"
 file = "core/durable/src/durable/wake_up.rs"
-find = "            _ => Some(LockWait::AtMost(self.left.min(FIRST_LOCK_WAIT))),"
-replace = "            _ => Some(LockWait::UntilTheDeadline),"
+find = "        _ => LockWait::AtMost(FIRST_LOCK_WAIT),"
+replace = "        _ => LockWait::UntilTheDeadline,"
 command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::the_releases_of_one_reconcile_share_one_wait_and_count_what_they_released --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3777,8 +3775,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-reconcile-behind-a-lock-counts-its-releases"
 file = "core/worker/src/worker/worker.rs"
-find = "        self.count_recorded_steps(&reconciled.released).await;\n        match end {"
-replace = "        match end {"
+find = "        self.count_recorded_steps(&reconciled.released).await;\n        // Each such"
+replace = "        // Each such"
 command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::the_releases_of_one_reconcile_share_one_wait_and_count_what_they_released --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3854,5 +3852,68 @@ replace = """           AND pg_catalog.num_nonnulls(workflow_run_id, limit_key_d
            AND ((state IN (2, 3, 5)) = (claimed_at IS NOT NULL) AND (begun_at IS NULL OR begun_at >= claimed_at)) IS NOT FALSE
 """
 command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::v57::v57_row_rules_equivalence_proof --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-input-above-its-limit-is-refused-from-the-sizes"
+file = "core/durable/src/durable/graph_steps/root_dispatch.rs"
+find = "    let known = sources.known_plain_bytes(spec.bindings);"
+replace = "    let known = 0;"
+command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::values_on_demand::an_input_above_the_limit_is_refused_without_a_read_of_its_values --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-values-of-one-node-come-in-parts"
+file = "core/durable/src/durable/value_batches.rs"
+find = "        if !part.is_empty() && read > STATEMENT_VALUES_BYTES_MAXIMUM {"
+replace = "        if false {"
+command = 'cargo test -p perennial-core-durable --lib -- durable::value_batches::tests::the_first_part_of_values_reads_each_once_and_a_larger_value_alone --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-codec-input-has-a-plain-maximum"
+file = "core/store/src/workflow_engine/args_merge.rs"
+find = "            (Some(_), size) if size > self.plain_maximum => {"
+replace = "            (Some(_), size) if size > usize::MAX - 1 => {"
+command = 'cargo test -p perennial-core-store --lib -- workflow_engine::args_merge::tests::a_codec_input_above_the_plain_maximum_is_refused_at_the_source_that_passes_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-begin-behind-a-pooler-locks-its-entries-first"
+file = "core/store/src/broker/claims.rs"
+find = "        true => &BEGIN_UPDATE_BATCH_LOCKED,"
+replace = "        true => &BEGIN_UPDATE_BATCH,"
+command = 'cargo test -p perennial-core-store --lib -- broker::task_placements::tests::a_begin_behind_a_pooler_locks_its_entries_in_the_order_of_their_ids --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-stop-lets-a-call-of-a-body-go-on"
+file = "core/store/src/broker/terminalization.rs"
+find = "         FOR NO KEY UPDATE \\\n     ) \\\n     SELECT tn.task_name_id"
+replace = "         FOR UPDATE \\\n     ) \\\n     SELECT tn.task_name_id"
+command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::stop_notices::an_ending_graph_lets_a_call_of_a_running_step_go_on --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-reconcile-ends-at-one-deadline"
+file = "core/durable/src/durable/wake_up.rs"
+find = "    let deadline = pool.worker_parent_work_deadline();\n    let mut conn = checkout_batch(pool, list, deadline).await?;"
+replace = "    let deadline = WorkDeadline::caller_work(Duration::from_secs(60));\n    let mut conn = checkout_batch(pool, list, deadline).await?;"
+command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::releases_that_wait_and_then_succeed_end_at_the_one_bound_of_the_reconcile --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-next-claim-pass-goes-on-with-claims-without-a-turn"
+file = "core/worker/src/worker/worker.rs"
+find = "        if reconciled.not_tried > 0 && reconciled.released_unhosted > 0 {"
+replace = "        if false {"
+command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::releases_that_wait_and_then_succeed_end_at_the_one_bound_of_the_reconcile --exact'
 expect = "fail"
 timeout_minutes = 45

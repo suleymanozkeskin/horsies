@@ -47,7 +47,7 @@ fn occupant_of_context(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
         .get_or_try_init(py, || -> PyResult<Py<PyAny>> {
             Ok(py
                 .import("contextvars")?
-                .getattr("ContextVar")?
+                .getattr(pyo3::intern!(py, "ContextVar"))?
                 .call1(("perennial_loop_occupant",))?
                 .unbind())
         })?
@@ -60,8 +60,8 @@ pub(crate) fn mark_context(
     context: &Bound<'_, PyAny>,
     occupant: &Bound<'_, LoopOccupant>,
 ) -> PyResult<()> {
-    let setter = occupant_of_context(context.py())?.getattr("set")?;
-    context.call_method1("run", (setter, occupant))?;
+    let setter = occupant_of_context(context.py())?.getattr(pyo3::intern!(context.py(), "set"))?;
+    context.call_method1(pyo3::intern!(context.py(), "run"), (setter, occupant))?;
     Ok(())
 }
 
@@ -76,8 +76,8 @@ pub fn loop_occupant<'py>(
 ) -> PyResult<Option<Bound<'py, LoopOccupant>>> {
     let variable = occupant_of_context(py)?;
     let found = match context {
-        Some(context) => context.call_method1("get", (variable,))?,
-        None => variable.call_method1("get", (py.None(),))?,
+        Some(context) => context.call_method1(pyo3::intern!(py, "get"), (variable,))?,
+        None => variable.call_method1(pyo3::intern!(py, "get"), (py.None(),))?,
     };
     match found.is_none() {
         true => Ok(None),
@@ -223,12 +223,10 @@ struct HeldCoroutine {
 impl HeldCoroutine {
     /// One step of the inner coroutine, held for the occupant. After the step,
     /// also when it raises, the loop is held by the step around it, if any.
-    fn step<'py>(
-        &self,
-        py: Python<'py>,
-        method: &str,
-        arguments: Bound<'py, PyTuple>,
-    ) -> PyResult<Bound<'py, PyAny>> {
+    fn hold_step<'py, F>(&self, run: F) -> PyResult<Bound<'py, PyAny>>
+    where
+        F: FnOnce() -> PyResult<Bound<'py, PyAny>>,
+    {
         // The first step is the begin of the body.
         let host_wait = self
             .host_wait
@@ -238,7 +236,7 @@ impl HeldCoroutine {
         drop(host_wait);
         let around = HOLDER_OF_THE_STEP.replace(Some(self.holder));
         self.holder.hold(&self.host_loop);
-        let stepped = self.coroutine.bind(py).call_method1(method, arguments);
+        let stepped = run();
         HOLDER_OF_THE_STEP.set(around);
         match around {
             Some(holder) => holder.hold(&self.host_loop),
@@ -246,12 +244,43 @@ impl HeldCoroutine {
         }
         stepped
     }
+
+    /// One step with one argument: the method `name` of the inner coroutine,
+    /// with `arg`, held as [`Self::hold_step`] holds it.
+    fn call_one_arg<'py>(
+        &self,
+        py: Python<'py>,
+        name: &Bound<'py, PyString>,
+        arg: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.hold_step(|| {
+            // The receiver and the argument on the stack: no tuple and no bound method.
+            let arguments = [self.coroutine.as_ptr(), arg.as_ptr()];
+            // SAFETY: the thread holds the GIL (`py`), and each pointer is a strong
+            // reference that lives for the whole call, which can run any Python code:
+            // `self.coroutine` is held by this object, which its caller holds; `name`
+            // by the interned-string cache of `pyo3::intern!`; `arg` by the caller of
+            // this function. `arguments` has the 2 pointers that `nargsf` names.
+            let raw = unsafe {
+                pyo3::ffi::PyObject_VectorcallMethod(
+                    name.as_ptr(),
+                    arguments.as_ptr(),
+                    2,
+                    std::ptr::null_mut(),
+                )
+            };
+            // SAFETY: `raw` is a new reference, or null with a Python exception set:
+            // the contract of `PyObject_VectorcallMethod`.
+            unsafe { Bound::from_owned_ptr_or_err(py, raw) }
+        })
+    }
 }
 
 #[pymethods]
 impl HeldCoroutine {
-    fn send<'py>(&self, py: Python<'py>, value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-        self.step(py, "send", PyTuple::new(py, [value])?)
+    #[pyo3(signature = (value, /))]
+    fn send<'py>(&self, py: Python<'py>, value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+        self.call_one_arg(py, pyo3::intern!(py, "send"), value)
     }
 
     #[pyo3(signature = (*arguments))]
@@ -260,11 +289,32 @@ impl HeldCoroutine {
         py: Python<'py>,
         arguments: Bound<'py, PyTuple>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.step(py, "throw", arguments)
+        self.hold_step(|| {
+            self.coroutine
+                .bind(py)
+                .call_method1(pyo3::intern!(py, "throw"), arguments)
+        })
     }
 
     fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.step(py, "close", PyTuple::empty(py))
+        self.hold_step(|| {
+            let arguments = [self.coroutine.as_ptr()];
+            // SAFETY: the thread holds the GIL (`py`), and each pointer is a strong
+            // reference that lives for the whole call: `self.coroutine` is held by this
+            // object, which its caller holds; the name by the interned-string cache of
+            // `pyo3::intern!`. `arguments` has the 1 pointer that `nargsf` names.
+            let raw = unsafe {
+                pyo3::ffi::PyObject_VectorcallMethod(
+                    pyo3::intern!(py, "close").as_ptr(),
+                    arguments.as_ptr(),
+                    1,
+                    std::ptr::null_mut(),
+                )
+            };
+            // SAFETY: `raw` is a new reference, or null with a Python exception set:
+            // the contract of `PyObject_VectorcallMethod`.
+            unsafe { Bound::from_owned_ptr_or_err(py, raw) }
+        })
     }
 
     fn __await__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
@@ -278,7 +328,7 @@ impl HeldCoroutine {
     /// `send(None)`: `await` and the loop take the next step with it when they
     /// send no value.
     fn __next__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.step(py, "send", PyTuple::new(py, [py.None()])?)
+        self.call_one_arg(py, pyo3::intern!(py, "send"), py.None().bind(py))
     }
 
     /// The class of the coroutine, for `inspect.iscoroutine`.
@@ -289,12 +339,16 @@ impl HeldCoroutine {
 
     #[getter]
     fn __name__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.coroutine.bind(py).getattr("__name__")
+        self.coroutine
+            .bind(py)
+            .getattr(pyo3::intern!(py, "__name__"))
     }
 
     #[getter]
     fn __qualname__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.coroutine.bind(py).getattr("__qualname__")
+        self.coroutine
+            .bind(py)
+            .getattr(pyo3::intern!(py, "__qualname__"))
     }
 
     /// The other members of the inner coroutine, such as `cr_frame` and

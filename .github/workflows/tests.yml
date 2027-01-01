@@ -252,6 +252,7 @@ jobs:
           .github/scripts/test_released_features.py
           .github/scripts/test_repeated_code.py
           .github/scripts/test_release_job_graph.py
+          .github/scripts/test_third_party_licences.py
           .github/scripts/test_retry_release.py
           .github/scripts/test_release_evidence_diff.py
           .github/scripts/test_landing_plan.py
@@ -569,7 +570,7 @@ jobs:
           # that build below.
           if [ -z "$base" ] || [ "$base" = '0000000000000000000000000000000000000000' ]; then
             echo 'run=true' >> "$GITHUB_OUTPUT"
-          elif git diff --quiet "$base" HEAD -- webui/ core/webui-dist/; then
+          elif git diff --quiet "$base" HEAD -- webui/ core/webui-dist/ core/THIRD_PARTY_LICENSES licences/; then
             echo 'run=false' >> "$GITHUB_OUTPUT"
           else
             echo 'run=true' >> "$GITHUB_OUTPUT"
@@ -887,6 +888,9 @@ jobs:
           --schema core/store/baseline/0001_schema.sql
           --out core/store/baseline/0002_row_rules.sql
           --check
+
+      - name: Verify the licences of third-party code
+        run: python3 -I scripts/third_party_licences.py --check
 
       # Clippy on every crate of the workspace and every target, with the core
       # features that change its code (none, web, web and the metrics endpoint);
@@ -2013,6 +2017,10 @@ jobs:
         with:
           # As the job `webui`, for the format of webui/bun.lock.
           bun-version: "1.3.14"
+
+      # The version that scripts/third_party_licences.py asks for.
+      - name: Install cargo-about
+        run: cargo install cargo-about --locked --version "$(sed -n "s/^VERSION_OF_CARGO_ABOUT = '\(.*\)'$/\1/p" scripts/third_party_licences.py)" --features cli
 
       - name: Run every program that writes a generated file
         env:

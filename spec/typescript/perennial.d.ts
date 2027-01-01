@@ -299,6 +299,7 @@ export type DeployCode =
   | "DATABASE_CONNECTION_VARIABLE_REFUSED"
   | "DATABASE_PASSWORD_MISSING"
   | "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT"
+  | "DATABASE_SERVER_CERTIFICATE_REFUSED"
   | "DATABASE_PARTITION_MISSING";
 
 /** The causes of `InvalidCall`: a value refused at the call boundary. Each call gives only the codes of its own set. */

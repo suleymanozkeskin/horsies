@@ -107,6 +107,7 @@ DeployCode = [
   { add = "DATABASE_CONNECTION_VARIABLE_REFUSED", source = "a set libpq variable that Perennial does not apply (PGSSLMODE with no sslmode in the URL, PGSERVICE): the variable was read and is refused; it was refused with DATABASE_CONNECTION_SETTINGS_UNREADABLE" },
   { add = "DATABASE_PASSWORD_MISSING", source = "the server asks for a password and the connection has none (the URL, PGPASSWORD and ~/.pgpass give none): the driver stops with no SQLSTATE, and a retry meets the same configuration" },
   { add = "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT", source = "the client could not complete the login exchange the server asked for (a login method that the driver does not have, a required channel binding that the server does not use, a wrong SCRAM proof of the server): no SQLSTATE, and a retry meets the same exchange" },
+  { add = "DATABASE_SERVER_CERTIFICATE_REFUSED", source = "the client refused the certificate of the server (an unknown authority, a certificate for another host name, a time outside its validity): a retry meets the same certificate; it was refused with DATABASE_UNREACHABLE" },
   { add = "APP_PRELOAD_REFUSED", source = "Worker(child_preload=ChildPreload.APP), Python only: the preload process did not load the app that the children would share (its import failed, or it left a thread or a socket behind); in every other mode, and in the other clients, no worker gives it" },
   { add = "DATABASE_PARTITION_MISSING", source = "a required partition leaf of a live run's window is missing and partition maintenance does not cover that window (earlier period window or closed-purged, detaching or dropped range); operator repair recreates and attaches the partition" },
 ]
@@ -189,6 +190,7 @@ members = [
   "DATABASE_SERVER_VERSION_UNSUPPORTED", "WAKE_UP_ROUTE_NOT_REGISTERED", "TASK_NOT_QUEUED",
   "DATABASE_CONNECTION_VARIABLE_REFUSED",
   "DATABASE_PASSWORD_MISSING", "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT",
+  "DATABASE_SERVER_CERTIFICATE_REFUSED",
   "DATABASE_PARTITION_MISSING",
 ]
 
@@ -517,6 +519,7 @@ source = "core/operations/src/client_calls/refusal_of/connect.rs: the first conn
 codes = [
   "DATABASE_AUTHENTICATION_REFUSED", "DATABASE_CONNECTION_SETTINGS_UNREADABLE", "DATABASE_CONNECTION_VARIABLE_REFUSED",
   "DATABASE_PASSWORD_MISSING", "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT",
+  "DATABASE_SERVER_CERTIFICATE_REFUSED",
   "DATABASE_SCHEMA_NEWER_THAN_CLIENT",
   "DATABASE_SCHEMA_OLDER_THAN_CLIENT", "DATABASE_SCHEMA_NOT_OWN_CHAIN", "DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH", "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT",
   "DATABASE_OF_OTHER_CLIENT_FAMILY", "DATABASE_INSTALLATION_NOT_RECORDED",

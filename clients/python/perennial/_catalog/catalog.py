@@ -587,6 +587,11 @@ class RefusalCode(Enum):
     DATABASE_AUTHENTICATION_FAILED_IN_CLIENT = 'DATABASE_AUTHENTICATION_FAILED_IN_CLIENT'
     """The client could not complete the login exchange the server asked for. `detail` names what to check."""
 
+    DATABASE_SERVER_CERTIFICATE_REFUSED = 'DATABASE_SERVER_CERTIFICATE_REFUSED'
+    """The client refused the certificate of the server: an unknown authority, another host name, or a time outside its
+    validity. `detail` names the cause.
+    """
+
     DATABASE_PARTITION_MISSING = 'DATABASE_PARTITION_MISSING'
     """A required partition of a live run's window is missing and partition maintenance does not cover that window."""
 
@@ -1915,6 +1920,8 @@ class DeployCode(Enum):
     DATABASE_PASSWORD_MISSING = 'DATABASE_PASSWORD_MISSING'
 
     DATABASE_AUTHENTICATION_FAILED_IN_CLIENT = 'DATABASE_AUTHENTICATION_FAILED_IN_CLIENT'
+
+    DATABASE_SERVER_CERTIFICATE_REFUSED = 'DATABASE_SERVER_CERTIFICATE_REFUSED'
 
     DATABASE_PARTITION_MISSING = 'DATABASE_PARTITION_MISSING'
 

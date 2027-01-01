@@ -180,3 +180,79 @@ fn a_held_coroutine_does_what_the_coroutine_does_alone_and_each_step_holds_the_l
     })
     .expect("the held coroutine does what the coroutine does alone");
 }
+
+#[test]
+fn held_coroutine_step_allocates_no_tuple_or_send_string() {
+    Python::initialize();
+    let extra_live: usize = Python::attach(|py| -> PyResult<usize> {
+        let watch = LoopWatch::Watched(Arc::new(HostLoop::new()));
+        let occupant = LoopOccupant::new(LoopHolder::WakeUp(Uuid::from_u128(2)), watch, None);
+        let globals = PyDict::new(py);
+        globals.set_item("hold", Bound::new(py, occupant)?.getattr("steps_of")?)?;
+        py.run(
+            c"
+import tracemalloc
+import types
+
+live_samples = []
+
+@types.coroutine
+def sample_live(n):
+    for _ in range(n):
+        live_samples.append(tracemalloc.get_traced_memory()[0])
+        yield None
+
+async def runner(n):
+    await sample_live(n)
+
+# Warm up
+c0 = hold(runner(3))
+try:
+    while True:
+        c0.send(None)
+except StopIteration:
+    pass
+
+# Measure the live bytes during a step; the bound `send` methods are made before the measure.
+live_samples.clear()
+bare = runner(5)
+bare_send = bare.send
+tracemalloc.start()
+base_bare = tracemalloc.get_traced_memory()[0]
+try:
+    while True:
+        bare_send(None)
+except StopIteration:
+    pass
+bare_delta = live_samples[2] - base_bare
+tracemalloc.stop()
+
+live_samples.clear()
+held = hold(runner(5))
+held_send = held.send
+tracemalloc.start()
+base_held = tracemalloc.get_traced_memory()[0]
+try:
+    while True:
+        held_send(None)
+except StopIteration:
+    pass
+held_delta = live_samples[2] - base_held
+tracemalloc.stop()
+
+extra_live_bytes = max(0, held_delta - bare_delta)
+",
+            Some(&globals),
+            None,
+        )?;
+        globals
+            .get_item("extra_live_bytes")?
+            .expect("extra_live_bytes")
+            .extract()
+    })
+    .expect("run held coroutine step count");
+    assert_eq!(
+        extra_live, 0,
+        "HeldCoroutine::send held {extra_live} extra live Python bytes on stack per step (PyTuple + un-interned 'send' PyString)"
+    );
+}

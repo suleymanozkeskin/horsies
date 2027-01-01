@@ -252,6 +252,9 @@ pub enum RefusalCode {
     DatabasePasswordMissing,
     /// The client could not complete the login exchange the server asked for. `detail` names what to check.
     DatabaseAuthenticationFailedInClient,
+    /// The client refused the certificate of the server: an unknown authority, another host name, or a time outside its
+    /// validity. `detail` names the cause.
+    DatabaseServerCertificateRefused,
     /// A required partition of a live run's window is missing and partition maintenance does not cover that window.
     DatabasePartitionMissing,
     /// Two workflow declarations have the same name. A workflow is declared once.
@@ -652,6 +655,7 @@ macro_rules! deploy_code_arms {
             DeployCode::DatabaseAuthenticationFailedInClient => {
                 Self::DatabaseAuthenticationFailedInClient
             }
+            DeployCode::DatabaseServerCertificateRefused => Self::DatabaseServerCertificateRefused,
             DeployCode::DatabasePartitionMissing => Self::DatabasePartitionMissing,
         }
     };
