@@ -222,9 +222,12 @@ export function platformExpectationOf(row: ReleasePlatform, version: string): Pl
   };
 }
 
-/** The files that a platform tarball holds: exactly the manifest, the README, the license and the binary. */
+/** The file with the licences of the third-party code in the addon. */
+export const THIRD_PARTY_NAME = "THIRD_PARTY_LICENSES";
+
+/** The files that a platform tarball holds: exactly the manifest, the README, the two licence files and the binary. */
 export function platformFileProblems(files: readonly string[], expected: PlatformExpectation): readonly string[] {
-  const wanted = ["package.json", "README.md", "LICENSE", expected.binary];
+  const wanted = ["package.json", "README.md", "LICENSE", THIRD_PARTY_NAME, expected.binary];
 
   return [
     ...wanted.filter((file) => !files.includes(file)).map((file) => `${expected.packageName} does not hold ${file}`),
@@ -243,7 +246,7 @@ export function platformManifestProblems(manifest: JsonObject, expected: Platfor
     ["cpu", [expected.cpu]],
     ["libc", libc],
     ["main", expected.binary],
-    ["files", [expected.binary]],
+    ["files", [expected.binary, THIRD_PARTY_NAME]],
   ];
 
   const problems = fields
