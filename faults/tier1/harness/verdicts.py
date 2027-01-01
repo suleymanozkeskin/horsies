@@ -252,26 +252,26 @@ class L1SubcaseObservation:
     completed_count: int
     status: str
     error_code: str | None
+    metrics_scraped: bool
+    held_ends_max_during_outage: int
+    worker_running_after: bool
+    pre_outage_backends_connected: bool
+    refuse_backends_dropped_to_zero: bool
+    refuse_backends_zero_before_restore: bool
+    blackhole_backends_present_before_restore: bool
+    pause_probe_initial: PostgresProbeResult
+    pause_probe_before_unpause: PostgresProbeResult
     attempts_total: int | None = None
     single_attempt_tasks_count: int | None = None
     verified_results_count: int | None = None
     result_mismatches_count: int = 0
     never_terminal_count: int = 0
-    metrics_scraped: bool = True
-    held_ends_max_during_outage: int = 1
     outage_overflow_tolerance_s: float = 5.0
     declared_tolerance_margin_s: float = 1.0
     max_db_flush_after_restore_s: float | None = 0.0
     db_flush_upper_bound_s: float = 20.0
-    worker_running_after: bool = True
     worker_exit_code: int = 0
     worker_restart_count: int = 0
-    pre_outage_backends_connected: bool = True
-    refuse_backends_dropped_to_zero: bool = True
-    refuse_backends_zero_before_restore: bool = True
-    blackhole_backends_present_before_restore: bool = True
-    pause_probe_initial: PostgresProbeResult = PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
-    pause_probe_before_unpause: PostgresProbeResult = PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
     setup_failed: bool = False
 
 
@@ -534,8 +534,8 @@ class L2Observation:
     retry_status: str
     retry_attempts: tuple[int, ...]
     retry_fenced_commits: int
-    once_returning_seen: bool = True
-    retry_returning_seen: bool = True
+    once_returning_seen: bool
+    retry_returning_seen: bool
 
 
 def decide_l02_verdict(obs: L2Observation) -> VerdictDecision:
@@ -598,7 +598,7 @@ class L3Observation:
     min_reclaim_delay_s: float | None
     reclaim_floor_s: float
     unstarted_crashed_count: int
-    dropped_backend_count: int = 1
+    dropped_backend_count: int
 
 
 def decide_l03_verdict(obs: L3Observation) -> VerdictDecision:
