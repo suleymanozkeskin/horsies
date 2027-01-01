@@ -577,6 +577,9 @@ marked **Breaking** below.
   compile.
 
 ### Fixed
+- **Graphs: a missing step row and an end that counts twice are faults with their step.** The
+  text names the run and the steps. Before, the run went on with a wrong count of the steps
+  that a node waits for, or left the node out.
 - **Python: a closed event loop leaves the memory also when a call on it had no answer.** The
   future of a call holds its loop. The close of the loop now drops the futures that have no
   answer, and a read ends with its future. Before, one call that nobody awaited kept the
