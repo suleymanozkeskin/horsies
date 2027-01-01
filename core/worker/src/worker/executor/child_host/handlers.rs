@@ -38,6 +38,7 @@ use crate::worker::executor::supervisor::CHILD_STOP_TIMEOUT;
 use perennial_core_model::core::child_start::ChildStartHook;
 use perennial_core_model::core::error::EngineErrorCode;
 use perennial_core_model::events::{AnyEvent, EventTypeName, UnionEvent};
+use perennial_core_model::thread_end::telling_its_end;
 use perennial_core_model::worker_manifest::{
     EventHandlers, HandlerList, HandlerManifest, HandlerNameText,
 };
@@ -389,17 +390,19 @@ impl HandlerThreadPlan {
         let _thread = thread::Builder::new()
             .name(HANDLER_THREAD_NAME.to_owned())
             .spawn(move || {
-                runtime.block_on(async {
-                    while let Some(event) = queue.recv().await {
-                        let outcome = CatchPanic::new(async { handler(event).await }).await;
-                        tally.record(outcome);
-                    }
+                telling_its_end(move || {
+                    runtime.block_on(async {
+                        while let Some(event) = queue.recv().await {
+                            let outcome = CatchPanic::new(async { handler(event).await }).await;
+                            tally.record(outcome);
+                        }
+                    });
+                    // The stop may have stopped waiting for the mark.
+                    let _marked = finished.send(());
+                    // Work that the handler spawned and left does not hold the
+                    // thread.
+                    runtime.shutdown_background();
                 });
-                // The stop may have stopped waiting for the mark.
-                let _marked = finished.send(());
-                // Work that the handler spawned and left does not hold the
-                // thread.
-                runtime.shutdown_background();
             })?;
         Ok(RunningHandler {
             inlet: Box::new(inlet),
@@ -423,12 +426,14 @@ impl HandlerThreadPlan {
         let _thread = thread::Builder::new()
             .name(HANDLER_THREAD_NAME.to_owned())
             .spawn(move || {
-                while let Some(event) = queue.blocking_recv() {
-                    let outcome = catch_body_panic(|| handler(event));
-                    tally.record(outcome);
-                }
-                // The stop may have stopped waiting for the mark.
-                let _marked = finished.send(());
+                telling_its_end(move || {
+                    while let Some(event) = queue.blocking_recv() {
+                        let outcome = catch_body_panic(|| handler(event));
+                        tally.record(outcome);
+                    }
+                    // The stop may have stopped waiting for the mark.
+                    let _marked = finished.send(());
+                });
             })?;
         Ok(RunningHandler {
             inlet: Box::new(inlet),

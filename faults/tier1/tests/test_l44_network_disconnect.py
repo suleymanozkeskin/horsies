@@ -159,6 +159,7 @@ INITIAL_TICKS_TIMEOUT_S: Final = 30.0
 CHILD_KILL_UPPER_MARGIN_S: Final = 15.0
 WORKER_EXIT_MARGIN_S: Final = 30.0
 STOP_BEFORE_START_MIN_MARGIN_S: Final = 0.5
+DOC_RECOVERY_TURNS: Final = 3
 RECOVERY_WINDOW_SLACK_LOWER_S: Final = 5.0
 RECOVERY_WINDOW_SLACK_UPPER_S: Final = 10.0
 RECOVERY_WAIT_SETTLE_MARGIN_S: Final = 25.0
@@ -379,12 +380,14 @@ def _compute_l44_bounds(
 
     # The declaration waits for an unchanged beat_count across death_span, the running
     # attempts end settle_span later, and the death watch wakes every recovery tick:
-    # [death_span + settle_span - beat_interval, death_span + settle_span + 2 * tick].
+    # [death_span + settle_span - beat_interval, death_span + settle_span + 3 * tick]: one turn until a
+    # reaper reads the last beat, one until it declares the death, and one for the time of the turns themselves
+    # (website/src/content/docs/workers/heartbeats-recovery.md).
     doc_recovery_lower_bound_s = max(
         1.0,
         lost_attempt_end_span_s - env.timing.runner_heartbeat_s,
     )
-    doc_recovery_upper_bound_s = lost_attempt_end_span_s + 2.0 * tick_s
+    doc_recovery_upper_bound_s = lost_attempt_end_span_s + DOC_RECOVERY_TURNS * tick_s
 
     recovery_wait_s = max(
         RECOVERY_WAIT_MIN_S,

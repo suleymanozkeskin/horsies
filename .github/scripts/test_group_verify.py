@@ -19,6 +19,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+import evidence_plan
 import group_verify
 import pytest
 import yaml
@@ -2016,7 +2017,7 @@ def _simulate(inputs: Mapping[str, Any], outputs: Mapping[str, Mapping[str, str]
             }
             runs = _Expression(
                 _with_implied_success(_condition(jobs[name])),
-                {'inputs': inputs, 'needs': needs},
+                {'inputs': {'evidence': '', **inputs}, 'needs': needs},
                 status,
             ).value()
             results[name] = 'success' if runs else 'skipped'
@@ -2073,6 +2074,7 @@ def test_a_plain_dispatch_runs_every_suite_job_and_no_fault_job() -> None:
         'revert-2',
         'revert-3',
         'revert-4',
+        'evidence',
     }
     assert set(group_verify.required_jobs(PLAIN_DISPATCH, ['retry-count-fence'])) <= {
         name for name, result in results.items() if result == 'success'
@@ -2173,6 +2175,7 @@ def test_a_full_dispatch_with_fault_rows_runs_every_job() -> None:
         'revert-2',
         'revert-3',
         'revert-4',
+        'evidence',
     }
 
 
@@ -2703,3 +2706,121 @@ def test_a_name_renamed_into_earlier_is_live(tmp_path: Path) -> None:
     )
     assert len(failures) == 1
     assert '4_d.sql' in failures[0]
+
+
+# ---------------------------------------------------------------- the evidence of the guarantees page
+
+EVIDENCE_PATH = WORKFLOW_PATH.with_name('evidence.yml')
+
+
+@pytest.mark.parametrize('only_faults', [False, True])
+@pytest.mark.parametrize('fault_rows', ['', 'all'])
+def test_the_input_evidence_changes_only_the_job_evidence(fault_rows: str, only_faults: bool) -> None:
+    inputs = {'ref': 'r', 'fault_rows': fault_rows, 'fault_profile': 'fast', 'only_faults': only_faults}
+    without, with_it = (_simulate({**inputs, 'evidence': evidence}, PLAN_OUTPUTS) for evidence in ('', 'all'))
+    assert (without.pop('evidence'), with_it.pop('evidence')) == ('skipped', 'success')
+    assert without == with_it
+
+
+def test_no_other_job_reads_the_input_or_the_job_evidence() -> None:
+    for name, job in _workflow_jobs().items():
+        if name != 'evidence':
+            assert 'evidence' not in _needs(job), name
+            assert 'evidence' not in json.dumps(job), name
+
+
+def test_a_run_with_evidence_does_not_cancel_a_run_without_it() -> None:
+    document: Any = yaml.safe_load(WORKFLOW_PATH.read_text(encoding='utf-8'))
+    assert document[True]['workflow_dispatch']['inputs']['evidence']['default'] == ''
+    assert document['concurrency']['group'].endswith("${{ inputs.evidence != '' && '-evidence' || '' }}")
+
+
+def test_the_evidence_run_cannot_write_to_the_repository() -> None:
+    document: Any = yaml.safe_load(EVIDENCE_PATH.read_text(encoding='utf-8'))
+    assert document['permissions'] == {}
+    for name, job in document['jobs'].items():
+        assert job['permissions'] == {'contents': 'read'}, name
+    assert _workflow_jobs()['evidence']['permissions'] == {'contents': 'read'}
+
+
+def test_the_evidence_page_is_judged_also_after_a_failed_job() -> None:
+    document: Any = yaml.safe_load(EVIDENCE_PATH.read_text(encoding='utf-8'))
+    page = document['jobs']['page']
+    assert page['if'] == 'always()'
+    assert set(page['needs']) == {'plan', 'proofs'}
+
+
+def _evidence_groups(names: str = 'all') -> dict[str, tuple[evidence_plan.Proof, ...]]:
+    repository = evidence_plan.REPOSITORY
+    proofs = evidence_plan.selected(evidence_plan.read_claimed_proofs(repository), names)
+    return evidence_plan.groups_of(proofs, evidence_plan.files_of_rows(repository))
+
+
+def test_each_claimed_proof_is_in_one_group() -> None:
+    claims = evidence_plan.load_claims(evidence_plan.REPOSITORY / 'spec/model/guarantees.toml')
+    assert not isinstance(claims, evidence_plan.Err)
+    groups = _evidence_groups()
+    planned = [proof for members in groups.values() for proof in members]
+    assert {proof.entry.id for proof in planned} == evidence_plan.claimed_ids(claims.value)
+    assert len({(proof.entry.client, proof.entry.id, proof.entry.requires) for proof in planned}) == len(planned)
+    assert len(groups) <= 256, 'a matrix of GitHub has at most 256 jobs'
+
+
+def test_the_manifest_of_each_group_reads_back_as_its_proofs(tmp_path: Path) -> None:
+    for name, members in _evidence_groups().items():
+        path = tmp_path / f'{name}.toml'
+        path.write_text(evidence_plan.manifest_text(members), encoding='utf-8')
+        manifest = evidence_plan.load_manifest(path)
+        assert not isinstance(manifest, evidence_plan.Err), manifest
+        assert manifest.value.entries == tuple(proof.entry for proof in members)
+
+
+def test_a_trial_selects_rows_by_name_and_tests_by_requirement_or_part() -> None:
+    members = [proof.entry for proofs in _evidence_groups('L2,pgbouncer,death_span_tests').values() for proof in proofs]
+    rows = {entry.id for entry in members if entry.runner is evidence_plan.RunnerKind.HARNESS_ROW}
+    assert rows == {'L2'}
+    pooled = {entry.id for entry in members if 'pgbouncer' in {requirement.value for requirement in entry.requires}}
+    others = {entry.id for entry in members} - rows - pooled
+    assert pooled and others and all('death_span_tests' in name for name in others)
+
+
+@pytest.mark.parametrize('names', ['L2,no_such_proof', ',', ''])
+def test_a_name_that_selects_nothing_is_refused(names: str) -> None:
+    with pytest.raises(evidence_plan.PlanError):
+        _evidence_groups(names)
+
+
+def test_each_rust_program_is_compiled_once() -> None:
+    for name, members in _evidence_groups().items():
+        lines = [line for line in evidence_plan.compile_text(members).splitlines() if line.startswith('cargo test')]
+        assert len(lines) == len(set(lines))
+        assert bool(lines) == name.startswith('rust-'), name
+
+
+@pytest.mark.parametrize(
+    ('verdict', 'amber_allowed', 'passes'),
+    [
+        ('GREEN', False, True),
+        ('AMBER', True, True),
+        ('AMBER', False, False),
+        ('RED', True, False),
+        ('INCONCLUSIVE', True, False),
+        ('NOT_EXERCISED', True, False),
+        ('SETUP_FAILED', True, False),
+        (None, True, False),
+    ],
+)
+def test_a_proof_needs_a_passed_result(verdict: str | None, amber_allowed: bool, passes: bool) -> None:
+    entry = next(
+        proof.entry for proofs in _evidence_groups().values() for proof in proofs if proof.entry.amber_allowed is amber_allowed
+    )
+    result = {'client': entry.client.value, 'cell': entry.cell, 'id': entry.id, 'verdict': verdict}
+    found = evidence_plan.not_passed([entry], [] if verdict is None else [result])  # type: ignore[list-item]
+    assert (found == []) is passes
+
+
+def test_the_judge_is_red_without_a_report(tmp_path: Path) -> None:
+    members = next(iter(_evidence_groups('L2').values()))
+    (tmp_path / 'manifest.toml').write_text(evidence_plan.manifest_text(members), encoding='utf-8')
+    arguments = ['judge', '--manifest', str(tmp_path / 'manifest.toml'), '--report', str(tmp_path / 'report.json')]
+    assert evidence_plan.main(arguments) == 1

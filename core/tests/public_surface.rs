@@ -59,6 +59,7 @@ const PUBLIC_MODULES: &[&str] = &[
     "telemetry",
     "testing",
     "text_forms",
+    "thread_end",
     "values",
     "web",
     "worker_manifest",

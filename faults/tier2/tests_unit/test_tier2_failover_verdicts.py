@@ -402,15 +402,15 @@ def test_bound_derivations_fence_and_l25_order_helpers() -> None:
 
     fast_drtt = derive_l24_deadline_below_rtt_bounds(FAST_TIMING)
     assert fast_drtt.end_write_deadline_ms == 1_000
-    assert fast_drtt.repl_latency_ms == 3_500
-    assert fast_drtt.observe_after_syncrep_s == 2.1
-    assert fast_drtt.end_write_deadline_s < fast_drtt.observe_after_syncrep_s < fast_drtt.repl_latency_s
+    assert fast_drtt.repl_latency_ms == 9_000
+    assert fast_drtt.latest_kill_s == 8.5
+    assert fast_drtt.end_write_deadline_s < fast_drtt.latest_kill_s < fast_drtt.repl_latency_s
 
     def_drtt = derive_l24_deadline_below_rtt_bounds(DEFAULT_BOUNDS_TIMING)
     assert def_drtt.end_write_deadline_ms == 30_000
-    assert def_drtt.repl_latency_ms == 32_500
-    assert def_drtt.observe_after_syncrep_s == 31.1
-    assert def_drtt.end_write_deadline_s < def_drtt.observe_after_syncrep_s < def_drtt.repl_latency_s
+    assert def_drtt.repl_latency_ms == 38_000
+    assert def_drtt.latest_kill_s == 37.5
+    assert def_drtt.end_write_deadline_s < def_drtt.latest_kill_s < def_drtt.repl_latency_s
 
     stopped_1 = ContainerState(
         container_id='c1', name='pg-primary', hostname='h1', status='exited',
@@ -894,7 +894,7 @@ def _clean_l24_deadline_below_rtt_obs() -> L24DeadlineBelowRttObservation:
         repl_latency_ms=3_500,
         repl_latency_toxic_verified=True,
         syncrep_wait_observed=True,
-        elapsed_syncrep_to_kill_s=2.15,
+        elapsed_end_write_to_kill_s=2.15,
         metrics_scraped_pre_kill=True,
         finalize_retries_delta=1,
         held_ends_pre_kill=1,
@@ -924,7 +924,7 @@ def test_decide_l24_deadline_below_rtt_verdict_all_paths() -> None:
 
     # default-bounds shape also GREEN.
     green_def = decide_l24_deadline_below_rtt_verdict(
-        replace(clean, end_write_deadline_ms=30_000, repl_latency_ms=32_500, elapsed_syncrep_to_kill_s=31.15),
+        replace(clean, end_write_deadline_ms=30_000, repl_latency_ms=32_500, elapsed_end_write_to_kill_s=31.15),
     )
     assert green_def.verdict is Verdict.GREEN
 
@@ -980,9 +980,9 @@ def test_decide_l24_deadline_below_rtt_verdict_all_paths() -> None:
 
     # Post-kill fault-proof INCONCLUSIVE gates take strict precedence over post-promotion RED.
     for overrides, expected_reason in (
-        ({'elapsed_syncrep_to_kill_s': None}, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value),
-        ({'elapsed_syncrep_to_kill_s': 0.0}, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value),
-        ({'elapsed_syncrep_to_kill_s': 3.5}, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value),
+        ({'elapsed_end_write_to_kill_s': None}, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value),
+        ({'elapsed_end_write_to_kill_s': 0.0}, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value),
+        ({'elapsed_end_write_to_kill_s': 3.5}, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value),
         ({'metrics_scraped_pre_kill': False}, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value),
         ({'finalize_retries_delta': 0}, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value),
         ({'proxy_repoint_verified': False}, Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN.value),
@@ -1392,3 +1392,10 @@ def test_tier2_compose_workflow_manifest_and_readme_contracts() -> None:
     assert 'read_sync_replication_snapshot' not in readme_text
     assert 'replacement worker resumes cleanly' not in readme_text
     assert 'fresh `reaper`' not in readme_text
+
+
+def test_the_commit_of_an_end_waits_for_its_answer_for_the_grace_of_the_core() -> None:
+    from faults.tier2.harness.verdicts import END_COMMIT_ANSWER_GRACE_S
+
+    statement_rs = (Path(__file__).resolve().parents[3] / 'core/db/src/db/statement.rs').read_text(encoding='utf-8')
+    assert f'pub const CANCEL_GRACE: Duration = Duration::from_secs({END_COMMIT_ANSWER_GRACE_S:g});' in statement_rs

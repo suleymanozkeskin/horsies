@@ -246,6 +246,8 @@ mod tests {
             serde_json::Value::Number(number) => {
                 BorrowedJson::Number(match (number.as_u64(), number.as_i64()) {
                     (Some(whole), _) => BorrowedNumber::Whole(whole),
+                    // `-0`: with `arbitrary-precision` the number keeps its text, and that text reads as the integer 0.
+                    (None, Some(0)) => BorrowedNumber::Float(-0.0),
                     (None, Some(whole)) => BorrowedNumber::Negative(whole),
                     (None, None) => {
                         BorrowedNumber::Float(number.as_f64().expect("a float of binary64"))

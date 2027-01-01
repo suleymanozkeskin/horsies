@@ -1,0 +1,6 @@
+fn before_this_thread_ends
+fn telling_its_end
+fn thread_begins
+fn thread_ends
+struct EndNotTold
+type WorkAtTheEnd

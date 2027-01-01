@@ -133,7 +133,7 @@ env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_owedclose_" }
 id = "owed-notices-watched-commit-pokes"
 file = "core/store/src/broker/owed_notices.rs"
 find = '''            if committed {
-                Self::poke(&owner);
+                Self::poke_owner(&owner);
             }
 '''
 replace = '''            let _committed = committed;
@@ -5102,5 +5102,14 @@ replace = '''
 export const WORKER_DEFECT_EXIT_STATUS = 71;
 '''
 command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/cli_and_native.test.ts -t "exits 70 when an error stops a check or a worker"'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-step-counts-on-the-clock-of-its-watchdog"
+file = "core/durable/src/durable/database_step.rs"
+find = "    let elapsed = now_of_the_timers().saturating_duration_since(started);"
+replace = "    let elapsed = Instant::now().saturating_duration_since(started);"
+command = 'cargo test -p perennial-core-durable --lib -- durable::step_pool_tests::a_database_step_that_the_limit_stops_early_is_the_phase_of_the_limit --exact'
 expect = "fail"
 timeout_minutes = 45

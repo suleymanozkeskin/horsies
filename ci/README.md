@@ -230,6 +230,22 @@ time. A full run with fault rows asks for about 13 suite jobs, 16 revert jobs,
 16 fault jobs and `fault-unit`. Jobs above the limit wait in the queue; they
 do not fail. A second run at the same time makes all of them wait longer.
 
+## Evidence
+
+Set `evidence` to run the proofs that `spec/model/guarantees.toml` claims, against the release build of the tested commit:
+
+```sh
+gh workflow run group-verify.yml --ref 0.9.1 -f ref=<commit> -f since=<commit> -f evidence=all
+```
+
+`since` with the tested commit itself selects no suite, so the run has only the evidence. For a trial, `evidence` takes
+names joined by `,`: a fault row (`L2`), a requirement of the manifest (`pgbouncer`), or a part of the id of a test.
+
+`evidence.yml` plans one job for each file of fault rows and for each group of tests (`.github/scripts/evidence_plan.py`).
+A job is red when one of its proofs has no passed result. The job `page` joins the reports and uploads `results.json` and
+`guarantees.md` as the artifact `evidence-page`. The run writes nothing to the repository. `summary` does not read the
+evidence.
+
 ## The summary gate
 
 The `summary` job fails when the run has one of these:

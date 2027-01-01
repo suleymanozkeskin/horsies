@@ -568,7 +568,7 @@ runner = "harness-row"
 id = "L3-start"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "The connection is reset while the replies to the begin of claimed tasks come back. No task ends as lost without a body run, every task runs its body once and completes in one attempt, and the worker stays up"
+note = "A proxy resets the connection at the answer to a committed begin of claimed tasks, once in each of 3 bursts. No task ends as lost without a body run, every task runs its body once and completes in one attempt, and the worker stays up"
 
 [[entry]]
 cell = "R8/lost-claim-reply"
@@ -640,7 +640,7 @@ id = "perennial-core-worker --exact worker::from_manifest::claim_release_tests::
 requires = ["postgres-createdb"]
 kind = "LINK"
 cargo_target = "lib"
-note = "A whole worker, whose proxy cuts the connection at the answer to the begin of one task. The task runs on the same claim. L3-start cuts at no chosen answer, so it seldom hits a begin"
+note = "A whole worker, whose proxy cuts the connection at the answer to the begin of one task. The task runs on the same claim."
 
 [[entry]]
 cell = "R8/refused-begin"
@@ -810,7 +810,7 @@ runner = "harness-row"
 id = "L37-rust-L3-start"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Rust worker. The connection is reset while the replies to the begin of claimed tasks come back. No task ends as lost without a body run, every task runs its body once and completes in one attempt, and the worker stays up"
+note = "Rust worker. A proxy resets the connection at the answer to a committed begin of claimed tasks, once in each of 3 bursts. No task ends as lost without a body run, every task runs its body once and completes in one attempt, and the worker stays up"
 
 [[entry]]
 cell = "R8/clients"
@@ -820,7 +820,7 @@ runner = "harness-row"
 id = "L37-ts-L3-start"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "TypeScript worker. The connection is reset while the replies to the begin of claimed tasks come back. No task ends as lost without a body run, every task runs its body once and completes in one attempt, and the worker stays up"
+note = "TypeScript worker. A proxy resets the connection at the answer to a committed begin of claimed tasks, once in each of 3 bursts. No task ends as lost without a body run, every task runs its body once and completes in one attempt, and the worker stays up"
 
 [[entry]]
 cell = "R8/lost-claim-reply-clients"
@@ -1291,7 +1291,7 @@ runner = "harness-row"
 id = "L22"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "An ACCESS EXCLUSIVE lock on perennial_workers, and docker pause postgres, each longer than one beat interval and shorter than the outage that a worker lives through (45 s of 120 s on default-bounds, 6 s of 24 s on fast). The worker does not stop itself, its blocked beats are cancelled within their bound and go on after the fault, with 0 restarts and one attempt for each task."
+note = "An ACCESS EXCLUSIVE lock on perennial_workers, and docker pause postgres, each longer than one beat interval and shorter than the outage that a worker lives through (45 s of 120 s on default-bounds, 6 s of 24 s on fast). The worker does not stop itself, a beat that the lock blocks waits past its answer deadline with no cancel, the worker counts it as failed, and the beats go on after the fault, with 0 restarts and one attempt for each task."
 
 [[entry]]
 cell = "L5/exit-codes"
@@ -3731,7 +3731,7 @@ runner = "harness-row"
 id = "L24-deadline-below-rtt"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Linux Docker host (Docker socket); the synchronous primary is killed and its standby promoted. Before that, the replication is slower (3.5 s on fast, 32.5 s on default-bounds) than the time limit of an end write. The worker repeats the write and acknowledges no end that the standby does not have, keeps the end, and stores it once with its exact result after the promotion, with 0 restarts"
+note = "Linux Docker host (Docker socket); the synchronous primary is killed and its standby promoted. Before that, the replication is slower (9 s on fast, 38 s on default-bounds) than the time limit of an end write. The worker repeats the write and acknowledges no end that the standby does not have, keeps the end, and stores it once with its exact result after the promotion, with 0 restarts"
 
 [[entry]]
 cell = "P13/long-failover"
@@ -4295,7 +4295,7 @@ runner = "harness-row"
 id = "B6"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "libfaketime steps PostgreSQL across UTC leaf boundaries, close skew and retention drop horizons with daily and two-day classes (test_partition_lifetimes.py): proves schedule fires across a boundary are unique, deterministic and never lost or doubled, a due fire in a range held closed defers then fires once after coverage opens the range, a range with an open graph run and open child is not closed or dropped while a closed class range drops and its rows disappear, and the held run completes once with workers alive"
+note = "libfaketime steps PostgreSQL across UTC leaf boundaries, close skew and retention drop horizons with daily and two-day classes (test_partition_lifetimes.py): proves schedule fires across a boundary are unique, deterministic and never lost or doubled, a due fire in a range held closed defers then fires once after coverage opens the range, a range with an open graph run and open child is not closed or dropped one step of the clock past the retention of a closed class range drops nothing, because no worker saw that time go by, and after that time in steps that a worker sees the range drops and its rows disappear, and the held run completes once with workers alive"
 
 [[entry]]
 cell = "S9/key-after-history"

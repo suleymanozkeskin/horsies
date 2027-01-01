@@ -29,28 +29,14 @@ from faults.tier1.harness.compat_api import (
 from faults.tier1.app import instance
 from faults.tier1.app.config import WORKER_ISOLATED_COUNT
 from faults.tier1.app.instance import fault_echo, fault_l3_start_probe
-from faults.tier1.harness.claim_link import (
-    AttemptEntry,
-    BurstAttempt,
-    ClaimLinkOutcome,
-    ClaimLinkResult,
-    ClaimLinkUnprovenAttempt,
-    ClaimPassCounts,
-    ClaimPassRead,
-    ScrapeFailed,
-    claim_link_proof_bound_s,
-    claim_pass_counts_from_text,
-    wait_for_claim_link,
-)
 from faults.tier1.harness.db import list_app_backend_pids
 from faults.tier1.harness.invariants import ExitExpectation
-from faults.tier1.harness.metrics import WorkerMetricsClient
 from faults.tier1.harness.public_api import read_task_detail, wait_tasks_detail
 from faults.tier1.harness.report import RowRecord
+from faults.tier1.harness.statement_reply_reset import StatementReplyResetProxy, begin_reply_resets
 from faults.tier1.harness.verdicts import (
     L3Observation,
     L3StartReplyObservation,
-    count_lost_begin_answers,
     decide_l03_verdict,
     decide_l3_start_reply_verdict,
 )
@@ -59,9 +45,7 @@ from faults.tier1.tests.conftest import FaultEnv
 TASK_COUNT: Final = 20
 RESET_PEER_TOXICITY: Final = 1.0
 RESET_TOXIC_NAME: Final = 'l3_claim_rst'
-L3_START_RESET_TOXIC_NAME: Final = 'l3_start_rst'
-L3_START_RESET_TOXICITY: Final = 0.5
-L3_START_INJECT_MAX_ATTEMPTS: Final = 5
+L3_START_BURSTS: Final = 3
 L3_START_WARMUP_COUNT: Final = WORKER_ISOLATED_COUNT
 L3_START_WARMUP_SLEEP_MS: Final = 150
 L3_START_PROBE_SLEEP_MS: Final = 150
@@ -345,54 +329,6 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
     )
 
 
-async def _prove_claim_link(
-    metrics_client: WorkerMetricsClient,
-    *,
-    bound_s: float,
-) -> ClaimLinkOutcome:
-    """Wait until one claim pass returned a result since now; the baseline is read first."""
-
-    async def read_counts() -> ClaimPassRead:
-        try:
-            text = await asyncio.to_thread(metrics_client.get_metrics_text)
-        except (OSError, RuntimeError) as exc:
-            return ScrapeFailed(cause=f'{type(exc).__name__}: {exc}')
-        return claim_pass_counts_from_text(text)
-
-    baseline = await read_counts()
-    match baseline:
-        case ScrapeFailed():
-            return ClaimLinkOutcome(
-                result=ClaimLinkResult.UNPROVEN,
-                wait_s=0.0,
-                failed_passes=0,
-                scrape_failures=1,
-            )
-        case ClaimPassCounts():
-            return await wait_for_claim_link(
-                read_counts=read_counts,
-                baseline=baseline,
-                bound_s=bound_s,
-                poll_s=BURST_POLL_S,
-                now=time.monotonic,
-                sleep=asyncio.sleep,
-            )
-
-
-async def _count_orphaned_claimed(task_ids: list[UUID]) -> int:
-    """Count tasks that are CLAIMED with no ``started_at`` now."""
-    orphaned = 0
-    for task_id in task_ids:
-        detail = await read_task_detail(instance.app, task_id)
-        if (
-            detail is not None
-            and detail.task_row.status == 'CLAIMED'
-            and detail.task_row.started_at is None
-        ):
-            orphaned += 1
-    return orphaned
-
-
 def _begin_and_body_times(env: FaultEnv, run_id: str, details: list[TaskDetail]) -> list[tuple[float, float]]:
     """The begin time in the database and the start time that the body wrote, of each task whose body ran."""
     times: list[tuple[float, float]] = []
@@ -404,173 +340,64 @@ def _begin_and_body_times(env: FaultEnv, run_id: str, details: list[TaskDetail])
     return times
 
 
-def _lost_begin_answers(env: FaultEnv, run_id: str, details: list[TaskDetail]) -> int:
-    return count_lost_begin_answers(_begin_and_body_times(env, run_id, details))
-
-
 def _begin_to_body_s(env: FaultEnv, run_id: str, details: list[TaskDetail]) -> list[float]:
     return sorted(round(body - begun, 3) for begun, body in _begin_and_body_times(env, run_id, details))
+
+
+async def _send_l3_start_probes(run_id: str, label: str, *, count: int, sleep_ms: int) -> list[UUID]:
+    sent_results = await asyncio.gather(
+        *(send_task(fault_l3_start_probe, run_id=run_id, label=f'{label}_{i}', sleep_ms=sleep_ms) for i in range(count)),
+    )
+    task_ids: list[UUID] = []
+    for sent in sent_results:
+        assert is_ok(sent), sent
+        task_ids.append(sent.ok_value.task_id)
+    return task_ids
 
 
 @pytest.mark.fault_row('L3-start')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
-    """Fault Row L3-start: downstream ``reset_peer`` hitting ``perennial_start_attempt`` reply.
+    """Fault Row L3-start: the connection is reset at the answer to a committed begin.
 
-    Before each burst, waits until one claim pass returned a result under the toxic, so the
-    claim reply of the burst does not orphan the claim budget (``claim_link_unproven`` attempts
-    send no burst). Proves the lost start reply was exercised strictly from public data:
-    - at least one attempt has its begin time in the database a retry wait before its body
-      started: the begin committed, its answer was lost and the worker sent the begin again;
-    - 0 unstarted ``ATTEMPT_LOST_WITH_WORKER`` tasks, 0 double body runs, every task
-      completes on 1 attempt, and the worker stays running.
+    A proxy between Toxiproxy and PostgreSQL reads the messages and resets the connection at the answer to the next
+    begin, once for each burst. The worker gets no byte of that answer, and the proxy counts the attempts that began in it. No task ends as lost without a body
+    run, no body runs twice, every task completes on one attempt, and the worker stays up.
     """
+    with begin_reply_resets(fault_env.toxiproxy) as resets:
+        await _run_l3_start(fault_env, resets)
+
+
+async def _run_l3_start(fault_env: FaultEnv, resets: StatementReplyResetProxy) -> None:
     started = time.monotonic()
     await fault_env.start_worker_ready()
     run_id = fault_env.new_run_id('l3_start_python')
-    metrics_client = WorkerMetricsClient(fault_env.worker_metrics_url)
 
-    # Warm all isolated child connections through worker-pg before injecting reset_peer.
-    warm_results = await asyncio.gather(
-        *(
-            send_task(fault_l3_start_probe, 
-                run_id=run_id,
-                label=f'l3_start_warmup_{i}',
-                sleep_ms=L3_START_WARMUP_SLEEP_MS,
-            )
-            for i in range(L3_START_WARMUP_COUNT)
-        ),
+    # The worker opens its connections through the proxy, and each child runs one task, before the first reset.
+    warm_uuids = await _send_l3_start_probes(
+        run_id, 'l3_start_warmup', count=L3_START_WARMUP_COUNT, sleep_ms=L3_START_WARMUP_SLEEP_MS,
     )
-    warm_uuids: list[UUID] = []
-    for sent in warm_results:
-        assert is_ok(sent), sent
-        warm_uuids.append(sent.ok_value.task_id)
     await wait_tasks_detail(instance.app, warm_uuids, timeout_s=L3_START_WARMUP_WAIT_S)
-    await asyncio.sleep(IDLE_POOL_SETTLE_S)
 
     all_task_uuids: list[UUID] = []
     all_terminal_details: list[TaskDetail] = []
-    reset_toxic_proven = False
-    dropped_backend_pids: set[int] = set()
-    inject_attempts = 0
-    lost_begin_answers = 0
-    attempt_entries: list[AttemptEntry] = []
-    t_clear = time.monotonic()
-    claim_link_bound_s = claim_link_proof_bound_s(
-        notify_poll_interval_ms=fault_env.timing.notify_poll_interval_ms,
-    )
-
     wait_bound_s = max(
         L3_START_WAIT_MIN_S,
         fault_env.timing.running_stale_s
         + fault_env.timing.check_interval_s * L3_START_REAPER_CYCLES
         + WAIT_MARGIN_S,
     )
-
-    for attempt_idx in range(L3_START_INJECT_MAX_ATTEMPTS):
-        inject_attempts = attempt_idx + 1
-        fault_env.clear_fault_injected()
-        batch_uuids: list[UUID] = []
-        attempt_claim_link = ClaimLinkOutcome(
-            result=ClaimLinkResult.UNPROVEN,
-            wait_s=0.0,
-            failed_passes=0,
-            scrape_failures=0,
+    for burst in range(L3_START_BURSTS):
+        resets.arm()
+        fault_env.mark_fault_injected(f'L3-start: a reset at the answer to the next begin (burst {burst + 1})')
+        batch_uuids = await _send_l3_start_probes(
+            run_id, f'l3_start_b{burst}', count=TASK_COUNT, sleep_ms=L3_START_PROBE_SLEEP_MS,
         )
-        orphaned_at_window_end = 0
-        pre_pids = set(
-            list_app_backend_pids(fault_env.direct_db_url, application_name='fault_worker'),
-        )
-        try:
-            fault_env.toxiproxy.add_reset_peer(
-                'worker-pg',
-                timeout_ms=0,
-                stream='downstream',
-                name=L3_START_RESET_TOXIC_NAME,
-                toxicity=L3_START_RESET_TOXICITY,
-            )
-            if _verify_reset_toxic_active(fault_env, toxic_name=L3_START_RESET_TOXIC_NAME):
-                reset_toxic_proven = True
-            fault_env.mark_fault_injected(
-                f'L3-start reset_peer (toxicity={L3_START_RESET_TOXICITY}) during '
-                f'{TASK_COUNT}-task start-reply burst (attempt {inject_attempts})',
-            )
-            attempt_claim_link = await _prove_claim_link(
-                metrics_client,
-                bound_s=claim_link_bound_s,
-            )
-            if attempt_claim_link.result is ClaimLinkResult.UNPROVEN:
-                attempt_entries.append(
-                    ClaimLinkUnprovenAttempt(
-                        attempt=inject_attempts,
-                        wait_s=attempt_claim_link.wait_s,
-                        failed_passes=attempt_claim_link.failed_passes,
-                        scrape_failures=attempt_claim_link.scrape_failures,
-                    ),
-                )
-                continue
-            sent_results = await asyncio.gather(
-                *(
-                    send_task(fault_l3_start_probe, 
-                        run_id=run_id,
-                        label=f'l3_start_a{attempt_idx}_item_{i}',
-                        sleep_ms=L3_START_PROBE_SLEEP_MS,
-                    )
-                    for i in range(TASK_COUNT)
-                ),
-            )
-            for sent in sent_results:
-                assert is_ok(sent), sent
-                batch_uuids.append(sent.ok_value.task_id)
-            all_task_uuids.extend(batch_uuids)
+        all_task_uuids.extend(batch_uuids)
+        all_terminal_details.extend(await wait_tasks_detail(instance.app, batch_uuids, timeout_s=wait_bound_s))
+        resets.disarm()
+    lost_begin_answers = resets.lost_rows
 
-            burst_deadline = time.monotonic() + BURST_WINDOW_S
-            while time.monotonic() < burst_deadline:
-                cur_pids = set(
-                    list_app_backend_pids(
-                        fault_env.direct_db_url,
-                        application_name='fault_worker',
-                    ),
-                )
-                dropped_backend_pids.update(pre_pids - cur_pids)
-                await asyncio.sleep(BURST_POLL_S)
-            orphaned_at_window_end = await _count_orphaned_claimed(batch_uuids)
-        finally:
-            post_pids = set(
-                list_app_backend_pids(fault_env.direct_db_url, application_name='fault_worker'),
-            )
-            dropped_backend_pids.update(pre_pids - post_pids)
-            t_clear = time.monotonic()
-            fault_env.toxiproxy.clear_toxics('worker-pg')
-            if attempt_claim_link.result is ClaimLinkResult.UNPROVEN and (
-                attempt_idx + 1 < L3_START_INJECT_MAX_ATTEMPTS
-            ):
-                await asyncio.sleep(IDLE_POOL_SETTLE_S)
-
-        batch_terminal = await wait_tasks_detail(
-            instance.app,
-            batch_uuids,
-            timeout_s=wait_bound_s,
-        )
-        all_terminal_details.extend(batch_terminal)
-
-        lost_begin_answers = _lost_begin_answers(fault_env, run_id, all_terminal_details)
-        attempt_entries.append(
-            BurstAttempt(
-                attempt=inject_attempts,
-                wait_s=attempt_claim_link.wait_s,
-                failed_passes=attempt_claim_link.failed_passes,
-                scrape_failures=attempt_claim_link.scrape_failures,
-                orphaned_claimed_at_window_end=orphaned_at_window_end,
-                lost_begin_answers=lost_begin_answers,
-            ),
-        )
-        if lost_begin_answers:
-            break
-        if attempt_idx + 1 < L3_START_INJECT_MAX_ATTEMPTS:
-            await asyncio.sleep(IDLE_POOL_SETTLE_S)
-
-    t_done = time.monotonic()
     worker_state = fault_env.docker.inspect('worker')
 
     completed = 0
@@ -623,8 +450,8 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
             total_tasks=total_tasks,
             completed_tasks=completed,
             worker_running=worker_state.running,
-            reset_toxic_proven=reset_toxic_proven,
-            dropped_backend_count=len(dropped_backend_pids),
+            resets_asked=L3_START_BURSTS,
+            resets_done=resets.reset_count,
             lost_begin_answers=lost_begin_answers,
             multi_claim_completed_count=multi_claim_completed,
             extra_claims_on_completed_tasks=extra_claims_on_completed,
@@ -635,10 +462,7 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
     )
     record = RowRecord(
         row='L3-start',
-        fault=(
-            f'Downstream reset_peer (toxicity={L3_START_RESET_TOXICITY}) hitting '
-            'the replies to the begin of claimed tasks after commit'
-        ),
+        fault='A proxy resets the connection at the answer to a committed begin of claimed tasks',
         invariant=(
             'No task ends FAILED (ATTEMPT_LOST_WITH_WORKER) with zero body runs; every task '
             'runs its body once and completes in one attempt'
@@ -648,21 +472,21 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
         verdict=decision.verdict,
         calibrated=False,
         summary=(
-            f'{completed}/{total_tasks} COMPLETED in {round(t_done - t_clear, 2)}s after toxic '
-            f'clear (dropped_backends={len(dropped_backend_pids)}, '
+            f'{completed}/{total_tasks} COMPLETED (resets_at_a_begin={resets.reset_count}/{L3_START_BURSTS}, '
             f'lost_begin_answers={lost_begin_answers}, '
             f'multi_claim_completed={multi_claim_completed}, '
             f'extra_claims={extra_claims_on_completed}, '
             f'single_attempt={single_attempt_completed}/{total_tasks}, '
             f'unstarted_crashed={unstarted_crashed_count}, '
             f'double_body_runs={double_body_run_count}, '
-            f'attempts={inject_attempts}, worker_running={worker_state.running})'
+            f'worker_running={worker_state.running})'
         ),
         duration_s=round(time.monotonic() - started, 2),
         invariants_ok=True,
         fault_proof=decision.fault_proof,
         doc_limit_ref=decision.doc_limit_ref,
         metrics={
+            'verdict_reason': decision.reason,
             'task_count': total_tasks,
             'completed': completed,
             'single_attempt_completed': single_attempt_completed,
@@ -670,16 +494,12 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
             'extra_claims_on_completed': extra_claims_on_completed,
             'failed': len(failed_details),
             'failed_details': failed_details,
-            'inject_attempts': inject_attempts,
-            'claim_link_bound_s': round(claim_link_bound_s, 3),
-            'attempts_detail': [entry.as_metrics() for entry in attempt_entries],
-            'reset_toxic_proven': reset_toxic_proven,
-            'dropped_backend_count': len(dropped_backend_pids),
+            'resets_asked': L3_START_BURSTS,
+            'resets_done': resets.reset_count,
             'lost_begin_answers': lost_begin_answers,
             'begin_to_body_s': _begin_to_body_s(fault_env, run_id, all_terminal_details),
             'unstarted_crashed_count': unstarted_crashed_count,
             'double_body_run_count': double_body_run_count,
-            'drain_after_clear_s': round(t_done - t_clear, 2),
             'worker_running': worker_state.running,
             'worker_exit_code': worker_state.exit_code,
         },

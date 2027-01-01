@@ -37,6 +37,7 @@ use uuid::Uuid;
 
 use super::WakeUpBodyDecision;
 use perennial_core_model::core::reported_work::DispatchNumber;
+use perennial_core_model::thread_end::telling_its_end;
 
 /// The work of one seat thread for one run: it ends when the run's seat is
 /// free again.
@@ -125,7 +126,8 @@ impl SeatThreads {
         let queue = Arc::new(Mutex::new(queue));
         for index in 1..=seats.get() {
             let waiting = Arc::clone(&queue);
-            let started = starter(name, Box::new(move || serve_jobs(&waiting)));
+            let body = move || telling_its_end(move || serve_jobs(&waiting));
+            let started = starter(name, Box::new(body));
             if let Err(source) = started {
                 return Err(SeatThreadRefused {
                     index,
@@ -210,6 +212,8 @@ mod tests {
     use std::sync::Barrier;
     use std::time::Duration;
 
+    use perennial_core_model::thread_end::before_this_thread_ends;
+
     use super::*;
 
     fn seats(count: usize) -> NonZeroUsize {
@@ -239,6 +243,30 @@ mod tests {
                 .expect("a seat takes the job");
         }
         let _leader = meeting.wait();
+    }
+
+    /// A job of the host language can hold something for its thread between two jobs.
+    #[test]
+    fn a_seat_thread_runs_what_a_job_left_for_the_end_of_the_thread() {
+        static ENDS: AtomicUsize = AtomicUsize::new(0);
+        let mut thread = None;
+        let mut keeping = |_name: &str, work: SeatJob| {
+            thread = Some(thread::spawn(work));
+            Ok(())
+        };
+        let threads = SeatThreads::start_with(seats(1), "seat-test", &mut keeping).expect("starts");
+        threads
+            .run(Box::new(|| {
+                let left = before_this_thread_ends(|| {
+                    let _before = ENDS.fetch_add(1, Ordering::SeqCst);
+                });
+                assert_eq!(left, Ok(()));
+            }))
+            .expect("the seat takes the job");
+        drop(threads);
+        let thread = thread.expect("the starter ran");
+        thread.join().expect("the seat thread ends");
+        assert_eq!(ENDS.load(Ordering::SeqCst), 1);
     }
 
     /// A refused thread fails the boot and names which thread and why; the
