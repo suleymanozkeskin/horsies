@@ -102,6 +102,8 @@ mod ended_spans_tests;
 mod frame_writer_tests;
 #[cfg(test)]
 mod handler_tests;
+#[cfg(test)]
+mod host_panic_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod in_process;
 #[cfg(test)]

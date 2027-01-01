@@ -65,8 +65,14 @@ _child_host_started = False
 
 
 def child_host_started() -> bool:
-    """Whether the program of this child reached `app.serve()`: from then on the core host owns the socket to the worker."""
+    """Whether the thread of the core host of this child started: from then on the host owns the socket to the worker."""
     return _child_host_started
+
+
+def note_child_host_started() -> None:
+    """Called once by the child, as soon as the thread of its core host started."""
+    global _child_host_started
+    _child_host_started = True
 
 
 def current_child_start() -> ChildStart | None:
@@ -119,11 +125,9 @@ def the_one_serve_of_this_process() -> Generator[None, None, None]:
 
 
 def _serve_as_child_blocking(app: AsyncPerennial | Perennial, start: ChildStart) -> NoReturn:
-    from perennial.core.worker.child_main import end_child, run_child_with_app
+    from perennial.core.worker.child_main import serve_child_to_its_end
 
-    global _child_host_started
-    _child_host_started = True
-    end_child(run_child_with_app(start.socket_fd, start.worker_pid, app))
+    serve_child_to_its_end(start.socket_fd, start.worker_pid, app)
 
 
 async def enter_serve_async(app: AsyncPerennial, *, has_worker: bool) -> InvalidCall[ServeInvalid] | None:

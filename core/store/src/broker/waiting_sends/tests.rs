@@ -27,6 +27,7 @@ use crate::history::enqueue::{
     prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendDue, TaskSendItem,
 };
 use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
+use crate::test_support::registry_reads::{defaults_of, of_an_older_registry};
 use crate::test_support::route_doorbells::RouteDoorbells;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_db::db::{
@@ -119,16 +120,12 @@ type Answer = Result<OneStatementSend, SendOfOneItemError>;
 /// What a call hears when the server wrote no run of its send.
 const NOT_WRITTEN: OneStatementSend = OneStatementSend::NotWritten(NotWritten::AtTheServer);
 
-/// The send of `item` by a call of its own.
-async fn call(pools: &Arc<OpenPools>, item: &Arc<PreparedTaskSend>) -> Answer {
-    call_with(pools, item, None).await
-}
-
-/// The send of `item`, which was made with the remembered options `made_with`.
-async fn call_with(
+/// The send of `item` by a call of its own. `made_with` is what a read of the registry gave for
+/// its task.
+async fn call(
+    made_with: &TaskSendDefaults,
     pools: &Arc<OpenPools>,
     item: &Arc<PreparedTaskSend>,
-    made_with: Option<&TaskSendDefaults>,
 ) -> Answer {
     let send = SendOfOneItem {
         item,
@@ -142,16 +139,16 @@ async fn call_with(
 struct RefusedSend {
     rule: &'static str,
     item: Arc<PreparedTaskSend>,
-    made_with: Option<TaskSendDefaults>,
+    made_with: TaskSendDefaults,
 }
 
 /// One send for each rule that holds for a send alone. The client sees none of them before it
 /// asks the server.
-fn refused_sends(fx: &TaskSendFixture) -> [RefusedSend; 7] {
+fn refused_sends(fx: &TaskSendFixture) -> [RefusedSend; 5] {
     let refused = |rule, item| RefusedSend {
         rule,
         item,
-        made_with: None,
+        made_with: fx.plain_task.clone(),
     };
     let timed = |due, deadline| {
         let plain = TaskSendItem::new("plain_task", fx.period_14d_class, b"1".to_vec());
@@ -172,22 +169,7 @@ fn refused_sends(fx: &TaskSendFixture) -> [RefusedSend; 7] {
         duration: after_2255,
         scope,
     };
-    let of_an_old_deploy = TaskSendDefaults {
-        options_id: i32::MAX,
-        max_attempts: 1,
-        task_queue_priority: 50,
-        named_queues: std::collections::HashMap::new(),
-        retention_class_id: Some(fx.period_14d_class),
-    };
     [
-        refused(
-            "the task is not registered",
-            send_of(fx, "no_such_task", b"1"),
-        ),
-        refused(
-            "the task has a run limit",
-            send_of(fx, "capped_limited_task", b"1"),
-        ),
         refused(
             "the deadline has passed",
             timed(TaskSendDue::Immediate, Some(passed)),
@@ -202,18 +184,22 @@ fn refused_sends(fx: &TaskSendFixture) -> [RefusedSend; 7] {
         ),
         refused("the value is over the limit", plain_of(fx, 1_048_600)),
         RefusedSend {
-            rule: "the registry has other options",
+            rule: "the registry changed after the read",
             item: plain(fx),
-            made_with: Some(of_an_old_deploy),
+            made_with: of_an_older_registry(&fx.plain_task),
         },
     ]
 }
 
-/// `item` as a member of a group.
-fn member_of(pools: &OpenPools, item: &Arc<PreparedTaskSend>) -> GroupMember {
+/// `item` as a member of a group. `made_with` is what a read of the registry gave for its task.
+fn member_of(
+    made_with: &TaskSendDefaults,
+    pools: &OpenPools,
+    item: &Arc<PreparedTaskSend>,
+) -> GroupMember {
     let send = SendOfOneItem {
         item,
-        made_with: None,
+        made_with,
         lineage: None,
     };
     GroupMember::of(pools.main(), &send).expect("a plain send can go together")
@@ -233,14 +219,18 @@ fn runner_of_the_test(pools: &Arc<OpenPools>) -> Pin<Box<impl Future<Output = ()
     Box::pin(run_caught(Arc::clone(pools)))
 }
 
-/// Sends `items` at once while the test holds every connection of `pools`, and gives the
-/// connections back when all of them wait.
+/// Sends `items`, made with `made_with`, at once while the test holds every connection of
+/// `pools`, and gives the connections back when all of them wait.
 async fn sent_after_a_wait(
+    made_with: &TaskSendDefaults,
     pools: &Arc<OpenPools>,
     connections: u32,
     items: &[Arc<PreparedTaskSend>],
 ) -> Vec<Answer> {
-    let calls = items.iter().map(|item| call(pools, item)).collect();
+    let calls = items
+        .iter()
+        .map(|item| call(made_with, pools, item))
+        .collect();
     answered_after_a_wait(pools, connections, calls).await
 }
 
@@ -331,7 +321,9 @@ async fn sixty_four_sends_on_one_connection_take_three_send_statements() {
     let items: Vec<_> = (0..64).map(|_| plain(&fx)).collect();
     let statements = Statements::from_now(&pools);
 
-    let mut calls = Box::pin(join_all(items.iter().map(|item| call(&pools, item))));
+    let mut calls = Box::pin(join_all(
+        items.iter().map(|item| call(&fx.plain_task, &pools, item)),
+    ));
     starts(calls.as_mut()).await;
     let in_the_line = waiting(&pools);
     let answers = calls.await;
@@ -354,7 +346,7 @@ async fn a_send_that_finds_a_connection_goes_alone() {
     let items = [plain(&fx), plain(&fx)];
     let statements = Statements::from_now(&pools);
 
-    let answers = join_all(items.iter().map(|item| call(&pools, item))).await;
+    let answers = join_all(items.iter().map(|item| call(&fx.plain_task, &pools, item))).await;
 
     let runs: Vec<Uuid> = answers.iter().map(written).collect();
     assert_eq!(runs, ids_of(&items));
@@ -378,9 +370,9 @@ async fn a_group_leaves_out_a_send_that_a_rule_refuses_and_writes_the_others() {
         let good: Vec<_> = (0..31).map(|_| plain(&fx)).collect();
         let mut calls: Vec<_> = good
             .iter()
-            .map(|item| call_with(&pools, item, None))
+            .map(|item| call(&fx.plain_task, &pools, item))
             .collect();
-        calls.insert(2, call_with(&pools, &refused, made_with.as_ref()));
+        calls.insert(2, call(&made_with, &pools, &refused));
         let statements = Statements::from_now(&pools);
 
         let mut answers = answered_after_a_wait(&pools, 1, calls).await;
@@ -412,7 +404,7 @@ async fn a_batch_with_one_item_that_a_rule_refuses_writes_nothing() {
         items.insert(2, (*refused).clone());
         let request = OneStatementRequest {
             items: &items,
-            made_with: made_with.as_ref(),
+            made_with: &made_with,
             lineage: None,
             mode: SendMode::Fresh,
             form: StatementForm::ByCount,
@@ -437,12 +429,12 @@ async fn a_batch_with_one_item_that_a_rule_refuses_writes_nothing() {
 async fn a_send_that_a_group_leaves_out_asks_for_no_id_range() {
     let fx = TaskSendFixture::new().await;
     let pools = warm_pools(&fx, 1).await;
-    let of_another_class = |task| {
-        let item = TaskSendItem::new(task, fx.period_30d_class, b"1".to_vec());
+    let of_another_class = || {
+        let item = TaskSendItem::new("plain_task", fx.period_30d_class, b"1".to_vec());
         prepared(&item)
     };
     let drain = NoticeDrain::LeaveInOutbox;
-    let known = of_another_class("plain_task");
+    let known = of_another_class();
     let _knows_the_class = send_task(pools.main(), LOG, drain, &known, SendMode::Fresh)
         .await
         .expect("the transaction sends");
@@ -456,14 +448,19 @@ async fn a_send_that_a_group_leaves_out_asks_for_no_id_range() {
         .await
         .expect("close the ranges of the class");
     assert!(closed > 0, "the class has ranges");
-    let items = [plain(&fx), of_another_class("no_such_task")];
+    let (good, refused) = (plain(&fx), of_another_class());
+    let before_a_deploy = of_an_older_registry(&fx.plain_task);
+    let calls = vec![
+        call(&fx.plain_task, &pools, &good),
+        call(&before_a_deploy, &pools, &refused),
+    ];
     let statements = Statements::from_now(&pools);
 
-    let mut answers = sent_after_a_wait(&pools, 1, &items).await;
+    let mut answers = answered_after_a_wait(&pools, 1, calls).await;
 
     let of_the_refused = answers.remove(1).expect("the statement answers");
     assert_eq!(of_the_refused, NOT_WRITTEN);
-    assert_eq!(written(&answers[0]), items[0].task_run_id);
+    assert_eq!(written(&answers[0]), good.task_run_id);
     assert_eq!(statements.of(SEND_TOGETHER), 1);
     assert_eq!(
         statements.of(SEND_ALONE),
@@ -496,7 +493,7 @@ async fn each_send_of_a_group_that_writes_nothing_goes_alone() {
     let _first_copy = holder_of_the_call_lock(&fx, items[2].task_run_id).await;
     let statements = Statements::from_now(&pools);
 
-    let mut answers = sent_after_a_wait(&pools, 1, &items).await;
+    let mut answers = sent_after_a_wait(&fx.plain_task, &pools, 1, &items).await;
 
     let running = answers.remove(2).expect("the statement answers");
     assert_eq!(running, NOT_WRITTEN);
@@ -524,7 +521,9 @@ async fn a_send_that_goes_alone_after_its_group_waits_only_for_the_rest_of_its_t
     let statements = Statements::from_now(&pools);
     let held = hold(&pools, 1).await;
     let mut runner = runner_of_the_test(&pools);
-    let mut calls = Box::pin(join_all(items.iter().map(|item| call(&pools, item))));
+    let mut calls = Box::pin(join_all(
+        items.iter().map(|item| call(&fx.plain_task, &pools, item)),
+    ));
     let started = Instant::now();
     starts(calls.as_mut()).await;
     starts(runner.as_mut()).await;
@@ -569,7 +568,7 @@ async fn the_value_limit_holds_for_each_send_of_a_group_and_not_for_their_sum() 
     let items: Vec<_> = (0..3).map(|_| plain_of(&fx, 400_000)).collect();
     let statements = Statements::from_now(&pools);
 
-    let answers = sent_after_a_wait(&pools, 1, &items).await;
+    let answers = sent_after_a_wait(&fx.plain_task, &pools, 1, &items).await;
 
     let runs: Vec<Uuid> = answers.iter().map(written).collect();
     assert_eq!(runs, ids_of(&items));
@@ -586,7 +585,7 @@ async fn a_group_stays_within_its_bytes() {
     let items: Vec<_> = (0..8).map(|_| plain_of(&fx, 1_000_000)).collect();
     let statements = Statements::from_now(&pools);
 
-    let answers = sent_after_a_wait(&pools, 1, &items).await;
+    let answers = sent_after_a_wait(&fx.plain_task, &pools, 1, &items).await;
 
     let runs: Vec<Uuid> = answers.iter().map(written).collect();
     assert_eq!(runs, ids_of(&items));
@@ -603,8 +602,13 @@ async fn a_group_has_the_latest_deadline_of_its_sends() {
     let early = WorkDeadline::caller_work(Duration::from_secs(10));
     let late = WorkDeadline::caller_work(Duration::from_secs(20));
 
-    let _calls = [early, late, early]
-        .map(|deadline| line.join(member_of(&pools, &plain(&fx)), LOG, deadline));
+    let _calls = [early, late, early].map(|deadline| {
+        line.join(
+            member_of(&fx.plain_task, &pools, &plain(&fx)),
+            LOG,
+            deadline,
+        )
+    });
 
     let Taken::Last(NextSends::Together(group)) = line.take() else {
         panic!("three small sends go in one group");
@@ -626,7 +630,7 @@ async fn a_call_stops_at_its_own_deadline_and_its_group_goes_on() {
     let own = Duration::from_secs(3);
     let wait = |item, deadline| {
         let time = TimeOfACall::from_now(pools.main(), deadline);
-        wait_in_the_line(&pools, LOG, member_of(&pools, item), time)
+        wait_in_the_line(&pools, LOG, member_of(&fx.plain_task, &pools, item), time)
     };
     let mut first = Box::pin(wait(&items[0], WorkDeadline::caller_work(own)));
     let mut second = Box::pin(wait(&items[1], pools.main().caller_work_deadline()));
@@ -669,6 +673,7 @@ async fn a_group_rings_each_of_its_routes_once_and_owes_no_notice() {
         prepared(&item)
     };
     let shared = || send_of(&fx, "shared_task", b"1");
+    let of_the_shared_task = defaults_of(&fx.pool, "shared_task").await;
     let items = [
         plain(&fx),
         elsewhere(),
@@ -681,7 +686,14 @@ async fn a_group_rings_each_of_its_routes_once_and_owes_no_notice() {
     let mut doorbells = RouteDoorbells::listen(fx.pool.url()).await;
     let statements = Statements::from_now(&pools);
 
-    let answers = sent_after_a_wait(&pools, 1, &items).await;
+    let calls = items
+        .iter()
+        .map(|item| match item.task_name.as_str() {
+            "shared_task" => call(&of_the_shared_task, &pools, item),
+            _ => call(&fx.plain_task, &pools, item),
+        })
+        .collect();
+    let answers = answered_after_a_wait(&pools, 1, calls).await;
 
     let runs: Vec<Uuid> = answers.iter().map(written).collect();
     assert_eq!(runs, ids_of(&items));
@@ -716,7 +728,7 @@ async fn a_group_takes_one_round_trip_on_a_connection_that_sent_one_before() {
         let items: Vec<_> = (0..32).map(|_| plain(&fx)).collect();
         let before = pools.main().statements_sent();
 
-        let answers = sent_after_a_wait(&pools, 1, &items).await;
+        let answers = sent_after_a_wait(&fx.plain_task, &pools, 1, &items).await;
 
         assert_eq!(answers.iter().map(written).count(), 32);
         assert_eq!(pools.main().statements_sent() - before, expected);
@@ -732,7 +744,7 @@ async fn a_send_that_waits_with_no_other_goes_alone() {
     let items = [plain(&fx)];
     let statements = Statements::from_now(&pools);
 
-    let answers = sent_after_a_wait(&pools, 1, &items).await;
+    let answers = sent_after_a_wait(&fx.plain_task, &pools, 1, &items).await;
 
     assert_eq!(written(&answers[0]), items[0].task_run_id);
     assert_eq!(statements.of(SEND_ALONE), 1);
@@ -749,7 +761,7 @@ async fn a_send_that_waited_with_no_other_goes_before_a_checkout_that_waits_behi
     let item = plain(&fx);
     let held = hold(&pools, 1).await;
     let mut runner = runner_of_the_test(&pools);
-    let mut sending = Box::pin(call(&pools, &item));
+    let mut sending = Box::pin(call(&fx.plain_task, &pools, &item));
     starts(sending.as_mut()).await;
     starts(runner.as_mut()).await;
     let mut other_user = Box::pin(pools.main().checkout(CheckoutClass::Batch));
@@ -767,16 +779,17 @@ async fn a_send_that_waited_with_no_other_goes_before_a_checkout_that_waits_behi
     assert_eq!(written(&answer), item.task_run_id);
 }
 
-/// The server does not write the one send that waited: nobody registered its task. The call
-/// hears that after one statement, as alone, and the connection is free for what it does next.
+/// The server does not write the one send that waited: the registry changed after its read. The
+/// call hears that after one statement, as alone, and the connection is free for what it does
+/// next.
 #[tokio::test]
 async fn a_send_that_waited_alone_and_is_not_written_gives_its_connection_back() {
     let fx = TaskSendFixture::new().await;
     let pools = warm_pools(&fx, 1).await;
-    let items = [send_of(&fx, "no_such_task", b"1")];
+    let before_a_deploy = of_an_older_registry(&fx.plain_task);
     let statements = Statements::from_now(&pools);
 
-    let mut answers = sent_after_a_wait(&pools, 1, &items).await;
+    let mut answers = sent_after_a_wait(&before_a_deploy, &pools, 1, &[plain(&fx)]).await;
 
     assert_eq!(
         answers.remove(0).expect("the statement answers"),
@@ -796,7 +809,7 @@ async fn the_connection_of_a_call_that_goes_away_goes_back_to_the_pool() {
     let gone = plain(&fx);
     let held = hold(&pools, 1).await;
     let runner = runner_of_the_test(&pools);
-    let mut call_that_goes = Box::pin(call(&pools, &gone));
+    let mut call_that_goes = Box::pin(call(&fx.plain_task, &pools, &gone));
     starts(call_that_goes.as_mut()).await;
     drop(held);
     runner.await;
@@ -821,7 +834,7 @@ async fn a_call_that_goes_away_leaves_nothing_in_the_line() {
     let pools = warm_pools(&fx, 1).await;
     let item = plain(&fx);
     let _held = hold(&pools, 1).await;
-    let mut call_that_goes = Box::pin(call(&pools, &item));
+    let mut call_that_goes = Box::pin(call(&fx.plain_task, &pools, &item));
     starts(call_that_goes.as_mut()).await;
     assert_eq!((waiting(&pools), Arc::strong_count(&item)), (1, 2));
 
@@ -839,9 +852,11 @@ async fn a_call_that_goes_away_leaves_its_send_out_and_the_others_go_on() {
     let (gone, items) = (plain(&fx), [plain(&fx), plain(&fx)]);
     let statements = Statements::from_now(&pools);
     let held = hold(&pools, 1).await;
-    let mut first = Box::pin(call(&pools, &gone));
+    let mut first = Box::pin(call(&fx.plain_task, &pools, &gone));
     starts(first.as_mut()).await;
-    let mut others = Box::pin(join_all(items.iter().map(|item| call(&pools, item))));
+    let mut others = Box::pin(join_all(
+        items.iter().map(|item| call(&fx.plain_task, &pools, item)),
+    ));
     starts(others.as_mut()).await;
 
     drop(first);
@@ -863,7 +878,7 @@ async fn the_runner_ends_when_every_call_has_gone() {
     let pools = warm_pools(&fx, 1).await;
     let (gone, next) = (plain(&fx), plain(&fx));
     let held = hold(&pools, 1).await;
-    let mut call_that_goes = Box::pin(call(&pools, &gone));
+    let mut call_that_goes = Box::pin(call(&fx.plain_task, &pools, &gone));
     starts(call_that_goes.as_mut()).await;
 
     drop(call_that_goes);
@@ -872,7 +887,10 @@ async fn the_runner_ends_when_every_call_has_gone() {
 
     assert_eq!(waiting(&pools), 0);
     assert_eq!(stored(&fx, &[gone.task_run_id]).await, (0, 0));
-    assert_eq!(written(&call(&pools, &next).await), next.task_run_id);
+    assert_eq!(
+        written(&call(&fx.plain_task, &pools, &next).await),
+        next.task_run_id
+    );
 }
 
 /// Every call has gone while no connection comes. The runner still waits for one, and no send is
@@ -884,7 +902,7 @@ async fn a_close_finds_no_write_when_every_call_has_gone() {
     warm(&fx, &pools).await;
     let gone = plain(&fx);
     let _held = hold(&pools, 1).await;
-    let mut call_that_goes = Box::pin(call(&pools, &gone));
+    let mut call_that_goes = Box::pin(call(&fx.plain_task, &pools, &gone));
     starts(call_that_goes.as_mut()).await;
     drop(call_that_goes);
     until_the_runner_waits_for_a_connection(&pools).await;
@@ -903,7 +921,9 @@ async fn a_close_waits_for_a_group_whose_calls_have_gone() {
     let items = [(); 3].map(|()| plain_with_the_held_priority(&fx));
     let priority = HeldPriority::take(&fx).await;
     let held = hold(&pools, 1).await;
-    let mut calls = Box::pin(join_all(items.iter().map(|item| call(&pools, item))));
+    let mut calls = Box::pin(join_all(
+        items.iter().map(|item| call(&fx.plain_task, &pools, item)),
+    ));
     starts(calls.as_mut()).await;
     drop(held);
     let _the_statement_runs = priority.call_locks_of_the_waiting_statement().await;
@@ -952,7 +972,7 @@ async fn a_send_that_gets_no_connection_in_time_was_not_sent() {
     let items = [plain(&fx), plain(&fx)];
     let held = hold(&pools, 1).await;
 
-    let answers = join_all(items.iter().map(|item| call(&pools, item))).await;
+    let answers = join_all(items.iter().map(|item| call(&fx.plain_task, &pools, item))).await;
 
     drop(held);
     for answer in &answers {
@@ -982,7 +1002,7 @@ async fn a_lost_reply_tells_each_call_of_the_group_and_each_repeat_finds_its_own
     // The end of the reply of a statement that gave three rows.
     proxy.arm(WireFaultRule::ResetOnNextReplyContaining(b"SELECT 3\0"));
 
-    let answers = sent_after_a_wait(&pools, 1, &items).await;
+    let answers = sent_after_a_wait(&fx.plain_task, &pools, 1, &items).await;
 
     for answer in &answers {
         assert!(
@@ -1031,7 +1051,9 @@ async fn a_group_that_panics_tells_each_of_its_calls_that_its_send_may_be_writte
     let _installed = log.set_default();
     let held = hold(&pools, 1).await;
     let runner = runner_of_the_test(&pools);
-    let mut calls = Box::pin(join_all(items.iter().map(|item| call(&pools, item))));
+    let mut calls = Box::pin(join_all(
+        items.iter().map(|item| call(&fx.plain_task, &pools, item)),
+    ));
     starts(calls.as_mut()).await;
     pools.waiting_sends().make_the_next_group_panic();
 
@@ -1052,7 +1074,10 @@ async fn a_group_that_panics_tells_each_of_its_calls_that_its_send_may_be_writte
     assert_eq!(panics.count(), 1, "{logged:?}");
     assert_each_repeat_finds_its_own_run(&fx, &items).await;
     let next = plain(&fx);
-    assert_eq!(written(&call(&pools, &next).await), next.task_run_id);
+    assert_eq!(
+        written(&call(&fx.plain_task, &pools, &next).await),
+        next.task_run_id
+    );
 }
 
 /// The last group of a runner is still in the server when new sends come, so they have a runner
@@ -1067,11 +1092,13 @@ async fn a_panic_of_a_group_does_not_touch_the_sends_that_wait_after_it() {
     let held = HeldPriority::take(&fx).await;
     let statements = Statements::from_now(&pools);
     let sending = tokio::spawn({
-        let (pools, first) = (Arc::clone(&pools), first.clone());
-        async move { sent_after_a_wait(&pools, 1, &first).await }
+        let (read, pools, first) = (fx.plain_task.clone(), Arc::clone(&pools), first.clone());
+        async move { sent_after_a_wait(&read, &pools, 1, &first).await }
     });
     let _call_locks = held.call_locks_of_the_waiting_statement().await;
-    let mut calls = Box::pin(join_all(after.iter().map(|item| call(&pools, item))));
+    let mut calls = Box::pin(join_all(
+        after.iter().map(|item| call(&fx.plain_task, &pools, item)),
+    ));
     starts(calls.as_mut()).await;
     assert_eq!(waiting(&pools), 3, "the first group is out of the line");
     pools.waiting_sends().make_the_next_group_panic();
@@ -1177,8 +1204,8 @@ async fn a_repeat_of_each_send_of_a_running_group_hears_that_the_first_copy_runs
     let items = [(); 3].map(|()| plain_with_the_held_priority(&fx));
     let held = HeldPriority::take(&fx).await;
     let sending = tokio::spawn({
-        let (pools, items) = (Arc::clone(&pools), items.clone());
-        async move { sent_after_a_wait(&pools, 1, &items).await }
+        let (read, pools, items) = (fx.plain_task.clone(), Arc::clone(&pools), items.clone());
+        async move { sent_after_a_wait(&read, &pools, 1, &items).await }
     });
 
     let call_locks = held.call_locks_of_the_waiting_statement().await;
@@ -1207,11 +1234,11 @@ async fn a_batch_takes_one_call_lock_and_owes_its_notice() {
     let items = [(); 3].map(|()| (*plain_with_the_held_priority(&fx)).clone());
     let held = HeldPriority::take(&fx).await;
     let sending = tokio::spawn({
-        let pools = Arc::clone(&pools);
+        let (read, pools) = (fx.plain_task.clone(), Arc::clone(&pools));
         async move {
             let request = OneStatementRequest {
                 items: &items,
-                made_with: None,
+                made_with: &read,
                 lineage: None,
                 mode: SendMode::Fresh,
                 form: StatementForm::ByCount,
@@ -1269,7 +1296,7 @@ async fn a_pool_for_a_transaction_pooler_makes_no_groups() {
     let item = plain(&fx);
     let send = SendOfOneItem {
         item: &item,
-        made_with: None,
+        made_with: &fx.plain_task,
         lineage: None,
     };
     let mut held = Vec::new();
@@ -1299,7 +1326,7 @@ async fn a_keyed_send_waits_alone() {
     let item = prepared(&keyed);
     let send = SendOfOneItem {
         item: &item,
-        made_with: None,
+        made_with: &fx.plain_task,
         lineage: None,
     };
     let _held = hold(&pools, 1).await;

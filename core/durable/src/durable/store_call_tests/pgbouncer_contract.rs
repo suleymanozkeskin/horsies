@@ -28,6 +28,7 @@ use perennial_core_store::history::enqueue::{
     prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
 };
 use perennial_core_store::test_support::owed_notices::send_every_owed_notice;
+use perennial_core_store::test_support::registry_reads::defaults_of;
 use perennial_core_store::test_support::route_doorbells::RouteDoorbells;
 use perennial_core_store::test_support::sql;
 use perennial_core_store::test_support::sql::{TestPool, TestPoolOptions};
@@ -61,9 +62,10 @@ fn forever_class() -> RetentionClassDeclaration {
 }
 
 /// One send of [`PROBE_TASK`] with the statement for one item on the main pool of
-/// `connection`.
+/// `connection`, with what the registry of `direct` gives.
 async fn send_probe_with_one_statement(
     connection: &ProcessConnection,
+    direct: &TestPool,
     retention_class: i16,
 ) -> uuid::Uuid {
     let item = TaskSendItem::new(PROBE_TASK, retention_class, b"{}".to_vec());
@@ -72,9 +74,10 @@ async fn send_probe_with_one_statement(
         &PrepareSendConfig::default(),
     )
     .expect("prepare the send");
+    let read = defaults_of(direct, PROBE_TASK).await;
     let request = OneStatementRequest {
         items: &batch.items,
-        made_with: None,
+        made_with: &read,
         lineage: None,
         mode: SendMode::Fresh,
         form: StatementForm::ByCount,
@@ -141,7 +144,8 @@ async fn a_send_of_one_item_through_the_transaction_pool_owes_its_notice() {
 
     let mut task_run_ids = Vec::with_capacity(REPEATED_SENDS);
     for _ in 0..REPEATED_SENDS {
-        task_run_ids.push(send_probe_with_one_statement(&connection, retention_class).await);
+        task_run_ids
+            .push(send_probe_with_one_statement(&connection, &direct, retention_class).await);
     }
 
     let sent = open.main().sent_by_name().since(&sent_before);

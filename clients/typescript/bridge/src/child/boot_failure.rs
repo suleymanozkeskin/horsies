@@ -11,7 +11,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use napi_derive::napi;
-use perennial_core::frame_protocol::{ReportedBootCause, ShortageErrno, BOOT_FAILED_EXIT_CODE};
+use perennial_core::frame_protocol::{
+    DefectExit, ReportedBootCause, ShortageErrno, BOOT_FAILED_EXIT_CODE,
+};
 use perennial_core::host::report_boot_failure_on;
 
 use crate::call::guard::sync_call;
@@ -31,6 +33,26 @@ pub(super) fn note_host_started() {
 pub fn child_host_started() -> Envelope<bool> {
     sync_call("child_host_started", || {
         Envelope::Value(HOST_STARTED.load(Ordering::Acquire))
+    })
+}
+
+/// The codes with which the package ends a child itself, by the table of the core.
+#[napi(object, object_from_js = false)]
+pub struct NativeChildExitCodes {
+    /// A child that cannot serve: its boot failed.
+    pub boot_failed: i32,
+    /// A defect of Perennial beside the child host: whether a body of a run began in this child decides the code.
+    pub host_defect: i32,
+}
+
+/// The codes of a child that ends now. Pure read.
+#[napi(ts_return_type = "NativeEnvelope<NativeChildExitCodes>")]
+pub fn child_exit_codes() -> Envelope<NativeChildExitCodes> {
+    sync_call("child_exit_codes", || {
+        Envelope::Value(NativeChildExitCodes {
+            boot_failed: BOOT_FAILED_EXIT_CODE,
+            host_defect: DefectExit::CoreStopped.exit_code_here(),
+        })
     })
 }
 

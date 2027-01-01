@@ -1,6 +1,7 @@
-//! The plan of a send of one item with no key: its nodes are counted, and it has no step for a
-//! key. The server starts and ends every node of a plan at each run of the statement, also a
-//! node that finds no row, so a step that the usual send does not need costs each send.
+//! The plan of a send of one item with no key and the priority of its queue: its nodes are
+//! counted. It has no step for a key, and it reads no row of its task, queue or route. The server
+//! starts and ends every node of a plan at each run of the statement, also a node that finds no
+//! row, so a step that the usual send does not need costs each send.
 
 use std::collections::BTreeSet;
 
@@ -8,10 +9,9 @@ use serde_json::Value;
 
 use super::SEND_ONE_ITEM;
 use crate::broker::round_trip_ceilings::SEND_ONE_ITEM_PLAN_NODES;
-use crate::history::enqueue::TaskSendItem;
 use crate::history::identity::uuid7::mint_task_id;
-use crate::test_support::round_trip_ceilings::send_item;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_db::db::send_defaults_cache::RegisteredTarget;
 use perennial_core_db::db::KEPT_SESSION_SETUP_SQL;
 use perennial_core_model::core::defaults::LOCK_NS_CALL;
 
@@ -32,14 +32,25 @@ fn tables_of(nodes: &[&Value]) -> BTreeSet<String> {
         .collect()
 }
 
-/// The values of a send of one `plain_task` with the retention class `class` and the priority
-/// `priority`, as the arguments of an `EXECUTE`.
-fn values(class: i16, priority: i16) -> String {
+/// The values of a send of one `plain_task` with the priority of its queue, as the arguments of
+/// an `EXECUTE`.
+fn values(fx: &TaskSendFixture) -> String {
     let id = mint_task_id().expect("a task run id");
+    let (class, priority) = (fx.period_14d_class, fx.plain_task.own_queue.priority);
+    let RegisteredTarget {
+        registry,
+        task_name_id,
+        options_id,
+        route_id,
+    } = fx
+        .plain_task
+        .target("plain_task", None)
+        .expect("a route on its queue");
+    let registry = registry.stored();
     format!(
         "'{id}', gen_random_uuid(), NULL, now(), NULL, 0, NULL, NULL, NULL, {priority}, 1, {class}, \
-         '{{}}', NULL, true, 'plain_task', NULL, NULL, NULL, NULL, NULL, 0, 2, {LOCK_NS_CALL}, \
-         false, 'perennial_route_', 'send', now() + interval '1 year'"
+         '{{}}', NULL, true, {task_name_id}, {options_id}, {route_id}, '{registry}', NULL, 0, 2, \
+         {LOCK_NS_CALL}, false, 'perennial_route_', 'send', now() + interval '1 year'"
     )
 }
 
@@ -75,13 +86,11 @@ async fn plan_of_a_send(client: &tokio_postgres::Client, values: &str) -> Value 
 }
 
 #[tokio::test]
-async fn a_send_of_one_item_with_no_key_has_no_step_for_a_key_and_a_counted_plan() {
+async fn a_send_of_one_item_reads_no_row_of_its_task_and_has_a_counted_plan() {
     let fx = TaskSendFixture::new().await;
-    let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
-    let _writes_the_route_priority = send_item(&fx, &item).await;
     let client = crate::test_support::connect(fx.pool.url()).await;
 
-    let plan = plan_of_a_send(&client, &values(fx.period_14d_class, item.priority)).await;
+    let plan = plan_of_a_send(&client, &values(&fx)).await;
 
     let nodes = nodes_of(&plan);
     assert_eq!(
@@ -91,13 +100,9 @@ async fn a_send_of_one_item_with_no_key_has_no_step_for_a_key_and_a_counted_plan
     );
     let expected = [
         "perennial_attempt_queue",
-        "perennial_claim_routes",
         "perennial_cluster_settings",
         "perennial_feed_pending",
         "perennial_partition_ranges",
-        "perennial_queues",
-        "perennial_route_priorities",
-        "perennial_task_names",
         "perennial_task_runs",
     ];
     assert_eq!(tables_of(&nodes), expected.map(str::to_owned).into());

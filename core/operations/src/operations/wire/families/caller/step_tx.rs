@@ -53,9 +53,9 @@ use crate::operations::wire::families::sends::requests::{
     StartWorkflowRequest,
 };
 use crate::operations::wire::families::sends::resolve::{
-    definition_of_read, max_attempts_of_options, mint_failure, task_default_retention_class_id,
-    IdSource, FIRST_WORKFLOW_CLASS, FOREVER_CLASS, PERIOD_CLASS, QUEUE_PRIORITY, TASK_DEFAULTS,
-    WORKFLOW_DEFAULT_RETENTION,
+    defaults_of_row, definition_of_read, mint_failure, task_default_retention_class_id,
+    task_not_registered, IdSource, FIRST_WORKFLOW_CLASS, FOREVER_CLASS, PERIOD_CLASS,
+    TASK_DEFAULTS, WORKFLOW_DEFAULT_RETENTION,
 };
 use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::operation::BuildFailure;
@@ -357,6 +357,8 @@ async fn resolve_workflow_retention_classes_in(
     Ok(ids)
 }
 
+/// As [`task_send_defaults`](super::super::sends::resolve::task_send_defaults), on the open
+/// transaction of the step. The pool remembers nothing of it.
 async fn task_send_defaults_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -366,55 +368,16 @@ async fn task_send_defaults_in(
     queues: &[&str],
 ) -> Result<TaskSendDefaults, Failure> {
     let site = build_site(call);
-    let task_text = task_name.to_owned();
-    let bound = TASK_DEFAULTS.bind().value(&task_text).finish();
+    let bound = TASK_DEFAULTS
+        .bind()
+        .value(&task_name)
+        .value(&queues)
+        .finish();
     let rows = query_in(tx, log, &bound, deadline)
         .await
         .map_err(|error| error.failure(&site))?;
-    let row = first_row(rows).ok_or_else(|| {
-        crate::operations::wire::families::sends::resolve::task_not_registered(task_name)
-    })?;
-    let queue_priority: Option<i16> =
-        column(&row, &TASK_DEFAULTS, "queue_priority").map_err(|error| error.failure(&site))?;
-    let task_queue_priority = queue_priority.ok_or_else(|| {
-        Failure::refused(
-            RefusalKind::Deploy(DeployCode::TaskNotQueued),
-            &format!("task {task_name} is not a queued task"),
-        )
-    })?;
-    let options: Vec<u8> =
-        column(&row, &TASK_DEFAULTS, "task_options").map_err(|error| error.failure(&site))?;
-    let retention_class_id: Option<i16> =
-        column(&row, &TASK_DEFAULTS, "retention_class_id").map_err(|error| error.failure(&site))?;
-    let max_attempts = max_attempts_of_options(&options)?;
-    let mut named_queues = HashMap::new();
-    for queue in queues {
-        if named_queues.contains_key(*queue) {
-            continue;
-        }
-        let queue_text = (*queue).to_owned();
-        let bound = QUEUE_PRIORITY.bind().value(&queue_text).finish();
-        let rows = query_in(tx, log, &bound, deadline)
-            .await
-            .map_err(|error| error.failure(&site))?;
-        let row = first_row(rows).ok_or_else(|| {
-            Failure::refused(
-                RefusalKind::Deploy(DeployCode::QueueNotRegistered),
-                &format!("queue {queue} is not registered"),
-            )
-        })?;
-        let priority: i16 =
-            column(&row, &QUEUE_PRIORITY, "priority").map_err(|error| error.failure(&site))?;
-        let _earlier: Option<i16> = named_queues.insert((*queue).to_owned(), priority);
-    }
-    Ok(TaskSendDefaults {
-        options_id: column(&row, &TASK_DEFAULTS, "options_id")
-            .map_err(|error| error.failure(&site))?,
-        max_attempts,
-        task_queue_priority,
-        named_queues,
-        retention_class_id,
-    })
+    let row = first_row(rows).ok_or_else(|| task_not_registered(task_name))?;
+    defaults_of_row(&row, (task_name, queues), &site)
 }
 
 async fn workflow_location_in(
@@ -525,7 +488,8 @@ pub(crate) async fn run_send(
         class,
         run,
     );
-    let prepared = SendTask::prepare(&item, &send_config(codec, step.stored_value_limit))?;
+    let config = send_config(codec, step.stored_value_limit);
+    let prepared = SendTask::prepare_read(&item, &config, defaults)?;
     let op = SendTaskInCaller::new(prepared, record_name).with_origin(origin);
     let target = op.target();
     settle_step::<SendTaskInCaller>(target, op.apply_in_tx(tx, log, deadline).await)

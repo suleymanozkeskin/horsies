@@ -288,6 +288,7 @@ Declare a `Patch('name')` in `patches=(...)` for a small change of an existing b
 A replay that finds a different step than the record quarantines the run (see `monitoring.md`). A run input or a recorded value that does not decode into the type of this build quarantines it with `RECORD_UNREADABLE`.
 `app.ops.replay_test(max_runs=...)` finds such runs before a deploy, and `perennial check --live` reports a changed output type of a task, a step or a workflow version (`STORED_OUTCOME_TYPE_CHANGED`).
 `app.move_to_version(run, version=2, reason=...)` moves an open run to another version. The next wake-up replays on that version. A quarantined run has no wake-up until you unblock it, so move it first and then unblock it.
+A move to a version that no worker registered gives `NotApplied(DeployError)` with `WORKFLOW_VERSION_NOT_REGISTERED`, also from `ctx.move_to_version`. A later call works after a worker registered it.
 
 ### End hooks
 

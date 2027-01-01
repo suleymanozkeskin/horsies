@@ -65,6 +65,9 @@ use perennial_core_store::history::enqueue::{
 };
 use perennial_core_store::history::identity::uuid7::mint_task_id_at;
 use perennial_core_store::test_support::registries::empty_request;
+use perennial_core_store::test_support::registry_reads::{
+    end_the_deploy, END_OF_A_REGISTRATION_SQL,
+};
 use perennial_core_store::test_support::sql;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_store::test_support::LogCapture;
@@ -135,6 +138,7 @@ async fn deploy_the_class(fixture: &TaskSendFixture, class: i16) {
     .await
     .expect("the deploy of the class");
     assert_eq!(changed.rows_affected(), 1, "the deploy changed the task");
+    end_the_deploy(&fixture.pool).await;
 }
 
 /// The answer of `reply`, or a panic that names the defect that the call met.
@@ -332,6 +336,7 @@ async fn deploy_the_class_with_the_next_run(fixture: &TaskSendFixture, class: i1
          BEGIN \
              UPDATE perennial.perennial_task_names SET retention_class_id = {class} \
              WHERE name = 'plain_task'; \
+             {END_OF_A_REGISTRATION_SQL}; \
              RETURN NULL; \
          END $$"
     );
@@ -616,6 +621,7 @@ async fn deploy_another_priority(fixture: &TaskSendFixture) {
         .await
         .expect("the deploy of the priority");
     assert!(deployed.rows_affected() >= 1, "the deploy changed a queue");
+    end_the_deploy(&fixture.pool).await;
 }
 
 /// The first try of a send that was made with remembered options loses its reply before it

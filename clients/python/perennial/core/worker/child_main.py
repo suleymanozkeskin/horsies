@@ -35,6 +35,7 @@ from perennial.core.exception_text import exception_message
 from perennial.core.settings import forget_app_locator
 from perennial.core.worker import AppRefused, LoadedObject, NoCreateResult, app_of, load_app_object
 from perennial.core.worker.arguments import BadArguments, parse_process_arguments
+from perennial.core.worker.child_entry import child_host_started, note_child_host_started
 from perennial.core.worker.child_loop import LoopOfTheChild, set_executor_and_task_factory
 
 if TYPE_CHECKING:
@@ -91,16 +92,16 @@ def extract_app_parts(app_obj: object) -> AppParts:
     )
 
 
-type RepeatingBootCause = Literal['APP_LOAD_FAILED', 'TASK_LOOP_CREATE_FAILED']
-"""The core boot failure causes that the next boot of the same code meets again: the app, or the program of the worker,
-raised before it could serve; the event loop of the bodies could not be created."""
+type BootFailureCause = Literal['APP_LOAD_FAILED', 'TASK_LOOP_CREATE_FAILED', 'THREAD_START_REFUSED']
+"""The core causes of a failed boot that an error does not name by itself: the app, or the program of the worker, raised
+before it could serve; the event loop of the bodies could not be created; the system gave no thread for the core host."""
 
 
 def _boot_failure_cause(
-    error: BaseException, repeating: RepeatingBootCause = 'TASK_LOOP_CREATE_FAILED'
+    error: BaseException, otherwise: BootFailureCause = 'TASK_LOOP_CREATE_FAILED'
 ) -> tuple[str, str | None]:
     """The core boot failure cause of an error before the child host starts: a resource shortage for EMFILE,
-    ENFILE, ENOMEM or EAGAIN, which can clear, else `repeating`."""
+    ENFILE, ENOMEM or EAGAIN, which can clear, else `otherwise`."""
     if isinstance(error, OSError) and error.errno is not None:
         shortage = {
             errno.EMFILE: 'EMFILE',
@@ -110,7 +111,7 @@ def _boot_failure_cause(
         }.get(error.errno)
         if shortage is not None:
             return ('RESOURCE_SHORTAGE', shortage)
-    return (repeating, None)
+    return (otherwise, None)
 
 
 @final
@@ -138,10 +139,10 @@ def _write_frame(socket_fd: int, frame: bytes) -> OSError | ShortWrite | None:
     return None
 
 
-def report_boot_failure(socket_fd: int, error: BaseException, repeating: RepeatingBootCause) -> NoReturn:
+def report_boot_failure(socket_fd: int, error: BaseException, otherwise: BootFailureCause) -> NoReturn:
     """Tell the worker why this child cannot serve, then end the child with the boot failed exit code: write the core's
     `boot_failed` frame of `error` on `socket_fd`. Call it only before the child host starts, which owns the socket."""
-    cause, shortage = _boot_failure_cause(error, repeating)
+    cause, shortage = _boot_failure_cause(error, otherwise)
     # A path in the text of an import error can hold bytes that are no UTF-8 (lone surrogates): the frame escapes them.
     detail = exception_message(error).encode('utf-8', 'backslashreplace').decode('utf-8')
     # The worker writes the name of the error before its text.
@@ -216,10 +217,13 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: object) -> int:
                 core_client,
             )
             result_box[0] = exit_code
-        except BaseException as error:
+        except Exception as error:  # the bridge refused the app before the core host took the socket
+            sys.stderr.write(f'perennial child: the core host did not start: {type(error).__name__}: {error}\n')
+            report_boot_failure(socket_fd, error, 'APP_LOAD_FAILED')
+        except BaseException as error:  # a panic of the bridge: the core host gives an exit for a panic of its own
             sys.stderr.write(f'perennial child: the core host failed: {type(error).__name__}: {error}\n')
             sys.stderr.flush()
-            result_box[0] = _core.protocol_numbers().boot_failed_exit_code
+            result_box[0] = _core.host_defect_exit_code()
         finally:
             done_event.set()
             try:
@@ -245,7 +249,11 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: object) -> int:
         except (ValueError, RuntimeError):
             pass
         worker_thread = threading.Thread(target=_serve_thread, name='perennial-child-host', daemon=True)
-        worker_thread.start()
+        try:
+            worker_thread.start()
+        except RuntimeError as error:  # the system gives no thread
+            report_boot_failure(socket_fd, error, 'THREAD_START_REFUSED')
+        note_child_host_started()
     finally:
         try:
             threading.stack_size(prev_stack)
@@ -269,6 +277,21 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: object) -> int:
         except Exception:  # noqa: S110 -- the reason is on the kein-slop suppression line above
             pass
     return result_box[0]
+
+
+# SAFETY: a program can call `serve` on any object that it exports; `extract_app_parts` reads the app of it, and refuses another object.
+def serve_child_to_its_end(socket_fd: int, worker_pid: int, app_obj: object) -> NoReturn:
+    """Serves the app in this child and ends the process with the code of the core host. An error before the core host
+    starts is a failed boot, and the worker gets its cause. An error beside the running host is a defect of Perennial."""
+    try:
+        exit_code = run_child_with_app(socket_fd, worker_pid, app_obj)
+    except BaseException as error:
+        if not child_host_started():
+            sys.stderr.write(f'perennial child: cannot serve the app: {type(error).__name__}: {error}\n')
+            report_boot_failure(socket_fd, error, 'APP_LOAD_FAILED')
+        sys.stderr.write(f'perennial child: a defect beside the core host: {type(error).__name__}: {error}\n')
+        exit_code = _core.host_defect_exit_code()
+    end_child(exit_code)
 
 
 def _flush_output() -> None:
@@ -349,7 +372,7 @@ def main(argv: list[str] | None = None) -> None:
         _report_app_not_loaded(socket_fd, app_locator, exc)
     if isinstance(loaded, AppFunctionFailed):
         _report_app_not_loaded(socket_fd, app_locator, loaded)
-    end_child(run_child_with_app(socket_fd, worker_pid, loaded.value))
+    serve_child_to_its_end(socket_fd, worker_pid, loaded.value)
 
 
 if __name__ == '__main__':

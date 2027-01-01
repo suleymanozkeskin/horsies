@@ -65,10 +65,17 @@ pub const SEND_ONE_ITEM_STATEMENT: &str = SEND_OF_ONE_ITEM_STATEMENTS[0];
 /// The statement of a send of one item with a key, by its name.
 pub const SEND_ONE_KEYED_ITEM_STATEMENT: &str = "enqueue_send_one_keyed_item";
 
-/// The nodes in the plan of the send of one item with no key, on PostgreSQL 18. The server
-/// starts and ends each node at each send, also one that finds no row, so a new node needs
-/// a promise.
-pub const SEND_ONE_ITEM_PLAN_NODES: usize = 25;
+/// The statement of a send of one item with no key whose route is not known to have its
+/// priority, by its name: the call names the priority or the queue. It looks for the row of the
+/// route and the priority, which the statement of the usual send ([`SEND_ONE_ITEM_STATEMENT`])
+/// does not.
+pub const SEND_ONE_ITEM_WITH_ITS_PRIORITY_STATEMENT: &str =
+    "enqueue_send_one_item_with_its_priority";
+
+/// The nodes in the plan of the send of one item with no key and the priority of its queue, on
+/// PostgreSQL 18. The server starts and ends each node at each send, also one that finds no row,
+/// so a new node needs a promise.
+pub const SEND_ONE_ITEM_PLAN_NODES: usize = 17;
 
 /// The statement that rings the doorbell of the route of a send of one item, by its name.
 /// On a pool that keeps its sessions it goes to the server with each statement of a send
@@ -83,6 +90,13 @@ pub(crate) const TASK_DEFAULTS_READ: &str = "wire_task_send_defaults";
 /// and nothing else.
 pub const SEND_OF_A_WARM_CLIENT: [(&str, RoundTrips); 2] =
     [(SEND_ONE_ITEM_STATEMENT, 1), (RING_DOORBELL_STATEMENT, 1)];
+
+/// As [`SEND_OF_A_WARM_CLIENT`], for a send that names another priority than the one of its
+/// queue, when an earlier send gave the route that priority.
+pub const SEND_WITH_ITS_PRIORITY: [(&str, RoundTrips); 2] = [
+    (SEND_ONE_ITEM_WITH_ITS_PRIORITY_STATEMENT, 1),
+    (RING_DOORBELL_STATEMENT, 1),
+];
 
 /// The statements of the first send of one item by a new client process, each with its count:
 /// the read of the options of the task, and then those of each later send
@@ -115,11 +129,11 @@ pub const SEND_OF_AN_ATTEMPT: [(&str, RoundTrips); 2] = [
     (SEND_ONE_ITEM_BY_FUNCTION_STATEMENT, 1),
 ];
 
-/// The statements of the first send of a client after a deploy changed an option that
+/// The statements of the first send of a client after a deploy changed the registry that
 /// its pool remembers, each with its count. The two statements of the send go twice: the
-/// first send compares the remembered options and writes nothing, and the second one
+/// first send compares the digest of the registry and writes nothing, and the second one
 /// writes the send that the call builds again. The read of the defaults goes twice: the
-/// first one shows that the registry gives other options, and the second one is the read
+/// first one shows that the registry has another digest, and the second one is the read
 /// of the new build. No statement of a transaction goes. The sends after it are
 /// [`SEND_OF_A_WARM_CLIENT`] again.
 pub const SEND_AFTER_A_DEPLOY: [(&str, RoundTrips); 3] = [
@@ -162,10 +176,10 @@ pub const SEND_WHOSE_KEY_EXISTS: [(&str, RoundTrips); 14] = [
 ///
 /// The two statements of the send go once: the send reads the row of the route and the
 /// priority, finds none and writes nothing. The read of the defaults of the task shows that
-/// the registry still gives the options, so the same send goes on to the transaction, which
-/// writes that row with the send. The sends after it are [`SEND_OF_A_WARM_CLIENT`] again.
+/// the registry still has its digest, so the same send goes on to the transaction, which
+/// writes that row with the send. The sends after it are [`SEND_WITH_ITS_PRIORITY`].
 pub const FIRST_SEND_OF_A_ROUTE_PRIORITY: [(&str, RoundTrips); 14] = [
-    (SEND_ONE_ITEM_STATEMENT, 1),
+    (SEND_ONE_ITEM_WITH_ITS_PRIORITY_STATEMENT, 1),
     (RING_DOORBELL_STATEMENT, 1),
     (TASK_DEFAULTS_READ, 1),
     ("begin", 1),

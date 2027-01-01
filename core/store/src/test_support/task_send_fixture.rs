@@ -14,8 +14,10 @@ use crate::broker::registries::{
     TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
 use crate::history::commands::CoverageOptions;
+use crate::test_support::registry_reads::defaults_of;
 use crate::test_support::sql::{self, TestPool};
 use crate::test_support::{PreparedDatabase, WORKERS_START_NOW_SQL};
+use perennial_core_db::db::send_defaults_cache::TaskSendDefaults;
 use perennial_core_db::db::CorePool;
 use perennial_core_model::core::declarations::{
     ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
@@ -34,6 +36,8 @@ pub struct TaskSendFixture {
     pub period_14d_class: i16,
     pub period_30d_class: i16,
     pub forever_class: i16,
+    /// What the registry gives the sends of `plain_task`, read when the fixture was made.
+    pub plain_task: TaskSendDefaults,
 }
 
 /// The database of the fixture, prepared once per process: the test clock, the
@@ -282,6 +286,7 @@ impl TaskSendFixture {
         let period_30d_class =
             ids.retention_classes[&task_retention(RetentionKind::Period { days: 30 })];
         let forever_class = ids.retention_classes[&task_retention(RetentionKind::Forever)];
+        let plain_task = defaults_of(&pool, "plain_task").await;
 
         Self {
             pool,
@@ -290,6 +295,7 @@ impl TaskSendFixture {
             period_14d_class,
             period_30d_class,
             forever_class,
+            plain_task,
         }
     }
 

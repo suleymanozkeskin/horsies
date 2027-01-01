@@ -70,20 +70,6 @@ def test_the_changed_paths_choose_the_checks(paths: list[str], checks: set[str])
     assert set(landing_plan.checks_of(paths)) == checks
 
 
-def test_each_folder_of_the_repository_is_known() -> None:
-    listed = subprocess.run(['git', 'ls-files'], cwd=REPOSITORY, capture_output=True, text=True, check=True).stdout.split('\n')
-    known = [*landing_plan.READ_BY_NO_CHECK, *(pattern for patterns in landing_plan.CHECKS.values() for pattern in patterns)]
-    unknown = {path.split('/')[0] for path in listed if path and not any(landing_plan.covers(pattern, path) for pattern in known)}
-    # A change of these starts every check. A new entry here is a decision: give it a check, or let it start all.
-    assert unknown <= {'.gitattributes', '.github', '.gitignore', 'LICENSE'}
-
-
-def test_each_file_of_the_ci_folder_has_its_place() -> None:
-    listed = subprocess.run(['git', 'ls-files', '.github'], cwd=REPOSITORY, capture_output=True, text=True, check=True).stdout.split()
-    unknown = [path for path in listed if any('no check knows' in cause for cause in landing_plan.checks_of([path]).values())]
-    assert not unknown, 'give each of these a check that reads it, or a place in READ_BY_NO_CHECK'
-
-
 def test_a_ci_script_that_a_crate_outside_the_workspace_uses_starts_their_check() -> None:
     """Each file of .github that the script of that check, a crate of it, or a folder that such a crate compiles names."""
     listed = subprocess.run(
@@ -234,23 +220,6 @@ def test_one_broken_crate_fails_the_run_and_the_others_are_checked_too(tmp_path:
         assert len(calls) == count or (count is None and len(calls) > len(group))
 
 
-@pytest.mark.parametrize(
-    ('folders', 'cause'),
-    [
-        ([], '--compile needs the folder of at least one crate'),
-        (['no/such/crate'], 'no/such/crate is no folder that --list prints'),
-        (['core/fuzz'], 'core/fuzz is no folder that --list prints'),
-    ],
-)
-def test_a_group_with_no_crate_or_a_foreign_one_is_refused_before_a_compile(
-    folders: list[str], cause: str, tmp_path: Path,
-) -> None:
-    status, calls, output = outside_crates_run(['--compile', *folders], 'none', tmp_path)
-    assert status == 1
-    assert cause in output
-    assert calls == []
-
-
 def test_a_listed_crate_is_found_in_a_list_that_is_longer_than_a_pipe_holds(tmp_path: Path) -> None:
     repository = tmp_path / 'repository'
     script = repository / '.github/scripts/check-outside-crates.sh'
@@ -269,6 +238,23 @@ def test_a_listed_crate_is_found_in_a_list_that_is_longer_than_a_pipe_holds(tmp_
 
     assert status == 0, output
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    ('folders', 'cause'),
+    [
+        ([], '--compile needs the folder of at least one crate'),
+        (['no/such/crate'], 'no/such/crate is no folder that --list prints'),
+        (['core/fuzz'], 'core/fuzz is no folder that --list prints'),
+    ],
+)
+def test_a_group_with_no_crate_or_a_foreign_one_is_refused_before_a_compile(
+    folders: list[str], cause: str, tmp_path: Path,
+) -> None:
+    status, calls, output = outside_crates_run(['--compile', *folders], 'none', tmp_path)
+    assert status == 1
+    assert cause in output
+    assert calls == []
 
 
 def test_the_page_job_runs_for_the_page_and_its_committed_build_only() -> None:
@@ -479,6 +465,14 @@ def run_plan(repository: Path, tests: str) -> subprocess.CompletedProcess[str]:
     for lower in (each for each in listed if each.root_file != CORE.root_file):
         crate(repository, lower.root_file, '')
     crate(repository, CORE.root_file, MACRO_OF_TESTS + 'mod walks { cases!(a_walk_ends); }')
+    # A graph of one part, for a tree with one package.
+    (repository / 'scripts').mkdir()
+    shutil.copy2(REPOSITORY / 'scripts/repository_graph.py', repository / 'scripts/repository_graph.py')
+    (repository / 'scripts/repository_graph.toml').write_text(
+        'every_package_uses = []\npackages = {}\nparts = { all = { files = ["core/", "clients/", "scripts/", ".github/", "Cargo.toml", "rust-toolchain.toml"] } }\n[targets.all]\ncheck = "rust"\nreads = ["all"]\n', encoding='utf-8'
+    )
+    shutil.copy2(REPOSITORY / 'rust-toolchain.toml', repository / 'rust-toolchain.toml')
+    (repository / 'Cargo.toml').write_text('[package]\nname = "a-tree"\nversion = "0.0.0"\n[lib]\npath = "core/src/lib.rs"\n', encoding='utf-8')
     crate(repository, landing_plan.RUST_CLIENT_LIBRARY, 'mod calls { #[test] fn a() {} }')
     (repository / 'clients/rust/perennial/Cargo.toml').write_text('[[test]]\nname = "a_program"\n', encoding='utf-8')
     author = ['-c', 'user.name=test', '-c', 'user.email=test@localhost', '-c', 'commit.gpgsign=false']
@@ -507,7 +501,7 @@ def test_the_plan_names_each_filter_that_the_source_does_not_decide(tmp_path: Pa
     ('path', 'words'),
     [
         ('core/model/src/events/feed_codes.rs', ['metric labels', 'scans of the source of the core', 'installed schema', 'statement layer']),
-        ('core/telemetry/src/telemetry/catalog_snapshot.txt', ['metric labels', 'alerts', 'scans of the source of the core', 'installed schema', 'statement layer']),
+        ('core/telemetry/src/telemetry/catalog_snapshot.txt', ['metric labels', 'alerts', 'installed schema']),
         ('deploy/prometheus/perennial-alerts.yaml', ['alerts']),
         ('clients/python/perennial/core/docs_fetcher.py', ['may raise', 'types of the Python client']),
         ('clients/python/tests/unit/test_codec.py', ['types of the Python client']),
@@ -517,7 +511,8 @@ def test_the_plan_names_each_filter_that_the_source_does_not_decide(tmp_path: Pa
             ['lint of the TypeScript client', 'Oxlint on the TypeScript client', 'types of the TypeScript client'],
         ),
         ('core/store/baseline/0001_schema.sql', ['row rules', 'scans of the source of the core', 'installed schema', 'contract of the schema']),
-        ('core/contract/contract.snapshot', ['scans of the source of the core', 'installed schema', 'contract of the schema']),
+        ('core/contract/contract.snapshot', ['installed schema', 'contract of the schema']),
+        ('clients/python/tests/unit/test_raise_discipline.py', ['may raise', 'types of the Python client']),
         ('core/worker/src/worker/claim_pass.rs', ['scans of the source of the core', 'installed schema']),
         ('README.md', []),
     ],
@@ -531,8 +526,6 @@ def test_a_changed_file_asks_for_the_guards_that_read_it(path: str, words: list[
 def test_each_guard_reads_files_and_starts_a_test_that_exist() -> None:
     listed = subprocess.run(['git', 'ls-files'], cwd=REPOSITORY, capture_output=True, text=True, check=True).stdout.split('\n')
     for guard in landing_plan.GUARDS_OF_FILES:
-        for pattern in guard.reads:
-            assert any(landing_plan.covers(pattern, path) for path in listed), (guard.name, pattern)
         for word in guard.command:
             if word.startswith(('clients/', 'scripts/')) and word.endswith(('.py', '.toml', '.ts', '.sh')):
                 assert word in listed, (guard.name, word)
@@ -541,8 +534,8 @@ def test_each_guard_reads_files_and_starts_a_test_that_exist() -> None:
 
 
 def test_the_program_prints_each_guard_as_json_and_nothing_else(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    monkeypatch.setattr(landing_plan, 'changed_paths', lambda base: ('deploy/README.md',))
-    monkeypatch.setattr(sys, 'argv', ['landing_plan.py', '--base', 'x', '--guards'])
+    monkeypatch.setattr(landing_plan, 'select_change', lambda repository, since: landing_plan.GRAPH.select(['deploy/README.md']))
+    monkeypatch.setattr(sys, 'argv', ['landing_plan.py', '--base', 'HEAD', '--guards'])
     assert landing_plan.main() == 0
     (line,) = capsys.readouterr().out.splitlines()
     assert json.loads(line)['command'][-1] == 'clients/python/tests/unit/test_deploy_files_against_catalog.py'

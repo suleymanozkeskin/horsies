@@ -62,7 +62,7 @@ use chrono::{DateTime, Utc};
 use tokio_postgres::{Client, IsolationLevel, Row, Transaction};
 
 use super::{
-    ensure_retention_classes_in_tx, lock_code_schedules_in_tx, lock_registry_in_tx,
+    batched_rows, ensure_retention_classes_in_tx, lock_code_schedules_in_tx, lock_registry_in_tx,
     write_code_schedules_in_tx, write_declaration_in_tx, write_tasks_in_tx, DeclarationWriter,
     RegisteredIds, RegistrationError, RegistrationRequest, SchedulesOfDeclaration,
     WorkerRegistration, REGISTRY_REFRESH_INTERVAL,
@@ -535,7 +535,7 @@ async fn write_schedule_set_in_tx(
 }
 
 /// Writes the rows of the tasks `names` of `request` again, with the worker
-/// `worker_id` as their registrant.
+/// `worker_id` as their registrant, and then the digest of the registry.
 async fn write_task_rows_in_tx(
     tx: &Transaction<'_>,
     worker_id: i32,
@@ -550,5 +550,7 @@ async fn write_task_rows_in_tx(
         .collect();
     let mut ids = RegisteredIds::of_worker(worker_id);
     ensure_retention_classes_in_tx(tx, &request.retention_classes, &mut ids).await?;
-    write_tasks_in_tx(tx, &tasks, &mut ids).await
+    write_tasks_in_tx(tx, &tasks, &mut ids).await?;
+    batched_rows::ensure_priorities_of_task_routes(tx).await?;
+    batched_rows::store_registry_digest(tx).await
 }

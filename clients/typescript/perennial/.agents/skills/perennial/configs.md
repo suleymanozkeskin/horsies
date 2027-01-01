@@ -67,7 +67,7 @@ export function buildApp(): Ok<Perennial> | Err<InvalidConfig> {
 - For a database that is not on the same machine, set `sslmode=verify-full` in the URL, with `sslrootcert=system` or the file of the authority. The default `prefer` can go on in plain text. `require` does not check the host name, and checks the certificate only when a root certificate file exists. `channel_binding=require` proves the server too. For a remote server with neither, the live check gives the finding `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`, and a worker logs it at its start. Neither reads the session URL of a `relayWake`: give it `sslmode=verify-full` too.
   A certificate that the connection refuses (an unknown authority, another host name, a time outside its validity) gives the `DEPLOY_ERROR` code `DATABASE_SERVER_CERTIFICATE_REFUSED`. A new try does not repair it: a worker and `check --live` end with 3.
 - Other `create` options: `scheduler`, `appDatabases`, `telemetry`, `valueCodec`, `refuseSendsAndStarts` (a rolling deploy), `giveUpAfter` (5 s).
-- `await app.close()` closes the connections. `await using app = ...` closes them at the end of the block. It waits up to 5 seconds for the calls in flight that write, and returns a `CloseOutcome` with the `kind` `"NEVER_CONNECTED"`, `"ALREADY_CLOSED"`, `"CLOSED"` or `"CLOSED_WITH_WRITES_UNFINISHED"` (`unfinished` is their count). After the last one nobody knows whether these writes committed: read the state of their runs before you make them again. A call after close is a defect.
+- `await app.close()` closes the connections. `await using app = ...` closes them at the end of the block. It waits up to 5 seconds for the calls in flight that write, and returns a `CloseOutcome` (its type is in `perennial-engine/sets`) with the `kind` `"NEVER_CONNECTED"`, `"ALREADY_CLOSED"`, `"CLOSED"` or `"CLOSED_WITH_WRITES_UNFINISHED"` (`unfinished` is their count). After the last one nobody knows whether these writes committed: read the state of their runs before you make them again. A call after close is a defect.
 - The app is async only. There is no blocking twin.
 
 ## Worker and execution modes
@@ -182,7 +182,7 @@ perennial check  ./setup.ts:buildApp          # static checks, no database
 perennial check  ./setup.ts:buildApp --live   # the static checks, then the live checks
 perennial worker ./setup.ts:buildApp          # runs `app.serve()` of the app that `buildApp` creates
 perennial get-docs [--output DIR]    # fetches the docs pages of this release
-perennial skills install --target DIR [--force]   # copies the skill files to DIR/perennial/
+perennial skills install --target DIR [--force]   # copies the skill files to DIR/perennial/; --force replaces a changed copy, never a symbolic link
 perennial --version
 ```
 
@@ -227,11 +227,11 @@ A problem with no place in the code prints `--> no source:` and its cause, for e
 | 4 | `TRANSIENT_ERROR` | Any transient cause: an unreachable database, a deadlock, a serialization conflict. The code in the line on stderr tells which. Start it again. |
 | 5 | `SELF_STOPPED_BY_LIVENESS` | The worker stopped itself after it lost its liveness. |
 | 6 | `MODULE_IMPORT_FAILED` | The module raised on import, or its function threw. |
-| 9 | `DEPLOYMENT_PROBLEM_MAY_CLEAR` | A deploy error whose cause can pass with no change: a start hook that failed, child processes that cannot start, an older worker that still runs, a read-only server. Start it again. |
+| 9 | `DEPLOYMENT_PROBLEM_MAY_CLEAR` | A deploy error whose cause can pass with no change: a start hook that failed, child processes that cannot start, an older worker that still runs, a run limit cycle with another build, a read-only server, a full disk of the server. Start it again, and put an alert on a worker that starts again and again. |
 | 64 | `USAGE_INVALID` | The command line is wrong. |
 | 70 | `WORKER_DEFECT` | A defect ended the worker, for example a service loop that died. Start it again. When it ends the same way again, a restart does not repair it: read the log. |
 
-Let the supervisor start the worker again after 4, 5, 9 and 70. After 1, 2, 3, 6 and 64, first change the configuration, the code or the deployment.
+Let the supervisor start the worker again after 4, 5, 9 and 70, and after an end by `SIGABRT` (a panic of the core). After 1, 2, 3, 6 and 64, first change the configuration, the code or the deployment.
 
 `perennial worker ./setup.ts:buildApp` and `app.serve()` in a program both start child processes that run the same command again.
 `serve()` refuses an entry that no child can run again (`WORKER_ENTRY_NOT_RERUNNABLE`).
