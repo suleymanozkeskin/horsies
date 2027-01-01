@@ -1046,6 +1046,12 @@ def needs_a_fresh_child(case: Case) -> bool:
     return case.does is Does.ENDS_ITS_PROCESS
 
 
+def keeps_its_isolated_child(case: Case) -> bool:
+    """Whether the isolated child of a case stays. The worker ends an idle isolated child that ran something when a run waits
+    that needs a new one, so no case beside this one may have such a run."""
+    return seat_of(case.body) is SeatKind.ISOLATED and case.child is ChildAfter.STAYS
+
+
 # --- the workers
 
 

@@ -472,11 +472,14 @@ async def _show_in_two_seats(run: CrewRun, cases: Sequence[Case]) -> dict[str, S
 async def _sights_of(run: CrewRun, cases: Sequence[Case]) -> dict[str, Sight | NotSeen]:
     match run.crew:
         case Crew.MAIN:
-            # First the case that needs a child which ran nothing before.
+            # First the case that needs a child which ran nothing before. Then the one that keeps its isolated child: later, the
+            # retry of a body that got stuck runs alone in a new child, and an idle isolated child leaves for it.
             fresh = [case for case in cases if programs.needs_a_fresh_child(case)]
+            keeps = [case for case in cases if programs.keeps_its_isolated_child(case)]
             sights = await _show_beside_each_other(run, fresh)
             async with run.followed():
-                return sights | await _show_beside_each_other(run, [case for case in cases if case not in fresh])
+                sights |= await _show_beside_each_other(run, keeps)
+                return sights | await _show_beside_each_other(run, [case for case in cases if case not in (*fresh, *keeps)])
         case Crew.SHORT_WAKE_UPS:
             async with run.followed():
                 return await _show_beside_each_other(run, cases)

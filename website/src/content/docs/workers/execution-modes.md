@@ -31,7 +31,7 @@ The code examples on this page are Python.
 | `Execution.ISOLATED`, `async def` or `def` body | isolated | a child process that serves one run at a time | `IsolatedProcesses` |
 
 - A shared child serves `seats_per_process` runs at the same time. The runs share the memory of the process.
-- An isolated child serves one run at a time. A new run reuses the child until `recycle_after_count` or `recycle_above_memory_bytes` retires it.
+- An isolated child serves one run at a time. A new run reuses the child until `recycle_after_count` or `recycle_above_memory_bytes` retires it. An idle child that ran something is also replaced when a waiting run needs a new child process: for example the last attempt of an isolated task with retries, or [the test of a suspected task](#a-task-that-crashes-shared-child-processes).
 - Python: a `def` body runs on a thread that lives longer than the body. A `threading.local` value that the body sets is there for a later body on the same thread, as in every thread pool.
 - Python: a body starts with each context variable at its default, also when another body, the start hook or the import of your app set it.
 - A shared thread task takes no cancel grace, because a thread cannot be cancelled.
