@@ -126,6 +126,11 @@ marked **Breaking** below.
   package, and the crate `perennial-core` for the web UI build.
 
 ### Changed
+- **Python: a typed read of a value takes less time.** A record of a dataclass or a
+  `TypedDict` makes no Rust allocation of its own, and a `datetime`, a `UUID` and a
+  `Decimal` are made with fewer calls into Python. A decode of 100 KB took 18 to
+  32 % less time in our measurement with three kinds of records. The values and the
+  refusals do not change.
 - **Breaking: a refused server certificate has its own code**, the deployment code
   `DATABASE_SERVER_CERTIFICATE_REFUSED`, in the three clients. Before, an unknown authority
   or a wrong host name gave the passing fault `DATABASE_UNREACHABLE`: a worker tried again
