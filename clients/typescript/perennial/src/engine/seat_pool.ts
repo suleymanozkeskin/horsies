@@ -216,6 +216,7 @@ class SeatPool {
   readonly #targetOf: () => SeatTarget;
   readonly #endChild: (message: string) => void;
   readonly #endChildAtDefect: (message: string) => void;
+  readonly #noteABodyBegan: () => void;
   readonly #startWorker: SeatWorkerStarter;
   readonly #idleSeatLost: () => void;
   #closed = false;
@@ -226,6 +227,7 @@ class SeatPool {
     this.#targetOf = targetOf;
     this.#endChild = parts.endChild;
     this.#endChildAtDefect = parts.endChildAtDefect;
+    this.#noteABodyBegan = parts.noteABodyBegan;
     this.#startWorker = parts.startWorker;
     this.#idleSeatLost = parts.idleSeatLost;
   }
@@ -375,6 +377,8 @@ class SeatPool {
       this.#watchStop(slot, job);
     }
 
+    // The body begins on the seat now: a defect from here on can come from the code of the run.
+    this.#noteABodyBegan();
     this.#post(slot, {
       kind: "run",
       protocol: SEAT_PROTOCOL_VERSION,
@@ -781,6 +785,11 @@ function tellIdleSeatLost(): void {
   unwrapSync("idleSeatLost", () => getAddon().idleSeatLost());
 }
 
+/** Tells the core that a body begins in this child: a run is posted to a seat. */
+function tellABodyBegan(): void {
+  unwrapSync("noteABodyBegan", () => getAddon().noteABodyBegan());
+}
+
 /** What a seat runner takes from its caller besides the target. */
 export interface SeatRunnerParts {
   /** Called when the thread of a ready seat worker ends or fails while it holds a run. Default: ends this process with
@@ -793,6 +802,9 @@ export interface SeatRunnerParts {
   readonly startWorker?: SeatWorkerStarter;
   /** Called when a ready seat worker that holds no run is lost. Default: tells the core, which counts the ready seats. */
   readonly idleSeatLost?: () => void;
+  /** Called right before a run is posted to a seat: a body begins in this child. Default: tells the core, whose defect
+   * exits then blame a lone run of a fresh child. */
+  readonly noteABodyBegan?: () => void;
 }
 
 /** The seat runner of one child host: it loads the target of `targetOf` in each seat worker thread of this child. The
@@ -805,6 +817,7 @@ export function createSeatRunner(targetOf: () => SeatTarget, parts: SeatRunnerPa
     endChildAtDefect: parts.endChildAtDefect ?? endChildProcessAtDefect,
     startWorker: parts.startWorker ?? startThreadWorker,
     idleSeatLost: parts.idleSeatLost ?? tellIdleSeatLost,
+    noteABodyBegan: parts.noteABodyBegan ?? tellABodyBegan,
   });
 
   return {

@@ -560,9 +560,14 @@ marked **Breaking** below.
     (`ended_how` 32), a new member of `WakeUpEndCode`. `PROCESS_LOSS_CODES` does not hold
     the code, and `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` refuses a policy that names it
     without them;
-  - a child that ends at a defect of Perennial (exit 80, 84 or 72, or a frame that breaks
-    the protocol) ends each run in it with `ATTEMPT_LOST_SEAT_DEFECT`, and blames none.
-    That code is in `PROCESS_LOSS_CODES`, so a policy with that set now retries these runs;
+  - a child that ends at a defect of Perennial before any body of a run began in it ends
+    with the new child exit code 86 (`DEFECT_BEFORE_ANY_BODY`), and each run in it ends
+    with `ATTEMPT_LOST_SEAT_DEFECT`, blamed to none. That code is in `PROCESS_LOSS_CODES`,
+    so a policy with that set now retries these runs. After a body began, a defect exit
+    (80, 84 or 72) and a frame that breaks the protocol stay a death of the child that
+    blames a run alone in a fresh child, because the body can have caused them, so the
+    crash limit finds a body that causes it each time; a frame of another protocol
+    version is a seat defect;
   - TypeScript: a thread seat that cannot start, or ends before it is ready, ends its run
     with `ATTEMPT_LOST_SEAT_START_FAILED`, and the child goes on. A fault of the messages of
     a seat that holds a run ends the child with exit 80.

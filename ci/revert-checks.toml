@@ -3630,8 +3630,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-child-that-ends-at-a-defect-of-perennial-blames-no-run"
 file = "core/worker/src/worker/executor/slots/child_exit.rs"
-find = "            LossReading::EngineDefect => ChildExitTrigger::SeatDefect { exit_facts },"
-replace = "            LossReading::EngineDefect => ChildExitTrigger::UnexpectedDeath { exit_facts },"
+find = "            LossReading::DefectBeforeAnyBody => ChildExitTrigger::SeatDefect { exit_facts },"
+replace = "            LossReading::DefectBeforeAnyBody => ChildExitTrigger::UnexpectedDeath { exit_facts },"
 command = 'cargo test -p perennial-core-worker --lib -- worker::executor::slots::child_exit::tests::a_child_that_ended_itself_is_read_by_its_exit_code --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -4153,5 +4153,49 @@ file = "core/store/src/broker/waiting_sends.rs"
 find = "    tell(call, GroupAnswer::AloneOn(Box::new(connection)));"
 replace = "    drop(connection);\n    tell(call, GroupAnswer::GoesAlone);"
 command = 'cargo test -p perennial-core-store --lib -- broker::waiting_sends::tests::a_send_that_waited_with_no_other_goes_before_a_checkout_that_waits_behind_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-frame-violation-of-a-child-blames-its-lone-run"
+file = "core/worker/src/worker/executor/slots/child_exit.rs"
+find = '''
+        LossCause::ProtocolViolation => ChildExitTrigger::UnexpectedDeath { exit_facts },
+'''
+replace = '''
+        LossCause::ProtocolViolation => ChildExitTrigger::SeatDefect { exit_facts },
+'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::executor::slots::child_exit::tests::each_loss_cause_gives_the_trigger_of_its_row --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-defect-exit-before-any-body-is-its-own-code"
+file = "core/worker/src/worker/executor/protocol/exit_codes.rs"
+find = '''
+            (BodyInProcess::NoneBegan, _) => ChildExitCode::DefectBeforeAnyBody,
+'''
+replace = '''
+            (BodyInProcess::NoneBegan, Self::CoreStopped) => ChildExitCode::CoreStopped,
+            (BodyInProcess::NoneBegan, _) => ChildExitCode::DefectBeforeAnyBody,
+'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::executor::protocol::tests::a_defect_exit_is_86_before_any_body_began_and_its_own_code_after --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-defect-exit-after-a-body-began-blames-its-lone-run"
+file = "core/worker/src/worker/executor/supervisor/exit.rs"
+find = '''
+            ExitMeaning::Protocol(ChildExitCode::DefectBeforeAnyBody) => {
+                LossReading::DefectBeforeAnyBody
+            }
+'''
+replace = '''
+            ExitMeaning::Protocol(
+                ChildExitCode::DefectBeforeAnyBody | ChildExitCode::CoreStopped,
+            ) => LossReading::DefectBeforeAnyBody,
+'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::executor::slots::child_exit::tests::a_child_that_ended_itself_is_read_by_its_exit_code --exact'
 expect = "fail"
 timeout_minutes = 45

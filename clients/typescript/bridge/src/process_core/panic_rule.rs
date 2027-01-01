@@ -596,15 +596,17 @@ mod tests {
             HostCoreState::Running => panic!("the core stopped"),
         }
         let _never = core_for_call().is_ok();
-        // A refused call ends the child with 80; the parent test fails on
-        // any other end.
+        // A refused call ends the child with 86: no body began in it. The
+        // parent test fails on any other end.
     }
 
     #[test]
-    fn a_task_child_stops_its_core_after_the_first_read_and_ends_with_80_at_a_refused_call() {
+    fn a_task_child_stops_its_core_after_the_first_read_and_ends_with_86_at_a_refused_call_before_any_body(
+    ) {
         let output = run_child("process_core::panic_rule::tests::task_child_after_read_child");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(80), "{stderr}");
+        // No body began in the child: the defect is one of Perennial alone.
+        assert_eq!(output.status.code(), Some(86), "{stderr}");
         assert!(
             stderr.contains("perennial: the core stopped in process "),
             "{stderr}"
@@ -617,7 +619,7 @@ mod tests {
             "{stderr}"
         );
         assert!(
-            stderr.contains("the child ends itself with exit code 80"),
+            stderr.contains("the child ends itself with exit code 86"),
             "{stderr}"
         );
     }

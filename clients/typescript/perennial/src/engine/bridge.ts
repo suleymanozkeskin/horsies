@@ -783,6 +783,10 @@ export interface BridgeAddon {
   endAtSeatDefect(cause: string): never;
   /** Takes a lost idle seat out of the count of the ready seats. */
   idleSeatLost(): NativeEnvelope<undefined>;
+  /** Notes that a run is posted to a seat of this child, so a body begins here: a later defect of Perennial ends the
+   * child with its own code and blames a lone run of a fresh child; before it, the child ends with
+   * `DEFECT_BEFORE_ANY_BODY` (86) and blames none. */
+  noteABodyBegan(): NativeEnvelope<undefined>;
   /** Ends this child at once, before it is ready, with the core's code `BAD_ARGUMENTS` (73): its seats cannot start. */
   endAtSeatSetupRefused(cause: string): never;
   /** Shared compiled type plan and byte checker in the core. */

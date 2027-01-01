@@ -141,14 +141,17 @@ impl ChildExit {
         };
         match reaped.meaning() {
             ExitMeaning::Protocol(ChildExitCode::RunLeaseEnded) => LossReading::SeatLeaseExpired,
+            ExitMeaning::Protocol(ChildExitCode::DefectBeforeAnyBody) => {
+                LossReading::DefectBeforeAnyBody
+            }
+            ExitMeaning::Protocol(ChildExitCode::MemoryLimit) => LossReading::MemoryLimitPassed,
+            // A defect exit after a body began: the body can have caused it, so
+            // it is read as any other death, and blames a lone run of a fresh child.
             ExitMeaning::Protocol(
                 ChildExitCode::CoreStopped
                 | ChildExitCode::EnginePanicked
-                | ChildExitCode::BadParentFrame,
-            ) => LossReading::EngineDefect,
-            ExitMeaning::Protocol(ChildExitCode::MemoryLimit) => LossReading::MemoryLimitPassed,
-            ExitMeaning::Protocol(
-                ChildExitCode::ParentGone
+                | ChildExitCode::BadParentFrame
+                | ChildExitCode::ParentGone
                 | ChildExitCode::BadArguments
                 | ChildExitCode::StoppedWithExecutorThreads
                 | ChildExitCode::BootFailed
@@ -171,17 +174,18 @@ pub enum LossReading {
     /// Exit code [`ChildExitCode::RunLeaseEnded`]: the seat occupant lease of
     /// the child expired.
     SeatLeaseExpired,
-    /// A defect of Perennial ended the child: its core stopped
-    /// ([`ChildExitCode::CoreStopped`]), the engine of a wake-up panicked
-    /// ([`ChildExitCode::EnginePanicked`]), or the worker sent it a frame that
-    /// it cannot read ([`ChildExitCode::BadParentFrame`]). No occupant caused it.
-    EngineDefect,
+    /// Exit code [`ChildExitCode::DefectBeforeAnyBody`]: a defect of Perennial
+    /// ended the child before any body of a run began in it. No occupant
+    /// caused it.
+    DefectBeforeAnyBody,
     /// Exit code [`ChildExitCode::MemoryLimit`]: the child went above its
     /// memory limit and ended itself.
     MemoryLimitPassed,
     /// A signal, an exit code outside the protocol, a code of the protocol that
     /// names no cause outside the occupants (a lost seat, a parent gone while it
-    /// lives), or an exit that was not seen.
+    /// lives, a defect of Perennial after a body began: its core stopped, the
+    /// engine of a wake-up panicked, or a frame of the parent broke the
+    /// protocol), or an exit that was not seen.
     Unexplained,
 }
 

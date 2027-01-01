@@ -1708,6 +1708,29 @@ fn exit_codes_are_distinct_and_leave_the_worker_code_free() {
     assert_eq!(ChildExitCode::from_code(1), None);
 }
 
+/// A child that ends at a defect of Perennial ends with 86 before any body of
+/// a run began in it, and with the code of the defect after: the worker blames
+/// no run for 86, and a lone run of a fresh child for the others.
+#[test]
+fn a_defect_exit_is_86_before_any_body_began_and_its_own_code_after() {
+    for (defect, own) in [
+        (DefectExit::CoreStopped, 80),
+        (DefectExit::EnginePanicked, 84),
+        (DefectExit::BadParentFrame, 72),
+    ] {
+        assert_eq!(
+            defect.exit_code_given(BodyInProcess::NoneBegan).code(),
+            86,
+            "{defect:?}"
+        );
+        assert_eq!(
+            defect.exit_code_given(BodyInProcess::OneBegan).code(),
+            own,
+            "{defect:?}"
+        );
+    }
+}
+
 #[test]
 fn the_fail_closed_code_of_the_worker_process_is_not_a_command_code() {
     const COMMAND_CODES: [i32; 3] = [0, 1, 2];

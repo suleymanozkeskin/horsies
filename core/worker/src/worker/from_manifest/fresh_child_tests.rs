@@ -176,12 +176,34 @@ async fn a_task_whose_fresh_child_passes_its_memory_limit_ends_with_the_memory_l
     );
 }
 
-/// A fresh child whose core stopped (exit 80) with one run ends that run as a
-/// seat defect, not blamed: seat end 25, `ATTEMPT_LOST_SEAT_DEFECT`. Before,
-/// the run was blamed as a crash.
+/// A fresh child whose core stopped after a body began in it (exit 80) with
+/// one run blames that run, as any other death: the body can have caused the
+/// defect. Seat end 8, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, and the exit facts
+/// keep the exit 80, so the quarantine of a run that does it each time names it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_task_whose_fresh_child_core_stops_ends_as_a_seat_defect() {
+async fn a_task_whose_fresh_child_core_stops_after_a_body_began_is_blamed() {
     let record = end_of_a_fresh_child_that_exits_with(80).await;
+    assert_eq!(record.outcome, RunEndKind::Failed);
+    assert_eq!(
+        record.ended_how,
+        Some(SeatEndCode::CrashedAloneInFreshChildProcess)
+    );
+    assert_eq!(
+        record.error_code.as_deref(),
+        Some("ATTEMPT_CRASHED_ITS_CHILD_PROCESS")
+    );
+    assert_eq!(
+        (record.exit_kind, record.exit_value),
+        (Some(ChildProcessExitKind::CoreStopped), Some(80))
+    );
+}
+
+/// A fresh child that ended at a defect of Perennial before any body began in
+/// it (exit 86) ends its run as a seat defect, not blamed: seat end 25,
+/// `ATTEMPT_LOST_SEAT_DEFECT`. No code of the run can have caused it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_whose_fresh_child_ends_at_a_defect_before_any_body_is_a_seat_defect() {
+    let record = end_of_a_fresh_child_that_exits_with(86).await;
     assert_eq!(record.outcome, RunEndKind::Failed);
     assert_eq!(record.ended_how, Some(SeatEndCode::SeatDefect));
     assert_eq!(
@@ -190,7 +212,7 @@ async fn a_task_whose_fresh_child_core_stops_ends_as_a_seat_defect() {
     );
     assert_eq!(
         (record.exit_kind, record.exit_value),
-        (Some(ChildProcessExitKind::CoreStopped), Some(80))
+        (Some(ChildProcessExitKind::ExitCode), Some(86))
     );
 }
 
