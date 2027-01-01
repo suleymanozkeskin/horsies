@@ -749,6 +749,51 @@ impl TaskError {
     }
 }
 
+impl TaskError {
+    /// The bytes of the texts in this error, which its stored form writes one time each. Not counted: the
+    /// code, the names of the keys, the numbers of a summary, and what an escape adds. Pure.
+    pub fn text_len(&self) -> usize {
+        let Self {
+            exception,
+            error_code: _,
+            data,
+            message,
+            kind,
+        } = self;
+        let of_exception = match exception.as_deref() {
+            None => 0,
+            Some(ExceptionRecord {
+                type_name,
+                module,
+                message,
+                repr,
+                traceback,
+            }) => type_name.len() + module.len() + message.len() + repr.len() + traceback.len(),
+        };
+        let of_kind = match kind {
+            TaskErrorKind::Plain => 0,
+            TaskErrorKind::SubWorkflow(failure) => {
+                let SubWorkflowSummary {
+                    output,
+                    error_summary,
+                    status: _,
+                    total_nodes: _,
+                    completed_nodes: _,
+                    failed_nodes: _,
+                    skipped_nodes: _,
+                } = &failure.sub_workflow_summary;
+                json_len(output.as_ref()) + error_summary.as_ref().map_or(0, String::len)
+            }
+        };
+        of_exception + json_len(data.as_ref()) + message.as_ref().map_or(0, String::len) + of_kind
+    }
+}
+
+/// The bytes of a JSON text that can be absent. Pure.
+fn json_len(text: Option<&JsonText>) -> usize {
+    text.map_or(0, |text| text.get().len())
+}
+
 #[cfg(any(test, feature = "test-support"))]
 impl TaskError {
     /// The `data` decoded as a JSON value, for a test that compares it with `serde_json::json!`.

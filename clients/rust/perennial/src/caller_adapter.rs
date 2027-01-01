@@ -7,12 +7,11 @@ use std::borrow::Cow;
 use chrono::{DateTime, NaiveDateTime, SecondsFormat, TimeZone, Utc};
 use perennial_core::operations::caller::{
     BoundedRows, CallerResult, CallerRow, CallerStatement,
-    CallerTransaction as CoreCallerTransaction, CallerType, RowShape, SqlStateCode, SqlStateOf,
-    StatementValue,
+    CallerTransaction as CoreCallerTransaction, CallerType, RowShape, SqlStateOf, StatementValue,
 };
 use uuid::Uuid;
 
-use crate::client::{CallerConnection, CallerStatementError};
+use crate::client::{CallerConnection, CallerStatementError, DriverFailureCause};
 
 #[derive(Debug)]
 pub(crate) struct DriverError(CallerStatementError);
@@ -67,7 +66,7 @@ impl<'c, C: CallerConnection> CoreCallerTransaction for ConnectionAdapter<'c, C>
                 let parsed = parse_rows(statement, raw_rows).map_err(DriverError)?;
                 let bounded = BoundedRows::new(statement.name(), bound, parsed).map_err(|e| {
                     DriverError(CallerStatementError {
-                        sqlstate: String::new(),
+                        cause: DriverFailureCause::DriverFailed,
                         message: e.to_string(),
                     })
                 })?;
@@ -77,13 +76,12 @@ impl<'c, C: CallerConnection> CoreCallerTransaction for ConnectionAdapter<'c, C>
     }
 
     fn sql_state(error: &Self::Error) -> SqlStateOf {
-        let code = error.0.sqlstate.trim();
-        if code.is_empty() {
-            SqlStateOf::NotADatabaseError
-        } else if let Ok(parsed) = SqlStateCode::parse(code) {
-            SqlStateOf::Database(parsed)
-        } else {
-            SqlStateOf::DatabaseCodeMalformed
+        match error.0.cause {
+            DriverFailureCause::RefusedByDatabase { sqlstate } => {
+                SqlStateOf::Database(sqlstate.code())
+            }
+            DriverFailureCause::ConnectionLost => SqlStateOf::ConnectionLost,
+            DriverFailureCause::DriverFailed => SqlStateOf::NotADatabaseError,
         }
     }
 }
@@ -332,7 +330,7 @@ fn parse_rows(
         for (i, cell) in raw_row.into_iter().enumerate() {
             let Some(col) = columns.get(i) else {
                 return Err(CallerStatementError {
-                    sqlstate: String::new(),
+                    cause: DriverFailureCause::DriverFailed,
                     message: format!(
                         "statement `{}` returned more than {} columns",
                         statement.name(),
@@ -341,7 +339,7 @@ fn parse_rows(
                 });
             };
             let parsed = parse_cell(col.value_type, cell).map_err(|msg| CallerStatementError {
-                sqlstate: String::new(),
+                cause: DriverFailureCause::DriverFailed,
                 message: format!(
                     "statement `{}` column `{}` decode error: {msg}",
                     statement.name(),

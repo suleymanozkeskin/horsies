@@ -73,6 +73,7 @@ pub mod test_clock;
 pub mod value_tree_root;
 pub mod wait_limit;
 pub mod wait_wakes;
+pub mod waiting_sends;
 pub mod wire_forms;
 #[cfg(test)]
 mod worker_manifest_tests;

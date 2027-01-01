@@ -30,7 +30,7 @@ pub use perennial_core_model::client_settings::worker_settings;
 
 pub use app_code::AppCodeOperation;
 pub use client_core::ClientCore;
-pub use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateOf};
+pub use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateCodeRefused, SqlStateOf};
 pub use perennial_core_operations::client_calls::attempt::{
     AttemptApp, AttemptAppFacts, AttemptHandle, AttemptTransport, HeldFence, RelayCalls,
     RelayFuture, RelayLink, RelayOutcome,

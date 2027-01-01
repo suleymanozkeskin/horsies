@@ -35,6 +35,8 @@
 //!
 //! The open pools carry the pump of the owed notices
 //! ([`crate::broker::owed_notices`]): each write that owes a notice pokes it.
+//! They also carry the sends that wait for a connection of the main pool
+//! ([`crate::broker::waiting_sends`]).
 
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
@@ -46,6 +48,7 @@ use crate::broker::owed_notices::{
     drain_run, log_drain_run_end, NoticePump, PumpPool, RunDeadline, WatchStart, COMMIT_WATCH_SPAN,
 };
 use crate::broker::process_listener::ProcessListener;
+use crate::broker::waiting_sends::WaitingSends;
 use crate::history::rerun::caller::CallerTransactionId;
 use perennial_core_db::db::{
     parse_connection_url, ConnectPlan, ConnectPlanError, ConnectPurpose, ConnectionAge,
@@ -329,12 +332,14 @@ impl BrokerPools {
     }
 }
 
-/// The pools of an open handle, the writes that run on them, and the pump
-/// that sends the notices that the writes owe.
+/// The pools of an open handle, the writes that run on them, the pump that
+/// sends the notices that the writes owe, and the sends that wait for a
+/// connection of the main pool.
 pub struct OpenPools {
     pools: BrokerPools,
     writes: TaskTracker,
     notices: NoticePump,
+    waiting_sends: WaitingSends,
 }
 
 impl OpenPools {
@@ -343,6 +348,7 @@ impl OpenPools {
             pools,
             writes: TaskTracker::new(),
             notices: NoticePump::new(),
+            waiting_sends: WaitingSends::default(),
         }
     }
 
@@ -363,6 +369,20 @@ impl OpenPools {
     /// The pump of the owed notices of these pools.
     pub fn notices(&self) -> &NoticePump {
         &self.notices
+    }
+
+    /// The sends that wait for a connection of the main pool.
+    pub(crate) fn waiting_sends(&self) -> &WaitingSends {
+        &self.waiting_sends
+    }
+
+    /// A write that a task of the core makes for a call in flight: a close of
+    /// the handle waits for it, also when the call has gone. The task counts it
+    /// while the call is still counted, so no close ends its wait in between.
+    pub(crate) fn write_for_a_call(&self) -> WriteInFlight {
+        WriteInFlight {
+            _token: self.writes.token(),
+        }
     }
 }
 
@@ -892,6 +912,24 @@ pub fn open_pools_for_test_url(url: &str) -> Arc<OpenPools> {
     handle_for_test_url(url)
         .pools()
         .expect("the pools of a test database open")
+}
+
+/// The open pools of a client with one connection to the test database of `url`, with a notice
+/// pump that never drains. A test that holds the connection makes every send wait.
+#[cfg(any(test, feature = "test-support"))]
+pub fn open_pools_of_one_for_test_url(url: &str) -> Arc<OpenPools> {
+    let mut config = PostgresConfig::from_database_url(url);
+    config.pool_size = 1;
+    config.max_overflow = 0;
+    let handle = CoreHandle::open_with_environment(
+        &config,
+        PoolProfile::Producer,
+        ConnectionEnvironment::isolated(),
+    )
+    .expect("the URL of a test database is accepted by the statement layer");
+    let pools = handle.pools().expect("the pools of a test database open");
+    pools.hold_the_pump_for_test();
+    pools
 }
 
 /// The open pools of the test database of `url`, with a notice pump that never drains: the

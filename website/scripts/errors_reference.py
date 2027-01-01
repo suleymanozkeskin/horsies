@@ -280,10 +280,13 @@ Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `re
 | `reason.why` | What it means | What to do |
 |---|---|---|
 | `ReplyLost` | The reply was lost. | Repeat now: `app.repeat(maybe)`. |
+| `WorkEndedWithNoAnswer` | Perennial ended its work on the call before it had the answer. The log of the process that made the call has the cause. | The same as for a lost reply: `app.repeat(maybe)`. |
 | `RepeatRefusedFirstMayArrive` | The repeat was refused with the code in `refusal`. The first call did not run then, and it can still arrive. | Repeat at `final_from` or later. That answer is final. |
 | `RepeatRefusedFirstStillRuns` | The repeat was refused with the code in `refusal`, while the first call ran. | Repeat again. The first call ends soon. |
 
 `final_from` is five minutes after the first call made its id.
+
+When a fault of the database stops `app.repeat`, the reason is `ReplyLost`, also when the first call had `WorkEndedWithNoAnswer`: the text of a lost call does not hold its cause.
 
 The `refusal` of a repeat can be `DeployCode.OPTIONS_OF_DEFINITION_DIFFER`: the call left an option out, and the definition has another value for it now than when the call was made. The repeat wrote nothing. A send, a send batch and the start of one workflow run can give it. After the time in `final_from`, a repeat of the same lost call answers `REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED`: nothing was written, and the repeat can never send it. Make the call again; it takes the options that the definition has now.
 

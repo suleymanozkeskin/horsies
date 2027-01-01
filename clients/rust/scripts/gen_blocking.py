@@ -131,8 +131,8 @@ impl BlockingRuntime {
 ///
 /// The server reads each parameter text by the type that the statement gives it. It refuses a text that does not fit the
 /// type with its SQLSTATE (`22P02` for a text that is no number), and the transaction is then aborted: it can only roll back. The
-/// adapter for `sqlx` reads the text before it sends the statement: its refusal has an empty SQLSTATE, and the
-/// transaction goes on. A call of Perennial on the connection that meets a refusal with an empty SQLSTATE answers
+/// adapter for `sqlx` reads the text before it sends the statement: its failure is [`crate::DriverFailureCause::DriverFailed`],
+/// and the transaction goes on. A call of Perennial on the connection that meets such a failure answers
 /// `CALLER_DRIVER_FAILED`, and the transaction can only roll back.
 pub trait CallerConnection: Send {
     /// Executes a statement and answers the number of rows affected.

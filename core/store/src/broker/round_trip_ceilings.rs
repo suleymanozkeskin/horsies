@@ -221,6 +221,20 @@ pub const NOTICE_RUNG_WITH_ONE_SEND: Written = Written {
     index_entries: 0,
 };
 
+/// The statements of a group of sends that waited for a connection together
+/// (`broker::waiting_sends`), in the order of the server: the statement for a list, and the
+/// statement that rings the doorbell of each route of the group after its commit. The rules
+/// are those of a send of one item ([`SEND_OF_ONE_ITEM_STATEMENTS`]): each is a transaction
+/// of its own, the second writes nothing, no drain of owed notices follows, and the first
+/// group of a connection takes two round trips.
+pub const SEND_OF_A_GROUP_STATEMENTS: [&str; 2] = [
+    "enqueue_send_in_one_statement",
+    "enqueue_ring_doorbells_of_a_group",
+];
+
+/// A group of 2 to 32 sends on a connection that rang the doorbells of a group before.
+pub const SEND_OF_A_GROUP: RoundTrips = 1;
+
 /// A send of one unkeyed item by the transaction, which answers every send that the
 /// one statement does not write: `BEGIN`; the clock and the settings; the
 /// period ranges of the item; their admission; the task registration; the

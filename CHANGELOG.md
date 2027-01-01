@@ -114,8 +114,16 @@ marked **Breaking** below.
 - **`perennial-core-derive`: the attribute `#[compiled_once]`**, for the
   internal crates of the core. They put it on a large async function that another
   crate awaits, so that its body is compiled in one crate only.
+- **Each package that holds compiled or bundled third-party code ships the licences of
+  that code** in the file `THIRD_PARTY_LICENSES`: the Python wheel, each npm platform
+  package, and the crate `perennial-core` for the web UI build.
 
 ### Changed
+- **Python: a typed read of a value takes less time.** A record of a dataclass or a
+  `TypedDict` makes no Rust allocation of its own, and a `datetime`, a `UUID` and a
+  `Decimal` are made with fewer calls into Python. A decode of 100 KB took 18 to
+  32 % less time in our measurement with three kinds of records. The values and the
+  refusals do not change.
 - **Breaking: a refused server certificate has its own code**, the deployment code
   `DATABASE_SERVER_CERTIFICATE_REFUSED`, in the three clients. Before, an unknown authority
   or a wrong host name gave the passing fault `DATABASE_UNREACHABLE`: a worker tried again
@@ -140,6 +148,11 @@ marked **Breaking** below.
   and its `COMMIT` also committed what the program wrote on the connection before the call.
   Put those statements in the body. A driver that does not report its transaction status
   gets two more round trips for each call.
+- **Breaking: TypeScript: a read of a stored value that begins with a UTF-8 byte order
+  mark is refused**, as in the core and in the Python and Rust clients. In 0.9.0 the client
+  dropped the mark and read the value. A wait for such an output now gives `NOT_READ` with
+  the code `RUN_VALUE_UNREADABLE`. Perennial writes no mark. Only the `decode` of a value
+  codec of the app can give one: remove it there.
 - **Breaking: the web UI refuses a frame on another origin and scripts that are not
   its own.** Each answer has a content security policy, `X-Frame-Options:
   SAMEORIGIN`, `X-Content-Type-Options: nosniff` and `Referrer-Policy:
@@ -183,12 +196,26 @@ marked **Breaking** below.
   less.** Its begin and its end no longer update the row of its run. A reader
   computes the open steps of the run and the rank of the next end from the last
   two steps. The answers do not change.
+- **TypeScript: a read of a stored value is 3 to 7 times faster on Node, and 2.4 to 4 times
+  on Bun.** The core checks the bytes against the schema, and `JSON.parse` of the runtime
+  reads them. Before, the client parsed the text itself. On Node a value of 1 KB takes 13 to
+  29 microseconds in place of 44 to 91, and one of 100 KB 0.9 to 1.6 ms in place of 5.3 to
+  8.0 (release build, AMD EPYC Milan). A value of 64 KiB or more is read in pieces, so the
+  event loop turns between them. The first read of a schema makes a plan of it, about 0.1 ms
+  for 60 fields: define a schema one time, outside of a body.
 - **A child process reads its memory use after each task from a file that it keeps open.**
   It opens `/proc/self/statm` once and reads it at its start after each task, in place of
   an open, two reads and a close for each task. In a Rust child process with 100 seats and
   tasks with no work, the reading took about 2 microseconds of processor time in place of
   about 14 (release build, AMD EPYC Milan under load). The number is the same; a read that
   ends inside the number is refused, as an unreadable file is.
+- **A small result of a shared async task ends on the thread that ran its body.** Before, a
+  child process handed the thread of its runtime over for each result, and a Rust child also
+  for the encode of each output. A hand-over takes about 0.04 ms of processor time. A Rust
+  child process takes 54 to 60 microseconds of processor time for a task with no work, in
+  place of 130 to 136, and about 4 MiB of private memory in place of 15 to 18 (100 seats,
+  release build, AMD EPYC Milan). A result above 64 KiB that the child still has to check
+  leaves the runtime, as before.
 - **The check of a JSON value takes about a third of its processor time.** The
   worker and its child processes check the inputs and the results of tasks and steps
   against the rules of a stored value. The check now looks at 16 bytes in one step and
@@ -231,6 +258,25 @@ marked **Breaking** below.
   write the send it writes nothing, and the statements of 0.9.0 answer it, so each
   refusal keeps its code. A batch, a keyed send and a send of a task with a run
   limit take the statements of 0.9.0.
+- **Sends that wait for a connection go together.** When every connection of the
+  pool of an app is busy, the sends of one item that wait go in one statement and
+  one commit, up to 32 at a time. Before, each of them took a connection and a
+  commit of its own. A send that finds a free connection goes alone at once, as
+  before, and no timer holds a send back. Each call keeps its own answer and its own
+  repair, so one refused send stops no other one. A send with a key or a run limit,
+  a send from the body of a task, a batch, and a send behind a transaction pooler
+  join no group. A pool with fewer connections makes larger groups: see
+  [Groups of Sends](https://suleymanozkeskin.github.io/perennial/internals/performance/#groups-of-sends).
+- **Breaking: the reason `WorkEndedWithNoAnswer`** (its `kind` in TypeScript:
+  `WORK_ENDED_WITH_NO_ANSWER`), a new member of `WhyUnknown` in the Python, TypeScript
+  and Rust clients. Perennial ended its work on a group of sends before it had the
+  answer, and the log of the process has the cause. The outcome is `MaybeSent`, as for a
+  lost reply, and the repair is the same: `app.repeat`. A match over every member of
+  `WhyUnknown` needs the new case.
+- **Breaking (the Rust crates of the core): `db::UnknownOutcomeCause` and
+  `refusal::WhyUnknown` have the new member `WorkEndedWithNoAnswer`.** A write has this
+  cause when the part of the core that ran its statement panicked before it gave the
+  answer. A `match` that names every member needs this one.
 - **A start of one workflow run sends the notice of its route in the same round
   trip**, on a direct or session-mode connection. It writes no row to the notice
   outbox and starts no drain. The run is committed before the notice goes, as
@@ -436,13 +482,12 @@ marked **Breaking** below.
   stay in memory until the process ends and must call no `exit`. A program of the
   crate `perennial` (`Client::serve`, `cli::run`) does not change.
 
+- **The SHA-256 digests use the SHA instructions of an ARM64 processor**, as those of an
+  x86_64 processor before. The core takes `sha2` 0.11, which looks for them when a program
+  runs. No digest changes. A program of the Rust client has five to seven fewer packages to
+  compile.
+
 ### Fixed
-- **Linux: a child whose kernel refuses its parent-death signal logs one WARN line and
-  serves.** A Rust child ended at its start with the exit code of a gone parent, so on a
-  kernel or a sandbox that refuses `PR_SET_PDEATHSIG` no Rust child served. A child that
-  the preload process of the Python client forked went on with no line. Both now log one
-  WARN line with the error and the worker pid, and go on: the check of the parent at the
-  start and the end of the socket to the worker are their guards.
 - **A begin of several attempts, and a stop that cancels steps and asks running ones, take
   their locks in one order with the other writers.** So they no longer end in a deadlock
   that the server breaks (an error in the log and a retry).
@@ -511,6 +556,11 @@ marked **Breaking** below.
   met it again at each wake-up. After the crash limit the run is quarantined now, and it
   goes on when an operator raised the limit and unblocks it. A refused `LISTEN` follows
   its SQLSTATE in the same way.
+- **Linux: a kernel or a sandbox that refuses the parent-death signal no longer stops
+  every spawn of a child.** The spawn of a child failed with the refusal of
+  `PR_SET_PDEATHSIG`, so the worker got no child. The spawn now goes on, and the child
+  host of the child writes the one WARN line of the refusal; the preload process of the
+  Python client writes no second line.
 - **Breaking: a failed statement in a caller transaction is a refusal.** Before,
   a call in your transaction raised `PerennialDefect` (in Rust, a panic) when the server
   answered with a SQLSTATE that Perennial does not list, or when the driver gave none.
@@ -523,6 +573,13 @@ marked **Breaking** below.
   one case: the driver also fails the statement that ends the transaction and gives no
   answer of the server, so a commit of yours could still succeed. Its text has the text of
   the driver.
+- **Breaking (Rust): `CallerStatementError` names its cause.** The field
+  `sqlstate: String` is now `cause: DriverFailureCause`, with the members
+  `RefusedByDatabase { sqlstate: SqlState }`, `ConnectionLost` and `DriverFailed`.
+  Before, an empty text stood for a lost connection and for a failure of the driver,
+  and a call on a lost connection could panic with an adapter of your own. An app
+  that implements `CallerConnection` gives the cause; the `tokio-postgres` and `sqlx`
+  adapters do it. `SqlState::parse` takes five digits or uppercase letters only.
 - **Breaking (Rust): `Client::with_give_up_after` returns `Result<Client,
   InvalidConfig>`.** It panicked for a bound with a part below a microsecond or above
   the maximum. It now gives the same problem as `Config::give_up_after`. Add `?` to the
@@ -713,6 +770,10 @@ marked **Breaking** below.
   nodes, before it compared an input with its limit. It now reads them in parts of at
   most 8 MiB, or one larger value alone. Without a codec, it refuses an input above the
   stored value limit from the stored sizes and does not read the rest of the values.
+  The finished inputs of the started nodes are bounded too: above 8 MiB together, the
+  wake-up starts no further node, and the next one, due at once, goes on. Before, up to
+  64 finished inputs stayed in memory, 512 MiB with the default limit. A graph with many
+  large inputs has more wake-ups now: 64 inputs of 1 MiB take 8 and not one.
 - **A graph run with large inputs no longer stops for ever.** The inputs of the
   steps that one wake-up starts, and those of a graph build, went to the database in
   one message. PostgreSQL refuses a message above 1 GiB, for example 64 inputs of
@@ -875,6 +936,12 @@ marked **Breaking** below.
   reads.** The C function is variadic, and musl reads four values after the option for
   every option. The call passed one, which is undefined behaviour in C. Each call now
   passes all four.
+- **Linux: a child whose kernel refuses its parent-death signal logs one WARN line and
+  serves.** A Rust child ended at its start with the exit code of a gone parent, so on a
+  kernel or a sandbox that refuses `PR_SET_PDEATHSIG` no Rust child served. A child that
+  the preload process of the Python client forked went on with no line. Both now log one
+  WARN line with the error and the worker pid, and go on: the check of the parent at the
+  start and the end of the socket to the worker are their guards.
 - **A repeat of a lost rerun or `signal_or_start` no longer answers a final refusal while its
   first copy commits.** The reply of a rerun was lost while its commit was on its way, and
   retention dropped the source, or a deploy changed the task, the workflow or a limit, before
@@ -882,6 +949,10 @@ marked **Breaking** below.
   of the first copy existed all the same. A refused repeat now waits until the first copy has
   ended, looks for its record again, and answers with that run. This holds for `app.repeat` and
   for the repeats that a call makes by itself.
+- **A text from a newer version is named as such at each size.** An id, a cursor, a held call or
+  a lost call that a newer Perennial wrote can be longer than the bound that this version knows.
+  Its refusal was then `TEXT_FORM_MALFORMED` or `TEXT_SIZE_OUT_OF_RANGE`. It is now
+  `TEXT_FROM_NEWER_FORMAT`: the process that reads the text is too old for it.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and

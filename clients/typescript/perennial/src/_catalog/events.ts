@@ -658,11 +658,6 @@ export interface TaskPlacementChangeNoticeStuck {
   readonly run: string;
 }
 
-export interface TaskPlacementChangeNoticePassedMemoryLimitAlone {
-  readonly tag: "PassedMemoryLimitAlone";
-  readonly run: string;
-}
-
 export interface TaskPlacementChangeNoticeSetAloneByOperator {
   readonly tag: "SetAloneByOperator";
   readonly reason: string;
@@ -681,7 +676,6 @@ export type TaskPlacementChangeNotice =
   | TaskPlacementChangeNoticeCrashedAlone
   | TaskPlacementChangeNoticeBlockedEventLoop
   | TaskPlacementChangeNoticeStuck
-  | TaskPlacementChangeNoticePassedMemoryLimitAlone
   | TaskPlacementChangeNoticeSetAloneByOperator
   | TaskPlacementChangeNoticeRanWithoutCrash
   | TaskPlacementChangeNoticeSharedAgainByOperator;
@@ -930,24 +924,24 @@ function readTime(value: EventWireValue | undefined): FieldResult<bigint> {
 function readChoice<T extends string>(
   value: EventWireValue | undefined,
   typeName: string,
-  values: ReadonlyArray<T>,
+  values: ReadonlySet<T>,
 ): FieldResult<T> {
   if (typeof value !== "string") {
     return refuse("expected a JSON string");
   }
 
-  const matched = values.find((candidate) => candidate === value);
-
-  if (matched === undefined) {
+  // SAFETY: `ReadonlySet<T>.has` confirms `value` is a member of `T`.
+  if (!values.has(value as T)) {
     return refuse(`${typeName} has no value ${JSON.stringify(cutName(value))}`);
   }
 
-  return accept(matched);
+  // SAFETY: membership verified on the line above.
+  return accept(value as T);
 }
 
 interface VariantItems {
   readonly tag: string;
-  readonly fields: ReadonlyArray<EventWireValue>;
+  readonly wire: ReadonlyArray<EventWireValue>;
 }
 
 function readVariant(value: EventWireValue | undefined, typeName: string): FieldResult<VariantItems> {
@@ -955,13 +949,13 @@ function readVariant(value: EventWireValue | undefined, typeName: string): Field
     return refuse("expected a JSON array");
   }
 
-  const [tag, ...fields] = value;
+  const tag = value[0];
 
   if (typeof tag !== "string") {
     return refuse(`${typeName} has no variant tag`);
   }
 
-  return accept({ tag, fields });
+  return accept({ tag, wire: value });
 }
 
 function within<T>(step: string, decoded: FieldResult<T>): FieldResult<T> {
@@ -972,26 +966,91 @@ function within<T>(step: string, decoded: FieldResult<T>): FieldResult<T> {
   return refuseInside(step, decoded);
 }
 
-const UTF8_ENCODER: TextEncoder = new TextEncoder();
+function utf8JsonStringByteLength(text: string): number {
+  let bytes = 2;
 
-function compactWireJson(value: EventWireValue | undefined): string {
+  for (let i = 0; i < text.length; i += 1) {
+    const unit = text.charCodeAt(i);
+
+    if (unit === 0x22 || unit === 0x5c || unit === 0x08 || unit === 0x0c || unit === 0x0a || unit === 0x0d || unit === 0x09) {
+      bytes += 2;
+    } else if (unit < 0x20) {
+      bytes += 6;
+    } else if (unit <= 0x7f) {
+      bytes += 1;
+    } else if (unit <= 0x7ff) {
+      bytes += 2;
+    } else if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+
+  return bytes;
+}
+
+function wireJsonByteLength(value: EventWireValue | undefined): number {
+  if (value === null || value === undefined) {
+    return 4;
+  }
+
+  if (typeof value === "boolean") {
+    return value ? 4 : 5;
+  }
+
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? String(value).length : 4;
+  }
+
   if (typeof value === "bigint") {
-    return value.toString();
+    return value.toString().length;
+  }
+
+  if (typeof value === "string") {
+    return utf8JsonStringByteLength(value);
   }
 
   if (Array.isArray(value)) {
-    return `[${value.map(compactWireJson).join(",")}]`;
+    let bytes = 2;
+
+    for (let i = 0; i < value.length; i += 1) {
+      if (i > 0) {
+        bytes += 1;
+      }
+
+      bytes += wireJsonByteLength(value[i]);
+    }
+
+    return bytes;
   }
 
-  if (typeof value === "object" && value !== null) {
-    const entries = Object.entries(value).map(
-      ([k, v]) => `${JSON.stringify(k)}:${compactWireJson(v)}`,
-    );
+  // SAFETY: primitive and `Array.isArray` checks above leave the object variant of `EventWireValue`.
+  const record = value as { readonly [key: string]: EventWireValue };
+  let bytes = 2;
+  let count = 0;
 
-    return `{${entries.join(",")}}`;
+  for (const key in record) {
+    if (!Object.hasOwn(record, key)) {
+      continue;
+    }
+
+    if (count > 0) {
+      bytes += 1;
+    }
+
+    bytes += utf8JsonStringByteLength(key) + 1 + wireJsonByteLength(record[key]);
+    count += 1;
   }
 
-  return JSON.stringify(value) ?? "null";
+  return bytes;
 }
 
 function readList<T>(
@@ -1008,7 +1067,7 @@ function readList<T>(
     return refuse(`the list has ${value.length} items; the bound is ${maxItems}`);
   }
 
-  const wireBytes = UTF8_ENCODER.encode(compactWireJson(value)).byteLength;
+  const wireBytes = wireJsonByteLength(value);
 
   if (wireBytes > maxWireBytes) {
     return refuse(`the list has ${wireBytes} wire bytes; the bound is ${maxWireBytes}`);
@@ -1026,7 +1085,7 @@ function readList<T>(
     out.push(decoded.value);
   }
 
-  return accept(Object.freeze(out));
+  return accept(out);
 }
 
 function finishEvent(
@@ -1045,7 +1104,7 @@ function finishEvent(
   });
 }
 
-const VALUES_CHILD_PROCESS_EXIT_KIND: ReadonlyArray<ChildProcessExitKind> = Object.freeze([
+const VALUES_CHILD_PROCESS_EXIT_KIND: ReadonlySet<ChildProcessExitKind> = new Set<ChildProcessExitKind>([
   "OS_SIGNAL",
   "CORE_STOPPED",
   "EXIT_CODE",
@@ -1057,7 +1116,7 @@ function readChildProcessExitKind(value: EventWireValue | undefined): FieldResul
   return readChoice(value, "ChildProcessExitKind", VALUES_CHILD_PROCESS_EXIT_KIND);
 }
 
-const VALUES_BUILT_IN_CODE: ReadonlyArray<BuiltInCode> = Object.freeze([
+const VALUES_BUILT_IN_CODE: ReadonlySet<BuiltInCode> = new Set<BuiltInCode>([
   "UNHANDLED_EXCEPTION",
   "RETURN_TYPE_MISMATCH",
   "RETURN_NOT_A_TASK_RESULT",
@@ -1075,7 +1134,6 @@ const VALUES_BUILT_IN_CODE: ReadonlyArray<BuiltInCode> = Object.freeze([
   "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
   "STEP_TRANSACTION_ABORTED",
   "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
-  "ATTEMPT_PASSED_CHILD_MEMORY_LIMIT",
   "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",
   "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED",
   "ATTEMPT_LOST_WITH_WORKER",
@@ -1085,10 +1143,6 @@ const VALUES_BUILT_IN_CODE: ReadonlyArray<BuiltInCode> = Object.freeze([
   "ATTEMPT_LOST_SEAT_DEFECT",
   "ATTEMPT_LOST_SEAT_START_TIMED_OUT",
   "ATTEMPT_LOST_SEAT_START_FAILED",
-  "ATTEMPT_LOST_BEFORE_BODY_START",
-  "ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED",
-  "ATTEMPT_LOST_AFTER_BODY_RETURNED",
-  "ATTEMPT_LOST_CLIENT_DEFECT",
   "NEIGHBOUR_BLOCKED_LOOP",
   "NEIGHBOUR_STUCK",
   "TASK_BLOCKED_EVENT_LOOP",
@@ -1102,7 +1156,6 @@ const VALUES_BUILT_IN_CODE: ReadonlyArray<BuiltInCode> = Object.freeze([
   "WORKER_RESOLUTION_ERROR",
   "RESULT_REFUSED_BY_VALUE_CODEC",
   "RESULT_REFUSED_BY_DATABASE",
-  "RESULT_ENCODE_RAISED",
   "TASK_CANCELLED",
   "VALUE_TOO_LARGE_TO_RECORD",
   "VALUE_TOO_LARGE_TO_PUBLISH",
@@ -1112,7 +1165,7 @@ function readBuiltInCode(value: EventWireValue | undefined): FieldResult<BuiltIn
   return readChoice(value, "BuiltInCode", VALUES_BUILT_IN_CODE);
 }
 
-const VALUES_CANCEL_CAUSE: ReadonlyArray<CancelCause> = Object.freeze([
+const VALUES_CANCEL_CAUSE: ReadonlySet<CancelCause> = new Set<CancelCause>([
   "TASK_RUN_CANCELLED_BY_OPERATOR",
   "CANCELLED_BY_WORKFLOW_ENDING",
   "STOPPED_BY_WORKFLOW_CODE",
@@ -1130,7 +1183,7 @@ function readCancelCause(value: EventWireValue | undefined): FieldResult<CancelC
   return readChoice(value, "CancelCause", VALUES_CANCEL_CAUSE);
 }
 
-const VALUES_DEADLINE_CAUSE: ReadonlyArray<DeadlineCause> = Object.freeze([
+const VALUES_DEADLINE_CAUSE: ReadonlySet<DeadlineCause> = new Set<DeadlineCause>([
   "DEADLINE_PASSED_BEFORE_ATTEMPT",
   "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE",
   "DEADLINE_PASSED_WHILE_QUEUE_PAUSED",
@@ -1143,7 +1196,7 @@ function readDeadlineCause(value: EventWireValue | undefined): FieldResult<Deadl
   return readChoice(value, "DeadlineCause", VALUES_DEADLINE_CAUSE);
 }
 
-const VALUES_WORKFLOW_FAILURE_CAUSE: ReadonlyArray<WorkflowFailureCause> = Object.freeze([
+const VALUES_WORKFLOW_FAILURE_CAUSE: ReadonlySet<WorkflowFailureCause> = new Set<WorkflowFailureCause>([
   "FAILED_BY_OPERATOR",
   "FAILED_BY_RUN",
   "END_JOIN_NOT_MET",
@@ -1153,7 +1206,7 @@ function readWorkflowFailureCause(value: EventWireValue | undefined): FieldResul
   return readChoice(value, "WorkflowFailureCause", VALUES_WORKFLOW_FAILURE_CAUSE);
 }
 
-const VALUES_RUN_END_KIND: ReadonlyArray<RunEndKind> = Object.freeze([
+const VALUES_RUN_END_KIND: ReadonlySet<RunEndKind> = new Set<RunEndKind>([
   "COMPLETED",
   "FAILED",
   "CANCELLED",
@@ -1164,7 +1217,7 @@ function readRunEndKind(value: EventWireValue | undefined): FieldResult<RunEndKi
   return readChoice(value, "RunEndKind", VALUES_RUN_END_KIND);
 }
 
-const VALUES_SEAT_END_CODE: ReadonlyArray<SeatEndCode> = Object.freeze([
+const VALUES_SEAT_END_CODE: ReadonlySet<SeatEndCode> = new Set<SeatEndCode>([
   "SUSPENDED",
   "RE_ARMED",
   "YIELDED",
@@ -1196,14 +1249,13 @@ const VALUES_SEAT_END_CODE: ReadonlyArray<SeatEndCode> = Object.freeze([
   "RECORD_UNREADABLE",
   "RESULT_REFUSED_BY_VALUE_CODEC",
   "NOT_HELD_BY_WORKER",
-  "MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS",
 ]);
 
 function readSeatEndCode(value: EventWireValue | undefined): FieldResult<SeatEndCode> {
   return readChoice(value, "SeatEndCode", VALUES_SEAT_END_CODE);
 }
 
-const VALUES_WAKE_UP_END_CODE: ReadonlyArray<WakeUpEndCode> = Object.freeze([
+const VALUES_WAKE_UP_END_CODE: ReadonlySet<WakeUpEndCode> = new Set<WakeUpEndCode>([
   "SUSPENDED",
   "RE_ARMED",
   "YIELDED",
@@ -1230,14 +1282,13 @@ const VALUES_WAKE_UP_END_CODE: ReadonlyArray<WakeUpEndCode> = Object.freeze([
   "RECORD_UNREADABLE",
   "RESULT_REFUSED_BY_VALUE_CODEC",
   "NOT_HELD_BY_WORKER",
-  "MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS",
 ]);
 
 function readWakeUpEndCode(value: EventWireValue | undefined): FieldResult<WakeUpEndCode> {
   return readChoice(value, "WakeUpEndCode", VALUES_WAKE_UP_END_CODE);
 }
 
-const VALUES_WORKFLOW_STATE_CHANGE_CAUSE: ReadonlyArray<WorkflowStateChangeCause> = Object.freeze([
+const VALUES_WORKFLOW_STATE_CHANGE_CAUSE: ReadonlySet<WorkflowStateChangeCause> = new Set<WorkflowStateChangeCause>([
   "PAUSED_BY_OPERATOR",
   "ENDING_BY_END_WINDOW_WHILE_QUEUE_PAUSED",
   "PAUSED_BY_PARENT",
@@ -1269,7 +1320,7 @@ function readWorkflowStateChangeCause(value: EventWireValue | undefined): FieldR
   return readChoice(value, "WorkflowStateChangeCause", VALUES_WORKFLOW_STATE_CHANGE_CAUSE);
 }
 
-const VALUES_WORKFLOW_RUN_STATE_CODE: ReadonlyArray<WorkflowRunStateCode> = Object.freeze([
+const VALUES_WORKFLOW_RUN_STATE_CODE: ReadonlySet<WorkflowRunStateCode> = new Set<WorkflowRunStateCode>([
   "ACTIVE",
   "PAUSED",
   "QUARANTINED",
@@ -1283,7 +1334,7 @@ function readWorkflowRunStateCode(value: EventWireValue | undefined): FieldResul
   return readChoice(value, "WorkflowRunStateCode", VALUES_WORKFLOW_RUN_STATE_CODE);
 }
 
-const VALUES_QUARANTINE_REASON: ReadonlyArray<QuarantineReason> = Object.freeze([
+const VALUES_QUARANTINE_REASON: ReadonlySet<QuarantineReason> = new Set<QuarantineReason>([
   "WORKFLOW_CODE_RAISED",
   "JOURNAL_MISMATCH",
   "STEP_INPUT_CHANGED",
@@ -1314,7 +1365,7 @@ function readQuarantineReason(value: EventWireValue | undefined): FieldResult<Qu
   return readChoice(value, "QuarantineReason", VALUES_QUARANTINE_REASON);
 }
 
-const VALUES_WORKFLOW_COMMAND: ReadonlyArray<WorkflowCommand> = Object.freeze([
+const VALUES_WORKFLOW_COMMAND: ReadonlySet<WorkflowCommand> = new Set<WorkflowCommand>([
   "PAUSE",
   "RESUME",
   "UNBLOCK",
@@ -1328,7 +1379,7 @@ function readWorkflowCommand(value: EventWireValue | undefined): FieldResult<Wor
   return readChoice(value, "WorkflowCommand", VALUES_WORKFLOW_COMMAND);
 }
 
-const VALUES_DEPLOY_CODE: ReadonlyArray<DeployCode> = Object.freeze([
+const VALUES_DEPLOY_CODE: ReadonlySet<DeployCode> = new Set<DeployCode>([
   "DATABASE_SERVER_DISK_FULL",
   "DATABASE_AUTHENTICATION_REFUSED",
   "DATABASE_PERMISSION_DENIED",
@@ -1384,6 +1435,7 @@ const VALUES_DEPLOY_CODE: ReadonlyArray<DeployCode> = Object.freeze([
   "WORKER_THREAD_CPUS_REFUSED",
   "CHILD_START_HOOK_FAILED",
   "CHILD_BOOT_ATTEMPTS_EXHAUSTED",
+  "CHILD_SLOT_DEFECTS_REPEATED",
   "CHILD_BASELINE_OVER_LIMIT",
   "APP_PRELOAD_REFUSED",
   "SESSION_URL_KEEPS_NO_SESSION_STATE",
@@ -1400,6 +1452,7 @@ const VALUES_DEPLOY_CODE: ReadonlyArray<DeployCode> = Object.freeze([
   "DATABASE_SCHEMA_MISSING",
   "DATABASE_INSTALLATION_NOT_RECORDED",
   "DATABASE_INSTALLATION_TABLE_MISSING",
+  "WORKER_STOPPED_DURING_CHECK",
   "DATABASE_SERVER_VERSION_UNSUPPORTED",
   "WAKE_UP_ROUTE_NOT_REGISTERED",
   "TASK_NOT_QUEUED",
@@ -1414,7 +1467,7 @@ function readDeployCode(value: EventWireValue | undefined): FieldResult<DeployCo
   return readChoice(value, "DeployCode", VALUES_DEPLOY_CODE);
 }
 
-const VALUES_INVALID_CALL_CODE: ReadonlyArray<InvalidCallCode> = Object.freeze([
+const VALUES_INVALID_CALL_CODE: ReadonlySet<InvalidCallCode> = new Set<InvalidCallCode>([
   "INPUT_REFUSED",
   "PAYLOAD_REFUSED",
   "VALUE_TOO_LARGE",
@@ -1435,6 +1488,7 @@ const VALUES_INVALID_CALL_CODE: ReadonlyArray<InvalidCallCode> = Object.freeze([
   "NOT_A_FIRE_TIME_OF_PATTERN",
   "WORKER_CONFIG_MISSING",
   "TEST_DATABASE_IS_PRODUCTION",
+  "TEST_DATABASE_IN_USE",
   "DURATION_OVER_MAXIMUM",
   "STEP_OF_ANOTHER_DEFINITION",
   "NODE_ID_ON_DURABLE_FUNCTION_RUN",
@@ -1472,7 +1526,7 @@ function readInvalidCallCode(value: EventWireValue | undefined): FieldResult<Inv
   return readChoice(value, "InvalidCallCode", VALUES_INVALID_CALL_CODE);
 }
 
-const VALUES_SIGNAL_DELIVERY_NOTICE: ReadonlyArray<SignalDeliveryNotice> = Object.freeze([
+const VALUES_SIGNAL_DELIVERY_NOTICE: ReadonlySet<SignalDeliveryNotice> = new Set<SignalDeliveryNotice>([
   "DELIVERED",
   "BUFFERED",
 ]);
@@ -1481,7 +1535,7 @@ function readSignalDeliveryNotice(value: EventWireValue | undefined): FieldResul
   return readChoice(value, "SignalDeliveryNotice", VALUES_SIGNAL_DELIVERY_NOTICE);
 }
 
-const VALUES_INBOX_ITEM_NOTICE: ReadonlyArray<InboxItemNotice> = Object.freeze([
+const VALUES_INBOX_ITEM_NOTICE: ReadonlySet<InboxItemNotice> = new Set<InboxItemNotice>([
   "STEP_ENDED",
   "SIGNAL_ARRIVED",
   "CHILD_ENDED",
@@ -1494,7 +1548,7 @@ function readInboxItemNotice(value: EventWireValue | undefined): FieldResult<Inb
   return readChoice(value, "InboxItemNotice", VALUES_INBOX_ITEM_NOTICE);
 }
 
-const VALUES_HOOK_NOT_STARTED_NOTICE: ReadonlyArray<HookNotStartedNotice> = Object.freeze([
+const VALUES_HOOK_NOT_STARTED_NOTICE: ReadonlySet<HookNotStartedNotice> = new Set<HookNotStartedNotice>([
   "DEPTH_LIMIT_REACHED",
   "RUN_LIMIT_FULL",
   "TARGET_IS_NOT_A_QUEUED_TASK",
@@ -1504,7 +1558,7 @@ function readHookNotStartedNotice(value: EventWireValue | undefined): FieldResul
   return readChoice(value, "HookNotStartedNotice", VALUES_HOOK_NOT_STARTED_NOTICE);
 }
 
-const VALUES_INCIDENT_MODE_NOTICE: ReadonlyArray<IncidentModeNotice> = Object.freeze([
+const VALUES_INCIDENT_MODE_NOTICE: ReadonlySet<IncidentModeNotice> = new Set<IncidentModeNotice>([
   "SHARED_ASYNC",
   "SHARED_THREAD",
 ]);
@@ -1513,91 +1567,91 @@ function readIncidentModeNotice(value: EventWireValue | undefined): FieldResult<
   return readChoice(value, "IncidentModeNotice", VALUES_INCIDENT_MODE_NOTICE);
 }
 
-function readSuspectGroupNoticeTaskRuns(fields: ReadonlyArray<EventWireValue>): FieldResult<SuspectGroupNoticeTaskRuns> {
-  if (fields.length !== 4) {
-    return refuse(`expected 4 items, found ${fields.length}`);
+function readSuspectGroupNoticeTaskRuns(wire: ReadonlyArray<EventWireValue>): FieldResult<SuspectGroupNoticeTaskRuns> {
+  const found = wire.length - 1;
+
+  if (found !== 4) {
+    return refuse(`expected 4 items, found ${found}`);
   }
 
-  const decodedName = readText(fields[0], 255);
+  const decodedName = readText(wire[1], 255);
 
   if (!decodedName.ok) {
     return refuseInside("name", decodedName);
   }
 
-  const decodedCount = readSafeWholeNumber(fields[1], 0n, 4_294_967_295n);
+  const decodedCount = readSafeWholeNumber(wire[2], 0n, 4_294_967_295n);
 
   if (!decodedCount.ok) {
     return refuseInside("count", decodedCount);
   }
 
-  const decodedAlreadySuspects = readSafeWholeNumber(fields[2], 0n, 4_294_967_295n);
+  const decodedAlreadySuspects = readSafeWholeNumber(wire[3], 0n, 4_294_967_295n);
 
   if (!decodedAlreadySuspects.ok) {
     return refuseInside("already_suspects", decodedAlreadySuspects);
   }
 
-  const decodedRuns = readList(fields[3], 64, 2497, (entry) => readUuid(entry));
+  const decodedRuns = readList(wire[4], 64, 2497, (entry) => readUuid(entry));
 
   if (!decodedRuns.ok) {
     return refuseInside("runs", decodedRuns);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "TaskRuns",
-      name: decodedName.value,
-      count: decodedCount.value,
-      alreadySuspects: decodedAlreadySuspects.value,
-      runs: decodedRuns.value,
-    }),
-  );
+  return accept({
+    tag: "TaskRuns",
+    name: decodedName.value,
+    count: decodedCount.value,
+    alreadySuspects: decodedAlreadySuspects.value,
+    runs: decodedRuns.value,
+  });
 }
 
-function readSuspectGroupNoticeWorkflowRuns(fields: ReadonlyArray<EventWireValue>): FieldResult<SuspectGroupNoticeWorkflowRuns> {
-  if (fields.length !== 5) {
-    return refuse(`expected 5 items, found ${fields.length}`);
+function readSuspectGroupNoticeWorkflowRuns(wire: ReadonlyArray<EventWireValue>): FieldResult<SuspectGroupNoticeWorkflowRuns> {
+  const found = wire.length - 1;
+
+  if (found !== 5) {
+    return refuse(`expected 5 items, found ${found}`);
   }
 
-  const decodedName = readText(fields[0], 255);
+  const decodedName = readText(wire[1], 255);
 
   if (!decodedName.ok) {
     return refuseInside("name", decodedName);
   }
 
-  const decodedVersion = readSafeWholeNumber(fields[1], 0n, 65_535n);
+  const decodedVersion = readSafeWholeNumber(wire[2], 0n, 65_535n);
 
   if (!decodedVersion.ok) {
     return refuseInside("version", decodedVersion);
   }
 
-  const decodedCount = readSafeWholeNumber(fields[2], 0n, 4_294_967_295n);
+  const decodedCount = readSafeWholeNumber(wire[3], 0n, 4_294_967_295n);
 
   if (!decodedCount.ok) {
     return refuseInside("count", decodedCount);
   }
 
-  const decodedAlreadySuspects = readSafeWholeNumber(fields[3], 0n, 4_294_967_295n);
+  const decodedAlreadySuspects = readSafeWholeNumber(wire[4], 0n, 4_294_967_295n);
 
   if (!decodedAlreadySuspects.ok) {
     return refuseInside("already_suspects", decodedAlreadySuspects);
   }
 
-  const decodedRuns = readList(fields[4], 64, 2497, (entry) => readUuid(entry));
+  const decodedRuns = readList(wire[5], 64, 2497, (entry) => readUuid(entry));
 
   if (!decodedRuns.ok) {
     return refuseInside("runs", decodedRuns);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "WorkflowRuns",
-      name: decodedName.value,
-      version: decodedVersion.value,
-      count: decodedCount.value,
-      alreadySuspects: decodedAlreadySuspects.value,
-      runs: decodedRuns.value,
-    }),
-  );
+  return accept({
+    tag: "WorkflowRuns",
+    name: decodedName.value,
+    version: decodedVersion.value,
+    count: decodedCount.value,
+    alreadySuspects: decodedAlreadySuspects.value,
+    runs: decodedRuns.value,
+  });
 }
 
 function readSuspectGroupNotice(value: EventWireValue | undefined): FieldResult<SuspectGroupNotice> {
@@ -1607,43 +1661,45 @@ function readSuspectGroupNotice(value: EventWireValue | undefined): FieldResult<
     return variant;
   }
 
-  const { tag, fields } = variant.value;
+  const { tag, wire } = variant.value;
 
   switch (tag) {
     case "TaskRuns":
-      return within("TaskRuns", readSuspectGroupNoticeTaskRuns(fields));
+      return within("TaskRuns", readSuspectGroupNoticeTaskRuns(wire));
     case "WorkflowRuns":
-      return within("WorkflowRuns", readSuspectGroupNoticeWorkflowRuns(fields));
+      return within("WorkflowRuns", readSuspectGroupNoticeWorkflowRuns(wire));
     default:
       return refuse(`SuspectGroupNotice has no value ${JSON.stringify(cutName(tag))}`);
   }
 }
 
-function readIncidentSuspectsNoticeGroups(fields: ReadonlyArray<EventWireValue>): FieldResult<IncidentSuspectsNoticeGroups> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readIncidentSuspectsNoticeGroups(wire: ReadonlyArray<EventWireValue>): FieldResult<IncidentSuspectsNoticeGroups> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedGroups = readList(fields[0], 1000, 65_536, (entry) => readSuspectGroupNotice(entry));
+  const decodedGroups = readList(wire[1], 1000, 65_536, (entry) => readSuspectGroupNotice(entry));
 
   if (!decodedGroups.ok) {
     return refuseInside("groups", decodedGroups);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Groups",
-      groups: decodedGroups.value,
-    }),
-  );
+  return accept({
+    tag: "Groups",
+    groups: decodedGroups.value,
+  });
 }
 
-function readIncidentSuspectsNoticeDroppedByRetention(fields: ReadonlyArray<EventWireValue>): FieldResult<IncidentSuspectsNoticeDroppedByRetention> {
-  if (fields.length !== 0) {
-    return refuse(`expected 0 items, found ${fields.length}`);
+function readIncidentSuspectsNoticeDroppedByRetention(wire: ReadonlyArray<EventWireValue>): FieldResult<IncidentSuspectsNoticeDroppedByRetention> {
+  const found = wire.length - 1;
+
+  if (found !== 0) {
+    return refuse(`expected 0 items, found ${found}`);
   }
 
-  return accept(Object.freeze({ tag: "DroppedByRetention" }));
+  return accept({ tag: "DroppedByRetention" });
 }
 
 function readIncidentSuspectsNotice(value: EventWireValue | undefined): FieldResult<IncidentSuspectsNotice> {
@@ -1653,19 +1709,19 @@ function readIncidentSuspectsNotice(value: EventWireValue | undefined): FieldRes
     return variant;
   }
 
-  const { tag, fields } = variant.value;
+  const { tag, wire } = variant.value;
 
   switch (tag) {
     case "Groups":
-      return within("Groups", readIncidentSuspectsNoticeGroups(fields));
+      return within("Groups", readIncidentSuspectsNoticeGroups(wire));
     case "DroppedByRetention":
-      return within("DroppedByRetention", readIncidentSuspectsNoticeDroppedByRetention(fields));
+      return within("DroppedByRetention", readIncidentSuspectsNoticeDroppedByRetention(wire));
     default:
       return refuse(`IncidentSuspectsNotice has no value ${JSON.stringify(cutName(tag))}`);
   }
 }
 
-const VALUES_FIRE_REFUSAL_NOTICE: ReadonlyArray<FireRefusalNotice> = Object.freeze([
+const VALUES_FIRE_REFUSAL_NOTICE: ReadonlySet<FireRefusalNotice> = new Set<FireRefusalNotice>([
   "ID_RANGE_CLOSED",
   "RUN_LIMIT_FULL",
   "QUEUE_NOT_SERVED_FOR_TASK_MODE",
@@ -1680,31 +1736,33 @@ function readFireRefusalNotice(value: EventWireValue | undefined): FieldResult<F
   return readChoice(value, "FireRefusalNotice", VALUES_FIRE_REFUSAL_NOTICE);
 }
 
-function readOptionalStepAbsent(fields: ReadonlyArray<EventWireValue>): FieldResult<OptionalStepAbsent> {
-  if (fields.length !== 0) {
-    return refuse(`expected 0 items, found ${fields.length}`);
+function readOptionalStepAbsent(wire: ReadonlyArray<EventWireValue>): FieldResult<OptionalStepAbsent> {
+  const found = wire.length - 1;
+
+  if (found !== 0) {
+    return refuse(`expected 0 items, found ${found}`);
   }
 
-  return accept(Object.freeze({ tag: "Absent" }));
+  return accept({ tag: "Absent" });
 }
 
-function readOptionalStepPresent(fields: ReadonlyArray<EventWireValue>): FieldResult<OptionalStepPresent> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readOptionalStepPresent(wire: ReadonlyArray<EventWireValue>): FieldResult<OptionalStepPresent> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedValue = readSafeWholeNumber(fields[0], 1n, 2_147_483_647n);
+  const decodedValue = readSafeWholeNumber(wire[1], 1n, 2_147_483_647n);
 
   if (!decodedValue.ok) {
     return refuseInside("value", decodedValue);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Present",
-      value: decodedValue.value,
-    }),
-  );
+  return accept({
+    tag: "Present",
+    value: decodedValue.value,
+  });
 }
 
 function readOptionalStep(value: EventWireValue | undefined): FieldResult<OptionalStep> {
@@ -1714,43 +1772,45 @@ function readOptionalStep(value: EventWireValue | undefined): FieldResult<Option
     return variant;
   }
 
-  const { tag, fields } = variant.value;
+  const { tag, wire } = variant.value;
 
   switch (tag) {
     case "Absent":
-      return within("Absent", readOptionalStepAbsent(fields));
+      return within("Absent", readOptionalStepAbsent(wire));
     case "Present":
-      return within("Present", readOptionalStepPresent(fields));
+      return within("Present", readOptionalStepPresent(wire));
     default:
       return refuse(`OptionalStep has no value ${JSON.stringify(cutName(tag))}`);
   }
 }
 
-function readOptionalExitKindAbsent(fields: ReadonlyArray<EventWireValue>): FieldResult<OptionalExitKindAbsent> {
-  if (fields.length !== 0) {
-    return refuse(`expected 0 items, found ${fields.length}`);
+function readOptionalExitKindAbsent(wire: ReadonlyArray<EventWireValue>): FieldResult<OptionalExitKindAbsent> {
+  const found = wire.length - 1;
+
+  if (found !== 0) {
+    return refuse(`expected 0 items, found ${found}`);
   }
 
-  return accept(Object.freeze({ tag: "Absent" }));
+  return accept({ tag: "Absent" });
 }
 
-function readOptionalExitKindPresent(fields: ReadonlyArray<EventWireValue>): FieldResult<OptionalExitKindPresent> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readOptionalExitKindPresent(wire: ReadonlyArray<EventWireValue>): FieldResult<OptionalExitKindPresent> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedValue = readChildProcessExitKind(fields[0]);
+  const decodedValue = readChildProcessExitKind(wire[1]);
 
   if (!decodedValue.ok) {
     return refuseInside("value", decodedValue);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Present",
-      value: decodedValue.value,
-    }),
-  );
+  return accept({
+    tag: "Present",
+    value: decodedValue.value,
+  });
 }
 
 function readOptionalExitKind(value: EventWireValue | undefined): FieldResult<OptionalExitKind> {
@@ -1760,43 +1820,45 @@ function readOptionalExitKind(value: EventWireValue | undefined): FieldResult<Op
     return variant;
   }
 
-  const { tag, fields } = variant.value;
+  const { tag, wire } = variant.value;
 
   switch (tag) {
     case "Absent":
-      return within("Absent", readOptionalExitKindAbsent(fields));
+      return within("Absent", readOptionalExitKindAbsent(wire));
     case "Present":
-      return within("Present", readOptionalExitKindPresent(fields));
+      return within("Present", readOptionalExitKindPresent(wire));
     default:
       return refuse(`OptionalExitKind has no value ${JSON.stringify(cutName(tag))}`);
   }
 }
 
-function readOptionalCountAbsent(fields: ReadonlyArray<EventWireValue>): FieldResult<OptionalCountAbsent> {
-  if (fields.length !== 0) {
-    return refuse(`expected 0 items, found ${fields.length}`);
+function readOptionalCountAbsent(wire: ReadonlyArray<EventWireValue>): FieldResult<OptionalCountAbsent> {
+  const found = wire.length - 1;
+
+  if (found !== 0) {
+    return refuse(`expected 0 items, found ${found}`);
   }
 
-  return accept(Object.freeze({ tag: "Absent" }));
+  return accept({ tag: "Absent" });
 }
 
-function readOptionalCountPresent(fields: ReadonlyArray<EventWireValue>): FieldResult<OptionalCountPresent> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readOptionalCountPresent(wire: ReadonlyArray<EventWireValue>): FieldResult<OptionalCountPresent> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedValue = readSafeWholeNumber(fields[0], -2_147_483_648n, 2_147_483_647n);
+  const decodedValue = readSafeWholeNumber(wire[1], -2_147_483_648n, 2_147_483_647n);
 
   if (!decodedValue.ok) {
     return refuseInside("value", decodedValue);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Present",
-      value: decodedValue.value,
-    }),
-  );
+  return accept({
+    tag: "Present",
+    value: decodedValue.value,
+  });
 }
 
 function readOptionalCount(value: EventWireValue | undefined): FieldResult<OptionalCount> {
@@ -1806,43 +1868,45 @@ function readOptionalCount(value: EventWireValue | undefined): FieldResult<Optio
     return variant;
   }
 
-  const { tag, fields } = variant.value;
+  const { tag, wire } = variant.value;
 
   switch (tag) {
     case "Absent":
-      return within("Absent", readOptionalCountAbsent(fields));
+      return within("Absent", readOptionalCountAbsent(wire));
     case "Present":
-      return within("Present", readOptionalCountPresent(fields));
+      return within("Present", readOptionalCountPresent(wire));
     default:
       return refuse(`OptionalCount has no value ${JSON.stringify(cutName(tag))}`);
   }
 }
 
-function readOptionalReasonAbsent(fields: ReadonlyArray<EventWireValue>): FieldResult<OptionalReasonAbsent> {
-  if (fields.length !== 0) {
-    return refuse(`expected 0 items, found ${fields.length}`);
+function readOptionalReasonAbsent(wire: ReadonlyArray<EventWireValue>): FieldResult<OptionalReasonAbsent> {
+  const found = wire.length - 1;
+
+  if (found !== 0) {
+    return refuse(`expected 0 items, found ${found}`);
   }
 
-  return accept(Object.freeze({ tag: "Absent" }));
+  return accept({ tag: "Absent" });
 }
 
-function readOptionalReasonPresent(fields: ReadonlyArray<EventWireValue>): FieldResult<OptionalReasonPresent> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readOptionalReasonPresent(wire: ReadonlyArray<EventWireValue>): FieldResult<OptionalReasonPresent> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedValue = readText(fields[0], 1024);
+  const decodedValue = readText(wire[1], 1024);
 
   if (!decodedValue.ok) {
     return refuseInside("value", decodedValue);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Present",
-      value: decodedValue.value,
-    }),
-  );
+  return accept({
+    tag: "Present",
+    value: decodedValue.value,
+  });
 }
 
 function readOptionalReason(value: EventWireValue | undefined): FieldResult<OptionalReason> {
@@ -1852,43 +1916,45 @@ function readOptionalReason(value: EventWireValue | undefined): FieldResult<Opti
     return variant;
   }
 
-  const { tag, fields } = variant.value;
+  const { tag, wire } = variant.value;
 
   switch (tag) {
     case "Absent":
-      return within("Absent", readOptionalReasonAbsent(fields));
+      return within("Absent", readOptionalReasonAbsent(wire));
     case "Present":
-      return within("Present", readOptionalReasonPresent(fields));
+      return within("Present", readOptionalReasonPresent(wire));
     default:
       return refuse(`OptionalReason has no value ${JSON.stringify(cutName(tag))}`);
   }
 }
 
-function readEndRequestReasonNoticeGiven(fields: ReadonlyArray<EventWireValue>): FieldResult<EndRequestReasonNoticeGiven> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readEndRequestReasonNoticeGiven(wire: ReadonlyArray<EventWireValue>): FieldResult<EndRequestReasonNoticeGiven> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedValue = readText(fields[0], 1024);
+  const decodedValue = readText(wire[1], 1024);
 
   if (!decodedValue.ok) {
     return refuseInside("value", decodedValue);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Given",
-      value: decodedValue.value,
-    }),
-  );
+  return accept({
+    tag: "Given",
+    value: decodedValue.value,
+  });
 }
 
-function readEndRequestReasonNoticeErased(fields: ReadonlyArray<EventWireValue>): FieldResult<EndRequestReasonNoticeErased> {
-  if (fields.length !== 0) {
-    return refuse(`expected 0 items, found ${fields.length}`);
+function readEndRequestReasonNoticeErased(wire: ReadonlyArray<EventWireValue>): FieldResult<EndRequestReasonNoticeErased> {
+  const found = wire.length - 1;
+
+  if (found !== 0) {
+    return refuse(`expected 0 items, found ${found}`);
   }
 
-  return accept(Object.freeze({ tag: "Erased" }));
+  return accept({ tag: "Erased" });
 }
 
 function readEndRequestReasonNotice(value: EventWireValue | undefined): FieldResult<EndRequestReasonNotice> {
@@ -1898,54 +1964,54 @@ function readEndRequestReasonNotice(value: EventWireValue | undefined): FieldRes
     return variant;
   }
 
-  const { tag, fields } = variant.value;
+  const { tag, wire } = variant.value;
 
   switch (tag) {
     case "Given":
-      return within("Given", readEndRequestReasonNoticeGiven(fields));
+      return within("Given", readEndRequestReasonNoticeGiven(wire));
     case "Erased":
-      return within("Erased", readEndRequestReasonNoticeErased(fields));
+      return within("Erased", readEndRequestReasonNoticeErased(wire));
     default:
       return refuse(`EndRequestReasonNotice has no value ${JSON.stringify(cutName(tag))}`);
   }
 }
 
-function readRunRefNoticeTask(fields: ReadonlyArray<EventWireValue>): FieldResult<RunRefNoticeTask> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readRunRefNoticeTask(wire: ReadonlyArray<EventWireValue>): FieldResult<RunRefNoticeTask> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedId = readUuid(fields[0]);
+  const decodedId = readUuid(wire[1]);
 
   if (!decodedId.ok) {
     return refuseInside("id", decodedId);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Task",
-      id: decodedId.value,
-    }),
-  );
+  return accept({
+    tag: "Task",
+    id: decodedId.value,
+  });
 }
 
-function readRunRefNoticeWorkflow(fields: ReadonlyArray<EventWireValue>): FieldResult<RunRefNoticeWorkflow> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readRunRefNoticeWorkflow(wire: ReadonlyArray<EventWireValue>): FieldResult<RunRefNoticeWorkflow> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedId = readUuid(fields[0]);
+  const decodedId = readUuid(wire[1]);
 
   if (!decodedId.ok) {
     return refuseInside("id", decodedId);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Workflow",
-      id: decodedId.value,
-    }),
-  );
+  return accept({
+    tag: "Workflow",
+    id: decodedId.value,
+  });
 }
 
 function readRunRefNotice(value: EventWireValue | undefined): FieldResult<RunRefNotice> {
@@ -1955,19 +2021,19 @@ function readRunRefNotice(value: EventWireValue | undefined): FieldResult<RunRef
     return variant;
   }
 
-  const { tag, fields } = variant.value;
+  const { tag, wire } = variant.value;
 
   switch (tag) {
     case "Task":
-      return within("Task", readRunRefNoticeTask(fields));
+      return within("Task", readRunRefNoticeTask(wire));
     case "Workflow":
-      return within("Workflow", readRunRefNoticeWorkflow(fields));
+      return within("Workflow", readRunRefNoticeWorkflow(wire));
     default:
       return refuse(`RunRefNotice has no value ${JSON.stringify(cutName(tag))}`);
   }
 }
 
-const VALUES_STEP_KIND_NOTICE: ReadonlyArray<StepKindNotice> = Object.freeze([
+const VALUES_STEP_KIND_NOTICE: ReadonlySet<StepKindNotice> = new Set<StepKindNotice>([
   "QUEUED_TASK",
   "INLINE_TASK",
   "DATABASE_TASK",
@@ -1993,7 +2059,7 @@ function readStepKindNotice(value: EventWireValue | undefined): FieldResult<Step
   return readChoice(value, "StepKindNotice", VALUES_STEP_KIND_NOTICE);
 }
 
-const VALUES_STEP_STATE_NOTICE: ReadonlyArray<StepStateNotice> = Object.freeze([
+const VALUES_STEP_STATE_NOTICE: ReadonlySet<StepStateNotice> = new Set<StepStateNotice>([
   "PENDING",
   "READY",
   "STARTED",
@@ -2008,42 +2074,42 @@ function readStepStateNotice(value: EventWireValue | undefined): FieldResult<Ste
   return readChoice(value, "StepStateNotice", VALUES_STEP_STATE_NOTICE);
 }
 
-function readFailureNoticeBuiltIn(fields: ReadonlyArray<EventWireValue>): FieldResult<FailureNoticeBuiltIn> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readFailureNoticeBuiltIn(wire: ReadonlyArray<EventWireValue>): FieldResult<FailureNoticeBuiltIn> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedCode = readBuiltInCode(fields[0]);
+  const decodedCode = readBuiltInCode(wire[1]);
 
   if (!decodedCode.ok) {
     return refuseInside("code", decodedCode);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "BuiltIn",
-      code: decodedCode.value,
-    }),
-  );
+  return accept({
+    tag: "BuiltIn",
+    code: decodedCode.value,
+  });
 }
 
-function readFailureNoticeDeclaredError(fields: ReadonlyArray<EventWireValue>): FieldResult<FailureNoticeDeclaredError> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readFailureNoticeDeclaredError(wire: ReadonlyArray<EventWireValue>): FieldResult<FailureNoticeDeclaredError> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedCode = readText(fields[0], 64);
+  const decodedCode = readText(wire[1], 64);
 
   if (!decodedCode.ok) {
     return refuseInside("code", decodedCode);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "DeclaredError",
-      code: decodedCode.value,
-    }),
-  );
+  return accept({
+    tag: "DeclaredError",
+    code: decodedCode.value,
+  });
 }
 
 function readFailureNotice(value: EventWireValue | undefined): FieldResult<FailureNotice> {
@@ -2053,121 +2119,123 @@ function readFailureNotice(value: EventWireValue | undefined): FieldResult<Failu
     return variant;
   }
 
-  const { tag, fields } = variant.value;
+  const { tag, wire } = variant.value;
 
   switch (tag) {
     case "BuiltIn":
-      return within("BuiltIn", readFailureNoticeBuiltIn(fields));
+      return within("BuiltIn", readFailureNoticeBuiltIn(wire));
     case "DeclaredError":
-      return within("DeclaredError", readFailureNoticeDeclaredError(fields));
+      return within("DeclaredError", readFailureNoticeDeclaredError(wire));
     default:
       return refuse(`FailureNotice has no value ${JSON.stringify(cutName(tag))}`);
   }
 }
 
-function readOriginNoticeSentByCaller(fields: ReadonlyArray<EventWireValue>): FieldResult<OriginNoticeSentByCaller> {
-  if (fields.length !== 0) {
-    return refuse(`expected 0 items, found ${fields.length}`);
+function readOriginNoticeSentByCaller(wire: ReadonlyArray<EventWireValue>): FieldResult<OriginNoticeSentByCaller> {
+  const found = wire.length - 1;
+
+  if (found !== 0) {
+    return refuse(`expected 0 items, found ${found}`);
   }
 
-  return accept(Object.freeze({ tag: "SentByCaller" }));
+  return accept({ tag: "SentByCaller" });
 }
 
-function readOriginNoticeScheduledFire(fields: ReadonlyArray<EventWireValue>): FieldResult<OriginNoticeScheduledFire> {
-  if (fields.length !== 2) {
-    return refuse(`expected 2 items, found ${fields.length}`);
+function readOriginNoticeScheduledFire(wire: ReadonlyArray<EventWireValue>): FieldResult<OriginNoticeScheduledFire> {
+  const found = wire.length - 1;
+
+  if (found !== 2) {
+    return refuse(`expected 2 items, found ${found}`);
   }
 
-  const decodedSchedule = readText(fields[0], 255);
+  const decodedSchedule = readText(wire[1], 255);
 
   if (!decodedSchedule.ok) {
     return refuseInside("schedule", decodedSchedule);
   }
 
-  const decodedFireTime = readTime(fields[1]);
+  const decodedFireTime = readTime(wire[2]);
 
   if (!decodedFireTime.ok) {
     return refuseInside("fire_time", decodedFireTime);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "ScheduledFire",
-      schedule: decodedSchedule.value,
-      fireTime: decodedFireTime.value,
-    }),
-  );
+  return accept({
+    tag: "ScheduledFire",
+    schedule: decodedSchedule.value,
+    fireTime: decodedFireTime.value,
+  });
 }
 
-function readOriginNoticeSentByRun(fields: ReadonlyArray<EventWireValue>): FieldResult<OriginNoticeSentByRun> {
-  if (fields.length !== 2) {
-    return refuse(`expected 2 items, found ${fields.length}`);
+function readOriginNoticeSentByRun(wire: ReadonlyArray<EventWireValue>): FieldResult<OriginNoticeSentByRun> {
+  const found = wire.length - 1;
+
+  if (found !== 2) {
+    return refuse(`expected 2 items, found ${found}`);
   }
 
-  const decodedRun = readRunRefNotice(fields[0]);
+  const decodedRun = readRunRefNotice(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  const decodedStep = readOptionalStep(fields[1]);
+  const decodedStep = readOptionalStep(wire[2]);
 
   if (!decodedStep.ok) {
     return refuseInside("step", decodedStep);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "SentByRun",
-      run: decodedRun.value,
-      step: decodedStep.value,
-    }),
-  );
+  return accept({
+    tag: "SentByRun",
+    run: decodedRun.value,
+    step: decodedStep.value,
+  });
 }
 
-function readOriginNoticeRerunOf(fields: ReadonlyArray<EventWireValue>): FieldResult<OriginNoticeRerunOf> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readOriginNoticeRerunOf(wire: ReadonlyArray<EventWireValue>): FieldResult<OriginNoticeRerunOf> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedSource = readRunRefNotice(fields[0]);
+  const decodedSource = readRunRefNotice(wire[1]);
 
   if (!decodedSource.ok) {
     return refuseInside("source", decodedSource);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "RerunOf",
-      source: decodedSource.value,
-    }),
-  );
+  return accept({
+    tag: "RerunOf",
+    source: decodedSource.value,
+  });
 }
 
-function readOriginNoticeEndHookOf(fields: ReadonlyArray<EventWireValue>): FieldResult<OriginNoticeEndHookOf> {
-  if (fields.length !== 2) {
-    return refuse(`expected 2 items, found ${fields.length}`);
+function readOriginNoticeEndHookOf(wire: ReadonlyArray<EventWireValue>): FieldResult<OriginNoticeEndHookOf> {
+  const found = wire.length - 1;
+
+  if (found !== 2) {
+    return refuse(`expected 2 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
+  const decodedRun = readUuid(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  const decodedStep = readOptionalStep(fields[1]);
+  const decodedStep = readOptionalStep(wire[2]);
 
   if (!decodedStep.ok) {
     return refuseInside("step", decodedStep);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "EndHookOf",
-      run: decodedRun.value,
-      step: decodedStep.value,
-    }),
-  );
+  return accept({
+    tag: "EndHookOf",
+    run: decodedRun.value,
+    step: decodedStep.value,
+  });
 }
 
 function readOriginNotice(value: EventWireValue | undefined): FieldResult<OriginNotice> {
@@ -2177,114 +2245,118 @@ function readOriginNotice(value: EventWireValue | undefined): FieldResult<Origin
     return variant;
   }
 
-  const { tag, fields } = variant.value;
+  const { tag, wire } = variant.value;
 
   switch (tag) {
     case "SentByCaller":
-      return within("SentByCaller", readOriginNoticeSentByCaller(fields));
+      return within("SentByCaller", readOriginNoticeSentByCaller(wire));
     case "ScheduledFire":
-      return within("ScheduledFire", readOriginNoticeScheduledFire(fields));
+      return within("ScheduledFire", readOriginNoticeScheduledFire(wire));
     case "SentByRun":
-      return within("SentByRun", readOriginNoticeSentByRun(fields));
+      return within("SentByRun", readOriginNoticeSentByRun(wire));
     case "RerunOf":
-      return within("RerunOf", readOriginNoticeRerunOf(fields));
+      return within("RerunOf", readOriginNoticeRerunOf(wire));
     case "EndHookOf":
-      return within("EndHookOf", readOriginNoticeEndHookOf(fields));
+      return within("EndHookOf", readOriginNoticeEndHookOf(wire));
     default:
       return refuse(`OriginNotice has no value ${JSON.stringify(cutName(tag))}`);
   }
 }
 
-function readTaskEndCauseNoticeNoCause(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskEndCauseNoticeNoCause> {
-  if (fields.length !== 0) {
-    return refuse(`expected 0 items, found ${fields.length}`);
+function readTaskEndCauseNoticeNoCause(wire: ReadonlyArray<EventWireValue>): FieldResult<TaskEndCauseNoticeNoCause> {
+  const found = wire.length - 1;
+
+  if (found !== 0) {
+    return refuse(`expected 0 items, found ${found}`);
   }
 
-  return accept(Object.freeze({ tag: "NoCause" }));
+  return accept({ tag: "NoCause" });
 }
 
-function readTaskEndCauseNoticeBuiltIn(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskEndCauseNoticeBuiltIn> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readTaskEndCauseNoticeBuiltIn(wire: ReadonlyArray<EventWireValue>): FieldResult<TaskEndCauseNoticeBuiltIn> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedCode = readBuiltInCode(fields[0]);
+  const decodedCode = readBuiltInCode(wire[1]);
 
   if (!decodedCode.ok) {
     return refuseInside("code", decodedCode);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "BuiltIn",
-      code: decodedCode.value,
-    }),
-  );
+  return accept({
+    tag: "BuiltIn",
+    code: decodedCode.value,
+  });
 }
 
-function readTaskEndCauseNoticeCancel(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskEndCauseNoticeCancel> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readTaskEndCauseNoticeCancel(wire: ReadonlyArray<EventWireValue>): FieldResult<TaskEndCauseNoticeCancel> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedCause = readCancelCause(fields[0]);
+  const decodedCause = readCancelCause(wire[1]);
 
   if (!decodedCause.ok) {
     return refuseInside("cause", decodedCause);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Cancel",
-      cause: decodedCause.value,
-    }),
-  );
+  return accept({
+    tag: "Cancel",
+    cause: decodedCause.value,
+  });
 }
 
-function readTaskEndCauseNoticeStoppedAtStopRequest(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskEndCauseNoticeStoppedAtStopRequest> {
-  if (fields.length !== 0) {
-    return refuse(`expected 0 items, found ${fields.length}`);
+function readTaskEndCauseNoticeStoppedAtStopRequest(wire: ReadonlyArray<EventWireValue>): FieldResult<TaskEndCauseNoticeStoppedAtStopRequest> {
+  const found = wire.length - 1;
+
+  if (found !== 0) {
+    return refuse(`expected 0 items, found ${found}`);
   }
 
-  return accept(Object.freeze({ tag: "StoppedAtStopRequest" }));
+  return accept({ tag: "StoppedAtStopRequest" });
 }
 
-function readTaskEndCauseNoticeDeadline(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskEndCauseNoticeDeadline> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readTaskEndCauseNoticeDeadline(wire: ReadonlyArray<EventWireValue>): FieldResult<TaskEndCauseNoticeDeadline> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedCause = readDeadlineCause(fields[0]);
+  const decodedCause = readDeadlineCause(wire[1]);
 
   if (!decodedCause.ok) {
     return refuseInside("cause", decodedCause);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Deadline",
-      cause: decodedCause.value,
-    }),
-  );
+  return accept({
+    tag: "Deadline",
+    cause: decodedCause.value,
+  });
 }
 
-function readTaskEndCauseNoticeDeclaredError(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskEndCauseNoticeDeclaredError> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readTaskEndCauseNoticeDeclaredError(wire: ReadonlyArray<EventWireValue>): FieldResult<TaskEndCauseNoticeDeclaredError> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedCode = readText(fields[0], 64);
+  const decodedCode = readText(wire[1], 64);
 
   if (!decodedCode.ok) {
     return refuseInside("code", decodedCode);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "DeclaredError",
-      code: decodedCode.value,
-    }),
-  );
+  return accept({
+    tag: "DeclaredError",
+    code: decodedCode.value,
+  });
 }
 
 function readTaskEndCauseNotice(value: EventWireValue | undefined): FieldResult<TaskEndCauseNotice> {
@@ -2294,127 +2366,129 @@ function readTaskEndCauseNotice(value: EventWireValue | undefined): FieldResult<
     return variant;
   }
 
-  const { tag, fields } = variant.value;
+  const { tag, wire } = variant.value;
 
   switch (tag) {
     case "NoCause":
-      return within("NoCause", readTaskEndCauseNoticeNoCause(fields));
+      return within("NoCause", readTaskEndCauseNoticeNoCause(wire));
     case "BuiltIn":
-      return within("BuiltIn", readTaskEndCauseNoticeBuiltIn(fields));
+      return within("BuiltIn", readTaskEndCauseNoticeBuiltIn(wire));
     case "Cancel":
-      return within("Cancel", readTaskEndCauseNoticeCancel(fields));
+      return within("Cancel", readTaskEndCauseNoticeCancel(wire));
     case "StoppedAtStopRequest":
-      return within("StoppedAtStopRequest", readTaskEndCauseNoticeStoppedAtStopRequest(fields));
+      return within("StoppedAtStopRequest", readTaskEndCauseNoticeStoppedAtStopRequest(wire));
     case "Deadline":
-      return within("Deadline", readTaskEndCauseNoticeDeadline(fields));
+      return within("Deadline", readTaskEndCauseNoticeDeadline(wire));
     case "DeclaredError":
-      return within("DeclaredError", readTaskEndCauseNoticeDeclaredError(fields));
+      return within("DeclaredError", readTaskEndCauseNoticeDeclaredError(wire));
     default:
       return refuse(`TaskEndCauseNotice has no value ${JSON.stringify(cutName(tag))}`);
   }
 }
 
-function readWorkflowEndCauseNoticeNoCause(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowEndCauseNoticeNoCause> {
-  if (fields.length !== 0) {
-    return refuse(`expected 0 items, found ${fields.length}`);
+function readWorkflowEndCauseNoticeNoCause(wire: ReadonlyArray<EventWireValue>): FieldResult<WorkflowEndCauseNoticeNoCause> {
+  const found = wire.length - 1;
+
+  if (found !== 0) {
+    return refuse(`expected 0 items, found ${found}`);
   }
 
-  return accept(Object.freeze({ tag: "NoCause" }));
+  return accept({ tag: "NoCause" });
 }
 
-function readWorkflowEndCauseNoticeBuiltIn(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowEndCauseNoticeBuiltIn> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readWorkflowEndCauseNoticeBuiltIn(wire: ReadonlyArray<EventWireValue>): FieldResult<WorkflowEndCauseNoticeBuiltIn> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedCode = readBuiltInCode(fields[0]);
+  const decodedCode = readBuiltInCode(wire[1]);
 
   if (!decodedCode.ok) {
     return refuseInside("code", decodedCode);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "BuiltIn",
-      code: decodedCode.value,
-    }),
-  );
+  return accept({
+    tag: "BuiltIn",
+    code: decodedCode.value,
+  });
 }
 
-function readWorkflowEndCauseNoticeDeclaredError(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowEndCauseNoticeDeclaredError> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readWorkflowEndCauseNoticeDeclaredError(wire: ReadonlyArray<EventWireValue>): FieldResult<WorkflowEndCauseNoticeDeclaredError> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedCode = readText(fields[0], 64);
+  const decodedCode = readText(wire[1], 64);
 
   if (!decodedCode.ok) {
     return refuseInside("code", decodedCode);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "DeclaredError",
-      code: decodedCode.value,
-    }),
-  );
+  return accept({
+    tag: "DeclaredError",
+    code: decodedCode.value,
+  });
 }
 
-function readWorkflowEndCauseNoticeWorkflowFailure(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowEndCauseNoticeWorkflowFailure> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readWorkflowEndCauseNoticeWorkflowFailure(wire: ReadonlyArray<EventWireValue>): FieldResult<WorkflowEndCauseNoticeWorkflowFailure> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedCause = readWorkflowFailureCause(fields[0]);
+  const decodedCause = readWorkflowFailureCause(wire[1]);
 
   if (!decodedCause.ok) {
     return refuseInside("cause", decodedCause);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "WorkflowFailure",
-      cause: decodedCause.value,
-    }),
-  );
+  return accept({
+    tag: "WorkflowFailure",
+    cause: decodedCause.value,
+  });
 }
 
-function readWorkflowEndCauseNoticeCancel(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowEndCauseNoticeCancel> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readWorkflowEndCauseNoticeCancel(wire: ReadonlyArray<EventWireValue>): FieldResult<WorkflowEndCauseNoticeCancel> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedCause = readCancelCause(fields[0]);
+  const decodedCause = readCancelCause(wire[1]);
 
   if (!decodedCause.ok) {
     return refuseInside("cause", decodedCause);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Cancel",
-      cause: decodedCause.value,
-    }),
-  );
+  return accept({
+    tag: "Cancel",
+    cause: decodedCause.value,
+  });
 }
 
-function readWorkflowEndCauseNoticeDeadline(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowEndCauseNoticeDeadline> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readWorkflowEndCauseNoticeDeadline(wire: ReadonlyArray<EventWireValue>): FieldResult<WorkflowEndCauseNoticeDeadline> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedCause = readDeadlineCause(fields[0]);
+  const decodedCause = readDeadlineCause(wire[1]);
 
   if (!decodedCause.ok) {
     return refuseInside("cause", decodedCause);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Deadline",
-      cause: decodedCause.value,
-    }),
-  );
+  return accept({
+    tag: "Deadline",
+    cause: decodedCause.value,
+  });
 }
 
 function readWorkflowEndCauseNotice(value: EventWireValue | undefined): FieldResult<WorkflowEndCauseNotice> {
@@ -2424,77 +2498,79 @@ function readWorkflowEndCauseNotice(value: EventWireValue | undefined): FieldRes
     return variant;
   }
 
-  const { tag, fields } = variant.value;
+  const { tag, wire } = variant.value;
 
   switch (tag) {
     case "NoCause":
-      return within("NoCause", readWorkflowEndCauseNoticeNoCause(fields));
+      return within("NoCause", readWorkflowEndCauseNoticeNoCause(wire));
     case "BuiltIn":
-      return within("BuiltIn", readWorkflowEndCauseNoticeBuiltIn(fields));
+      return within("BuiltIn", readWorkflowEndCauseNoticeBuiltIn(wire));
     case "DeclaredError":
-      return within("DeclaredError", readWorkflowEndCauseNoticeDeclaredError(fields));
+      return within("DeclaredError", readWorkflowEndCauseNoticeDeclaredError(wire));
     case "WorkflowFailure":
-      return within("WorkflowFailure", readWorkflowEndCauseNoticeWorkflowFailure(fields));
+      return within("WorkflowFailure", readWorkflowEndCauseNoticeWorkflowFailure(wire));
     case "Cancel":
-      return within("Cancel", readWorkflowEndCauseNoticeCancel(fields));
+      return within("Cancel", readWorkflowEndCauseNoticeCancel(wire));
     case "Deadline":
-      return within("Deadline", readWorkflowEndCauseNoticeDeadline(fields));
+      return within("Deadline", readWorkflowEndCauseNoticeDeadline(wire));
     default:
       return refuse(`WorkflowEndCauseNotice has no value ${JSON.stringify(cutName(tag))}`);
   }
 }
 
-function readCommandIssuerNoticeOperator(fields: ReadonlyArray<EventWireValue>): FieldResult<CommandIssuerNoticeOperator> {
-  if (fields.length !== 0) {
-    return refuse(`expected 0 items, found ${fields.length}`);
+function readCommandIssuerNoticeOperator(wire: ReadonlyArray<EventWireValue>): FieldResult<CommandIssuerNoticeOperator> {
+  const found = wire.length - 1;
+
+  if (found !== 0) {
+    return refuse(`expected 0 items, found ${found}`);
   }
 
-  return accept(Object.freeze({ tag: "Operator" }));
+  return accept({ tag: "Operator" });
 }
 
-function readCommandIssuerNoticeTaskRun(fields: ReadonlyArray<EventWireValue>): FieldResult<CommandIssuerNoticeTaskRun> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readCommandIssuerNoticeTaskRun(wire: ReadonlyArray<EventWireValue>): FieldResult<CommandIssuerNoticeTaskRun> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedTaskRun = readUuid(fields[0]);
+  const decodedTaskRun = readUuid(wire[1]);
 
   if (!decodedTaskRun.ok) {
     return refuseInside("task_run", decodedTaskRun);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "TaskRun",
-      taskRun: decodedTaskRun.value,
-    }),
-  );
+  return accept({
+    tag: "TaskRun",
+    taskRun: decodedTaskRun.value,
+  });
 }
 
-function readCommandIssuerNoticeDurableRun(fields: ReadonlyArray<EventWireValue>): FieldResult<CommandIssuerNoticeDurableRun> {
-  if (fields.length !== 2) {
-    return refuse(`expected 2 items, found ${fields.length}`);
+function readCommandIssuerNoticeDurableRun(wire: ReadonlyArray<EventWireValue>): FieldResult<CommandIssuerNoticeDurableRun> {
+  const found = wire.length - 1;
+
+  if (found !== 2) {
+    return refuse(`expected 2 items, found ${found}`);
   }
 
-  const decodedWorkflowRun = readUuid(fields[0]);
+  const decodedWorkflowRun = readUuid(wire[1]);
 
   if (!decodedWorkflowRun.ok) {
     return refuseInside("workflow_run", decodedWorkflowRun);
   }
 
-  const decodedStep = readSafeWholeNumber(fields[1], -2_147_483_648n, 2_147_483_647n);
+  const decodedStep = readSafeWholeNumber(wire[2], -2_147_483_648n, 2_147_483_647n);
 
   if (!decodedStep.ok) {
     return refuseInside("step", decodedStep);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "DurableRun",
-      workflowRun: decodedWorkflowRun.value,
-      step: decodedStep.value,
-    }),
-  );
+  return accept({
+    tag: "DurableRun",
+    workflowRun: decodedWorkflowRun.value,
+    step: decodedStep.value,
+  });
 }
 
 function readCommandIssuerNotice(value: EventWireValue | undefined): FieldResult<CommandIssuerNotice> {
@@ -2504,52 +2580,54 @@ function readCommandIssuerNotice(value: EventWireValue | undefined): FieldResult
     return variant;
   }
 
-  const { tag, fields } = variant.value;
+  const { tag, wire } = variant.value;
 
   switch (tag) {
     case "Operator":
-      return within("Operator", readCommandIssuerNoticeOperator(fields));
+      return within("Operator", readCommandIssuerNoticeOperator(wire));
     case "TaskRun":
-      return within("TaskRun", readCommandIssuerNoticeTaskRun(fields));
+      return within("TaskRun", readCommandIssuerNoticeTaskRun(wire));
     case "DurableRun":
-      return within("DurableRun", readCommandIssuerNoticeDurableRun(fields));
+      return within("DurableRun", readCommandIssuerNoticeDurableRun(wire));
     default:
       return refuse(`CommandIssuerNotice has no value ${JSON.stringify(cutName(tag))}`);
   }
 }
 
-function readCommandNoticeNoCommand(fields: ReadonlyArray<EventWireValue>): FieldResult<CommandNoticeNoCommand> {
-  if (fields.length !== 0) {
-    return refuse(`expected 0 items, found ${fields.length}`);
+function readCommandNoticeNoCommand(wire: ReadonlyArray<EventWireValue>): FieldResult<CommandNoticeNoCommand> {
+  const found = wire.length - 1;
+
+  if (found !== 0) {
+    return refuse(`expected 0 items, found ${found}`);
   }
 
-  return accept(Object.freeze({ tag: "NoCommand" }));
+  return accept({ tag: "NoCommand" });
 }
 
-function readCommandNoticeCommand(fields: ReadonlyArray<EventWireValue>): FieldResult<CommandNoticeCommand> {
-  if (fields.length !== 2) {
-    return refuse(`expected 2 items, found ${fields.length}`);
+function readCommandNoticeCommand(wire: ReadonlyArray<EventWireValue>): FieldResult<CommandNoticeCommand> {
+  const found = wire.length - 1;
+
+  if (found !== 2) {
+    return refuse(`expected 2 items, found ${found}`);
   }
 
-  const decodedCommandId = readUuid(fields[0]);
+  const decodedCommandId = readUuid(wire[1]);
 
   if (!decodedCommandId.ok) {
     return refuseInside("command_id", decodedCommandId);
   }
 
-  const decodedIssuedBy = readCommandIssuerNotice(fields[1]);
+  const decodedIssuedBy = readCommandIssuerNotice(wire[2]);
 
   if (!decodedIssuedBy.ok) {
     return refuseInside("issued_by", decodedIssuedBy);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Command",
-      commandId: decodedCommandId.value,
-      issuedBy: decodedIssuedBy.value,
-    }),
-  );
+  return accept({
+    tag: "Command",
+    commandId: decodedCommandId.value,
+    issuedBy: decodedIssuedBy.value,
+  });
 }
 
 function readCommandNotice(value: EventWireValue | undefined): FieldResult<CommandNotice> {
@@ -2559,122 +2637,122 @@ function readCommandNotice(value: EventWireValue | undefined): FieldResult<Comma
     return variant;
   }
 
-  const { tag, fields } = variant.value;
+  const { tag, wire } = variant.value;
 
   switch (tag) {
     case "NoCommand":
-      return within("NoCommand", readCommandNoticeNoCommand(fields));
+      return within("NoCommand", readCommandNoticeNoCommand(wire));
     case "Command":
-      return within("Command", readCommandNoticeCommand(fields));
+      return within("Command", readCommandNoticeCommand(wire));
     default:
       return refuse(`CommandNotice has no value ${JSON.stringify(cutName(tag))}`);
   }
 }
 
-function readTaskRunNoticeSent(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskRunNoticeSent> {
-  if (fields.length !== 3) {
-    return refuse(`expected 3 items, found ${fields.length}`);
+function readTaskRunNoticeSent(wire: ReadonlyArray<EventWireValue>): FieldResult<TaskRunNoticeSent> {
+  const found = wire.length - 1;
+
+  if (found !== 3) {
+    return refuse(`expected 3 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
+  const decodedRun = readUuid(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  const decodedTaskName = readText(fields[1], 255);
+  const decodedTaskName = readText(wire[2], 255);
 
   if (!decodedTaskName.ok) {
     return refuseInside("task_name", decodedTaskName);
   }
 
-  const decodedOrigin = readOriginNotice(fields[2]);
+  const decodedOrigin = readOriginNotice(wire[3]);
 
   if (!decodedOrigin.ok) {
     return refuseInside("origin", decodedOrigin);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Sent",
-      run: decodedRun.value,
-      taskName: decodedTaskName.value,
-      origin: decodedOrigin.value,
-    }),
-  );
+  return accept({
+    tag: "Sent",
+    run: decodedRun.value,
+    taskName: decodedTaskName.value,
+    origin: decodedOrigin.value,
+  });
 }
 
-function readTaskRunNoticeEnded(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskRunNoticeEnded> {
-  if (fields.length !== 3) {
-    return refuse(`expected 3 items, found ${fields.length}`);
+function readTaskRunNoticeEnded(wire: ReadonlyArray<EventWireValue>): FieldResult<TaskRunNoticeEnded> {
+  const found = wire.length - 1;
+
+  if (found !== 3) {
+    return refuse(`expected 3 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
+  const decodedRun = readUuid(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  const decodedEnd = readRunEndKind(fields[1]);
+  const decodedEnd = readRunEndKind(wire[2]);
 
   if (!decodedEnd.ok) {
     return refuseInside("end", decodedEnd);
   }
 
-  const decodedCause = readTaskEndCauseNotice(fields[2]);
+  const decodedCause = readTaskEndCauseNotice(wire[3]);
 
   if (!decodedCause.ok) {
     return refuseInside("cause", decodedCause);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Ended",
-      run: decodedRun.value,
-      end: decodedEnd.value,
-      cause: decodedCause.value,
-    }),
-  );
+  return accept({
+    tag: "Ended",
+    run: decodedRun.value,
+    end: decodedEnd.value,
+    cause: decodedCause.value,
+  });
 }
 
-function readTaskRunNoticeAttemptSuperseded(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskRunNoticeAttemptSuperseded> {
-  if (fields.length !== 4) {
-    return refuse(`expected 4 items, found ${fields.length}`);
+function readTaskRunNoticeAttemptSuperseded(wire: ReadonlyArray<EventWireValue>): FieldResult<TaskRunNoticeAttemptSuperseded> {
+  const found = wire.length - 1;
+
+  if (found !== 4) {
+    return refuse(`expected 4 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
+  const decodedRun = readUuid(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  const decodedAttempt = readSafeWholeNumber(fields[1], 0n, 65_535n);
+  const decodedAttempt = readSafeWholeNumber(wire[2], 0n, 65_535n);
 
   if (!decodedAttempt.ok) {
     return refuseInside("attempt", decodedAttempt);
   }
 
-  const decodedEndedHow = readSeatEndCode(fields[2]);
+  const decodedEndedHow = readSeatEndCode(wire[3]);
 
   if (!decodedEndedHow.ok) {
     return refuseInside("ended_how", decodedEndedHow);
   }
 
-  const decodedCode = readFailureNotice(fields[3]);
+  const decodedCode = readFailureNotice(wire[4]);
 
   if (!decodedCode.ok) {
     return refuseInside("code", decodedCode);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "AttemptSuperseded",
-      run: decodedRun.value,
-      attempt: decodedAttempt.value,
-      endedHow: decodedEndedHow.value,
-      code: decodedCode.value,
-    }),
-  );
+  return accept({
+    tag: "AttemptSuperseded",
+    run: decodedRun.value,
+    attempt: decodedAttempt.value,
+    endedHow: decodedEndedHow.value,
+    code: decodedCode.value,
+  });
 }
 
 function readTaskRunNotice(value: EventWireValue | undefined): FieldResult<TaskRunNotice> {
@@ -2684,693 +2762,693 @@ function readTaskRunNotice(value: EventWireValue | undefined): FieldResult<TaskR
     return variant;
   }
 
-  const { tag, fields } = variant.value;
+  const { tag, wire } = variant.value;
 
   switch (tag) {
     case "Sent":
-      return within("Sent", readTaskRunNoticeSent(fields));
+      return within("Sent", readTaskRunNoticeSent(wire));
     case "Ended":
-      return within("Ended", readTaskRunNoticeEnded(fields));
+      return within("Ended", readTaskRunNoticeEnded(wire));
     case "AttemptSuperseded":
-      return within("AttemptSuperseded", readTaskRunNoticeAttemptSuperseded(fields));
+      return within("AttemptSuperseded", readTaskRunNoticeAttemptSuperseded(wire));
     default:
       return refuse(`TaskRunNotice has no value ${JSON.stringify(cutName(tag))}`);
   }
 }
 
-function readWorkflowRunNoticeStarted(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeStarted> {
-  if (fields.length !== 4) {
-    return refuse(`expected 4 items, found ${fields.length}`);
+function readWorkflowRunNoticeStarted(wire: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeStarted> {
+  const found = wire.length - 1;
+
+  if (found !== 4) {
+    return refuse(`expected 4 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
+  const decodedRun = readUuid(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  const decodedWorkflowName = readText(fields[1], 255);
+  const decodedWorkflowName = readText(wire[2], 255);
 
   if (!decodedWorkflowName.ok) {
     return refuseInside("workflow_name", decodedWorkflowName);
   }
 
-  const decodedWorkflowVersion = readSafeWholeNumber(fields[2], 0n, 65_535n);
+  const decodedWorkflowVersion = readSafeWholeNumber(wire[3], 0n, 65_535n);
 
   if (!decodedWorkflowVersion.ok) {
     return refuseInside("workflow_version", decodedWorkflowVersion);
   }
 
-  const decodedOrigin = readOriginNotice(fields[3]);
+  const decodedOrigin = readOriginNotice(wire[4]);
 
   if (!decodedOrigin.ok) {
     return refuseInside("origin", decodedOrigin);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Started",
-      run: decodedRun.value,
-      workflowName: decodedWorkflowName.value,
-      workflowVersion: decodedWorkflowVersion.value,
-      origin: decodedOrigin.value,
-    }),
-  );
+  return accept({
+    tag: "Started",
+    run: decodedRun.value,
+    workflowName: decodedWorkflowName.value,
+    workflowVersion: decodedWorkflowVersion.value,
+    origin: decodedOrigin.value,
+  });
 }
 
-function readWorkflowRunNoticeSignalAccepted(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeSignalAccepted> {
-  if (fields.length !== 3) {
-    return refuse(`expected 3 items, found ${fields.length}`);
+function readWorkflowRunNoticeSignalAccepted(wire: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeSignalAccepted> {
+  const found = wire.length - 1;
+
+  if (found !== 3) {
+    return refuse(`expected 3 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
+  const decodedRun = readUuid(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  const decodedSignal = readText(fields[1], 255);
+  const decodedSignal = readText(wire[2], 255);
 
   if (!decodedSignal.ok) {
     return refuseInside("signal", decodedSignal);
   }
 
-  const decodedDelivery = readSignalDeliveryNotice(fields[2]);
+  const decodedDelivery = readSignalDeliveryNotice(wire[3]);
 
   if (!decodedDelivery.ok) {
     return refuseInside("delivery", decodedDelivery);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "SignalAccepted",
-      run: decodedRun.value,
-      signal: decodedSignal.value,
-      delivery: decodedDelivery.value,
-    }),
-  );
+  return accept({
+    tag: "SignalAccepted",
+    run: decodedRun.value,
+    signal: decodedSignal.value,
+    delivery: decodedDelivery.value,
+  });
 }
 
-function readWorkflowRunNoticeEndRequested(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeEndRequested> {
-  if (fields.length !== 3) {
-    return refuse(`expected 3 items, found ${fields.length}`);
+function readWorkflowRunNoticeEndRequested(wire: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeEndRequested> {
+  const found = wire.length - 1;
+
+  if (found !== 3) {
+    return refuse(`expected 3 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
+  const decodedRun = readUuid(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  const decodedWindowEndsAt = readTime(fields[1]);
+  const decodedWindowEndsAt = readTime(wire[2]);
 
   if (!decodedWindowEndsAt.ok) {
     return refuseInside("window_ends_at", decodedWindowEndsAt);
   }
 
-  const decodedReason = readEndRequestReasonNotice(fields[2]);
+  const decodedReason = readEndRequestReasonNotice(wire[3]);
 
   if (!decodedReason.ok) {
     return refuseInside("reason", decodedReason);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "EndRequested",
-      run: decodedRun.value,
-      windowEndsAt: decodedWindowEndsAt.value,
-      reason: decodedReason.value,
-    }),
-  );
+  return accept({
+    tag: "EndRequested",
+    run: decodedRun.value,
+    windowEndsAt: decodedWindowEndsAt.value,
+    reason: decodedReason.value,
+  });
 }
 
-function readWorkflowRunNoticeSignalConsumed(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeSignalConsumed> {
-  if (fields.length !== 4) {
-    return refuse(`expected 4 items, found ${fields.length}`);
+function readWorkflowRunNoticeSignalConsumed(wire: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeSignalConsumed> {
+  const found = wire.length - 1;
+
+  if (found !== 4) {
+    return refuse(`expected 4 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
+  const decodedRun = readUuid(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  const decodedSignal = readText(fields[1], 255);
+  const decodedSignal = readText(wire[2], 255);
 
   if (!decodedSignal.ok) {
     return refuseInside("signal", decodedSignal);
   }
 
-  const decodedSignalSeq = readWholeNumber(fields[2], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
+  const decodedSignalSeq = readWholeNumber(wire[3], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
 
   if (!decodedSignalSeq.ok) {
     return refuseInside("signal_seq", decodedSignalSeq);
   }
 
-  const decodedStep = readSafeWholeNumber(fields[3], 1n, 2_147_483_647n);
+  const decodedStep = readSafeWholeNumber(wire[4], 1n, 2_147_483_647n);
 
   if (!decodedStep.ok) {
     return refuseInside("step", decodedStep);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "SignalConsumed",
-      run: decodedRun.value,
-      signal: decodedSignal.value,
-      signalSeq: decodedSignalSeq.value,
-      step: decodedStep.value,
-    }),
-  );
+  return accept({
+    tag: "SignalConsumed",
+    run: decodedRun.value,
+    signal: decodedSignal.value,
+    signalSeq: decodedSignalSeq.value,
+    step: decodedStep.value,
+  });
 }
 
-function readWorkflowRunNoticeWakeUpEnded(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeWakeUpEnded> {
-  if (fields.length !== 9) {
-    return refuse(`expected 9 items, found ${fields.length}`);
+function readWorkflowRunNoticeWakeUpEnded(wire: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeWakeUpEnded> {
+  const found = wire.length - 1;
+
+  if (found !== 9) {
+    return refuse(`expected 9 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
+  const decodedRun = readUuid(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  const decodedGeneration = readWholeNumber(fields[1], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
+  const decodedGeneration = readWholeNumber(wire[2], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
 
   if (!decodedGeneration.ok) {
     return refuseInside("generation", decodedGeneration);
   }
 
-  const decodedBeganAt = readTime(fields[2]);
+  const decodedBeganAt = readTime(wire[3]);
 
   if (!decodedBeganAt.ok) {
     return refuseInside("began_at", decodedBeganAt);
   }
 
-  const decodedEndedAt = readTime(fields[3]);
+  const decodedEndedAt = readTime(wire[4]);
 
   if (!decodedEndedAt.ok) {
     return refuseInside("ended_at", decodedEndedAt);
   }
 
-  const decodedWorkerId = readSafeWholeNumber(fields[4], -2_147_483_648n, 2_147_483_647n);
+  const decodedWorkerId = readSafeWholeNumber(wire[5], -2_147_483_648n, 2_147_483_647n);
 
   if (!decodedWorkerId.ok) {
     return refuseInside("worker_id", decodedWorkerId);
   }
 
-  const decodedStepsRecorded = readSafeWholeNumber(fields[5], -2_147_483_648n, 2_147_483_647n);
+  const decodedStepsRecorded = readSafeWholeNumber(wire[6], -2_147_483_648n, 2_147_483_647n);
 
   if (!decodedStepsRecorded.ok) {
     return refuseInside("steps_recorded", decodedStepsRecorded);
   }
 
-  const decodedEndedHow = readWakeUpEndCode(fields[6]);
+  const decodedEndedHow = readWakeUpEndCode(wire[7]);
 
   if (!decodedEndedHow.ok) {
     return refuseInside("ended_how", decodedEndedHow);
   }
 
-  const decodedExitKind = readOptionalExitKind(fields[7]);
+  const decodedExitKind = readOptionalExitKind(wire[8]);
 
   if (!decodedExitKind.ok) {
     return refuseInside("exit_kind", decodedExitKind);
   }
 
-  const decodedExitValue = readOptionalCount(fields[8]);
+  const decodedExitValue = readOptionalCount(wire[9]);
 
   if (!decodedExitValue.ok) {
     return refuseInside("exit_value", decodedExitValue);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "WakeUpEnded",
-      run: decodedRun.value,
-      generation: decodedGeneration.value,
-      beganAt: decodedBeganAt.value,
-      endedAt: decodedEndedAt.value,
-      workerId: decodedWorkerId.value,
-      stepsRecorded: decodedStepsRecorded.value,
-      endedHow: decodedEndedHow.value,
-      exitKind: decodedExitKind.value,
-      exitValue: decodedExitValue.value,
-    }),
-  );
+  return accept({
+    tag: "WakeUpEnded",
+    run: decodedRun.value,
+    generation: decodedGeneration.value,
+    beganAt: decodedBeganAt.value,
+    endedAt: decodedEndedAt.value,
+    workerId: decodedWorkerId.value,
+    stepsRecorded: decodedStepsRecorded.value,
+    endedHow: decodedEndedHow.value,
+    exitKind: decodedExitKind.value,
+    exitValue: decodedExitValue.value,
+  });
 }
 
-function readWorkflowRunNoticeEnded(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeEnded> {
-  if (fields.length !== 6) {
-    return refuse(`expected 6 items, found ${fields.length}`);
+function readWorkflowRunNoticeEnded(wire: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeEnded> {
+  const found = wire.length - 1;
+
+  if (found !== 6) {
+    return refuse(`expected 6 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
+  const decodedRun = readUuid(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  const decodedEventSeq = readWholeNumber(fields[1], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
+  const decodedEventSeq = readWholeNumber(wire[2], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
 
   if (!decodedEventSeq.ok) {
     return refuseInside("event_seq", decodedEventSeq);
   }
 
-  const decodedEnd = readRunEndKind(fields[2]);
+  const decodedEnd = readRunEndKind(wire[3]);
 
   if (!decodedEnd.ok) {
     return refuseInside("end", decodedEnd);
   }
 
-  const decodedCause = readWorkflowEndCauseNotice(fields[3]);
+  const decodedCause = readWorkflowEndCauseNotice(wire[4]);
 
   if (!decodedCause.ok) {
     return refuseInside("cause", decodedCause);
   }
 
-  const decodedCommand = readCommandNotice(fields[4]);
+  const decodedCommand = readCommandNotice(wire[5]);
 
   if (!decodedCommand.ok) {
     return refuseInside("command", decodedCommand);
   }
 
-  const decodedReason = readOptionalReason(fields[5]);
+  const decodedReason = readOptionalReason(wire[6]);
 
   if (!decodedReason.ok) {
     return refuseInside("reason", decodedReason);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Ended",
-      run: decodedRun.value,
-      eventSeq: decodedEventSeq.value,
-      end: decodedEnd.value,
-      cause: decodedCause.value,
-      command: decodedCommand.value,
-      reason: decodedReason.value,
-    }),
-  );
+  return accept({
+    tag: "Ended",
+    run: decodedRun.value,
+    eventSeq: decodedEventSeq.value,
+    end: decodedEnd.value,
+    cause: decodedCause.value,
+    command: decodedCommand.value,
+    reason: decodedReason.value,
+  });
 }
 
-function readWorkflowRunNoticeStateChanged(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeStateChanged> {
-  if (fields.length !== 6) {
-    return refuse(`expected 6 items, found ${fields.length}`);
+function readWorkflowRunNoticeStateChanged(wire: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeStateChanged> {
+  const found = wire.length - 1;
+
+  if (found !== 6) {
+    return refuse(`expected 6 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
+  const decodedRun = readUuid(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  const decodedEventSeq = readWholeNumber(fields[1], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
+  const decodedEventSeq = readWholeNumber(wire[2], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
 
   if (!decodedEventSeq.ok) {
     return refuseInside("event_seq", decodedEventSeq);
   }
 
-  const decodedCause = readWorkflowStateChangeCause(fields[2]);
+  const decodedCause = readWorkflowStateChangeCause(wire[3]);
 
   if (!decodedCause.ok) {
     return refuseInside("cause", decodedCause);
   }
 
-  const decodedState = readWorkflowRunStateCode(fields[3]);
+  const decodedState = readWorkflowRunStateCode(wire[4]);
 
   if (!decodedState.ok) {
     return refuseInside("state", decodedState);
   }
 
-  const decodedCommand = readCommandNotice(fields[4]);
+  const decodedCommand = readCommandNotice(wire[5]);
 
   if (!decodedCommand.ok) {
     return refuseInside("command", decodedCommand);
   }
 
-  const decodedReason = readOptionalReason(fields[5]);
+  const decodedReason = readOptionalReason(wire[6]);
 
   if (!decodedReason.ok) {
     return refuseInside("reason", decodedReason);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "StateChanged",
-      run: decodedRun.value,
-      eventSeq: decodedEventSeq.value,
-      cause: decodedCause.value,
-      state: decodedState.value,
-      command: decodedCommand.value,
-      reason: decodedReason.value,
-    }),
-  );
+  return accept({
+    tag: "StateChanged",
+    run: decodedRun.value,
+    eventSeq: decodedEventSeq.value,
+    cause: decodedCause.value,
+    state: decodedState.value,
+    command: decodedCommand.value,
+    reason: decodedReason.value,
+  });
 }
 
-function readWorkflowRunNoticeQuarantined(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeQuarantined> {
-  if (fields.length !== 4) {
-    return refuse(`expected 4 items, found ${fields.length}`);
+function readWorkflowRunNoticeQuarantined(wire: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeQuarantined> {
+  const found = wire.length - 1;
+
+  if (found !== 4) {
+    return refuse(`expected 4 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
+  const decodedRun = readUuid(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  const decodedQuarantineSeq = readWholeNumber(fields[1], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
+  const decodedQuarantineSeq = readWholeNumber(wire[2], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
 
   if (!decodedQuarantineSeq.ok) {
     return refuseInside("quarantine_seq", decodedQuarantineSeq);
   }
 
-  const decodedReason = readQuarantineReason(fields[2]);
+  const decodedReason = readQuarantineReason(wire[3]);
 
   if (!decodedReason.ok) {
     return refuseInside("reason", decodedReason);
   }
 
-  const decodedSince = readTime(fields[3]);
+  const decodedSince = readTime(wire[4]);
 
   if (!decodedSince.ok) {
     return refuseInside("since", decodedSince);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Quarantined",
-      run: decodedRun.value,
-      quarantineSeq: decodedQuarantineSeq.value,
-      reason: decodedReason.value,
-      since: decodedSince.value,
-    }),
-  );
+  return accept({
+    tag: "Quarantined",
+    run: decodedRun.value,
+    quarantineSeq: decodedQuarantineSeq.value,
+    reason: decodedReason.value,
+    since: decodedSince.value,
+  });
 }
 
-function readWorkflowRunNoticeCommandApplied(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeCommandApplied> {
-  if (fields.length !== 5) {
-    return refuse(`expected 5 items, found ${fields.length}`);
+function readWorkflowRunNoticeCommandApplied(wire: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeCommandApplied> {
+  const found = wire.length - 1;
+
+  if (found !== 5) {
+    return refuse(`expected 5 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
+  const decodedRun = readUuid(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  const decodedEventSeq = readWholeNumber(fields[1], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
+  const decodedEventSeq = readWholeNumber(wire[2], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
 
   if (!decodedEventSeq.ok) {
     return refuseInside("event_seq", decodedEventSeq);
   }
 
-  const decodedAction = readWorkflowCommand(fields[2]);
+  const decodedAction = readWorkflowCommand(wire[3]);
 
   if (!decodedAction.ok) {
     return refuseInside("action", decodedAction);
   }
 
-  const decodedCommand = readCommandNotice(fields[3]);
+  const decodedCommand = readCommandNotice(wire[4]);
 
   if (!decodedCommand.ok) {
     return refuseInside("command", decodedCommand);
   }
 
-  const decodedReason = readOptionalReason(fields[4]);
+  const decodedReason = readOptionalReason(wire[5]);
 
   if (!decodedReason.ok) {
     return refuseInside("reason", decodedReason);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "CommandApplied",
-      run: decodedRun.value,
-      eventSeq: decodedEventSeq.value,
-      action: decodedAction.value,
-      command: decodedCommand.value,
-      reason: decodedReason.value,
-    }),
-  );
+  return accept({
+    tag: "CommandApplied",
+    run: decodedRun.value,
+    eventSeq: decodedEventSeq.value,
+    action: decodedAction.value,
+    command: decodedCommand.value,
+    reason: decodedReason.value,
+  });
 }
 
-function readWorkflowRunNoticeEndHookNotStarted(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeEndHookNotStarted> {
-  if (fields.length !== 4) {
-    return refuse(`expected 4 items, found ${fields.length}`);
+function readWorkflowRunNoticeEndHookNotStarted(wire: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeEndHookNotStarted> {
+  const found = wire.length - 1;
+
+  if (found !== 4) {
+    return refuse(`expected 4 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
+  const decodedRun = readUuid(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  const decodedStep = readOptionalStep(fields[1]);
+  const decodedStep = readOptionalStep(wire[2]);
 
   if (!decodedStep.ok) {
     return refuseInside("step", decodedStep);
   }
 
-  const decodedHook = readSafeWholeNumber(fields[2], 1n, 65_536n);
+  const decodedHook = readSafeWholeNumber(wire[3], 1n, 65_536n);
 
   if (!decodedHook.ok) {
     return refuseInside("hook", decodedHook);
   }
 
-  const decodedCause = readHookNotStartedNotice(fields[3]);
+  const decodedCause = readHookNotStartedNotice(wire[4]);
 
   if (!decodedCause.ok) {
     return refuseInside("cause", decodedCause);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "EndHookNotStarted",
-      run: decodedRun.value,
-      step: decodedStep.value,
-      hook: decodedHook.value,
-      cause: decodedCause.value,
-    }),
-  );
+  return accept({
+    tag: "EndHookNotStarted",
+    run: decodedRun.value,
+    step: decodedStep.value,
+    hook: decodedHook.value,
+    cause: decodedCause.value,
+  });
 }
 
-function readWorkflowRunNoticeStepRecorded(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeStepRecorded> {
-  if (fields.length !== 5) {
-    return refuse(`expected 5 items, found ${fields.length}`);
+function readWorkflowRunNoticeStepRecorded(wire: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeStepRecorded> {
+  const found = wire.length - 1;
+
+  if (found !== 5) {
+    return refuse(`expected 5 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
+  const decodedRun = readUuid(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  const decodedEventSeq = readWholeNumber(fields[1], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
+  const decodedEventSeq = readWholeNumber(wire[2], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
 
   if (!decodedEventSeq.ok) {
     return refuseInside("event_seq", decodedEventSeq);
   }
 
-  const decodedStep = readSafeWholeNumber(fields[2], 1n, 2_147_483_647n);
+  const decodedStep = readSafeWholeNumber(wire[3], 1n, 2_147_483_647n);
 
   if (!decodedStep.ok) {
     return refuseInside("step", decodedStep);
   }
 
-  const decodedKind = readStepKindNotice(fields[3]);
+  const decodedKind = readStepKindNotice(wire[4]);
 
   if (!decodedKind.ok) {
     return refuseInside("kind", decodedKind);
   }
 
-  const decodedState = readStepStateNotice(fields[4]);
+  const decodedState = readStepStateNotice(wire[5]);
 
   if (!decodedState.ok) {
     return refuseInside("state", decodedState);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "StepRecorded",
-      run: decodedRun.value,
-      eventSeq: decodedEventSeq.value,
-      step: decodedStep.value,
-      kind: decodedKind.value,
-      state: decodedState.value,
-    }),
-  );
+  return accept({
+    tag: "StepRecorded",
+    run: decodedRun.value,
+    eventSeq: decodedEventSeq.value,
+    step: decodedStep.value,
+    kind: decodedKind.value,
+    state: decodedState.value,
+  });
 }
 
-function readWorkflowRunNoticeChildStepKeptRunning(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeChildStepKeptRunning> {
-  if (fields.length !== 4) {
-    return refuse(`expected 4 items, found ${fields.length}`);
+function readWorkflowRunNoticeChildStepKeptRunning(wire: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeChildStepKeptRunning> {
+  const found = wire.length - 1;
+
+  if (found !== 4) {
+    return refuse(`expected 4 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
+  const decodedRun = readUuid(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  const decodedEventSeq = readWholeNumber(fields[1], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
+  const decodedEventSeq = readWholeNumber(wire[2], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
 
   if (!decodedEventSeq.ok) {
     return refuseInside("event_seq", decodedEventSeq);
   }
 
-  const decodedStep = readSafeWholeNumber(fields[2], 1n, 2_147_483_647n);
+  const decodedStep = readSafeWholeNumber(wire[3], 1n, 2_147_483_647n);
 
   if (!decodedStep.ok) {
     return refuseInside("step", decodedStep);
   }
 
-  const decodedChild = readUuid(fields[3]);
+  const decodedChild = readUuid(wire[4]);
 
   if (!decodedChild.ok) {
     return refuseInside("child", decodedChild);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "ChildStepKeptRunning",
-      run: decodedRun.value,
-      eventSeq: decodedEventSeq.value,
-      step: decodedStep.value,
-      child: decodedChild.value,
-    }),
-  );
+  return accept({
+    tag: "ChildStepKeptRunning",
+    run: decodedRun.value,
+    eventSeq: decodedEventSeq.value,
+    step: decodedStep.value,
+    child: decodedChild.value,
+  });
 }
 
-function readWorkflowRunNoticeSignalNotConsumedAtEnd(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeSignalNotConsumedAtEnd> {
-  if (fields.length !== 3) {
-    return refuse(`expected 3 items, found ${fields.length}`);
+function readWorkflowRunNoticeSignalNotConsumedAtEnd(wire: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeSignalNotConsumedAtEnd> {
+  const found = wire.length - 1;
+
+  if (found !== 3) {
+    return refuse(`expected 3 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
+  const decodedRun = readUuid(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  const decodedEventSeq = readWholeNumber(fields[1], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
+  const decodedEventSeq = readWholeNumber(wire[2], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
 
   if (!decodedEventSeq.ok) {
     return refuseInside("event_seq", decodedEventSeq);
   }
 
-  const decodedSignal = readText(fields[2], 255);
+  const decodedSignal = readText(wire[3], 255);
 
   if (!decodedSignal.ok) {
     return refuseInside("signal", decodedSignal);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "SignalNotConsumedAtEnd",
-      run: decodedRun.value,
-      eventSeq: decodedEventSeq.value,
-      signal: decodedSignal.value,
-    }),
-  );
+  return accept({
+    tag: "SignalNotConsumedAtEnd",
+    run: decodedRun.value,
+    eventSeq: decodedEventSeq.value,
+    signal: decodedSignal.value,
+  });
 }
 
-function readWorkflowRunNoticeDuplicateInboxItemDropped(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeDuplicateInboxItemDropped> {
-  if (fields.length !== 2) {
-    return refuse(`expected 2 items, found ${fields.length}`);
+function readWorkflowRunNoticeDuplicateInboxItemDropped(wire: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeDuplicateInboxItemDropped> {
+  const found = wire.length - 1;
+
+  if (found !== 2) {
+    return refuse(`expected 2 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
+  const decodedRun = readUuid(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  const decodedItemKind = readInboxItemNotice(fields[1]);
+  const decodedItemKind = readInboxItemNotice(wire[2]);
 
   if (!decodedItemKind.ok) {
     return refuseInside("item_kind", decodedItemKind);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "DuplicateInboxItemDropped",
-      run: decodedRun.value,
-      itemKind: decodedItemKind.value,
-    }),
-  );
+  return accept({
+    tag: "DuplicateInboxItemDropped",
+    run: decodedRun.value,
+    itemKind: decodedItemKind.value,
+  });
 }
 
-function readWorkflowRunNoticeVersionMoved(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeVersionMoved> {
-  if (fields.length !== 3) {
-    return refuse(`expected 3 items, found ${fields.length}`);
+function readWorkflowRunNoticeVersionMoved(wire: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeVersionMoved> {
+  const found = wire.length - 1;
+
+  if (found !== 3) {
+    return refuse(`expected 3 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
+  const decodedRun = readUuid(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  const decodedEventSeq = readWholeNumber(fields[1], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
+  const decodedEventSeq = readWholeNumber(wire[2], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
 
   if (!decodedEventSeq.ok) {
     return refuseInside("event_seq", decodedEventSeq);
   }
 
-  const decodedVersion = readSafeWholeNumber(fields[2], 0n, 65_535n);
+  const decodedVersion = readSafeWholeNumber(wire[3], 0n, 65_535n);
 
   if (!decodedVersion.ok) {
     return refuseInside("version", decodedVersion);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "VersionMoved",
-      run: decodedRun.value,
-      eventSeq: decodedEventSeq.value,
-      version: decodedVersion.value,
-    }),
-  );
+  return accept({
+    tag: "VersionMoved",
+    run: decodedRun.value,
+    eventSeq: decodedEventSeq.value,
+    version: decodedVersion.value,
+  });
 }
 
-function readWorkflowRunNoticeVersionMoveRefused(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeVersionMoveRefused> {
-  if (fields.length !== 4) {
-    return refuse(`expected 4 items, found ${fields.length}`);
+function readWorkflowRunNoticeVersionMoveRefused(wire: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeVersionMoveRefused> {
+  const found = wire.length - 1;
+
+  if (found !== 4) {
+    return refuse(`expected 4 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
+  const decodedRun = readUuid(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  const decodedEventSeq = readWholeNumber(fields[1], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
+  const decodedEventSeq = readWholeNumber(wire[2], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
 
   if (!decodedEventSeq.ok) {
     return refuseInside("event_seq", decodedEventSeq);
   }
 
-  const decodedVersion = readSafeWholeNumber(fields[2], 0n, 65_535n);
+  const decodedVersion = readSafeWholeNumber(wire[3], 0n, 65_535n);
 
   if (!decodedVersion.ok) {
     return refuseInside("version", decodedVersion);
   }
 
-  const decodedDetail = readText(fields[3], 512);
+  const decodedDetail = readText(wire[4], 512);
 
   if (!decodedDetail.ok) {
     return refuseInside("detail", decodedDetail);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "VersionMoveRefused",
-      run: decodedRun.value,
-      eventSeq: decodedEventSeq.value,
-      version: decodedVersion.value,
-      detail: decodedDetail.value,
-    }),
-  );
+  return accept({
+    tag: "VersionMoveRefused",
+    run: decodedRun.value,
+    eventSeq: decodedEventSeq.value,
+    version: decodedVersion.value,
+    detail: decodedDetail.value,
+  });
 }
 
 function readWorkflowRunNotice(value: EventWireValue | undefined): FieldResult<WorkflowRunNotice> {
@@ -3380,71 +3458,73 @@ function readWorkflowRunNotice(value: EventWireValue | undefined): FieldResult<W
     return variant;
   }
 
-  const { tag, fields } = variant.value;
+  const { tag, wire } = variant.value;
 
   switch (tag) {
     case "Started":
-      return within("Started", readWorkflowRunNoticeStarted(fields));
+      return within("Started", readWorkflowRunNoticeStarted(wire));
     case "SignalAccepted":
-      return within("SignalAccepted", readWorkflowRunNoticeSignalAccepted(fields));
+      return within("SignalAccepted", readWorkflowRunNoticeSignalAccepted(wire));
     case "EndRequested":
-      return within("EndRequested", readWorkflowRunNoticeEndRequested(fields));
+      return within("EndRequested", readWorkflowRunNoticeEndRequested(wire));
     case "SignalConsumed":
-      return within("SignalConsumed", readWorkflowRunNoticeSignalConsumed(fields));
+      return within("SignalConsumed", readWorkflowRunNoticeSignalConsumed(wire));
     case "WakeUpEnded":
-      return within("WakeUpEnded", readWorkflowRunNoticeWakeUpEnded(fields));
+      return within("WakeUpEnded", readWorkflowRunNoticeWakeUpEnded(wire));
     case "Ended":
-      return within("Ended", readWorkflowRunNoticeEnded(fields));
+      return within("Ended", readWorkflowRunNoticeEnded(wire));
     case "StateChanged":
-      return within("StateChanged", readWorkflowRunNoticeStateChanged(fields));
+      return within("StateChanged", readWorkflowRunNoticeStateChanged(wire));
     case "Quarantined":
-      return within("Quarantined", readWorkflowRunNoticeQuarantined(fields));
+      return within("Quarantined", readWorkflowRunNoticeQuarantined(wire));
     case "CommandApplied":
-      return within("CommandApplied", readWorkflowRunNoticeCommandApplied(fields));
+      return within("CommandApplied", readWorkflowRunNoticeCommandApplied(wire));
     case "EndHookNotStarted":
-      return within("EndHookNotStarted", readWorkflowRunNoticeEndHookNotStarted(fields));
+      return within("EndHookNotStarted", readWorkflowRunNoticeEndHookNotStarted(wire));
     case "StepRecorded":
-      return within("StepRecorded", readWorkflowRunNoticeStepRecorded(fields));
+      return within("StepRecorded", readWorkflowRunNoticeStepRecorded(wire));
     case "ChildStepKeptRunning":
-      return within("ChildStepKeptRunning", readWorkflowRunNoticeChildStepKeptRunning(fields));
+      return within("ChildStepKeptRunning", readWorkflowRunNoticeChildStepKeptRunning(wire));
     case "SignalNotConsumedAtEnd":
-      return within("SignalNotConsumedAtEnd", readWorkflowRunNoticeSignalNotConsumedAtEnd(fields));
+      return within("SignalNotConsumedAtEnd", readWorkflowRunNoticeSignalNotConsumedAtEnd(wire));
     case "DuplicateInboxItemDropped":
-      return within("DuplicateInboxItemDropped", readWorkflowRunNoticeDuplicateInboxItemDropped(fields));
+      return within("DuplicateInboxItemDropped", readWorkflowRunNoticeDuplicateInboxItemDropped(wire));
     case "VersionMoved":
-      return within("VersionMoved", readWorkflowRunNoticeVersionMoved(fields));
+      return within("VersionMoved", readWorkflowRunNoticeVersionMoved(wire));
     case "VersionMoveRefused":
-      return within("VersionMoveRefused", readWorkflowRunNoticeVersionMoveRefused(fields));
+      return within("VersionMoveRefused", readWorkflowRunNoticeVersionMoveRefused(wire));
     default:
       return refuse(`WorkflowRunNotice has no value ${JSON.stringify(cutName(tag))}`);
   }
 }
 
-function readOptionalItemAbsent(fields: ReadonlyArray<EventWireValue>): FieldResult<OptionalItemAbsent> {
-  if (fields.length !== 0) {
-    return refuse(`expected 0 items, found ${fields.length}`);
+function readOptionalItemAbsent(wire: ReadonlyArray<EventWireValue>): FieldResult<OptionalItemAbsent> {
+  const found = wire.length - 1;
+
+  if (found !== 0) {
+    return refuse(`expected 0 items, found ${found}`);
   }
 
-  return accept(Object.freeze({ tag: "Absent" }));
+  return accept({ tag: "Absent" });
 }
 
-function readOptionalItemPresent(fields: ReadonlyArray<EventWireValue>): FieldResult<OptionalItemPresent> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readOptionalItemPresent(wire: ReadonlyArray<EventWireValue>): FieldResult<OptionalItemPresent> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedValue = readSafeWholeNumber(fields[0], 0n, 4_294_967_295n);
+  const decodedValue = readSafeWholeNumber(wire[1], 0n, 4_294_967_295n);
 
   if (!decodedValue.ok) {
     return refuseInside("value", decodedValue);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Present",
-      value: decodedValue.value,
-    }),
-  );
+  return accept({
+    tag: "Present",
+    value: decodedValue.value,
+  });
 }
 
 function readOptionalItem(value: EventWireValue | undefined): FieldResult<OptionalItem> {
@@ -3454,19 +3534,19 @@ function readOptionalItem(value: EventWireValue | undefined): FieldResult<Option
     return variant;
   }
 
-  const { tag, fields } = variant.value;
+  const { tag, wire } = variant.value;
 
   switch (tag) {
     case "Absent":
-      return within("Absent", readOptionalItemAbsent(fields));
+      return within("Absent", readOptionalItemAbsent(wire));
     case "Present":
-      return within("Present", readOptionalItemPresent(fields));
+      return within("Present", readOptionalItemPresent(wire));
     default:
       return refuse(`OptionalItem has no value ${JSON.stringify(cutName(tag))}`);
   }
 }
 
-const VALUES_HELD_CALL_VERB_NOTICE: ReadonlyArray<HeldCallVerbNotice> = Object.freeze([
+const VALUES_HELD_CALL_VERB_NOTICE: ReadonlySet<HeldCallVerbNotice> = new Set<HeldCallVerbNotice>([
   "SEND",
   "SEND_BATCH",
   "START",
@@ -3480,39 +3560,43 @@ function readHeldCallVerbNotice(value: EventWireValue | undefined): FieldResult<
   return readChoice(value, "HeldCallVerbNotice", VALUES_HELD_CALL_VERB_NOTICE);
 }
 
-function readHeldCallRunNoticeRun(fields: ReadonlyArray<EventWireValue>): FieldResult<HeldCallRunNoticeRun> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readHeldCallRunNoticeRun(wire: ReadonlyArray<EventWireValue>): FieldResult<HeldCallRunNoticeRun> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedRun = readRunRefNotice(fields[0]);
+  const decodedRun = readRunRefNotice(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Run",
-      run: decodedRun.value,
-    }),
-  );
+  return accept({
+    tag: "Run",
+    run: decodedRun.value,
+  });
 }
 
-function readHeldCallRunNoticeRunsOfBatch(fields: ReadonlyArray<EventWireValue>): FieldResult<HeldCallRunNoticeRunsOfBatch> {
-  if (fields.length !== 0) {
-    return refuse(`expected 0 items, found ${fields.length}`);
+function readHeldCallRunNoticeRunsOfBatch(wire: ReadonlyArray<EventWireValue>): FieldResult<HeldCallRunNoticeRunsOfBatch> {
+  const found = wire.length - 1;
+
+  if (found !== 0) {
+    return refuse(`expected 0 items, found ${found}`);
   }
 
-  return accept(Object.freeze({ tag: "RunsOfBatch" }));
+  return accept({ tag: "RunsOfBatch" });
 }
 
-function readHeldCallRunNoticeNotReadable(fields: ReadonlyArray<EventWireValue>): FieldResult<HeldCallRunNoticeNotReadable> {
-  if (fields.length !== 0) {
-    return refuse(`expected 0 items, found ${fields.length}`);
+function readHeldCallRunNoticeNotReadable(wire: ReadonlyArray<EventWireValue>): FieldResult<HeldCallRunNoticeNotReadable> {
+  const found = wire.length - 1;
+
+  if (found !== 0) {
+    return refuse(`expected 0 items, found ${found}`);
   }
 
-  return accept(Object.freeze({ tag: "NotReadable" }));
+  return accept({ tag: "NotReadable" });
 }
 
 function readHeldCallRunNotice(value: EventWireValue | undefined): FieldResult<HeldCallRunNotice> {
@@ -3522,117 +3606,121 @@ function readHeldCallRunNotice(value: EventWireValue | undefined): FieldResult<H
     return variant;
   }
 
-  const { tag, fields } = variant.value;
+  const { tag, wire } = variant.value;
 
   switch (tag) {
     case "Run":
-      return within("Run", readHeldCallRunNoticeRun(fields));
+      return within("Run", readHeldCallRunNoticeRun(wire));
     case "RunsOfBatch":
-      return within("RunsOfBatch", readHeldCallRunNoticeRunsOfBatch(fields));
+      return within("RunsOfBatch", readHeldCallRunNoticeRunsOfBatch(wire));
     case "NotReadable":
-      return within("NotReadable", readHeldCallRunNoticeNotReadable(fields));
+      return within("NotReadable", readHeldCallRunNoticeNotReadable(wire));
     default:
       return refuse(`HeldCallRunNotice has no value ${JSON.stringify(cutName(tag))}`);
   }
 }
 
-function readHeldCallDefinitionNoticeTask(fields: ReadonlyArray<EventWireValue>): FieldResult<HeldCallDefinitionNoticeTask> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readHeldCallDefinitionNoticeTask(wire: ReadonlyArray<EventWireValue>): FieldResult<HeldCallDefinitionNoticeTask> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedName = readText(fields[0], 255);
+  const decodedName = readText(wire[1], 255);
 
   if (!decodedName.ok) {
     return refuseInside("name", decodedName);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Task",
-      name: decodedName.value,
-    }),
-  );
+  return accept({
+    tag: "Task",
+    name: decodedName.value,
+  });
 }
 
-function readHeldCallDefinitionNoticeWorkflow(fields: ReadonlyArray<EventWireValue>): FieldResult<HeldCallDefinitionNoticeWorkflow> {
-  if (fields.length !== 2) {
-    return refuse(`expected 2 items, found ${fields.length}`);
+function readHeldCallDefinitionNoticeWorkflow(wire: ReadonlyArray<EventWireValue>): FieldResult<HeldCallDefinitionNoticeWorkflow> {
+  const found = wire.length - 1;
+
+  if (found !== 2) {
+    return refuse(`expected 2 items, found ${found}`);
   }
 
-  const decodedName = readText(fields[0], 255);
+  const decodedName = readText(wire[1], 255);
 
   if (!decodedName.ok) {
     return refuseInside("name", decodedName);
   }
 
-  const decodedVersion = readSafeWholeNumber(fields[1], 0n, 65_535n);
+  const decodedVersion = readSafeWholeNumber(wire[2], 0n, 65_535n);
 
   if (!decodedVersion.ok) {
     return refuseInside("version", decodedVersion);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Workflow",
-      name: decodedName.value,
-      version: decodedVersion.value,
-    }),
-  );
+  return accept({
+    tag: "Workflow",
+    name: decodedName.value,
+    version: decodedVersion.value,
+  });
 }
 
-function readHeldCallDefinitionNoticeWorkflowOfAnyVersion(fields: ReadonlyArray<EventWireValue>): FieldResult<HeldCallDefinitionNoticeWorkflowOfAnyVersion> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readHeldCallDefinitionNoticeWorkflowOfAnyVersion(wire: ReadonlyArray<EventWireValue>): FieldResult<HeldCallDefinitionNoticeWorkflowOfAnyVersion> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedName = readText(fields[0], 255);
+  const decodedName = readText(wire[1], 255);
 
   if (!decodedName.ok) {
     return refuseInside("name", decodedName);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "WorkflowOfAnyVersion",
-      name: decodedName.value,
-    }),
-  );
+  return accept({
+    tag: "WorkflowOfAnyVersion",
+    name: decodedName.value,
+  });
 }
 
-function readHeldCallDefinitionNoticeNotRegistered(fields: ReadonlyArray<EventWireValue>): FieldResult<HeldCallDefinitionNoticeNotRegistered> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readHeldCallDefinitionNoticeNotRegistered(wire: ReadonlyArray<EventWireValue>): FieldResult<HeldCallDefinitionNoticeNotRegistered> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedName = readText(fields[0], 255);
+  const decodedName = readText(wire[1], 255);
 
   if (!decodedName.ok) {
     return refuseInside("name", decodedName);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "NotRegistered",
-      name: decodedName.value,
-    }),
-  );
+  return accept({
+    tag: "NotRegistered",
+    name: decodedName.value,
+  });
 }
 
-function readHeldCallDefinitionNoticeNotNamed(fields: ReadonlyArray<EventWireValue>): FieldResult<HeldCallDefinitionNoticeNotNamed> {
-  if (fields.length !== 0) {
-    return refuse(`expected 0 items, found ${fields.length}`);
+function readHeldCallDefinitionNoticeNotNamed(wire: ReadonlyArray<EventWireValue>): FieldResult<HeldCallDefinitionNoticeNotNamed> {
+  const found = wire.length - 1;
+
+  if (found !== 0) {
+    return refuse(`expected 0 items, found ${found}`);
   }
 
-  return accept(Object.freeze({ tag: "NotNamed" }));
+  return accept({ tag: "NotNamed" });
 }
 
-function readHeldCallDefinitionNoticeNotReadable(fields: ReadonlyArray<EventWireValue>): FieldResult<HeldCallDefinitionNoticeNotReadable> {
-  if (fields.length !== 0) {
-    return refuse(`expected 0 items, found ${fields.length}`);
+function readHeldCallDefinitionNoticeNotReadable(wire: ReadonlyArray<EventWireValue>): FieldResult<HeldCallDefinitionNoticeNotReadable> {
+  const found = wire.length - 1;
+
+  if (found !== 0) {
+    return refuse(`expected 0 items, found ${found}`);
   }
 
-  return accept(Object.freeze({ tag: "NotReadable" }));
+  return accept({ tag: "NotReadable" });
 }
 
 function readHeldCallDefinitionNotice(value: EventWireValue | undefined): FieldResult<HeldCallDefinitionNotice> {
@@ -3642,27 +3730,27 @@ function readHeldCallDefinitionNotice(value: EventWireValue | undefined): FieldR
     return variant;
   }
 
-  const { tag, fields } = variant.value;
+  const { tag, wire } = variant.value;
 
   switch (tag) {
     case "Task":
-      return within("Task", readHeldCallDefinitionNoticeTask(fields));
+      return within("Task", readHeldCallDefinitionNoticeTask(wire));
     case "Workflow":
-      return within("Workflow", readHeldCallDefinitionNoticeWorkflow(fields));
+      return within("Workflow", readHeldCallDefinitionNoticeWorkflow(wire));
     case "WorkflowOfAnyVersion":
-      return within("WorkflowOfAnyVersion", readHeldCallDefinitionNoticeWorkflowOfAnyVersion(fields));
+      return within("WorkflowOfAnyVersion", readHeldCallDefinitionNoticeWorkflowOfAnyVersion(wire));
     case "NotRegistered":
-      return within("NotRegistered", readHeldCallDefinitionNoticeNotRegistered(fields));
+      return within("NotRegistered", readHeldCallDefinitionNoticeNotRegistered(wire));
     case "NotNamed":
-      return within("NotNamed", readHeldCallDefinitionNoticeNotNamed(fields));
+      return within("NotNamed", readHeldCallDefinitionNoticeNotNamed(wire));
     case "NotReadable":
-      return within("NotReadable", readHeldCallDefinitionNoticeNotReadable(fields));
+      return within("NotReadable", readHeldCallDefinitionNoticeNotReadable(wire));
     default:
       return refuse(`HeldCallDefinitionNotice has no value ${JSON.stringify(cutName(tag))}`);
   }
 }
 
-const VALUES_HELD_CALL_REASON_NOTICE: ReadonlyArray<HeldCallReasonNotice> = Object.freeze([
+const VALUES_HELD_CALL_REASON_NOTICE: ReadonlySet<HeldCallReasonNotice> = new Set<HeldCallReasonNotice>([
   "KEY_CONFLICT",
   "RUN_LIMIT_FULL",
   "ID_RANGE_CLOSED",
@@ -3690,61 +3778,61 @@ function readHeldCallReasonNotice(value: EventWireValue | undefined): FieldResul
   return readChoice(value, "HeldCallReasonNotice", VALUES_HELD_CALL_REASON_NOTICE);
 }
 
-function readHeldCallRefusalNoticeReason(fields: ReadonlyArray<EventWireValue>): FieldResult<HeldCallRefusalNoticeReason> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readHeldCallRefusalNoticeReason(wire: ReadonlyArray<EventWireValue>): FieldResult<HeldCallRefusalNoticeReason> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedCode = readHeldCallReasonNotice(fields[0]);
+  const decodedCode = readHeldCallReasonNotice(wire[1]);
 
   if (!decodedCode.ok) {
     return refuseInside("code", decodedCode);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Reason",
-      code: decodedCode.value,
-    }),
-  );
+  return accept({
+    tag: "Reason",
+    code: decodedCode.value,
+  });
 }
 
-function readHeldCallRefusalNoticeDeploy(fields: ReadonlyArray<EventWireValue>): FieldResult<HeldCallRefusalNoticeDeploy> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readHeldCallRefusalNoticeDeploy(wire: ReadonlyArray<EventWireValue>): FieldResult<HeldCallRefusalNoticeDeploy> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedCode = readDeployCode(fields[0]);
+  const decodedCode = readDeployCode(wire[1]);
 
   if (!decodedCode.ok) {
     return refuseInside("code", decodedCode);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Deploy",
-      code: decodedCode.value,
-    }),
-  );
+  return accept({
+    tag: "Deploy",
+    code: decodedCode.value,
+  });
 }
 
-function readHeldCallRefusalNoticeInvalidCall(fields: ReadonlyArray<EventWireValue>): FieldResult<HeldCallRefusalNoticeInvalidCall> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readHeldCallRefusalNoticeInvalidCall(wire: ReadonlyArray<EventWireValue>): FieldResult<HeldCallRefusalNoticeInvalidCall> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedCode = readInvalidCallCode(fields[0]);
+  const decodedCode = readInvalidCallCode(wire[1]);
 
   if (!decodedCode.ok) {
     return refuseInside("code", decodedCode);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "InvalidCall",
-      code: decodedCode.value,
-    }),
-  );
+  return accept({
+    tag: "InvalidCall",
+    code: decodedCode.value,
+  });
 }
 
 function readHeldCallRefusalNotice(value: EventWireValue | undefined): FieldResult<HeldCallRefusalNotice> {
@@ -3754,140 +3842,123 @@ function readHeldCallRefusalNotice(value: EventWireValue | undefined): FieldResu
     return variant;
   }
 
-  const { tag, fields } = variant.value;
+  const { tag, wire } = variant.value;
 
   switch (tag) {
     case "Reason":
-      return within("Reason", readHeldCallRefusalNoticeReason(fields));
+      return within("Reason", readHeldCallRefusalNoticeReason(wire));
     case "Deploy":
-      return within("Deploy", readHeldCallRefusalNoticeDeploy(fields));
+      return within("Deploy", readHeldCallRefusalNoticeDeploy(wire));
     case "InvalidCall":
-      return within("InvalidCall", readHeldCallRefusalNoticeInvalidCall(fields));
+      return within("InvalidCall", readHeldCallRefusalNoticeInvalidCall(wire));
     default:
       return refuse(`HeldCallRefusalNotice has no value ${JSON.stringify(cutName(tag))}`);
   }
 }
 
-function readTaskPlacementChangeNoticeCrashedAlone(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskPlacementChangeNoticeCrashedAlone> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readTaskPlacementChangeNoticeCrashedAlone(wire: ReadonlyArray<EventWireValue>): FieldResult<TaskPlacementChangeNoticeCrashedAlone> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
+  const decodedRun = readUuid(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "CrashedAlone",
-      run: decodedRun.value,
-    }),
-  );
+  return accept({
+    tag: "CrashedAlone",
+    run: decodedRun.value,
+  });
 }
 
-function readTaskPlacementChangeNoticeBlockedEventLoop(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskPlacementChangeNoticeBlockedEventLoop> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readTaskPlacementChangeNoticeBlockedEventLoop(wire: ReadonlyArray<EventWireValue>): FieldResult<TaskPlacementChangeNoticeBlockedEventLoop> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
+  const decodedRun = readUuid(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "BlockedEventLoop",
-      run: decodedRun.value,
-    }),
-  );
+  return accept({
+    tag: "BlockedEventLoop",
+    run: decodedRun.value,
+  });
 }
 
-function readTaskPlacementChangeNoticeStuck(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskPlacementChangeNoticeStuck> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readTaskPlacementChangeNoticeStuck(wire: ReadonlyArray<EventWireValue>): FieldResult<TaskPlacementChangeNoticeStuck> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
+  const decodedRun = readUuid(wire[1]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "Stuck",
-      run: decodedRun.value,
-    }),
-  );
+  return accept({
+    tag: "Stuck",
+    run: decodedRun.value,
+  });
 }
 
-function readTaskPlacementChangeNoticePassedMemoryLimitAlone(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskPlacementChangeNoticePassedMemoryLimitAlone> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readTaskPlacementChangeNoticeSetAloneByOperator(wire: ReadonlyArray<EventWireValue>): FieldResult<TaskPlacementChangeNoticeSetAloneByOperator> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedRun = readUuid(fields[0]);
-
-  if (!decodedRun.ok) {
-    return refuseInside("run", decodedRun);
-  }
-
-  return accept(
-    Object.freeze({
-      tag: "PassedMemoryLimitAlone",
-      run: decodedRun.value,
-    }),
-  );
-}
-
-function readTaskPlacementChangeNoticeSetAloneByOperator(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskPlacementChangeNoticeSetAloneByOperator> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
-  }
-
-  const decodedReason = readText(fields[0], 1024);
+  const decodedReason = readText(wire[1], 1024);
 
   if (!decodedReason.ok) {
     return refuseInside("reason", decodedReason);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "SetAloneByOperator",
-      reason: decodedReason.value,
-    }),
-  );
+  return accept({
+    tag: "SetAloneByOperator",
+    reason: decodedReason.value,
+  });
 }
 
-function readTaskPlacementChangeNoticeRanWithoutCrash(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskPlacementChangeNoticeRanWithoutCrash> {
-  if (fields.length !== 0) {
-    return refuse(`expected 0 items, found ${fields.length}`);
+function readTaskPlacementChangeNoticeRanWithoutCrash(wire: ReadonlyArray<EventWireValue>): FieldResult<TaskPlacementChangeNoticeRanWithoutCrash> {
+  const found = wire.length - 1;
+
+  if (found !== 0) {
+    return refuse(`expected 0 items, found ${found}`);
   }
 
-  return accept(Object.freeze({ tag: "RanWithoutCrash" }));
+  return accept({ tag: "RanWithoutCrash" });
 }
 
-function readTaskPlacementChangeNoticeSharedAgainByOperator(fields: ReadonlyArray<EventWireValue>): FieldResult<TaskPlacementChangeNoticeSharedAgainByOperator> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readTaskPlacementChangeNoticeSharedAgainByOperator(wire: ReadonlyArray<EventWireValue>): FieldResult<TaskPlacementChangeNoticeSharedAgainByOperator> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedReason = readText(fields[0], 1024);
+  const decodedReason = readText(wire[1], 1024);
 
   if (!decodedReason.ok) {
     return refuseInside("reason", decodedReason);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "SharedAgainByOperator",
-      reason: decodedReason.value,
-    }),
-  );
+  return accept({
+    tag: "SharedAgainByOperator",
+    reason: decodedReason.value,
+  });
 }
 
 function readTaskPlacementChangeNotice(value: EventWireValue | undefined): FieldResult<TaskPlacementChangeNotice> {
@@ -3897,273 +3968,271 @@ function readTaskPlacementChangeNotice(value: EventWireValue | undefined): Field
     return variant;
   }
 
-  const { tag, fields } = variant.value;
+  const { tag, wire } = variant.value;
 
   switch (tag) {
     case "CrashedAlone":
-      return within("CrashedAlone", readTaskPlacementChangeNoticeCrashedAlone(fields));
+      return within("CrashedAlone", readTaskPlacementChangeNoticeCrashedAlone(wire));
     case "BlockedEventLoop":
-      return within("BlockedEventLoop", readTaskPlacementChangeNoticeBlockedEventLoop(fields));
+      return within("BlockedEventLoop", readTaskPlacementChangeNoticeBlockedEventLoop(wire));
     case "Stuck":
-      return within("Stuck", readTaskPlacementChangeNoticeStuck(fields));
-    case "PassedMemoryLimitAlone":
-      return within("PassedMemoryLimitAlone", readTaskPlacementChangeNoticePassedMemoryLimitAlone(fields));
+      return within("Stuck", readTaskPlacementChangeNoticeStuck(wire));
     case "SetAloneByOperator":
-      return within("SetAloneByOperator", readTaskPlacementChangeNoticeSetAloneByOperator(fields));
+      return within("SetAloneByOperator", readTaskPlacementChangeNoticeSetAloneByOperator(wire));
     case "RanWithoutCrash":
-      return within("RanWithoutCrash", readTaskPlacementChangeNoticeRanWithoutCrash(fields));
+      return within("RanWithoutCrash", readTaskPlacementChangeNoticeRanWithoutCrash(wire));
     case "SharedAgainByOperator":
-      return within("SharedAgainByOperator", readTaskPlacementChangeNoticeSharedAgainByOperator(fields));
+      return within("SharedAgainByOperator", readTaskPlacementChangeNoticeSharedAgainByOperator(wire));
     default:
       return refuse(`TaskPlacementChangeNotice has no value ${JSON.stringify(cutName(tag))}`);
   }
 }
 
-function readFeedEventNoticeTaskRun(fields: ReadonlyArray<EventWireValue>): FieldResult<FeedEventNoticeTaskRun> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readFeedEventNoticeTaskRun(wire: ReadonlyArray<EventWireValue>): FieldResult<FeedEventNoticeTaskRun> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedEvent = readTaskRunNotice(fields[0]);
+  const decodedEvent = readTaskRunNotice(wire[1]);
 
   if (!decodedEvent.ok) {
     return refuseInside("event", decodedEvent);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "TaskRun",
-      event: decodedEvent.value,
-    }),
-  );
+  return accept({
+    tag: "TaskRun",
+    event: decodedEvent.value,
+  });
 }
 
-function readFeedEventNoticeWorkflowRun(fields: ReadonlyArray<EventWireValue>): FieldResult<FeedEventNoticeWorkflowRun> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readFeedEventNoticeWorkflowRun(wire: ReadonlyArray<EventWireValue>): FieldResult<FeedEventNoticeWorkflowRun> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedEvent = readWorkflowRunNotice(fields[0]);
+  const decodedEvent = readWorkflowRunNotice(wire[1]);
 
   if (!decodedEvent.ok) {
     return refuseInside("event", decodedEvent);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "WorkflowRun",
-      event: decodedEvent.value,
-    }),
-  );
+  return accept({
+    tag: "WorkflowRun",
+    event: decodedEvent.value,
+  });
 }
 
-function readFeedEventNoticeChildProcessIncident(fields: ReadonlyArray<EventWireValue>): FieldResult<FeedEventNoticeChildProcessIncident> {
-  if (fields.length !== 8) {
-    return refuse(`expected 8 items, found ${fields.length}`);
+function readFeedEventNoticeChildProcessIncident(wire: ReadonlyArray<EventWireValue>): FieldResult<FeedEventNoticeChildProcessIncident> {
+  const found = wire.length - 1;
+
+  if (found !== 8) {
+    return refuse(`expected 8 items, found ${found}`);
   }
 
-  const decodedIncidentId = readWholeNumber(fields[0], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
+  const decodedIncidentId = readWholeNumber(wire[1], -9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n);
 
   if (!decodedIncidentId.ok) {
     return refuseInside("incident_id", decodedIncidentId);
   }
 
-  const decodedAt = readTime(fields[1]);
+  const decodedAt = readTime(wire[2]);
 
   if (!decodedAt.ok) {
     return refuseInside("at", decodedAt);
   }
 
-  const decodedExecutionMode = readIncidentModeNotice(fields[2]);
+  const decodedExecutionMode = readIncidentModeNotice(wire[3]);
 
   if (!decodedExecutionMode.ok) {
     return refuseInside("execution_mode", decodedExecutionMode);
   }
 
-  const decodedExitKind = readChildProcessExitKind(fields[3]);
+  const decodedExitKind = readChildProcessExitKind(wire[4]);
 
   if (!decodedExitKind.ok) {
     return refuseInside("exit_kind", decodedExitKind);
   }
 
-  const decodedWorkerId = readSafeWholeNumber(fields[4], -2_147_483_648n, 2_147_483_647n);
+  const decodedWorkerId = readSafeWholeNumber(wire[5], -2_147_483_648n, 2_147_483_647n);
 
   if (!decodedWorkerId.ok) {
     return refuseInside("worker_id", decodedWorkerId);
   }
 
-  const decodedExitValue = readOptionalCount(fields[5]);
+  const decodedExitValue = readOptionalCount(wire[6]);
 
   if (!decodedExitValue.ok) {
     return refuseInside("exit_value", decodedExitValue);
   }
 
-  const decodedSuspectCount = readSafeWholeNumber(fields[6], 0n, 65_535n);
+  const decodedSuspectCount = readSafeWholeNumber(wire[7], 0n, 65_535n);
 
   if (!decodedSuspectCount.ok) {
     return refuseInside("suspect_count", decodedSuspectCount);
   }
 
-  const decodedSuspects = readIncidentSuspectsNotice(fields[7]);
+  const decodedSuspects = readIncidentSuspectsNotice(wire[8]);
 
   if (!decodedSuspects.ok) {
     return refuseInside("suspects", decodedSuspects);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "ChildProcessIncident",
-      incidentId: decodedIncidentId.value,
-      at: decodedAt.value,
-      executionMode: decodedExecutionMode.value,
-      exitKind: decodedExitKind.value,
-      workerId: decodedWorkerId.value,
-      exitValue: decodedExitValue.value,
-      suspectCount: decodedSuspectCount.value,
-      suspects: decodedSuspects.value,
-    }),
-  );
+  return accept({
+    tag: "ChildProcessIncident",
+    incidentId: decodedIncidentId.value,
+    at: decodedAt.value,
+    executionMode: decodedExecutionMode.value,
+    exitKind: decodedExitKind.value,
+    workerId: decodedWorkerId.value,
+    exitValue: decodedExitValue.value,
+    suspectCount: decodedSuspectCount.value,
+    suspects: decodedSuspects.value,
+  });
 }
 
-function readFeedEventNoticeScheduleFireRefused(fields: ReadonlyArray<EventWireValue>): FieldResult<FeedEventNoticeScheduleFireRefused> {
-  if (fields.length !== 5) {
-    return refuse(`expected 5 items, found ${fields.length}`);
+function readFeedEventNoticeScheduleFireRefused(wire: ReadonlyArray<EventWireValue>): FieldResult<FeedEventNoticeScheduleFireRefused> {
+  const found = wire.length - 1;
+
+  if (found !== 5) {
+    return refuse(`expected 5 items, found ${found}`);
   }
 
-  const decodedSchedule = readText(fields[0], 255);
+  const decodedSchedule = readText(wire[1], 255);
 
   if (!decodedSchedule.ok) {
     return refuseInside("schedule", decodedSchedule);
   }
 
-  const decodedFireTime = readTime(fields[1]);
+  const decodedFireTime = readTime(wire[2]);
 
   if (!decodedFireTime.ok) {
     return refuseInside("fire_time", decodedFireTime);
   }
 
-  const decodedCode = readFireRefusalNotice(fields[2]);
+  const decodedCode = readFireRefusalNotice(wire[3]);
 
   if (!decodedCode.ok) {
     return refuseInside("code", decodedCode);
   }
 
-  const decodedRefusedAt = readTime(fields[3]);
+  const decodedRefusedAt = readTime(wire[4]);
 
   if (!decodedRefusedAt.ok) {
     return refuseInside("refused_at", decodedRefusedAt);
   }
 
-  const decodedSkippedBefore = readSafeWholeNumber(fields[4], 0n, 4_294_967_295n);
+  const decodedSkippedBefore = readSafeWholeNumber(wire[5], 0n, 4_294_967_295n);
 
   if (!decodedSkippedBefore.ok) {
     return refuseInside("skipped_before", decodedSkippedBefore);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "ScheduleFireRefused",
-      schedule: decodedSchedule.value,
-      fireTime: decodedFireTime.value,
-      code: decodedCode.value,
-      refusedAt: decodedRefusedAt.value,
-      skippedBefore: decodedSkippedBefore.value,
-    }),
-  );
+  return accept({
+    tag: "ScheduleFireRefused",
+    schedule: decodedSchedule.value,
+    fireTime: decodedFireTime.value,
+    code: decodedCode.value,
+    refusedAt: decodedRefusedAt.value,
+    skippedBefore: decodedSkippedBefore.value,
+  });
 }
 
-function readFeedEventNoticeHeldCallRefused(fields: ReadonlyArray<EventWireValue>): FieldResult<FeedEventNoticeHeldCallRefused> {
-  if (fields.length !== 7) {
-    return refuse(`expected 7 items, found ${fields.length}`);
+function readFeedEventNoticeHeldCallRefused(wire: ReadonlyArray<EventWireValue>): FieldResult<FeedEventNoticeHeldCallRefused> {
+  const found = wire.length - 1;
+
+  if (found !== 7) {
+    return refuse(`expected 7 items, found ${found}`);
   }
 
-  const decodedCall = readUuid(fields[0]);
+  const decodedCall = readUuid(wire[1]);
 
   if (!decodedCall.ok) {
     return refuseInside("call", decodedCall);
   }
 
-  const decodedVerb = readHeldCallVerbNotice(fields[1]);
+  const decodedVerb = readHeldCallVerbNotice(wire[2]);
 
   if (!decodedVerb.ok) {
     return refuseInside("verb", decodedVerb);
   }
 
-  const decodedRun = readHeldCallRunNotice(fields[2]);
+  const decodedRun = readHeldCallRunNotice(wire[3]);
 
   if (!decodedRun.ok) {
     return refuseInside("run", decodedRun);
   }
 
-  const decodedDefinition = readHeldCallDefinitionNotice(fields[3]);
+  const decodedDefinition = readHeldCallDefinitionNotice(wire[4]);
 
   if (!decodedDefinition.ok) {
     return refuseInside("definition", decodedDefinition);
   }
 
-  const decodedItem = readOptionalItem(fields[4]);
+  const decodedItem = readOptionalItem(wire[5]);
 
   if (!decodedItem.ok) {
     return refuseInside("item", decodedItem);
   }
 
-  const decodedRefusal = readHeldCallRefusalNotice(fields[5]);
+  const decodedRefusal = readHeldCallRefusalNotice(wire[6]);
 
   if (!decodedRefusal.ok) {
     return refuseInside("refusal", decodedRefusal);
   }
 
-  const decodedRefusedAt = readTime(fields[6]);
+  const decodedRefusedAt = readTime(wire[7]);
 
   if (!decodedRefusedAt.ok) {
     return refuseInside("refused_at", decodedRefusedAt);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "HeldCallRefused",
-      call: decodedCall.value,
-      verb: decodedVerb.value,
-      run: decodedRun.value,
-      definition: decodedDefinition.value,
-      item: decodedItem.value,
-      refusal: decodedRefusal.value,
-      refusedAt: decodedRefusedAt.value,
-    }),
-  );
+  return accept({
+    tag: "HeldCallRefused",
+    call: decodedCall.value,
+    verb: decodedVerb.value,
+    run: decodedRun.value,
+    definition: decodedDefinition.value,
+    item: decodedItem.value,
+    refusal: decodedRefusal.value,
+    refusedAt: decodedRefusedAt.value,
+  });
 }
 
-function readFeedEventNoticeTaskPlacementChanged(fields: ReadonlyArray<EventWireValue>): FieldResult<FeedEventNoticeTaskPlacementChanged> {
-  if (fields.length !== 3) {
-    return refuse(`expected 3 items, found ${fields.length}`);
+function readFeedEventNoticeTaskPlacementChanged(wire: ReadonlyArray<EventWireValue>): FieldResult<FeedEventNoticeTaskPlacementChanged> {
+  const found = wire.length - 1;
+
+  if (found !== 3) {
+    return refuse(`expected 3 items, found ${found}`);
   }
 
-  const decodedTask = readText(fields[0], 255);
+  const decodedTask = readText(wire[1], 255);
 
   if (!decodedTask.ok) {
     return refuseInside("task", decodedTask);
   }
 
-  const decodedChange = readTaskPlacementChangeNotice(fields[1]);
+  const decodedChange = readTaskPlacementChangeNotice(wire[2]);
 
   if (!decodedChange.ok) {
     return refuseInside("change", decodedChange);
   }
 
-  const decodedChangedAt = readTime(fields[2]);
+  const decodedChangedAt = readTime(wire[3]);
 
   if (!decodedChangedAt.ok) {
     return refuseInside("changed_at", decodedChangedAt);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "TaskPlacementChanged",
-      task: decodedTask.value,
-      change: decodedChange.value,
-      changedAt: decodedChangedAt.value,
-    }),
-  );
+  return accept({
+    tag: "TaskPlacementChanged",
+    task: decodedTask.value,
+    change: decodedChange.value,
+    changedAt: decodedChangedAt.value,
+  });
 }
 
 function readFeedEventNotice(value: EventWireValue | undefined): FieldResult<FeedEventNotice> {
@@ -4173,43 +4242,43 @@ function readFeedEventNotice(value: EventWireValue | undefined): FieldResult<Fee
     return variant;
   }
 
-  const { tag, fields } = variant.value;
+  const { tag, wire } = variant.value;
 
   switch (tag) {
     case "TaskRun":
-      return within("TaskRun", readFeedEventNoticeTaskRun(fields));
+      return within("TaskRun", readFeedEventNoticeTaskRun(wire));
     case "WorkflowRun":
-      return within("WorkflowRun", readFeedEventNoticeWorkflowRun(fields));
+      return within("WorkflowRun", readFeedEventNoticeWorkflowRun(wire));
     case "ChildProcessIncident":
-      return within("ChildProcessIncident", readFeedEventNoticeChildProcessIncident(fields));
+      return within("ChildProcessIncident", readFeedEventNoticeChildProcessIncident(wire));
     case "ScheduleFireRefused":
-      return within("ScheduleFireRefused", readFeedEventNoticeScheduleFireRefused(fields));
+      return within("ScheduleFireRefused", readFeedEventNoticeScheduleFireRefused(wire));
     case "HeldCallRefused":
-      return within("HeldCallRefused", readFeedEventNoticeHeldCallRefused(fields));
+      return within("HeldCallRefused", readFeedEventNoticeHeldCallRefused(wire));
     case "TaskPlacementChanged":
-      return within("TaskPlacementChanged", readFeedEventNoticeTaskPlacementChanged(fields));
+      return within("TaskPlacementChanged", readFeedEventNoticeTaskPlacementChanged(wire));
     default:
       return refuse(`FeedEventNotice has no value ${JSON.stringify(cutName(tag))}`);
   }
 }
 
-function readFeedNotice(fields: ReadonlyArray<EventWireValue>): FieldResult<FeedNotice> {
-  if (fields.length !== 1) {
-    return refuse(`expected 1 items, found ${fields.length}`);
+function readFeedNotice(wire: ReadonlyArray<EventWireValue>): FieldResult<FeedNotice> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
   }
 
-  const decodedEvent = readFeedEventNotice(fields[0]);
+  const decodedEvent = readFeedEventNotice(wire[1]);
 
   if (!decodedEvent.ok) {
     return refuseInside("event", decodedEvent);
   }
 
-  return accept(
-    Object.freeze({
-      tag: "FeedNotice",
-      event: decodedEvent.value,
-    }),
-  );
+  return accept({
+    tag: "FeedNotice",
+    event: decodedEvent.value,
+  });
 }
 
 /** Decode one wire event `[tag, field, ...]` into `AnyEvent` or `EventDecodeError`. */
@@ -4218,7 +4287,7 @@ export function decodeEvent(wire: EventWireValue): AnyEvent | EventDecodeError {
     return NOT_AN_EVENT;
   }
 
-  const [tag, ...fields] = wire;
+  const tag = wire[0];
 
   if (typeof tag !== "string") {
     return NOT_AN_EVENT;
@@ -4226,7 +4295,7 @@ export function decodeEvent(wire: EventWireValue): AnyEvent | EventDecodeError {
 
   switch (tag) {
     case "FeedNotice":
-      return finishEvent("FeedNotice", readFeedNotice(fields));
+      return finishEvent("FeedNotice", readFeedNotice(wire));
     default:
       return Object.freeze({ tag: "unknownEventType", found: cutName(tag) });
   }

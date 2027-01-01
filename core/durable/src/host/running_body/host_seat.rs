@@ -202,7 +202,7 @@ mod tests {
     }
 
     impl BlockingTaskFn for SeatedBody {
-        fn execute(&self, _args: &[u8]) -> RawTaskResult {
+        fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
             unreachable!("the stage before the body runs no body")
         }
 

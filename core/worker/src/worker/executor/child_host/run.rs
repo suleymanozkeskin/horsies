@@ -19,7 +19,7 @@ use super::host::ChildHostFacts;
 use super::panic::{catch_body_panic, panic_error, CatchPanic};
 use super::result_blocks::StoredValueBlocks;
 use super::run_lease::HeldRuns;
-use super::run_work::{in_blocking_run, RunCancelSignal, SignalState};
+use super::run_work::{in_blocking_run, EndPathWork, RunCancelSignal, SignalState};
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
     ReportedError, ReportedResult, ReportedValue, RunEnd, RunWorkflow, StoredOptionsRefusal,
@@ -336,6 +336,18 @@ pub fn result_end(task_name: &str, result: RawTaskResult) -> RunEnd {
     }
 }
 
+/// How long [`result_end`] holds its thread for `result`: it reads the text of an
+/// ok value that nobody has read, and writes the envelope of an error. Only the
+/// parts of an error that a body or a program gives have no small bound of their
+/// own. Pure.
+pub(super) fn end_work_of(result: &RawTaskResult) -> EndPathWork {
+    match result {
+        RawTaskResult::Ok(blocks) => EndPathWork::on_bytes(blocks.unread_len()),
+        RawTaskResult::OverBound(_) | RawTaskResult::StopRequested => EndPathWork::Short,
+        RawTaskResult::Err(error) => EndPathWork::on_bytes(error.text_len()),
+    }
+}
+
 /// `result` of the body of task `task_name`, read against the state of the
 /// cancel signal of its run when the body returned. A body that returns
 /// [`RawTaskResult::StopRequested`] saw a stop request, so the signal has
@@ -378,7 +390,7 @@ pub(super) fn checked_stop_return(
 /// of the child.
 pub(super) fn run_blocking_body(
     task: &Arc<dyn perennial_core_model::core::task::fn_trait::BlockingTaskFn>,
-    input: &[u8],
+    input: Vec<u8>,
     task_name: &str,
     module: TaskModule,
     span: &tracing::Span,
@@ -407,8 +419,8 @@ pub(super) fn run_blocking_body(
 /// the body future is there. A body that begins later, on an event loop, opens a wait
 /// of its own at its first poll.
 ///
-/// Drops `input` immediately after `task.execute(&input)` builds the body
-/// future so the plain input buffer is not retained across `.await` points.
+/// The body owns `input`: it moves into `task.execute`, with no copy, and the
+/// runner keeps no second buffer of it across `.await` points.
 pub(super) fn async_body_in(
     task: Arc<dyn perennial_core_model::core::task::fn_trait::AsyncTaskFn>,
     input: Vec<u8>,
@@ -418,8 +430,7 @@ pub(super) fn async_body_in(
 ) -> CatchPanic<Instrumented<impl Future<Output = RawTaskResult> + Send>> {
     CatchPanic::new(
         with_async_attempt(calls, async move {
-            let fut = task.execute(&input);
-            drop(input);
+            let fut = task.execute(input);
             drop(not_begun);
             fut.await
         })
@@ -467,7 +478,10 @@ mod async_body_in_tests {
     }
 
     impl AsyncTaskFn for PendingTask {
-        fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        fn execute(
+            &self,
+            args: Vec<u8>,
+        ) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
             self.seen_len.store(args.len(), Ordering::SeqCst);
             Box::pin(std::future::pending())
         }
@@ -482,7 +496,7 @@ mod async_body_in_tests {
     impl AsyncTaskFn for HeldTask {
         fn execute(
             &self,
-            _args: &[u8],
+            _args: Vec<u8>,
         ) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
             std::thread::sleep(self.held);
             Box::pin(std::future::pending())

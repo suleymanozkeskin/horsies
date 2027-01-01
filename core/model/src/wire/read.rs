@@ -396,18 +396,26 @@ impl<'a> Reader<'a> {
         self.slot_within(max_bytes, InvalidCallCode::ValueTooLarge)
     }
 
+    /// The raw bytes that this slot names in the value area, without a length
+    /// check of its own.
+    ///
+    /// Errors: a shape failure when the slot is not `{"offset","length"}` or
+    /// lies outside the value area.
+    pub fn raw_slot(&self) -> Result<&'a [u8], ReadFailure> {
+        self.only_members(&["offset", "length"])?;
+        let offset = self.member("offset")?.index_number()?;
+        let length = self.member("length")?.index_number()?;
+        self.area
+            .slice(offset, length)
+            .ok_or_else(|| self.shape(ShapeCause::SlotOutsideValueArea))
+    }
+
     fn slot_within(
         &self,
         max_bytes: usize,
         above: InvalidCallCode,
     ) -> Result<&'a [u8], ReadFailure> {
-        self.only_members(&["offset", "length"])?;
-        let offset = self.member("offset")?.index_number()?;
-        let length = self.member("length")?.index_number()?;
-        let bytes = self
-            .area
-            .slice(offset, length)
-            .ok_or_else(|| self.shape(ShapeCause::SlotOutsideValueArea))?;
+        let bytes = self.raw_slot()?;
         match bytes.len() > max_bytes {
             true => Err(self.refuse(
                 above,

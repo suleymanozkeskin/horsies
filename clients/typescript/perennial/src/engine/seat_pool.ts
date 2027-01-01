@@ -22,6 +22,7 @@ import type {
   NativeEndPathAnswer,
   NativeStopRequested,
   NativeSeatStartAnswer,
+  NativeStopWaitEnd,
   NativeTaskAnswer,
   NativeTaskInvocation,
   NativeWireReply,
@@ -47,10 +48,6 @@ import {
   writeSeatStopDefect,
   writeSeatStopRequested,
 } from "./seat_protocol.ts";
-
-/** How often the main thread writes the attempt's stop request into a busy worker's shared cell. Engine tuning: the
- * cause and the time are the core's, so correctness does not depend on this interval. */
-const STOP_POLL_INTERVAL_MS = 5;
 
 /** The answer of a run whose seat did not start: no body ran. The core ends it `ATTEMPT_LOST_SEAT_START_FAILED`. */
 function seatNotStartedAnswer(message: string): NativeTaskAnswer {
@@ -175,7 +172,8 @@ interface ActiveJob {
   readonly id: number;
   readonly inv: NativeTaskInvocation;
   readonly resolve: (answer: NativeTaskAnswer) => void;
-  timer: ReturnType<typeof setInterval> | undefined;
+  /** True once `attempt.waitStopRequest()` was started for this job and needs `endStopWait()` on finish. */
+  stopWatchStarted: boolean;
   /** True once the seat was told that a stop request is in its cell. */
   isStopTold: boolean;
   finished: boolean;
@@ -312,7 +310,7 @@ class SeatPool {
 
     this.#nextJobId += 1;
 
-    return { id, inv, resolve, timer: undefined, isStopTold: false, finished: false };
+    return { id, inv, resolve, stopWatchStarted: false, isStopTold: false, finished: false };
   }
 
   #spawnSlot(setup: SeatSetup): SeatSlot {
@@ -359,16 +357,6 @@ class SeatPool {
   }
 
   #dispatch(slot: SeatSlot, job: ActiveJob): void {
-    clearSeatStopCell(slot.stopCell);
-    // A stop from before the run is in the cell when the body starts. The seat drops its message, which names no job that
-    // it knows yet, and reads the cell.
-    this.#pollStop(slot, job);
-    job.timer = setInterval(() => {
-      this.#pollStop(slot, job);
-    }, STOP_POLL_INTERVAL_MS);
-    // The poll never keeps the child alive: the child ends with its host, whatever its seats hold.
-    job.timer.unref();
-
     const read = readAttemptMetadata(job.inv);
 
     if (read.kind === "FAILED") {
@@ -377,6 +365,14 @@ class SeatPool {
       this.#onSlotLost(slot, read.message, "SEAT_DEFECT");
 
       return;
+    }
+
+    clearSeatStopCell(slot.stopCell);
+
+    // A stop from before the run is in the cell when the body starts. The seat drops its message, which names no job that
+    // it knows yet, and reads the cell.
+    if (!this.#syncStop(slot, job)) {
+      this.#watchStop(slot, job);
     }
 
     this.#post(slot, {
@@ -389,9 +385,48 @@ class SeatPool {
     });
   }
 
-  #pollStop(slot: SeatSlot, job: ActiveJob): void {
-    if (job.finished) {
+  #watchStop(slot: SeatSlot, job: ActiveJob): void {
+    job.stopWatchStarted = true;
+
+    let wait: Promise<NativeEnvelope<NativeStopWaitEnd>>;
+
+    try {
+      wait = job.inv.attempt.waitStopRequest();
+    } catch (cause) {
+      reportStopDefect(slot.stopCell, seatFailureText(cause));
+
       return;
+    }
+
+    wait.then(
+      (envelope) => {
+        if (job.finished || slot.current !== job) {
+          return;
+        }
+
+        if (envelope.kind === "thrown") {
+          reportStopDefect(slot.stopCell, `the stop wait failed: ${JSON.stringify(envelope.thrown)}`);
+
+          return;
+        }
+
+        if (envelope.value === "STOP_REQUESTED") {
+          this.#syncStop(slot, job);
+        }
+      },
+      (cause: unknown) => {
+        if (!job.finished && slot.current === job) {
+          reportStopDefect(slot.stopCell, seatFailureText(cause));
+        }
+      },
+    );
+  }
+
+  /** Reads the attempt's current stop request into the shared cell. Returns `true` when a stop or defect is now in the
+   * cell, `false` when no stop has been requested yet. */
+  #syncStop(slot: SeatSlot, job: ActiveJob): boolean {
+    if (job.finished) {
+      return true;
     }
 
     let envelope: NativeEnvelope<NativeStopRequested | null>;
@@ -401,21 +436,21 @@ class SeatPool {
     } catch (cause) {
       reportStopDefect(slot.stopCell, seatFailureText(cause));
 
-      return;
+      return true;
     }
 
     switch (envelope.kind) {
       case "thrown":
         reportStopDefect(slot.stopCell, `the stop request failed: ${JSON.stringify(envelope.thrown)}`);
 
-        return;
+        return true;
       case "value": {
         const request = envelope.value;
 
         if (request === null || request === undefined) {
           clearSeatStopCell(slot.stopCell);
 
-          return;
+          return false;
         }
 
         const cause = request.cause;
@@ -424,7 +459,7 @@ class SeatPool {
         if (typeof cause !== "string" || cause.length === 0 || requestedAtUs === null || requestedAtUs === undefined) {
           reportStopDefect(slot.stopCell, "a stop request of the attempt names no cause or no time");
 
-          return;
+          return true;
         }
 
         reportStopRequested(slot.stopCell, cause, requestedAtUs);
@@ -434,11 +469,11 @@ class SeatPool {
           this.#post(slot, { kind: "stopRequested", protocol: SEAT_PROTOCOL_VERSION, jobId: job.id });
         }
 
-        return;
+        return true;
       }
 
       default:
-        reportStopDefect(slot.stopCell, "the stop request envelope has an unknown kind");
+        return envelope satisfies never;
     }
   }
 
@@ -585,6 +620,8 @@ class SeatPool {
       return;
     }
 
+    // The message is copied, never transferred: the input of a run and the bytes of a reply are external buffers of the
+    // core, which Node and Bun refuse to transfer (`DataCloneError`), and a refused post loses the seat.
     try {
       slot.worker.postMessage(message);
     } catch (cause) {
@@ -599,9 +636,14 @@ class SeatPool {
 
     job.finished = true;
 
-    if (job.timer !== undefined) {
-      clearInterval(job.timer);
-      job.timer = undefined;
+    if (job.stopWatchStarted) {
+      job.stopWatchStarted = false;
+
+      try {
+        job.inv.attempt.endStopWait();
+      } catch {
+        // The attempt already ended; the host has no further use for its stop wait.
+      }
     }
 
     job.resolve(answer);

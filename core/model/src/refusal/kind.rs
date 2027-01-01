@@ -34,6 +34,9 @@ use crate::refusal::subject::{NamedTarget, RegisteredName};
 pub enum WhyUnknown {
     /// The reply of the call, or of its repeat, was lost. Repeat the call now, as `retry` says.
     ReplyLost,
+    /// Perennial ended its work on the call before it had the answer, and the log of this
+    /// process has the cause. Repeat the call now, as `retry` says.
+    WorkEndedWithNoAnswer,
     /// The repeat was refused for `refusal`. The first copy did not run then, and it can
     /// still arrive. A repeat at `final_from` or later gives a final answer.
     RepeatRefusedFirstMayArrive {

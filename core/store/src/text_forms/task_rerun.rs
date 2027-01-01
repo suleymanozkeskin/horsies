@@ -236,8 +236,9 @@ impl OutcomeUnknownTaskRerun {
 
     /// The request that `text` holds.
     ///
-    /// Errors: [`TextFormError`] for a text over the byte cap (refused before
-    /// it is decoded), of another kind, of another operation or malformed.
+    /// Errors: [`TextFormError`] for a text of another kind, from a newer
+    /// format, over the byte cap of its known version, of another operation, or
+    /// malformed.
     pub fn parse(text: &str) -> Result<Self, TextFormError> {
         let bytes = decode_text_form(TextFormKind::OutcomeUnknown, text)?;
         Self::from_payload(&bytes)

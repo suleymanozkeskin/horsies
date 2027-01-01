@@ -439,7 +439,7 @@ A graph has up to 10,000 nodes. A node id is unique in the graph and has 1 to 25
 
 The input of a node holds the values that it takes from other nodes. The stored input has at most the stored value limit (8 MiB by default). A node with a larger input ends as failed with `STEP_INPUT_REFUSED`.
 
-The worker makes the input in memory. It reads the values in parts of at most 8 MiB, or one larger value alone.
+The worker makes the input in memory. It reads the values in parts of at most 8 MiB, or one larger value alone. One wake-up starts up to 64 nodes. It starts no further node when their finished inputs have more than 8 MiB together, and the next wake-up, due at once, goes on. So 64 nodes with inputs of 1 MiB take 8 wake-ups and not one.
 
 - **Without a value codec**, the text of one input has at most the stored value limit. The stored sizes tell the worker that an input is too large, so it does not read the rest of the values.
 - **With a value codec**, the size of the stored input is known only after the encoding. So the plain text of one input can have up to 1 GiB in memory, whatever the stored value limit is. A node with more plain text also ends as failed with `STEP_INPUT_REFUSED`.

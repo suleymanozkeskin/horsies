@@ -623,30 +623,19 @@ def _bind_with_prctl_answer(monkeypatch: pytest.MonkeyPatch, answer: int) -> _Re
     return libc
 
 
-def test_preload_main_a_refused_death_signal_is_one_warn_line_and_the_child_goes_on(
+def test_preload_main_a_refused_death_signal_ends_nothing_and_leaves_the_line_to_the_child_host(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A kernel or a sandbox can refuse the parent-death signal: the child does not end, so no child of such a host
-    crash-loops, and it logs one WARN line with the errno and its other guards."""
-    with caplog.at_level(logging.WARNING, logger='perennial'):
-        libc = _bind_with_prctl_answer(monkeypatch, -1)
+    crash-loops. The child host of the child sets the signal again and writes the one WARN line of the refusal, so this
+    step writes none."""
+    for answer in (-1, 0):
+        with caplog.at_level(logging.DEBUG, logger='perennial'):
+            libc = _bind_with_prctl_answer(monkeypatch, answer)
 
-    assert len(libc.calls) == 1, libc.calls
-    lines = [record for record in caplog.records if record.name == 'perennial']
-    assert len(lines) == 1, caplog.records
-    assert lines[0].levelno == logging.WARNING
-    message = lines[0].getMessage()
-    assert os.strerror(errno_module.EPERM) in message and 'worker pid=4242' in message, message
-    assert 'end of its socket' in message, message
-
-
-def test_preload_main_a_set_death_signal_logs_nothing(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    with caplog.at_level(logging.WARNING, logger='perennial'):
-        _bind_with_prctl_answer(monkeypatch, 0)
-
-    assert [record for record in caplog.records if record.name == 'perennial'] == []
+        assert len(libc.calls) == 1, libc.calls
+        assert [record for record in caplog.records if record.name.startswith('perennial')] == [], caplog.records
+        caplog.clear()
 
 
 def test_preload_main_prctl_passes_the_four_values_that_the_c_library_reads(monkeypatch: pytest.MonkeyPatch) -> None:

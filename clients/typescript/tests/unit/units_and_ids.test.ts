@@ -504,34 +504,53 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
-  // parse declares: the parse answers that the text is malformed, with the size and the bound.
-  const BODY = "A".repeat(5_000);
-  const CALL_BODY = "A".repeat(32_768);
+  // A text above the bound of the present format is no text that Perennial ever wrote. The core has a code of its own for
+  // it, which no parse declares: the parse answers that the text is malformed, with the size and the bound. A text of a
+  // newer format can be longer, and the parse names the newer format at each size.
+  function textOf(prefix: string, version: number, kindByte: number, bodyLength: number): string {
+    const header = Buffer.from([version, kindByte, 0]).toString("base64url");
+
+    return `${prefix}${header}${"A".repeat(bodyLength - header.length)}`;
+  }
 
   type Parsed =
     | { readonly kind: "OK" }
     | { readonly kind: "ERR"; readonly error: { readonly code: string; readonly field?: string | undefined; readonly detail: string } };
 
-  const TOO_LONG: readonly (readonly [name: string, parsed: Parsed, size: number, bound: number])[] = [
-    ["TaskRunId", TaskRunId.parse(`tr_${BODY}`), 5_003, 128],
-    ["WorkflowRunId", WorkflowRunId.parse(`wr_${BODY}`), 5_003, 128],
-    ["QuarantineId", QuarantineId.parse(`qr_${BODY}`), 5_003, 128],
-    ["WorkerId", WorkerId.parse(`wk_${BODY}`), 5_003, 64],
-    ["ChildProcessIncidentId", ChildProcessIncidentId.parse(`ci_${BODY}`), 5_003, 64],
-    ["FeedPosition", FeedPosition.parse(`fp_${BODY}`), 5_003, 64],
-    ["ChangeToken", ChangeToken.parse(`ct_${BODY}`), 5_003, 256],
-    ["PageCursor", PageCursor.parse(`pc_${BODY}`), 5_003, 1_024],
-    ["HeldCall", HeldCall.parse(`dc_${CALL_BODY}`), 32_771, 32_768],
+  const TOO_LONG: readonly (readonly [name: string, parse: (text: string) => Parsed, prefix: string, kindByte: number, bodyLength: number, bound: number])[] = [
+    ["TaskRunId", (text) => TaskRunId.parse(text), "tr_", 1, 5_000, 128],
+    ["WorkflowRunId", (text) => WorkflowRunId.parse(text), "wr_", 2, 5_000, 128],
+    ["QuarantineId", (text) => QuarantineId.parse(text), "qr_", 3, 5_000, 128],
+    ["WorkerId", (text) => WorkerId.parse(text), "wk_", 4, 5_000, 64],
+    ["ChildProcessIncidentId", (text) => ChildProcessIncidentId.parse(text), "ci_", 10, 5_000, 64],
+    ["FeedPosition", (text) => FeedPosition.parse(text), "fp_", 5, 5_000, 64],
+    ["ChangeToken", (text) => ChangeToken.parse(text), "ct_", 6, 5_000, 256],
+    ["PageCursor", (text) => PageCursor.parse(text), "pc_", 7, 5_000, 1_024],
+    ["HeldCall", (text) => HeldCall.parse(text), "dc_", 8, 32_768, 32_768],
   ];
 
-  for (const [name, parsed, size, bound] of TOO_LONG) {
+  for (const [name, parse, prefix, kindByte, bodyLength, bound] of TOO_LONG) {
+    const size = prefix.length + bodyLength;
+
     it(`refuses a ${name} text of ${String(size)} bytes as malformed, with its size and its bound`, () => {
+      const parsed = parse(textOf(prefix, 1, kindByte, bodyLength));
+
       assert.ok(parsed.kind === "ERR", "the text was accepted");
 
       const { error } = parsed;
 
       assert.deepEqual([error.code, error.field], ["TEXT_FORM_MALFORMED", "text"]);
       assert.match(error.detail, new RegExp(`${String(size)} UTF-8 bytes exceeds maximum of ${String(bound)} bytes`, "u"));
+    });
+
+    it(`names the newer format of a ${name} text of ${String(size)} bytes`, () => {
+      const parsed = parse(textOf(prefix, 2, kindByte, bodyLength));
+
+      assert.ok(parsed.kind === "ERR", "the text was accepted");
+
+      const { error } = parsed;
+
+      assert.deepEqual([error.code, error.field], ["TEXT_FROM_NEWER_FORMAT", "text"]);
     });
   }
 

@@ -1537,7 +1537,8 @@ impl WorkerCoordinator {
     }
 
     /// [`Self::reconcile_claimed_wake_ups`], where a begun wake-up ends for
-    /// `cause`.
+    /// `cause`. When the time ended before each claim had its turn, and others were
+    /// released, the next claim pass goes on with the rest.
     pub async fn release_unheld_wake_ups(
         &self,
         held_runs: &HashSet<Uuid>,
@@ -1551,8 +1552,12 @@ impl WorkerCoordinator {
                 .map_err(WorkerCoordinatorError::from)?;
         // Also after a release that failed: the others are committed.
         self.count_recorded_steps(&reconciled.released).await;
+        // Each such reconcile releases at least one claim, so a next one comes to an end.
+        if reconciled.not_tried > 0 && reconciled.released_unhosted > 0 {
+            self.note_wake_up_claim_reconcile_needed();
+        }
         match end {
-            ReleasesEnd::EveryClaimTried => Ok(reconciled),
+            ReleasesEnd::WithoutAFailure => Ok(reconciled),
             ReleasesEnd::StoppedBy(error) => Err(WorkerCoordinatorError::from(error)),
         }
     }

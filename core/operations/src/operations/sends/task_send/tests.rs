@@ -14,6 +14,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::future::join_all;
 use uuid::Uuid;
 
 use super::*;
@@ -22,6 +23,7 @@ use crate::operations::{
     dispatch, CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostReplyRepair,
     StatementAccess,
 };
+use perennial_core_db::db::CheckoutClass;
 use perennial_core_model::catalog::{DeployCode, InvalidCallCode, RetryCondition, TransientCode};
 use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::value_codec::NoValueCodec;
@@ -36,7 +38,9 @@ use perennial_core_store::broker::enqueue_task::{
     send_task, NoticeDrain, SendItemOutcome, SendMode, SendTaskAnswer, SendTaskError,
 };
 use perennial_core_store::broker::partition_maintenance::close_eligible_ranges;
-use perennial_core_store::broker::pools::open_pools_for_test_url;
+use perennial_core_store::broker::pools::{
+    open_pools_for_test_url, open_pools_of_one_for_test_url,
+};
 use perennial_core_store::broker::repeat::{
     OptionsOfLostSend, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
 };
@@ -48,6 +52,7 @@ use perennial_core_store::history::enqueue::{
 };
 use perennial_core_store::history::identity::uuid7::Uuid7Error;
 use perennial_core_store::history::rerun::{TaskRerunAnswer, TaskRerunRequest};
+use perennial_core_store::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use perennial_core_store::test_support::sql;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_store::text_forms::task_rerun::OutcomeUnknownTaskRerun;
@@ -334,6 +339,55 @@ fn lost_text_of(repair: LostReplyRepair) -> crate::operations::LostCallText {
         panic!("the call is repaired by a repeat");
     };
     record.text().clone()
+}
+
+/// Three calls of an app wait for the one connection of its pool, so their sends go in one
+/// group. The server commits it and its reply is lost. Each call is refused with an unknown
+/// outcome that names its own run, and the repeat of its record finds that run.
+#[tokio::test]
+async fn a_lost_reply_of_a_group_gives_each_call_the_repair_of_its_own_run() {
+    let fixture = TaskSendFixture::new().await;
+    let direct = connected(&fixture).await;
+    let proxy = TaskFaultProxy::start_for_url(fixture.pool.url()).await;
+    let pools = open_pools_of_one_for_test_url(&proxy.plaintext_url_for(fixture.pool.url()));
+    let scope = ConnectedScope::WakeUpChild {
+        pools: Arc::clone(&pools),
+        log: StatementLog::Off,
+    };
+    let on = Connected::new(scope, Arc::new(NoValueCodec));
+    let send =
+        || SendTask::prepare(&item(&fixture, "plain_task", b"{}"), &config()).expect("prepares");
+    let _knows_the_class = run_send(&on, send()).await.expect("the transaction sends");
+    let sends = [send(), send(), send()];
+    // The end of the reply of a statement that gave three rows.
+    proxy.arm(WireFaultRule::ResetOnNextReplyContaining(b"SELECT 3\0"));
+
+    let held = pools.main().checkout(CheckoutClass::Batch).await;
+    let mut calls = Box::pin(join_all(sends.iter().map(|op| run_send(&on, op.clone()))));
+    let first_poll = futures::poll!(tokio::task::unconstrained(calls.as_mut()));
+    assert!(first_poll.is_pending(), "each call waits");
+    drop(held);
+    let refused = calls.await;
+
+    for (op, answer) in sends.iter().zip(refused) {
+        let RefusalKind::OutcomeUnknown { lost_call, why } = refused_kind(answer) else {
+            panic!("the reply of the group was lost");
+        };
+        assert_eq!(why, WhyUnknown::ReplyLost);
+        assert_eq!(lost_call.new_runs().ids(), &[RunId::Task(op.task_run_id())]);
+        assert_eq!(count_runs(&fixture, op.task_run_id().uuid()).await, 1);
+        let repeat = crate::operations::repeat::Repeat::of_text(lost_call.text().as_str())
+            .expect("the text of the lost call");
+        let _repaired = dispatch(
+            &direct,
+            repeat,
+            CallMode::FIRST_FROM_APP,
+            &FaultSeam::Production,
+        )
+        .await
+        .expect("the repeat finds the run");
+        assert_eq!(count_runs(&fixture, op.task_run_id().uuid()).await, 1);
+    }
 }
 
 /// The text for a lost send costs a checksum and its letters over the whole input. A send
@@ -903,9 +957,14 @@ fn a_task_rerun_text_form_round_trips_and_refuses_another_subtag() {
 
 #[test]
 fn a_text_over_the_byte_cap_is_refused_before_it_is_decoded() {
-    let cap = perennial_core_model::core::id_texts::TextFormKind::OutcomeUnknown.max_bytes();
-    let text = format!("ou_{}", "A".repeat(cap));
-    assert!(OutcomeUnknownTaskRerun::parse(&text).is_err());
+    use perennial_core_model::core::id_texts::{encode_text_form, TextFormError, TextFormKind};
+    let kind = TextFormKind::OutcomeUnknown;
+    let mut text = encode_text_form(kind, &[]).expect("encodes");
+    text.extend(std::iter::repeat_n('A', kind.max_bytes()));
+    assert!(matches!(
+        OutcomeUnknownTaskRerun::parse(&text),
+        Err(TextFormError::TooLarge { .. })
+    ));
 }
 
 #[test]

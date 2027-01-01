@@ -88,8 +88,7 @@ struct InlineBody {
 }
 
 impl AsyncTaskFn for InlineBody {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let args = args.to_vec();
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             self.seen.runs.fetch_add(1, Ordering::SeqCst);
             let attempt = current_attempt().expect("the inline step has an attempt in scope");
@@ -210,7 +209,7 @@ struct BlockingInlineBody {
 }
 
 impl BlockingTaskFn for BlockingInlineBody {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         let attempt = crate::host::running_body::run_work::run_task_attempt()
             .expect("a blocking inline step reads its attempt facts on its thread");
         let placed = match attempt.place() {
@@ -298,7 +297,7 @@ struct BlockingBodyThatRunsOn {
 }
 
 impl BlockingTaskFn for BlockingBodyThatRunsOn {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         let stop = crate::host::running_body::run_work::run_cancel_signal()
             .expect("a blocking inline step reads its cancel signal on its thread");
         let give_up = std::time::Instant::now() + WAKE_UP_WAIT;
@@ -517,7 +516,7 @@ async fn an_inline_step_with_no_registered_body_quarantines_the_run() {
 struct OutputAboveTheBound;
 
 impl AsyncTaskFn for OutputAboveTheBound {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         let refused = ResultBlocks::with_bound(4)
             .append(b"12345")
             .expect_err("the output is above the bound of its blocks");

@@ -51,6 +51,7 @@ use perennial_core::testing::{
 use perennial_core::values::JsonText;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -100,7 +101,7 @@ impl EventLoopSlot {
 
     pub fn capture_running(&self, py: Python<'_>) {
         if let Ok(asyncio) = py.import("asyncio") {
-            if let Ok(running) = asyncio.call_method0("get_running_loop") {
+            if let Ok(running) = asyncio.call_method0(pyo3::intern!(py, "get_running_loop")) {
                 self.set(py, &running);
             }
         }
@@ -121,7 +122,7 @@ pub fn parse_app_code(
     code: &Bound<'_, PyDict>,
     loop_slot: &EventLoopSlot,
 ) -> PyResult<AppCodeParts> {
-    if let Some(ev_loop) = code.get_item("event_loop")? {
+    if let Some(ev_loop) = code.get_item(pyo3::intern!(py, "event_loop"))? {
         if !ev_loop.is_none() {
             loop_slot.set(py, &ev_loop);
             match loop_slot.watch {
@@ -135,7 +136,7 @@ pub fn parse_app_code(
     let workflows = parse_workflow_code(&req_dict(code, "workflows")?, loop_slot)?;
     let value_types = parse_value_types(&req_list(code, "value_types")?)?;
     let child_start = parse_child_start_hooks(&req_list(code, "child_start")?, loop_slot)?;
-    let codec = match code.get_item("value_codec")? {
+    let codec = match code.get_item(pyo3::intern!(py, "value_codec"))? {
         Some(obj) if !obj.is_none() => AppCodec::Codec(PyValueCodec::new(obj.unbind())),
         Some(_) | None => AppCodec::PlainValues,
     };
@@ -569,8 +570,7 @@ impl PyAsyncTask {
 }
 
 impl AsyncTaskFn for PyAsyncTask {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let input = args.to_vec();
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             // Before the first use of the interpreter: another body can hold it for
             // seconds, and this one has not begun.
@@ -603,7 +603,7 @@ impl AsyncTaskFn for PyAsyncTask {
                 &self.loop_slot,
                 move |py| {
                     let py_attempt = Py::new(py, attempt)?;
-                    let py_input = PyBytes::new(py, &input);
+                    let py_input = PyBytes::new(py, &args);
                     callable.bind(py).call1((py_attempt, py_input))
                 },
                 occupant,
@@ -632,7 +632,7 @@ struct PyBlockingTask {
 }
 
 impl BlockingTaskFn for PyBlockingTask {
-    fn execute(&self, args: &[u8]) -> RawTaskResult {
+    fn execute(&self, args: Vec<u8>) -> RawTaskResult {
         let attempt_handle = match current_attempt() {
             Ok(handle) => handle,
             Err(err) => panic!("client defect: no AttemptHandle in blocking task scope: {err}"),
@@ -651,7 +651,7 @@ impl BlockingTaskFn for PyBlockingTask {
                     "failed to allocate CoreAttempt",
                 );
             };
-            let py_input = PyBytes::new(py, args);
+            let py_input = PyBytes::new(py, &args);
             match self.callable.bind(py).call1((py_attempt, py_input)) {
                 Ok(obj) => decode_raw_task_result(py, &obj.unbind()),
                 Err(err) => task_unhandled(&format_py_err(py, &err)),
@@ -1055,7 +1055,7 @@ fn decode_graph_answer(answer: &Bound<'_, PyAny>) -> Result<String, GraphTextFai
 /// code of the builder gave it, for example in the id of a node.
 fn blueprint_text(answer: &Bound<'_, PyDict>) -> Result<String, GraphTextFailure> {
     const SUBJECT: &str = "graph builder result BLUEPRINT";
-    let text = match answer.get_item("text") {
+    let text = match answer.get_item(pyo3::intern!(answer.py(), "text")) {
         Ok(Some(value)) => value,
         Ok(None) => panic!("client defect: {SUBJECT} names no text"),
         Err(err) => panic!("client defect: cannot read {SUBJECT}.text: {err}"),
@@ -1179,7 +1179,7 @@ impl PyCoroDone {
     fn __call__(&self, py: Python<'_>, task: &Bound<'_, PyAny>) -> PyResult<()> {
         if let Some(BodyRun { tasks, piece }) = &self.body_run {
             if let Err(error) = task
-                .call_method0("get_loop")
+                .call_method0(pyo3::intern!(py, "get_loop"))
                 .and_then(|event_loop| tasks.adopt_alive(py, &event_loop, piece))
             {
                 error.write_unraisable(py, Some(task));
@@ -1194,14 +1194,14 @@ impl PyCoroDone {
             return Ok(());
         };
         if task
-            .call_method0("cancelled")
+            .call_method0(pyo3::intern!(py, "cancelled"))
             .and_then(|v| v.is_truthy())
             .unwrap_or(false)
         {
             let _ignored = tx.send(Err(CoroFailure::Cancelled));
             return Ok(());
         }
-        match task.call_method0("exception") {
+        match task.call_method0(pyo3::intern!(py, "exception")) {
             Ok(exc) if !exc.is_none() => {
                 let _ignored = tx.send(Err(CoroFailure::Raised(format_py_exception(&exc))));
                 return Ok(());
@@ -1212,7 +1212,7 @@ impl PyCoroDone {
                 return Ok(());
             }
         }
-        match task.call_method0("result") {
+        match task.call_method0(pyo3::intern!(py, "result")) {
             Ok(val) => {
                 let _ignored = tx.send(Ok(val.unbind()));
             }
@@ -1341,13 +1341,13 @@ impl PyCoroStart {
             reply: Arc::clone(&self.reply),
             body_run: self.body_run.clone(),
         };
-        if let Err(err) = task.call_method1("add_done_callback", (done,)) {
+        if let Err(err) = task.call_method1(pyo3::intern!(py, "add_done_callback"), (done,)) {
             finish_coro_err(&self.reply, CoroFailure::Defect(format_py_err(py, &err)));
         }
         if self.is_abandoned_with(&task) {
             // The waiter left while the task was made: the task ends before
             // its first step. A failed cancel leaves it as the loop has it.
-            if let Err(err) = task.call_method0("cancel") {
+            if let Err(err) = task.call_method0(pyo3::intern!(py, "cancel")) {
                 err.write_unraisable(py, Some(&task));
             }
         }
@@ -1366,7 +1366,15 @@ impl PyCoroStart {
             return Ok(None);
         };
         let coro = make(py)?;
-        let fresh_ctx = py.import("contextvars")?.call_method0("copy_context")?;
+        static COPY_CONTEXT: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+        let copy_context = COPY_CONTEXT.get_or_try_init(py, || {
+            Ok::<_, PyErr>(
+                py.import("contextvars")?
+                    .getattr(pyo3::intern!(py, "copy_context"))?
+                    .unbind(),
+            )
+        })?;
+        let fresh_ctx = copy_context.bind(py).call0()?;
         let coro = match &self.occupant {
             Some(occupant) => {
                 let occupant = occupant.bind(py);
@@ -1381,11 +1389,12 @@ impl PyCoroStart {
             None => coro,
         };
         let kwargs = PyDict::new(py);
-        kwargs.set_item("context", fresh_ctx)?;
-        let task = self
-            .event_loop
-            .bind(py)
-            .call_method("create_task", (coro,), Some(&kwargs))?;
+        kwargs.set_item(pyo3::intern!(py, "context"), fresh_ctx)?;
+        let task = self.event_loop.bind(py).call_method(
+            pyo3::intern!(py, "create_task"),
+            (coro,),
+            Some(&kwargs),
+        )?;
         Ok(Some(task))
     }
 
@@ -1585,7 +1594,7 @@ async fn run_on_loop(
         // A loop that refuses work is closed: the child ends.
         ev_loop
             .bind(py)
-            .call_method1("call_soon_threadsafe", (arrival,))
+            .call_method1(pyo3::intern!(py, "call_soon_threadsafe"), (arrival,))
             .map_err(|e| CoroFailure::NotBegun(format_py_err(py, &e)))?;
         Ok(Some(ev_loop))
     });
@@ -1678,8 +1687,11 @@ fn wire_text(value: &Bound<'_, PyAny>) -> PyResult<String> {
     match value.extract::<String>() {
         Ok(text) => Ok(text),
         Err(_) => {
-            let encoded = value.call_method1("encode", ("utf-8", "backslashreplace"))?;
-            let decoded = encoded.call_method1("decode", ("utf-8",))?;
+            let encoded = value.call_method1(
+                pyo3::intern!(value.py(), "encode"),
+                ("utf-8", "backslashreplace"),
+            )?;
+            let decoded = encoded.call_method1(pyo3::intern!(value.py(), "decode"), ("utf-8",))?;
             decoded.extract::<String>()
         }
     }
@@ -1833,7 +1845,7 @@ fn decode_raw_task_result(py: Python<'_>, obj: &Py<PyAny>) -> RawTaskResult {
         return defect("task runner result missing 'kind'");
     };
     match kind.as_str() {
-        "OK" => match d.get_item("output").ok().flatten() {
+        "OK" => match d.get_item(pyo3::intern!(py, "output")).ok().flatten() {
             Some(val) => match extract_result_blocks(&val) {
                 Some(blocks) => RawTaskResult::Ok(blocks),
                 None => defect("task runner OK output must be bytes"),
@@ -1895,7 +1907,7 @@ fn decode_stand_in_result(py: Python<'_>, obj: &Py<PyAny>) -> StandInResult {
         return stand_in_client_end(ClientEnd::ClientDefect, "stand-in result missing 'kind'");
     };
     match kind.as_str() {
-        "OK" => match d.get_item("output").ok().flatten() {
+        "OK" => match d.get_item(pyo3::intern!(py, "output")).ok().flatten() {
             Some(val) => match extract_output_vec(&val) {
                 Some(bytes) => StandInResult::Completed(bytes),
                 None => {
@@ -1954,7 +1966,7 @@ fn decode_db_step_result(
         return defect("database step result missing 'kind'");
     };
     match kind.as_str() {
-        "OK" => match d.get_item("output").ok().flatten() {
+        "OK" => match d.get_item(pyo3::intern!(py, "output")).ok().flatten() {
             Some(val) => match extract_output_vec(&val) {
                 Some(bytes) => returned_step_output(bytes),
                 None => defect("database step OK output must be bytes"),

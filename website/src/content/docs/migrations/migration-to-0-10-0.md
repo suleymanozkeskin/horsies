@@ -127,6 +127,10 @@ The wake-up end code `NOT_HELD_BY_WORKER` says the same of a turn of a workflow 
 
 The three calls of `app.tasks` add `TASK_STATE`, `RUN_TASK_ALONE` and `SHARE_TASK_AGAIN` to `CallName` in the three clients (Rust: `CallName::TaskState`, `CallName::RunTaskAlone`, `CallName::ShareTaskAgain`). A match over every call name needs the new cases.
 
+### The Reason of a Send Whose Work Ended with No Answer
+
+`WorkEndedWithNoAnswer` is a new member of `WhyUnknown` in the three clients (its `kind` in TypeScript: `WORK_ENDED_WITH_NO_ANSWER`). In 0.10.0, sends that wait for a connection go together ([Groups of Sends](/perennial/internals/performance/#groups-of-sends)). When Perennial ends its work on such a group before it has the answer, each call of the group gives `MaybeSent` with this reason, and the log of the process has the cause. The repair is that of a lost reply: `app.repeat`. A match over every member needs the new case. See [When a Repeat Is Refused](/perennial/tasks/errors/#when-a-repeat-is-refused).
+
 ### Four New Findings of `perennial check --live`
 
 `STATEMENT_TIMEOUT_OFF`, `POOLED_SESSION_LACKS_PLANNER_SETTINGS`, `TASK_RUNS_ALONE` and `DATABASE_SERVER_IDENTITY_NOT_VERIFIED` are new members of `CheckProblemCode` in the three clients. A match over every member needs the new cases. They are findings, so a check that ended with the exit code 0 on 0.9.0 can end with 7 now. Repair what the finding names, or let the CI job accept 7. The exit numbers do not change. See [Exit Codes](/perennial/cli/#exit-codes).
@@ -257,6 +261,34 @@ The web UI of 0.10.0 sends headers that restrict the browser. See [Headers of th
 
 On `tokio-postgres`, the server and not the adapter refuses a parameter text that does not fit its type. The error has the SQLSTATE of the server (`22P02`), and the transaction is then aborted. Roll the transaction back after such an error. The `sqlx` adapter does not change.
 
+## Rust: The Error of a Driver Adapter of Your Own
+
+This is for an app that implements `CallerConnection` for its driver, or that reads a `CallerStatementError`. The field `sqlstate: String` is now `cause: DriverFailureCause`. Before, the empty text stood for each error with no SQLSTATE, and a lost connection had to have a SQLSTATE of class `08`.
+
+Before:
+
+```rust
+CallerStatementError {
+    sqlstate: error.code().unwrap_or_default().to_owned(),
+    message: error.to_string(),
+}
+```
+
+After:
+
+```rust
+CallerStatementError {
+    cause: match error.code().map(SqlState::parse) {
+        Some(Ok(sqlstate)) => DriverFailureCause::RefusedByDatabase { sqlstate },
+        _ if error.is_connection_lost() => DriverFailureCause::ConnectionLost,
+        _ => DriverFailureCause::DriverFailed,
+    },
+    message: error.to_string(),
+}
+```
+
+`error` is the error of your driver; use the methods that it has. Give `ConnectionLost` for each error of the socket: the server rolls the transaction of a lost connection back, so the call answers a refusal with the cause `DATABASE_CONNECTION_LOST`.
+
 ## Python: A Refused Call That a Durable Body Catches
 
 A `ctx` call with no `InvalidCall` outcome can be refused by the client before the call reaches the core: an `until` with no time zone (`ctx.sleep(datetime.now())`), an argument of another type, a member list that the wait does not take, a `ctx.cancel` with no `scope=` or `running_steps=`. In 0.9.0 an `except` around some of these calls hid the refusal: the sleep or the step did not run, and the run could end completed. Such a run is now quarantined with `WORKFLOW_CODE_RAISED`, and the detail names the call and the cause. Such an argument raises `PerennialDefect` now, also where Python raised `TypeError` or `AttributeError` before. Correct the call.
@@ -272,6 +304,10 @@ A `ctx` call with no `InvalidCall` outcome can be refused by the client before t
 ## TypeScript: A Connection with an Open Transaction
 
 `app.inTransaction` refuses a connection that already has an open transaction, with a `PerennialDefect` before its `BEGIN`. In 0.9.0 the call gave `COMMITTED`, and its `COMMIT` also committed what your program wrote before the call. Remove the `BEGIN` of your program and put its statements in the body. See [Send in Your Transaction](/perennial/typescript/operations/send-in-your-transaction/).
+
+## TypeScript: A Stored Value with a Byte Order Mark
+
+In 0.9.0 the TypeScript client read an output, a signal or a published value that begins with a UTF-8 byte order mark (the bytes `EF BB BF`), and dropped the mark. In 0.10.0 it refuses the value, as the core and the Python and Rust clients do: a wait gives `NOT_READ` with the code `RUN_VALUE_UNREADABLE`. The mark is no part of a JSON text, and Perennial writes none. Only a program with a `valueCodec` can meet one: when its `decode` gives bytes with the mark, remove the mark there.
 
 ## Rust: The Core Is Divided into Crates
 
@@ -290,6 +326,7 @@ These items of `perennial-core` and `perennial-core-derive` changed or are gone:
 - The field `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 - Removed from `perennial-core`: `client::RegisteredNameCache`, `client::RegistryId`, `client::Remembered`, `client::AnyAnswer` and `Connected::names`. Nothing wrote into that cache, and no hook of the test runtime takes an `AnyAnswer` any more.
 - The re-export `refusal::RefusalOf` is gone. Use `refusal::convert::RefusalOf`.
+- `db::UnknownOutcomeCause` and `refusal::WhyUnknown` have the new member `WorkEndedWithNoAnswer`. A `match` that names every member needs it.
 - Removed from the worker manifest: `partition_maintenance_interval_seconds`, `retention_sweep_interval_seconds` and `retention_delete_batch_size`, and their types `worker_manifest::MaintenanceIntervalSeconds`, `SweepIntervalSeconds` and `DeleteBatchSize`. No code read them. A manifest that sets one is refused, as with each unknown key.
 - Removed from `perennial-core-derive`: the derives `ErrorCatalog` and `ErrorClassValues`, with their attributes `error_catalog`, `error_class` and `error_slot`. Their output named a private module of `perennial-core`, so no other crate could use them.
 

@@ -95,6 +95,7 @@ from perennial._reasons import (
     VersionMoveDropsBufferedSignal,
     WaitTargetRunsInsideWakeUp,
     WhyUnknown,
+    WorkEndedWithNoAnswer,
     WorkerAlreadyDeclaredDead,
     WorkerNotFound,
 )
@@ -530,14 +531,20 @@ def _lost_call_retry(
             raise WireDecodeError(f'lost_call.keying must be KEYED or UNKEYED, got {raw!r}')
 
 
+_REFUSAL_CODES_BY_TEXT: dict[str, ReasonCode | TransientCode | DeployCode | InvalidCallCode] = {
+    code.value: code
+    for catalog in (ReasonCode, TransientCode, DeployCode, InvalidCallCode)
+    for code in catalog
+}
+
+
 def _refusal_code(text: str) -> RepeatRefusalCode:
     """The code of a refusal of a repeat: a code of a closed reason catalog, or `'KEY_CONFLICT'`."""
     if text == 'KEY_CONFLICT':
         return 'KEY_CONFLICT'
-    for catalog in (ReasonCode, TransientCode, DeployCode, InvalidCallCode):
-        for code in catalog:
-            if code.value == text:
-                return code
+    found = _REFUSAL_CODES_BY_TEXT.get(text)
+    if found is not None:
+        return found
     raise WireDecodeError(f'why.refusal is no code of a refusal: {text!r}')
 
 
@@ -548,6 +555,8 @@ def decode_why_unknown(raw: object) -> WhyUnknown:
     match kind:
         case 'REPLY_LOST':
             return ReplyLost()
+        case 'WORK_ENDED_WITH_NO_ANSWER':
+            return WorkEndedWithNoAnswer()
         case 'REPEAT_REFUSED_FIRST_MAY_ARRIVE':
             return RepeatRefusedFirstMayArrive(
                 refusal=_refusal_code(_req_str(d.get('refusal'))), final_from=_parse_micros_dt(d.get('final_from'))

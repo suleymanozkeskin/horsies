@@ -321,6 +321,14 @@ impl ResultBlocks {
         self.len
     }
 
+    /// The bytes that [`Self::check_output`] reads: none for a judged text.
+    pub fn unread_len(&self) -> usize {
+        match self.proof {
+            OutputProof::Judged(_) => 0,
+            OutputProof::NotRead => self.len,
+        }
+    }
+
     /// Whether the blocks hold no byte.
     pub fn is_empty(&self) -> bool {
         self.len == 0

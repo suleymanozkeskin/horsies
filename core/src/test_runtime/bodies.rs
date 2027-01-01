@@ -242,13 +242,12 @@ struct OverridableAsyncTask {
 }
 
 impl AsyncTaskFn for OverridableAsyncTask {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         let Some(stand_in) = self.stand_ins.task(&self.task_name) else {
             return self.registered.execute(args);
         };
-        let input = args.to_vec();
         Box::pin(async move {
-            let (handle, view) = attempt_in_scope(&self.task_name, input);
+            let (handle, view) = attempt_in_scope(&self.task_name, args);
             match stand_in {
                 TaskStandIn::Async(body) => raw_result_of(body(handle, view).await),
                 TaskStandIn::Blocking(body) => on_another_thread(body, handle, view).await,
@@ -267,11 +266,11 @@ struct OverridableBlockingTask {
 }
 
 impl BlockingTaskFn for OverridableBlockingTask {
-    fn execute(&self, args: &[u8]) -> RawTaskResult {
+    fn execute(&self, args: Vec<u8>) -> RawTaskResult {
         let Some(stand_in) = self.stand_ins.task(&self.task_name) else {
             return self.registered.execute(args);
         };
-        let (handle, view) = attempt_in_scope(&self.task_name, args.to_vec());
+        let (handle, view) = attempt_in_scope(&self.task_name, args);
         raw_result_of(match stand_in {
             TaskStandIn::Blocking(body) => body(handle, view),
             TaskStandIn::Async(body) => self.runtime.block_on(body(handle, view)),

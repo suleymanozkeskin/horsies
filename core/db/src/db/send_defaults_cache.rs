@@ -75,7 +75,7 @@ impl TaskSendDefaults {
 /// the queue of an item. The statement writes only when the registry rows hold all of
 /// them. Both forms of the statement take their expected values from this type, and so
 /// does the read that tells why a statement wrote nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ComparedFacts {
     /// The stored options of the task. A registration that changes an option of the task
     /// gives the task other stored options, with another id.

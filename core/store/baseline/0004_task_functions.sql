@@ -3916,6 +3916,8 @@ $perennial$;
 --   - a route that has no row for the priority;
 --   - a value over the limit of the cluster, and a deadline that is not after the due time;
 --   - an id that is too old or too far ahead, a closed id range, and a call lock that a repeat holds.
+-- It takes the lock of the id range only when no other check stops the send. The transaction of the caller holds that
+-- lock up to its end, and the close of the range comes later then.
 --
 -- The notice of the route is owed in the outbox: only a drain after the commit may send it.
 --
@@ -3984,7 +3986,7 @@ BEGIN
         SELECT CASE WHEN current_setting('transaction_isolation') <> 'read committed' THEN NULL
             WHEN p_call_lock IS NULL OR pg_try_advisory_xact_lock(p_call_lock, hashtext(p_id::text))
             THEN perennial_clock_timestamp() END AS at
-    ), go AS MATERIALIZED (
+    ), checked AS MATERIALIZED (
         SELECT t.task_name_id, t.options_id, r.route_id, d.due_at, d.deadline
         FROM (SELECT perennial_now() AS db_now, perennial_clock_timestamp() AS called_at) c
         CROSS JOIN LATERAL (
@@ -4006,7 +4008,6 @@ BEGIN
             AND (p_id_time IS NULL
                 OR (held.at - p_id_time <= p_clock_skew_micros::float8 * interval '1 microsecond'
                     AND p_id_time - c.called_at <= p_clock_skew_micros::float8 * interval '1 microsecond'))
-            -- In this order: the admission of the id range takes a lock, so it comes when nothing else stops the send.
             AND CASE WHEN current_setting('transaction_isolation') <> 'read committed' THEN false
                 WHEN p_installation_id IS NOT NULL AND NOT EXISTS (
                     SELECT 1 FROM perennial_installation i WHERE i.installation_id = p_installation_id) THEN false
@@ -4016,7 +4017,13 @@ BEGIN
                 WHEN p_has_id_ranges IS NULL AND NOT EXISTS (
                     SELECT 1 FROM perennial_retention_classes k
                     WHERE k.retention_class_id = p_retention_class_id AND k.family = 1 AND k.kind = 1) THEN false
-                WHEN p_has_id_ranges IS NOT FALSE THEN perennial_id_range_admit_one((
+                ELSE true END
+    ), go AS MATERIALIZED (
+        -- The admission of the id range takes a lock up to the end of the transaction. The step before is materialized,
+        -- so no plan takes the lock for a send that another check stops.
+        SELECT c.task_name_id, c.options_id, c.route_id, c.due_at, c.deadline
+        FROM checked c
+        WHERE CASE WHEN p_has_id_ranges IS NOT FALSE THEN perennial_id_range_admit_one((
                     SELECT p.range_id
                     FROM (SELECT g.* FROM perennial_partition_ranges g
                           WHERE g.retention_class_id = p_retention_class_id AND g.lower_id <= p_id

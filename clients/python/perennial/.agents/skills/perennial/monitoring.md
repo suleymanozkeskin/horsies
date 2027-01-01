@@ -93,7 +93,7 @@ def run_text(summary: RunSummary) -> str:
 - A `str` name matches every registered version of a definition.
 - A workflow row holds the id of its run and its `form`. Act on it with no read for each run: `DurableRunRef.of_id(row.run_id)` for `RunForm.DURABLE_FUNCTION`, `GraphRunRef.of_id(row.run_id)` for `RunForm.GRAPH`, `TaskRunRef.of_id(row.run_id)` for a task row. These refs leave the values encoded; `definition.ref(row.run_id)` gives a typed ref.
 - `page_size` is 1 to 1,000. Page with `after=page.next_page` until it is `None`.
-- No filter lists the open and the ended runs together. Read the open list first and the ended list after it: a run that ends in between is in both, and none is missed. Pass `before=` from `app.ops.database_time()` to pin the end of a list while you page.
+- `RunFilter.children_of`, `steps_of` and `reruns_of` list the open and the ended runs together. The other lists do not. Read the open list first and the ended list after it: a run that ends in between is in both, and none is missed. Pass `before=` from `app.ops.database_time()` to pin the end of a list while you page.
 
 ## Event feed
 
@@ -136,7 +136,7 @@ async def drain_feed(app: AsyncPerennial, position: FeedPosition | None) -> Feed
 
 - `app.queues.state('name')` gives `QueueState(state, waiting, claimed)`. `app.queues.pause('name', reason=)` stops new claims; running attempts go on. `resume` reverses it.
   A run that waits in a paused queue can pass its deadline (`DEADLINE_PASSED_WHILE_QUEUE_PAUSED`).
-- A task that crashes shared child processes is found by its name. After a crash, the next attempt of each suspected task runs alone; a task that crashes there runs alone until 100 attempts in a row end without a crash.
+- A task that crashes shared child processes is found by its name. After a crash, the next attempt of each suspected task runs alone; a task that crashes there runs alone until 100 attempts in a row end without a crash. So does a task that crashes a new child process alone, blocks the event loop of its child process, or does not stop.
   `app.tasks.state('name')` gives `Found` of `SharesProcess()`, `OnTest(runs_left, since)` or `RunsAlone(cause, since, runs_without_crash)`.
   After a repair call `app.tasks.share_again('name', reason=)`. `app.tasks.run_alone('name', reason=)` lets each new attempt run alone until then.
   The live check names such a task as `TASK_RUNS_ALONE`. A worker without `IsolatedProcesses` runs one such attempt at a time.
@@ -147,7 +147,7 @@ async def drain_feed(app: AsyncPerennial, position: FeedPosition | None) -> Feed
 ## Workers and health
 
 - `app.ops.health()` gives `Found(HealthReport)`: one entry per worker (`WorkerFacts` with its snapshot, or `WorkerWithoutSnapshot`) and a list of named checks
-  (`SCHEMA`, `FUTURE_ID_RANGES`, `FEED_READER_LAG`, ...), each `PASSING` or not, with a detail.
+  (`SCHEMA`, `FUTURE_ID_RANGES`, `FEED_READER_LAG`, ...), each `PASSING` or not, with a detail. `FEED_SEQUENCER_LAG` fails when an event group has waited for 10 seconds or longer: the sequencer stopped, or it is too slow.
   `refused_held_calls` counts the held calls that were refused at their apply in the last 24 hours, by code. It is a fact, and no check fails for it. `check --live` lists the same counts as the finding `HELD_CALLS_REFUSED`.
 - Worker states: `LIVE`, `DRAIN_REQUESTED`, `STOPPED`, `DECLARED_DEAD`.
 - `app.ops.drain_worker(worker_id, reason=)` asks a worker to finish its running work and claim nothing new. A run that it claimed and did not begin goes back to the queue. An attempt is released with no failure and no retry only when its body returns the `WORKER_DRAINING` stop request.
@@ -210,6 +210,7 @@ def serve_web(app: AsyncPerennial) -> None:
 
 `Telemetry(logs=LogFormat.JSON, metrics=MetricsEndpoint(port=9464), otlp_trace_endpoint='http://collector:4318/v1/traces')` goes in `create(..., telemetry=...)`.
 Logs are text by default: the core records go to Python `logging`, to the loggers `perennial.*`. A record is written when its level is at or above the effective level of its logger (WARNING when you set none). With `LogFormat.JSON` the worker and its child processes write the core records as JSON lines on stderr, and only the records of your code go to Python `logging`. A log field writes an id in the text form of `to_text()`: `wr_...` for a workflow run, `tr_...` for a task run, `wk_...` for a worker. The metrics endpoint listens on `localhost` by default: only the same container or pod reaches it. For a Prometheus on another host or a Kubernetes `httpGet` probe (`/livez`, `/readyz`), give the host: `MetricsEndpoint(port=9464, host='0.0.0.0')`. The endpoint has no authentication. A task attempt runs inside a span; `trace_id` of a run is captured from the context of the send.
+The repository has Prometheus alert rules for these metrics: `deploy/prometheus/perennial-alerts.yaml`. Its rule `PerennialFleetSeriesAbsent` needs the fleet metrics that the web UI serves at `/metrics`: remove the rule when you run no web UI. Every metric is at https://suleymanozkeskin.github.io/perennial/observability/metric-reference/.
 `app.ops.on_notice(handler)` and the feed carry run events for your own metrics. A handler sends its numbers out of its own process (see `Event feed`).
 
 ## Run it on the test runtime

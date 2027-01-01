@@ -132,7 +132,7 @@ from perennial.core.start_by import bounds_first_attempt_only
 from perennial.core.declared_members import encode_as_declared, encode_as_declared_in_pieces
 from perennial.core.pieces import Pieces, at_once, in_later_turns, in_turns
 from perennial.core.read_back import error_difference_after_read_in_pieces
-from perennial.core.retry_wire import stored_step_options
+from perennial.core.retry_wire import stored_step_options_bytes
 from perennial.core.text_refusal import key_refusal, text_refusal
 from perennial.core.end_kind import run_end_kind_of
 from perennial.core.body_log import durable_body, log_raised
@@ -748,10 +748,14 @@ def _seen_before(cm: _ChangeMember[Any]) -> _SeenBefore:
     if cm._after is None:
         return _NothingSeen()
     text = cm._after.to_text()
+    cached = cm._after._count
+    if cached is not None:
+        return _SeenUpTo(text, cached)
     try:
         _, _, count = _core.read_change_token(text)
     except ValueError:
         return _TokenNotReadable()
+    cm._after._count = count
     return _SeenUpTo(text, count)
 
 
@@ -966,7 +970,10 @@ def _decode_change_answer(
     fact = answer.fact
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowState, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowState)):
         st = decode_wf_state_record(fact.state, call)
-        tok = ChangeToken._from_raw(_core.format_state_change_token(cm._run_uuid, fact.state_change_seq))
+        tok = ChangeToken._from_raw(
+            _core.format_state_change_token(cm._run_uuid, fact.state_change_seq),
+            count=fact.state_change_seq,
+        )
         return Seen(st, tok, _skipped_before(seen, fact.state_change_seq))
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished)):
         root: CodecRoot = WorkflowRunId._from_uuid(fact.codec_root)
@@ -1037,7 +1044,7 @@ def _decode_published_fact(
         'the published value of a run does not decode into its declared type',
     )
     token = _core.format_published_change_token(cm._run_uuid, fact.value_name_id, fact.publish_count)
-    return Seen(value, ChangeToken._from_raw(token), _skipped_before(seen, fact.publish_count))
+    return Seen(value, ChangeToken._from_raw(token, count=fact.publish_count), _skipped_before(seen, fact.publish_count))
 
 
 def _stored_or_erased(
@@ -1488,18 +1495,18 @@ def _names_of(
 
 def _inline_step_retry(task: Task[Any, Any, Any]) -> wc.CtxRunInlineStepReqConfigRetry:
     """The retry of an inline step: by the stored options of its task, none when the task has no policy."""
-    options = stored_step_options(task._retry, task._timeout)
+    options = stored_step_options_bytes(task._retry, task._timeout)
     if options is None:
         return wc.CtxRunInlineStepReqConfigRetryNoRetry()
-    return wc.CtxRunInlineStepReqConfigRetryByTaskOptions(options=options.encode('utf-8'))
+    return wc.CtxRunInlineStepReqConfigRetryByTaskOptions(options=options)
 
 
 def _database_step_retry(task: DatabaseStepTask[Any, Any, Any]) -> wc.CtxRunDatabaseStepReqConfigRetry:
     """The retry of a database step: by the stored options of its task, none when the task has no policy."""
-    options = stored_step_options(task._retry, task._timeout)
+    options = stored_step_options_bytes(task._retry, task._timeout)
     if options is None:
         return wc.CtxRunDatabaseStepReqConfigRetryNoRetry()
-    return wc.CtxRunDatabaseStepReqConfigRetryByTaskOptions(options=options.encode('utf-8'))
+    return wc.CtxRunDatabaseStepReqConfigRetryByTaskOptions(options=options)
 
 
 type _MemberCame = (
@@ -1550,8 +1557,8 @@ class DurableContextEngine:
     __slots__ = ('_core', '_wf_name', '_origin', '_root_origin', '_value_codec', '_ended_by')
     _core: _core.CoreDurableContext
     _wf_name: str
-    _origin: Origin
-    _root_origin: Origin
+    _origin: Origin | None
+    _root_origin: Origin | None
     _value_codec: ValueCodec | None
     _ended_by: _UnreadableRecord | PerennialDefect | None
 
@@ -1564,10 +1571,22 @@ class DurableContextEngine:
     ) -> None:
         self._core = core_ctx
         self._wf_name = wf_name
-        self._origin = decode_origin_dict(core_ctx.origin)
-        self._root_origin = decode_origin_dict(core_ctx.root_origin)
+        self._origin = None
+        self._root_origin = None
         self._value_codec = value_codec
         self._ended_by = None
+
+    @property
+    def origin(self) -> Origin:
+        if self._origin is None:
+            self._origin = decode_origin_dict(self._core.origin)
+        return self._origin
+
+    @property
+    def root_origin(self) -> Origin:
+        if self._root_origin is None:
+            self._root_origin = decode_origin_dict(self._core.root_origin)
+        return self._root_origin
 
     @property
     def ended_by(self) -> _UnreadableRecord | PerennialDefect | None:
@@ -1584,8 +1603,12 @@ class DurableContextEngine:
         try:
             return read()
         except _UnreadableRecord as unreadable:
-            self._ended_by = self._ended_by or unreadable
+            self._keep_unreadable(unreadable)
             raise
+
+    def _keep_unreadable(self, unreadable: _UnreadableRecord) -> None:
+        """Keeps the first record that the body could not read, when nothing ended the wake-up before it."""
+        self._ended_by = self._ended_by or unreadable
 
     def keep_refusal(self, refused: PerennialDefect) -> None:
         """Keeps the defect of a call that the core did not get, when nothing ended the wake-up before it."""
@@ -1645,7 +1668,13 @@ class DurableContextEngine:
         its own; the reason of a refusal keeps `call`."""
         tracked_name = named_as if named_as is not None else call.value
         if answered:
-            return track_if_failed(self.reading(lambda: decode_fn(ans_meta, ans_values)), tracked_name)
+            # The decode runs here and not through `reading`: no closure is made for each answer.
+            try:
+                decoded = decode_fn(ans_meta, ans_values)
+            except _UnreadableRecord as unreadable:
+                self._keep_unreadable(unreadable)
+                raise
+            return track_if_failed(decoded, tracked_name)
         refused = _handle_unanswered(ans_meta, ans_values, call=call, allow_invalid_call=invalid_as is not None)
         if invalid_as is None or not isinstance(refused, InvalidCall):
             raise PerennialDefect(
@@ -1733,6 +1762,7 @@ class DurableContextEngine:
             )
             for index, item in enumerate(items)
         ]
+        among_names = _names_of(among)
         starts = range(0, len(encoded), BATCH_ITEM_MAXIMUM) or range(1)
         return [
             wc.encode_ctx_start_steps(
@@ -1740,7 +1770,7 @@ class DurableContextEngine:
                     task_name=task.name,
                     items=encoded[start : start + BATCH_ITEM_MAXIMUM],
                     items_after=max(0, len(encoded) - start - BATCH_ITEM_MAXIMUM),
-                    among=_names_of(among),
+                    among=among_names,
                 )
             )
             for start in starts

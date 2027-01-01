@@ -104,11 +104,34 @@ fn id_types_round_trip_through_display_and_from_str() {
     assert_eq!(bad_wf.code, ParseInvalid::TextFormMalformed);
 }
 
-/// A text of `length` bytes with the prefix of `kind`. It is no text that Perennial wrote.
-fn filled(kind: TextFormKind, length: usize) -> String {
+/// A text of `length` bytes with `kind`'s prefix and a 4-char base64url header
+/// carrying `[version, kind_byte, 0]`, padded with `'A'`.
+fn filled_with_version(kind: TextFormKind, version: u8, length: usize) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let kind_byte = kind.kind_byte();
+    let n = (u32::from(version) << 16) | (u32::from(kind_byte) << 8);
+    let header = [
+        ALPHABET[((n >> 18) & 0x3f) as usize],
+        ALPHABET[((n >> 12) & 0x3f) as usize],
+        ALPHABET[((n >> 6) & 0x3f) as usize],
+        ALPHABET[(n & 0x3f) as usize],
+    ];
     let mut bytes = vec![b'A'; length];
-    bytes[..kind.prefix().len()].copy_from_slice(kind.prefix().as_bytes());
+    bytes[..3].copy_from_slice(kind.prefix().as_bytes());
+    bytes[3..7].copy_from_slice(&header);
     String::from_utf8(bytes).expect("an ASCII text")
+}
+
+/// A text of `length` bytes with the prefix and known-version header of `kind`,
+/// padded with `'A'`. It is no text that Perennial wrote.
+fn filled(kind: TextFormKind, length: usize) -> String {
+    filled_with_version(kind, kind.format_version(), length)
+}
+
+/// A text of `length` bytes with `kind`'s prefix and a newer envelope format
+/// version (`format_version + 1`), padded with `'A'`.
+fn filled_newer_version(kind: TextFormKind, length: usize) -> String {
+    filled_with_version(kind, kind.format_version() + 1, length)
 }
 
 /// Why the id `Id` refuses `text`.
@@ -229,6 +252,48 @@ fn a_lost_call_text_above_its_bound_is_refused_as_malformed_with_its_size() {
     let refused = ChargeTask::parse_lost_send(&text).expect_err("the text is no lost send");
     assert_eq!(refused.code, ParseLostInvalid::TextFormMalformed);
     names_the_size(&refused.detail, kind, size);
+}
+
+#[test]
+fn a_newer_format_text_longer_than_current_cap_gives_text_from_newer_format() {
+    type RefusalOf = fn(&str) -> InvalidCall<ParseInvalid>;
+    let ids: [(TextFormKind, RefusalOf); 8] = [
+        (TextFormKind::TaskRunId, refusal_of_id::<TaskRunId>),
+        (TextFormKind::WorkflowRunId, refusal_of_id::<WorkflowRunId>),
+        (TextFormKind::QuarantineId, refusal_of_id::<QuarantineId>),
+        (TextFormKind::WorkerId, refusal_of_id::<WorkerId>),
+        (
+            TextFormKind::ChildProcessIncidentId,
+            refusal_of_id::<ChildProcessIncidentId>,
+        ),
+        (TextFormKind::FeedPosition, refusal_of_id::<FeedPosition>),
+        (TextFormKind::ChangeToken, refusal_of_id::<ChangeToken>),
+        (TextFormKind::PageCursor, refusal_of_id::<PageCursor>),
+    ];
+    for (kind, refusal_of) in ids {
+        let refused = refusal_of(&filled_newer_version(kind, kind.max_bytes() + 1_024));
+        assert_eq!(refused.code, ParseInvalid::TextFromNewerFormat, "{kind:?}");
+    }
+    let held_refused = filled_newer_version(
+        TextFormKind::HeldCall,
+        TextFormKind::HeldCall.max_bytes() + 1_024,
+    )
+    .parse::<AnyHeldCall>()
+    .expect_err("newer held call must fail");
+    assert_eq!(
+        held_refused.code,
+        perennial::sets::ParseHeldCallInvalid::TextFromNewerFormat
+    );
+    let ou_text = filled_newer_version(
+        TextFormKind::OutcomeUnknown,
+        TextFormKind::OutcomeUnknown.max_bytes() + 1,
+    );
+    let ou_refused = ou_text
+        .parse::<perennial::LostCall>()
+        .expect_err("newer lost call must fail");
+    assert_eq!(ou_refused.code, ParseInvalid::TextFromNewerFormat);
+    let send_refused = ChargeTask::parse_lost_send(&ou_text).expect_err("newer lost send");
+    assert_eq!(send_refused.code, ParseLostInvalid::TextFromNewerFormat);
 }
 
 #[test]

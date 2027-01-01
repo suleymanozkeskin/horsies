@@ -1057,6 +1057,9 @@ impl From<ReasonCode> for RepeatRefusalCode {
 pub enum WhyUnknown {
     /// The reply of the call, or of its repeat, was lost. Repeat the call now, as `retry` says.
     ReplyLost,
+    /// Perennial ended its work on the call before it had the answer. The log of this process has the cause. Repeat the
+    /// call now, as `retry` says.
+    WorkEndedWithNoAnswer,
     /// The repeat was refused with the code `refusal` and wrote nothing. The first call did not run then, and it can
     /// still arrive and write. A repeat at `final_from` or later gives a final answer.
     RepeatRefusedFirstMayArrive {
@@ -1067,9 +1070,10 @@ pub enum WhyUnknown {
     RepeatRefusedFirstStillRuns { refusal: RepeatRefusalCode },
 }
 
-/// The reply of a write was lost after the commit may have happened, and `give_up_after` ran out. Its `retry()`
-/// says the repair: `SameCallAgain` for a call with a key (a key, a dedup key, a feed reader name), `OnlyAsRepeat` for a
-/// send, a start, a signal, a `signal_or_start` or a rerun without one, `SameCallReadsTheState` for a command, a schedule create and a
+/// The outcome of a write is unknown, and `give_up_after` ran out: its reply was lost after the commit may have
+/// happened, or Perennial ended its work on the call before it had the answer. Its `retry()` says the repair:
+/// `SameCallAgain` for a call with a key (a key, a dedup key, a feed reader name), `OnlyAsRepeat` for a send, a start, a
+/// signal, a `signal_or_start` or a rerun without one, `SameCallReadsTheState` for a command, a schedule create and a
 /// schedule fire.
 ///
 /// `K` marks the retry value by type: [`RepairByRepeat`] (`OnlyAsRepeat`: a write with no key),

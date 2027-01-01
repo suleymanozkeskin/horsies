@@ -222,6 +222,7 @@ fn why_of(from: &Reader<'_>) -> Result<WhyUnknown, ReadFailure> {
     let kind = from.member("kind")?;
     match kind.text()? {
         "REPLY_LOST" => Ok(WhyUnknown::ReplyLost),
+        "WORK_ENDED_WITH_NO_ANSWER" => Ok(WhyUnknown::WorkEndedWithNoAnswer),
         "REPEAT_REFUSED_FIRST_MAY_ARRIVE" => Ok(WhyUnknown::RepeatRefusedFirstMayArrive {
             refusal: code_of(from, "refusal", RefusalCode::from_wire_value)?,
             final_from: instant_of(from, "final_from")?,

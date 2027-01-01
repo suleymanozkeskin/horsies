@@ -6,14 +6,18 @@
 //! where `checksum4` is the first 4 bytes of
 //! `SHA-256("perennial.text_form.v1\0" || version_u8 || kind_u8 || payload)`.
 //!
-//! Every parser checks the UTF-8 byte cap for its [`TextFormKind`] BEFORE
-//! base64url decoding or allocating decode buffers.
+//! A byte bound belongs to the present format of a [`TextFormKind`]. A parser reads the prefix,
+//! the kind and the version first, so a text of a newer format is named as such at each size.
+//! It checks the bound of the present format before it decodes the text.
+
+use std::cmp::Ordering;
 
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::base64url::{
-    append_base64url_nopad_parts, b64url_encoded_len, decode_base64url_nopad, B64URL_ALPHABET,
+    append_base64url_nopad_parts, b64url_encoded_len, decode_b64url_char, decode_base64url_nopad,
+    B64URL_ALPHABET,
 };
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::{
@@ -38,8 +42,10 @@ const CHECKSUM_DOMAIN: &[u8] = b"perennial.text_form.v1\0";
 const CHECKSUM_LEN: usize = 4;
 const ENVELOPE_HEADER_LEN: usize = 2; // version_u8 + kind_u8
 const PREFIX_LEN: usize = 3;
+/// The letters of the shortest body: the header and the checksum, with an empty payload.
+const SHORTEST_BODY: usize = b64url_encoded_len(ENVELOPE_HEADER_LEN + CHECKSUM_LEN);
 
-/// All 9 opaque text form wire kinds and their pre-decode UTF-8 byte caps.
+/// The kinds of the opaque text forms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TextFormKind {
     TaskRunId,
@@ -101,7 +107,8 @@ impl TextFormKind {
         }
     }
 
-    /// Pre-decode UTF-8 byte cap enforced before decoding or allocating.
+    /// The most UTF-8 bytes of a text of the present format of this kind. A parser checks it
+    /// after the header and before it decodes the text.
     pub const fn max_bytes(self) -> usize {
         match self {
             Self::TaskRunId => TEXT_FORM_MAX_TASK_RUN_ID,
@@ -333,74 +340,74 @@ fn write_text_form_into(kind: TextFormKind, payload: &[u8], out: &mut Vec<u8>) {
     append_base64url_nopad_parts(out, &[&header, payload, &checksum]);
 }
 
-/// Decodes an opaque text form for `expected`, enforcing the pre-decode UTF-8
-/// byte cap BEFORE decoding or allocating decode buffers.
-pub fn decode_text_form(expected: TextFormKind, text: &str) -> Result<Vec<u8>, TextFormError> {
-    // 1. Pre-decode byte cap check (zero allocation).
-    if text.len() > expected.max_bytes() {
-        return Err(TextFormError::TooLarge {
+/// The version and the kind byte that the first 4 letters of `body` hold. Reads no other
+/// letter and allocates nothing.
+///
+/// Errors: `Malformed` for a letter that is not base64url, and for a `body` that is too short
+/// for an envelope.
+fn envelope_header(expected: TextFormKind, body: &str) -> Result<(u8, u8), TextFormError> {
+    let malformed = |reason: &'static str| TextFormError::Malformed { expected, reason };
+    let bytes = body.as_bytes();
+    if bytes.len() < SHORTEST_BODY {
+        let reason = decode_base64url_nopad(body).err();
+        return Err(malformed(reason.unwrap_or("truncated text form envelope")));
+    }
+    let letter = |at: usize| {
+        decode_b64url_char(bytes[at]).ok_or_else(|| malformed("invalid base64url character"))
+    };
+    let [a, b, c, _] = [letter(0)?, letter(1)?, letter(2)?, letter(3)?];
+    Ok(((a << 2) | (b >> 4), (b << 4) | (c >> 2)))
+}
+
+/// The letters of `text` after its prefix, when its header is the one of the present format of
+/// `expected` and its size is in the bound of that format.
+///
+/// The bound belongs to the present format: a text of a newer format may be longer, and its
+/// refusal is `NewerFormat` at each size. The kind byte is compared before the version, so
+/// letters that are no text form are malformed, and not "from a newer format". Allocates
+/// nothing for a text that has a whole envelope.
+///
+/// Errors: [`TextFormError`], in the order prefix, kind, version, size.
+fn body_of_known_format(expected: TextFormKind, text: &str) -> Result<&str, TextFormError> {
+    let malformed = |reason: &'static str| TextFormError::Malformed { expected, reason };
+    match TextFormKind::from_prefix(text) {
+        Some(actual) if actual == expected => {}
+        Some(actual) => return Err(TextFormError::WrongKind { expected, actual }),
+        None => return Err(malformed("missing or unknown text form prefix")),
+    }
+    let body = &text[PREFIX_LEN..];
+    let (version, kind_byte) = envelope_header(expected, body)?;
+    if version == 0 {
+        return Err(malformed("format version must be >= 1"));
+    }
+    match TextFormKind::from_kind_byte(kind_byte) {
+        Some(actual) if actual == expected => {}
+        Some(actual) => return Err(TextFormError::WrongKind { expected, actual }),
+        None => return Err(malformed("unknown inner text form kind")),
+    }
+    match version.cmp(&expected.format_version()) {
+        Ordering::Greater => Err(TextFormError::NewerFormat { expected, version }),
+        Ordering::Less => Err(malformed("unsupported older format version")),
+        Ordering::Equal if text.len() > expected.max_bytes() => Err(TextFormError::TooLarge {
             kind: expected,
             actual_bytes: text.len(),
             limit_bytes: expected.max_bytes(),
-        });
+        }),
+        Ordering::Equal => Ok(body),
     }
+}
 
-    // 2. Kind prefix check.
-    let actual_kind = TextFormKind::from_prefix(text).ok_or(TextFormError::Malformed {
-        expected,
-        reason: "missing or unknown text form prefix",
-    })?;
-    if actual_kind != expected {
-        return Err(TextFormError::WrongKind {
-            expected,
-            actual: actual_kind,
-        });
-    }
-
-    // 3. Strict canonical base64url decode.
-    let body = &text[PREFIX_LEN..];
+/// The payload of the opaque text form `text` of the kind `expected`.
+///
+/// The header and the size are checked before the letters are decoded, so a text above its
+/// bound costs no buffer.
+///
+/// Errors: [`TextFormError`]. A text of a newer format is `NewerFormat` at each size.
+pub fn decode_text_form(expected: TextFormKind, text: &str) -> Result<Vec<u8>, TextFormError> {
+    let body = body_of_known_format(expected, text)?;
     let raw = decode_base64url_nopad(body)
         .map_err(|reason| TextFormError::Malformed { expected, reason })?;
-
-    if raw.len() < ENVELOPE_HEADER_LEN + CHECKSUM_LEN {
-        return Err(TextFormError::Malformed {
-            expected,
-            reason: "truncated text form envelope",
-        });
-    }
-
-    // 4. Version check.
-    let version = raw[0];
-    if version == 0 {
-        return Err(TextFormError::Malformed {
-            expected,
-            reason: "format version must be >= 1",
-        });
-    }
-    let expected_version = expected.format_version();
-    if version > expected_version {
-        return Err(TextFormError::NewerFormat { expected, version });
-    }
-    if version < expected_version {
-        return Err(TextFormError::Malformed {
-            expected,
-            reason: "unsupported older format version",
-        });
-    }
-
-    // 5. Inner kind discriminant check.
-    let inner_kind_byte = raw[1];
-    if inner_kind_byte != expected.kind_byte() {
-        return match TextFormKind::from_kind_byte(inner_kind_byte) {
-            Some(actual) => Err(TextFormError::WrongKind { expected, actual }),
-            None => Err(TextFormError::Malformed {
-                expected,
-                reason: "unknown inner text form kind",
-            }),
-        };
-    }
-
-    // 6. Checksum verification.
+    // A body of at least `SHORTEST_BODY` letters holds the header and the checksum.
     let split_at = raw.len() - CHECKSUM_LEN;
     let expected_checksum = compute_text_form_checksum(&raw[..split_at]);
     if raw[split_at..] != expected_checksum {
@@ -468,6 +475,166 @@ mod tests {
                     payload
                 );
             }
+        }
+    }
+
+    /// Builds a text of `total_bytes` length with `kind`'s prefix and a 4-char
+    /// base64url header carrying `[version, kind_byte, 0]`, padded with `'A'`.
+    fn text_with_header(kind: TextFormKind, version: u8, total_bytes: usize) -> String {
+        let header = encode_base64url_nopad(&[version, kind.kind_byte(), 0]);
+        let prefix = kind.prefix();
+        assert!(total_bytes >= prefix.len() + header.len());
+        let mut out = String::with_capacity(total_bytes);
+        out.push_str(prefix);
+        out.push_str(&header);
+        out.extend(std::iter::repeat_n(
+            'A',
+            total_bytes - prefix.len() - header.len(),
+        ));
+        assert_eq!(out.len(), total_bytes);
+        out
+    }
+
+    #[test]
+    fn text_form_newer_version_longer_than_cap_gives_newer_format() {
+        for kind in TextFormKind::ALL {
+            let newer_version = kind.format_version() + 1;
+            let over_cap = text_with_header(kind, newer_version, kind.max_bytes() + 1);
+            let err = decode_text_form(kind, &over_cap).unwrap_err();
+            assert_eq!(
+                err,
+                TextFormError::NewerFormat {
+                    expected: kind,
+                    version: newer_version,
+                },
+                "{kind:?} at cap + 1"
+            );
+            assert_eq!(
+                err.invalid_call_code(),
+                InvalidCallCode::TextFromNewerFormat
+            );
+
+            if kind != TextFormKind::OutcomeUnknown {
+                let huge = text_with_header(kind, newer_version, kind.max_bytes() + 65_536);
+                let err = decode_text_form(kind, &huge).unwrap_err();
+                assert_eq!(
+                    err,
+                    TextFormError::NewerFormat {
+                        expected: kind,
+                        version: newer_version,
+                    },
+                    "{kind:?} huge"
+                );
+                assert_eq!(
+                    err.invalid_call_code(),
+                    InvalidCallCode::TextFromNewerFormat
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn text_form_known_version_above_cap_gives_too_large() {
+        for kind in TextFormKind::ALL {
+            let total = kind.max_bytes() + 1;
+            let over_cap = text_with_header(kind, kind.format_version(), total);
+            let err = decode_text_form(kind, &over_cap).unwrap_err();
+            assert_eq!(
+                err,
+                TextFormError::TooLarge {
+                    kind,
+                    actual_bytes: total,
+                    limit_bytes: kind.max_bytes(),
+                },
+                "{kind:?}"
+            );
+            assert_eq!(err.invalid_call_code(), InvalidCallCode::TextSizeOutOfRange);
+        }
+    }
+
+    #[test]
+    fn text_form_wrong_kind_gives_wrong_kind() {
+        for expected in TextFormKind::ALL {
+            let other = if expected == TextFormKind::TaskRunId {
+                TextFormKind::WorkflowRunId
+            } else {
+                TextFormKind::TaskRunId
+            };
+            let valid_other = encode_text_form(other, b"x").expect("encodes");
+            let err = decode_text_form(expected, &valid_other).unwrap_err();
+            assert_eq!(
+                err,
+                TextFormError::WrongKind {
+                    expected,
+                    actual: other,
+                },
+                "{expected:?} with valid {other:?}"
+            );
+            assert_eq!(err.invalid_call_code(), InvalidCallCode::TextOfAnotherKind);
+
+            // Even when longer than expected's cap, prefix is checked first.
+            let oversized_other = format!(
+                "{}{}",
+                other.prefix(),
+                "A".repeat(expected.max_bytes().min(65_536) + 1)
+            );
+            let err = decode_text_form(expected, &oversized_other).unwrap_err();
+            assert_eq!(
+                err,
+                TextFormError::WrongKind {
+                    expected,
+                    actual: other,
+                },
+                "{expected:?} with oversized {other:?}"
+            );
+            assert_eq!(err.invalid_call_code(), InvalidCallCode::TextOfAnotherKind);
+        }
+    }
+
+    #[test]
+    fn text_form_bad_header_gives_malformed() {
+        for kind in TextFormKind::ALL {
+            let prefix = kind.prefix();
+            let over_body = kind.max_bytes().min(4096) + 16;
+            let cases = [
+                "".to_owned(),
+                "xx_AQEAAAAA".to_owned(),
+                prefix.to_owned(),
+                format!("{prefix}A"),
+                format!("{prefix}!!"),
+                format!("{prefix}broken"),
+                format!("{prefix}invalid"),
+                format!("{prefix}not_valid!!!"),
+                format!("{prefix}!!!!{}", "A".repeat(over_body)),
+                format!("{prefix}Ag!A{}", "A".repeat(over_body)),
+                format!("{prefix}AgE!{}", "A".repeat(over_body)),
+                // Version 0 in the envelope header is bad even when above the size cap.
+                text_with_header(kind, 0, kind.max_bytes().min(4096) + 16),
+            ];
+            for bad in cases {
+                let err = decode_text_form(kind, &bad).unwrap_err();
+                assert!(
+                    matches!(err, TextFormError::Malformed { expected, .. } if expected == kind),
+                    "{kind:?} on len {}: got {err:?}",
+                    bad.len()
+                );
+                assert_eq!(err.invalid_call_code(), InvalidCallCode::TextFormMalformed);
+            }
+        }
+        // Unsupported older format versions on OutcomeUnknown give Malformed.
+        for older in 1..TextFormKind::OutcomeUnknown.format_version() {
+            let text = text_with_header(TextFormKind::OutcomeUnknown, older, 32);
+            let err = decode_text_form(TextFormKind::OutcomeUnknown, &text).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    TextFormError::Malformed {
+                        expected: TextFormKind::OutcomeUnknown,
+                        reason: "unsupported older format version",
+                    }
+                ),
+                "v{older} gave {err:?}"
+            );
         }
     }
 }

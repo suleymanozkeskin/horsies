@@ -67,7 +67,7 @@ Rules of a definition:
 - Required: `name`, `input`, `output`, `execution`, `timeout`.
   Defaults: `queue: Queue.DEFAULT`, `retry: Retry.none()` (at most one attempt), retention from `Definitions` (7 days), `cancelGrace` 5 s, `outputLimit` 1 GiB.
   Bounds: `timeout` 1 s to 49.7 days. `maxAttempts` 2 to 32,767. `jitterPct` 0 to 100.
-  One attempt stores at most 1 GiB of live output by default. The output is cut there, and the body goes on. `outputLimit` sets another limit: `OutputLimit.atMostBytes(bytes)` or `OutputLimit.UNLIMITED`.
+  One attempt stores at most 1 GiB of live output by default. Each chunk counts its bytes and 112 more. The output is cut there, and the body goes on. `outputLimit` sets another limit: `OutputLimit.atMostBytes(bytes)` or `OutputLimit.UNLIMITED`.
 - A name is unique in the app (`TASK_NAME_REPEATED`). Never change the name or the code of a stored declared error: stored runs keep them.
 - Wire schemas (`h`): each kind has one value type and one stored form. A value that does not fit its schema is refused at the call (`INPUT_REFUSED`).
   An object member that the schema does not name is refused too, at a send and at a read. The type check accepts such an object when it is not a literal: build the input with exactly the fields of the schema.
@@ -292,8 +292,8 @@ async function sendCharge(app: Perennial): Promise<string> {
 - `MAYBE_SENT` (`run`, `reason`): the reply was lost and the write may have committed. Never call `send` again. See `Lost replies`.
 - Options: `delay: Duration | Date | Instant`, `startBy: FirstAttempt(time)` or `EveryAttempt(time)`, `priority`, `retention`, `queue`.
   `retention` must be one that a registered definition uses. Another one gives `NOT_SENT` with the deploy error `RETENTION_CLASS_NOT_REGISTERED`.
-- The library repeats a lost write inside the call, within `giveUpAfter` (5 s by default), always with the same run id.
-  Only after that does a call give `NOT_...` or `MAYBE_...`.
+- A call of the app repeats a lost write and retries a passing fault inside the call, within `giveUpAfter` (5 s by default), always with the same run id.
+  Only after that does it give `MAYBE_...`, or `NOT_...` for the passing fault. A call of `attempt.app` is one try: it gives the `NOT_...` or the `MAYBE_...` at once. Repair its `MAYBE_...` with `attempt.app.repeat(maybe)`.
 
 ### Keyed send: one run per key
 
@@ -455,6 +455,7 @@ async function cancelThenRerun(app: Perennial, run: RunRefOf<typeof chargeCard>)
 - `APPLIED` for a running task says that the stop was requested, not that the run has ended. Wait for the end with `app.wait` before `app.rerun`: a rerun of a run that has not ended gives `NOT_RERUN` with `RERUN_REFUSED_SOURCE_NOT_ENDED`.
 - `app.rerun(run, { reason })` makes a new run from a failed, cancelled or deadline-passed run. The new run has the origin `RERUN_OF`.
   `rerunKeyed` takes a `key: Once(...)`. A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now. A rerun of a workflow run keeps the version and the run limit of its source.
+- A cancel of a run that the database does not have gives `NOT_APPLIED` with the reason of the absence: `RUN_NOT_FOUND_MAY_STILL_COMMIT` (a transaction can still commit the run: cancel it again later), `RUN_NOT_FOUND`, `RUN_DROPPED_BY_RETENTION` or `RUN_DROPPED_OUTSIDE_RETENTION`.
 - A cancel of a run of a workflow step is refused (`TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`): cancel the workflow run.
 
 ## Caller transactions
@@ -462,7 +463,7 @@ async function cancelThenRerun(app: Perennial, run: RunRefOf<typeof chargeCard>)
 `app.inTransaction(connection, body)` runs `body` in a transaction on a driver connection to the Perennial database.
 Give one client (`await pool.connect()`), not a `Pool` of `pg`: a pool is a defect.
 The connection must have no open transaction: do not send `BEGIN` before the call. An open transaction is a defect too.
-Perennial sends `BEGIN` and `COMMIT`. A new run with no key is written in that transaction; every other call is held. The object of a call says when the call takes effect:
+Perennial sends `BEGIN` and `COMMIT`: send no `COMMIT` and no `ROLLBACK` in the body. A new run with no key is written in that transaction; every other call is held. The object of a call says when the call takes effect:
 
 | Are your tables in the Perennial database? | Which call do you make? | Use | What it guarantees |
 |------|------|------|------|
@@ -528,6 +529,7 @@ export async function runCallerTransactionExample(url: string): Promise<void> {
 ```
 
 - A call in a caller transaction has no `MAYBE_...`: a failed call leaves the transaction able only to roll back, and the commit decides.
+  A statement that fails in a call gives `CALLER_TRANSACTION_FAILED` with its `cause`: a database code, `TRANSACTION_ALREADY_ABORTED`, `SQLSTATE_NOT_CLASSIFIED` or `CALLER_DRIVER_FAILED` (`detail` has the text of the server or the driver). The transaction can only roll back. Run the whole transaction again.
   The outcome of the whole block is `COMMITTED`, `ROLLED_BACK`, `NOT_COMMITTED` or `MAYBE_COMMITTED` (reconcile by `reason.runIds`).
 - A call of `tx.now` gives `SENT_ON_COMMIT`, `STARTED_ON_COMMIT`, `BATCH_SENT_ON_COMMIT`, `BATCH_STARTED_ON_COMMIT` or `RERUN_ON_COMMIT`.
   Nothing of a workflow runs at the start: a worker builds the graph, or runs the function for the first time, after the commit. A start in the transaction does not read a run limit: at a full limit that refuses, its run ends `REFUSED_BY_RUN_LIMIT` after the commit.

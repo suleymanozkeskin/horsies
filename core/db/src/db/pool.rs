@@ -1710,6 +1710,27 @@ impl CorePool {
         }
     }
 
+    /// Whether a checkout of `class` that starts now would get its connection
+    /// without a wait for another user of the pool: a connection is free, or the
+    /// pool may open one. It looks once and holds nothing, so another checkout
+    /// can take that connection first. A closed pool has no room.
+    pub fn has_room(&self, class: CheckoutClass) -> bool {
+        let passes_the_gate = match (&self.gate, class) {
+            (ReserveGate::Ungated, _) | (ReserveGate::KeepFree { .. }, CheckoutClass::Reserved) => {
+                true
+            }
+            (ReserveGate::KeepFree { batch_permits }, CheckoutClass::Batch) => {
+                batch_permits.available_permits() > 0
+            }
+        };
+        if !passes_the_gate || !self.places.has_a_free_one() {
+            return false;
+        }
+        // The users above the open connections wait for one, or open one.
+        let status = self.pool.status();
+        status.available > 0 || status.size + status.waiting < status.max_size
+    }
+
     /// The permit of the reserve gate. Waits as long as the caller lets it:
     /// [`CorePool::checkout_within`] bounds the wait.
     async fn pass_gate(&self, class: CheckoutClass) -> Result<GatePermit, CheckoutFailure> {

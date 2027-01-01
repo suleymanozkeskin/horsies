@@ -20,10 +20,10 @@
 //!   that holds a runtime thread for 5 s in one poll is reported with
 //!   `loop_blocked` and its run as the culprit, and the parent kills the
 //!   child. The encode of a result that a body
-//!   returned, and the envelope of that result, are not held polls: they run
-//!   under `block_in_place` (`in_end_path`) and no runtime worker waits for
-//!   them. A host loop that has not turned for 5 s is reported the same
-//!   way (`event_loop`).
+//!   returned, and the envelope of that result, are not held polls. A long
+//!   one runs under `block_in_place` (`in_end_path`), and no runtime worker
+//!   waits for it. A host loop that has not turned for 5 s is reported the
+//!   same way (`event_loop`).
 //! - Shared thread: up to `seats` blocking bodies at once, each on a seat
 //!   thread. A thread cannot be stopped: at the deadline `deadline_fired` is
 //!   sent, the run's cancel state reads the deadline, and the body runs on;
@@ -113,8 +113,8 @@ use super::host_seat::tell_the_worker;
 use super::panic::{catch_body_panic, CatchPanic, PanicRecord};
 use super::rss::read_rss;
 use super::run::{
-    async_body_in, checked_stop_return, error_envelope, kind_mismatch_end, prepare, refusal_end,
-    result_end, run_blocking_body, HostContext, Prepared, RunFacts, RunLog,
+    async_body_in, checked_stop_return, end_work_of, error_envelope, kind_mismatch_end, prepare,
+    refusal_end, result_end, run_blocking_body, HostContext, Prepared, RunFacts, RunLog,
 };
 use super::run_work::{
     in_end_path, left_report, millis_since, stuck_report, Alive, CancelCause, Fire, PollsNow,
@@ -679,7 +679,7 @@ pub(super) async fn isolated_body(
                 run_on_host_seat(&on, task.as_ref(), &signal, tell, || {
                     run_blocking_body(
                         &task,
-                        &input,
+                        input,
                         &name,
                         metadata.module,
                         &span,
@@ -1519,9 +1519,11 @@ async fn async_body(
                         cause: CancelCause::WorkerDraining,
                     } => {
                         open.close(&BodyOutcome::of_result(&result));
-                        // The scan and the copy of the result run off the runtime
-                        // worker: no other run, timer or deadline waits for them.
-                        let end = in_end_path(|| result_end(&facts.task_name, result));
+                        // The scan of a long result runs off the runtime worker: no
+                        // other run, timer or deadline waits for it.
+                        let end = in_end_path(end_work_of(&result), || {
+                            result_end(&facts.task_name, result)
+                        });
                         after_return(context, run_ref, &scope, end, grace, started_at).await
                     }
                     SignalState::Fired {
@@ -2812,7 +2814,7 @@ fn thread_body(seat: &ThreadSeat, body: ThreadBody<'_>) -> (SeatEnd, PostBodyChe
     )));
     let result = run_blocking_body(
         &task,
-        &input,
+        input,
         &facts.task_name,
         module,
         &open.span(),

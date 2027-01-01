@@ -91,6 +91,10 @@ const timersByHandle = new Map<unknown, LeftTimer>();
 
 /** The live timers whose handle gave its number: `clearTimeout` takes the number too. */
 const timersByNumber = new Map<number, LeftTimer>();
+
+/** Timer handle prototypes whose `close`/`Symbol.dispose`/`refresh`/`Symbol.toPrimitive`/`unref`/`ref` methods have been
+ * wrapped once process-wide, avoiding per-timer `Object.defineProperty` calls and closures. */
+const watchedPrototypes = new WeakSet<object>();
 let originals: OriginalTimers | undefined;
 let installed = false;
 
@@ -172,52 +176,54 @@ function endTimerByHandle(handle: unknown): void {
   }
 }
 
-/** Runs `seen` at each call of the method `name` of `handle`, before the method; the method keeps what it does. */
-function beforeMethod(handle: object, name: string | symbol, seen: () => void): void {
-  const method: unknown = Reflect.get(handle, name);
+/** Wraps `name` on `proto` once so tracked timer instances notify `onCall(timer)` with zero per-timer closures or
+ * `Object.defineProperty` calls. */
+function wrapProtoBefore(proto: object, name: string | symbol, onCall: (timer: LeftTimer) => void): void {
+  const descriptor = Object.getOwnPropertyDescriptor(proto, name);
 
-  if (!isCallback(method)) {
+  if (descriptor === undefined || !isCallback(descriptor.value) || (!descriptor.writable && !descriptor.configurable)) {
     return;
   }
 
-  const watched = (...args: unknown[]): unknown => {
-    seen();
+  const original = descriptor.value;
 
-    return Reflect.apply(method, handle, args);
+  const wrapped = function (this: unknown, ...args: unknown[]): unknown {
+    const timer = timersByHandle.get(this);
+
+    if (timer !== undefined) {
+      onCall(timer);
+    }
+
+    return Reflect.apply(original, this, args);
   };
 
-  Object.defineProperty(handle, name, { value: watched, configurable: true, enumerable: false, writable: true });
-}
-
-/** Sees what the body does with the handle of `timer` itself: `close()` and `[Symbol.dispose]()` end the timer with no
- * call of `clearTimeout`, `refresh()` starts it again, and the number of the handle stands for it in `clearTimeout`. */
-function watchHandle(timer: LeftTimer): void {
-  const { handle } = timer;
-
-  if (typeof handle !== "object" || handle === null) {
-    return;
-  }
-
-  for (const ending of ["close", Symbol.dispose]) {
-    beforeMethod(handle, ending, () => {
-      endTimer(timer);
+  if (descriptor.writable) {
+    Reflect.set(proto, name, wrapped);
+  } else {
+    Object.defineProperty(proto, name, {
+      value: wrapped,
+      configurable: true,
+      enumerable: descriptor.enumerable ?? false,
+      writable: true,
     });
   }
+}
 
-  beforeMethod(handle, "refresh", () => {
-    timer.startedAgain = true;
-  });
+/** Wraps `Symbol.toPrimitive` on `proto` once so `Number(handle)` records the timer id for `clearTimeout(id)`. */
+function wrapProtoToPrimitive(proto: object): void {
+  const descriptor = Object.getOwnPropertyDescriptor(proto, Symbol.toPrimitive);
 
-  const toNumber: unknown = Reflect.get(handle, Symbol.toPrimitive);
-
-  if (!isCallback(toNumber)) {
+  if (descriptor === undefined || !isCallback(descriptor.value) || (!descriptor.writable && !descriptor.configurable)) {
     return;
   }
 
-  const numbered = (...args: unknown[]): unknown => {
-    const number: unknown = Reflect.apply(toNumber, handle, args);
+  const original = descriptor.value;
 
-    if (typeof number === "number" && timer.place.kind !== "ENDED") {
+  const wrapped = function (this: unknown, ...args: unknown[]): unknown {
+    const number: unknown = Reflect.apply(original, this, args);
+    const timer = timersByHandle.get(this);
+
+    if (timer !== undefined && typeof number === "number" && timer.place.kind !== "ENDED") {
       timer.number = number;
       timersByNumber.set(number, timer);
     }
@@ -225,29 +231,32 @@ function watchHandle(timer: LeftTimer): void {
     return number;
   };
 
-  Object.defineProperty(handle, Symbol.toPrimitive, { value: numbered, configurable: true, enumerable: false, writable: true });
-}
-
-/** Whether the program marked the timer of `handle` with `unref()`. */
-function isUnrefed(handle: unknown): boolean {
-  if (typeof handle !== "object" || handle === null) {
-    return false;
+  if (descriptor.writable) {
+    Reflect.set(proto, Symbol.toPrimitive, wrapped);
+  } else {
+    Object.defineProperty(proto, Symbol.toPrimitive, {
+      value: wrapped,
+      configurable: true,
+      enumerable: descriptor.enumerable ?? false,
+      writable: true,
+    });
   }
-
-  const hasRef: unknown = Reflect.get(handle, "hasRef");
-
-  return isCallback(hasRef) && Reflect.apply(hasRef, handle, []) === false;
 }
 
-/** Follows the mark of `unref()` of a timer after the body settled. Before that, the mark is read once, at the settle. */
-function watchMark(timer: LeftTimer): void {
-  const { handle } = timer;
-
-  if (typeof handle !== "object" || handle === null) {
+/** Installs the prototype hooks once for `proto` (`Timeout.prototype`, `Immediate.prototype`). */
+function watchHandlePrototype(proto: object | null): void {
+  if (proto === null || proto === Object.prototype || watchedPrototypes.has(proto)) {
     return;
   }
 
-  beforeMethod(handle, "unref", () => {
+  watchedPrototypes.add(proto);
+  wrapProtoBefore(proto, "close", endTimer);
+  wrapProtoBefore(proto, Symbol.dispose, endTimer);
+  wrapProtoBefore(proto, "refresh", (timer) => {
+    timer.startedAgain = true;
+  });
+  wrapProtoToPrimitive(proto);
+  wrapProtoBefore(proto, "unref", (timer) => {
     const { place } = timer;
 
     if (place.kind === "HELD") {
@@ -255,7 +264,7 @@ function watchMark(timer: LeftTimer): void {
       endPiece(timer.run, place.pieceId);
     }
   });
-  beforeMethod(handle, "ref", () => {
+  wrapProtoBefore(proto, "ref", (timer) => {
     if (timer.place.kind !== "DETACHED") {
       return;
     }
@@ -271,6 +280,34 @@ function watchMark(timer: LeftTimer): void {
         return;
     }
   });
+}
+
+/** Sees what the body does with the handle of `timer` itself: `close()` and `[Symbol.dispose]()` end the timer with no
+ * call of `clearTimeout`, `refresh()` starts it again, `unref()`/`ref()` detach/hold after body settle, and the number
+ * of the handle stands for it in `clearTimeout`. */
+function watchHandle(timer: LeftTimer): void {
+  const { handle } = timer;
+
+  if (typeof handle !== "object" || handle === null) {
+    return;
+  }
+
+  const proto: unknown = Object.getPrototypeOf(handle);
+
+  if (typeof proto === "object" && proto !== null) {
+    watchHandlePrototype(proto);
+  }
+}
+
+/** Whether the program marked the timer of `handle` with `unref()`. */
+function isUnrefed(handle: unknown): boolean {
+  if (typeof handle !== "object" || handle === null) {
+    return false;
+  }
+
+  const hasRef: unknown = Reflect.get(handle, "hasRef");
+
+  return isCallback(hasRef) && Reflect.apply(hasRef, handle, []) === false;
 }
 
 /** Asks the run of `timer`, whose body settled, to wait for the timer: `HELD` when the run takes it, else unchanged. */
@@ -307,7 +344,6 @@ function startTracking(run: RunLeftWork, kind: TimerKind, handle: unknown): Left
     case "registered":
       timersByHandle.set(handle, timer);
       watchHandle(timer);
-      watchMark(timer);
 
       return timer;
     case "runOver":
@@ -334,7 +370,6 @@ function adoptPendingTimers(run: RunLeftWork): void {
 
   for (const timer of pending) {
     timer.place = { kind: "DETACHED" };
-    watchMark(timer);
 
     if (isUnrefed(timer.handle)) {
       continue;
@@ -417,6 +452,32 @@ function installTimers(): void {
   };
 
   originals = timers;
+
+  // Prime the prototype hooks for `Timeout` and `Immediate` once at install time so tracked bodies do zero per-timer
+  // property mutation.
+  const sampleTimeout: unknown = Reflect.apply(timers.setTimeout, globalThis, [() => undefined, 0]);
+
+  Reflect.apply(timers.clearTimeout, globalThis, [sampleTimeout]);
+
+  if (typeof sampleTimeout === "object" && sampleTimeout !== null) {
+    const proto: unknown = Object.getPrototypeOf(sampleTimeout);
+
+    if (typeof proto === "object" && proto !== null) {
+      watchHandlePrototype(proto);
+    }
+  }
+
+  const sampleImmediate: unknown = Reflect.apply(timers.setImmediate, globalThis, [() => undefined]);
+
+  Reflect.apply(timers.clearImmediate, globalThis, [sampleImmediate]);
+
+  if (typeof sampleImmediate === "object" && sampleImmediate !== null) {
+    const proto: unknown = Object.getPrototypeOf(sampleImmediate);
+
+    if (typeof proto === "object" && proto !== null) {
+      watchHandlePrototype(proto);
+    }
+  }
 
   const patchedSetTimeout = (...args: unknown[]): unknown => {
     const state = storage.getStore();

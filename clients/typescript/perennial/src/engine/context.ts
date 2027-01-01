@@ -107,7 +107,7 @@ import type {
 import type { WireCall } from "../_catalog/wire_common.ts";
 import { readThrown, thrownText } from "../thrown-facts.ts";
 import { getAddon, unwrapAsync, unwrapSync } from "./bridge.ts";
-import type { NativeCoreDurableContext, NativeWireReply } from "./bridge.ts";
+import type { NativeCoreDurableContext, NativeDurableContextMeta, NativeWireReply } from "./bridge.ts";
 import type {
   DatabaseStepTaskDefinitionInternal,
   DurableFunctionDefinitionInternal,
@@ -773,17 +773,36 @@ function errorDataTypeText(code: string, declaredErrors: readonly AnyErrorDefini
   return matched?._dataSchema !== undefined ? schemaTypeText(matched._dataSchema) : `declared error ${code}`;
 }
 
+/** The retry of an inline or a database step as its call carries it. */
+type StepRetryWire =
+  | { readonly kind: "no_retry" }
+  | { readonly kind: "by_task_options"; readonly options: Uint8Array };
+
+const NO_STEP_RETRY: StepRetryWire = Object.freeze({ kind: "no_retry" as const });
+
+/** The retry of each task definition, made at its first step. A definition is frozen, so its retry never changes. An
+ * option that does not encode throws before the cache keeps anything: each step of each wake-up gets that refusal. The
+ * bytes are only read: no call changes or transfers them. */
+const STEP_RETRY_CACHE = new WeakMap<object, StepRetryWire>();
+
 /** The wire bytes of a value. A value that cannot cross the wire where the call has no refusal is a defect. */
 /** The retry of an inline or a database step: by the stored options of its task, none when the task has no policy. */
 function stepRetryOfTask(task: {
   readonly _retry?: Parameters<typeof storedStepOptionsText>[0];
   readonly _timeout: Duration;
-}):
-  | { readonly kind: "no_retry" }
-  | { readonly kind: "by_task_options"; readonly options: Uint8Array } {
-  const text = storedStepOptionsText(task._retry, task._timeout);
+}): StepRetryWire {
+  const cached = STEP_RETRY_CACHE.get(task);
 
-  return text === null ? { kind: "no_retry" } : { kind: "by_task_options", options: UTF8_ENCODER.encode(text) };
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const text = storedStepOptionsText(task._retry, task._timeout);
+  const value: StepRetryWire = text === null ? NO_STEP_RETRY : { kind: "by_task_options", options: UTF8_ENCODER.encode(text) };
+
+  STEP_RETRY_CACHE.set(task, value);
+
+  return value;
 }
 
 /** A value as the request of a call carries it. `above_stored_maximum` says only that its JSON is above the largest stored
@@ -2218,11 +2237,16 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   readonly #rootOrigin: Origin;
   readonly #workflowName: string;
 
-  constructor(nativeCtx: NativeCoreDurableContext, valueCodec: ValueCodec | undefined, workflowName: string) {
+  constructor(
+    nativeCtx: NativeCoreDurableContext,
+    valueCodec: ValueCodec | undefined,
+    workflowName: string,
+    preloadedMeta?: NativeDurableContextMeta,
+  ) {
     this.#native = nativeCtx;
     this.#valueCodec = valueCodec;
     this.#workflowName = workflowName;
-    const meta = unwrapSync("CoreDurableContext.metadata", () => nativeCtx.metadata());
+    const meta = preloadedMeta ?? unwrapSync("CoreDurableContext.metadata", () => nativeCtx.metadata());
     this.#origin = parseOriginJson(meta.originJson);
     this.#rootOrigin = parseOriginJson(meta.rootOriginJson);
   }
@@ -2473,43 +2497,72 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     options?: CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<readonly Pending<StepOutcome<O, E>>[]> {
     this.#requireKnownOptions("ctx.startSteps", options, AMONG_KEYS);
-    items.forEach((item) => this.#requireKnownOptions("ctx.startSteps", item, STEP_ITEM_KEYS));
+
+    // Validate option keys before encoding so an unknown key on a later item still wins over encode errors.
+    for (let index = 0; index < items.length; index += 1) {
+      this.#requireKnownOptions("ctx.startSteps", items[index], STEP_ITEM_KEYS);
+    }
 
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
+    const inputSchema = def._signature.input;
+    const runLimit = def._runLimit;
 
     // Every item is encoded before the first call: one that does not encode is a defect that starts no step.
-    const encoded = this.#request("ctx.startSteps", () => items.map((item, index) => ({
-      plainInput: this.#carriedOrEnd(encodeSchemaBytes(def._signature.input, item.input), "ctx.startSteps", `the input of item ${index}`),
-      priorityOverride: item.priority ?? null,
-      limitKey: this.#limitKeyOrEnd(def._runLimit, item.input, `ctx.startSteps, item ${index}`),
-      endHooks: encodeEndHooks(item.endHooks),
-      deadline: encodeStepDeadline(item.startBy),
-    })));
+    // A label of an item is built only when its item is refused.
+    const encoded = this.#request("ctx.startSteps", () => {
+      const all: Array<{
+        readonly plainInput: CarriedValue;
+        readonly priorityOverride: number | null;
+        readonly limitKey: Uint8Array | null;
+        readonly endHooks: ReturnType<typeof encodeEndHooks>;
+        readonly deadline: ReturnType<typeof encodeStepDeadline>;
+      }> = [];
+
+      for (let index = 0; index < items.length; index += 1) {
+        const item = items[index];
+
+        if (item === undefined) {
+          throw this.#refused("ctx.startSteps", `item ${index} is undefined; each item is a step item`);
+        }
+
+        const encodedInput = encodeSchemaBytes(inputSchema, item.input);
+
+        all.push({
+          plainInput: encodedInput.ok
+            ? { kind: "json", value: encodedInput.value }
+            : this.#carriedOrEnd(encodedInput, "ctx.startSteps", `the input of item ${index}`),
+          priorityOverride: item.priority ?? null,
+          limitKey: runLimit === undefined ? null : this.#limitKeyOrEnd(runLimit, item.input, `ctx.startSteps, item ${index}`),
+          endHooks: encodeEndHooks(item.endHooks),
+          deadline: encodeStepDeadline(item.startBy),
+        });
+      }
+
+      return all;
+    });
 
     const pending: Pending<StepOutcome<O, E>>[] = [];
+    const among = namesOf(options?.among);
+    // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
+    const outputSchema = def._signature.output as Schema<unknown>;
+    const errors = def._signature.errors ?? [];
     let start = 0;
 
     // A list that the core refuses (empty, or too long) goes to it as it is.
     do {
       const end = start + BATCH_ITEM_MAXIMUM;
+      const chunk = start === 0 && encoded.length <= BATCH_ITEM_MAXIMUM ? encoded : encoded.slice(start, end);
 
       const call = this.#request("ctx.startSteps", () => encodeCtxStartSteps({
         taskName: def.name,
-        items: encoded.slice(start, end),
+        items: chunk,
         itemsAfter: Math.max(0, encoded.length - end),
-        among: namesOf(options?.among),
+        among,
       }));
 
       for (const ans of await this.#dispatch(call, decodeCtxStartStepsAnswer, "SEND")) {
-        pending.push(
-          this.#makePending<StepOutcome<O, E>>(
-            ans,
-            // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
-            def._signature.output as Schema<unknown>,
-            def._signature.errors ?? [],
-          ),
-        );
+        pending.push(this.#makePending<StepOutcome<O, E>>(ans, outputSchema, errors));
       }
 
       start = end;
@@ -4353,7 +4406,11 @@ interface WaitFirstOptions {
 /** Build a `WorkflowContext` backed by a native `CoreDurableContext`. It carries the ledger of its body. */
 export function createWorkflowContext(
   nativeCtx: NativeCoreDurableContext,
-  options: { readonly valueCodec?: ValueCodec | undefined; readonly workflowName: string },
+  options: {
+    readonly valueCodec?: ValueCodec | undefined;
+    readonly workflowName: string;
+    readonly meta?: NativeDurableContextMeta | undefined;
+  },
 ): WorkflowContextWithLedger {
-  return new DurableWorkflowContext(nativeCtx, options.valueCodec, options.workflowName);
+  return new DurableWorkflowContext(nativeCtx, options.valueCodec, options.workflowName, options.meta);
 }

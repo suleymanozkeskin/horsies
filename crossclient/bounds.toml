@@ -380,15 +380,27 @@ uses = [
 # ---------------------------------------------------------------------------------------------------------------------
 
 [[bound]]
-name = "SEAT_STOP_POLL_INTERVAL"
-value = 5
-unit = "milliseconds"
+name = "PYTHON_SQL_TEXTS_KEPT"
+value = 256
+unit = "count"
 kind = "ENGINE_TUNING"
 status = "reasoned"
-reason = "How often the main thread writes the stop request of an attempt into the shared stop cell of a busy thread-seat worker. A shorter interval delivers a stop to the body sooner and costs more writes; the cause and the requested time are the core's, so the value changes only the delay; chosen, no constraint, change freely."
-reason_source = "the poll of a busy seat in clients/typescript/perennial/src/engine/seat_pool.ts (the value changes only the delay of the stop)"
+reason = "How many SQL texts of caller transactions keep their driver form (the psycopg placeholders, the sqlalchemy clause) in the Python client. A text past it is translated again for each call; the driver form depends only on the text, so the value changes only the work of a call; chosen, no constraint, change freely."
+reason_source = "the caches of _psycopg_sql and _sqlalchemy_text in clients/python/perennial/core/caller_tx.py (the value changes only the work of a call)"
 uses = [
-  { language = "typescript", file = "clients/typescript/perennial/src/engine/seat_pool.ts", name = "STOP_POLL_INTERVAL_MS", expr = "5" },
+  { language = "python", file = "clients/python/perennial/core/caller_tx.py", name = "_SQL_CACHE_LIMIT", expr = "256" },
+]
+
+[[bound]]
+name = "STORED_STEP_OPTIONS_KEPT"
+value = 256
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "How many (retry, timeout) pairs of inline and database steps keep their stored options text in the Python client. A step of a pair past it asks the core for the text again; the text depends only on the pair, so the value changes only the number of calls of the core; chosen, no constraint, change freely."
+reason_source = "the cache of stored_step_options_bytes in clients/python/perennial/core/retry_wire.py (the value changes only the calls of the core)"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/retry_wire.py", name = "_STORED_STEP_OPTIONS_KEPT", expr = "256" },
 ]
 
 [[bound]]
@@ -1213,6 +1225,7 @@ uses = [
   { language = "python", file = "clients/python/perennial/core/codec.py", name = "WALK_PAUSES_AFTER", expr = "0.005", unit = "seconds" },
   { language = "python", file = "clients/python/perennial/core/codec_plan.py", name = "_PIECE_BUDGET_US", expr = "5_000", unit = "microseconds" },
   { language = "typescript", file = "clients/typescript/perennial/src/engine/pieces.ts", name = "WALK_PAUSES_AFTER_MS", expr = "5" },
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/schema_plan.ts", name = "STEPPER_BUDGET_US", expr = "5_000", unit = "microseconds" },
 ]
 
 [[bound]]
@@ -1372,6 +1385,18 @@ uses = [
   { language = "core", file = "core/store/src/broker/ops/refused_calls.rs", name = "REFUSED_CALLS_MAXIMUM", expr = "10_000" },
 ]
 
+[[bound]]
+name = "TS_DECODE_STEPPER_MIN_BYTES"
+value = 65536
+unit = "bytes"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The byte size below which `decodeInPieces` runs synchronously in one native call rather than starting a resumable stepper, and the most text that one piece of a longer read gives `JSON.parse`. Under 64 KiB a native check completes well under a millisecond; larger inputs step in 5 ms slices so the event loop turns. A smaller value gives more pauses, and the value that is read is the same."
+reason_source = "clients/typescript/perennial/src/engine/schema_plan.ts (the comment of `STEPPER_MIN_BYTES`)"
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/schema_plan.ts", name = "STEPPER_MIN_BYTES", expr = "65_536" },
+]
+
 [[structural]]
 language = "typescript"
 file = "clients/typescript/perennial/src/engine/option_keys.ts"
@@ -1438,7 +1463,7 @@ reason = "The process exit codes of the worker, one number per code of the close
 [[structural]]
 language = "python"
 file = "clients/python/perennial/core/caller_tx.py"
-scopes = ["_decode_step_cell"]
+scopes = ["_is_json_step_cell"]
 values = [2]
 reason = "The length of the `('JSON', text)` pair that a step cell holds."
 
@@ -1975,6 +2000,13 @@ reason = "UTF-8 (RFC 3629 section 3): a code point up to U+007F has 1 byte, up t
 [[structural]]
 language = "python"
 file = "clients/python/perennial/core/codec.py"
+scopes = ["ValueCodecBridgeAdapter._build_context"]
+values = [16]
+reason = "The byte length of a UUID (RFC 9562): the codec root of the core comes as the 16 bytes of its id."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/codec.py"
 scopes = ["_least_size", "_members_in_pieces"]
 values = [2, 3]
 reason = "JSON text (RFC 8259): a text adds 2 quotation marks and 1 separator, a member name 2 quotation marks and 1 colon, and every other value has at least 1 byte and 1 separator."
@@ -1992,3 +2024,38 @@ file = "clients/python/perennial/core/codec_plan.py"
 scopes = ["_PlanBuilder.compile"]
 values = [2]
 reason = "The arity of a variadic `tuple[T, ...]` and of a `dict[K, V]`/`Mapping[K, V]` generic annotation."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/parse_hazards.ts"
+scopes = ["SHORT_BYTES", "WORD_BYTES"]
+values = [2, 4]
+reason = "The widths, in bytes, of the 16-bit and the 32-bit numbers in the records of the places that `JSON.parse` does not keep."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/value_kinds.ts"
+scopes = ["parseDigits2", "parseDigits4", "parseFractionMicros"]
+values = [2, 3, 10, 48, 100, 1000, 100000]
+reason = "ASCII decimal digit parsing: code point 48 ('0'), decimal place values 10, 100, 1,000 and 100,000 for 2-digit, 4-digit and 6-digit microsecond fractions, and character offsets 2 and 3 inside a 4-digit year."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/value_kinds.ts"
+scopes = ["readPlainDateTrusted", "readPlainTimeRange", "readPlainDateTimeTrusted", "readInstantTrusted"]
+values = [2, 3, 5, 6, 8, 9, 11, 14, 17, 20, 45, 60, 90, 3600, 1000000]
+reason = "ISO 8601 fixed character offsets (date at 0/5/8, time at 0/3/6/8/9, time after T at 11/14/17/20), ASCII codes 45 ('-') and 90 ('Z'), offset field widths 2/5/6, and unit factors (60 seconds per minute, 3,600 per hour, 1,000,000 microseconds per second)."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/parse_ranges.ts"
+scopes = ["QUOTE_BYTES", "SHORT_ESCAPE_BYTES", "UNICODE_ESCAPE_BYTES", "beginsEscape"]
+values = [2, 6]
+reason = "The form of a JSON string: two quotes, an escape of 2 bytes, a \\uXXXX escape of 6 bytes, and a pair of backslashes that stands for one."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/parse_ranges.ts"
+scopes = ["COMMA", "BACKSLASH", "LOWER_U", "CONTINUATION_MASK", "CONTINUATION", "afterString"]
+values = [9, 10, 13, 32, 44, 92, 117, 128, 192]
+reason = "The ASCII codes of the comma, the backslash, the letter u and the four JSON white space characters, and the top two bits of a UTF-8 continuation byte."

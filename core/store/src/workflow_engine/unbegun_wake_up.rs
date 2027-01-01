@@ -258,13 +258,14 @@ pub enum CrashCountRule {
 /// How long a release waits for a lock that another session holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockWait {
-    /// Until the deadline of the whole release: one runner heartbeat interval.
+    /// Until the deadline of the release.
     UntilTheDeadline,
     /// At most this time for each lock (`lock_timeout`), which costs one statement more.
     AtMost(Duration),
 }
 
-/// [`invoke_release_wake_up_waiting`] with [`LockWait::UntilTheDeadline`].
+/// [`invoke_release_wake_up_waiting`] with a deadline of its own, one runner heartbeat
+/// interval from now, and [`LockWait::UntilTheDeadline`].
 #[allow(clippy::too_many_arguments)]
 pub async fn invoke_release_wake_up(
     pool: &CorePool,
@@ -296,13 +297,16 @@ pub async fn invoke_release_wake_up(
         owed_work,
         crash_count,
         LockWait::UntilTheDeadline,
+        pool.worker_parent_work_deadline(),
     )
     .await
 }
 
 /// Ends the claim `claim_generation` of `worker_id` on a wake-up in one transaction
 /// (`perennial_release_wake_up`). It waits for the session that holds the run or the entry
-/// as `lock_wait` says.
+/// as `lock_wait` says, and never past `deadline`: a statement that still runs then gets a
+/// cancel request of the core, and its transaction rolls back. A release can
+/// take up to three locks, one after the other: the run row, the lock of the run, the entry.
 ///
 /// Errors: arguments that contradict each other; a checkout or a statement that failed
 /// ([`BrokerError::waited_in_the_server`] for a lock that did not come). The claim stays
@@ -324,6 +328,7 @@ pub async fn invoke_release_wake_up_waiting(
     owed_work: OwedWork,
     crash_count: CrashCountRule,
     lock_wait: LockWait,
+    deadline: WorkDeadline,
 ) -> Result<WakeUpReleaseOutcome, BrokerError> {
     let refused = |what: &str| {
         let release = format!(
@@ -364,7 +369,6 @@ pub async fn invoke_release_wake_up_waiting(
         OwedWork::WaitsForTheDueTime => true,
     };
 
-    let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &CALL_RELEASE_WAKE_UP, deadline).await?;
     let mut tx = conn
         .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)

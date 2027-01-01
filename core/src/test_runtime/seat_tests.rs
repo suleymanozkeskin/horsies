@@ -69,11 +69,11 @@ where
     F: Fn() -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let (body, input) = ((self.0)(), args.to_vec());
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        let body = (self.0)();
         Box::pin(async move {
             body.await;
-            RawTaskResult::Ok(ResultBlocks::from_vec(input))
+            RawTaskResult::Ok(ResultBlocks::from_vec(args))
         })
     }
 }
@@ -82,9 +82,9 @@ where
 struct BlockingBody<F>(F);
 
 impl<F: Fn() + Send + Sync + 'static> BlockingTaskFn for BlockingBody<F> {
-    fn execute(&self, args: &[u8]) -> RawTaskResult {
+    fn execute(&self, args: Vec<u8>) -> RawTaskResult {
         (self.0)();
-        RawTaskResult::Ok(ResultBlocks::from_vec(args.to_vec()))
+        RawTaskResult::Ok(ResultBlocks::from_vec(args))
     }
 }
 

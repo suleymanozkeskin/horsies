@@ -400,3 +400,64 @@ async fn the_large_payloads_of_the_signals_of_one_node_come_in_parts() {
     );
     h.teardown().await;
 }
+
+/// The nodes of the test below that take one value each, as many as one slice starts.
+const LARGE_CONSUMERS: i32 = 64;
+
+/// The nodes that one wake-up starts with an input of 1 MiB and a few bytes: the eighth one
+/// takes the finished inputs above 8 MiB.
+const CONSUMERS_OF_ONE_WAKE_UP: i64 = 8;
+
+/// The finished inputs of a pass wait in memory for its write. A pass that holds more than
+/// 8 MiB of them starts no further node: it writes them, and the next wake-up goes on.
+#[tokio::test]
+async fn a_wake_up_holds_the_finished_inputs_of_a_few_large_nodes_and_not_of_sixty_four() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.register_builder(GRAPH, 1, |_| {
+        let mut nodes = vec![GraphNodeSpec::task(
+            1,
+            "source",
+            GraphTaskNodeSpec::new("t.a"),
+            vec![],
+        )];
+        nodes.extend((2..LARGE_CONSUMERS + 2).map(|step| {
+            let mut consumer = GraphTaskNodeSpec::new(CONSUMER);
+            consumer.input_bindings.push(NodeInputBinding::NodeValue {
+                field: "value".to_owned(),
+                source_step_seq: 1,
+            });
+            let after_the_source = vec![GraphEdge::succeeded(1)];
+            GraphNodeSpec::task(step, format!("consumer{step}"), consumer, after_the_source)
+        }));
+        let ends = (2..LARGE_CONSUMERS + 2).map(GraphEdge::succeeded).collect();
+        Ok(GraphBlueprint {
+            nodes,
+            end: GraphEndRule::all_of(None, ends),
+        })
+    });
+    let run = h.start_graph(GRAPH, 1, b"{}").await;
+    let _built = h.pump_one_wake_up(None).await.expect("the build");
+    let source = h.claim_and_begin_one_task().await.expect("the source");
+    let value = TaskHandlerOutcome::ok_json(&json!("x".repeat(1 << 20)));
+    h.finish_running_attempt(&source, value, None).await;
+
+    let (mut started, mut starts_of_wake_ups) = (0_i64, Vec::new());
+    while started < i64::from(LARGE_CONSUMERS) {
+        let _outcome = h.pump_one_wake_up(None).await.expect("a wake-up is due");
+        let now: i64 =
+            h.db.client()
+                .query_one(
+                    "SELECT count(*) FROM perennial.perennial_workflow_run_steps \
+                 WHERE workflow_run_id = $1 AND step_seq > 1 AND state = 3",
+                    &[&run],
+                )
+                .await
+                .expect("the started nodes")
+                .get(0);
+        assert!(now > started, "a wake-up starts at least one node");
+        starts_of_wake_ups.push(now - started);
+        started = now;
+    }
+    assert_eq!(starts_of_wake_ups, vec![CONSUMERS_OF_ONE_WAKE_UP; 8]);
+    h.teardown().await;
+}
