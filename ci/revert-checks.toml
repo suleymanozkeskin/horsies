@@ -1531,7 +1531,7 @@ id = "a-graph-signal-wait-start-ends-the-slice-with-no-signals-leaf"
 file = "core/durable/src/durable/graph_steps.rs"
 find = '''        // The leaf of the signals is gone: the step cannot start.
         Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
-replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(false)),'''
+replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(None)),'''
 command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::leaf_gone::a_signal_wait_whose_signals_leaf_is_gone_at_its_start_answers_that_the_run_is_absent --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -1648,9 +1648,9 @@ replace = '''
         )
         .await?;
         let mut prepared = self.prepared.clone();
-        prepared.retention_class_id = now
+        std::sync::Arc::make_mut(&mut prepared).retention_class_id = now
             .retention_class_id
-            .unwrap_or(prepared.retention_class_id);
+            .unwrap_or(self.prepared.retention_class_id);
         repeated_one(on, &site, &prepared, lineage, &self.options).await
 '''
 command = 'cargo test -p perennial-core --lib -- client::operation_tests::sends_remembered_options::the_second_try_of_a_send_finds_its_run_after_a_deploy_between_the_tries --exact'
@@ -1660,12 +1660,12 @@ timeout_minutes = 45
 [[check]]
 id = "a-repeat-looks-for-its-first-copy-before-it-reads-the-registry"
 file = "core/operations/src/operations/sends/task_send/made_with.rs"
-find = '''    let looked = look_for_first_copy_of_sends(pool, log, batch)
+find = '''    let looked = look_for_first_copy_of_send_items(pool, log, items)
         .await
         .map_err(|error| error.failure(site))?;
 '''
-replace = '''    let _read_first = repeat_write(on, site, &batch.items, options).await?;
-    let looked = look_for_first_copy_of_sends(pool, log, batch)
+replace = '''    let _read_first = repeat_write(on, site, items, options).await?;
+    let looked = look_for_first_copy_of_send_items(pool, log, items)
         .await
         .map_err(|error| error.failure(site))?;
 '''
@@ -2040,12 +2040,11 @@ timeout_minutes = 45
 id = "a-repeat-of-a-start-whose-class-differs-starts-nothing"
 file = "core/store/src/broker/repeat.rs"
 find = '''            Err(StartWorkflowError::OptionsOfDefinitionDiffer {
-                workflow_name: first_item.workflow_name.clone(),
-                version: first_item.version,
+                workflow_name: item.workflow_name.clone(),
+                version: item.version,
             })
 '''
-replace = '''            let _first_item = first_item;
-            start_workflow_batch_with_lineage(pool, log, drain, batch, lineage, mode).await
+replace = '''            start_workflow_with_lineage(pool, log, drain, item, lineage, StartMode::Repeat).await
 '''
 command = 'cargo test -p perennial-core --lib -- client::operation_tests::sends_remembered_class::the_repeat_of_a_lost_start_writes_no_class_that_the_registry_has_no_more --exact'
 expect = "fail"
@@ -2546,16 +2545,6 @@ find = '''                // The leaf of the task run ends is gone.
                 Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
 replace = '''                Err(err) if is_undefined_table(&err) => Vec::new(),'''
 command = 'cargo test -p perennial-core-durable --lib -- durable::leaf_gone_tests::a_stopped_step_with_no_task_run_ends_leaf_answers_that_the_run_is_absent --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
-id = "a-graph-node-cancel-cause-ends-the-slice-with-no-ends-leaf"
-file = "core/durable/src/durable/frontier/cancel_causes.rs"
-find = '''                // The leaf of the task run ends is gone.
-                Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
-replace = '''                Err(err) if is_undefined_table(&err) => Vec::new(),'''
-command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::leaf_gone::a_node_that_binds_a_cancel_cause_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -4317,5 +4306,21 @@ replace = '''
             RefusalDetail::new(&format!("SQLSTATE {code}: {DRIVER_FAILED_TEXT}{message}")),
 '''
 command = 'cargo test -p perennial-core-operations --lib -- operations::caller::failure::tests::a_driver_text_far_over_the_bound_costs_one_allocation_of_at_most_the_bound --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-end-of-a-task-run-does-not-wait-for-the-expiry-pass"
+file = "core/store/baseline/0004_task_functions.sql"
+find = '''        -- Re-enqueue retrying attempts in a subsequent command ID (after DELETE) while keeping
+'''
+replace = '''        IF v_has_permits THEN
+            PERFORM perennial_return_permits_of_entries(v_del_routes, v_del_qstripes, v_del_cstripes);
+            v_has_permits := false;
+        END IF;
+
+        -- Re-enqueue retrying attempts in a subsequent command ID (after DELETE) while keeping
+'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::claim_pass::kept_claim_tests::the_end_of_a_step_and_the_expiry_of_its_runs_wake_up_claim_do_not_wait_for_each_other --exact'
 expect = "fail"
 timeout_minutes = 45
