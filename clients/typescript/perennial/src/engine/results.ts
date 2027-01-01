@@ -91,42 +91,26 @@ export interface RunAlreadyEndedFacts {
   readonly endedAt: Instant | undefined;
 }
 
-/**
- * Builds a `RunAlreadyEnded`. A fact that the core did not send is not made up: reading `end` or `endedAt` of that
- * answer throws a `PerennialDefect` that names the missing fact. The missing member is not enumerable, so a log of the
- * answer does not throw.
- */
+/** Builds a `RunAlreadyEnded`. A fact that the core did not send is not made up: a missing `end` or `endedAt` throws a
+ * `PerennialDefect` that names the missing fact. */
 export function makeRunAlreadyEnded(facts: RunAlreadyEndedFacts): RunAlreadyEnded {
-  const answer = {
+  if (facts.end === undefined) {
+    throw new PerennialDefect("RunAlreadyEnded.end", "the core did not send how the run ended");
+  }
+
+  if (facts.endedAt === undefined) {
+    throw new PerennialDefect("RunAlreadyEnded.endedAt", "the core did not send when the run ended");
+  }
+
+  return {
     kind: "RUN_ALREADY_ENDED",
     code: "RUN_ALREADY_ENDED",
     retry: "NEVER",
     subject: facts.subject,
     detail: facts.detail,
-  } as const;
-
-  const withEnd =
-    facts.end === undefined
-      ? Object.defineProperty(answer, "end", {
-          enumerable: false,
-          get(): never {
-            throw new PerennialDefect("RunAlreadyEnded.end", "the core did not send how the run ended");
-          },
-        })
-      : Object.defineProperty(answer, "end", { enumerable: true, value: facts.end });
-
-  const withEndedAt =
-    facts.endedAt === undefined
-      ? Object.defineProperty(withEnd, "endedAt", {
-          enumerable: false,
-          get(): never {
-            throw new PerennialDefect("RunAlreadyEnded.endedAt", "the core did not send when the run ended");
-          },
-        })
-      : Object.defineProperty(withEnd, "endedAt", { enumerable: true, value: facts.endedAt });
-
-  // SAFETY: both members are defined above, by value or by a getter that throws.
-  return withEndedAt as unknown as RunAlreadyEnded;
+    end: facts.end,
+    endedAt: facts.endedAt,
+  };
 }
 
 /** `ok(value)`: the call worked, or the body ends with `value`. */
