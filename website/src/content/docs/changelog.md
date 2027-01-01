@@ -244,6 +244,12 @@ marked **Breaking** below.
   tasks with no work, the reading took about 2 microseconds of processor time in place of
   about 14 (release build, AMD EPYC Milan under load). The number is the same; a read that
   ends inside the number is refused, as an unreadable file is.
+- **The worker process and its child processes read the metadata of a frame in about a
+  third of the time.** They read its text one time and copy none of its names and texts. The
+  frame of a task run, with 645 bytes of metadata, takes 2.9 microseconds in place of 9.6,
+  and 13 allocations in place of 83. The frame of a small result takes 0.7 microseconds in
+  place of 2.8 (medians of 15 rounds, release build, AMD EPYC Milan). The frames do not
+  change.
 - **A small result of a shared async task ends on the thread that ran its body.** Before, a
   child process handed the thread of its runtime over for each result, and a Rust child also
   for the encode of each output. A hand-over takes about 0.04 ms of processor time. A Rust

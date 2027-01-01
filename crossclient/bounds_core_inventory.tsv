@@ -258,6 +258,8 @@ core/model/src/core/boot_failure.rs	MAX_BOOT_FAILURE_DETAIL_CHARS	usize	2400	no
 core/model/src/core/bounded_values.rs	MAX_BODY_BYTES	u64	(1 << 30) - 1	no
 core/model/src/core/child_start.rs	MAX_SEATS_PER_SHARED_ASYNC_CHILD	u64	1000	no
 core/model/src/core/child_start.rs	MAX_SEATS_PER_SHARED_THREAD_CHILD	u64	256	no
+core/model/src/core/codec/borrowed_json.rs	NAMES_LOOKED_AT	usize	32	no
+core/model/src/core/codec/borrowed_json.rs	ROOM_AT_FIRST	usize	8	no
 core/model/src/core/codec/plain_bytes.rs	CHUNK_BYTES	usize	16	no
 core/model/src/core/codec/plain_bytes.rs	HIGH_BITS	u64	ONES << 7	no
 core/model/src/core/codec/plain_bytes.rs	ONES	u64	u64::MAX / 0xff	no
@@ -1201,6 +1203,7 @@ core/worker/src/worker/executor/protocol/header.rs	HEADER_BYTES	usize	12	no
 core/worker/src/worker/executor/protocol/header.rs	MIN_META_BYTES	u32	2	no
 core/worker/src/worker/executor/protocol/lineage_frame.rs	SCHEDULE_NAME_CHARS	usize	255	no
 core/worker/src/worker/executor/protocol/metadata.rs	MAX_KIND_ECHO_CHARS	usize	64	no
+core/worker/src/worker/executor/protocol/metadata.rs	METADATA_LEVELS	usize	16	no
 core/worker/src/worker/executor/protocol/mod.rs	PROTOCOL_VERSION	u32	27	no
 core/worker/src/worker/executor/protocol/reader.rs	DIRECT_BODY_BYTES	usize	1 << 16	no
 core/worker/src/worker/executor/protocol/reader.rs	FRAME_READ_BUFFER_BYTES	usize	1 << 16	no
