@@ -100,32 +100,44 @@ pub struct TaskSendDefaults {
 
 impl TaskSendDefaults {
     /// The priority of a run that names `queue` and `priority`: its own
-    /// priority, or the priority of its queue. `queue` must be a queue that
-    /// the read of these defaults named.
+    /// priority, or the priority of its queue.
+    ///
+    /// Panics as [`TaskSendDefaults::target`] for a queue, when the run names no priority.
     pub fn priority_of(&self, queue: Option<&str>, priority: Option<i16>) -> i16 {
         priority.unwrap_or_else(|| self.queue_priority(queue))
     }
 
     /// The priority of `queue`, or of the queue of the task.
+    ///
+    /// Panics as [`TaskSendDefaults::target`] for a queue.
     pub fn queue_priority(&self, queue: Option<&str>) -> i16 {
         self.queue(queue).priority
     }
 
-    /// What the registry gives the task for `queue` (`None`: its own queue). `queue` must be a
-    /// queue that the read of these defaults named. Pure.
+    /// What the registry gives the task for `queue` (`None`: its own queue). Pure.
+    ///
+    /// Panics for a queue that the read of these defaults did not ask for: the run would go to
+    /// the queue of the task.
     fn queue(&self, queue: Option<&str>) -> QueueOfTask {
-        queue
-            .and_then(|queue| self.named_queues.get(queue).copied())
-            .unwrap_or(self.own_queue)
+        let Some(name) = queue else {
+            return self.own_queue;
+        };
+        match self.named_queues.get(name) {
+            Some(named) => *named,
+            None => panic!(
+                "a send of the task {} names the queue {name}, and its read did not ask for it",
+                self.task_name
+            ),
+        }
     }
 
     /// The ids that the statement of a send writes for an item of the task `task_name` on `queue`
-    /// (`None`: the queue of the task). `queue` must be a queue that the read of these defaults
-    /// named. Pure. Every statement of a send takes its ids here.
+    /// (`None`: the queue of the task). Pure. Every statement of a send takes its ids here.
     ///
     /// Errors: [`NoTarget`], when only the transaction can send the item.
     ///
-    /// Panics for another task than the one of these defaults: the run would be one of this task.
+    /// Panics for another task than the one of these defaults, and for a queue that their read
+    /// did not ask for: the run would be one of this task, or on its queue.
     pub fn target(
         &self,
         task_name: &str,
@@ -462,6 +474,13 @@ mod tests {
     #[should_panic(expected = "a send of the task other has the ids of the task t")]
     fn the_ids_of_a_task_are_given_for_no_other_task() {
         let _target = defaults(&[]).target("other", None);
+    }
+
+    /// A run on a queue that no read gave must not go to the queue of its task.
+    #[test]
+    #[should_panic(expected = "names the queue slow, and its read did not ask for it")]
+    fn a_queue_that_the_read_did_not_ask_for_gives_no_ids() {
+        let _target = defaults(&[("fast", 5)]).target("t", Some("slow"));
     }
 
     #[test]
