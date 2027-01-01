@@ -184,14 +184,8 @@ jobs:
           # loads the source folder; give it the compiled module of the wheel.
           unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
 
-      # Strict pyright over the package, its tools and its tests, with the
-      # settings of pyproject.toml.
       - name: Typecheck the package, the tools and the tests
-        working-directory: clients/python
-        run: >-
-          uv run --no-sync pyright -p pyproject.toml perennial tools
-          tests/*.py tests/docs_examples tests/e2e
-          tests/extension tests/integration tests/typing tests/unit
+        run: clients/python/tools/typecheck.sh
 
       # kein-slop: code that leaves types, states and failures unnamed. `doctor`
       # reports the Ruff rules that kein-slop leaves to Ruff and that the project

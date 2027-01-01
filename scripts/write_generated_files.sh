@@ -92,13 +92,9 @@ into_file() { # <file> <command> [arguments]
   draft="$(mktemp)"
   "$@" >"$draft" && cat "$draft" >"$file" && rm -f "$draft"
 }
-# One compile of the core for every program that contains it. Cargo compiles a crate again for each other set of features, and
-# the set comes from all packages of a command together. So each command names all of them and the same features.
-# The programs then have features that no release has: the test features too. Nothing of this build is shipped or tested. It
-# only writes files, and the files are the same as from a build of each program alone.
-CORE=(--locked -p perennial-core -p perennial-core-model -p perennial-core-telemetry -p perennial-engine -p perennial-codegen
-  -p perennial-typescript-codegen -p perennial-contract-check
-  --features "perennial-engine/tokio-postgres,perennial-engine/sqlx,perennial-core/web,perennial-core/metrics-endpoint")
+# One compile of the core for every program that contains it. The programs then have features that no release has: the test
+# features too. Nothing of this build is shipped. It writes files, which are the same as from a build of each program alone.
+. scripts/one_core_build.sh
 CORE_TESTS=(cargo test "${CORE[@]}")
 BUILT="${CARGO_TARGET_DIR:-$PWD/target}/debug"
 prepare_core() {
