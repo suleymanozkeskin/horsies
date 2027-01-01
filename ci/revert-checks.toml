@@ -4379,3 +4379,29 @@ replace = '''
 command = 'cargo test -p perennial-core-durable --lib -- durable::waits::target_runs::tests::a_read_of_a_workflow_run_and_a_task_run_of_one_range_does_not_deadlock_with_a_drop --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "the-vacuum-of-a-pinned-range-keeps-the-empty-pages"
+file = "core/store/src/history/purge/leaf_upkeep.rs"
+find = '''
+        EmptyPages::Keep => "OFF",
+'''
+replace = '''
+        EmptyPages::Keep => "ON",
+'''
+command = 'cargo test -p perennial-core-store --lib -- history::purge::upkeep_tests::a_pass_keeps_the_empty_pages_of_a_leaf_that_a_live_run_writes --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "autovacuum-keeps-the-empty-pages-of-a-purging-leaf"
+file = "core/store/src/history/purge/leaf_upkeep.rs"
+find = '''
+             vacuum_truncate = off"
+'''
+replace = '''
+             vacuum_truncate = on"
+'''
+command = 'cargo test -p perennial-core-store --lib -- history::purge::upkeep_tests::a_pass_keeps_the_empty_pages_of_a_leaf_that_a_live_run_writes --exact'
+expect = "fail"
+timeout_minutes = 45

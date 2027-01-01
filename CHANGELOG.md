@@ -1061,6 +1061,10 @@ marked **Breaking** below.
   than the drop of its retention range. When the two met, PostgreSQL could end one of them
   with a deadlock (`40P01`). Both now take the locks in one order, and the read answers that
   retention dropped the run.
+- **The purge of ended runs no longer blocks the live runs beside them.** In a retention range
+  that a long run keeps, the `VACUUM` after a purge gave empty pages back to the system. For
+  that it took an `ACCESS EXCLUSIVE` lock on a table that the long run writes. It now keeps
+  the pages, and autovacuum keeps them too. The drop of the table gives them back.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and
