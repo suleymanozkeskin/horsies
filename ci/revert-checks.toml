@@ -2013,12 +2013,11 @@ timeout_minutes = 45
 id = "a-repeat-of-a-start-whose-class-differs-starts-nothing"
 file = "core/store/src/broker/repeat.rs"
 find = '''            Err(StartWorkflowError::OptionsOfDefinitionDiffer {
-                workflow_name: first_item.workflow_name.clone(),
-                version: first_item.version,
+                workflow_name: item.workflow_name.clone(),
+                version: item.version,
             })
 '''
-replace = '''            let _first_item = first_item;
-            start_workflow_batch_with_lineage(pool, log, drain, batch, lineage, mode).await
+replace = '''            start_workflow_with_lineage(pool, log, drain, item, lineage, StartMode::Repeat).await
 '''
 command = 'cargo test -p perennial-core --lib -- client::operation_tests::sends_remembered_class::the_repeat_of_a_lost_start_writes_no_class_that_the_registry_has_no_more --exact'
 expect = "fail"
