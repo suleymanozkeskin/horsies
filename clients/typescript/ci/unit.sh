@@ -2,7 +2,7 @@
 # The checks of the TypeScript client. The `typescript` job of tests.yml runs
 # this script. A package that adds a check adds its command here.
 #
-# Needs on PATH: `bun` (1.4) and `node` (26). The workflows install the exact
+# Needs on PATH: `bun` (1.4), `node` (26) and `python3`. The workflows install the exact
 # versions that their `env` block names. `bun test` needs `node`: tests/lint/
 # runs each vendored rule test in a Node process.
 #
@@ -124,7 +124,12 @@ print_step_title "Lint with Oxlint"
 bun run lint
 
 print_step_title "Run the unit, typing, lint, package tool, and docs check tests with bun test"
-bun test --tsconfig-override ./tests/tsconfig.json tests/unit tests/typing tests/lint tests/packages tests/docs-check
+# `bun test` ends with 0 when a file holds no test, so the report of the run is read after it.
+bun_test_folders=(./tests/unit ./tests/typing ./tests/lint ./tests/packages ./tests/docs-check)
+bun_test_report="$(mktemp)"
+bun test --tsconfig-override ./tests/tsconfig.json --reporter=junit --reporter-outfile="$bun_test_report" "${bun_test_folders[@]}"
+python3 -I ../../.github/scripts/every_test_file_passed.py "$bun_test_report" "${bun_test_folders[@]}"
+rm -f "$bun_test_report"
 
 # Every TypeScript block of the docs pages and the skill files compiles against the
 # client's source with tsc of TypeScript 7 and tsc of TypeScript 6.0. A block that
@@ -139,7 +144,10 @@ print_step_title "Run the unit, typing, and package tool tests on Node"
 # The loader tests (tests/loader) check a fresh process that has loaded no addon: node runs them without the dev addon
 # preload, and bun never runs them (its bunfig preload loads the addon first).
 node --test tests/loader/*.test.ts
-node --import ./tests/support/dev_addon_preload.ts --test tests/unit/*.test.ts tests/typing/*.test.ts tests/packages/*.test.ts
+# `find` gives the files of subfolders too, which a pattern of the shell leaves out.
+node_test_files=()
+while IFS= read -r test_file; do node_test_files+=("$test_file"); done < <(find tests/unit tests/typing tests/packages -name '*.test.ts' | LC_ALL=C sort)
+node --import ./tests/support/dev_addon_preload.ts --test "${node_test_files[@]}"
 
 # The lint rule package (eslint-plugin/) runs in ESLint, on Node: its
 # RuleTester cases, and ESLint and tsc of TypeScript 7 on its fixture project.

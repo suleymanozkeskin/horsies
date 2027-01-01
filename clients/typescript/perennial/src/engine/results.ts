@@ -181,6 +181,12 @@ export function makeBatchItemRefused(item: number, cause: InvalidCall): BatchIte
   };
 }
 
+/** The refusal of a batch array that has no item at the index `item`: a hole, or `undefined`. A skipped item would move
+ * the index of every later run and refusal. */
+export function missingBatchItem(call: "SEND_BATCH" | "START_BATCH", item: number): InvalidCall {
+  return makeInvalidCall("INPUT_REFUSED", call, `the batch has no item at index ${String(item)}`, "input");
+}
+
 /** What the core said about a write whose reply was lost: the stored call text (what `toText()` gives) and the run
  * ids that the call pre-assigned. */
 export interface LostCallFacts {

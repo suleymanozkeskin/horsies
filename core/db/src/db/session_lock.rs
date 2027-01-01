@@ -27,7 +27,7 @@ use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, Row};
 
 use super::connect::{open_connection, ConnectPlan};
-use super::failure::{sqlstate_transience, ConnectError, DriverErrorText, Transience};
+use super::failure::{driver_error_transience, ConnectError, DriverErrorText, Transience};
 use super::listener::{LISTENER_STATEMENT_BOUND, RECONNECT_BACKOFF_FIRST, RECONNECT_BACKOFF_LIMIT};
 
 /// The bound of one statement of a lock session: the listener's statement
@@ -107,10 +107,7 @@ impl SessionLockFailure {
     pub fn transience(&self) -> Transience {
         match self {
             Self::Connect(error) => error.transience(),
-            Self::Statement { error, .. } => match error.as_db_error() {
-                Some(server_error) => sqlstate_transience(server_error.code()),
-                None => Transience::Transient,
-            },
+            Self::Statement { error, .. } => driver_error_transience(error),
             Self::TimedOut { .. } => Transience::Transient,
             Self::Answer(_) => Transience::Permanent,
         }

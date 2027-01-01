@@ -109,8 +109,8 @@ READ_BY_NO_CHECK: Final[tuple[str, ...]] = (
     )),
     # The scripts of the jobs that no landing starts, and of the plan itself. A new script is unknown until it has its place.
     *(f'.github/scripts/{name}' for name in (
-        'add-swap.sh', 'copy-images.sh', 'crossclient-unit.sh', 'group-verify-step.sh', 'group_verify.py', 'musl_rows.py', 'prepare-test-server.sh',
-        'python-generated.sh', 'python-integration.sh', 'release-evidence-diff.sh', 'release-evidence-files.txt', 'release_crates.py',
+        'add-swap.sh', 'copy-images.sh', 'crossclient-unit.sh', 'every_test_file_passed.py', 'group-verify-step.sh', 'group_verify.py', 'musl_rows.py',
+        'prepare-test-server.sh', 'python-generated.sh', 'python-integration.sh', 'release-evidence-diff.sh', 'release-evidence-files.txt', 'release_crates.py',
         'repeated_code.py', 'retry_release.py', 'rust_test_names.py', 'scenario-server.sh', 'worker-on-musl.sh',
     )),
 )

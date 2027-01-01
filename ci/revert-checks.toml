@@ -4741,3 +4741,131 @@ replace = '''boolValue: Boolean(val)'''
 command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/caller_transaction_answers.test.ts -t "a boolean cell"'''
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "python-database-step-integer-outside-64-bits-is-refused"
+file = "clients/python/perennial/core/caller_tx.py"
+find = '''        if not INT64_MINIMUM <= val <= INT64_MAXIMUM:
+            raise _refused_statement(
+                f'an integer parameter has {val.bit_length()} bits; a parameter of a database step is a 64-bit integer',
+                StatementRefusalCode.PARAMETER_REFUSED,
+            )
+'''
+replace = ''''''
+command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && cd ../.. && clients/python/.venv/bin/pytest -q -p no:cacheprovider clients/python/tests/unit/test_python_fixes_2.py::test_a_database_step_integer_outside_64_bits_is_a_parameter_refusal' '''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-database-step-json-too-deep-is-refused"
+file = "clients/python/perennial/core/caller_tx.py"
+find = '''        except (TypeError, ValueError, RecursionError) as err:
+'''
+replace = '''        except (TypeError, ValueError) as err:
+'''
+command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && cd ../.. && clients/python/.venv/bin/pytest -q -p no:cacheprovider clients/python/tests/unit/test_python_fixes_2.py::test_a_database_step_json_parameter_nested_past_the_recursion_limit_is_a_parameter_refusal' '''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-flat-dict-encode-takes-its-pairs-first"
+file = "clients/python/bridge/src/encode/walk_encode.rs"
+find = '''        let pairs: Vec<(Bound<'_, PyAny>, Bound<'_, PyAny>)> = dict.iter().collect();
+        for (idx, (k, v)) in pairs.into_iter().enumerate() {
+'''
+replace = '''        for (idx, (k, v)) in dict.iter().enumerate() {
+'''
+command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && cd ../.. && clients/python/.venv/bin/pytest -q -p no:cacheprovider clients/python/tests/unit/test_encode_of_a_changing_dict.py::test_a_dict_that_grows_during_its_encode_is_written_as_it_was_when_the_encode_began' '''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-death-declaration-names-the-registration-that-stood-still"
+file = "core/worker/src/worker/recovery/owner_gone.rs"
+find = '''         WHERE worker_id = $1 AND booted_at = $3 AND dead_at IS NULL AND stopped_at IS NULL \'''
+replace = '''         WHERE worker_id = $1 AND booted_at IS NOT NULL AND dead_at IS NULL AND stopped_at IS NULL \'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::recovery::owner_gone::tests::the_declaration_of_a_lost_registration_leaves_the_new_one_live --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-new-registration-under-a-number-starts-its-own-silence"
+file = "core/worker/src/worker/recovery/owner_gone.rs"
+find = '''                    if entry.booted_at == registration.booted_at
+                        && entry.beat_count == beat_count =>'''
+replace = '''                    if entry.beat_count == beat_count =>'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::recovery::owner_gone::tests::a_new_registration_with_the_number_of_a_lost_one_is_not_declared_dead_early --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-hole-in-a-send-batch-of-the-app-is-refused"
+file = "clients/typescript/perennial/src/engine/app.ts"
+find = '''        return record(itemNotWritten(buildSpec(), index, missingBatchItem("SEND_BATCH", index)));'''
+replace = '''        throw new TypeError("no item");'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json --timeout 120000 tests/integration/refused_batch_item.test.ts -t "names the index of a hole in app.sendBatch,"'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-hole-in-a-start-batch-of-the-app-is-refused"
+file = "clients/typescript/perennial/src/engine/app.ts"
+find = '''        return record(itemNotWritten(spec, index, missingBatchItem("START_BATCH", index)));'''
+replace = '''        throw new TypeError("no item");'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json --timeout 120000 tests/integration/refused_batch_item.test.ts -t "names the index of a hole in app.startBatch,"'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-missing-step-row-is-no-decided-node"
+file = "core/durable/src/durable/graph_steps/run_steps.rs"
+find = "            return Err(ContractBreach::row_missing(step, \"the steps of the run\"));"
+replace = "            let _step = step;\n            return Ok(EndCounted::InADecidedNode);"
+command = 'cargo test -p perennial-core-durable --lib -- durable::graph_steps::run_steps::tests::a_missing_step_row_after_an_end_is_a_contract_breach --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-end-that-counts-twice-is-not-clamped"
+file = "core/durable/src/durable/graph_steps/run_steps.rs"
+find = "        if step.remaining_dependencies <= 0 {"
+replace = "        if step.remaining_dependencies < 0 {"
+command = 'cargo test -p perennial-core-durable --lib -- durable::graph_steps::run_steps::tests::an_end_that_counts_twice_in_a_node_is_a_contract_breach --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-python-web-route-with-an-unknown-need-asks-no-rule"
+file = "clients/python/perennial/core/web.py"
+find = "                assert_never(need)"
+replace = "                level = await self._level_of(WebAccessRequest(method=method, path=path, headers=headers))"
+command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && .venv/bin/pytest -q -p no:cacheprovider tests/unit/test_web_access.py' '''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-python-child-names-a-boot-report-that-it-wrote-in-part"
+file = "clients/python/perennial/core/worker/child_main.py"
+find = "                return ShortWrite(written=len(frame) - len(view), total=len(frame))"
+replace = "                break"
+command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && .venv/bin/pytest -q -p no:cacheprovider tests/unit/test_named_failure_results.py' '''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-skills-install-replaces-no-link"
+file = "clients/python/perennial/core/skills_installer.py"
+find = "    is_link = destination.is_symlink()"
+replace = "    is_link = False"
+command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && .venv/bin/pytest -q -p no:cacheprovider tests/unit/test_cli_skills_docs_version.py' '''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-rust-child-with-refused-arguments-ends-with-the-core-code"
+file = "clients/rust/perennial/src/child.rs"
+find = 'std::process::exit(ChildHostExit::BadArguments.exit_code())'
+replace = 'std::process::exit(CHILD_HOST_NOT_RUN_EXIT_CODE)'
+command = 'cargo test -p perennial-engine --test child_boot_failure_live -- a_child_whose_arguments_are_refused_ends_with_the_code_of_the_core_for_them'
+expect = "fail"
+timeout_minutes = 45

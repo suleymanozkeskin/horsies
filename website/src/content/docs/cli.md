@@ -15,7 +15,7 @@ The package installs one command, `perennial`. It has five commands and the flag
 | `perennial worker <app>` | Runs the worker of an app until a stop. The scheduler of the app runs in the same process. |
 | `perennial check <app> [--live]` | Checks the definitions of an app. With `--live`, it also checks the database. |
 | `perennial installation reset <app> --current <uuid>` | Gives a restored copy of a database a new installation id. |
-| `perennial skills install --target DIR [--force]` | Copies the packaged skill folder to `DIR/perennial/`. `--force` replaces a copy that differs. |
+| `perennial skills install --target DIR [--force]` | Copies the packaged skill folder to `DIR/perennial/`. `--force` replaces a copy that differs. It does not replace a symbolic link at `DIR/perennial`. |
 | `perennial get-docs [--output DIR] [--ref main]` | Fetches the docs of the installed version. The default output is `.perennial-docs`. `--ref main` takes the docs of the `main` branch. It writes into a new or empty folder, or replaces a copy that it made before. It refuses each other folder and changes nothing there. |
 | `perennial --version` | Prints the version. |
 
