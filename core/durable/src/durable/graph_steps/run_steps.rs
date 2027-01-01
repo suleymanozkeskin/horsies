@@ -257,7 +257,13 @@ impl RunSteps {
             );
             return Err(ContractBreach::row_missing(step, "the steps of the run"));
         };
-        step.remaining_dependencies = (step.remaining_dependencies - 1).max(0);
+        // The counter starts at the number of distinct dependencies, and each of them ends once.
+        assert!(
+            step.remaining_dependencies > 0,
+            "step {node} of graph run {} waits for no other end, and the end of step {ended} reaches it",
+            self.run.id,
+        );
+        step.remaining_dependencies -= 1;
         match holds {
             true => step.succeeded_dependencies += 1,
             false => step.failed_dependencies += 1,
