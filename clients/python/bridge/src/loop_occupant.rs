@@ -29,6 +29,7 @@
 use std::cell::Cell;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
+use perennial_core::frame_protocol::note_a_body_began;
 use perennial_core::host::{HostLoop, HostWait};
 use pyo3::prelude::*;
 use pyo3::pyclass::{PyTraverseError, PyVisit};
@@ -147,6 +148,11 @@ impl LoopOccupant {
         host_wait: Option<HostWait>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let LoopWatch::Watched(host_loop) = &self.watch else {
+            // No held step sees the begin on a loop that the core does not watch:
+            // the body begins with its task, and its wait ends now.
+            if host_wait.is_some() {
+                note_a_body_began();
+            }
             return Ok(coroutine);
         };
         if coroutine.is_instance_of::<HeldCoroutine>() {
@@ -194,6 +200,16 @@ impl LoopOccupant {
     }
 }
 
+/// What one step of a held coroutine does with the inner coroutine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepKind {
+    /// `send` (and `__next__`): the coroutine runs to its next wait.
+    Send,
+    /// `throw` or `close`: the coroutine raises at its wait, or at its start
+    /// when it has not run.
+    ThrowOrClose,
+}
+
 thread_local! {
     /// The holder of the innermost [`HeldCoroutine`] step that this thread
     /// runs now. A step can start another one: a task factory that starts a
@@ -223,16 +239,22 @@ struct HeldCoroutine {
 impl HeldCoroutine {
     /// One step of the inner coroutine, held for the occupant. After the step,
     /// also when it raises, the loop is held by the step around it, if any.
-    fn hold_step<'py, F>(&self, run: F) -> PyResult<Bound<'py, PyAny>>
+    fn hold_step<'py, F>(&self, step: StepKind, run: F) -> PyResult<Bound<'py, PyAny>>
     where
         F: FnOnce() -> PyResult<Bound<'py, PyAny>>,
     {
-        // The first step is the begin of the body.
+        // The first step ends the wait of the body for its host. A first send
+        // begins the body; a first throw or close (a task cancelled before its
+        // first step) runs no line of it.
         let host_wait = self
             .host_wait
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
+        match (host_wait.is_some(), step) {
+            (true, StepKind::Send) => note_a_body_began(),
+            (true, StepKind::ThrowOrClose) | (false, _) => {}
+        }
         drop(host_wait);
         let around = HOLDER_OF_THE_STEP.replace(Some(self.holder));
         self.holder.hold(&self.host_loop);
@@ -253,7 +275,7 @@ impl HeldCoroutine {
         name: &Bound<'py, PyString>,
         arg: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.hold_step(|| {
+        self.hold_step(StepKind::Send, || {
             // The receiver and the argument on the stack: no tuple and no bound method.
             let arguments = [self.coroutine.as_ptr(), arg.as_ptr()];
             // SAFETY: the thread holds the GIL (`py`), and each pointer is a strong
@@ -289,7 +311,7 @@ impl HeldCoroutine {
         py: Python<'py>,
         arguments: Bound<'py, PyTuple>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.hold_step(|| {
+        self.hold_step(StepKind::ThrowOrClose, || {
             self.coroutine
                 .bind(py)
                 .call_method1(pyo3::intern!(py, "throw"), arguments)
@@ -297,7 +319,7 @@ impl HeldCoroutine {
     }
 
     fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.hold_step(|| {
+        self.hold_step(StepKind::ThrowOrClose, || {
             let arguments = [self.coroutine.as_ptr()];
             // SAFETY: the thread holds the GIL (`py`), and each pointer is a strong
             // reference that lives for the whole call: `self.coroutine` is held by this
