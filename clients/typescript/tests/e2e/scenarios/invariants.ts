@@ -84,12 +84,6 @@ function idRuntimeKind(id: { toText(): string }): string {
     return kind;
   }
 
-  const workerNumber = (id as { readonly _workerNumber?: unknown })._workerNumber;
-
-  if (typeof workerNumber === "number") {
-    return `WORKER_ID:${String(workerNumber)}`;
-  }
-
   const text = id.toText();
 
   return `TEXT_ID:${text.split("_")[0] ?? ""}`;

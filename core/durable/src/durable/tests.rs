@@ -838,6 +838,28 @@ fn replay_cursor_classifies_all_divergences_and_bounds() {
     );
 }
 
+#[test]
+fn the_digest_of_a_recorded_input_and_of_a_sleep_is_its_stored_value() {
+    // The values are computed outside this crate, from the form that the functions document. A replay compares them with the
+    // digests of the run, so they must not change.
+    let input = compute_durable_input_digest(
+        DurableStepKind::QueuedTask,
+        "orders.charge",
+        b"{\"order\":7}",
+    );
+    assert_eq!(input.to_string(), "75cbccdb-6900-41ed-6bea-5c0a504417a3");
+    let minute = GraphTimerTarget::after_duration(Duration::from_secs(60));
+    assert_eq!(
+        compute_sleep_input_digest(&minute).to_string(),
+        "669e9793-c5a0-d35e-4869-91fcf7504921"
+    );
+    let time = chrono::DateTime::<Utc>::from_timestamp_millis(1_796_688_123_456).expect("a time");
+    assert_eq!(
+        compute_sleep_input_digest(&GraphTimerTarget::Until(time)).to_string(),
+        "e5eb1e87-9f46-115c-166a-9abcb058e19f"
+    );
+}
+
 /// Replaying 1,000 recorded steps shares each `Arc<RecordedStepRow>` without
 /// cloning or boxing step rows, and borrows `DurableReplayOp` names and slices.
 #[test]

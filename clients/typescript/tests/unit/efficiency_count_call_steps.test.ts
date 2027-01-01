@@ -156,10 +156,11 @@ describe("Exact counts of the work for each call, step, attempt, continuation an
       0,
       `expected 0 eager ID N-API calls when body ignores attempt.run/worker, observed ${workerIdNapiCalls + taskIdNapiCalls} (worker=${workerIdNapiCalls}, task=${taskIdNapiCalls})`,
     );
+    // The attempt makes its own member `app`, which builds the app at the first read. An app has 7 such calls of its own.
     assert.equal(
       definePropertyCalls,
-      0,
-      `expected 0 eager PerennialApp Object.defineProperty calls when body ignores attempt.app, observed ${definePropertyCalls}`,
+      1,
+      `expected 1 Object.defineProperty call, for the member attempt.app, when the body ignores it, observed ${definePropertyCalls}`,
     );
   });
 
