@@ -6,8 +6,20 @@
 //! recorded in `perennial_retention_clock_gaps` and does not count: a record can live longer, and never shorter. The
 //! function `perennial_retention_cutoff` of the schema computes each cutoff from these rows.
 //!
-//! A clock that steps back lowers no value here: `seen_at` stays, and the recorded gaps stay until they lie before the
-//! cutoff of the longest period.
+//! `seen_at` is the time of the last pass and follows the clock back too. A record that is written while the clock is
+//! back would age by the whole step when the clock goes ahead again, if the pass compared with an earlier, higher time.
+//! So a clock that goes back and ahead records a gap for each step ahead.
+//!
+//! Why no record goes early: of all steps ahead after the end of a record, take the last moment at which the clock showed
+//! the cutoff or an earlier time. Every step ahead after it ended above the cutoff, so its gap is subtracted. The time
+//! from that moment to now, without the gaps, is the whole period at least, and the record is as old or older.
+//!
+//! Two cases are outside that reason, because no pass sees them:
+//!
+//! - A step ahead of at most [`RETENTION_CLOCK_TRUSTED_SECS`] is no gap. A record can go early by its length.
+//! - A clock that goes back and ahead again between two passes shows the passes no step. A run that ends in between
+//!   has the end time of the clock that was back, or of its begin when that is later. It can go early by the length of
+//!   the step, or by its running time when that is shorter.
 
 #![deny(
     clippy::too_many_lines,
@@ -31,24 +43,24 @@ use perennial_core_model::core::defaults::RETENTION_CLOCK_TRUSTED_SECS;
 ///
 /// `$1`: the longest time that counts, in seconds; `$2`: the time that the feed keeps a leaf, in seconds. The gaps before
 /// the cutoff of the longest period are deleted; the snapshot of the statement does not have the gap that it records, and
-/// the cutoff then goes to `$1` after the last pass at most, which is before that gap.
+/// the cutoff then goes to `$1` after the last pass at most, which is before that gap. Two gaps that end at the same time of
+/// a clock that went back add up in one row.
 static COUNT_TIME_OF_RETENTION: TypedStatement = TypedStatement::new(
     "retention_count_time",
     "WITH clock AS ( \
-         INSERT INTO perennial.perennial_retention_clock AS c (seen_at, stepped_back_at, trusted_for, last_gap) \
-         VALUES (perennial.perennial_now(), NULL, make_interval(secs => $1::double precision), interval '0') \
+         INSERT INTO perennial.perennial_retention_clock AS c (seen_at, trusted_for, last_gap) \
+         VALUES (perennial.perennial_now(), make_interval(secs => $1::double precision), interval '0') \
          ON CONFLICT ((true)) DO UPDATE \
-         SET last_gap = make_interval(secs => greatest( \
-                 extract(epoch FROM perennial.perennial_now() - c.seen_at), 0)::double precision), \
-             stepped_back_at = CASE WHEN perennial.perennial_now() >= c.seen_at - excluded.trusted_for THEN NULL \
-                                    ELSE coalesce(c.stepped_back_at, perennial.perennial_now()) END, \
-             seen_at = greatest(c.seen_at, perennial.perennial_now()), \
+         SET last_gap = make_interval( \
+                 secs => extract(epoch FROM perennial.perennial_now() - c.seen_at)::double precision), \
+             seen_at = perennial.perennial_now(), \
              trusted_for = excluded.trusted_for \
-         RETURNING seen_at, stepped_back_at, trusted_for, last_gap \
+         RETURNING seen_at, trusted_for, last_gap, \
+                   CASE WHEN last_gap > trusted_for THEN last_gap ELSE interval '0' END AS new_gap \
      ), recorded AS ( \
          INSERT INTO perennial.perennial_retention_clock_gaps (ended_at, length) \
-         SELECT seen_at, last_gap FROM clock WHERE last_gap > trusted_for \
-         RETURNING length \
+         SELECT seen_at, new_gap FROM clock WHERE new_gap > interval '0' \
+         ON CONFLICT (ended_at) DO UPDATE SET length = perennial_retention_clock_gaps.length + excluded.length \
      ), settled AS ( \
          DELETE FROM perennial.perennial_retention_clock_gaps \
          WHERE ended_at <= (SELECT perennial.perennial_retention_cutoff(greatest( \
@@ -58,11 +70,11 @@ static COUNT_TIME_OF_RETENTION: TypedStatement = TypedStatement::new(
              (SELECT max(max_lag) FROM perennial.perennial_feed_readers)))) \
          RETURNING length \
      ) \
-     SELECT coalesce((SELECT extract(epoch FROM length) FROM recorded), 0)::double precision AS new_gap_secs, \
-            CASE WHEN clock.stepped_back_at = perennial.perennial_now() \
-                 THEN extract(epoch FROM clock.seen_at - perennial.perennial_now()) ELSE 0 END::double precision AS back_secs, \
+     SELECT extract(epoch FROM clock.new_gap)::double precision AS new_gap_secs, \
+            CASE WHEN clock.last_gap < -clock.trusted_for \
+                 THEN extract(epoch FROM -clock.last_gap) ELSE 0 END::double precision AS back_secs, \
             ((SELECT coalesce(sum(extract(epoch FROM length)), 0) FROM perennial.perennial_retention_clock_gaps) \
-             + (SELECT coalesce(sum(extract(epoch FROM length)), 0) FROM recorded) \
+             + extract(epoch FROM clock.new_gap) \
              - (SELECT coalesce(sum(extract(epoch FROM length)), 0) FROM settled))::double precision AS not_counted_secs \
      FROM clock",
     &[ParameterType::Float8, ParameterType::Float8],
@@ -78,8 +90,7 @@ pub struct RetentionClock {
 /// Writes the clock of retention: how much time passed since the last pass, and a gap when that is more than counts as
 /// time. The next cutoffs of the server follow from it. `feed_keep` is the time that the feed keeps a leaf.
 ///
-/// Effects: one statement in its own transaction, and one warning for each new gap and for each step back that this pass is
-/// the first to see.
+/// Effects: one statement in its own transaction, and one warning for a new gap or for a step back.
 ///
 /// Errors: the statement failed ([`HistoryError::Statement`]); nothing was written. The caller drops and purges nothing
 /// then: the old clock allows less than the new one, and a later pass writes it.
@@ -107,7 +118,7 @@ pub async fn count_time_of_retention(
     })
 }
 
-/// One warning for a new gap, and one for a step back that no pass saw before. 0 seconds: there is none.
+/// One warning for a new gap, and one for a step back. 0 seconds: there is none.
 fn warn_of_a_step(new_gap_secs: f64, back_secs: f64) {
     if new_gap_secs > 0.0 {
         tracing::warn!(
@@ -121,8 +132,8 @@ fn warn_of_a_step(new_gap_secs: f64, back_secs: f64) {
         tracing::warn!(
             direction = "back",
             seconds = back_secs,
-            "the clock of the database server stepped back: it is {back_secs:.0} s behind the latest time that a purge \
-             or drop pass saw. No record goes earlier because of it"
+            "the clock of the database server stepped back: it is {back_secs:.0} s behind the last purge or drop pass. \
+             No record goes earlier because of it"
         );
     }
 }

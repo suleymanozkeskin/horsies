@@ -14,7 +14,7 @@ Perennial is a task queue and a workflow engine on PostgreSQL. It has three part
 A task runs in one of three execution modes: an async seat, a thread seat, or an isolated child process.
 Graphs and durable functions call each other in both directions.
 
-All names import from the top level (`from perennial import ...`), except the names of the outcome sets (`SendOutcome`, `StepOutcome`, `NodeOutcome`), which are in `perennial.sets`. Importing starts no thread and no connection.
+All names import from the top level (`from perennial import ...`), except the names of the outcome sets (`SendOutcome`, `StepOutcome`, `NodeOutcome`), which are in `perennial.sets`. Importing starts no thread and no connection. The package to install is `perennial-engine` (Python 3.13 or later), and its module is `perennial`.
 
 | File | Open it for |
 |---|---|
@@ -25,7 +25,7 @@ All names import from the top level (`from perennial import ...`), except the na
 
 ## The model in six rules
 
-1. Every call gives its outcome as a value. A call never raises. Only a defect of the program raises `PerennialDefect`. More than 65,536 calls in flight on one event loop are a defect: bound the concurrency, or use `send_batch`.
+1. Every call gives its outcome as a value. A call never raises. Only a defect of the program raises `PerennialDefect`. The async call past 65,536 in flight on one event loop is refused with the transient code `CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED`, and nothing was sent: bound the concurrency, or use `send_batch`.
    Do not wrap Perennial calls in `try`. Match the outcome.
 2. A write has three facts: it happened (`Sent`, `Started`, `Signaled`, `Rerun`), it did not happen (`NotSent`, ...: nothing was written and nothing will be),
    or it may have happened (`MaybeSent`, ...: the reply was lost). A `Maybe...` is repaired, never repeated blind.

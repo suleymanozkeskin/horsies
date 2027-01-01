@@ -26,6 +26,7 @@ use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::wire::scalars::latest_readable_time;
 
 /// The signal that the durable function declares.
 const APPROVAL: &str = "approval";
@@ -169,6 +170,56 @@ async fn a_wire_start_with_no_deadline_has_none_where_its_version_declares_one()
     assert_eq!(stored[1], None, "no_deadline has none");
     assert!(stored[2].is_some(), "a named deadline is stored");
     assert_ne!(stored[0], stored[2]);
+}
+
+/// The due time or the deadline of a start is later than each client can read. The one statement
+/// of a start looks at it first and writes nothing, and the transaction refuses it. So the first
+/// start of a client and a later one hear the same.
+#[tokio::test]
+async fn a_start_with_a_time_that_not_every_client_reads_hears_what_the_transaction_says() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let input = b"{}";
+    let latest = latest_readable_time();
+    let (due, length) = (
+        latest - chrono::Duration::minutes(1),
+        chrono::Duration::minutes(10),
+    );
+    let too_late = format!("is later than {latest}, the latest time that every client reads");
+    let delay = chrono::Duration::days(240 * 365).num_microseconds();
+    let cases = [
+        (
+            json!({ "due": { "kind": "after", "delay": delay } }),
+            "delay",
+            too_late.clone(),
+        ),
+        (
+            json!({
+                "due": { "kind": "at", "at": due.timestamp_micros() },
+                "deadline": { "kind": "after_due", "after": length.num_microseconds() },
+            }),
+            "deadline",
+            format!("item 0 deadline {} {too_late}", due + length),
+        ),
+    ];
+    let start = |item| call(&client, "start_workflow", start_args(GRAPH, item), input);
+    for which in ["the first start", "a later start"] {
+        for (members, field, said) in &cases {
+            let item = with_members(workflow_item(whole(input)), members);
+            let record = refused(start(item).await);
+            let named = ("InvalidCall", "DUE_TIME_OVER_MAXIMUM", *field);
+            let (class, code, of_field) = class_code_field(&record);
+            assert_eq!(
+                (class.as_str(), code.as_str(), of_field.as_str()),
+                named,
+                "{which}"
+            );
+            let detail = record["detail"].as_str().expect("a detail");
+            assert!(detail.ends_with(said), "{which}: {detail}");
+        }
+        let _started = answered(start(workflow_item(whole(input))).await);
+    }
+    h.teardown().await;
 }
 
 #[tokio::test]

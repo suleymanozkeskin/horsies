@@ -11,6 +11,7 @@ use BuiltInCode
 use CancelCause
 use ChildProcessExitKind
 use DeadlineCause
+use DeployCausePasses
 use DeployCode
 use ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH
 use ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD

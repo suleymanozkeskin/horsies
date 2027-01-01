@@ -84,12 +84,6 @@ function idRuntimeKind(id: { toText(): string }): string {
     return kind;
   }
 
-  const workerNumber = (id as { readonly _workerNumber?: unknown })._workerNumber;
-
-  if (typeof workerNumber === "number") {
-    return `WORKER_ID:${String(workerNumber)}`;
-  }
-
   const text = id.toText();
 
   return `TEXT_ID:${text.split("_")[0] ?? ""}`;
@@ -488,6 +482,7 @@ export async function checkTokensGrow(
 export const LOSS_ATTEMPT_CODES: ReadonlySet<H.BuiltInCode | H.DeadlineCause> = new Set<H.BuiltInCode | H.DeadlineCause>([
   "ATTEMPT_LOST_WITH_WORKER",
   "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
+  "ATTEMPT_PASSED_CHILD_MEMORY_LIMIT",
   "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",
   "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED",
   "ATTEMPT_LOST_AT_WORKER_SHUTDOWN",
@@ -506,6 +501,7 @@ export const WORKER_LIVED_ON_CODES: ReadonlySet<H.BuiltInCode | H.DeadlineCause>
   H.BuiltInCode | H.DeadlineCause
 >([
   "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
+  "ATTEMPT_PASSED_CHILD_MEMORY_LIMIT",
   "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",
   "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED",
   "ATTEMPT_LOST_SEAT_DEFECT",
@@ -1288,6 +1284,8 @@ export function attemptCodeForWakeUp(code: H.WakeUpEndCode): H.BuiltInCode | und
       return "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS";
     case "CRASHED_ALONE_IN_FRESH_CHILD_PROCESS":
       return "ATTEMPT_CRASHED_ITS_CHILD_PROCESS";
+    case "MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS":
+      return "ATTEMPT_PASSED_CHILD_MEMORY_LIMIT";
     case "KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP":
       return "NEIGHBOUR_BLOCKED_LOOP";
     case "BLOCKED_SHARED_EVENT_LOOP":

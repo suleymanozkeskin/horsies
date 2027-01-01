@@ -43,7 +43,8 @@ function taskNamed(name: string, options: Record<string, unknown> = {}): ReturnT
   } as Parameters<typeof defineTask>[0]);
 }
 
-function durableNamed(name: string, options: Record<string, unknown> = {}): ReturnType<typeof defineDurableFunction> {
+/** The options may be wrong on purpose; the deadline has its type, so that a form that a definition refuses does not pass. */
+function durableNamed(name: string, options: Record<string, unknown> & { readonly deadline?: RunDeadline } = {}): ReturnType<typeof defineDurableFunction> {
   return defineDurableFunction({
     name,
     version: 1,
@@ -87,7 +88,7 @@ export function oneCauseCases(): readonly OneCauseCase[] {
   return [
     {
       label: "a negative run deadline",
-      definitions: program([], [durableNamed("occ_live_deadline", { deadline: Duration.seconds(-1) })]),
+      definitions: program([], [durableNamed("occ_live_deadline", { deadline: RunDeadline.after(Duration.seconds(-1)) })]),
       code: "DURATION_NOT_ABOVE_ZERO",
       subject: "workflow occ_live_deadline version 1",
     },

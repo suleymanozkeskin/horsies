@@ -9,9 +9,9 @@
 //!   process of the main thread.
 //! - Every operation runs on the core's process runtime.
 //! - Every `unsafe` block states why it is sound in a `// SAFETY:` note; the
-//!   lint `clippy::undocumented_unsafe_blocks` refuses one without it.
+//!   lint `clippy::undocumented_unsafe_blocks` of the workspace (`Cargo.toml`
+//!   at the root) refuses one without it.
 
-#![deny(clippy::undocumented_unsafe_blocks)]
 #![cfg_attr(not(test), deny(clippy::large_futures))]
 // The futures of `serve` nest deeply: the trait solver needs the same limit as the core to prove `Send` for them.
 #![recursion_limit = "256"]
@@ -38,6 +38,8 @@ mod child;
 mod client;
 mod declared_number;
 mod durable_context;
+#[cfg(all(test, not(target_env = "musl")))]
+mod efficiency_alloc;
 mod logging;
 mod parse_config;
 mod parse_definitions;
@@ -55,3 +57,8 @@ mod wire;
 #[cfg(target_env = "musl")]
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// Thread-local counting allocator for unit test allocation counts.
+#[cfg(all(test, not(target_env = "musl")))]
+#[global_allocator]
+static TEST_ALLOCATOR: efficiency_alloc::CountingAllocator = efficiency_alloc::CountingAllocator;

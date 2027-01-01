@@ -880,6 +880,20 @@ mod tests {
     }
 
     #[test]
+    fn the_digest_of_plain_bytes_and_of_task_options_is_its_stored_value() {
+        // The value is computed outside this crate, from the form that the function documents. A stored digest must not change.
+        assert_eq!(
+            digest_plain_bytes(b"perennial.task_options", &[b"{}", b"a second part"]).to_string(),
+            "10ac3814-9d55-00f5-66e2-5a1638d15863"
+        );
+        let options = crate::core::declarations::TaskOptionsSpec::from_encoded(b"{}".to_vec());
+        assert_eq!(
+            options.digest.to_string(),
+            "44136fa3-55b3-678a-1146-ad16f7e8649e"
+        );
+    }
+
+    #[test]
     fn codec_root_text_forms_are_distinct_across_all_four_kinds() {
         let id = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001);
         let task = CodecRoot::task_run(id);

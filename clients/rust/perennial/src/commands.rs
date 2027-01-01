@@ -246,6 +246,11 @@ fn runs_alone_cause_of(cause: CoreRunsAloneCause) -> RunsAloneCause {
         CoreRunsAloneCause::Stuck { task_run } => RunsAloneCause::Stuck {
             run_id: run_of(task_run),
         },
+        CoreRunsAloneCause::PassedMemoryLimitAlone { task_run } => {
+            RunsAloneCause::PassedMemoryLimitAlone {
+                run_id: run_of(task_run),
+            }
+        }
         CoreRunsAloneCause::SetByOperator { reason } => RunsAloneCause::SetByOperator { reason },
     }
 }

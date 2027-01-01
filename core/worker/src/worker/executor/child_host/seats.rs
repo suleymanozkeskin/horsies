@@ -20,10 +20,10 @@
 //!   that holds a runtime thread for 5 s in one poll is reported with
 //!   `loop_blocked` and its run as the culprit, and the parent kills the
 //!   child. The encode of a result that a body
-//!   returned, and the envelope of that result, are not held polls: they run
-//!   under `block_in_place` (`in_end_path`) and no runtime worker waits for
-//!   them. A host loop that has not turned for 5 s is reported the same
-//!   way (`event_loop`).
+//!   returned, and the envelope of that result, are not held polls. A long
+//!   one runs under `block_in_place` (`in_end_path`), and no runtime worker
+//!   waits for it. A host loop that has not turned for 5 s is reported the
+//!   same way (`event_loop`).
 //! - Shared thread: up to `seats` blocking bodies at once, each on a seat
 //!   thread. A thread cannot be stopped: at the deadline `deadline_fired` is
 //!   sent, the run's cancel state reads the deadline, and the body runs on;
@@ -113,8 +113,8 @@ use super::host_seat::tell_the_worker;
 use super::panic::{catch_body_panic, CatchPanic, PanicRecord};
 use super::rss::read_rss;
 use super::run::{
-    async_body_in, checked_stop_return, error_envelope, kind_mismatch_end, prepare, refusal_end,
-    result_end, run_blocking_body, HostContext, Prepared, RunFacts, RunLog,
+    async_body_in, checked_stop_return, end_work_of, error_envelope, kind_mismatch_end, prepare,
+    refusal_end, result_end, run_blocking_body, HostContext, Prepared, RunFacts, RunLog,
 };
 use super::run_work::{
     in_end_path, left_report, millis_since, stuck_report, Alive, CancelCause, Fire, PollsNow,
@@ -124,12 +124,13 @@ use super::shared_wake_ups::{SeatStart, SeatWakeUpHosts, SharedSeatKind};
 use super::wake_up_seat::{serve_isolated_wake_up, WakeUpServed};
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
-    AttemptOccupant, BodyEnd, BodyReturnedFrame, CancelGraceMicros, CancelRunCause, CancelTarget,
-    CancelledBody, CancelledLoop, ChildFrame, DeadlineMovedFrame, FailureDetail, IsolatedWork,
-    LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame, LeftoverStuckFrame,
-    LoopBlockedFrame, LoopCulprit, NoLeftWork, ParentFrame, ResultFrame, RunCancelledFrame, RunEnd,
-    RunFrame, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, SharedRunFrame, SharedWork,
-    StoredOptionsRefusal, TaskInputText, TaskTimeoutMicros, TimeLeftMicros, LOOP_BLOCK_LIMIT,
+    body_in_process, note_a_body_began, AttemptOccupant, BodyEnd, BodyInProcess, BodyReturnedFrame,
+    CancelGraceMicros, CancelRunCause, CancelTarget, CancelledBody, CancelledLoop, ChildFrame,
+    DeadlineMovedFrame, FailureDetail, IsolatedWork, LeftWorkEnd, LeftWorkEndedFrame,
+    LeftWorkStuckFrame, LeftoverCancelFrame, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit,
+    NoLeftWork, ParentFrame, ResultFrame, RunCancelledFrame, RunEnd, RunFrame, RunRef,
+    RunStuckFrame, SeatEnd, SharedResultFrame, SharedRunFrame, SharedWork, StoredOptionsRefusal,
+    TaskInputText, TaskTimeoutMicros, TimeLeftMicros, LOOP_BLOCK_LIMIT,
 };
 use perennial_core_durable::host::running_body::body_time::{BodyTimeLimit, LimitStep};
 use perennial_core_durable::host::running_body::end_path::{BlockingLatch, EndPathEntry};
@@ -141,9 +142,10 @@ use perennial_core_durable::host::running_body::wake_up_host::{
     BodyFuture, SeatJob, SeatThreads, TimedBodies, WakeUpControlSignal, WakeUpEnginePanic,
 };
 use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
+use perennial_core_model::catalog::BuiltInCode;
 use perennial_core_model::core::length::micros_of_millis;
 use perennial_core_model::core::reported_work::{BlockedWhere, DispatchNumber};
-use perennial_core_model::core::task::error::{OperationalCode, TaskError};
+use perennial_core_model::core::task::error::{ClientEnd, TaskError};
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::task::fn_trait::{
     AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, TaskModule,
@@ -190,26 +192,37 @@ pub(super) enum ServeEnd {
 pub(super) enum TaskServeEnd {
     /// The stop frame came with no task in flight.
     Stopped,
-    /// A frame that does not fit the child kind or its state.
-    BadParentFrame,
+    /// A frame that does not fit the child kind or its state. With it: whether a
+    /// body of a run began in the child before the frame.
+    BadParentFrame(BodyInProcess),
     /// The control thread ended.
     ParentGone,
     /// The core of the child stopped ([`CoreStopCause::HostCore`]): a run
     /// met the stopped host core; or the seat of a run panicked outside its body
     /// ([`CoreStopCause::TaskSeat`]). The frames queued before are written (or
-    /// the flush reached its bound), and the cause is logged.
-    CoreStopped,
+    /// the flush reached its bound), and the cause is logged. With it: whether a
+    /// body of a run began in the child before.
+    CoreStopped(BodyInProcess),
     /// The workflow engine of a wake-up panicked outside its body
     /// ([`CoreStopCause::WakeUpEngine`]); the frames queued before are
-    /// written (or the flush reached its bound), and the panic is logged.
-    EnginePanicked,
+    /// written (or the flush reached its bound), and the panic is logged. With
+    /// it: whether a body of a run began in the child before.
+    EnginePanicked(BodyInProcess),
 }
 
-/// The end of the serve loop of a child that ends itself for `cause`. Pure.
-fn serve_end_of(cause: &CoreStopCause) -> TaskServeEnd {
+/// The end of the serve loop at a frame that does not fit. The fact of its payload is
+/// read here, with the frame: the bodies on the other seats go on until the process
+/// ends, and one of them can begin in that time.
+fn end_at_a_bad_frame() -> TaskServeEnd {
+    TaskServeEnd::BadParentFrame(body_in_process())
+}
+
+/// The end of the serve loop of a child that ends itself for `cause`, when
+/// `body` says whether a body of a run began in it before. Pure.
+pub(super) fn serve_end_of(cause: &CoreStopCause, body: BodyInProcess) -> TaskServeEnd {
     match cause {
-        CoreStopCause::HostCore(_) | CoreStopCause::TaskSeat(_) => TaskServeEnd::CoreStopped,
-        CoreStopCause::WakeUpEngine(_) => TaskServeEnd::EnginePanicked,
+        CoreStopCause::HostCore(_) | CoreStopCause::TaskSeat(_) => TaskServeEnd::CoreStopped(body),
+        CoreStopCause::WakeUpEngine(_) => TaskServeEnd::EnginePanicked(body),
     }
 }
 
@@ -285,8 +298,8 @@ pub(super) async fn serve_isolated(
                     AfterIsolatedRun::Held(frame) => held = Some(*frame),
                     AfterIsolatedRun::ParentGone => return TaskServeEnd::ParentGone,
                     AfterIsolatedRun::CoreStopped(end) => {
-                        end_after_core_stop(&context.writer, &CoreStopCause::HostCore(end)).await;
-                        return TaskServeEnd::CoreStopped;
+                        let cause = CoreStopCause::HostCore(end);
+                        return end_after_core_stop(&context.writer, &cause).await;
                     }
                 }
             }
@@ -295,11 +308,10 @@ pub(super) async fn serve_isolated(
                     WakeUpServed::ReadOn => {}
                     WakeUpServed::Held(frame) => held = Some(*frame),
                     WakeUpServed::ParentGone => return TaskServeEnd::ParentGone,
-                    WakeUpServed::NoDatabase => return TaskServeEnd::BadParentFrame,
+                    WakeUpServed::NoDatabase => return end_at_a_bad_frame(),
                     WakeUpServed::EnginePanicked(panic) => {
                         let cause = CoreStopCause::WakeUpEngine(panic);
-                        end_after_core_stop(&context.writer, &cause).await;
-                        return serve_end_of(&cause);
+                        return end_after_core_stop(&context.writer, &cause).await;
                     }
                 }
             }
@@ -347,7 +359,7 @@ pub(super) async fn serve_isolated(
                 | ParentFrame::Events(_)
                 | ParentFrame::AttemptReply(_)
                 | ParentFrame::WorkerEndedSpan(_),
-            ) => return TaskServeEnd::BadParentFrame,
+            ) => return end_at_a_bad_frame(),
         }
     }
 }
@@ -678,7 +690,7 @@ pub(super) async fn isolated_body(
                 run_on_host_seat(&on, task.as_ref(), &signal, tell, || {
                     run_blocking_body(
                         &task,
-                        &input,
+                        input,
                         &name,
                         metadata.module,
                         &span,
@@ -692,12 +704,13 @@ pub(super) async fn isolated_body(
             });
             match reports.until(thread).await {
                 Ok(result) => result,
-                Err(error) => RawTaskResult::Err(TaskError::built_in(
-                    OperationalCode::UnhandledException,
+                Err(error) => end_of_a_lost_body_task(
+                    &error,
+                    BodyTaskKind::BlockingThread,
                     format!(
                         "the thread of blocking task '{task_name}' ended with no result: {error}"
                     ),
-                )),
+                ),
             }
         }
     };
@@ -878,10 +891,10 @@ pub(super) fn take_seat(in_flight: &AtomicUsize, seats: usize) -> bool {
 /// The stop frame is valid only with no run in flight. A seat frees its run
 /// before the end of the run is queued ([`end_seat_run`]), so a stop that the
 /// parent sends after it read the last end finds no run in flight.
-fn stop_end(in_flight: &AtomicUsize) -> TaskServeEnd {
+pub(super) fn stop_end(in_flight: &AtomicUsize) -> TaskServeEnd {
     match in_flight.load(Ordering::Acquire) {
         0 => TaskServeEnd::Stopped,
-        _ => TaskServeEnd::BadParentFrame,
+        _ => end_at_a_bad_frame(),
     }
 }
 
@@ -962,12 +975,6 @@ async fn first_core_stop(seen: &mut watch::Receiver<CoreStopNotice>) -> CoreStop
             .await
             .expect("the serve loop holds the sender of the core stop notice while it waits");
     }
-}
-
-/// End the serve of a shared child whose core stopped for `end`.
-async fn end_shared_child(context: &HostContext, end: &CoreStopCause) -> TaskServeEnd {
-    end_after_core_stop(&context.writer, end).await;
-    serve_end_of(end)
 }
 
 /// The next step of the serve loop of a shared child: a parent frame, or
@@ -1130,7 +1137,9 @@ pub(super) async fn serve_shared_async(
     loop {
         let next = match shared_next(frames, &mut seen).await {
             SharedNext::Frame(frame) => frame.map(|boxed| *boxed),
-            SharedNext::CoreStopped(end) => return end_shared_child(&context, &end).await,
+            SharedNext::CoreStopped(cause) => {
+                return end_after_core_stop(&context.writer, &cause).await;
+            }
         };
         let run = match next {
             None => return TaskServeEnd::ParentGone,
@@ -1153,7 +1162,7 @@ pub(super) async fn serve_shared_async(
                 dispatch, wake_up, ..
             }) => match wake_ups.start(&context, &in_flight, seats, dispatch, wake_up) {
                 SeatStart::Started => continue,
-                SeatStart::Refused => return TaskServeEnd::BadParentFrame,
+                SeatStart::Refused => return end_at_a_bad_frame(),
             },
             Some(ParentFrame::WakeUpLingerWake {
                 workflow_run_id,
@@ -1201,7 +1210,7 @@ pub(super) async fn serve_shared_async(
                 | ParentFrame::Events(_)
                 | ParentFrame::AttemptReply(_)
                 | ParentFrame::WorkerEndedSpan(_),
-            ) => return TaskServeEnd::BadParentFrame,
+            ) => return end_at_a_bad_frame(),
         };
         let work = match run.work.clone() {
             SharedWork::AsyncTask {
@@ -1212,10 +1221,10 @@ pub(super) async fn serve_shared_async(
                 grace: cancel_grace_micros,
             },
             SharedWork::Refusal(refusal) => AsyncSeatWork::Refusal(refusal),
-            SharedWork::ThreadTask { .. } => return TaskServeEnd::BadParentFrame,
+            SharedWork::ThreadTask { .. } => return end_at_a_bad_frame(),
         };
         if !take_seat(&in_flight, seats) {
-            return TaskServeEnd::BadParentFrame;
+            return end_at_a_bad_frame();
         }
         // The signal exists before the start write, so a cancel that comes
         // before the body starts reaches the run.
@@ -1364,7 +1373,7 @@ pub(super) async fn async_seat_run(
 /// What the async body of task `task_name` (defined in `module`) ended
 /// with. Its panic is caught in its poll (`CatchPanic`) and is
 /// `UNHANDLED_EXCEPTION` with its record. A join error means the body ended
-/// with no result (the runtime shut down): `UNHANDLED_EXCEPTION`.
+/// with no result ([`end_of_a_lost_body_task`]).
 fn joined_result(
     task_name: &str,
     module: TaskModule,
@@ -1373,11 +1382,45 @@ fn joined_result(
     match joined {
         Ok(Ok(result)) => result,
         Ok(Err(record)) => RawTaskResult::Err(super::panic::panic_error(task_name, module, record)),
-        Err(error) => RawTaskResult::Err(TaskError::built_in(
-            OperationalCode::UnhandledException,
+        Err(error) => end_of_a_lost_body_task(
+            &error,
+            BodyTaskKind::AsyncTask,
             format!("the async body of task '{task_name}' ended with no result: {error}"),
-        )),
+        ),
     }
+}
+
+/// How the runtime ran the body of a task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BodyTaskKind {
+    /// A thread of the blocking pool: once it runs, nothing cancels it.
+    BlockingThread,
+    /// A task of the runtime: the end of the runtime cancels it where it waits.
+    AsyncTask,
+}
+
+/// The end of a task whose body task of `kind` ended with `error` and no
+/// result, with `message`. The body's own panic is caught inside the task, so
+/// a panic here is of the seat code around it: a defect of the seat. A cancel
+/// is the end of the runtime as the child process ends: a blocking thread
+/// that is cancelled never began, and an async task may have run in part.
+/// Pure.
+fn end_of_a_lost_body_task(
+    error: &JoinError,
+    kind: BodyTaskKind,
+    message: String,
+) -> RawTaskResult {
+    let end = match (error.is_panic(), kind) {
+        (true, _) => {
+            return RawTaskResult::Err(TaskError::from_built_in_code(
+                BuiltInCode::AttemptLostSeatDefect,
+                message,
+            ))
+        }
+        (false, BodyTaskKind::BlockingThread) => ClientEnd::BeforeBodyStart,
+        (false, BodyTaskKind::AsyncTask) => ClientEnd::ChildProcessEnded,
+    };
+    RawTaskResult::Err(TaskError::of_client_end(end, message))
 }
 
 /// The facts of one run on a seat after its start: its reference, its
@@ -1483,9 +1526,11 @@ async fn async_body(
                         cause: CancelCause::WorkerDraining,
                     } => {
                         open.close(&BodyOutcome::of_result(&result));
-                        // The scan and the copy of the result run off the runtime
-                        // worker: no other run, timer or deadline waits for them.
-                        let end = in_end_path(|| result_end(&facts.task_name, result));
+                        // The scan of a long result runs off the runtime worker: no
+                        // other run, timer or deadline waits for it.
+                        let end = in_end_path(end_work_of(&result), || {
+                            result_end(&facts.task_name, result)
+                        });
                         after_return(context, run_ref, &scope, end, grace, started_at).await
                     }
                     SignalState::Fired {
@@ -2033,7 +2078,9 @@ pub(super) async fn serve_shared_thread(
     loop {
         let next = match shared_next(frames, &mut seen).await {
             SharedNext::Frame(frame) => frame.map(|boxed| *boxed),
-            SharedNext::CoreStopped(end) => return end_shared_child(&context, &end).await,
+            SharedNext::CoreStopped(cause) => {
+                return end_after_core_stop(&context.writer, &cause).await;
+            }
         };
         let run = match next {
             None => return TaskServeEnd::ParentGone,
@@ -2050,7 +2097,7 @@ pub(super) async fn serve_shared_thread(
                 dispatch, wake_up, ..
             }) => match wake_ups.start(&context, &in_flight, seats, dispatch, wake_up) {
                 SeatStart::Started => continue,
-                SeatStart::Refused => return TaskServeEnd::BadParentFrame,
+                SeatStart::Refused => return end_at_a_bad_frame(),
             },
             Some(ParentFrame::WakeUpLingerWake {
                 workflow_run_id,
@@ -2098,17 +2145,17 @@ pub(super) async fn serve_shared_thread(
                 | ParentFrame::Events(_)
                 | ParentFrame::AttemptReply(_)
                 | ParentFrame::WorkerEndedSpan(_),
-            ) => return TaskServeEnd::BadParentFrame,
+            ) => return end_at_a_bad_frame(),
         };
         let work = match run.work.clone() {
             SharedWork::ThreadTask { timeout_micros } => ThreadSeatWork::Task {
                 timeout: timeout_micros,
             },
             SharedWork::Refusal(refusal) => ThreadSeatWork::Refusal(refusal),
-            SharedWork::AsyncTask { .. } => return TaskServeEnd::BadParentFrame,
+            SharedWork::AsyncTask { .. } => return end_at_a_bad_frame(),
         };
         if !take_seat(&in_flight, seats) {
-            return TaskServeEnd::BadParentFrame;
+            return end_at_a_bad_frame();
         }
         let run_ref = run_ref_of(&run);
         let seat_cancel = ThreadSeatCancel::new();
@@ -2703,7 +2750,16 @@ fn begin_on_host_seat<'a>(
         }
     };
     match cancel.gate.begin_body() {
-        BodyStart::Start => Ok(taken),
+        BodyStart::Start => {
+            // The body of the run begins now: a defect from here on can come from its code.
+            match &taken {
+                Some(held) => held.note_the_body_begins(),
+                // No seat is held only after a cancel that came first, which the gate
+                // holds; a body that begins all the same is noted.
+                None => note_a_body_began(),
+            }
+            Ok(taken)
+        }
         BodyStart::CancelledBeforeBody => Err(cancelled_before_body_blocking(context, run_ref)),
     }
 }
@@ -2776,7 +2832,7 @@ fn thread_body(seat: &ThreadSeat, body: ThreadBody<'_>) -> (SeatEnd, PostBodyChe
     )));
     let result = run_blocking_body(
         &task,
-        &input,
+        input,
         &facts.task_name,
         module,
         &open.span(),
@@ -2834,6 +2890,58 @@ fn thread_body(seat: &ThreadSeat, body: ThreadBody<'_>) -> (SeatEnd, PostBodyChe
                 .writer
                 .send_blocking(ChildFrame::CancelFired(run_ref));
             (SeatEnd::Cancelled(CancelledBody::Ran), PostBodyCheck::Skip)
+        }
+    }
+}
+
+#[cfg(test)]
+mod lost_body_task_tests {
+    use super::*;
+
+    /// The join error of a task that the runtime cancelled, and of one that
+    /// panicked.
+    async fn join_errors() -> (JoinError, JoinError) {
+        let pending = tokio::spawn(std::future::pending::<()>());
+        pending.abort();
+        let cancelled = pending.await.expect_err("an aborted task is cancelled");
+        let panicked = tokio::spawn(async { panic!("the seat code broke") })
+            .await
+            .expect_err("a panic ends the task");
+        (cancelled, panicked)
+    }
+
+    /// The code of the end of a task body. Pure.
+    fn code_of(end: &RawTaskResult) -> Option<BuiltInCode> {
+        match end {
+            RawTaskResult::Err(error) => error.error_code.as_built_in_code(),
+            RawTaskResult::Ok(_) | RawTaskResult::OverBound(_) | RawTaskResult::StopRequested => {
+                None
+            }
+        }
+    }
+
+    /// A body task that the runtime cancelled is no exception of the body:
+    /// an async body may have run in part as the child process ended, and a
+    /// blocking thread that is cancelled never began. A panic outside the
+    /// catch of the body is a defect of the seat. Before, each of them ended
+    /// `UNHANDLED_EXCEPTION`.
+    #[tokio::test]
+    async fn a_body_task_that_ends_with_no_result_ends_by_its_cause() {
+        let (cancelled, panicked) = join_errors().await;
+        let end = |error: &JoinError, kind| end_of_a_lost_body_task(error, kind, "why".to_owned());
+        assert_eq!(
+            code_of(&end(&cancelled, BodyTaskKind::AsyncTask)),
+            Some(BuiltInCode::AttemptLostAsChildProcessEnded)
+        );
+        assert_eq!(
+            code_of(&end(&cancelled, BodyTaskKind::BlockingThread)),
+            Some(BuiltInCode::AttemptLostBeforeBodyStart)
+        );
+        for kind in [BodyTaskKind::AsyncTask, BodyTaskKind::BlockingThread] {
+            assert_eq!(
+                code_of(&end(&panicked, kind)),
+                Some(BuiltInCode::AttemptLostSeatDefect)
+            );
         }
     }
 }

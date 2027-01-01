@@ -308,6 +308,88 @@ fn a_thread_run_is_out_of_time_once_its_deadline_is_reported() {
     assert!(!empty.all_out_of_time(SharedChildKind::Thread));
 }
 
+/// The kept count of the runs out of time, for an async and a thread child. It is
+/// the one of a walk over the reports.
+fn out_of_time(runs: &SeatRuns<()>) -> [usize; 2] {
+    [SharedChildKind::Async, SharedChildKind::Thread].map(|kind| {
+        let by_a_walk = runs.iter().filter(|seat| seat.report.out_of_time(kind));
+        let kept = runs.out_of_time(kind);
+        assert_eq!(kept, by_a_walk.count(), "{kind:?}");
+        kept
+    })
+}
+
+/// Each report that puts a run out of time, the end of such a run, and the loss of
+/// the child.
+#[test]
+fn the_count_of_the_runs_out_of_time_follows_each_report_and_end() {
+    let now = Instant::now();
+    let async_runs = (1..=3).map(|dispatch| seat(dispatch, async_work(), now));
+    let thread_runs = (4..=5).map(|dispatch| seat(dispatch, thread_work(), now));
+    let mut runs = runs_with(5, async_runs.chain(thread_runs).collect());
+    let second_cancel = |run| StopReportFrame::SecondCancel(run);
+    let stuck = |run| {
+        StopReportFrame::RunStuck(RunStuckFrame {
+            run,
+            work: stuck_work(),
+        })
+    };
+    assert_eq!(out_of_time(&runs), [0, 0]);
+
+    assert!(runs.note_deadline(run_ref(1)).is_ok());
+    assert_eq!(out_of_time(&runs), [0, 1]);
+    assert!(runs.note_stop_report(&second_cancel(run_ref(1))).is_ok());
+    assert!(runs.note_stop_report(&stuck(run_ref(1))).is_ok());
+    assert_eq!(out_of_time(&runs), [1, 1]);
+
+    let cancelled = run_ref(2);
+    let _sent = runs.note_cancel_sent(cancelled.dispatch, StopCause::OperatorCancel);
+    assert!(runs.note_cancel_fired(cancelled).is_ok());
+    assert!(runs.note_stop_report(&second_cancel(cancelled)).is_ok());
+    assert_eq!(out_of_time(&runs), [1, 1]);
+    assert!(runs.note_stop_report(&stuck(cancelled)).is_ok());
+    assert_eq!(out_of_time(&runs), [2, 1]);
+
+    let leaves_work = run_ref(3);
+    let leftover_cancel = StopReportFrame::LeftoverCancel(LeftoverCancelFrame {
+        run: leaves_work,
+        returned: returned(),
+        started_at: run_start(),
+    });
+    let leftover_stuck = StopReportFrame::LeftoverStuck(LeftoverStuckFrame {
+        run: leaves_work,
+        work: stuck_work(),
+        returned: returned(),
+        started_at: run_start(),
+    });
+    assert!(runs.note_stop_report(&leftover_cancel).is_ok());
+    assert!(runs.note_stop_report(&leftover_stuck).is_ok());
+    assert_eq!(out_of_time(&runs), [3, 1]);
+
+    assert!(runs.note_deadline(run_ref(4)).is_ok());
+    let _sent = runs.note_cancel_sent(run_ref(5).dispatch, StopCause::OperatorCancel);
+    assert!(runs.note_cancel_fired(run_ref(5)).is_ok());
+    assert_eq!(out_of_time(&runs), [3, 2]);
+    assert!(runs.note_deadline(run_ref(5)).is_ok());
+    assert_eq!(out_of_time(&runs), [3, 3]);
+
+    let ended = runs.end_run(SharedResultFrame {
+        run: run_ref(1),
+        end: SeatEnd::TimedOut,
+        started_at: perennial_core_model::events::AttemptStart::Reported {
+            started_at: run_start(),
+        },
+        rss: RssReading::Unreadable,
+        child: ChildAfterFrame::ServesOn,
+    });
+    assert!(ended.is_ok());
+    assert_eq!(out_of_time(&runs), [2, 2]);
+    assert!(!runs.all_out_of_time(SharedChildKind::Async));
+
+    assert_eq!(runs.drain().len(), 4);
+    assert_eq!(out_of_time(&runs), [0, 0]);
+}
+
 #[test]
 fn a_blocked_loop_names_its_holder_also_when_the_run_ended_before_the_report() {
     let now = Instant::now();

@@ -33,7 +33,7 @@ pub fn install_notice_handler(app: &Client) {
 - The handler never blocks the worker: keep it short. For slow work, write the event to your
   own store.
 - `FeedEvent` is the same event union that `app.feed().acknowledge_and_read(..)` returns: task run events, workflow run events,
-  schedule fire refusals, refused held calls and child process incidents. The signals and the step records of a run
+  schedule fire refusals, refused held calls, child process incidents and task placement changes. The signals and the step records of a run
   are workflow run events. The shared
   [Event Handlers](/perennial/workers/event-handlers/) page states the meaning of each event.
 

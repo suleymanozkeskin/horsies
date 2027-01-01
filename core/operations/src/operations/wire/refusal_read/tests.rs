@@ -191,27 +191,41 @@ fn a_record_without_its_detail_is_unreadable() {
     assert!(shape.path.ends_with(".detail"), "{}", shape.path);
 }
 
-/// A caller transaction that is aborted already, written in every client
-/// family, reads back as the refusal that was written, and its cause names
-/// the code of the flat catalog.
+/// A failed caller transaction whose cause is of the class `CallerTransaction`, written
+/// in every client family, reads back as the refusal that was written, and its cause
+/// names the code of the flat catalog.
 #[test]
-fn the_cause_transaction_already_aborted_reads_back_as_written() {
+fn each_cause_of_the_class_caller_transaction_reads_back_as_written() {
     use perennial_core_model::refusal::CallerStatementCause;
-    let kind = RefusalKind::CallerTransactionFailed {
-        cause: CallerStatementCause::TransactionAlreadyAborted,
-    };
-    for family in [
+    let families = [
         ClientFamily::Python,
         ClientFamily::Rust,
         ClientFamily::TypeScript,
+    ];
+    for (cause, code) in [
+        (
+            CallerStatementCause::TransactionAlreadyAborted,
+            "TRANSACTION_ALREADY_ABORTED",
+        ),
+        (
+            CallerStatementCause::SqlstateNotClassified,
+            "SQLSTATE_NOT_CLASSIFIED",
+        ),
+        (
+            CallerStatementCause::CallerDriverFailed,
+            "CALLER_DRIVER_FAILED",
+        ),
     ] {
-        let refusal = Refusal::new(kind.clone(), subject(), RefusalDetail::new("the detail"));
-        let record = refusal_record(&refusal, family);
-        assert_eq!(
-            record["cause"],
-            json!({"class": "CallerTransaction", "code": "TRANSACTION_ALREADY_ABORTED"})
-        );
-        assert_eq!(read_refusal(&record), Ok(refusal), "{family:?}");
+        let kind = RefusalKind::CallerTransactionFailed { cause };
+        for family in families {
+            let refusal = Refusal::new(kind.clone(), subject(), RefusalDetail::new("the detail"));
+            let record = refusal_record(&refusal, family);
+            assert_eq!(
+                record["cause"],
+                json!({"class": "CallerTransaction", "code": code})
+            );
+            assert_eq!(read_refusal(&record), Ok(refusal), "{family:?}");
+        }
     }
 }
 
@@ -242,8 +256,7 @@ fn the_argument_inside_a_cause_has_the_text_of_the_client_family() {
     }
 }
 
-/// A cause of the class `CallerTransaction` with a code that is not
-/// `TRANSACTION_ALREADY_ABORTED` is unreadable.
+/// A cause of the class `CallerTransaction` with a code of another class is unreadable.
 #[test]
 fn a_caller_transaction_cause_with_another_code_is_unreadable() {
     use perennial_core_model::refusal::CallerStatementCause;
@@ -262,9 +275,12 @@ fn a_caller_transaction_cause_with_another_code_is_unreadable() {
 fn an_outcome_unknown_record_carries_the_retry_of_its_keying_and_reads_back() {
     use crate::operations::{CallName, LostCallKeying, LostCallRecord, LostCallText};
     use perennial_core_model::refusal::BoundedRunIds;
-    for (keying, retry) in [
-        (LostCallKeying::Keyed, "SAME_CALL_AGAIN"),
-        (LostCallKeying::Unkeyed, "ONLY_AS_REPEAT"),
+    let lost = WhyUnknown::ReplyLost;
+    let ended = WhyUnknown::WorkEndedWithNoAnswer;
+    for (keying, why, retry) in [
+        (LostCallKeying::Keyed, lost, "SAME_CALL_AGAIN"),
+        (LostCallKeying::Unkeyed, lost, "ONLY_AS_REPEAT"),
+        (LostCallKeying::Unkeyed, ended, "ONLY_AS_REPEAT"),
     ] {
         let lost_call = LostCallRecord::new(
             CallName::Send,
@@ -274,10 +290,7 @@ fn an_outcome_unknown_record_carries_the_retry_of_its_keying_and_reads_back() {
             keying,
         );
         let refusal = Refusal::new(
-            RefusalKind::OutcomeUnknown {
-                lost_call,
-                why: WhyUnknown::ReplyLost,
-            },
+            RefusalKind::OutcomeUnknown { lost_call, why },
             subject(),
             RefusalDetail::new("the detail"),
         );

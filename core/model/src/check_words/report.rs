@@ -276,7 +276,7 @@ pub fn render_live_check_not_run(
     push_problems(&mut lines, static_findings);
     let prefix = match cause {
         NotRunCause::TransientFault => "transient error",
-        NotRunCause::DeployRefusal => "deploy error",
+        NotRunCause::DeployRefusal(_) => "deploy error",
     };
     lines.push(CheckReportLine::stderr(format!(
         "{prefix} ({code}): {detail}"
@@ -290,6 +290,7 @@ pub fn render_live_check_not_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::DeployCausePasses;
     use crate::check_words::client_problem::CheckSubject;
     use crate::check_words::defaults::UsedDefault;
     use crate::check_words::problem::{NoSourceCause, SourceLocation};
@@ -512,8 +513,12 @@ mod tests {
         assert_eq!(transient.exit_code, CheckExitCode::Transient);
         assert_eq!(transient.lines.len(), 4);
         assert_eq!(transient.lines[3].text, "transient error (DB): down");
-        let deploy =
-            render_live_check_not_run(&[finding()], NotRunCause::DeployRefusal, "SCH", "missing");
+        let deploy = render_live_check_not_run(
+            &[finding()],
+            NotRunCause::DeployRefusal(DeployCausePasses::AfterAChange),
+            "SCH",
+            "missing",
+        );
         assert_eq!(deploy.exit_code, CheckExitCode::DeploymentProblem);
         assert_eq!(deploy.lines[3].text, "deploy error (SCH): missing");
     }

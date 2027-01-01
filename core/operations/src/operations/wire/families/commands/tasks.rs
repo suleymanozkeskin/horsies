@@ -89,6 +89,7 @@ wire_union_rw!(RunsAloneCause, "code", {
     RunsAloneCause::CrashedAlone { task_run } => "CRASHED_ALONE" { task_run: TaskRunId = *task_run } => RunsAloneCause::CrashedAlone { task_run },
     RunsAloneCause::BlockedEventLoop { task_run } => "BLOCKED_EVENT_LOOP" { task_run: TaskRunId = *task_run } => RunsAloneCause::BlockedEventLoop { task_run },
     RunsAloneCause::Stuck { task_run } => "STUCK" { task_run: TaskRunId = *task_run } => RunsAloneCause::Stuck { task_run },
+    RunsAloneCause::PassedMemoryLimitAlone { task_run } => "PASSED_MEMORY_LIMIT_ALONE" { task_run: TaskRunId = *task_run } => RunsAloneCause::PassedMemoryLimitAlone { task_run },
     RunsAloneCause::SetByOperator { reason } => "SET_BY_OPERATOR" { reason: Text<OPERATOR_REASON_MAXIMUM> = bounded_text(reason) } => RunsAloneCause::SetByOperator { reason: reason.0 },
 });
 

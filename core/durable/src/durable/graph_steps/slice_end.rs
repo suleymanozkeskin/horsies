@@ -271,8 +271,7 @@ async fn output_of_run_in(
     let Some(output_node) = ctx.start.shape.policy.output_step_seq else {
         return Ok(LeafAnswer::Answered(Ok(None)));
     };
-    let needed = BTreeSet::from([output_node]);
-    let read = state.outcomes.read_in(tx, &ctx.start, &needed);
+    let read = state.outcomes.read_value_in(tx, &ctx.start, output_node);
     let LeafAnswer::Answered(()) = read.await? else {
         return Ok(LeafAnswer::LeafGone);
     };
@@ -344,11 +343,12 @@ async fn end_rule_failure_in(
 ) -> Result<LeafAnswer<Vec<u8>>, BrokerError> {
     let shape = ctx.start.shape;
     let failed_step = step_that_failed_the_end_rule(shape, &state.steps.rows);
-    let needed: BTreeSet<i32> = failed_step.into_iter().collect();
-    let read = state.outcomes.read_in(tx, &ctx.start, &needed);
-    let LeafAnswer::Answered(()) = read.await? else {
-        return Ok(LeafAnswer::LeafGone);
-    };
+    if let Some(step_seq) = failed_step {
+        let read = state.outcomes.read_value_in(tx, &ctx.start, step_seq);
+        let LeafAnswer::Answered(()) = read.await? else {
+            return Ok(LeafAnswer::LeafGone);
+        };
+    }
     let error = failed_step.and_then(|step_seq| state.outcomes.of_step(step_seq));
     let (code, message) = match error {
         Some(HeldStepValue::Failed(error)) => (Some(error.code.clone()), error.message.clone()),

@@ -204,9 +204,19 @@ pub struct ExitHandlerRefused;
 /// A panic in it aborts the process.
 ///
 /// Errors: [`ExitHandlerRefused`].
-pub fn run_at_exit(handler: extern "C" fn()) -> Result<(), ExitHandlerRefused> {
-    // SAFETY: `atexit` takes a plain function with no argument, and a
-    // function of the program stays in memory until the process ends.
+///
+/// # Safety
+///
+/// - `handler` stays in memory until the process ends: it is not code of a
+///   library that the process unloads before (`dlclose`). The C library then
+///   calls an address with no code.
+/// - `handler` does not end the process: it calls no `exit` and no
+///   `std::process::exit`. A call of `exit` in an exit handler is undefined
+///   behaviour in C.
+pub unsafe fn run_at_exit(handler: extern "C" fn()) -> Result<(), ExitHandlerRefused> {
+    // SAFETY: `atexit` takes a plain function with no argument. The contract
+    // of this function keeps it in memory until the end of the process, and
+    // keeps it from a second exit.
     match unsafe { libc::atexit(handler) } {
         0 => Ok(()),
         _no_memory => Err(ExitHandlerRefused),
@@ -331,7 +341,10 @@ mod tests {
 
     /// `exit`, in a process that registered [`writing_exit_handler`].
     fn with_exit_handler(exit: ProcessExit) -> ProcessExit {
-        run_at_exit(writing_exit_handler).expect("the C library has memory for a handler");
+        // SAFETY: the handler is code of this test binary, and it only writes
+        // one line.
+        unsafe { run_at_exit(writing_exit_handler) }
+            .expect("the C library has memory for a handler");
         exit
     }
 

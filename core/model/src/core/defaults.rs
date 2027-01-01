@@ -218,7 +218,7 @@ pub const PURGE_TX_STATEMENT_TIMEOUT_SECS: u64 = 10;
 /// deleted whatever the value is.
 pub const PURGE_ROWS_PER_DELETE: u32 = 100_000;
 
-/// Deleted-row threshold that triggers a non-blocking `VACUUM (TRUNCATE ON)` on a pinned leaf.
+/// Deleted-row threshold that triggers a `VACUUM` of the leaves of a purging range.
 pub const PURGE_VACUUM_ROW_THRESHOLD: u64 = 10_000;
 
 // ---------------------------------------------------------------------------
@@ -460,8 +460,10 @@ pub const DEFAULT_SELF_STOP_AFTER_MICROS: u64 = 120_000_000;
 /// Default safety margin added to the worker death span in microseconds (30 s).
 pub const DEFAULT_LIVENESS_MARGIN_MICROS: u64 = 30_000_000;
 
-/// Default shutdown drain wait limit in microseconds (300 s).
-pub const DEFAULT_SHUTDOWN_WAIT_LIMIT_MICROS: u64 = 300_000_000;
+/// Default shutdown drain wait limit in microseconds (25 s). The stop after the drain takes
+/// under 0.5 s with a database that answers, so the whole stop fits into the 30 s that
+/// Kubernetes and a Kamal role wait before they kill a container.
+pub const DEFAULT_SHUTDOWN_WAIT_LIMIT_MICROS: u64 = 25_000_000;
 
 /// Default total time limit for one workflow wake-up in microseconds (60 s).
 pub const DEFAULT_WAKE_UP_TIME_LIMIT_MICROS: u64 = 60_000_000;
@@ -580,12 +582,13 @@ pub const LOCK_NS_SCHEMA_REGISTRATION: i32 = 1_213_354_834;
 pub const LOCK_NS_DATABASE_STEP: i32 = 1_213_354_835;
 
 /// Class id of the call lock, the advisory lock (LOCK_NS_CALL, hashtext(id)) with the first run id
-/// of a call. Each copy of a send holds it to the end of its commit:
+/// of a call (or the command id of a direct task rerun). Each copy holds it to the end of its
+/// commit:
 /// - A copy that writes in one statement tries it. When another copy holds it, the statement
 ///   writes nothing, and the send goes on in a transaction.
 /// - A copy in a transaction, a repeat too, waits for it in its first statement.
-/// - A repeat that was refused tries it after its rollback: a lock that is taken says that
-///   another copy runs and can still commit.
+/// - A refused repeat tries it (send) or waits for it (task rerun) after its rollback: a lock
+///   that is taken says that another copy runs and can still commit.
 ///
 /// Two ids with one hash share a lock: then a copy waits for the end of another call, or a
 /// refused repeat cannot tell for a moment. Both answers stay right.

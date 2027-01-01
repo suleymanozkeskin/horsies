@@ -77,7 +77,9 @@
 //! pool after the attempt, so the request reaches no later work.
 //!
 //! The time-limit test reads the SQLSTATE of the failed statement
-//! (`query_canceled` 57014, `lock_not_available` 55P03), never its text.
+//! (`query_canceled` 57014, `lock_not_available` 55P03), never its text. Such a refusal is
+//! the time limit only when the budget of the attempt is spent. Before that it is the error
+//! of the body: the SQL of the app can set a shorter `lock_timeout` or `statement_timeout`.
 
 #![deny(
     clippy::too_many_lines,
@@ -138,6 +140,7 @@ use perennial_core_model::core::crash_points::{crash_site, CrashPoint};
 use perennial_core_model::core::defaults::{LOCK_NS_DATABASE_STEP, LOCK_NS_WORKFLOW_RUN};
 use perennial_core_model::core::sql_state::SqlStateOf;
 use perennial_core_model::core::task::error::{ErrorCodeText, ErrorCodeTextRefusal};
+use perennial_core_model::core::task::ClientEnd;
 use perennial_core_model::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
@@ -813,6 +816,12 @@ pub enum DatabaseStepBodyError {
     /// with `UNHANDLED_EXCEPTION`.
     #[error("database step unhandled error: {0}")]
     Unhandled(String),
+    /// The client ended the attempt as `end`, because the body did not end it
+    /// itself: no body ran, the result was lost after the return, the encode
+    /// of the result raised, or a defect of the client. The attempt ends with
+    /// the code of `end`.
+    #[error("database step ended by the client ({end:?}): {message}")]
+    ClientEnd { end: ClientEnd, message: String },
 }
 
 /// Result of [`execute_database_step`].
@@ -1574,6 +1583,14 @@ fn budget_of(call: &DatabaseStepCall<'_>) -> Option<StepBudget> {
     budget_within(call.req.config.step_timeout, wake_up_left)
 }
 
+/// Whether the wake-up has less than one millisecond left, the part that a budget rounds
+/// down. The cancel of a wake-up stops a step at any time before.
+fn budget_is_spent(call: &DatabaseStepCall<'_>) -> bool {
+    call.wake_up_deadline
+        .saturating_duration_since(tokio::time::Instant::now().into_std())
+        < Duration::from_millis(1)
+}
+
 /// The budget within `step_timeout` and `wake_up_left`, capped at the
 /// largest `statement_timeout` (`i32::MAX` ms). Pure.
 fn budget_within(step_timeout: Option<Duration>, wake_up_left: Duration) -> Option<StepBudget> {
@@ -1685,31 +1702,50 @@ where
     // of the attempt names what aborted it.
     let can_commit = watchdog.fired.read() == WatchdogFire::NotFired && tx.aborted_by().is_none();
     let result = match result {
-        Ok(output) if can_commit => {
-            let unit = WorkDeadline::database_step_body(Duration::from_millis(budget.millis));
-            call.log.log_script(&CHECK_DEFERRED_CONSTRAINTS_SCRIPT);
-            tx.run_script(&CHECK_DEFERRED_CONSTRAINTS_SCRIPT, unit)
-                .await
-                .map(|()| output)
-                .map_err(DatabaseStepBodyError::Sql)
-        }
+        Ok(output) if can_commit => check_deferred_constraints_in(tx, call.log, budget)
+            .await
+            .map(|()| output),
         ended => ended,
     };
-    let ran = ran_against(budget.bound, started.elapsed(), body_time.waited());
+    let elapsed = started.elapsed();
+    let ran = ran_against(budget.bound, elapsed, body_time.waited());
     let watched = watchdog.disarm_and_join().await;
     match watched.request {
         CancelRequest::NotSent => {}
         CancelRequest::MayArrive => tx.expect_late_cancel(),
     }
-    classify_body_end(
+    let end = classify_body_end(
         BodyRun {
             result,
             fired: limit_passed(watched.fired, ran, budget),
             aborted_by: tx.aborted_by(),
+            connection: StepConnection::of(tx),
+            budget: BudgetAtTheEnd::after(elapsed, budget),
         },
         budget.bound,
         call.cancel.is_cancelled(),
-    )
+    );
+    if matches!(end, BodyEnd::StoppedByWakeUp) && budget_is_spent(call) {
+        call.phase
+            .stopped_by_the_limit(WakeUpPhase::DatabaseStepUserSql);
+    }
+    end
+}
+
+/// Checks the deferred constraints that the writes of the body broke
+/// ([`CHECK_DEFERRED_CONSTRAINTS_SCRIPT`]), within the limits of the body.
+///
+/// Errors: a broken constraint, or a check that failed, as the error of the body.
+async fn check_deferred_constraints_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    budget: StepBudget,
+) -> Result<(), DatabaseStepBodyError> {
+    let unit = WorkDeadline::database_step_body(Duration::from_millis(budget.millis));
+    log.log_script(&CHECK_DEFERRED_CONSTRAINTS_SCRIPT);
+    tx.run_script(&CHECK_DEFERRED_CONSTRAINTS_SCRIPT, unit)
+        .await
+        .map_err(DatabaseStepBodyError::Sql)
 }
 
 /// The time that counts against a budget of `bound` for a body that ended
@@ -1740,12 +1776,67 @@ fn limit_passed(fired: WatchdogFire, ran: Duration, budget: StepBudget) -> Watch
     }
 }
 
-/// The body's result with the limit that passed while it ran, and what made its
-/// transaction able only to roll back.
+/// The body's result with the limit that passed while it ran, what made its
+/// transaction able only to roll back, and whether its connection is still
+/// there.
 struct BodyRun {
     result: Result<Vec<u8>, DatabaseStepBodyError>,
     fired: WatchdogFire,
     aborted_by: Option<AbortedBy>,
+    connection: StepConnection,
+    budget: BudgetAtTheEnd,
+}
+
+/// Whether the server can have refused a statement of the body at the budget of the attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BudgetAtTheEnd {
+    /// The body ran for the whole budget.
+    Spent,
+    /// It did not. A refusal at a time bound comes from a setting of the app, or from a
+    /// cancel by hand.
+    TimeLeft,
+}
+
+impl BudgetAtTheEnd {
+    /// The state of `budget` when the body ended `elapsed` after the core handed it over.
+    /// The server counts the budget from the start of a statement, which is later, so it
+    /// refuses none at the budget before `elapsed` has it. The waits for the host count
+    /// too: the server does not know them. Pure.
+    fn after(elapsed: Duration, budget: StepBudget) -> Self {
+        match elapsed >= Duration::from_millis(budget.millis) {
+            true => Self::Spent,
+            false => Self::TimeLeft,
+        }
+    }
+}
+
+/// The connection of the transaction of a step when its body ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepConnection {
+    /// The connection is there: the end of the body decides.
+    Kept,
+    /// The connection was discarded, for example after a lost socket: the
+    /// transaction is lost whatever the body answered, as a body of any client
+    /// can catch the error of the loss or raise it again.
+    Lost,
+}
+
+impl StepConnection {
+    /// The connection of `tx`. Pure.
+    fn of(tx: &Transaction<'_>) -> Self {
+        match tx.is_broken() {
+            true => Self::Lost,
+            false => Self::Kept,
+        }
+    }
+}
+
+/// The loss of a transaction whose connection was discarded. Pure.
+fn lost_with_its_connection() -> BrokerError {
+    BrokerError::from(StatementFailure::NotSent {
+        statement: "durable_db_step_commit",
+        cause: NotSentCause::ConnectionDiscarded,
+    })
 }
 
 /// The loss of a transaction that the server aborted for a conflict with
@@ -1766,13 +1857,15 @@ fn lost_to_a_conflict(aborted_by: Option<AbortedBy>) -> Option<BrokerError> {
 /// whatever the body gave. Then an abort of the server for a conflict loses the
 /// transaction ([`lost_to_a_conflict`]). Then the body's result: a statement refused at a
 /// time bound (its SQLSTATE) is the timeout of the bound that the budget came
-/// from; a transient statement failure loses the transaction; any other
+/// from, when the budget is spent, else the body's own error; a transient statement failure loses the transaction; any other
 /// error is the body's own. Pure.
 fn classify_body_end(run: BodyRun, bound: StepBound, wake_up_cancelled: bool) -> BodyEnd {
     let BodyRun {
         result,
         fired,
         aborted_by,
+        connection,
+        budget,
     } = run;
     match (wake_up_cancelled, fired) {
         (true, _) | (false, WatchdogFire::WakeUpLimit) => return BodyEnd::StoppedByWakeUp,
@@ -1782,6 +1875,10 @@ fn classify_body_end(run: BodyRun, bound: StepBound, wake_up_cancelled: bool) ->
     }
     if let Some(lost) = lost_to_a_conflict(aborted_by) {
         return BodyEnd::TransactionLost(lost);
+    }
+    match connection {
+        StepConnection::Lost => return BodyEnd::TransactionLost(lost_with_its_connection()),
+        StepConnection::Kept => {}
     }
     match result {
         Ok(output) => BodyEnd::Returned(output),
@@ -1799,10 +1896,13 @@ fn classify_body_end(run: BodyRun, bound: StepBound, wake_up_cancelled: bool) ->
             Err(refusal) => BodyEnd::DeclaredCodeRefused(refusal),
         },
         Err(DatabaseStepBodyError::Unhandled(message)) => BodyEnd::Failed(unhandled(message)),
-        Err(DatabaseStepBodyError::Sql(failure)) => classify_sql_failure(failure, bound),
+        Err(DatabaseStepBodyError::ClientEnd { end, message }) => {
+            BodyEnd::Failed(client_end(end, message))
+        }
+        Err(DatabaseStepBodyError::Sql(failure)) => classify_sql_failure(failure, bound, budget),
         Err(DatabaseStepBodyError::Outbox(error)) => classify_outbox_failure(error),
         Err(DatabaseStepBodyError::CallerStatement(error)) => {
-            classify_caller_statement_failure(&error, bound)
+            classify_caller_statement_failure(&error, bound, budget)
         }
     }
 }
@@ -1844,7 +1944,11 @@ fn caller_statement_effect(sqlstate: &SqlStateOf) -> CallerStatementEffect {
 
 /// A failed statement of a caller-transaction send of the body, by the
 /// SQLSTATE that the driver gave (as [`classify_sql_failure`]). Pure.
-fn classify_caller_statement_failure(error: &CallerTxError, bound: StepBound) -> BodyEnd {
+fn classify_caller_statement_failure(
+    error: &CallerTxError,
+    bound: StepBound,
+    budget: BudgetAtTheEnd,
+) -> BodyEnd {
     let effect = match error {
         CallerTxError::Driver { sqlstate, .. } => caller_statement_effect(sqlstate),
         CallerTxError::StatementBuild(_)
@@ -1855,25 +1959,42 @@ fn classify_caller_statement_failure(error: &CallerTxError, bound: StepBound) ->
         | CallerTxError::OtherInstallation { .. }
         | CallerTxError::InstallationNotRead(_) => CallerStatementEffect::BodyError,
     };
-    match (effect, bound) {
-        (CallerStatementEffect::TimeBound, StepBound::StepTimeout) => BodyEnd::Failed(timed_out()),
-        (CallerStatementEffect::TimeBound, StepBound::WakeUpLimit) => BodyEnd::StoppedByWakeUp,
-        (CallerStatementEffect::TransactionLost, _) => {
+    match effect {
+        CallerStatementEffect::TimeBound => time_bound_end(bound, budget, || error.to_string()),
+        CallerStatementEffect::TransactionLost => {
             BodyEnd::TransactionLost(BrokerError::ConnectionFailed(error.to_string()))
         }
-        (CallerStatementEffect::BodyError, _) => BodyEnd::Failed(unhandled(error.to_string())),
+        CallerStatementEffect::BodyError => BodyEnd::Failed(unhandled(error.to_string())),
     }
 }
 
 /// A failed statement of the body: refused at a time bound (by SQLSTATE),
 /// lost with its transaction (a transient cause), or the body's own error.
 /// Pure.
-fn classify_sql_failure(failure: StatementFailure, bound: StepBound) -> BodyEnd {
-    match (is_time_bound_refusal(&failure), bound) {
-        (true, StepBound::StepTimeout) => BodyEnd::Failed(timed_out()),
-        (true, StepBound::WakeUpLimit) => BodyEnd::StoppedByWakeUp,
-        (false, StepBound::StepTimeout | StepBound::WakeUpLimit) => {
-            body_error_end(BrokerError::from(failure))
+fn classify_sql_failure(
+    failure: StatementFailure,
+    bound: StepBound,
+    budget: BudgetAtTheEnd,
+) -> BodyEnd {
+    match is_time_bound_refusal(&failure) {
+        true => time_bound_end(bound, budget, || BrokerError::from(failure).to_string()),
+        false => body_error_end(BrokerError::from(failure)),
+    }
+}
+
+/// The end of a body whose statement the server refused at a time bound: the timeout of
+/// `bound`, when the budget that came from it is spent, else the body's own error with the
+/// text of `message`. Pure.
+fn time_bound_end(
+    bound: StepBound,
+    budget: BudgetAtTheEnd,
+    message: impl FnOnce() -> String,
+) -> BodyEnd {
+    match (budget, bound) {
+        (BudgetAtTheEnd::Spent, StepBound::StepTimeout) => BodyEnd::Failed(timed_out()),
+        (BudgetAtTheEnd::Spent, StepBound::WakeUpLimit) => BodyEnd::StoppedByWakeUp,
+        (BudgetAtTheEnd::TimeLeft, StepBound::StepTimeout | StepBound::WakeUpLimit) => {
+            BodyEnd::Failed(unhandled(message()))
         }
     }
 }
@@ -1934,6 +2055,16 @@ fn timed_out() -> AttemptFailure {
         seat_end: SeatEndCode::TimeLimitAloneInOwnCode,
         error_code: ErrorCodeText::engine_written(BuiltInCode::TaskTimeout.as_str()),
         error_message: Some("the database step passed its own timeout".to_owned()),
+        error_data: None,
+    }
+}
+
+/// The failure of an attempt that the client ended as `end`. Pure.
+fn client_end(end: ClientEnd, message: String) -> AttemptFailure {
+    AttemptFailure {
+        seat_end: SeatEndCode::BodyEnded,
+        error_code: ErrorCodeText::engine_written(end.code().as_str()),
+        error_message: Some(message),
         error_data: None,
     }
 }
@@ -3069,6 +3200,77 @@ mod pure_tests {
             result,
             fired,
             aborted_by: None,
+            connection: StepConnection::Kept,
+            budget: BudgetAtTheEnd::Spent,
+        }
+    }
+
+    /// A transaction whose connection was discarded is lost whatever the body
+    /// gave: a Python or TypeScript body that did not catch the error of the
+    /// loss, one that caught it and returned, and a declared error. Before, the
+    /// first ended `UNHANDLED_EXCEPTION` while the same loss in Rust ran the
+    /// step again. A passed limit still comes first.
+    #[test]
+    fn a_lost_connection_loses_the_transaction_whatever_the_body_gave() {
+        let lost = |result, fired| BodyRun {
+            connection: StepConnection::Lost,
+            ..run(result, fired)
+        };
+        for result in [
+            Ok(b"1".to_vec()),
+            Err(DatabaseStepBodyError::Unhandled(
+                "DatabaseStatementFailed: the connection was lost".to_owned(),
+            )),
+            Err(DatabaseStepBodyError::Declared {
+                error_code: "FLAKY".to_owned(),
+                error_message: None,
+                error_data: None,
+            }),
+        ] {
+            let end = classify_body_end(
+                lost(result, WatchdogFire::NotFired),
+                StepBound::StepTimeout,
+                false,
+            );
+            assert!(
+                matches!(&end, BodyEnd::TransactionLost(lost) if lost.is_retryable()),
+                "{end:?}"
+            );
+        }
+        let timed_out = classify_body_end(
+            lost(Ok(b"1".to_vec()), WatchdogFire::StepTimeout),
+            StepBound::StepTimeout,
+            false,
+        );
+        assert!(matches!(timed_out, BodyEnd::Failed(_)), "{timed_out:?}");
+    }
+
+    /// A step that the client ended as each client end fails with the code of
+    /// that end, not `UNHANDLED_EXCEPTION`.
+    #[test]
+    fn a_step_that_the_client_ends_fails_with_the_code_of_its_end() {
+        for end in [
+            ClientEnd::BeforeBodyStart,
+            ClientEnd::ChildProcessEnded,
+            ClientEnd::AfterBodyReturned,
+            ClientEnd::ResultEncodeRaised,
+            ClientEnd::ClientDefect,
+        ] {
+            let failed = classify_body_end(
+                run(
+                    Err(DatabaseStepBodyError::ClientEnd {
+                        end,
+                        message: "why".to_owned(),
+                    }),
+                    WatchdogFire::NotFired,
+                ),
+                StepBound::StepTimeout,
+                false,
+            );
+            let BodyEnd::Failed(failure) = failed else {
+                panic!("{end:?} fails the attempt: {failed:?}");
+            };
+            assert_eq!(failure.error_code.as_str(), end.code().as_str(), "{end:?}");
         }
     }
 
@@ -3361,6 +3563,41 @@ mod pure_tests {
                 "{text}"
             );
         }
+    }
+
+    /// The SQL of the app can set a shorter timeout than the budget. Its refusal is no limit
+    /// of the step and no lost transaction: the policy of the step sees the error.
+    #[test]
+    fn a_time_bound_refusal_before_the_budget_is_spent_is_the_error_of_the_body() {
+        for (text, bound) in [
+            ("55P03", StepBound::WakeUpLimit),
+            ("55P03", StepBound::StepTimeout),
+            ("57014", StepBound::WakeUpLimit),
+            ("57014", StepBound::StepTimeout),
+        ] {
+            let error = DatabaseStepBodyError::CallerStatement(driver_failure(sqlstate(text)));
+            let early = BodyRun {
+                budget: BudgetAtTheEnd::TimeLeft,
+                ..run(Err(error), WatchdogFire::NotFired)
+            };
+            assert_eq!(
+                failed_code(&classify_body_end(early, bound, false)),
+                Some((
+                    BuiltInCode::UnhandledException.as_str(),
+                    SeatEndCode::BodyEnded
+                )),
+                "{text} {bound:?}"
+            );
+        }
+        let budget = StepBudget {
+            millis: 1_000,
+            bound: StepBound::WakeUpLimit,
+        };
+        let after = |millis| BudgetAtTheEnd::after(Duration::from_millis(millis), budget);
+        assert_eq!(
+            (after(999), after(1_000)),
+            (BudgetAtTheEnd::TimeLeft, BudgetAtTheEnd::Spent)
+        );
     }
 
     #[test]

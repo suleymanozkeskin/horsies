@@ -122,6 +122,25 @@ impl RaisedDefect {
     }
 }
 
+/// The text of a panic in the encode of a value that a body returned, in the form of the Python and TypeScript
+/// clients: `the encode of the returned value raised <text>`, where the text of a defect is its type name and its
+/// message. Pure.
+pub(crate) fn encode_raised_text(payload: &(dyn Any + Send)) -> String {
+    let text = match defect_of_payload(payload) {
+        Some(defect) => defect.text(),
+        None => payload_text(payload),
+    };
+    format!("the encode of the returned value raised {text}")
+}
+
+/// Runs `encode`, the encode of what a body returned, which runs the `Serialize` of the types of the app. A panic of
+/// the encode is not a panic of the body: the caller ends the attempt `RESULT_ENCODE_RAISED` with it.
+///
+/// Errors: the text of the panic ([`encode_raised_text`]).
+pub(crate) fn caught_encode<R>(encode: impl FnOnce() -> R) -> Result<R, String> {
+    catch_unwind(AssertUnwindSafe(encode)).map_err(|payload| encode_raised_text(payload.as_ref()))
+}
+
 /// The defect payload of `payload`, or `None` when the payload is no raised defect.
 pub(crate) fn defect_of_payload(payload: &(dyn Any + Send)) -> Option<RaisedDefect> {
     if let Some(defect) = payload.downcast_ref::<crate::PerennialDefect>() {

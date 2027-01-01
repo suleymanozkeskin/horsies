@@ -1,4 +1,4 @@
-"""Perennial Python client public API (0.9.0).
+"""Perennial Python client public API (0.10.0).
 
 Importing `perennial` starts no runtime, no thread, and no database connection.
 Written by tools/gen_init.py from the public names of the spec stubs. Do not edit.
@@ -15,6 +15,7 @@ perennial._build_check.refuse_another_build(_core, perennial._build_text.BUILD_T
 import perennial._outcomes
 from perennial._app import (
     AccessRuleFailed as AccessRuleFailed,
+    AlreadyClosed as AlreadyClosed,
     AppDatabase as AppDatabase,
     AsgiApp as AsgiApp,
     AsyncCallerTransaction as AsyncCallerTransaction,
@@ -38,6 +39,8 @@ from perennial._app import (
     ChildPreload as ChildPreload,
     ChildProcessStart as ChildProcessStart,
     ChildRuns as ChildRuns,
+    Closed as Closed,
+    ClosedWithWritesUnfinished as ClosedWithWritesUnfinished,
     CodecContext as CodecContext,
     CodecHeldCallRoot as CodecHeldCallRoot,
     CodecRole as CodecRole,
@@ -56,6 +59,7 @@ from perennial._app import (
     LogFormat as LogFormat,
     MetricsEndpoint as MetricsEndpoint,
     NOT_COMPLETED_ENDS as NOT_COMPLETED_ENDS,
+    NeverConnected as NeverConnected,
     NoSourceCause as NoSourceCause,
     NoSourceLocation as NoSourceLocation,
     NoStepReached as NoStepReached,
@@ -437,6 +441,7 @@ from perennial._reasons import (
     VersionMoveDropsBufferedSignal as VersionMoveDropsBufferedSignal,
     WaitTargetRunsInsideWakeUp as WaitTargetRunsInsideWakeUp,
     WhyUnknown as WhyUnknown,
+    WorkEndedWithNoAnswer as WorkEndedWithNoAnswer,
     WorkerAlreadyDeclaredDead as WorkerAlreadyDeclaredDead,
     WorkerNotFound as WorkerNotFound,
     WorkflowFailureCause as WorkflowFailureCause,
@@ -529,6 +534,7 @@ from perennial._runs import (
     PROCESS_LOSS_CODES as PROCESS_LOSS_CODES,
     Page as Page,
     PageCursor as PageCursor,
+    PassedMemoryLimitAlone as PassedMemoryLimitAlone,
     PauseReason as PauseReason,
     Quarantine as Quarantine,
     QuarantineId as QuarantineId,
@@ -637,7 +643,7 @@ perennial._outcomes.bind_runtime_names()
 
 import perennial.sets as sets
 
-__version__ = '0.9.0'
+__version__ = '0.10.0'
 
 _core.set_defect_class(PerennialDefect)
 
@@ -645,6 +651,7 @@ __all__ = [
     '__version__',
     'AccessRuleFailed',
     'AllOf',
+    'AlreadyClosed',
     'AlreadyFired',
     'AlreadyInTargetState',
     'AlreadyRerun',
@@ -737,6 +744,8 @@ __all__ = [
     'ChildRuns',
     'ChildStepKeptRunning',
     'ChildStepKeptRunningEvent',
+    'Closed',
+    'ClosedWithWritesUnfinished',
     'Cluster',
     'CodecContext',
     'CodecHeldCallRoot',
@@ -919,6 +928,7 @@ __all__ = [
     'NameKind',
     'Named',
     'NamedTarget',
+    'NeverConnected',
     'NewSegment',
     'NewSegmentWithOpenSteps',
     'NoChangeYet',
@@ -977,6 +987,7 @@ __all__ = [
     'Page',
     'PageCursor',
     'ParentCpu',
+    'PassedMemoryLimitAlone',
     'Patch',
     'PauseReason',
     'Pending',
@@ -1203,6 +1214,7 @@ __all__ = [
     'Weekday',
     'WhenFull',
     'WhyUnknown',
+    'WorkEndedWithNoAnswer',
     'WorkNode',
     'Worker',
     'WorkerAlreadyDeclaredDead',

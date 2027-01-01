@@ -23,13 +23,14 @@ use super::listener::SubscribeError;
 use super::pool::PoolRole;
 use super::url::MaskedUrl;
 use crate::process_runtime::ProcessRuntimeRefusal;
-use perennial_core_model::catalog::{DeployCode, TransientCode};
+use perennial_core_model::catalog::{DeployCausePasses, DeployCode, TransientCode};
 use perennial_core_model::core::sql_state::SqlStateOf;
 
 /// SQLSTATE classes whose errors may clear without a change by the user:
 /// connection exception (08), transaction rollback (40), insufficient
 /// resources (53), object not in prerequisite state (55) and operator
-/// intervention (57).
+/// intervention (57). They decide for a SQLSTATE that has no code of its own
+/// ([`sqlstate_code_transience`]).
 pub const TRANSIENT_SQLSTATE_CLASSES: [&str; 5] = ["08", "40", "53", "55", "57"];
 
 /// The SQLSTATE `internal_error` (`XX000`): the server failed inside, and the
@@ -45,60 +46,12 @@ pub(crate) const INTERNAL_ERROR_SQLSTATE: &str = "XX000";
 /// the core ends at its first failed statement.
 pub const IN_FAILED_SQL_TRANSACTION: &str = "25P02";
 
-/// The SQLSTATEs of a permanent class that a server answers for its own
-/// state, not for the statement: the same statement can succeed once the
-/// state of the server clears, with no change to the statement, the schema
-/// or the configuration. The one table of every catalog:
-/// [`sqlstate_code_transience`] reads each of them as transient (so the
-/// start of a claimed task reads them as unconfirmed, not refused), and a
-/// pool discards a connection whose server takes no writes.
-///
-/// A refused login (`28000`, `28P01`) is not in the table: the connection
-/// plan reads the password and the TLS files once, when the process
-/// starts, so a retry in the process cannot pick up a rotated secret. It
-/// stays permanent: the process ends, and its supervisor starts it again
-/// with the new secret.
-const SERVER_STATE_SQLSTATES: [(&str, ServerState); 3] = [
-    ("25006", ServerState::TakesNoWrites),
-    ("25P03", ServerState::IdleSessionEnded),
-    ("58030", ServerState::StorageFailed),
-];
-
-/// The state of a server that a SQLSTATE of [`SERVER_STATE_SQLSTATES`]
-/// reports.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ServerState {
-    /// `read_only_sql_transaction` (25006): the server takes no writes. A
-    /// standby, or a primary whose transactions are read-only, that a
-    /// pooler, a DNS name or a URL of several hosts still leads to during a
-    /// failover. Every later write on the same session meets it again.
-    TakesNoWrites,
-    /// `idle_in_transaction_session_timeout` (25P03): the server ended a
-    /// session whose transaction stayed idle past the server's setting.
-    IdleSessionEnded,
-    /// `io_error` (58030): the storage of the server failed.
-    StorageFailed,
-}
-
-/// What a SQLSTATE answers for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SqlStateSubject {
-    /// The state of the server ([`SERVER_STATE_SQLSTATES`]).
-    ServerState(ServerState),
-    /// The statement, the session or the request: the class of the code
-    /// decides its transience.
-    Request,
-}
-
-/// What the five-character SQLSTATE `code` answers for. Pure.
-pub(crate) fn sqlstate_subject(code: &str) -> SqlStateSubject {
-    SERVER_STATE_SQLSTATES
-        .iter()
-        .find(|(listed, _)| *listed == code)
-        .map_or(SqlStateSubject::Request, |(_, state)| {
-            SqlStateSubject::ServerState(*state)
-        })
-}
+/// The SQLSTATE `read_only_sql_transaction`: the server takes no writes. A
+/// standby, or a primary whose transactions are read-only, that a pooler, a
+/// DNS name or a URL of several hosts still leads to during a failover. Every
+/// later write on the same session meets it again, so a pool discards the
+/// connection.
+pub(crate) const READ_ONLY_SQL_TRANSACTION: &str = "25006";
 
 /// The deepest `source()` chain walked to find a TLS certificate error.
 const MAX_ERROR_CHAIN_DEPTH: usize = 8;
@@ -121,6 +74,16 @@ impl Transience {
         match retryable {
             true => Self::Transient,
             false => Self::Permanent,
+        }
+    }
+
+    /// The transience of a cause that a call answers with the deployment code
+    /// `code`: transient exactly when the cause can pass with no change of the
+    /// deployment ([`DeployCode::cause_passes`]). Pure.
+    pub const fn of_deploy_code(code: DeployCode) -> Self {
+        match code.cause_passes() {
+            DeployCausePasses::WithNoChange => Self::Transient,
+            DeployCausePasses::AfterAChange => Self::Permanent,
         }
     }
 }
@@ -214,7 +177,7 @@ pub fn classify_transient_or_deploy(
         "25P03" => SqlStateClassification::Transient(
             TransientCode::DatabaseIdleInTransactionSessionTimeout,
         ),
-        "25006" => SqlStateClassification::Deploy(DeployCode::DatabaseReadOnly),
+        READ_ONLY_SQL_TRANSACTION => SqlStateClassification::Deploy(DeployCode::DatabaseReadOnly),
         "28000" => {
             SqlStateClassification::Deploy(DeployCode::DatabaseAuthorizationSpecificationInvalid)
         }
@@ -239,24 +202,29 @@ pub fn sqlstate_transience(code: &SqlState) -> Transience {
     sqlstate_code_transience(code.code())
 }
 
-/// The transience of a five-character SQLSTATE code: a code that the
-/// server answers for its own state (`25006`, `25P03`, `58030`) is
-/// transient, and so is a claim that another transaction holds
-/// ([`CLAIM_OF_CALL_LOCKED_SQLSTATE`]); any other code by its class (the first two characters,
-/// [`TRANSIENT_SQLSTATE_CLASSES`]). A code shorter than two characters is
-/// permanent. Pure.
+/// The transience of a five-character SQLSTATE code. The code that a call
+/// answers for it decides ([`classify_transient_or_deploy`]): a transient code
+/// is transient, and a deployment code is as [`Transience::of_deploy_code`]
+/// says. So the engine never repeats what a call answers as lasting, and never
+/// gives up what a call answers as passing. A SQLSTATE with no code of its own
+/// follows its class ([`TRANSIENT_SQLSTATE_CLASSES`]); one shorter than its
+/// class is permanent. Pure.
+///
+/// A refused login (`28000`, `28P01`) is permanent: the connection plan reads
+/// the password and the TLS files once, when the process starts, so a retry in
+/// the process cannot pick up a rotated secret. The process ends, and its
+/// supervisor starts it again with the new secret.
 pub fn sqlstate_code_transience(code: &str) -> Transience {
-    match (sqlstate_subject(code), code.get(..2)) {
-        (SqlStateSubject::ServerState(_), _) => Transience::Transient,
-        (SqlStateSubject::Request, _)
-            if code == INTERNAL_ERROR_SQLSTATE || code == CLAIM_OF_CALL_LOCKED_SQLSTATE =>
-        {
+    match classify_transient_or_deploy(Some(code), true) {
+        // The server does not know what it did: it can answer a later call.
+        SqlStateClassification::Transient(_) | SqlStateClassification::OutcomeUnknown => {
             Transience::Transient
         }
-        (SqlStateSubject::Request, Some(class)) if TRANSIENT_SQLSTATE_CLASSES.contains(&class) => {
-            Transience::Transient
-        }
-        (SqlStateSubject::Request, Some(_) | None) => Transience::Permanent,
+        SqlStateClassification::Deploy(code) => Transience::of_deploy_code(code),
+        SqlStateClassification::Unrecognized => match code.get(..2) {
+            Some(class) if TRANSIENT_SQLSTATE_CLASSES.contains(&class) => Transience::Transient,
+            Some(_) | None => Transience::Permanent,
+        },
     }
 }
 
@@ -382,6 +350,15 @@ pub enum ConnectFailure {
          identity of the server and the password"
     )]
     AuthenticationFailedInClient(tokio_postgres::Error),
+    /// The TLS client refused the certificate of the server: an unknown
+    /// authority, a certificate for another host name, or a time outside its
+    /// validity. The same settings meet the same certificate again.
+    #[error(
+        "the certificate of the server is refused: {}; check the sslrootcert and the host name \
+         of the URL, and the certificate of the server",
+        DriverErrorText(.0)
+    )]
+    ServerCertificateRefused(tokio_postgres::Error),
     /// The driver refused its connection configuration for another reason
     /// than a missing password.
     #[error("the driver refused the connection settings ({0})")]
@@ -446,7 +423,10 @@ fn client_side_cause(password: ConfiguredPassword, error: tokio_postgres::Error)
         (DriverErrorKind::InvalidConfiguration, ConfiguredPassword::Present) => {
             ConnectFailure::SettingsRefusedByDriver(error)
         }
-        (DriverErrorKind::Other, _) => ConnectFailure::TransportFailed(error),
+        (DriverErrorKind::Other, _) => match tls_failure(&error) {
+            TlsFailure::CertificateRefused => ConnectFailure::ServerCertificateRefused(error),
+            TlsFailure::OtherTls | TlsFailure::NotTls => ConnectFailure::TransportFailed(error),
+        },
     }
 }
 
@@ -466,27 +446,25 @@ impl ConnectError {
         ConnectError { masked_url, cause }
     }
 
-    /// Whether the failure may clear. A refused server certificate is
-    /// permanent, and so are a missing password, a login that the client
-    /// cannot complete and settings that the driver refuses; other transport
-    /// failures are transient; a server refusal and a failed session setup
-    /// follow the SQLSTATE class (a setup failure with no server error is
-    /// transient).
+    /// Whether the failure may clear. A refused server certificate follows the
+    /// code that a call answers for it, `DATABASE_SERVER_CERTIFICATE_REFUSED`
+    /// ([`Transience::of_deploy_code`]). Permanent are a missing password, a
+    /// login that the client cannot complete and settings that the driver
+    /// refuses; other transport failures are transient; a server refusal and a
+    /// failed session setup follow the SQLSTATE class (a setup failure with no
+    /// server error is transient).
     pub fn transience(&self) -> Transience {
         match &self.cause {
             ConnectFailure::TimedOut { .. } => Transience::Transient,
             ConnectFailure::ServerRefused(error) => sqlstate_transience(error.code()),
+            ConnectFailure::ServerCertificateRefused(_) => {
+                Transience::of_deploy_code(DeployCode::DatabaseServerCertificateRefused)
+            }
             ConnectFailure::PasswordMissing(_)
             | ConnectFailure::AuthenticationFailedInClient(_)
             | ConnectFailure::SettingsRefusedByDriver(_) => Transience::Permanent,
-            ConnectFailure::TransportFailed(error) => match tls_failure(error) {
-                TlsFailure::CertificateRefused => Transience::Permanent,
-                TlsFailure::OtherTls | TlsFailure::NotTls => Transience::Transient,
-            },
-            ConnectFailure::SessionSetupFailed { error, .. } => match error.as_db_error() {
-                Some(server_error) => sqlstate_transience(server_error.code()),
-                None => Transience::Transient,
-            },
+            ConnectFailure::TransportFailed(_) => Transience::Transient,
+            ConnectFailure::SessionSetupFailed { error, .. } => driver_error_transience(error),
             ConnectFailure::RuntimeUnavailable(refusal) => match refusal {
                 ProcessRuntimeRefusal::ForkedAfterStart { .. } => Transience::Permanent,
                 ProcessRuntimeRefusal::StartFailed { .. } => Transience::Transient,
@@ -499,7 +477,9 @@ impl ConnectError {
     /// of the session. A timeout and a socket failure are not tried again.
     pub(crate) fn plain_retry(&self) -> PlainRetry {
         match &self.cause {
-            ConnectFailure::ServerRefused(_) => PlainRetry::Allowed,
+            ConnectFailure::ServerRefused(_) | ConnectFailure::ServerCertificateRefused(_) => {
+                PlainRetry::Allowed
+            }
             ConnectFailure::TransportFailed(error) => match tls_failure(error) {
                 TlsFailure::CertificateRefused | TlsFailure::OtherTls => PlainRetry::Allowed,
                 TlsFailure::NotTls => PlainRetry::NotAllowed,
@@ -615,10 +595,20 @@ impl CheckoutFailure {
             CheckoutFailure::ConnectFailed { cause, .. } => cause.transience(),
             CheckoutFailure::PoolClosed { .. } => Transience::Permanent,
             CheckoutFailure::StatementPooledUrl { .. } => Transience::Permanent,
-            CheckoutFailure::PoolingCheckFailed { .. } => Transience::Transient,
+            CheckoutFailure::PoolingCheckFailed { cause, .. } => cause.transience(),
             CheckoutFailure::UrlKeepsNoSession { .. } => Transience::Permanent,
-            CheckoutFailure::SessionCheckUnfinished { .. } => Transience::Transient,
+            CheckoutFailure::SessionCheckUnfinished { cause, .. } => cause.transience(),
         }
+    }
+}
+
+/// The transience of a driver error: by its SQLSTATE when the server answered
+/// ([`sqlstate_transience`]), else transient (no answer came). The one reading
+/// of a driver error for every error of this layer that holds one. Pure.
+pub(super) fn driver_error_transience(error: &tokio_postgres::Error) -> Transience {
+    match error.as_db_error() {
+        Some(server_error) => sqlstate_transience(server_error.code()),
+        None => Transience::Transient,
     }
 }
 
@@ -637,6 +627,19 @@ pub enum SessionCheckUnfinished {
     ListenerInterrupted,
 }
 
+impl SessionCheckUnfinished {
+    /// Whether the cause may clear: as the refusal of the call reads it. Pure.
+    pub fn transience(&self) -> Transience {
+        match self {
+            SessionCheckUnfinished::Listen(error) => error.transience(),
+            SessionCheckUnfinished::Connect(error) => error.transience(),
+            SessionCheckUnfinished::Notify(error) => driver_error_transience(error),
+            SessionCheckUnfinished::NotifyTimedOut { .. }
+            | SessionCheckUnfinished::ListenerInterrupted => Transience::Transient,
+        }
+    }
+}
+
 /// Why the statement-pooling check could not finish.
 #[derive(Debug, thiserror::Error)]
 pub enum PoolingCheckFailure {
@@ -649,6 +652,18 @@ pub enum PoolingCheckFailure {
     /// The check did not end within its bound.
     #[error("the check did not end within {bound:?}")]
     TimedOut { bound: Duration },
+}
+
+impl PoolingCheckFailure {
+    /// Whether the cause may clear: as the refusal of the call reads it. Pure.
+    pub fn transience(&self) -> Transience {
+        match self {
+            PoolingCheckFailure::SelectFailed(error) => driver_error_transience(error),
+            PoolingCheckFailure::ConnectionLost(_) | PoolingCheckFailure::TimedOut { .. } => {
+                Transience::Transient
+            }
+        }
+    }
 }
 
 /// A statement failed. The variant is the outcome; `statement` names the
@@ -889,10 +904,7 @@ impl NotSentCause {
         match self {
             NotSentCause::Checkout(failure) => failure.transience(),
             NotSentCause::ConnectionClosed => Transience::Transient,
-            NotSentCause::PrepareFailed(error) => match error.as_db_error() {
-                Some(server_error) => sqlstate_transience(server_error.code()),
-                None => Transience::Transient,
-            },
+            NotSentCause::PrepareFailed(error) => driver_error_transience(error),
             NotSentCause::ConnectionDiscarded | NotSentCause::StatementNameLost(_) => {
                 Transience::Transient
             }
@@ -983,6 +995,12 @@ pub enum UnknownOutcomeCause {
          on the primary and may not be on a standby"
     )]
     ReplicationWaitCancelled,
+    /// The part of the core that ran the statement ended with no answer: it panicked, and the
+    /// log has the text of the panic. The statement may have committed before.
+    #[error(
+        "the core ended its work on the statement before it gave the answer; the log has the cause"
+    )]
+    WorkEndedWithNoAnswer,
 }
 
 /// What happened to the cancel request sent after a statement bound.
@@ -1131,39 +1149,69 @@ mod tests {
         }
     }
 
-    /// A server that takes no writes (25006), a session that the server
-    /// ended for an idle transaction (25P03) and a failed storage (58030)
-    /// are answers of the server for its own state: transient, although
-    /// their classes are permanent. The other codes of their classes stay
-    /// permanent.
+    /// The rule of the two answers: what a call answers for a SQLSTATE and what
+    /// the engine does with it come from one table. Each SQLSTATE that has a code
+    /// is here with the engine's side of it.
     #[test]
-    fn the_server_state_codes_are_transient_and_their_classes_stay_permanent() {
-        for code in ["25006", "25P03", "58030"] {
-            assert!(
-                matches!(sqlstate_subject(code), SqlStateSubject::ServerState(_)),
-                "{code}"
-            );
-            assert_eq!(
-                sqlstate_code_transience(code),
-                Transience::Transient,
-                "{code}"
-            );
+    fn the_transience_of_a_sqlstate_is_the_one_of_its_code() {
+        let mut deploy = Vec::new();
+        for state in all_sqlstates() {
+            let transience = sqlstate_code_transience(&state);
+            match classify_transient_or_deploy(Some(&state), true) {
+                SqlStateClassification::Transient(code) => {
+                    assert_eq!(transience, Transience::Transient, "{state} {code:?}");
+                }
+                SqlStateClassification::Deploy(code) => {
+                    assert_eq!(transience, Transience::of_deploy_code(code), "{state}");
+                    deploy.push((state, transience));
+                }
+                SqlStateClassification::OutcomeUnknown => {
+                    panic!("{state}: a read has no unknown outcome")
+                }
+                SqlStateClassification::Unrecognized => {}
+            }
         }
-        assert_eq!(
-            sqlstate_subject("25006"),
-            SqlStateSubject::ServerState(ServerState::TakesNoWrites)
-        );
-        assert_eq!(
-            sqlstate_transience(&SqlState::READ_ONLY_SQL_TRANSACTION),
-            Transience::Transient
-        );
-        for code in ["25001", "25P02", "58000", "58P01"] {
-            assert_eq!(sqlstate_subject(code), SqlStateSubject::Request, "{code}");
+        let passes: Vec<&str> = deploy
+            .iter()
+            .filter(|(_, transience)| *transience == Transience::Transient)
+            .map(|(state, _)| state.as_str())
+            .collect();
+        assert_eq!(passes, ["25006", "53100"], "a failover, and a full disk");
+        assert!(deploy.contains(&("53400".to_owned(), Transience::Permanent)));
+    }
+
+    /// Every SQLSTATE of the classes that PostgreSQL has, in the letters and
+    /// digits that its codes use.
+    fn all_sqlstates() -> impl Iterator<Item = String> {
+        const SIGNS: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        let classes = [
+            "08", "22", "25", "28", "3D", "3F", "40", "42", "53", "55", "57", "58", "XX",
+        ];
+        classes.into_iter().flat_map(|class| {
+            (0..SIGNS.len().pow(3)).map(move |number| {
+                let sign =
+                    |place: u32| char::from(SIGNS[number / SIGNS.len().pow(place) % SIGNS.len()]);
+                format!("{class}{}{}{}", sign(2), sign(1), sign(0))
+            })
+        })
+    }
+
+    #[test]
+    fn a_sqlstate_with_no_code_follows_its_class() {
+        for (state, transience) in [
+            ("55P02", Transience::Transient),
+            ("57P05", Transience::Transient),
+            ("25001", Transience::Permanent),
+            ("25P02", Transience::Permanent),
+            ("58000", Transience::Permanent),
+            ("58P01", Transience::Permanent),
+        ] {
             assert_eq!(
-                sqlstate_code_transience(code),
-                Transience::Permanent,
-                "{code}"
+                classify_transient_or_deploy(Some(state), true),
+                SqlStateClassification::Unrecognized,
+                "{state}"
             );
+            assert_eq!(sqlstate_code_transience(state), transience, "{state}");
         }
     }
 
@@ -1174,7 +1222,6 @@ mod tests {
     #[test]
     fn a_refused_login_stays_permanent() {
         for code in ["28000", "28P01"] {
-            assert_eq!(sqlstate_subject(code), SqlStateSubject::Request, "{code}");
             assert_eq!(
                 sqlstate_code_transience(code),
                 Transience::Permanent,
@@ -1416,5 +1463,144 @@ mod tests {
         assert_eq!(sqlstate_code_transience("XX000"), Transience::Transient);
         assert_eq!(sqlstate_code_transience("XX001"), Transience::Permanent);
         assert_eq!(sqlstate_code_transience("XX002"), Transience::Permanent);
+    }
+
+    /// A session check that could not finish is as lasting as its cause, as the
+    /// refusal of the call reads it: the subscription limit of the listener is a
+    /// deploy code, and a wait that passed its bound may clear. Before, each was
+    /// transient.
+    #[test]
+    fn an_unfinished_check_is_as_transient_as_its_cause() {
+        let unfinished = |cause: SessionCheckUnfinished| CheckoutFailure::SessionCheckUnfinished {
+            role: PoolRole::Main,
+            cause: Arc::new(cause),
+        };
+        let limit = SessionCheckUnfinished::Listen(SubscribeError::SubscriptionLimit { limit: 1 });
+        assert_eq!(unfinished(limit).transience(), Transience::Permanent);
+        let bound = Duration::from_secs(1);
+        assert_eq!(
+            unfinished(SessionCheckUnfinished::NotifyTimedOut { bound }).transience(),
+            Transience::Transient
+        );
+        let pooling = CheckoutFailure::PoolingCheckFailed {
+            role: PoolRole::Main,
+            cause: PoolingCheckFailure::TimedOut { bound },
+        };
+        assert_eq!(pooling.transience(), Transience::Transient);
+    }
+
+    /// The `SELECT 1` of the statement-pooling check and the NOTIFY of the
+    /// session check keep the transience of the SQLSTATE that refused them:
+    /// `42501` (permission denied) is a deploy code, `40001` may clear.
+    #[tokio::test]
+    async fn a_check_that_the_server_refused_is_as_transient_as_its_sqlstate() {
+        let database = crate::db_test_support::databases::TestDatabase::create_empty().await;
+        for (code, expected) in [
+            ("42501", Transience::Permanent),
+            ("40001", Transience::Transient),
+        ] {
+            let raise =
+                format!("DO $$ BEGIN RAISE EXCEPTION 'refused' USING ERRCODE = '{code}'; END $$");
+            let select = database.client().batch_execute(&raise).await;
+            let pooling = CheckoutFailure::PoolingCheckFailed {
+                role: PoolRole::Main,
+                cause: PoolingCheckFailure::SelectFailed(
+                    select.expect_err("the server raises the SQLSTATE"),
+                ),
+            };
+            assert_eq!(pooling.transience(), expected, "{code}: SELECT 1");
+            let notify = database.client().batch_execute(&raise).await;
+            let session = CheckoutFailure::SessionCheckUnfinished {
+                role: PoolRole::Session,
+                cause: Arc::new(SessionCheckUnfinished::Notify(
+                    notify.expect_err("the server raises the SQLSTATE"),
+                )),
+            };
+            assert_eq!(session.transience(), expected, "{code}: NOTIFY");
+        }
+        database.drop().await;
+    }
+
+    /// The SQLSTATEs of the reading tests of a driver error: a deploy code that
+    /// does not clear (`42501`, permission denied) and a conflict that may
+    /// (`40001`).
+    const DRIVER_ERROR_CASES: [(&str, Transience); 2] = [
+        ("42501", Transience::Permanent),
+        ("40001", Transience::Transient),
+    ];
+
+    /// The driver error of a statement that the server refused with `code`, on
+    /// `database`.
+    async fn driver_error_refused_with(
+        database: &crate::db_test_support::databases::TestDatabase,
+        code: &str,
+    ) -> tokio_postgres::Error {
+        database
+            .client()
+            .batch_execute(&format!(
+                "DO $$ BEGIN RAISE EXCEPTION 'refused' USING ERRCODE = '{code}'; END $$"
+            ))
+            .await
+            .expect_err("the server raises the SQLSTATE")
+    }
+
+    /// Each error of this layer that holds a driver error reads it as
+    /// `driver_error_transience` does: `reading` gives the transience of the
+    /// error that holds `error`.
+    async fn reads_as_the_driver_error(
+        place: &str,
+        reading: impl Fn(tokio_postgres::Error) -> Transience,
+    ) {
+        let database = crate::db_test_support::databases::TestDatabase::create_empty().await;
+        for (code, expected) in DRIVER_ERROR_CASES {
+            let one = driver_error_refused_with(&database, code).await;
+            assert_eq!(driver_error_transience(&one), expected, "{code}: the table");
+            let held = driver_error_refused_with(&database, code).await;
+            assert_eq!(reading(held), expected, "{code}: {place}");
+        }
+        database.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_prepare_reads_its_driver_error_as_the_one_table_does() {
+        reads_as_the_driver_error("a failed prepare", |error| {
+            NotSentCause::PrepareFailed(error).transience()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_session_setup_reads_its_driver_error_as_the_one_table_does() {
+        reads_as_the_driver_error("a failed session setup", |error| {
+            ConnectError {
+                masked_url: MaskedUrl::for_tests("postgresql://u:***@h:5432/d"),
+                cause: ConnectFailure::SessionSetupFailed {
+                    statement: "SET",
+                    error,
+                },
+            }
+            .transience()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_listen_reads_its_driver_error_as_the_one_table_does() {
+        reads_as_the_driver_error("a failed LISTEN", |error| {
+            crate::db::listener::ListenerStartFailure::Listen(error).transience()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_session_lock_statement_reads_its_driver_error_as_the_one_table_does() {
+        reads_as_the_driver_error("a failed session lock statement", |error| {
+            crate::db::session_lock::SessionLockFailure::Statement {
+                statement: "lock",
+                error,
+            }
+            .transience()
+        })
+        .await;
     }
 }

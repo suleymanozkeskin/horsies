@@ -53,7 +53,7 @@ use crate::broker::run_limits::{
 use crate::history::identity::call_clock::CallClock;
 use crate::history::partitions::forever::unopened_forever_classes_in;
 use crate::history::rerun::caller::RunsToArrive;
-use crate::history::rerun::{CallerTransaction, OwnTransactionError};
+use crate::history::rerun::{CallerRowRefused, CallerTransaction, OwnTransactionError};
 use crate::workflow_engine::limit_keying::RegisteredLimitColumns;
 use crate::workflow_engine::start::{PreparedWorkflowStart, WorkflowStartValidationError};
 use crate::workflow_engine::started_entries::first_wake_up_due;
@@ -1020,7 +1020,10 @@ impl EngineRun {
         if !notices.is_empty() {
             let owe =
                 owe_notices_statement(notices).unwrap_or_else(|refused| built_wrongly(&refused));
-            own.run(&owe).await.map_err(own_failure)?;
+            let owed = own.run(&owe).await.map_err(own_failure)?;
+            let _owed = owed
+                .in_shape_of(&owe)
+                .map_err(|refused| owed_row_refused(owe.name(), refused))?;
         }
         // A single item has no later arrival that can give it a place.
         if plan.rows.len() > 1 {
@@ -1043,6 +1046,28 @@ impl EngineRun {
 /// defect of this module.
 fn built_wrongly(refused: &crate::history::rerun::CallerStatementRefused) -> ! {
     panic!("a root workflow start built a statement that does not fit its declaration: {refused}")
+}
+
+/// The failure of an answer of the statement `statement` on the engine's own
+/// transaction that does not fit the statement: a row decode error of it, as
+/// for every other row of this transaction that does not fit its reader. No
+/// row is [`RowDecodeError::NoRow`]; every other misfit, 2 or more rows too,
+/// names itself in [`RowDecodeError::Shape`].
+fn owed_row_refused(statement: &'static str, refused: CallerRowRefused) -> StartWorkflowError {
+    match refused {
+        CallerRowRefused::OneRowStatementGaveNoRow { .. } => {
+            broker(RowDecodeError::NoRow { statement })
+        }
+        misfit @ (CallerRowRefused::OneRowStatementGaveRows { .. }
+        | CallerRowRefused::NoSuchColumn { .. }
+        | CallerRowRefused::CountMismatch { .. }
+        | CallerRowRefused::TypeMismatch { .. }
+        | CallerRowRefused::ResultOfAnotherShape { .. }
+        | CallerRowRefused::MoreRowsThanBound { .. }) => broker(RowDecodeError::Shape {
+            statement,
+            reason: misfit.to_string(),
+        }),
+    }
 }
 
 /// The failure of a statement on the engine's own transaction.
@@ -1069,5 +1094,48 @@ fn insert_failure(
             }
         }
         OwnTransactionError::Statement(_) | OwnTransactionError::RowDecode(_) => own_failure(error),
+    }
+}
+
+#[cfg(test)]
+mod owed_row_tests {
+    use super::*;
+
+    #[test]
+    fn a_wrong_count_of_rows_of_the_owe_statement_is_a_row_decode_error_of_it() {
+        let no_row = owed_row_refused(
+            "wf_start_owe_notices",
+            CallerRowRefused::OneRowStatementGaveNoRow {
+                statement: "wf_start_owe_notices",
+            },
+        );
+        assert!(
+            matches!(
+                no_row,
+                StartWorkflowError::Broker(BrokerError::RowDecode(RowDecodeError::NoRow {
+                    statement: "wf_start_owe_notices"
+                }))
+            ),
+            "{no_row:?}"
+        );
+        let two_rows = owed_row_refused(
+            "wf_start_owe_notices",
+            CallerRowRefused::OneRowStatementGaveRows {
+                statement: "wf_start_owe_notices",
+                given: 2,
+            },
+        );
+        let StartWorkflowError::Broker(BrokerError::RowDecode(RowDecodeError::Shape {
+            statement,
+            reason,
+        })) = &two_rows
+        else {
+            panic!("2 rows are a shape error of the statement: {two_rows:?}");
+        };
+        assert_eq!(*statement, "wf_start_owe_notices");
+        assert_eq!(
+            reason,
+            "statement `wf_start_owe_notices` gives one row; the driver gave 2"
+        );
     }
 }

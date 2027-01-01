@@ -190,10 +190,21 @@ const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
       "rethrows what a child host raised while it ran: the frame of a boot failure is only for a child that does not serve yet.",
   },
   {
+    file: "tools/bin.ts",
+    function: "runLiveCheck",
+    reason: "rethrows the error of the live check after the close of the app, so that a close that also fails does not replace it.",
+  },
+  {
     file: "engine/caller_tx.ts",
     function: "constructor",
     reason:
       "rethrows what the core raised in the middle of a call, after it marked the transaction as one that can only roll back.",
+  },
+  {
+    file: "engine/caller_tx.ts",
+    function: "#answerRead",
+    reason:
+      "rethrows the defect of an answer that the client cannot read, after it marked the transaction as one that can only roll back.",
   },
   {
     file: "engine/caller_tx.ts",
@@ -287,14 +298,9 @@ const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
   },
   {
     file: "engine/context.ts",
-    function: "#limitKeyOrEnd",
-    reason: "throws again what the read of the run limit key threw, after it kept a defect as the end of the wake-up",
-  },
-  {
-    file: "engine/context.ts",
-    function: "#request",
+    function: "#endCall",
     reason:
-      "throws the kept `UnreadableRecordSignal` or defect again, when a part of the request has already ended the wake-up.",
+      "throws a `PerennialSuspendSignal`, an `UnreadableRecordSignal` or the end that an earlier call kept as they are, and otherwise the defect of the refused call after it kept that defect as the end of the wake-up.",
   },
   {
     file: "engine/context.ts",

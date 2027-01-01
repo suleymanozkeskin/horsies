@@ -131,7 +131,7 @@ rule_files:
 ### Rules of the File
 
 - A counter whose labels are all closed sets has each series at 0 from the start of the worker, so its alert fires on the first event of a label set. A counter with a label whose names the app declares (a task name, a schedule name, a custom error code) starts a series at its first sample, and `increase()` does not count that first sample. So `PerennialScheduleFireRefused` fires from the second refused fire of a schedule and cause in one worker process, and `PerennialTaskFailureRatioHigh` does not count the first attempt of each label set in one worker process.
-- The fleet series are aggregated with `max`, so two web processes give one alert. The worker counters are added up with `sum`. The worker gauges `perennial_recovery_runs_waiting_for_partition`, `perennial_tasks_not_shared` and `perennial_feed_sequencer_stalled_for_seconds` take `max`, because each worker reports the same runs, tasks or wait.
+- The fleet series are aggregated with `max`, so two web processes give one alert. The worker counters are added up with `sum`. The worker gauges `perennial_recovery_runs_waiting_for_partition`, `perennial_tasks_not_shared`, `perennial_feed_sequencer_stalled_for_seconds` and `perennial_retention_pinned_ranges` take `max`, because each worker reports the same runs, tasks, wait or ranges.
 - The rules do not name your scrape jobs. A target that does not answer has `up == 0`. Add that rule with your job names.
 - The thresholds are starting points that the operator tunes. No measurement sets them; some follow from a default of Perennial, and their line says so. Each one trades alert noise against detection time:
   - 300 s for the oldest waiting task, 5m `for`: a lower value pages on a short burst of work; a higher value pages later on a stuck queue.
@@ -143,7 +143,7 @@ rule_files:
   - The crash loop and the refused begins have no count: they need at least one event in each window of 5 minutes for 10 minutes, so one event never fires them.
   - 10% failed with at least 10 attempts in 10m: a lower ratio or count pages on small samples; a higher one misses a task that fails seldom.
   - 60 s for the feed sequencer stall, 1m `for`: a lower value pages on a normal pause of the sequencer; a higher one delays the page for a feed that does not move.
-  - The windows of the counter alerts set how long an alert stays firing after the last event: `[1h]` for `PerennialSeriesDropped`, `[5m]` for `PerennialWorkerBeatsFailing`, `PerennialChildrenCrashLoop` and `PerennialBeginsRefused`, and 10 minutes for the others.
+  - The windows of the counter alerts set how long an alert stays firing after the last event: `[1h]` for `PerennialSeriesDropped`, `[5m]` for `PerennialWorkerBeatsFailing`, `PerennialChildrenCrashLoop`, `PerennialBeginsRefused` and `PerennialScheduleFireDeferred`, and 10 minutes for the others.
   - A change of a threshold changes only when the alert fires. It changes no task outcome.
 - To give a queue its own threshold, add a second rule for it, and remove the queue from the first rule:
 

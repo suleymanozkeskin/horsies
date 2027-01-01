@@ -5,6 +5,9 @@ services:
     # Postgres 18.4 amd64 manifest. The tag documents the major; the digest pins it.
     image: ghcr.io/suleymanozkeskin/perennial/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
     platform: linux/amd64
+    # fsync is off, as in .github/scripts/scenario-server.sh: a commit that waits for the disk of the runner stops the beat of
+    # a worker, and the worker then ends itself. No test kills this server and then reads its data.
+    command: ["postgres", "-c", "fsync=off"]
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: testpassword

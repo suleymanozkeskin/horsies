@@ -1,28 +1,37 @@
 #!/usr/bin/env bash
 # Runs every program that writes a generated file of the repository, in the order in which they read each other's output.
 #
-#   PERENNIAL_TEST_DATABASE_URL=postgresql://... scripts/write_generated_files.sh [--changed <file>]
+#   PERENNIAL_TEST_DATABASE_URL=postgresql://... scripts/write_generated_files.sh [--changed <file> [--inner <file>]]
 #   scripts/write_generated_files.sh --list
 #
 # --changed  only the parts that a change needs. <file> has one path in each line: the files that differ from a tree
 #            whose generated files are current. scripts/generated_files.toml says what each part reads. A part that is left
 #            out is named with its cause. Without this option every part runs; a release needs that.
+# --inner    beside --changed: <file> has those of the changed paths in which nothing changed that another crate can see. A part
+#            with `inner_changes_of` in scripts/repository_graph.toml starts for them only in the crates that it names there.
 # --list     the name of each part, in their order. It runs nothing.
 #
 # After it, `git diff` shows the generated files that were stale. A tree whose files are current stays as it is. The job
 # write-generated-files of .github/workflows/tests.yml runs it on a branch and gives the difference as a patch.
 #
-# Needs: the Rust toolchain with rustfmt, uv, bun, and a PostgreSQL server where it may create databases. It builds the
+# Needs: the Rust toolchain with rustfmt, cargo-about (its version: scripts/third_party_licences.py), uv, bun, and a PostgreSQL server where it may create databases. It builds the
 # native module of the Python client and installs the packages of webui/ and of clients/python.
 # Exit status: nonzero at the first program that fails. The files that were written before it stay.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-changed="" list=no state=""
+changed="" inner="" list=no state=""
 case "${1:-}" in
   "") ;;
-  --changed) changed="${2:?the file with the changed paths}" ;;
+  --changed)
+    changed="${2:?the file with the changed paths}"
+    case "${3:-}" in
+      "") ;;
+      --inner) inner="${4:?the file with the paths of the inner changes}" ;;
+      *) echo "write_generated_files.sh: $3 is no option beside --changed" >&2; exit 2 ;;
+    esac
+    ;;
   --list) list=yes ;;
-  *) sed -n '2,16p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,18p' "$0" >&2; exit 2 ;;
 esac
 clean_up() {
   [ -z "$state" ] || rm -r "$state"
@@ -32,7 +41,7 @@ trap clean_up EXIT
 if [ "$list" = no ]; then
   : "${PERENNIAL_TEST_DATABASE_URL:?the URL of a test server}"
   state="$(mktemp -d)"
-  python3 -I scripts/generated_files_map.py begin "$state" ${changed:+"$changed"}
+  python3 -I scripts/generated_files_map.py begin "$state" ${changed:+"$changed"} ${inner:+"$inner"}
 fi
 
 # One written thing. `--after <preparation>` names what must be there first: the function prepare_<preparation> makes it,
@@ -51,7 +60,7 @@ part() { # [--after <preparation>] <what is written> <command> [arguments]
   fi
   [ -z "$after" ] || prepared "$after"
   timed "$@"
-  python3 -I scripts/generated_files_map.py ran "$state"
+  python3 -I scripts/generated_files_map.py ran "$state" "$what"
 }
 made=" "
 prepared() { # <preparation>
@@ -92,13 +101,9 @@ into_file() { # <file> <command> [arguments]
   draft="$(mktemp)"
   "$@" >"$draft" && cat "$draft" >"$file" && rm -f "$draft"
 }
-# One compile of the core for every program that contains it. Cargo compiles a crate again for each other set of features, and
-# the set comes from all packages of a command together. So each command names all of them and the same features.
-# The programs then have features that no release has: the test features too. Nothing of this build is shipped or tested. It
-# only writes files, and the files are the same as from a build of each program alone.
-CORE=(--locked -p perennial-core -p perennial-core-model -p perennial-core-telemetry -p perennial-engine -p perennial-codegen
-  -p perennial-typescript-codegen -p perennial-contract-check
-  --features "perennial-engine/tokio-postgres,perennial-engine/sqlx,perennial-core/web,perennial-core/metrics-endpoint")
+# One compile of the core for every program that contains it. The programs then have features that no release has: the test
+# features too. Nothing of this build is shipped. It writes files, which are the same as from a build of each program alone.
+. scripts/one_core_build.sh
 CORE_TESTS=(cargo test "${CORE[@]}")
 BUILT="${CARGO_TARGET_DIR:-$PWD/target}/debug"
 prepare_core() {
@@ -131,10 +136,12 @@ part "the texts of the Python client" python3 clients/python/tools/doc_texts.py 
 part --after core "the catalogs of the Python client" "$BUILT/perennial-codegen" write clients/python/perennial
 part --after core "the catalogs of the TypeScript client" "$BUILT/perennial-typescript-codegen" write clients/typescript/perennial
 part_of_a_test "the wire answers and the refusals" "${CORE_TESTS[@]}" --lib -- --ignored write_the_fixtures_of_the_wire_answers
-part_of_a_test "the event fixtures" "${CORE_TESTS[@]}" --lib -- --ignored write_the_event_fixtures_of_the_contract_version
+# The next two are tests of a crate low in the core, so each builds that crate and not the whole core.
+part "the event fixtures" ran_a_test cargo test --locked -p perennial-core-model --lib -- --ignored write_the_event_fixtures_of_the_contract_version
 part_of_a_test "the contract of the web pages" env PERENNIAL_UPDATE_PAGE_CONTRACT=1 "${CORE_TESTS[@]}" --lib -- web::page_contract_tests::the_page_holds
-part_of_a_test "the public surface of the core" env PERENNIAL_UPDATE_PUBLIC_SURFACE=1 "${CORE_TESTS[@]}" --test core_integration -- public_surface::
-part_of_a_test "the snapshot of the metric catalog" env PERENNIAL_UPDATE_METRIC_CATALOG=1 "${CORE_TESTS[@]}" --lib -- telemetry::catalog::tests::the_catalog_is_its_snapshot
+# It reads the source text, and its program holds no crate of the core.
+part "the public surface of the core" ran_a_test env PERENNIAL_UPDATE_PUBLIC_SURFACE=1 cargo test --locked -p perennial-core-source-scans --test source_scans -- public_surface::
+part "the snapshot of the metric catalog" ran_a_test env PERENNIAL_UPDATE_METRIC_CATALOG=1 cargo test --locked -p perennial-core-telemetry --features metrics-endpoint --lib -- telemetry::catalog::tests::the_catalog_is_its_snapshot
 part "the inventory of the numeric constants" into_file crossclient/bounds_core_inventory.tsv python3 -I crossclient/list_rust_constants.py
 
 prepare_contract_database() {
@@ -148,16 +155,20 @@ part --after contract_database "the contract snapshot" write_the_contract
 
 prepare_web_packages() { timed "(the packages of the web UI)" in_folder webui bun install --frozen-lockfile; }
 part --after web_packages "the build of the web UI" in_folder webui bun run build
+# After the build of the web UI: each notice ends with the notice of that build.
+part "the licences of third-party code" python3 -I scripts/third_party_licences.py
 
 # The build texts are digests of the clients. The native module holds one, so it is built after them.
 part "the build texts of the clients" python3 -I scripts/gen_build_text.py
-# The Python package of this checkout, with a native module on the compiled core from above. The module has the test features of
-# the core: it only serves the program below, and nobody tests or ships it.
+# The Python package of this checkout, with a native module. It only serves the program below, and nobody tests or ships it. When a part
+# has compiled the core before, the module takes that core, with its test features. Else it compiles alone, without the tests of the core.
 prepare_python_package() {
-  prepared core
   timed "(the packages of the Python client)" in_folder clients/python uv sync --frozen --no-install-project
-  timed "(the native module of the Python client)" cargo build "${CORE[@]}" -p perennial-python --features perennial-python/extension-module \
-    --lib --test core_integration
+  case "$made" in
+    *" core "*) timed "(the native module of the Python client)" cargo build "${CORE[@]}" -p perennial-python \
+      --features perennial-python/extension-module --lib --test core_integration ;;
+    *) timed "(the native module of the Python client, alone)" cargo build --locked -p perennial-python --features extension-module --lib ;;
+  esac
   cp "$BUILT/lib_core.so" clients/python/perennial/_core.abi3.so
 }
 in_the_python_client() { (cd clients/python && PYTHONPATH="$PWD" "$PYTHON" "$@"); }

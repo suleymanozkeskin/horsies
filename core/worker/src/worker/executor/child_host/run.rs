@@ -19,7 +19,7 @@ use super::host::ChildHostFacts;
 use super::panic::{catch_body_panic, panic_error, CatchPanic};
 use super::result_blocks::StoredValueBlocks;
 use super::run_lease::HeldRuns;
-use super::run_work::{in_blocking_run, RunCancelSignal, SignalState};
+use super::run_work::{in_blocking_run, EndPathWork, RunCancelSignal, SignalState};
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
     ReportedError, ReportedResult, ReportedValue, RunEnd, RunWorkflow, StoredOptionsRefusal,
@@ -43,7 +43,9 @@ use perennial_core_model::core::task::execution::{
 use perennial_core_model::core::task::fencing::{
     AttemptPlace, ClaimedPlace, TaskAttempt, TestRunPlace,
 };
-use perennial_core_model::core::task::fn_trait::{RawTaskResult, RegisteredTask, TaskModule};
+use perennial_core_model::core::task::fn_trait::{
+    AsyncBodyStart, RawTaskResult, RegisteredTask, TaskModule,
+};
 use perennial_core_model::core::task::result::TaskResult;
 use perennial_core_model::core::task::result_blocks::{
     result_over_bound_error, RefusedOutcome, ResultBlocks,
@@ -336,6 +338,18 @@ pub fn result_end(task_name: &str, result: RawTaskResult) -> RunEnd {
     }
 }
 
+/// How long [`result_end`] holds its thread for `result`: it reads the text of an
+/// ok value that nobody has read, and writes the envelope of an error. Only the
+/// parts of an error that a body or a program gives have no small bound of their
+/// own. Pure.
+pub(super) fn end_work_of(result: &RawTaskResult) -> EndPathWork {
+    match result {
+        RawTaskResult::Ok(blocks) => EndPathWork::on_bytes(blocks.unread_len()),
+        RawTaskResult::OverBound(_) | RawTaskResult::StopRequested => EndPathWork::Short,
+        RawTaskResult::Err(error) => EndPathWork::on_bytes(error.text_len()),
+    }
+}
+
 /// `result` of the body of task `task_name`, read against the state of the
 /// cancel signal of its run when the body returned. A body that returns
 /// [`RawTaskResult::StopRequested`] saw a stop request, so the signal has
@@ -378,7 +392,7 @@ pub(super) fn checked_stop_return(
 /// of the child.
 pub(super) fn run_blocking_body(
     task: &Arc<dyn perennial_core_model::core::task::fn_trait::BlockingTaskFn>,
-    input: &[u8],
+    input: Vec<u8>,
     task_name: &str,
     module: TaskModule,
     span: &tracing::Span,
@@ -407,8 +421,8 @@ pub(super) fn run_blocking_body(
 /// the body future is there. A body that begins later, on an event loop, opens a wait
 /// of its own at its first poll.
 ///
-/// Drops `input` immediately after `task.execute(&input)` builds the body
-/// future so the plain input buffer is not retained across `.await` points.
+/// The body owns `input`: it moves into `task.execute`, with no copy, and the
+/// runner keeps no second buffer of it across `.await` points.
 pub(super) fn async_body_in(
     task: Arc<dyn perennial_core_model::core::task::fn_trait::AsyncTaskFn>,
     input: Vec<u8>,
@@ -418,8 +432,14 @@ pub(super) fn async_body_in(
 ) -> CatchPanic<Instrumented<impl Future<Output = RawTaskResult> + Send>> {
     CatchPanic::new(
         with_async_attempt(calls, async move {
-            let fut = task.execute(&input);
-            drop(input);
+            match task.body_start() {
+                AsyncBodyStart::InTheFuture => {
+                    perennial_core_model::core::body_in_process::note_a_body_began();
+                }
+                // The host notes the body where its loop begins it.
+                AsyncBodyStart::OnTheHostLoop => {}
+            }
+            let fut = task.execute(input);
             drop(not_begun);
             fut.await
         })
@@ -467,10 +487,101 @@ mod async_body_in_tests {
     }
 
     impl AsyncTaskFn for PendingTask {
-        fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        fn execute(
+            &self,
+            args: Vec<u8>,
+        ) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
             self.seen_len.store(args.len(), Ordering::SeqCst);
             Box::pin(std::future::pending())
         }
+    }
+
+    /// A body that ends at once, and that begins where `start` says.
+    struct BeginsAt {
+        start: AsyncBodyStart,
+    }
+    impl AsyncTaskFn for BeginsAt {
+        fn execute(
+            &self,
+            _args: Vec<u8>,
+        ) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+            Box::pin(std::future::ready(RawTaskResult::StopRequested))
+        }
+
+        fn body_start(&self) -> AsyncBodyStart {
+            self.start
+        }
+    }
+
+    const ASYNC_BODY_NOTE_PROBE_ENV: &str = "PERENNIAL_TEST_ASYNC_BODY_NOTE_PROBE";
+    const ASYNC_BODY_NOTE_PROBE_TEST: &str =
+        "worker::executor::child_host::run::async_body_in_tests::async_body_note_probe";
+
+    /// The body of the async body note probe: in a process of its own, in which no
+    /// body began, one async body of the case of the variable to its end, then the
+    /// exit of a stopped core, whose code says whether the core noted a body (`80`)
+    /// or not (`86`). Without the variable this test returns at once.
+    #[test]
+    fn async_body_note_probe() {
+        use crate::worker::executor::protocol::DefectExit;
+        let Some(case) = std::env::var_os(ASYNC_BODY_NOTE_PROBE_ENV) else {
+            return;
+        };
+        let start = match case.to_str() {
+            Some("in-the-future") => AsyncBodyStart::InTheFuture,
+            Some("on-the-host-loop") => AsyncBodyStart::OnTheHostLoop,
+            other => panic!("unknown probe case {other:?}"),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("the runtime of the probe");
+        let task: Arc<dyn AsyncTaskFn> = Arc::new(BeginsAt { start });
+        let attempt = AttemptHandle::relayed(RelayLink::new(Arc::new(NoCalls)));
+        let not_begun = perennial_core_durable::host::RunCancelSignal::new().waits_for_its_host();
+        let _ended = runtime.block_on(async_body_in(
+            task,
+            Vec::new(),
+            tracing::Span::none(),
+            attempt,
+            not_begun,
+        ));
+        std::process::exit(DefectExit::CoreStopped.exit_code_here());
+    }
+
+    /// The exit code of the async body note probe for `case`.
+    fn async_body_note_probe_exit(case: &str) -> Option<i32> {
+        std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args([
+                "--exact",
+                ASYNC_BODY_NOTE_PROBE_TEST,
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(ASYNC_BODY_NOTE_PROBE_ENV, case)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("the probe process runs")
+            .code()
+    }
+
+    /// The core notes an async body that begins in its own future, and not one
+    /// that it gives to the loop of the host, which notes it where it begins it.
+    /// Before, the core noted both before the call of `execute`.
+    #[test]
+    fn the_core_notes_an_async_body_only_where_it_begins_it() {
+        use crate::worker::executor::protocol::{
+            CORE_STOPPED_EXIT_CODE, DEFECT_BEFORE_ANY_BODY_EXIT_CODE,
+        };
+        assert_eq!(
+            async_body_note_probe_exit("in-the-future"),
+            Some(CORE_STOPPED_EXIT_CODE)
+        );
+        assert_eq!(
+            async_body_note_probe_exit("on-the-host-loop"),
+            Some(DEFECT_BEFORE_ANY_BODY_EXIT_CODE)
+        );
     }
 
     /// A body that its host cannot begin for `held`, for example because another body
@@ -482,7 +593,7 @@ mod async_body_in_tests {
     impl AsyncTaskFn for HeldTask {
         fn execute(
             &self,
-            _args: &[u8],
+            _args: Vec<u8>,
         ) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
             std::thread::sleep(self.held);
             Box::pin(std::future::pending())

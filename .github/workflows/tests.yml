@@ -31,6 +31,8 @@ on:
           - compile
           - core
           - clients
+          # The part of this file that a fast rehearsal runs (tests-full.yml).
+          - rehearsal
           # Checks nothing: runs the programs that write generated files, and
           # gives their difference as a patch.
           - writers
@@ -60,6 +62,10 @@ on:
     inputs:
       postgres_majors:
         description: The PostgreSQL majors of the core tests, as a JSON list of strings
+        required: true
+        type: string
+      scope:
+        description: full, or rehearsal for the part that a fast rehearsal runs
         required: true
         type: string
       report_every_job:
@@ -100,7 +106,7 @@ jobs:
   # builds the extension again, and no test imports the source folder.
   python-wheel:
     needs: scope
-    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
+    if: contains('full rehearsal clients', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -155,7 +161,7 @@ jobs:
 
   unit:
     needs: [scope, python-wheel]
-    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
+    if: contains('full rehearsal clients', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -184,14 +190,8 @@ jobs:
           # loads the source folder; give it the compiled module of the wheel.
           unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
 
-      # Strict pyright over the package, its tools and its tests, with the
-      # settings of pyproject.toml.
       - name: Typecheck the package, the tools and the tests
-        working-directory: clients/python
-        run: >-
-          uv run --no-sync pyright -p pyproject.toml perennial tools
-          tests/*.py tests/docs_examples tests/e2e
-          tests/extension tests/integration tests/typing tests/unit
+        run: clients/python/tools/typecheck.sh
 
       # kein-slop: code that leaves types, states and failures unnamed. `doctor`
       # reports the Ruff rules that kein-slop leaves to Ruff and that the project
@@ -252,6 +252,7 @@ jobs:
           .github/scripts/test_released_features.py
           .github/scripts/test_repeated_code.py
           .github/scripts/test_release_job_graph.py
+          .github/scripts/test_third_party_licences.py
           .github/scripts/test_retry_release.py
           .github/scripts/test_release_evidence_diff.py
           .github/scripts/test_landing_plan.py
@@ -263,6 +264,8 @@ jobs:
           .github/scripts/test_musl_rows.py
           .github/scripts/test_move_core_module.py
           .github/scripts/test_generated_files_map.py
+          .github/scripts/test_every_test_file_passed.py
+          .github/scripts/test_typescript_unit_script.py
           ci/test_select_tests.py
 
       - name: Cancel the run, because this job is red
@@ -406,7 +409,7 @@ jobs:
 
   python-integration:
     needs: [scope, python-wheel]
-    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
+    if: contains('full rehearsal clients', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
     # The Python client against a real server, on PostgreSQL 16. tests-full.yml
     # runs the same files on every supported major. The port: see `extension`.
     runs-on: ubuntu-latest
@@ -569,7 +572,7 @@ jobs:
           # that build below.
           if [ -z "$base" ] || [ "$base" = '0000000000000000000000000000000000000000' ]; then
             echo 'run=true' >> "$GITHUB_OUTPUT"
-          elif git diff --quiet "$base" HEAD -- webui/ core/webui-dist/; then
+          elif git diff --quiet "$base" HEAD -- webui/ core/webui-dist/ core/THIRD_PARTY_LICENSES licences/; then
             echo 'run=false' >> "$GITHUB_OUTPUT"
           else
             echo 'run=true' >> "$GITHUB_OUTPUT"
@@ -751,7 +754,7 @@ jobs:
   # smaller scope. It is a required check of main (a branch-protection setting
   # of the owner).
   contract-check:
-    if: contains('full landing', inputs.scope || 'full')
+    if: contains('full rehearsal landing', inputs.scope || 'full')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -888,6 +891,9 @@ jobs:
           --out core/store/baseline/0002_row_rules.sql
           --check
 
+      - name: Verify the licences of third-party code
+        run: python3 -I scripts/third_party_licences.py --check
+
       # Clippy on every crate of the workspace and every target, with the core
       # features that change its code (none, web, web and the metrics endpoint);
       # a finding fails the job. It reports each compile error too, so no `cargo
@@ -932,7 +938,7 @@ jobs:
   # (clients/rust/tests/, each with its own manifest, run by --manifest-path).
   rust:
     needs: scope
-    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
+    if: contains('full rehearsal clients', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -994,7 +1000,10 @@ jobs:
       - name: Test the core from outside its library
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial-core
-        run: cargo test -p perennial-core --features web,metrics-endpoint --test '*' -- --test-threads 4
+        run: |
+          cargo test -p perennial-core --features web,metrics-endpoint --test '*' -- --test-threads 4
+          cargo test -p perennial-core-source-scans --test source_scans
+          cargo test -p perennial-core-store-scans --test store_scans -- --test-threads 4
 
       # The test crate that holds the client of an outside crate of the core:
       # it builds against the public API of perennial-core only.
@@ -1263,7 +1272,7 @@ jobs:
   # the job core-tests.
   core-tests-build:
     needs: scope
-    if: contains('full compile core clients', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
+    if: contains('full rehearsal compile core clients', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
@@ -1320,7 +1329,7 @@ jobs:
   # it run, and the last part skips only that, so every test is in one part.
   core-tests:
     needs: [scope, core-tests-build]
-    if: contains('full core', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
+    if: contains('full rehearsal core', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -1466,12 +1475,12 @@ jobs:
       # Without the tests that need a server: the full run has those.
       - name: Compare the public surface of the core, and run the scans of its sources
         if: inputs.scope == 'landing' && needs.scope.outputs.run_rust == 'true'
-        run: >-
-          cargo test --locked -p perennial-core --features web,metrics-endpoint --test core_integration --
-          --skip db_statement_layer:: --skip listener_contract::
-          --skip built_ins_by_schema::no_other_schema_takes_over_a_built_in_of_a_text_without_a_bound_path
-          --skip built_ins_by_schema::the_traps_catch_each_kind_of_call_and_pass_its_repaired_form
-          --skip writer_inventory::postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_check
+        run: |
+          cargo test --locked -p perennial-core-source-scans --test source_scans
+          cargo test --locked -p perennial-core-store-scans --test store_scans -- \
+            --skip built_ins_by_schema::no_other_schema_takes_over_a_built_in_of_a_text_without_a_bound_path \
+            --skip built_ins_by_schema::the_traps_catch_each_kind_of_call_and_pass_its_repaired_form \
+            --skip end_writers_of_the_server::
 
       # The scripts render three files of the Rust client from the spec model,
       # the core enums and the async surface. They need rustfmt and no build.
@@ -2014,6 +2023,10 @@ jobs:
           # As the job `webui`, for the format of webui/bun.lock.
           bun-version: "1.3.14"
 
+      # The version that scripts/third_party_licences.py asks for.
+      - name: Install cargo-about
+        run: cargo install cargo-about --locked --version "$(sed -n "s/^VERSION_OF_CARGO_ABOUT = '\(.*\)'$/\1/p" scripts/third_party_licences.py)" --features cli
+
       - name: Run every program that writes a generated file
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
@@ -2058,7 +2071,7 @@ jobs:
   # typescript-addon.
   typescript:
     needs: [scope, typescript-addon]
-    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_typescript == 'true'
+    if: contains('full rehearsal clients', inputs.scope || 'full') && !cancelled() && needs.typescript-addon.outputs.built == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -2106,12 +2119,15 @@ jobs:
   # the addon twice in one run.
   typescript-addon:
     needs: scope
-    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_typescript == 'true'
+    if: contains('full rehearsal clients', inputs.scope || 'full') && needs.scope.outputs.run_typescript == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
       actions: write
+    outputs:
+      # The jobs that need the addon start when it is there, also when a test of this job is red.
+      built: ${{ steps.upload.outputs.artifact-id != '' }}
     env:
       PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
       PERENNIAL_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/perennial.linux-x64-gnu.node
@@ -2169,6 +2185,7 @@ jobs:
         run: bun run --cwd clients/typescript/bridge check:declarations
 
       - name: Upload the dev addon
+        id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: typescript-dev-addon
@@ -2263,7 +2280,7 @@ jobs:
   # runs it.
   typescript-e2e:
     needs: [scope, typescript-addon]
-    if: contains('full', inputs.scope || 'full') && needs.scope.outputs.run_typescript == 'true'
+    if: contains('full rehearsal', inputs.scope || 'full') && !cancelled() && needs.typescript-addon.outputs.built == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -2356,6 +2373,10 @@ jobs:
           uv sync --dev --no-install-project
           uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
           unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
+
+      # As in the job landing-fault-harness: a landing that changes only a function that the harness calls does not start that job.
+      - name: Check the calls in the fault harness
+        run: uvx --python 3.13 pyright@1.1.414 -p faults
 
       - name: Run fault runner and harness unit tests
         run: uv run --no-sync python -m pytest -c clients/python/pyproject.toml --rootdir . faults/tests_unit/ faults/tier1/tests_unit/ faults/tier2/tests_unit/ -v --tb=short

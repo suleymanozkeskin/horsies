@@ -337,6 +337,53 @@ pub(super) async fn ensure_attempt_routes(
     Ok(())
 }
 
+/// Gives the route of every registered task the priority of its queue, when the route does not
+/// have it. A send that names no priority has that one, and its statement does not look for it:
+/// the digest of the registry, which the statement compares, says that it is there. So this step
+/// comes before each write of the digest, and it covers the tasks of other declarations too: a
+/// declaration can change the priority of a queue that they are on. One statement, which is not
+/// prepared: one round trip.
+///
+/// The other route of a task, which it takes while it runs alone, gets no priority here: each
+/// claim looks at every priority of a route.
+///
+/// Errors: [`RegistrationError::Statement`].
+pub(super) async fn ensure_priorities_of_task_routes(
+    tx: &Transaction<'_>,
+) -> Result<(), RegistrationError> {
+    tx.execute_typed(
+        "INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
+         SELECT DISTINCT r.route_id, q.priority \
+         FROM perennial.perennial_task_names t \
+         JOIN perennial.perennial_queues q ON q.queue_id = t.queue_id \
+         JOIN perennial.perennial_claim_routes r \
+           ON r.kind = 1 AND r.queue_id = t.queue_id AND r.execution_mode = t.execution_mode \
+         ORDER BY r.route_id \
+         ON CONFLICT (route_id, priority) DO NOTHING",
+        &[],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Stores the digest of the registry after a write of task rows alone, when it changed. A whole
+/// declaration stores it with its settings. The caller holds the registry order lock, and the
+/// digest is its last write of the registry. One statement, which is not prepared: one round
+/// trip.
+///
+/// Errors: [`RegistrationError::Statement`].
+pub(super) async fn store_registry_digest(tx: &Transaction<'_>) -> Result<(), RegistrationError> {
+    tx.execute_typed(
+        "UPDATE perennial.perennial_cluster_settings s \
+         SET registry_digest = now_is.digest \
+         FROM (SELECT perennial.perennial_registry_digest() AS digest) now_is \
+         WHERE s.registry_digest <> now_is.digest",
+        &[],
+    )
+    .await?;
+    Ok(())
+}
+
 /// The ids of the wait targets of a declaration, by name: the tasks and the
 /// workflows that the declaration registers, and those that only an earlier one
 /// registered.

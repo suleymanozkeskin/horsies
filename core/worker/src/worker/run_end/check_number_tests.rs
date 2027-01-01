@@ -3,8 +3,9 @@
 use crate::worker::run_end::WorkerExitCode;
 use perennial_core_model::check_words::exit_code::CheckExitCode;
 
-/// The core ends a worker with 0 to 5. The clients give the other numbers of
-/// `worker` (6, 64 and 70), and their tests compare those with this set.
+/// The core names the numbers 0 to 5 and 70 of a worker. The clients give the
+/// other numbers of `worker` (6, 9 and 64), and their tests compare those with
+/// this set.
 #[test]
 fn a_number_that_the_core_gives_for_a_worker_means_the_same_for_a_check() {
     let shared: Vec<(CheckExitCode, WorkerExitCode)> = CheckExitCode::ALL
@@ -21,10 +22,8 @@ fn a_number_that_the_core_gives_for_a_worker_means_the_same_for_a_check() {
                 CheckExitCode::DeploymentProblem,
                 WorkerExitCode::DeploymentProblem
             ),
-            (
-                CheckExitCode::Transient,
-                WorkerExitCode::DatabaseUnreachable
-            ),
+            (CheckExitCode::Transient, WorkerExitCode::TransientError),
+            (CheckExitCode::CheckCrashed, WorkerExitCode::WorkerDefect),
         ]
     );
 }

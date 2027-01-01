@@ -27,22 +27,22 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::send_start::{
-    deployment_cause_end, open_call_savepoint, recorded_call_refusal_of, release_call,
-    roll_back_call, start_digest, start_refusal, NewRecordedStep, RecordedCallRefusal,
-    RecordedLimit, RecordedRunRefusal,
+    open_call_savepoint, release_call, roll_back_call, start_digest, start_refusal,
+    validation_refusal, NewRecordedStep, RecordedLimit, RecordedRunRefusal,
 };
 use super::{
     decode_record, encode_record, signal_digest, signal_send_failure, RecordedOutcome,
     RecordedRefusalCode, RecordedStepWrite, RECORDED_CALL_CHECKOUT,
 };
-use crate::durable::frontier::{DurableContext, StopCheck};
+use crate::durable::frontier::DurableContext;
 use crate::durable::replay::{compute_durable_input_digest, ReplayDecision};
 use crate::durable::{DeferredCallCause, DurableBodyError};
 use crate::host::running_body::wake_up_report::WakeUpPhase;
 use perennial_core_db::db::{IsolationLevel, Transaction, WorkDeadline};
-use perennial_core_model::catalog::DeployCode;
+use perennial_core_model::catalog::InvalidCallCode;
 use perennial_core_model::core::defaults::SIGNAL_OR_START_TRIES;
 use perennial_core_model::core::value_codec::ValueCodec;
+use perennial_core_model::refusal::CallField;
 use perennial_core_operations::operations::CallName;
 use perennial_core_store::broker::contract_breach::ContractBreach;
 use perennial_core_store::broker::error::BrokerError;
@@ -73,7 +73,9 @@ pub struct DurableSignalOrStartRequest {
 
 /// A recorded refusal of the start half of a signal-or-start. It names no key
 /// conflict: a start that meets a taken key looks at the key again, and the
-/// open run of the key gets the signal.
+/// open run of the key gets the signal. An argument of the signal that the
+/// core refuses before the call (its name, its match key, its dedup key, a
+/// start with no key) is recorded here too.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecordedStartWithSignalRefusal {
     /// The key of a REFUSE run limit is full. The facts are those of
@@ -84,8 +86,13 @@ pub enum RecordedStartWithSignalRefusal {
         limit_key_digest: Uuid,
         max_open: i32,
     },
-    /// The call's input is refused (its cause as text).
-    InputRefused { cause: String },
+    /// An argument of the call failed its check. The facts are those of
+    /// [`RecordedRunRefusal::InvalidCall`].
+    InvalidCall {
+        code: InvalidCallCode,
+        field: CallField,
+        cause: String,
+    },
 }
 
 /// A recorded refusal of a signal-or-start.
@@ -153,7 +160,7 @@ const fn refusal_code(refusal: &RecordedSignalOrStartRefusal) -> RecordedRefusal
         RecordedSignalOrStartRefusal::Start(RecordedStartWithSignalRefusal::RunLimitFull {
             ..
         }) => RecordedRefusalCode::RunLimitFull,
-        RecordedSignalOrStartRefusal::Start(RecordedStartWithSignalRefusal::InputRefused {
+        RecordedSignalOrStartRefusal::Start(RecordedStartWithSignalRefusal::InvalidCall {
             ..
         }) => RecordedRefusalCode::InputRefused,
     }
@@ -210,9 +217,13 @@ impl DurableContext {
         let start = match self.prepare_frontier_start(request.start) {
             Ok(start) => start,
             Err(refused) => {
-                let cause = refused.to_string();
-                let refusal = recorded_call_refusal_of(refused, CallName::Start);
-                return self.refuse_input(&step, refusal, cause).await;
+                let refusal = validation_refusal(
+                    step_seq,
+                    StepCallKind::SignalOrStart,
+                    CallName::Start,
+                    refused,
+                );
+                return self.refuse_input(&step, refusal).await;
             }
         };
         let call = SignalOrStartRequest {
@@ -229,36 +240,28 @@ impl DurableContext {
         let prepared = match prepare_signal_or_start(call, sender) {
             Ok(prepared) => prepared,
             Err(refused) => {
-                return self
-                    .refuse_input(
-                        &step,
-                        RecordedCallRefusal::InputRefused,
-                        refused.to_string(),
-                    )
-                    .await
+                let refusal = validation_refusal(
+                    step_seq,
+                    StepCallKind::SignalOrStart,
+                    CallName::SignalOrStart,
+                    refused,
+                );
+                return self.refuse_input(&step, refusal).await;
             }
         };
         self.apply_signal_or_start_tries(&step, &prepared).await
     }
 
-    /// A refused input: a deployment cause ends the call unrecorded
-    /// ([`deployment_cause_end`]); any other cause is recorded failed.
+    /// A refused input: the error that ends the call unrecorded
+    /// ([`validation_refusal`]), or the invalid call that the step records
+    /// failed.
     async fn refuse_input(
         &mut self,
         step: &NewRecordedStep,
-        refusal: RecordedCallRefusal,
-        cause: String,
+        refusal: Result<RecordedRunRefusal, DurableBodyError>,
     ) -> Result<RecordedSignalOrStart, DurableBodyError> {
-        if let RecordedCallRefusal::DeploymentCause(deployment) = refusal {
-            let refused =
-                deployment_cause_end(step.step_seq, StepCallKind::SignalOrStart, deployment);
-            return Err(self
-                .refusal_on_an_active_run(refused, StopCheck::BeforeTheCall)
-                .await);
-        }
-        let recorded = RecordedSignalOrStart::Refused(RecordedSignalOrStartRefusal::Start(
-            RecordedStartWithSignalRefusal::InputRefused { cause },
-        ));
+        let refusal = start_half_refusal(self.refused_before_the_call(refusal).await?)?;
+        let recorded = RecordedSignalOrStart::Refused(RecordedSignalOrStartRefusal::Start(refusal));
         self.record_without_effect(step, &recorded).await?;
         Ok(recorded)
     }
@@ -442,8 +445,8 @@ fn start_half_refusal(
             limit_key_digest,
             max_open,
         }),
-        RecordedRunRefusal::InputRefused { cause } => {
-            Ok(RecordedStartWithSignalRefusal::InputRefused { cause })
+        RecordedRunRefusal::InvalidCall { code, field, cause } => {
+            Ok(RecordedStartWithSignalRefusal::InvalidCall { code, field, cause })
         }
         RecordedRunRefusal::KeyConflict {
             existing_run_id, ..

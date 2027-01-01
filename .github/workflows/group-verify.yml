@@ -455,7 +455,7 @@ jobs:
       - name: Test the TypeScript bridge crate
         id: typescript-bridge
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh typescript-bridge cargo test -p perennial-typescript --lib
+        run: group-verify-step.sh typescript-bridge cargo test -p perennial-typescript --features test-probes --lib
 
       - name: Disk use
         if: always()

@@ -84,6 +84,7 @@ perennial check app:app --live
 | 6 | Importing the app failed. |
 | 7 | Findings only. |
 | 8 | At least one problem. |
+| 9 | The deployment refused the live check for a cause that can pass: the disk of the server is full (`DATABASE_SERVER_DISK_FULL`). The same command may succeed later. |
 | 64 | The command line is wrong. |
 | 70 | A defect ended the check. |
 

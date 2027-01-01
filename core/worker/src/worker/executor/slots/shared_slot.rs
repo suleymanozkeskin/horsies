@@ -85,6 +85,7 @@ use super::booting::{boot_child_releasing_waiting, AfterFailedBoot, BootSlot, Bo
 use super::child_exit::{exit_facts_of, trigger_of_loss, ChildExitReport, SlotOccupant};
 use super::defects::{AfterDefect, CatchPanic, GenerationEnd, SharedSlotDefects, SlotDefect};
 use super::dispatch::{AttemptEnd, AttemptLog, NotRunCause, ReportedEnd};
+use super::first_bound::FirstBound;
 use super::hold_record::{HeldRun, HoldRecord};
 use super::idle_deaths::{ChildLife, IdleDeaths};
 use super::pool::{Answer, SlotHeldChild};
@@ -195,6 +196,9 @@ pub struct Generation {
     /// Rung when a stop is routed to a run of this child.
     cancel_bell: CancelBell,
     runs: SeatRuns<RunHold>,
+    /// What is known about the first backstop of `runs`. Each new time of a
+    /// backstop is noted here.
+    first_backstop: FirstBound,
     /// The wake-ups on the seats of this child.
     wake_ups: SeatWakeUps,
     service: ChildService,
@@ -218,6 +222,7 @@ impl Generation {
             channel,
             cancel_bell: CancelBell::default(),
             runs: SeatRuns::new(seats),
+            first_backstop: FirstBound::NotKnown,
             wake_ups: SeatWakeUps::new(),
             service: ChildService::Open,
             child_after: ChildAfterFrame::ServesOn,
@@ -263,7 +268,7 @@ impl Generation {
     /// The occupants of the child as placement and the claim see them.
     fn occupants(&self) -> SeatOccupants {
         SeatOccupants {
-            task_ids: self.runs.task_ids(),
+            attempts: self.runs.count(),
             wake_ups: self.wake_ups.count(),
         }
     }
@@ -292,11 +297,22 @@ impl Generation {
     pub(super) fn stuck_count(&self, kind: SharedChildKind) -> u32 {
         let stuck = self
             .runs
-            .iter()
-            .filter(|seat| seat.report.out_of_time(kind))
-            .count()
+            .out_of_time(kind)
             .saturating_add(self.wake_ups.stuck_count());
         u32::try_from(stuck).unwrap_or(u32::MAX)
+    }
+
+    /// The child holds `run` from now on.
+    fn add_run(&mut self, run: SeatRun<RunHold>) {
+        self.note_backstop(run.attached.backstop);
+        self.runs.add(run);
+    }
+
+    /// Notes the time of `backstop`, which a run of the child has from now on.
+    fn note_backstop(&mut self, backstop: Backstop) {
+        if let Some(due) = backstop.due_at() {
+            self.first_backstop.note(due);
+        }
     }
 }
 
@@ -579,10 +595,10 @@ async fn end_generation(
     match role {
         SlotRole::Serving => {
             pool.board.set(pool.first + local, SlotPhase::Retiring);
-            pool.publish_load(local, Accepting::NotOpen, occupants.clone());
+            pool.publish_load(local, Accepting::NotOpen, occupants);
         }
         SlotRole::Draining(pid) => {
-            pool.publish_draining_load(local, pid, occupants.clone());
+            pool.publish_draining_load(local, pid, occupants);
         }
     }
     let exit_watch = generation.channel.exit_watch();
@@ -774,16 +790,23 @@ fn note_ready(pool: &SharedPoolShared, generation: &mut Generation) {
 /// with no frame: at the first due time of its backstops and of the report
 /// bounds of its wake-ups, and at most [`CLOCK_LOOK_INTERVAL`] from now while
 /// it has one. Once its child was killed, at the end of the kill wait after
-/// the kill, which no frame moves. Pure.
-fn frame_wait_ends_at(generation: &Generation, now: Instant) -> Option<Instant> {
+/// the kill, which no frame moves. It reads every occupant only when a bound is
+/// near ([`FirstBound`]).
+fn frame_wait_ends_at(generation: &mut Generation, now: Instant) -> Option<Instant> {
     match &generation.kill {
-        KillSent::NotSent => generation
-            .runs
-            .iter()
-            .filter_map(|seat| seat.attached.backstop.due_at())
-            .chain(generation.wake_ups.next_bound())
-            .min()
-            .map(|due| due.min(now + CLOCK_LOOK_INTERVAL)),
+        KillSent::NotSent => {
+            let next_look = now + CLOCK_LOOK_INTERVAL;
+            let backstops = generation
+                .runs
+                .iter()
+                .filter_map(|seat| seat.attached.backstop.due_at());
+            generation
+                .first_backstop
+                .due_until(next_look, backstops)
+                .into_iter()
+                .chain(generation.wake_ups.next_bound(next_look))
+                .min()
+        }
         KillSent::Sent { at, .. } => Some(*at + generation.channel.kill_wait()),
     }
 }
@@ -804,7 +827,11 @@ fn note_stand_still(generation: &mut Generation, asleep_at: Instant, awake_at: I
         "the worker process stood still; the bounds of its shared child start again",
     );
     for (work, hold) in generation.runs.attached_with_work() {
-        hold.end_hold_with(hold.backstop.after_stand_still(work, awake_at));
+        let moved = hold.backstop.after_stand_still(work, awake_at);
+        hold.end_hold_with(moved);
+        if let Some(due) = moved.due_at() {
+            generation.first_backstop.note(due);
+        }
     }
     generation.wake_ups.after_stand_still(awake_at);
 }
@@ -908,12 +935,7 @@ fn hand_off_or_continue(role: &GenerationRole, not_serving: bool) -> Flow {
 /// at the latest. The clock never moves: a second stuck run does not extend
 /// it.
 fn note_drain(pool: &SharedPoolShared, generation: &mut Generation) {
-    let stuck = generation
-        .runs
-        .iter()
-        .filter(|seat| seat.report.out_of_time(pool.kind))
-        .count()
-        .saturating_add(generation.wake_ups.stuck_count());
+    let stuck = generation.stuck_count(pool.kind);
     match (generation.drain, stuck) {
         (DrainClock::NotDraining, 1..) => {
             let max_drain_time = pool.max_drain_time();
@@ -1053,7 +1075,7 @@ async fn send_run(pool: &SharedPoolShared, generation: &mut Generation, queued: 
     let run_lease = held.run_lease();
     let work = RunWork::of(&frame.work);
     let sent_at = Instant::now();
-    generation.runs.add(SeatRun {
+    generation.add_run(SeatRun {
         run,
         work,
         clock: BodyClock::From(sent_at),
@@ -1422,8 +1444,10 @@ fn rearm_first_backstop(generation: &mut Generation, run: RunRef, rearm: FirstRe
             log: hold.log,
             pid,
         };
-        hold.backstop = hold.backstop.rearmed(rearm, now);
-        hold.hold_record.follow(hold.backstop, held);
+        let rearmed = hold.backstop.rearmed(rearm, now);
+        hold.backstop = rearmed;
+        hold.hold_record.follow(rearmed, held);
+        generation.note_backstop(rearmed);
     }
 }
 
@@ -2014,6 +2038,7 @@ async fn run_backstops(generation: &mut Generation) {
         if let Some(hold) = generation.runs.attached_of(run.dispatch) {
             hold.backstop = next;
             hold.hold_record.follow(next, HeldRun { run, log, pid });
+            generation.note_backstop(next);
         }
     }
 }

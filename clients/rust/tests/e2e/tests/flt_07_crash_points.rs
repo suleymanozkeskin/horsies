@@ -280,11 +280,6 @@ async fn check_starts_after_crash_without_dbstep(
     extra
 }
 
-fn set_database_url(url: &str) {
-    // SAFETY: the scenario holds the serial guard, so no other test sets or reads this variable now.
-    unsafe { std::env::set_var("DATABASE_URL", url) };
-}
-
 async fn live_worker_ids(app: &Client) -> BTreeSet<String> {
     let health = app.ops().health().await.expect("health read");
     health
@@ -614,7 +609,7 @@ async fn run_point(point: CrashPoint) {
             .await
             .expect("the db rows schema");
     }
-    set_database_url(&url);
+    ledger::use_database_in_this_process(&url);
     let PointInProgram::Reached(effect) = point_in_program(point) else {
         panic!("the program does not reach {}", point_name(point));
     };

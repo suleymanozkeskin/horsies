@@ -37,7 +37,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use perennial_core::telemetry::logs::logger_name;
+use perennial_core_telemetry::telemetry::logs::logger_name;
 use proc_macro2::{Delimiter, LexError, Spacing, TokenStream, TokenTree};
 
 use crate::core_crates::{core_crates, place_in_the_core};

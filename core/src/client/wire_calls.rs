@@ -13,19 +13,20 @@
 )]
 
 use crate::client::app_code::{self, AppCodeCall};
-use crate::client::{CallForm, CallGiveUp, CallerTransaction, ClientCore};
+use crate::client::{CallForm, CallGiveUp, CallerTransaction, ClientCore, ClientFamily};
 use perennial_core_model::own_frame::EntryFuture;
 use perennial_core_model::refusal::{PerennialDefect, Refusal};
 use perennial_core_model::wire::read::{ShapeCause, ShapeRefused, ValueArea};
 use perennial_core_model::wire::write::{WireOut, WriteWire};
+use perennial_core_operations::client_calls::connect_stage::output_or_panic;
 use perennial_core_operations::operations::call_list::{caller_operation_of, AppOperation};
 use perennial_core_operations::operations::caller::failure::lift_refusal;
 use perennial_core_operations::operations::wire::families::caller;
 use perennial_core_operations::operations::wire::operation::{WireCallerOperation, WireOperation};
 use perennial_core_operations::operations::wire::run::{
     build_caller_operation, parse_meta, raise_shape, read_back, reply_of,
-    reply_of_refused_by_client, AppCall, CallerCallMeta, CallerWireRequest, RequestOfCall,
-    WireHost, WireRequest,
+    reply_of_refused_by_client, AppCall, CallerCallMeta, CallerWireRequest, FullCallQueue,
+    RequestOfCall, UnsentCause, WireHost, WireRequest,
 };
 use perennial_core_operations::operations::wire::{WireCall, WireReply, WIRE_META_MAXIMUM};
 
@@ -74,6 +75,25 @@ impl ClientCore {
         let request = read_back(O::CALL, target, O::REFUSALS, &request)?;
         build_caller_operation::<O>(self.calls(), request, form).await
     }
+}
+
+/// The reply to the call `call` of a client library of the family `family` that has
+/// the most calls in flight that it may have: the refusal
+/// `CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED` of the call, or the refusal of its
+/// request when a value is outside its bound. Connects to nothing and sends
+/// nothing.
+///
+/// Metadata that has not the shape of its operation raises the defect
+/// `CallShapeRefused`.
+pub fn refuse_app_call(call: &AppCall, family: ClientFamily, full: FullCallQueue) -> WireReply {
+    let (_, args, _) = call.meta.op_args_and_give_up();
+    let refusal = match call.operation {
+        AppOperation::Call(operation) => {
+            operation.refuse_without_run(args, &call.values, UnsentCause::CallQueueFull(full))
+        }
+        AppOperation::AppCode(name) => app_code::refuse_at_full_queue(name, full),
+    };
+    reply_of(Err(refusal), family)
 }
 
 impl ClientCore {
@@ -177,18 +197,23 @@ impl ClientCore {
             area: ValueArea::new(&call.values),
             form,
         };
-        let result = match caller_operation_of(op) {
-            Some(name) => caller::run(name, request, caller).await,
-            None => raise_shape(
+        let Some(name) = caller_operation_of(op) else {
+            // No statement ran: the metadata names no operation.
+            raise_shape(
                 None,
                 &ShapeRefused {
                     path: "meta.op".to_owned(),
                     cause: ShapeCause::VariantUnknown,
                 },
-            ),
+            )
         };
-        let result = result.map_err(lift_refusal);
-        self.close_failed_call(&result, caller).await;
+        let ended = output_or_panic(async {
+            caller::run(name, request, &mut *caller)
+                .await
+                .map_err(lift_refusal)
+        })
+        .await;
+        let result = self.end_caller_call(name.call(), ended, caller).await;
         #[cfg(test)]
         perennial_core_operations::operations_test_support::code_sets::refusal_must_be_in_the_model(
             op, &result,

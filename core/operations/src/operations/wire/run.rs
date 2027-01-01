@@ -41,6 +41,7 @@ use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::step_call::StepCall;
 use crate::operations::operation::EarlierCall;
 use crate::operations::prepare::refusal_at_prepare;
+use crate::operations::repair::beside_earlier_call;
 use crate::operations::wire::families::caller::database::resolve_database;
 use crate::operations::wire::operation::{
     BuildContext, BuildFailure, DefaultsFrom, ReachedFrom, WireAnswer, WireCallKind,
@@ -216,6 +217,94 @@ pub fn encode_answer<A: WriteWire>(answer: &A) -> WireAnswer {
     }
 }
 
+/// A client that has the most calls in flight that it may have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FullCallQueue {
+    /// What holds the calls: the bound counts for it.
+    pub holder: CallHolder,
+    /// The most calls that the holder may have in flight.
+    pub limit: usize,
+}
+
+/// What the bound on the calls in flight of a client counts for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallHolder {
+    /// One event loop of the process (the Python client).
+    EventLoop,
+    /// The whole process (the TypeScript client).
+    Process,
+}
+
+impl FullCallQueue {
+    /// The failure `CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED`, with the bound in
+    /// its detail.
+    pub fn failure(self) -> Failure {
+        let holder = match self.holder {
+            CallHolder::EventLoop => "event loop",
+            CallHolder::Process => "process",
+        };
+        Failure::refused(
+            RefusalKind::Transient(
+                perennial_core_model::catalog::TransientCode::ClientCallsInFlightLimitReached,
+            ),
+            &format!(
+                "this {holder} has {} calls in flight, the most that it may have; the call was \
+                 not sent",
+                self.limit
+            ),
+        )
+    }
+}
+
+/// What becomes of a call that meets a full queue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OnFullQueue {
+    /// The call does not start; this is its refusal.
+    Refused(WireReply),
+    /// The call starts past the bound: it has no refusal for a full queue.
+    Starts,
+}
+
+/// Why a call is refused with no run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsentCause {
+    /// Its values are together above [`STORED_VALUE_MAXIMUM`].
+    ValuesTooLarge,
+    /// The client may have no more calls in flight.
+    CallQueueFull(FullCallQueue),
+}
+
+/// The refusal of a call of the operation `O` that does not run because of
+/// `cause`. Reads no database.
+///
+/// A call whose request names a lost call did not look for it, so a full queue
+/// says nothing about that call: the refusal is `OutcomeUnknown` with the text of
+/// the lost call, as for a database that does not answer.
+///
+/// A shape failure raises the defect.
+pub(crate) fn refuse_without_run<O: WireOperation>(
+    args: &Value,
+    values: &[u8],
+    cause: UnsentCause,
+) -> Refusal {
+    match cause {
+        UnsentCause::ValuesTooLarge => refuse_large_values::<O>(args, values),
+        UnsentCause::CallQueueFull(full) => {
+            let area = ValueArea::new(values);
+            let read: Result<O::Request, Refusal> =
+                read_request(O::CALL, SubjectTarget::NoTarget, args, area, O::REFUSALS);
+            match read {
+                Err(refusal) => refusal,
+                Ok(request) => {
+                    let target = O::target_of(&request);
+                    let refusal = refusal_at_prepare(O::CALL, target, full.failure(), O::REFUSALS);
+                    beside_earlier_call(refusal, &O::earlier_call_of(&request))
+                }
+            }
+        }
+    }
+}
+
 /// The refusal of a call of the operation `O` with the request `args`, whose
 /// values `values` are together above [`STORED_VALUE_MAXIMUM`], the largest
 /// limit of a stored value that a cluster sets: the refusal that a run of the
@@ -227,7 +316,7 @@ pub fn encode_answer<A: WriteWire>(answer: &A) -> WireAnswer {
 ///   (a repeated one), and gets the refusal of a batch.
 ///
 /// A shape failure raises the defect.
-pub(crate) fn refuse_large_values<O: WireOperation>(args: &Value, values: &[u8]) -> Refusal {
+fn refuse_large_values<O: WireOperation>(args: &Value, values: &[u8]) -> Refusal {
     let is_batch = O::CALL == CallName::SendBatch || O::CALL == CallName::StartBatch;
     let target = SubjectTarget::NoTarget;
     let area = ValueArea::new(values);

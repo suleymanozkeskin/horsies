@@ -77,7 +77,7 @@ import type {
 import { makeOutcome } from "../api/outcomes.ts";
 import type { LedgerSlot } from "../api/outcomes.ts";
 import { DatabaseStatementFailed } from "../statement_failure.ts";
-import { PerennialDefect, makeBatchItemRefused, makeInvalidCall, refusalFromWireMeta } from "./results.ts";
+import { PerennialDefect, makeBatchItemRefused, makeInvalidCall, missingBatchItem, refusalFromWireMeta } from "./results.ts";
 import { encodeRefusalCode, encodeSchemaBytes, schemaOk } from "./schema.ts";
 import type { SchemaResult } from "./schema.ts";
 import type {
@@ -343,9 +343,37 @@ function arrayText(items: readonly string[]): string {
   return `{${items.map((item) => `"${item.replace(/[\\"]/gu, "\\$&")}"`).join(",")}}`;
 }
 
-/** The `bytea` text of the bytes, in the hex form. */
-function byteaText(bytes: Uint8Array): string {
-  return `\\x${Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("hex")}`;
+/** The text form of a PostgreSQL `bytea[]` parameter in hex form, avoiding per-item regex escaping. */
+function byteaArrayText(items: readonly Uint8Array[]): string {
+  const parts: string[] = [];
+
+  for (const bytes of items) {
+    parts.push(`"\\\\x${Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("hex")}"`);
+  }
+
+  return `{${parts.join(",")}}`;
+}
+
+/** The text form of a PostgreSQL integer array parameter. */
+function intArrayText(items: readonly bigint[]): string {
+  const parts: string[] = [];
+
+  for (const item of items) {
+    parts.push(`"${String(item)}"`);
+  }
+
+  return `{${parts.join(",")}}`;
+}
+
+/** The text form of a PostgreSQL `timestamptz[]` parameter. */
+function timestamptzArrayText(items: readonly bigint[]): string {
+  const parts: string[] = [];
+
+  for (const item of items) {
+    parts.push(`"${timestamptzText(item)}"`);
+  }
+
+  return `{${parts.join(",")}}`;
 }
 
 /** The `timestamptz` text of a time of the core, with its microseconds (a `Date` has whole milliseconds). */
@@ -376,16 +404,35 @@ export function convertNativeCallerParam(param: NativeCallerParam): unknown {
     case "INT2_ARRAY":
     case "INT4_ARRAY":
     case "INT8_ARRAY":
-      return arrayText(bridgeSlot(param.intArray, "intArray", param.kind).map(String));
+      return intArrayText(bridgeSlot(param.intArray, "intArray", param.kind));
     case "TEXT_ARRAY":
     case "UUID_ARRAY":
       return arrayText(bridgeSlot(param.textArray, "textArray", param.kind));
     case "BYTEA_ARRAY":
-      return arrayText(bridgeSlot(param.bytesArray, "bytesArray", param.kind).map(byteaText));
+      return byteaArrayText(bridgeSlot(param.bytesArray, "bytesArray", param.kind));
     case "TIMESTAMPTZ_ARRAY":
-      return arrayText(bridgeSlot(param.intArray, "intArray", param.kind).map(timestamptzText));
+      return timestamptzArrayText(bridgeSlot(param.intArray, "intArray", param.kind));
     default:
       throw new PerennialDefect("caller_tx", `unsupported NativeCallerParam kind ${param.kind}`);
+  }
+}
+
+/** A boolean of the driver, or one of the texts of PostgreSQL for it: a driver with a text parser gives `"f"`. */
+function parseBoolCell(val: unknown): boolean {
+  switch (val) {
+    case true:
+    case "t":
+    case "true":
+      return true;
+    case false:
+    case "f":
+    case "false":
+      return false;
+    default:
+      throw new PerennialDefect(
+        "caller column",
+        `expected a boolean value, got ${typeof val === "string" ? `the text ${JSON.stringify(val)}` : typeof val}`,
+      );
   }
 }
 
@@ -475,39 +522,71 @@ function parsePgArray(val: unknown): unknown[] {
     }
 
     const items: string[] = [];
-    let current = "";
-    let inQuotes = false;
-    let escaped = false;
+    let i = 0;
 
-    for (let i = 0; i < inner.length; i += 1) {
-      const ch = inner[i];
+    while (i <= inner.length) {
+      if (inner[i] === '"') {
+        i += 1;
+        let segmentStart = i;
+        let parts: string[] | undefined;
 
-      if (escaped) {
-        current += ch;
-        escaped = false;
-        continue;
+        while (i < inner.length) {
+          const character = inner[i];
+
+          if (character === "\\") {
+            if (parts === undefined) {
+              parts = [];
+            }
+
+            if (i > segmentStart) {
+              parts.push(inner.slice(segmentStart, i));
+            }
+
+            i += 1;
+            segmentStart = i;
+
+            if (i < inner.length) {
+              i += 1;
+            }
+
+            continue;
+          }
+
+          if (character === '"') {
+            break;
+          }
+
+          i += 1;
+        }
+
+        const item =
+          parts === undefined
+            ? inner.slice(segmentStart, i)
+            : `${parts.join("")}${i > segmentStart ? inner.slice(segmentStart, i) : ""}`;
+
+        items.push(item);
+
+        if (i < inner.length && inner[i] === '"') {
+          i += 1;
+        }
+
+        if (i < inner.length && inner[i] === ",") {
+          i += 1;
+        } else {
+          break;
+        }
+      } else {
+        const comma = inner.indexOf(",", i);
+
+        if (comma === -1) {
+          items.push(inner.slice(i));
+          break;
+        }
+
+        items.push(inner.slice(i, comma));
+        i = comma + 1;
       }
-
-      if (ch === "\\" && inQuotes) {
-        escaped = true;
-        continue;
-      }
-
-      if (ch === '"') {
-        inQuotes = !inQuotes;
-        continue;
-      }
-
-      if (ch === "," && !inQuotes) {
-        items.push(current);
-        current = "";
-        continue;
-      }
-
-      current += ch;
     }
-
-    items.push(current);
 
     return items;
   }
@@ -522,7 +601,7 @@ function convertJsCellToNative(val: unknown, valueType: string): NativeCallerCel
 
   switch (valueType) {
     case "BOOL":
-      return { isNull: false, boolValue: Boolean(val) };
+      return { isNull: false, boolValue: parseBoolCell(val) };
     case "INT2":
     case "INT4":
     case "INT8":
@@ -625,6 +704,15 @@ export function convertDriverResultToNative(
     rawRows = rows;
   } else {
     throw new PerennialDefect("caller_tx", `driver fact missing: a result of shape ${resultKind} is no rows array and no result object`);
+  }
+
+  if (resultKind === "ONE" && rawRows.length !== 1) {
+    // The core counts the rows of a statement of one row and reads none of a wrong count: each row goes as no cell, so
+    // a row that does not read cannot hide the count.
+    return {
+      ok: true,
+      rows: rawRows.map(() => []),
+    };
   }
 
   const convertedRows: NativeCallerCell[][] = [];
@@ -1097,7 +1185,10 @@ function callNameOfSubject(subject: string): CallName {
 /** Builds, dispatches and answers the calls of one transaction. The public objects `tx.now` and `tx.afterCommit` give each
  * public name its form (a keyed name sets `keyed`). */
 class TransactionCalls {
+  /** Runs a call on the core while the transaction is open, else answers `NOT_OPEN_REPLY`. */
   readonly #dispatch: CallerWireDispatcher;
+  /** Runs a call on the core with no look at the state of the transaction. */
+  readonly #runOnCore: CallerWireDispatcher;
   readonly #database: CallerDatabaseTarget;
   readonly #env: TransactionEnvironment;
   readonly #state: TransactionState;
@@ -1108,6 +1199,8 @@ class TransactionCalls {
     env: TransactionEnvironment,
     state: TransactionState,
   ) {
+    this.#runOnCore = dispatch;
+
     this.#dispatch = async (call: WireCall): Promise<NativeWireReply> => {
       if (!state.open) {
         return NOT_OPEN_REPLY;
@@ -1286,6 +1379,26 @@ class TransactionCalls {
     return refusal;
   }
 
+  /** Gives what `read` makes of the answer of `call`. The core ran the call before, so a part of it can be written: when
+   * `read` throws, the transaction can only roll back from now on, also when the body catches the defect. The core hears
+   * of it, because the core commits the transaction of a database step. */
+  async #answerRead<T>(call: CallName, read: () => T): Promise<T> {
+    try {
+      return read();
+    } catch (defect) {
+      this.#state.failed = true;
+
+      try {
+        // Not `#dispatch`: the body can have ended, and the transaction stays open until this call ends.
+        await this.#runOnCore(callRefusedHere(call));
+      } catch {
+        // The connection is lost or aborted, so the transaction cannot commit. The defect of the answer is the cause.
+      }
+
+      throw defect;
+    }
+  }
+
   #remember(...runs: readonly (TaskRunId | WorkflowRunId)[]): void {
     this.#state.runIds.push(...runs);
   }
@@ -1355,27 +1468,29 @@ class TransactionCalls {
       }),
     );
 
-    if (!reply.answered) {
-      return this.#notDone("NOT_SENT", subject, this.#reasonOf(reply.meta, subject));
-    }
+    return this.#answerRead("SEND", () => {
+      if (!reply.answered) {
+        return this.#notDone("NOT_SENT", subject, this.#reasonOf(reply.meta, subject));
+      }
 
-    const ans = decodeSendTaskInCallerAnswer(reply.meta, reply.values);
-    const outcome = ans.kind === "queued" ? undefined : ans.outcome;
-    const call = ans.kind === "queued" ? ans.call : outcome?.call;
+      const ans = decodeSendTaskInCallerAnswer(reply.meta, reply.values);
+      const outcome = ans.kind === "queued" ? undefined : ans.outcome;
+      const call = ans.kind === "queued" ? ans.call : outcome?.call;
 
-    if (call === undefined) {
-      throw new PerennialDefect(subject, "the core answered with no call");
-    }
+      if (call === undefined) {
+        throw new PerennialDefect(subject, "the core answered with no call");
+      }
 
-    if (!keyed && !this.#isOutbox && outcome?.kind === "written") {
-      return makeOutcome("SENT_ON_COMMIT", { run: this.#taskRun(task, outcome.outcome.run) }, this.#env.ledger, subject);
-    }
+      if (!keyed && !this.#isOutbox && outcome?.kind === "written") {
+        return makeOutcome("SENT_ON_COMMIT", { run: this.#taskRun(task, outcome.outcome.run) }, this.#env.ledger, subject);
+      }
 
-    const run = this.#taskRun(task, onlyRun(preAssignedRuns(call, subject), subject));
+      const run = this.#taskRun(task, onlyRun(preAssignedRuns(call, subject), subject));
 
-    const held = heldCallOfAnswer(call, { verb: keyed ? "SEND_KEYED" : "SEND", runsOf: runsOfTask(def.name) }, subject, task);
+      const held = heldCallOfAnswer(call, { verb: keyed ? "SEND_KEYED" : "SEND", runsOf: runsOfTask(def.name) }, subject, task);
 
-    return makeOutcome("SEND_HELD", { run, call: held }, this.#env.ledger, subject);
+      return makeOutcome("SEND_HELD", { run, call: held }, this.#env.ledger, subject);
+    });
   }
 
   async start<I, O, E>(
@@ -1424,30 +1539,32 @@ class TransactionCalls {
       }),
     );
 
-    if (!reply.answered) {
-      return this.#notDone("NOT_STARTED", subject, this.#reasonOf(reply.meta, subject));
-    }
-
-    const ans = decodeStartWorkflowInCallerAnswer(reply.meta, reply.values);
-
-    if (ans.kind === "written") {
-      if (keyed) {
-        throw new PerennialDefect(subject, "expected a held keyed start, got written");
+    return this.#answerRead("START", () => {
+      if (!reply.answered) {
+        return this.#notDone("NOT_STARTED", subject, this.#reasonOf(reply.meta, subject));
       }
 
-      return makeOutcome("STARTED_ON_COMMIT", { run: this.#workflowRun(workflow, ans.start.run) }, this.#env.ledger, subject);
-    }
+      const ans = decodeStartWorkflowInCallerAnswer(reply.meta, reply.values);
 
-    const run = this.#workflowRun(workflow, onlyRun(preAssignedRuns(ans.call, subject), subject));
+      if (ans.kind === "written") {
+        if (keyed) {
+          throw new PerennialDefect(subject, "expected a held keyed start, got written");
+        }
 
-    const held = heldCallOfAnswer(
-      ans.call,
-      { verb: keyed ? "START_KEYED" : "START", runsOf: runsOfWorkflowDefinition(def) },
-      subject,
-      workflow,
-    );
+        return makeOutcome("STARTED_ON_COMMIT", { run: this.#workflowRun(workflow, ans.start.run) }, this.#env.ledger, subject);
+      }
 
-    return makeOutcome("START_HELD", { run, call: held }, this.#env.ledger, subject);
+      const run = this.#workflowRun(workflow, onlyRun(preAssignedRuns(ans.call, subject), subject));
+
+      const held = heldCallOfAnswer(
+        ans.call,
+        { verb: keyed ? "START_KEYED" : "START", runsOf: runsOfWorkflowDefinition(def) },
+        subject,
+        workflow,
+      );
+
+      return makeOutcome("START_HELD", { run, call: held }, this.#env.ledger, subject);
+    });
   }
 
   async signal<N extends string, P, R>(
@@ -1501,15 +1618,17 @@ class TransactionCalls {
       }),
     );
 
-    if (!reply.answered) {
-      return this.#notDone("NOT_SIGNALED", subject, this.#reasonOf(reply.meta, subject));
-    }
+    return this.#answerRead("SIGNAL", () => {
+      if (!reply.answered) {
+        return this.#notDone("NOT_SIGNALED", subject, this.#reasonOf(reply.meta, subject));
+      }
 
-    const ans = decodeSignalWorkflowInCallerAnswer(reply.meta, reply.values);
+      const ans = decodeSignalWorkflowInCallerAnswer(reply.meta, reply.values);
 
-    const held = heldCallOfAnswer(ans.call, { verb: "SIGNAL", runsOf: RUNS_OF_SIGNAL_TARGET }, subject, undefined, signal);
+      const held = heldCallOfAnswer(ans.call, { verb: "SIGNAL", runsOf: RUNS_OF_SIGNAL_TARGET }, subject, undefined, signal);
 
-    return makeOutcome("SIGNAL_HELD", { call: held }, this.#env.ledger, subject);
+      return makeOutcome("SIGNAL_HELD", { call: held }, this.#env.ledger, subject);
+    });
   }
 
   async signalOrStart<I, O, E, N extends string, P, R>(
@@ -1591,28 +1710,30 @@ class TransactionCalls {
       }),
     );
 
-    if (!reply.answered) {
-      return this.#notDone("NOT_SIGNALED_OR_STARTED", subject, this.#reasonOf(reply.meta, subject));
-    }
+    return this.#answerRead("SIGNAL_OR_START", () => {
+      if (!reply.answered) {
+        return this.#notDone("NOT_SIGNALED_OR_STARTED", subject, this.#reasonOf(reply.meta, subject));
+      }
 
-    const ans = decodeSignalOrStartWorkflowInCallerAnswer(reply.meta, reply.values);
-    const run = this.#workflowRun(workflow, onlyRun(preAssignedRuns(ans.call, subject), subject));
+      const ans = decodeSignalOrStartWorkflowInCallerAnswer(reply.meta, reply.values);
+      const run = this.#workflowRun(workflow, onlyRun(preAssignedRuns(ans.call, subject), subject));
 
-    return makeOutcome(
-      "SIGNAL_OR_START_HELD",
-      {
-        run,
-        call: heldCallOfAnswer(
-          ans.call,
-          { verb: "SIGNAL_OR_START", runsOf: runsOfWorkflowDefinition(def) },
-          subject,
-          workflow,
-          signal,
-        ),
-      },
-      this.#env.ledger,
-      subject,
-    );
+      return makeOutcome(
+        "SIGNAL_OR_START_HELD",
+        {
+          run,
+          call: heldCallOfAnswer(
+            ans.call,
+            { verb: "SIGNAL_OR_START", runsOf: runsOfWorkflowDefinition(def) },
+            subject,
+            workflow,
+            signal,
+          ),
+        },
+        this.#env.ledger,
+        subject,
+      );
+    });
   }
 
   async rerun(
@@ -1679,47 +1800,49 @@ class TransactionCalls {
         }),
       );
 
-      if (!reply.answered) {
-        return this.#notDone("NOT_RERUN", subject, this.#reasonOf(reply.meta, subject));
-      }
-
-      const ans = decodeRerunWorkflowRunInCallerAnswer(reply.meta, reply.values);
-
-      if (inline) {
-        if (ans.kind !== "written") {
-          throw new PerennialDefect(subject, `expected an inline written workflow rerun, got ${ans.kind}`);
+      return this.#answerRead("RERUN", () => {
+        if (!reply.answered) {
+          return this.#notDone("NOT_RERUN", subject, this.#reasonOf(reply.meta, subject));
         }
 
-        const run = workflowRefOfRerun(source, makeWorkflowRunIdFromUuid(ans.run), ans.call.definition);
+        const ans = decodeRerunWorkflowRunInCallerAnswer(reply.meta, reply.values);
+
+        if (inline) {
+          if (ans.kind !== "written") {
+            throw new PerennialDefect(subject, `expected an inline written workflow rerun, got ${ans.kind}`);
+          }
+
+          const run = workflowRefOfRerun(source, makeWorkflowRunIdFromUuid(ans.run), ans.call.definition);
+
+          this.#remember(run.id);
+
+          return makeOutcome("RERUN_ON_COMMIT", { run }, this.#env.ledger, subject);
+        }
+
+        const run = workflowRefOfRerun(source, makeWorkflowRunIdFromUuid(onlyRun(preAssignedRuns(ans.call, subject), subject)), ans.call.definition);
 
         this.#remember(run.id);
 
-        return makeOutcome("RERUN_ON_COMMIT", { run }, this.#env.ledger, subject);
-      }
+        const expectedRunsOf = wfName !== undefined ? ({ kind: "WORKFLOW_OF_ANY_VERSION", workflowName: wfName, form: source.form } as const) : undefined;
 
-      const run = workflowRefOfRerun(source, makeWorkflowRunIdFromUuid(onlyRun(preAssignedRuns(ans.call, subject), subject)), ans.call.definition);
-
-      this.#remember(run.id);
-
-      const expectedRunsOf = wfName !== undefined ? ({ kind: "WORKFLOW_OF_ANY_VERSION", workflowName: wfName, form: source.form } as const) : undefined;
-
-      return makeOutcome(
-        "RERUN_HELD",
-        {
-          run,
-          call: heldCallOfAnswer(
-            ans.call,
-            {
-              verb: keyed ? "RERUN_KEYED" : "RERUN",
-              runsOf: expectedRunsOf,
-            },
-            subject,
-            runRefFactsOf(source).definition,
-          ),
-        },
-        this.#env.ledger,
-        subject,
-      );
+        return makeOutcome(
+          "RERUN_HELD",
+          {
+            run,
+            call: heldCallOfAnswer(
+              ans.call,
+              {
+                verb: keyed ? "RERUN_KEYED" : "RERUN",
+                runsOf: expectedRunsOf,
+              },
+              subject,
+              runRefFactsOf(source).definition,
+            ),
+          },
+          this.#env.ledger,
+          subject,
+        );
+      });
     }
 
     const taskName = knownTaskName(source);
@@ -1738,49 +1861,51 @@ class TransactionCalls {
       }),
     );
 
-    if (!reply.answered) {
-      return this.#notDone("NOT_RERUN", subject, this.#reasonOf(reply.meta, subject));
-    }
-
-    const ans = decodeRerunTaskRunInCallerAnswer(reply.meta, reply.values);
-    const outcome = ans.kind === "queued" ? undefined : ans.outcome;
-
-    if (inline) {
-      if (outcome?.kind !== "written") {
-        throw new PerennialDefect(subject, "expected an inline written task rerun");
+    return this.#answerRead("RERUN", () => {
+      if (!reply.answered) {
+        return this.#notDone("NOT_RERUN", subject, this.#reasonOf(reply.meta, subject));
       }
 
-      const run = taskRefOfSameDefinition(source, makeTaskRunIdFromUuid(outcome.outcome.run));
+      const ans = decodeRerunTaskRunInCallerAnswer(reply.meta, reply.values);
+      const outcome = ans.kind === "queued" ? undefined : ans.outcome;
+
+      if (inline) {
+        if (outcome?.kind !== "written") {
+          throw new PerennialDefect(subject, "expected an inline written task rerun");
+        }
+
+        const run = taskRefOfSameDefinition(source, makeTaskRunIdFromUuid(outcome.outcome.run));
+
+        this.#remember(run.id);
+
+        return makeOutcome("RERUN_ON_COMMIT", { run }, this.#env.ledger, subject);
+      }
+
+      const call = ans.kind === "queued" ? ans.call : outcome?.call;
+
+      if (call === undefined) {
+        throw new PerennialDefect(subject, "the core answered with no call");
+      }
+
+      const run = taskRefOfSameDefinition(source, makeTaskRunIdFromUuid(onlyRun(preAssignedRuns(call, subject), subject)));
 
       this.#remember(run.id);
 
-      return makeOutcome("RERUN_ON_COMMIT", { run }, this.#env.ledger, subject);
-    }
-
-    const call = ans.kind === "queued" ? ans.call : outcome?.call;
-
-    if (call === undefined) {
-      throw new PerennialDefect(subject, "the core answered with no call");
-    }
-
-    const run = taskRefOfSameDefinition(source, makeTaskRunIdFromUuid(onlyRun(preAssignedRuns(call, subject), subject)));
-
-    this.#remember(run.id);
-
-    return makeOutcome(
-      "RERUN_HELD",
-      {
-        run,
-        call: heldCallOfAnswer(
-          call,
-          { verb: keyed ? "RERUN_KEYED" : "RERUN", runsOf: taskName !== undefined ? runsOfTask(taskName) : undefined },
-          subject,
-          runRefFactsOf(source).definition,
-        ),
-      },
-      this.#env.ledger,
-      subject,
-    );
+      return makeOutcome(
+        "RERUN_HELD",
+        {
+          run,
+          call: heldCallOfAnswer(
+            call,
+            { verb: keyed ? "RERUN_KEYED" : "RERUN", runsOf: taskName !== undefined ? runsOfTask(taskName) : undefined },
+            subject,
+            runRefFactsOf(source).definition,
+          ),
+        },
+        this.#env.ledger,
+        subject,
+      );
+    });
   }
 
   async sendBatch<I, O, E>(
@@ -1797,7 +1922,7 @@ class TransactionCalls {
       const it = items[i];
 
       if (it === undefined) {
-        continue;
+        return this.#itemRefusedHere("NOT_SENT", subject, i, missingBatchItem("SEND_BATCH", i));
       }
 
       if (keyed && it.key === undefined) {
@@ -1836,29 +1961,31 @@ class TransactionCalls {
       }),
     );
 
-    if (!reply.answered) {
-      return this.#notDone("NOT_SENT", subject, this.#reasonOf(reply.meta, subject));
-    }
+    return this.#answerRead("SEND_BATCH", () => {
+      if (!reply.answered) {
+        return this.#notDone("NOT_SENT", subject, this.#reasonOf(reply.meta, subject));
+      }
 
-    const ans = decodeSendTaskBatchInCallerAnswer(reply.meta, reply.values);
+      const ans = decodeSendTaskBatchInCallerAnswer(reply.meta, reply.values);
 
-    if (!keyed && !this.#isOutbox && ans.kind === "engine" && ans.outcome.kind === "written") {
-      const runs = ans.outcome.answer.items.map((item) => this.#taskRun(task, item.run));
+      if (!keyed && !this.#isOutbox && ans.kind === "engine" && ans.outcome.kind === "written") {
+        const runs = ans.outcome.answer.items.map((item) => this.#taskRun(task, item.run));
 
-      return makeOutcome("BATCH_SENT_ON_COMMIT", { runs }, this.#env.ledger, subject);
-    }
+        return makeOutcome("BATCH_SENT_ON_COMMIT", { runs }, this.#env.ledger, subject);
+      }
 
-    const call = ans.kind === "queued" ? ans.call : ans.outcome.call;
-    const runs = preAssignedRuns(call, subject).map((uuid) => this.#taskRun(task, uuid));
+      const call = ans.kind === "queued" ? ans.call : ans.outcome.call;
+      const runs = preAssignedRuns(call, subject).map((uuid) => this.#taskRun(task, uuid));
 
-    const held = heldCallOfAnswer(
-      call,
-      { verb: keyed ? "SEND_BATCH_KEYED" : "SEND_BATCH", runsOf: runsOfTask(def.name) },
-      subject,
-      task,
-    );
+      const held = heldCallOfAnswer(
+        call,
+        { verb: keyed ? "SEND_BATCH_KEYED" : "SEND_BATCH", runsOf: runsOfTask(def.name) },
+        subject,
+        task,
+      );
 
-    return makeOutcome("SEND_BATCH_HELD", { runs, call: held }, this.#env.ledger, subject);
+      return makeOutcome("SEND_BATCH_HELD", { runs, call: held }, this.#env.ledger, subject);
+    });
   }
 
   async startBatch<I, O, E>(
@@ -1875,7 +2002,7 @@ class TransactionCalls {
       const it = items[i];
 
       if (it === undefined) {
-        continue;
+        return this.#itemRefusedHere("NOT_STARTED", subject, i, missingBatchItem("START_BATCH", i));
       }
 
       if (keyed && it.key === undefined) {
@@ -1914,38 +2041,40 @@ class TransactionCalls {
       }),
     );
 
-    if (!reply.answered) {
-      return this.#notDone("NOT_STARTED", subject, this.#reasonOf(reply.meta, subject));
-    }
-
-    const ans = decodeStartWorkflowBatchInCallerAnswer(reply.meta, reply.values);
-
-    if (ans.kind === "written") {
-      if (keyed) {
-        throw new PerennialDefect(subject, "expected a held keyed start batch, got written");
+    return this.#answerRead("START_BATCH", () => {
+      if (!reply.answered) {
+        return this.#notDone("NOT_STARTED", subject, this.#reasonOf(reply.meta, subject));
       }
 
-      const started = ans.starts.map((start) => this.#workflowRun(workflow, start.run));
+      const ans = decodeStartWorkflowBatchInCallerAnswer(reply.meta, reply.values);
 
-      return makeOutcome("BATCH_STARTED_ON_COMMIT", { runs: started }, this.#env.ledger, subject);
-    }
+      if (ans.kind === "written") {
+        if (keyed) {
+          throw new PerennialDefect(subject, "expected a held keyed start batch, got written");
+        }
 
-    const runs = preAssignedRuns(ans.call, subject).map((uuid) => this.#workflowRun(workflow, uuid));
+        const started = ans.starts.map((start) => this.#workflowRun(workflow, start.run));
 
-    return makeOutcome(
-      "START_BATCH_HELD",
-      {
-        runs,
-        call: heldCallOfAnswer(
-          ans.call,
-          { verb: keyed ? "START_BATCH_KEYED" : "START_BATCH", runsOf: runsOfWorkflowDefinition(def) },
-          subject,
-          workflow,
-        ),
-      },
-      this.#env.ledger,
-      subject,
-    );
+        return makeOutcome("BATCH_STARTED_ON_COMMIT", { runs: started }, this.#env.ledger, subject);
+      }
+
+      const runs = preAssignedRuns(ans.call, subject).map((uuid) => this.#workflowRun(workflow, uuid));
+
+      return makeOutcome(
+        "START_BATCH_HELD",
+        {
+          runs,
+          call: heldCallOfAnswer(
+            ans.call,
+            { verb: keyed ? "START_BATCH_KEYED" : "START_BATCH", runsOf: runsOfWorkflowDefinition(def) },
+            subject,
+            workflow,
+          ),
+        },
+        this.#env.ledger,
+        subject,
+      );
+    });
   }
 }
 
@@ -1992,10 +2121,16 @@ function heldCalls(inner: TransactionCalls, running: Running) {
 // ---- Public factories ----
 
 function wireDispatcher(client: NativeCoreClient, connection: CallerConnection): CallerWireDispatcher {
-  return (call: WireCall): Promise<NativeWireReply> =>
-    unwrapAsyncAtOnce("CoreClient.runCallerWire", () =>
-      client.runCallerWire(call.meta, call.values, makeCallerStatementCallback(connection)),
+  // One callback serves every call of the transaction: the statements of a call name their call.
+  let onStatement: ((callId: bigint, arg: NativeCallerStatement) => void) | undefined;
+
+  return (call: WireCall): Promise<NativeWireReply> => {
+    const callback = onStatement ?? (onStatement = makeCallerStatementCallback(connection));
+
+    return unwrapAsyncAtOnce("CoreClient.runCallerWire", () =>
+      client.runCallerWire(call.meta, call.values, callback),
     );
+  };
 }
 
 /** The transaction object of the Perennial database. The calls record themselves as running in `state`. */

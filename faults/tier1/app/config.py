@@ -358,7 +358,7 @@ DEFAULT_BOUNDS_TIMING: Final = ProfileTiming(
     notify_poll_interval_ms=5_000,
     held_results_budget_mib=256,
     connect_timeout_s=None,
-    drain_timeout_s=300,
+    drain_timeout_s=25,
     workflow_recovery_failure_limit=25,
 )
 

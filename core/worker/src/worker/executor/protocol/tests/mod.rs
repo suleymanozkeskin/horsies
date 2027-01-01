@@ -4,6 +4,7 @@
 mod field_checks;
 mod frame_steps;
 mod held_blocks;
+mod metadata_reads;
 mod parent_field_checks;
 mod python_vectors;
 mod version_eight;
@@ -454,17 +455,20 @@ fn another_version_is_named_before_the_fields_are_read() {
 
 #[test]
 fn a_protocol_that_is_not_a_whole_number_is_malformed() {
-    let ready = framed(
-        r#"{"kind":"ready","protocol":"2","pid":5,"rss_mb":null}"#,
-        b"",
-    );
-    assert_eq!(
-        malformed_child(&ready),
-        MalformedFrame::WrongType {
-            field: "protocol".to_owned(),
-            expected: ExpectedType::WholeNumber,
-        },
-    );
+    for protocol in [r#""2""#, "-0", "2.0", "null"] {
+        let ready = framed(
+            &format!(r#"{{"kind":"ready","protocol":{protocol},"pid":5,"rss_mb":null}}"#),
+            b"",
+        );
+        assert_eq!(
+            malformed_child(&ready),
+            MalformedFrame::WrongType {
+                field: "protocol".to_owned(),
+                expected: ExpectedType::WholeNumber,
+            },
+            "{protocol}",
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1706,6 +1710,29 @@ fn exit_codes_are_distinct_and_leave_the_worker_code_free() {
     }
     assert_eq!(ChildExitCode::from_code(0), None);
     assert_eq!(ChildExitCode::from_code(1), None);
+}
+
+/// A child that ends at a defect of Perennial ends with 86 before any body of
+/// a run began in it, and with the code of the defect after: the worker blames
+/// no run for 86, and a lone run of a fresh child for the others.
+#[test]
+fn a_defect_exit_is_86_before_any_body_began_and_its_own_code_after() {
+    for (defect, own) in [
+        (DefectExit::CoreStopped, 80),
+        (DefectExit::EnginePanicked, 84),
+        (DefectExit::BadParentFrame, 72),
+    ] {
+        assert_eq!(
+            defect.exit_code_given(BodyInProcess::NoneBegan).code(),
+            86,
+            "{defect:?}"
+        );
+        assert_eq!(
+            defect.exit_code_given(BodyInProcess::OneBegan).code(),
+            own,
+            "{defect:?}"
+        );
+    }
 }
 
 #[test]

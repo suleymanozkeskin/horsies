@@ -219,6 +219,7 @@ fn is_process_loss(code: WakeUpEndCode) -> bool {
         | WakeUpEndCode::KilledAsNeighbourOfBlockedLoop
         | WakeUpEndCode::BlockedSharedEventLoop
         | WakeUpEndCode::CrashedAloneInFreshChildProcess
+        | WakeUpEndCode::MemoryLimitAloneInFreshChildProcess
         | WakeUpEndCode::StuckChildKilled => true,
         WakeUpEndCode::Suspended
         | WakeUpEndCode::ReArmed

@@ -242,6 +242,7 @@ export const WAKE_UP_ENDS = [
   'RECORD_UNREADABLE',
   'RESULT_REFUSED_BY_VALUE_CODEC',
   'NOT_HELD_BY_WORKER',
+  'MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS',
 ] as const;
 export type WakeUpEnd = (typeof WAKE_UP_ENDS)[number];
 
@@ -263,6 +264,7 @@ export const BLAMED_WAKE_UP_ENDS = [
   'TIME_LIMIT_ALONE_IN_OWN_CODE',
   'BLOCKED_SHARED_EVENT_LOOP',
   'STUCK_CHILD_KILLED',
+  'MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS',
 ] as const;
 export type BlamedWakeUpEnd = (typeof BLAMED_WAKE_UP_ENDS)[number];
 

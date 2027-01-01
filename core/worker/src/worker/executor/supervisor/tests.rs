@@ -127,10 +127,17 @@ fn exit_codes_are_read_in_the_protocol() {
 /// replaced with an error log; every other end keeps its path.
 #[test]
 fn an_end_without_a_task_names_a_stopped_core_only() {
-    assert_eq!(
-        EndWithoutTask::of(exited(ChildExitCode::CoreStopped.code())),
-        EndWithoutTask::CoreStopped
-    );
+    // A child with no task in which no body began ends at the same defect with 86.
+    for defect in [
+        ChildExitCode::CoreStopped,
+        ChildExitCode::DefectBeforeAnyBody,
+    ] {
+        assert_eq!(
+            EndWithoutTask::of(exited(defect.code())),
+            EndWithoutTask::CoreStopped,
+            "{defect:?}"
+        );
+    }
     let others = [
         exited(0),
         exited(1),
@@ -791,10 +798,12 @@ fn mark_close_on_exec(fd: libc::c_int) {
 /// so a duplicate of the read end above number 2 is made before the `dup2`
 /// replaces number 1.
 fn pipe_on_stdout() {
-    let mut ends: [libc::c_int; 2] = [-1; 2];
-    // SAFETY: pipe writes two descriptors into the array of two.
-    let made = unsafe { libc::pipe(ends.as_mut_ptr()) };
-    assert_eq!(made, 0, "pipe: {}", std::io::Error::last_os_error());
+    // The ends stay open for the whole process, as raw numbers: the probe exits when it is done.
+    let (read_end, write_end) = std::io::pipe().expect("a pipe");
+    let ends = [
+        std::os::fd::IntoRawFd::into_raw_fd(read_end),
+        std::os::fd::IntoRawFd::into_raw_fd(write_end),
+    ];
     // SAFETY: fcntl with integer arguments.
     let kept_read_end =
         unsafe { libc::fcntl(ends[0], libc::F_DUPFD_CLOEXEC, libc::STDERR_FILENO + 1) };
@@ -955,7 +964,7 @@ fn held_descriptors(pid: ProcessId) -> Vec<HeldDescriptor> {
     held
 }
 
-/// The waker pipe of the spawner is close-on-exec, so a child does not
+/// The waker socket pair of the spawner is close-on-exec, so a child does not
 /// hold it. The child keeps its socket end across `exec` on purpose; that
 /// end in the listing shows that the listing has the descriptors a child
 /// kept.
@@ -993,7 +1002,7 @@ async fn a_child_does_not_hold_the_waker_pipe_of_the_spawner() {
         .collect();
     assert!(
         waker_held.is_empty(),
-        "the child holds the waker pipe {waker:?}: {waker_held:?}"
+        "the child holds the waker socket pair {waker:?}: {waker_held:?}"
     );
     let SpawnedChild {
         socket, mut exit, ..

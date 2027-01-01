@@ -19,6 +19,7 @@ use std::sync::OnceLock;
 use serde::ser::{self, Error as _, Serialize, SerializeStruct, Serializer};
 
 use super::json_text::JsonTextRefused;
+use super::plain_bytes::end_of_plain_bytes;
 use super::strict_read::{
     check_json_text_with, check_number_token, text_shape, EngineKeyFound, NumberKind,
     NumberTokenRefused, StrictJsonError, TextRule, TextShape,
@@ -369,38 +370,12 @@ impl std::fmt::Write for EscapedText<'_> {
     }
 }
 
-/// Whether one of the eight bytes of `word` has an escape in a JSON string: `"`, `\` or a byte below 0x20.
-fn holds_an_escaped_byte(word: u64) -> bool {
-    const ONES: u64 = u64::MAX / 0xff;
-    const HIGH_BITS: u64 = ONES << 7;
-    let below = |bytes: u64, limit: u64| bytes.wrapping_sub(ONES * limit) & !bytes & HIGH_BITS;
-    let quotes = below(word ^ (ONES * u64::from(b'"')), 1);
-    let backslashes = below(word ^ (ONES * u64::from(b'\\')), 1);
-    (quotes | backslashes | below(word, 0x20)) != 0
-}
-
-/// The number of bytes at the start of `text` that stand in a JSON string as they are.
-fn plain_length(text: &[u8]) -> usize {
-    let mut plain = 0;
-    let (words, _rest) = text.as_chunks::<8>();
-    for word in words {
-        if holds_an_escaped_byte(u64::from_le_bytes(*word)) {
-            break;
-        }
-        plain += word.len();
-    }
-    plain
-        + text[plain..]
-            .iter()
-            .take_while(|byte| !matches!(byte, b'"' | b'\\' | 0..0x20))
-            .count()
-}
-
 /// Appends `value` as the content of a JSON string, with the escapes that `serde_json` writes.
 pub(super) fn push_escaped(text: &mut String, value: &str) {
     let mut rest = value;
     loop {
-        let (plain, escaped) = rest.split_at(plain_length(rest.as_bytes()));
+        let plain_length = end_of_plain_bytes(rest.as_bytes()).unwrap_or(rest.len());
+        let (plain, escaped) = rest.split_at(plain_length);
         text.push_str(plain);
         let Some(&byte) = escaped.as_bytes().first() else {
             return;

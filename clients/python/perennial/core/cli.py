@@ -30,6 +30,7 @@ from perennial._app import (
     check,
 )
 from perennial._blocking import Perennial
+from perennial._catalog.catalog import DEPLOY_CODES_THAT_MAY_CLEAR
 from perennial._definitions import Definitions
 from perennial._outcomes import Err, LiveCheckReport, LiveCheckOutcome, LiveCheckPassed, NotChecked, Ok
 from perennial._reasons import DeployError, PerennialDefect, InvalidCall, TransientError
@@ -39,6 +40,7 @@ from perennial.core.compile import compile_database_config, decode_config_proble
 from perennial.core.settings import app_locator_of_the_worker_command
 from perennial.core.wire_fields import required_field
 from perennial.core.worker import AppRefused, LoadedApp, LoadedObject, NoCreateResult, app_of, load_app_object
+from perennial.core.worker.stop_signals import end_at_sigterm_until_serve
 from perennial.core.docs_fetcher import (
     DEFAULT_OUTPUT_DIR,
     DocsFetchError,
@@ -62,6 +64,7 @@ EXIT_OK: Final[int] = _core.check_exit_code_named('PASSED')
 EXIT_FINDINGS: Final[int] = _core.check_exit_code_named('FINDINGS')
 EXIT_PROBLEMS: Final[int] = _core.check_exit_code_named('PROBLEMS')
 EXIT_DEPLOYMENT_PROBLEM: Final[int] = _core.check_exit_code_named('DEPLOYMENT_PROBLEM')
+EXIT_DEPLOYMENT_PROBLEM_MAY_CLEAR: Final[int] = _core.check_exit_code_named('DEPLOYMENT_PROBLEM_MAY_CLEAR')
 EXIT_TRANSIENT: Final[int] = _core.check_exit_code_named('TRANSIENT')
 EXIT_USAGE_INVALID: Final[int] = _core.check_exit_code_named('USAGE_INVALID')
 """The command line was called wrong (`EX_USAGE` of sysexits.h): no other cause shares this code. The statuses above
@@ -367,15 +370,21 @@ def _serve_app(obj: object) -> int:
             return _worker_exit_of_refusal(reason)
 
 
+_DEPLOY_CODES_THAT_MAY_CLEAR: Final[frozenset[str]] = frozenset(code.value for code in DEPLOY_CODES_THAT_MAY_CLEAR)
+"""The deployment codes whose cause can pass with no change of the deployment, as the core decides them."""
+
+
 def _worker_exit_of_refusal(reason: InvalidCall | DeployError | TransientError) -> int:
     """The exit status of `perennial worker` for the refusal of `serve`, as `WorkerExitCode` names it. Writes the
     refusal to stderr."""
     match reason:
         case TransientError():
             sys.stderr.write(f'worker transient error ({reason.code.value}): {reason.detail}\n')
-            return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.DATABASE_UNREACHABLE]
+            return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.TRANSIENT_ERROR]
         case DeployError():
             sys.stderr.write(f'worker refused ({reason.code.value}): {reason.detail}\n')
+            if reason.code.value in _DEPLOY_CODES_THAT_MAY_CLEAR:
+                return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.DEPLOYMENT_PROBLEM_MAY_CLEAR]
             return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.DEPLOYMENT_PROBLEM]
         case InvalidCall():
             sys.stderr.write(f'worker refused ({reason.code.value}): {reason.detail}\n')
@@ -435,6 +444,8 @@ def _reset_installation_of(obj: object, current_uuid: uuid.UUID) -> int:
             code = out.get('code')
             if code is not None:
                 sys.stderr.write(f'installation reset refused ({code}): {message}\n')
+                if code in _DEPLOY_CODES_THAT_MAY_CLEAR:
+                    return EXIT_DEPLOYMENT_PROBLEM_MAY_CLEAR
                 return EXIT_DEPLOYMENT_PROBLEM
             sys.stderr.write(f'installation reset failed: {message}\n')
             return EXIT_TRANSIENT
@@ -568,6 +579,7 @@ def _end_of_check(exit_status: int) -> NoReturn:
 
 def run_command() -> NoReturn:
     """The `perennial` command: `main`, then the end of the process."""
+    end_at_sigterm_until_serve()
     exit_status = main()
     if len(sys.argv) > 1 and sys.argv[1] == 'check':
         _end_of_check(exit_status)

@@ -14,7 +14,8 @@ import {
   encodeTestRunUntilIdle,
   encodeTestStep,
 } from "../_catalog/wire_test_runtime.ts";
-import { createPerennialApp, createHostCallbacks, problemsBeforeCore, encodeTaskResultToNativeAnswer, storedInputUnreadableAnswer } from "./app.ts";
+import { createPerennialApp, createHostCallbacks, problemsBeforeCore, encodeTaskResultToNativeAnswer, storedInputUnreadableAnswer, thrownAnswer } from "./app.ts";
+import type { RunnerStep } from "./app.ts";
 import { problemsOfRefusedCheck } from "./native_problems.ts";
 import { requireKnownOptions, RUN_UNTIL_IDLE_KEYS, TEST_RUNTIME_KEYS, unknownOption } from "./option_keys.ts";
 import { createAttempt } from "./attempt.ts";
@@ -40,7 +41,6 @@ import { decodeSchemaBytes } from "./schema.ts";
 import { parseWithAcorn } from "../check/acorn_parser.ts";
 import { serializeDefinitions } from "./serialize.ts";
 import { readSourceFile } from "./source_text.ts";
-import { thrownEndText } from "./body_end.ts";
 import { LOOP_MARKS_OFF } from "./loop_marks.ts";
 import { DurationNotWholeMicroseconds, wholeMicrosOrRefusal } from "./units.ts";
 import { microsToInstant } from "./wire_convert.ts";
@@ -245,6 +245,7 @@ function buildTestRuntimeInstance(
 
       const wrapped = wrapBodyCallback<NativeDbStepInvocation, NativeTaskAnswer>(async (inv) => {
         const ledger = new OutcomeLedger();
+        let step: RunnerStep = "BEFORE_BODY";
 
         try {
           const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
@@ -253,7 +254,10 @@ function buildTestRuntimeInstance(
             return storedInputUnreadableAnswer(decodedInput.error);
           }
 
+          step = "BODY";
           const result = await inDatabaseStep(inv.tx, { ledger }, (tx) => dbStandIn(tx, decodedInput.value));
+
+          step = "ENCODE";
 
           return encodeTaskResultToNativeAnswer(
             result,
@@ -262,10 +266,7 @@ function buildTestRuntimeInstance(
             ledger,
           );
         } catch (err) {
-          return {
-            kind: "UNHANDLED",
-            message: thrownEndText(err),
-          };
+          return thrownAnswer(step, err);
         }
       });
 
@@ -284,6 +285,7 @@ function buildTestRuntimeInstance(
     const wrapped = wrapBodyCallback<NativeTaskInvocation, NativeTaskAnswer>(async (inv) => {
       const ledger = new OutcomeLedger();
       const { attempt, bodyEnded } = createAttempt(inv.attempt, { ledger, definitions });
+      let step: RunnerStep = "BEFORE_BODY";
 
       try {
         const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
@@ -292,7 +294,10 @@ function buildTestRuntimeInstance(
           return storedInputUnreadableAnswer(decodedInput.error);
         }
 
+        step = "BODY";
         const result = await taskStandIn(attempt, decodedInput.value);
+
+        step = "ENCODE";
 
         return encodeTaskResultToNativeAnswer(
           result,
@@ -301,10 +306,7 @@ function buildTestRuntimeInstance(
           ledger,
         );
       } catch (err) {
-        return {
-          kind: "UNHANDLED",
-          message: thrownEndText(err),
-        };
+        return thrownAnswer(step, err);
       } finally {
         bodyEnded();
       }

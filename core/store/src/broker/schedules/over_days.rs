@@ -15,6 +15,11 @@
 //! that opens the closed ranges. When a range could not be made (a statement failed,
 //! or another worker makes it at this moment), its fire time waits: it is deferred, and
 //! the next tick tries again. So a failure of the database never loses a fire time.
+//!
+//! The second transaction can meet a day that the first one did not name: the first one ran
+//! out of time before it, the day ended in between, or another scheduler moved the schedule
+//! on. Nobody asked for the range of that day, so the second transaction does not refuse the
+//! fire time. It ends before it, and the next transaction names it.
 
 #![deny(
     clippy::too_many_lines,
@@ -54,13 +59,24 @@ static RUNS_WITH_NO_RANGE: TypedStatement = TypedStatement::new(
 pub(super) enum OverDays<'a> {
     /// It commits no refusal of such a day: it names the runs of these days.
     Name,
-    /// It opens the closed ranges of these runs again. A fire time that still has
-    /// no open range waits when `storage` did not finish and no range holds it. Else it
-    /// is refused for good.
+    /// It opens the closed ranges of these runs again. A fire time of `runs` that still
+    /// has no open range waits when `storage` did not finish and no range holds it. Else
+    /// it is refused for good. A run that is not in `runs` is left to the next transaction.
     Open {
         runs: &'a [RunOfCall],
         storage: &'a DayStorage,
     },
+}
+
+impl OverDays<'_> {
+    /// Whether this transaction leaves `run`, whose day is over and takes no run, to the
+    /// next one: nobody asked for the range of that day. Pure.
+    pub(super) fn leaves_to_the_next(&self, run: &RunOfCall) -> bool {
+        match self {
+            Self::Name => false,
+            Self::Open { runs, .. } => !runs.contains(run),
+        }
+    }
 }
 
 /// How the making of the missing ranges ended.

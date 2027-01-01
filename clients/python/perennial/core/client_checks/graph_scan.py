@@ -69,6 +69,8 @@ def scan_graph_builder(wf: Graph[Any, Any]) -> tuple[GraphBuilderScan, list[Host
 class _GraphBuilderScanner(HandleScanner):
     """The scan of the builder, or of a plain function that gets the `GraphBuilder` of it."""
 
+    __slots__ = ('_found',)
+
     def __init__(self, function: Callable[..., object], function_tree: ast.AST, found: GraphBuilderScan) -> None:
         super().__init__(function, function_tree)
         self._found = found

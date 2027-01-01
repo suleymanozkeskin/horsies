@@ -9,9 +9,10 @@
 use std::time::Duration;
 
 use perennial::{
-    Attempt, AttemptStop, CallerStatementError, Config, Database, Definitions, Execution,
-    HeldAnswer, KeyedSendOutcome, NoError, Once, Retry, SendHeld, SentOnCommit, Task, TaskRunRef,
-    TaskSpec, TestRuntime, TestSettings, WaitAnswer, blocking, sets::TestRuntimeReason,
+    Attempt, AttemptStop, CallerStatementError, Config, Database, Definitions, DriverFailureCause,
+    Execution, HeldAnswer, KeyedSendOutcome, NoError, Once, Retry, SendHeld, SentOnCommit,
+    SqlState, Task, TaskRunRef, TaskSpec, TestRuntime, TestSettings, WaitAnswer, blocking,
+    sets::TestRuntimeReason,
 };
 use perennial_test_support::database::TestDatabase;
 use tokio_postgres::SimpleQueryMessage;
@@ -83,10 +84,13 @@ impl OwnRuntimeDriver {
             .runtime
             .block_on(self.client.simple_query(&sql))
             .map_err(|error| CallerStatementError {
-                sqlstate: error
-                    .code()
-                    .map(|code| code.code().to_owned())
-                    .unwrap_or_default(),
+                cause: match error.code() {
+                    Some(code) => DriverFailureCause::RefusedByDatabase {
+                        sqlstate: SqlState::parse(code.code()).expect("a SQLSTATE"),
+                    },
+                    None if error.is_closed() => DriverFailureCause::ConnectionLost,
+                    None => DriverFailureCause::DriverFailed,
+                },
                 message: format!("{error:?}"),
             })?;
         let mut rows = Vec::new();

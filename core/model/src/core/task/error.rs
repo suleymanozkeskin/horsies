@@ -44,6 +44,39 @@ impl OperationalCode {
     ];
 }
 
+/// The end that a client gives to an attempt when the body did not end it
+/// itself: the cause is in the client process, not in the code of the body.
+/// Each end has its own built-in code ([`ClientEnd::code`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ClientEnd {
+    /// No body ran: the runtime of the client process was ending, or the run
+    /// could not be handed to the body.
+    BeforeBodyStart,
+    /// The body began, and the child process was ending: its runtime stopped
+    /// under the body, which may have run in part.
+    ChildProcessEnded,
+    /// The body returned, and the runtime of the client process stopped
+    /// before its result went out.
+    AfterBodyReturned,
+    /// The body returned, and the encode of its value raised.
+    ResultEncodeRaised,
+    /// A defect of the client library or its bridge.
+    ClientDefect,
+}
+
+impl ClientEnd {
+    /// The built-in code of this end. Pure.
+    pub const fn code(self) -> crate::catalog::BuiltInCode {
+        match self {
+            Self::BeforeBodyStart => crate::catalog::BuiltInCode::AttemptLostBeforeBodyStart,
+            Self::ChildProcessEnded => crate::catalog::BuiltInCode::AttemptLostAsChildProcessEnded,
+            Self::AfterBodyReturned => crate::catalog::BuiltInCode::AttemptLostAfterBodyReturned,
+            Self::ResultEncodeRaised => crate::catalog::BuiltInCode::ResultEncodeRaised,
+            Self::ClientDefect => crate::catalog::BuiltInCode::AttemptLostClientDefect,
+        }
+    }
+}
+
 /// A code/typing/usage contract was violated.
 ///
 /// Typical caller behavior: fix code or type assumptions, do not blindly retry.
@@ -416,6 +449,12 @@ impl TaskErrorCode {
 }
 
 impl TaskError {
+    /// The error of an attempt that the client ended as `end`, with `message`
+    /// as its cause.
+    pub fn of_client_end(end: ClientEnd, message: impl Into<String>) -> Self {
+        Self::from_built_in_code(end.code(), message)
+    }
+
     /// Construct a [`TaskError`] from a closed [`crate::catalog::BuiltInCode`].
     pub fn from_built_in_code(
         code: crate::catalog::BuiltInCode,
@@ -708,6 +747,51 @@ impl TaskError {
             kind,
         })
     }
+}
+
+impl TaskError {
+    /// The bytes of the texts in this error, which its stored form writes one time each. Not counted: the
+    /// code, the names of the keys, the numbers of a summary, and what an escape adds. Pure.
+    pub fn text_len(&self) -> usize {
+        let Self {
+            exception,
+            error_code: _,
+            data,
+            message,
+            kind,
+        } = self;
+        let of_exception = match exception.as_deref() {
+            None => 0,
+            Some(ExceptionRecord {
+                type_name,
+                module,
+                message,
+                repr,
+                traceback,
+            }) => type_name.len() + module.len() + message.len() + repr.len() + traceback.len(),
+        };
+        let of_kind = match kind {
+            TaskErrorKind::Plain => 0,
+            TaskErrorKind::SubWorkflow(failure) => {
+                let SubWorkflowSummary {
+                    output,
+                    error_summary,
+                    status: _,
+                    total_nodes: _,
+                    completed_nodes: _,
+                    failed_nodes: _,
+                    skipped_nodes: _,
+                } = &failure.sub_workflow_summary;
+                json_len(output.as_ref()) + error_summary.as_ref().map_or(0, String::len)
+            }
+        };
+        of_exception + json_len(data.as_ref()) + message.as_ref().map_or(0, String::len) + of_kind
+    }
+}
+
+/// The bytes of a JSON text that can be absent. Pure.
+fn json_len(text: Option<&JsonText>) -> usize {
+    text.map_or(0, |text| text.get().len())
 }
 
 #[cfg(any(test, feature = "test-support"))]

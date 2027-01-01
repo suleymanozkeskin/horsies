@@ -512,7 +512,7 @@ jobs:
           maturin-version: ${{ env.BUILD_MATURIN_VERSION }}
           rust-toolchain: ${{ needs.metadata.outputs.rust_toolchain }}
 
-      - name: Verify the wheel name carries the expected tags
+      - name: Verify the tags in the wheel name and the licences in the wheel
         # A wheel name is
         # {distribution}-{version}(-{build tag})?-{python tag}-{abi tag}-{platform tag}.whl.
         # A wheel with another ABI or platform tag installs on other
@@ -524,6 +524,7 @@ jobs:
           python3 -I - <<'PY'
           import os
           import sys
+          import zipfile
           from pathlib import Path
 
           expected = os.environ["EXPECTED_TAGS"]
@@ -538,6 +539,12 @@ jobs:
               print(f"::error::{name} does not carry the tags {expected}")
               sys.exit(1)
           print(f"OK: {name} carries the tags {expected}")
+          with zipfile.ZipFile(wheels[0]) as wheel:
+              files = [file for file in wheel.namelist() if file.endswith(".dist-info/licenses/THIRD_PARTY_LICENSES")]
+          if len(files) != 1:
+              print(f"::error::{name} does not hold the licences of third-party code (THIRD_PARTY_LICENSES)")
+              sys.exit(1)
+          print(f"OK: {name} holds {files[0]}")
           PY
 
       # Only the one script, in a folder of its own: no Cargo.toml of the
@@ -716,6 +723,11 @@ jobs:
           rustup toolchain install
           rustc --version
 
+      # Each published package that holds compiled or bundled code of other
+      # people ships their licences. A stale or missing file stops the release.
+      - name: Verify the licences of third-party code
+        run: python3 -I scripts/third_party_licences.py --check
+
       # Packages every published crate in dependency order and builds each
       # package. A build resolves the crates of this release from the packages
       # made in this step, so a new version, or a new crate, needs nothing on
@@ -768,6 +780,8 @@ jobs:
             fi
             echo "OK: $core holds the $(printf '%s\n' "$expected" | wc -l | tr -d ' ') tracked files of $root/$folder/"
           done
+          # The licences of the npm packages in the web UI build.
+          tar -xzOf "target/package/perennial-core-${VERSION}.crate" "perennial-core-${VERSION}/THIRD_PARTY_LICENSES" | cmp - core/THIRD_PARTY_LICENSES
           client="target/package/perennial-engine-${VERSION}.crate"
           client_files="$(tar -tzf "$client" | sed "s|^perennial-engine-${VERSION}/||")"
           for folder in baseline migrations webui-dist; do

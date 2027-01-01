@@ -12,7 +12,7 @@ use perennial_core::host::{with_host_callback_mark, StoredValueTypeCheck, TypeMi
 use perennial_core::values::{CodecContext, CodecRaised, ValueCodec};
 
 use crate::call::callback::{CallbackFailure, JsCallback};
-use crate::values::answer_bytes::AnswerBytes;
+use crate::values::js_bytes::JsBytes;
 
 /// Argument passed to JS for `ValueCodec.encode` or `ValueCodec.decode`.
 #[napi(object)]
@@ -28,7 +28,7 @@ pub struct NativeCodecArg {
 pub struct NativeCodecAnswer {
     pub erased: bool,
     #[napi(ts_type = "Uint8Array")]
-    pub data: Option<AnswerBytes>,
+    pub data: Option<JsBytes>,
 }
 
 /// TypeScript `ValueCodec` adapter implementing `perennial_core::values::ValueCodec`.
@@ -77,7 +77,7 @@ impl ValueCodec for JsValueCodec {
                     if ans.erased {
                         return None;
                     }
-                    ans.data.map(AnswerBytes::into_vec)
+                    ans.data.map(JsBytes::into_vec)
                 }
                 Err(failure) => codec_call_failed("decode", failure),
             }

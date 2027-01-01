@@ -158,7 +158,7 @@ FROM A WORKFLOW
 | `beatInterval` | How often the worker sends a heartbeat (1 second to 2 minutes, default 30 seconds). |
 | `selfStopAfter` | How long after the send of the last confirmed heartbeat the worker stops itself (2 seconds to 1 hour, default 120 seconds). It must be longer than `beatInterval`. |
 | `livenessMargin` | A part of the time that other workers wait before they declare this worker dead: `selfStopAfter + beatInterval + 5 seconds + livenessMargin` (1 second to 10 minutes, default 30 seconds). |
-| `shutdownWaitLimit` | The longest wait for running work at a stop or a drain (1 second to 1 hour, default 300 seconds). |
+| `shutdownWaitLimit` | The longest wait for running work at a stop or a drain (1 second to 1 hour, default 25 seconds). |
 | `parentCpu` | `"SHARED"` (default) or `"OWN_CORE"`. `"OWN_CORE"` gives the parent process a CPU core of its own on Linux. |
 
 The cluster settings are not part of `Worker`. Give them in `Definitions({ cluster })`. See [App Config](/perennial/typescript/configuration/app-config/#cluster-settings).
@@ -239,9 +239,9 @@ perennial worker app.ts
 - After the drain the process ends when nothing of your module is open any more. A cleanup of the module (a listener for `SIGTERM` or `SIGINT`, or for `beforeExit`) has up to `shutdownWaitLimit` for it, after the worker stopped. Add this time to the stop time of the supervisor. Close in it what the module opened. Without a cleanup, a handle that stays open (a timer, a client that connects at import) ends the process 5 seconds after the drain. In a child process, open handles and a cleanup at `beforeExit` have 5 seconds.
 - A worker whose liveness check fails stops itself (exit code 5). Its process writes the cause to standard error and ends at once. No cleanup of the module runs.
 
-The exit code of `perennial worker` names the cause of its end. All codes of all commands are in one table: [Exit Codes](/perennial/typescript/cli/#exit-codes). Start the worker again after 4 (the database could not be reached), 5 (it stopped itself) and 70 (a defect).
+The exit code of `perennial worker` names the cause of its end. All codes of all commands are in one table: [Exit Codes](/perennial/typescript/cli/#exit-codes). Start the worker again after 4 (a transient cause, for example a database that could not be reached), 5 (it stopped itself), 9 (the deployment refused it for a cause that can pass, such as a short outage of a service that the start of a child needs) and 70 (a defect). Use a supervisor that starts the worker again with a growing pause.
 
-After the exit code 3, look at the code in the output. A schema, a registration or a setting needs a change of the deployment. Child processes that cannot start any more can have a cause that passes, such as a short outage of a service that the start of a child needs: a restart then helps. Use a supervisor that starts the worker again with a growing pause.
+After the exit code 3, change the deployment: a schema, a registration or a setting. A restart alone ends in the same way.
 
 `perennial check` gives 0 when it lists nothing, 7 for findings only, and 8 for at least one problem.
 

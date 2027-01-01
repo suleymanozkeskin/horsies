@@ -1,4 +1,4 @@
-// The three reasons of an unknown outcome, read from the refusal record of the core.
+// The four reasons of an unknown outcome, read from the refusal record of the core.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
@@ -19,8 +19,9 @@ function whyOf(why: Record<string, string | number>): unknown {
 }
 
 describe("the reason of an unknown outcome", () => {
-  it("is read for each of its three kinds", () => {
+  it("is read for each of its kinds", () => {
     assert.deepEqual(whyOf({ kind: "REPLY_LOST" }), { kind: "REPLY_LOST" });
+    assert.deepEqual(whyOf({ kind: "WORK_ENDED_WITH_NO_ANSWER" }), { kind: "WORK_ENDED_WITH_NO_ANSWER" });
     assert.deepEqual(whyOf({ kind: "REPEAT_REFUSED_FIRST_STILL_RUNS", refusal: "RUN_LIMIT_FULL" }), {
       kind: "REPEAT_REFUSED_FIRST_STILL_RUNS",
       refusal: "RUN_LIMIT_FULL",

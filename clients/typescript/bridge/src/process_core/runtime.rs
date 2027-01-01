@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use napi_derive::napi;
-use perennial_core::frame_protocol::CORE_STOPPED_EXIT_CODE;
+use perennial_core::frame_protocol::DefectExit;
 use perennial_core::host::default_child_runtime_shape;
 use perennial_core::process_runtime::{
     process_runtime, shape_process_runtime, ProcessRuntime, RuntimeShape, ShapeOutcome, ThreadStart,
@@ -265,11 +265,12 @@ pub fn task_child_core_state() -> HostCoreState {
     }
 }
 
-/// The last line of a task child whose stopped core refused a call. Pure.
-pub fn refused_call_line(report: &PanicReport) -> String {
+/// The last line of a task child whose stopped core refused a call, which ends
+/// with `exit_code`. Pure.
+pub fn refused_call_line(report: &PanicReport, exit_code: i32) -> String {
     format!(
         "At a core call of this child: the core of this child stopped after a panic in a core \
-         background task ({}: {}); the child ends itself with exit code {CORE_STOPPED_EXIT_CODE}",
+         background task ({}: {}); the child ends itself with exit code {exit_code}",
         report.subject, report.cause,
     )
 }
@@ -277,13 +278,14 @@ pub fn refused_call_line(report: &PanicReport) -> String {
 /// End a task child whose stopped core refused a call (Python
 /// `child_main.end_child_after_core_refusal`): the cause goes to stderr (the
 /// log forwarder may be the task that panicked), then the child exits with
-/// code 80 and runs no exit handler.
+/// code 80, or 86 before any body began in it, and runs no exit handler.
 fn end_task_child_at_refused_call(report: &PanicReport) -> ! {
+    let exit_code = DefectExit::CoreStopped.exit_code_here();
     let _write_failure_ignored = write_line(
         &mut std::io::stderr(),
-        format!("perennial: {}", refused_call_line(report)),
+        format!("perennial: {}", refused_call_line(report, exit_code)),
     );
-    child_process_exit().end(CORE_STOPPED_EXIT_CODE)
+    child_process_exit().end(exit_code)
 }
 
 /// The state of the core in this process. Starts nothing.

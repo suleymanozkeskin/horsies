@@ -90,7 +90,7 @@ struct LeavesWork {
 }
 
 impl AsyncTaskFn for LeavesWork {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             let work = current_run()
                 .expect("an async body takes the handle of its run")

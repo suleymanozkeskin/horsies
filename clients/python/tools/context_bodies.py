@@ -21,9 +21,12 @@ Do not edit.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import threading
+import types
 import typing
 import uuid
+import weakref
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Final, Literal, LiteralString, Never, assert_never, cast, final, overload
@@ -41,6 +44,7 @@ from perennial._runs import CancelScope, RunningSteps, StopCause, TaskRunId, Tas
 from perennial.core.codec_failures import AboveStoredMaximum
 from perennial.core.declared_members import encode_as_declared
 from perennial.core.durable import (
+    refused_call,
     LENGTH_MICROSECONDS_MAXIMUM,
     DurableContextEngine,
     decode_publish_answer,
@@ -172,12 +176,26 @@ def _encode_sleep_target(until: timedelta | datetime) -> wc.CtxSleepReqTarget:
     return wc.CtxSleepReqTargetUntil(instant=_instant_ctx(until))
 
 
+# The return type that `typing.get_type_hints` found for each record function, while the function lives. A read that
+# fails (an annotation with a name that is not defined yet) is not kept: the next record reads it again. A callable that
+# is no Python function (a bound method, an instance with `__call__`) has no entry and is read at each record.
+_RECORD_RETURN_TYPES: Final[weakref.WeakKeyDictionary[types.FunctionType, object]] = weakref.WeakKeyDictionary()
+
+
 def _record_return_type(compute: Callable[[], Any]) -> object:
+    """The return type that `compute` declares, or `object` when it declares none or when its annotations cannot be
+    read now. Keeps a found type only, never the answer of a failed read."""
+    kept = _RECORD_RETURN_TYPES.get(compute) if inspect.isfunction(compute) else None
+    if kept is not None:
+        return kept
     try:
         hints = typing.get_type_hints(compute)
     except (NameError, TypeError):
         return object
-    return hints.get('return', object)
+    found = hints.get('return', object)
+    if inspect.isfunction(compute):
+        _RECORD_RETURN_TYPES[compute] = found
+    return found
 
 
 def _encode_read_other_target(run: AnyRunRef, what: Any) -> tuple[bytes, bytes]:
@@ -312,24 +330,22 @@ async def _write_in_turn(self, chunk: bytes) -> None:
     _ATT: '''\
 __slots__ = ('_core', '_output', '_app', '_run', '_worker', '_origin', '_root_origin')
 _core: _core.CoreAttempt
-_output: AsyncOutputWriter
-_app: AsyncNoWaitApp
+_output: AsyncOutputWriter | None
+_app: AsyncNoWaitApp | None
 _run: TaskRunId
 _worker: WorkerId | RanOnTestRuntime
 _origin: Origin | None
 _root_origin: Origin | None
 
 def __init__(self, core_attempt: _core.CoreAttempt) -> None:
-    from perennial._app import AsyncNoWaitApp
-
     self._core = core_attempt
-    self._output = AsyncOutputWriter(core_attempt)
-    self._app = AsyncNoWaitApp(core_attempt)
+    self._output = None
+    self._app = None
     self._run = TaskRunId._from_uuid(_attempt_task_uuid(core_attempt))
     worker_id = core_attempt.worker_id
     self._worker = RanOnTestRuntime() if worker_id is None else WorkerId._from_int(worker_id)
-    self._origin = None if core_attempt.origin is None else decode_origin_dict(core_attempt.origin)
-    self._root_origin = None if core_attempt.root_origin is None else decode_origin_dict(core_attempt.root_origin)
+    self._origin = None
+    self._root_origin = None
 ''',
     _CTX: '''\
 __slots__ = ('_eng',)
@@ -347,7 +363,11 @@ await asyncio.shield(self._write_in_turn(chunk))
 '''
 
 # ---- attempt
-BODIES[(_ATT, 'output')] = 'return self._output'
+BODIES[(_ATT, 'output')] = '''\
+if self._output is None:
+    self._output = AsyncOutputWriter(self._core)
+return self._output
+'''
 BODIES[(_ATT, 'operation_key')] = '''\
 key = self._core.operation_key
 if key is None:
@@ -360,7 +380,13 @@ if token is None:
     raise PerennialDefect('attempt.fencing_token', 'core fact missing: an attempt that has no fencing token')
 return token
 '''
-BODIES[(_ATT, 'app')] = 'return self._app'
+BODIES[(_ATT, 'app')] = '''\
+if self._app is None:
+    from perennial._app import AsyncNoWaitApp
+
+    self._app = AsyncNoWaitApp(self._core)
+return self._app
+'''
 BODIES[(_ATT, 'run_id')] = 'return self._run'
 BODIES[(_ATT, 'number')] = '''\
 number = self._core.attempt
@@ -371,12 +397,18 @@ return number
 BODIES[(_ATT, 'worker')] = 'return self._worker'
 BODIES[(_ATT, 'origin')] = '''\
 if self._origin is None:
-    raise PerennialDefect('attempt.origin', 'core fact missing: this attempt names no origin')
+    raw = self._core.origin
+    if raw is None:
+        raise PerennialDefect('attempt.origin', 'core fact missing: this attempt names no origin')
+    self._origin = decode_origin_dict(raw)
 return self._origin
 '''
 BODIES[(_ATT, 'root_origin')] = '''\
 if self._root_origin is None:
-    raise PerennialDefect('attempt.root_origin', 'core fact missing: this attempt names no root origin')
+    raw = self._core.root_origin
+    if raw is None:
+        raise PerennialDefect('attempt.root_origin', 'core fact missing: this attempt names no root origin')
+    self._root_origin = decode_origin_dict(raw)
 return self._root_origin
 '''
 BODIES[(_ATT, 'stop_request')] = 'return _parse_stop_request(self._core)'
@@ -850,8 +882,8 @@ return await self._eng._call_async(meta, values, wc.decode_ctx_patch_applies_ans
 '''
 BODIES[(_CTX, 'segment_steps_left')] = 'return self._eng.segment_steps_left()'
 BODIES[(_CTX, 'new_segment')] = 'return self._eng.new_segment(workflow, input)'
-BODIES[(_CTX, 'origin')] = 'return self._eng._origin'
-BODIES[(_CTX, 'root_origin')] = 'return self._eng._root_origin'
+BODIES[(_CTX, 'origin')] = 'return self._eng.origin'
+BODIES[(_CTX, 'root_origin')] = 'return self._eng.root_origin'
 BODIES[(_CTX, 'cancel')] = '''\
 async def cancel(
     self,

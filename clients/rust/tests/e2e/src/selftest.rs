@@ -558,6 +558,7 @@ fn the_wake_up_ends_split_into_progress_and_loss_as_the_catalog_says() {
     ];
     let losses = [
         WakeUpEndCode::CrashedAloneInFreshChildProcess,
+        WakeUpEndCode::MemoryLimitAloneInFreshChildProcess,
         WakeUpEndCode::TimeLimitAloneInOwnCode,
         WakeUpEndCode::WorkerLost,
         WakeUpEndCode::NotHeldByWorker,
@@ -579,8 +580,8 @@ fn the_wake_up_ends_split_into_progress_and_loss_as_the_catalog_says() {
     ];
     assert_eq!(
         progress.len() + losses.len(),
-        26,
-        "the catalog has 26 wake-up end codes"
+        27,
+        "the catalog has 27 wake-up end codes"
     );
     assert!(progress.iter().all(|code| !is_wake_up_loss(*code)));
     assert!(losses.iter().all(|code| is_wake_up_loss(*code)));

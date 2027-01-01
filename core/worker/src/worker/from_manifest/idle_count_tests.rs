@@ -81,6 +81,8 @@ const BEAT_AND_RECOVERY: IdleLoop = IdleLoop {
         ("partition_read_ranges_of_windows", 1),
         ("paused_queue_timers_scan", 1),
         ("read_live_workers", 1),
+        // The drop pass writes the time that retention counts. The purge pass does too.
+        ("retention_count_time", 1),
         ("run_limit_list_pending_growths", 1),
         ("run_limit_scan_due_state7_batch", 1),
         ("run_limit_scan_due_state7_wake_up_batch", 1),
@@ -130,6 +132,7 @@ const LOOPS: [IdleLoop; 5] = [
         statements: &[
             ("purge_candidate_ranges", 1),
             ("purge_read_pinned_ranges", 1),
+            ("retention_count_time", 1),
             ("send_owed_notices", 1),
             ("feed_health_read_pending", 1),
         ],

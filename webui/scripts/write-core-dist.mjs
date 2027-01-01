@@ -3,9 +3,12 @@
 // equal is not written, so it keeps its time: cargo builds the core again for
 // every embedded file with a new time.
 //
+// It also copies the notice for the npm code of that build to
+// core/THIRD_PARTY_LICENSES. That file is not in the folder that the core serves.
+//
 // Exit status: 0 when both folders are equal, 1 when there is no build to copy.
 
-import { mkdirSync, readdirSync, readFileSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -67,6 +70,7 @@ function main() {
       process.exit(1);
       break;
     case 'equal':
+      copyFileSync(path.join(webui, 'third-party-licences.txt'), path.join(webui, '../core/THIRD_PARTY_LICENSES'));
       console.log(`write-core-dist: core/webui-dist: ${done.written.length} files written, ${done.removed.length} removed`);
       break;
   }

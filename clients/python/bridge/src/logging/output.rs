@@ -17,9 +17,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::{DateTime, Utc};
 use perennial_core::client::LogFormat;
-use perennial_core::telemetry::logs::{render_json, Correlation, FieldForm, LogRecord};
+use perennial_core::telemetry::logs::{
+    render_json, Correlation, FieldForm, LineRecord, CORRELATION_FIELDS,
+};
 
-use super::{CoreLogRecord, RecordLevel};
+use super::{CoreLogRecord, RecordLevel, MAX_RECORD_FIELDS};
 
 /// Where the forwarder hands the core records of this process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,21 +71,34 @@ pub fn record_output() -> RecordOutput {
 /// The JSON line of `record`, written by the process `process`, with no
 /// newline: the line of the core ([`render_json`]), with the name of the
 /// Python logger of the record as `logger`. An id field holds the text form
-/// of the API of its id. Pure.
+/// of the API of its id. Only the fields that the line reads
+/// ([`CORRELATION_FIELDS`]) get a form, and the logger name and the message
+/// are borrowed, with no copy. Pure.
 pub fn json_line(record: &CoreLogRecord, process: u32) -> String {
-    let forms: Vec<(&'static str, FieldForm)> = record
-        .fields
-        .iter()
-        .map(|field| (field.name, field.value.form()))
-        .collect();
-    let line = LogRecord {
-        at: DateTime::<Utc>::from(record.created),
-        level: record.level.line_level(),
-        logger: record.logger.python_name().to_owned(),
-        message: record.message.clone(),
-        correlation: Correlation::of_fields(forms.iter().map(|(name, form)| (*name, form))),
-    };
-    render_json(&line, process)
+    let mut forms: [Option<(&'static str, FieldForm)>; MAX_RECORD_FIELDS] =
+        [const { None }; MAX_RECORD_FIELDS];
+    let mut form_count = 0usize;
+    for field in &record.fields {
+        if CORRELATION_FIELDS.contains(&field.name) && form_count < MAX_RECORD_FIELDS {
+            forms[form_count] = Some((field.name, field.value.form()));
+            form_count += 1;
+        }
+    }
+    let correlation = Correlation::of_fields(
+        forms[..form_count]
+            .iter()
+            .filter_map(|slot| slot.as_ref().map(|(name, form)| (*name, form))),
+    );
+    render_json(
+        LineRecord {
+            at: DateTime::<Utc>::from(record.created),
+            level: record.level.line_level(),
+            logger: record.logger.python_name(),
+            message: &record.message,
+            correlation: &correlation,
+        },
+        process,
+    )
 }
 
 /// The stderr line of a record that does not reach its output in the
@@ -123,7 +138,7 @@ pub fn spill_text(output: RecordOutput, record: &CoreLogRecord, counts: String) 
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
-    use perennial_core::telemetry::logs::JSON_KEYS;
+    use perennial_core::telemetry::logs::{LogRecord, JSON_KEYS};
     use perennial_core::text_forms::{TaskRunIdText, WorkerIdText};
     use uuid::Uuid;
 
@@ -248,5 +263,195 @@ mod tests {
             spill_text(RecordOutput::PythonLogging, &record, counts.clone()),
             format!("perennial.worker Info attempt ended ({counts})")
         );
+    }
+
+    #[test]
+    fn json_line_avoids_intermediate_forms_vec_and_clones() {
+        let record = record_with(vec![
+            RecordField {
+                name: "attempt",
+                value: FieldValue::Unsigned(2),
+            },
+            RecordField {
+                name: "queue",
+                value: FieldValue::Text("default".to_owned()),
+            },
+        ]);
+        let (line, stats) = crate::efficiency_counts::measure_allocs(|| json_line(&record, 1234));
+        assert!(line.contains("attempt ended"));
+        // At most 2: the line, and one growth of it past its first capacity.
+        assert!(
+            stats.allocs <= 2,
+            "json_line made {} Rust heap allocations ({} bytes) for 1 log line",
+            stats.allocs,
+            stats.bytes
+        );
+    }
+
+    /// The keys of the line of the core that come from the record itself, not
+    /// from a field of it.
+    const KEYS_OF_THE_RECORD: [&str; 6] = ["ts", "level", "logger", "message", "process", "exc"];
+
+    /// The line of the core for `record`: `render_json` of a core
+    /// `LogRecord` with a form of every field of the record. `json_line`
+    /// gives a form only to the fields that the line reads, and writes the
+    /// same bytes.
+    fn line_of_the_core(record: &CoreLogRecord, process: u32) -> String {
+        let forms: Vec<(&'static str, FieldForm)> = record
+            .fields
+            .iter()
+            .map(|field| (field.name, field.value.form()))
+            .collect();
+        let core_record = LogRecord {
+            at: DateTime::<Utc>::from(record.created),
+            level: record.level.line_level(),
+            logger: record.logger.python_name().to_owned(),
+            message: record.message.clone(),
+            correlation: Correlation::of_fields(forms.iter().map(|(name, form)| (*name, form))),
+        };
+        render_json(core_record.line(), process)
+    }
+
+    /// A value of the field `name` that the line of the core reads: an id for
+    /// an id field, a number for a number field, and a text for any other key
+    /// (a key that the core adds to its line later).
+    fn readable_value(name: &str) -> FieldValue {
+        match name {
+            "workflow_run_id" => FieldValue::Text(
+                Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001).to_string(),
+            ),
+            "task_run_id" => FieldValue::Text(task_run().to_string()),
+            "worker_id" => FieldValue::Signed(3),
+            "step_seq" => FieldValue::Signed(12),
+            "wake_up_generation" => FieldValue::Unsigned(2),
+            "attempt" => FieldValue::Unsigned(1),
+            other => FieldValue::Text(format!("{other} of the core")),
+        }
+    }
+
+    /// With a field for every key of the line of the core, `json_line` writes
+    /// the bytes of the line of the core, for every level and every logger. A
+    /// key that the core adds to its line gets a field here too.
+    #[test]
+    fn a_json_line_is_the_line_of_the_core_with_every_field() {
+        let fields: Vec<RecordField> = JSON_KEYS
+            .iter()
+            .filter(|key| !KEYS_OF_THE_RECORD.contains(key))
+            .map(|&name| RecordField {
+                name,
+                value: readable_value(name),
+            })
+            .chain([RecordField {
+                name: "queue",
+                value: FieldValue::Text("default".to_owned()),
+            }])
+            .collect();
+        let levels = [
+            RecordLevel::Trace,
+            RecordLevel::Debug,
+            RecordLevel::Info,
+            RecordLevel::Warning,
+            RecordLevel::Error,
+        ];
+        for level in levels {
+            for logger in LoggerName::ALL {
+                let mut record = record_with(fields.clone());
+                record.level = level;
+                record.logger = logger;
+                assert_eq!(
+                    json_line(&record, 4242),
+                    line_of_the_core(&record, 4242),
+                    "{level:?} {logger:?}"
+                );
+            }
+        }
+    }
+
+    /// A text with quotes, backslashes, every control character, DEL and
+    /// characters past ASCII is escaped as the line of the core escapes it, in
+    /// the message and in the text fields of the line.
+    #[test]
+    fn a_json_line_escapes_a_text_as_the_line_of_the_core() {
+        let mut text: String = (0u8..0x20).map(char::from).collect();
+        text.push_str("\"quoted\" back\\slash /slash \u{7f} \u{e9} \u{1d11e} \u{2028}");
+        let mut record = record_with(vec![
+            RecordField {
+                name: "trace_id",
+                value: FieldValue::Text(text.clone()),
+            },
+            RecordField {
+                name: "span_id",
+                value: FieldValue::Text(text.clone()),
+            },
+        ]);
+        record.message = text;
+        assert_eq!(json_line(&record, 1), line_of_the_core(&record, 1));
+    }
+
+    /// A field with the `Debug` text of a nested value, a number past the
+    /// range of its form, a value of the wrong kind and a second field of one
+    /// name are written as the line of the core writes them.
+    #[test]
+    fn a_json_line_writes_a_nested_or_unreadable_field_as_the_line_of_the_core() {
+        let nested = "Some(Step { seq: 3, names: [\"a\\\"b\", \"c\\\\d\"], at: None })";
+        let text = |value: &str| FieldValue::Text(value.to_owned());
+        let record = record_with(vec![
+            RecordField {
+                name: "step_seq",
+                value: text(nested),
+            },
+            RecordField {
+                name: "task_run_id",
+                value: text(nested),
+            },
+            RecordField {
+                name: "worker_id",
+                value: text(nested),
+            },
+            RecordField {
+                name: "attempt",
+                value: FieldValue::Unsigned(u128::MAX),
+            },
+            RecordField {
+                name: "wake_up_generation",
+                value: FieldValue::Signed(i128::MIN),
+            },
+            RecordField {
+                name: "workflow_run_id",
+                value: FieldValue::Bool(true),
+            },
+            RecordField {
+                name: "attempt",
+                value: FieldValue::Unsigned(5),
+            },
+            RecordField {
+                name: "detail",
+                value: text(nested),
+            },
+        ]);
+        assert_eq!(json_line(&record, 7), line_of_the_core(&record, 7));
+    }
+
+    /// The time of the line has the form of the line of the core: before the
+    /// epoch, at it, with no microseconds, with all six digits of them, and in
+    /// the last second of the year 9999.
+    #[test]
+    fn a_json_line_writes_the_time_as_the_line_of_the_core() {
+        let times = [
+            UNIX_EPOCH - Duration::from_micros(1),
+            UNIX_EPOCH,
+            UNIX_EPOCH + Duration::from_micros(1_795_608_000_000_000),
+            UNIX_EPOCH + Duration::from_micros(1_795_608_000_999_999),
+            UNIX_EPOCH + Duration::from_micros(253_402_300_799_999_999),
+        ];
+        for created in times {
+            let mut record = record_with(Vec::new());
+            record.created = created;
+            assert_eq!(
+                json_line(&record, 1),
+                line_of_the_core(&record, 1),
+                "{created:?}"
+            );
+        }
     }
 }

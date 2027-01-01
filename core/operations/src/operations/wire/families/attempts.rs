@@ -49,7 +49,8 @@ use crate::operations::wire::operation::{
     built, BuildContext, BuildFuture, ReachedFrom, WireAnswer, WireCallKind, WireOperation,
 };
 use crate::operations::wire::run::{
-    encode_answer, parse_meta, raise_shape, read_request, reply_of, WireHost, WireRequest,
+    encode_answer, parse_meta, raise_shape, read_request, reply_of, FullCallQueue, OnFullQueue,
+    UnsentCause, WireHost, WireRequest,
 };
 use crate::operations::wire::schema::OperationSchema;
 use crate::operations::wire::{WireCall, WireReply};
@@ -173,11 +174,42 @@ const _: () = assert!(
 /// A metadata that is no call of an attempt raises the defect
 /// `CallShapeRefused`, as in [`run_attempt_wire`].
 pub(crate) fn refuse_large_call(call: &WireCall, family: ClientFamily) -> WireReply {
+    refuse_call_without_run(call, family, UnsentCause::ValuesTooLarge)
+}
+
+/// What becomes of the attempt call `call` of a client that has the most calls
+/// in flight that it may have. A refusal has the argument texts of the client
+/// family `family`; nothing is sent to the worker parent, and no database is
+/// read.
+///
+/// A progress write (`attempt.output.write`, `attempt.publish`) always starts:
+/// its caller has no refusal for a fault that is not its own, and a dropped
+/// write would leave a hole in the output. The body that makes these writes
+/// bounds them.
+///
+/// A metadata that is no call of an attempt raises the defect
+/// `CallShapeRefused`, as in [`run_attempt_wire`].
+pub fn refuse_attempt_call(
+    call: &WireCall,
+    family: ClientFamily,
+    full: FullCallQueue,
+) -> OnFullQueue {
+    let meta = parse_meta(&call.meta, ATTEMPT_CALL_META_MAXIMUM);
+    match Name::of_text(meta.op_and_args().0) {
+        Some(Name::WriteOutput | Name::PublishFromAttempt) => OnFullQueue::Starts,
+        Some(Name::ReadPublishedFromAttempt) | None => OnFullQueue::Refused(
+            refuse_call_without_run(call, family, UnsentCause::CallQueueFull(full)),
+        ),
+    }
+}
+
+/// The body of [`refuse_large_call`] and [`refuse_attempt_call`].
+fn refuse_call_without_run(call: &WireCall, family: ClientFamily, cause: UnsentCause) -> WireReply {
     let meta = parse_meta(&call.meta, ATTEMPT_CALL_META_MAXIMUM);
     let (op, args) = meta.op_and_args();
     let refusal = match (Name::of_text(op), client_operation_of(op)) {
-        (Some(name), _) => refuse_large_values(name, args, &call.values),
-        (None, Some(operation)) => operation.refuse_large_values(args, &call.values),
+        (Some(name), _) => refuse_without_run(name, args, &call.values, cause),
+        (None, Some(operation)) => operation.refuse_without_run(args, &call.values, cause),
         (None, None) => raise_shape(
             None,
             &ShapeRefused {

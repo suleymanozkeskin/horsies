@@ -108,8 +108,7 @@ impl HistoryError {
     }
 
     /// Whether the call may be retried: a core statement failure by its
-    /// transience. Every other variant is not retryable (the rule of
-    /// `WorkerError::is_retryable` for history errors).
+    /// transience. Every other variant is not retryable.
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Statement(failure) => is_retryable_statement_failure(failure),

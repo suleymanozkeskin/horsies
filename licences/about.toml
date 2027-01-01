@@ -1,0 +1,29 @@
+# The licences that third-party code in a published package can have. `cargo about` reads this file for the crates, and
+# the build of the web UI reads `accepted` for the npm packages of its bundle. Code with another licence stops both: a
+# person reads that licence and decides.
+accepted = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "Unicode-3.0",
+    "0BSD",
+    "Unlicense",
+]
+# The targets of the wheels and of the npm platform packages (`rust_target` in .github/release-platforms.json;
+# scripts/third_party_licences.py compares them).
+targets = [
+    "aarch64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+]
+# Neither is in the native module.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true

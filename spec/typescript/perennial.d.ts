@@ -35,7 +35,7 @@
 // Forms the model does not fix are recorded in the report.
 
 import type {
-  AttemptsReadReason, BatchSendOutcome, BatchStartOutcome, ChangeWaitReason, ChildEndReason, CommandFaults,
+  AttemptsReadReason, CloseOutcome, BatchSendOutcome, BatchStartOutcome, ChangeWaitReason, ChildEndReason, CommandFaults,
   CommandRequestEndFaults, DurableChildOutcome, DurableStepEndHooksReadReason, DurableStepReadReason,
   DurableStepsReadReason, DurableWaitOutcome, EndHooksReadReason, FeedReadOutcome, FeedRegisterOutcome,
   FeedRegisterReason, FeedUnregisterOutcome, FeedUnregisterReason, FireTimesInvalid, GraphChildOutcome,
@@ -189,6 +189,7 @@ export type TransientCode =
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN"
   | "ID_RANGE_NOT_OPEN"
   | "KEY_MOVED_DURING_CALL"
+  | "TEST_DATABASE_IN_USE"
   | "APP_DATABASE_UNREACHABLE" | "DATABASE_SERVER_INTERNAL_ERROR"
   | "DATABASE_CONNECTION_EXCEPTION"
   | "DATABASE_CONNECTION_REJECTED"
@@ -203,11 +204,15 @@ export type TransientCode =
   | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE"
   | "DATABASE_OBJECT_IN_USE"
-  | "DATABASE_STORAGE_FAILED";
+  | "DATABASE_STORAGE_FAILED"
+  | "CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED";
 
 /** The causes of `CallerTransactionFailed` that are neither a transient nor a deployment code.
- * `TRANSACTION_ALREADY_ABORTED`: the caller's transaction was aborted before this call (SQLSTATE 25P02). */
-export type CallerTransactionCode = "TRANSACTION_ALREADY_ABORTED";
+ * `TRANSACTION_ALREADY_ABORTED`: the caller's transaction was aborted before this call (SQLSTATE 25P02).
+ * `SQLSTATE_NOT_CLASSIFIED`: the server refused a statement of the call with a SQLSTATE that Perennial does not classify;
+ * `detail` has it. `CALLER_DRIVER_FAILED`: the driver failed a statement of the call and gave no SQLSTATE that can be
+ * read; `detail` has the text of the driver. */
+export type CallerTransactionCode = "TRANSACTION_ALREADY_ABORTED" | "SQLSTATE_NOT_CLASSIFIED" | "CALLER_DRIVER_FAILED";
 /** The causes of `DeployError`. Each call gives only the codes of its own set (the `…Code` aliases at the end of this
  * file). */
 export type DeployCode =
@@ -271,7 +276,6 @@ export type DeployCode =
   | "WORKER_THREAD_CPUS_REFUSED"
   | "CHILD_START_HOOK_FAILED"
   | "CHILD_BOOT_ATTEMPTS_EXHAUSTED"
-  | "CHILD_SLOT_DEFECTS_REPEATED"
   | "CHILD_BASELINE_OVER_LIMIT"
   | "APP_PRELOAD_REFUSED"
   | "SESSION_URL_KEEPS_NO_SESSION_STATE"
@@ -288,13 +292,13 @@ export type DeployCode =
   | "DATABASE_SCHEMA_MISSING"
   | "DATABASE_INSTALLATION_NOT_RECORDED"
   | "DATABASE_INSTALLATION_TABLE_MISSING"
-  | "WORKER_STOPPED_DURING_CHECK"
   | "DATABASE_SERVER_VERSION_UNSUPPORTED"
   | "WAKE_UP_ROUTE_NOT_REGISTERED"
   | "TASK_NOT_QUEUED"
   | "DATABASE_CONNECTION_VARIABLE_REFUSED"
   | "DATABASE_PASSWORD_MISSING"
   | "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT"
+  | "DATABASE_SERVER_CERTIFICATE_REFUSED"
   | "DATABASE_PARTITION_MISSING";
 
 /** The causes of `InvalidCall`: a value refused at the call boundary. Each call gives only the codes of its own set. */
@@ -321,7 +325,6 @@ export type InvalidCallCode =
   | "WORKER_CONFIG_MISSING"
   | "WORKER_ENTRY_NOT_RERUNNABLE"
   | "TEST_DATABASE_IS_PRODUCTION"
-  | "TEST_DATABASE_IN_USE"
   | "DURATION_OVER_MAXIMUM"
   | "STEP_OF_ANOTHER_DEFINITION"
   | "NODE_ID_ON_DURABLE_FUNCTION_RUN"
@@ -385,7 +388,12 @@ export type BuiltInCode =
   | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
   | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE"
   | "STEP_TRANSACTION_ABORTED"
+  /** The attempt was alone in a fresh child process, and the child died for no cause that the protocol names: a
+   * signal, or an exit code outside the protocol. The attempt is blamed. */
   | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
+  /** The attempt was alone in a fresh child process, and the child went above its memory limit and ended itself. The
+   * body ran. The attempt is blamed, so its next attempt runs alone. */
+  | "ATTEMPT_PASSED_CHILD_MEMORY_LIMIT"
   | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
   | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
   | "ATTEMPT_LOST_WITH_WORKER"
@@ -395,6 +403,14 @@ export type BuiltInCode =
   | "ATTEMPT_LOST_SEAT_DEFECT"
   | "ATTEMPT_LOST_SEAT_START_TIMED_OUT"
   | "ATTEMPT_LOST_SEAT_START_FAILED"
+  /** The client process could not begin the body: its runtime was ending, or the run could not be handed to the body. No body ran. The attempt is not blamed. `PROCESS_LOSS_CODES` holds this code. */
+  | "ATTEMPT_LOST_BEFORE_BODY_START"
+  /** The body began, and the child process that ran it was ending, so its runtime stopped under the body. The body may have run in part, and no result is there. The attempt is not blamed. `PROCESS_LOSS_CODES` holds this code. */
+  | "ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED"
+  /** The body returned, and the runtime of the client process stopped before its result went out. The result is lost. The attempt is not blamed. A retry runs a body again that had returned, so `PROCESS_LOSS_CODES` does not hold this code. */
+  | "ATTEMPT_LOST_AFTER_BODY_RETURNED"
+  /** A defect of the client library or its bridge ended the attempt. The body can have run. The attempt is not blamed. */
+  | "ATTEMPT_LOST_CLIENT_DEFECT"
   | "NEIGHBOUR_BLOCKED_LOOP"
   | "NEIGHBOUR_STUCK"
   | "TASK_BLOCKED_EVENT_LOOP"
@@ -408,6 +424,8 @@ export type BuiltInCode =
   | "WORKER_RESOLUTION_ERROR"
   | "RESULT_REFUSED_BY_VALUE_CODEC"
   | "RESULT_REFUSED_BY_DATABASE"
+  /** The body returned, and the encode of its value raised: code of the app that the encode runs raised. A retry runs the body again. */
+  | "RESULT_ENCODE_RAISED"
   | "TASK_CANCELLED"
   | "VALUE_TOO_LARGE_TO_RECORD"
   | "VALUE_TOO_LARGE_TO_PUBLISH";
@@ -746,10 +764,11 @@ export interface InvalidConfig extends FlatReason<"INVALID_CONFIG", "AFTER_CALL_
 
 // ── the reasons of a lost or unknowable write ────────────────────────────────────────────────────────────────────────
 
-/** The reply of a write was lost after every repeat inside `giveUpAfter`; the write may have happened. `R` says the
- * repair: `"SAME_CALL_AGAIN"` for a call with a key (a key, a dedup key, a feed reader name), `"ONLY_AS_REPEAT"` for a
- * send, a start, a signal, a signal-or-start or a rerun without one, `"SAME_CALL_READS_THE_STATE"` for a command, a schedule create and a
- * schedule fire. */
+/** The outcome of a write is unknown after every repeat inside `giveUpAfter`: its reply was lost, or Perennial ended its
+ * work on the call before it had the answer. The write may have happened. `R` says the repair: `"SAME_CALL_AGAIN"` for a
+ * call with a key (a key, a dedup key, a feed reader name), `"ONLY_AS_REPEAT"` for a send, a start, a signal, a
+ * signal-or-start or a rerun without one, `"SAME_CALL_READS_THE_STATE"` for a command, a schedule create and a schedule
+ * fire. */
 export interface LostReply<R extends LostReplyRetry = LostReplyRetry> extends ReasonShape<"LOST_REPLY", "LOST_REPLY", R> {
   /** What is unknown: after a refused repeat it holds the refusal, and from when a repeat gives a final answer. */
   readonly why: WhyUnknown;
@@ -757,6 +776,11 @@ export interface LostReply<R extends LostReplyRetry = LostReplyRetry> extends Re
 /** The reply of the call, or of its repeat, was lost. Repeat the call now, as `retry` says. */
 export interface ReplyLost {
   readonly kind: "REPLY_LOST";
+}
+/** Perennial ended its work on the call before it had the answer. The log of this process has the cause. Repeat the call
+ * now, as `retry` says. */
+export interface WorkEndedWithNoAnswer {
+  readonly kind: "WORK_ENDED_WITH_NO_ANSWER";
 }
 /** What can refuse a repeat while the first copy can still commit: any reason code, or `"KEY_CONFLICT"`. */
 export type RepeatRefusalCode = AnyReasonCode | "KEY_CONFLICT";
@@ -773,7 +797,11 @@ export interface RepeatRefusedFirstStillRuns {
   readonly refusal: RepeatRefusalCode;
 }
 /** Why the outcome of a write is unknown. */
-export type WhyUnknown = ReplyLost | RepeatRefusedFirstMayArrive | RepeatRefusedFirstStillRuns;
+export type WhyUnknown =
+  | ReplyLost
+  | WorkEndedWithNoAnswer
+  | RepeatRefusedFirstMayArrive
+  | RepeatRefusedFirstStillRuns;
 /** The lost reply of a command, a schedule create or a schedule fire: the same call again is safe, and its answer says
  * which state it found. `app.repeat` does not take the `MAYBE_…`. */
 export type LostReplyReadsTheState = LostReply<"SAME_CALL_READS_THE_STATE">;
@@ -944,7 +972,7 @@ export interface StepNotRecordedYet extends FlatReason<"STEP_NOT_RECORDED_YET", 
 /** The graph waits for its first wake-up to build its nodes. */
 export interface GraphNotBuiltYet extends FlatReason<"GRAPH_NOT_BUILT_YET", "AFTER_TARGET_STATE_CHANGE"> {}
 /** (`feed.acknowledgeAndRead`) Retention dropped unread events; resume from `lowestPosition`. */
-export interface FeedGap extends FlatReason<"FEED_GAP", "NEVER"> {
+export interface FeedGap extends FlatReason<"FEED_GAP", "AFTER_CALL_CHANGE"> {
   readonly lowestPosition: FeedPosition;
 }
 /** No feed reader has this name. */
@@ -1690,11 +1718,13 @@ export interface QueueState {
 }
 /** Why each attempt of a task runs alone. `CRASHED_ALONE`: the run was alone in a new child process, and the process died.
  * `BLOCKED_EVENT_LOOP`: the run held the event loop of its child process. `STUCK`: the body of the run did not stop.
+ * `PASSED_MEMORY_LIMIT_ALONE`: the run was alone in a new child process, and the process passed its memory limit.
  * `SET_BY_OPERATOR`: an operator decided it, with this reason; only `shareAgain` ends it. */
 export type RunsAloneCause =
   | { readonly kind: "CRASHED_ALONE"; readonly runId: TaskRunId }
   | { readonly kind: "BLOCKED_EVENT_LOOP"; readonly runId: TaskRunId }
   | { readonly kind: "STUCK"; readonly runId: TaskRunId }
+  | { readonly kind: "PASSED_MEMORY_LIMIT_ALONE"; readonly runId: TaskRunId }
   | { readonly kind: "SET_BY_OPERATOR"; readonly reason: string };
 /** Where the attempts of a task run (`app.tasks.state`). `SHARES_PROCESS`: on the seats of its declared execution.
  * `ON_TEST`: the task stood in an incident of a shared child process; `runsLeft` of its attempts still have to end alone
@@ -1846,10 +1876,11 @@ export interface RegisteredWorkflow {
  * - `0` `STOPPED`: exited cleanly on stop signal or drain request.
  * - `1` `CONFIG_INVALID`: configuration or static check failed.
  * - `2` `WORKER_CONFIG_MISSING`: started without a `Worker` configuration.
- * - `3` `DEPLOYMENT_PROBLEM`: database deployment or registration refused startup.
- * - `4` `DATABASE_UNREACHABLE`: could not reach the database at startup.
+ * - `3` `DEPLOYMENT_PROBLEM`: the deployment refused the worker (schema, registration, permissions). A new start alone is refused again.
+ * - `4` `TRANSIENT_ERROR`: a cause that may clear stopped the start or the serve, for example a database that cannot be reached, a deadlock or a serialization conflict. The code in the line on stderr tells which.
  * - `5` `SELF_STOPPED_BY_LIVENESS`: worker self-stopped after exceeding `selfStopAfter`.
  * - `6` `MODULE_IMPORT_FAILED`: importing the module of the app raised.
+ * - `9` `DEPLOYMENT_PROBLEM_MAY_CLEAR`: the deployment refused the worker for a cause that can pass with no change of the deployment, for example an older worker that still runs or a start hook that failed. Start the worker again.
  * - `64` `USAGE_INVALID`: the command line was called wrong (an unknown option, a missing argument); 64 is `EX_USAGE` of `sysexits.h`.
  * - `70` `WORKER_DEFECT`: a defect ended the worker, for example a service loop of it that died. The settings were accepted, and a start of the worker again can repair it; 70 is `EX_SOFTWARE` of `sysexits.h`. */
 export type WorkerExitCode =
@@ -1857,9 +1888,10 @@ export type WorkerExitCode =
   | "CONFIG_INVALID"
   | "WORKER_CONFIG_MISSING"
   | "DEPLOYMENT_PROBLEM"
-  | "DATABASE_UNREACHABLE"
+  | "TRANSIENT_ERROR"
   | "SELF_STOPPED_BY_LIVENESS"
   | "MODULE_IMPORT_FAILED"
+  | "DEPLOYMENT_PROBLEM_MAY_CLEAR"
   | "USAGE_INVALID"
   | "WORKER_DEFECT";
 
@@ -1977,7 +2009,10 @@ export type WakeUpEndCode =
   | "RESULT_REFUSED_BY_VALUE_CODEC"
   /** The database showed the wake-up begun, and its worker lived and did not hold it: a failover lost the record of
    * its end. */
-  | "NOT_HELD_BY_WORKER";
+  | "NOT_HELD_BY_WORKER"
+  /** The wake-up was alone in a fresh child process, and the child went above its memory limit and ended itself. The
+   * wake-up is blamed. */
+  | "MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS";
 export interface WakeUpEndedEvent {
   readonly kind: "WAKE_UP_ENDED_EVENT";
   readonly runId: WorkflowRunId;
@@ -4262,8 +4297,9 @@ type RepeatOutcomeFor<Self extends WriteCaller> = Self extends "NO_WAIT"
   ? { readonly kind: Exclude<OutcomeKind, "RERUN" | "ALREADY_RERUN" | "NOT_RERUN" | "MAYBE_RERUN" | "MAYBE_KEYED_RERUN"> }
   : unknown;
 
-/** The calls that do not wait for another run, on the app and on `attempt.app`. Perennial repeats a lost write and
- * retries a passing fault inside `giveUpAfter`, always with the same run id. */
+/** The calls that do not wait for another run, on the app and on `attempt.app`. A call of the app repeats a lost write
+ * and retries a passing fault inside `giveUpAfter`, always with the same run id. A call of `attempt.app` is one try:
+ * repair its `MAYBE_…` with `attempt.app.repeat`. */
 interface WriteCalls<Self extends WriteCaller> {
   /** Sends a task run with no key. A lost reply is repaired by `app.repeat`. */
   send<I, O, E>(
@@ -4949,7 +4985,7 @@ export interface ChildProcessStart {
  * - `beatInterval`: worker heartbeat cadence (1 s to 2 min; default 30 s).
  * - `selfStopAfter`: max time without a confirmed heartbeat before the worker self-stops (2 s to 1 h; default 120 s).
  * - `livenessMargin`: grace window beyond `selfStopAfter` before other workers declare this worker dead (1 s to 10 min; default 30 s).
- * - `shutdownWaitLimit`: max graceful wait for running work during shutdown/drain (default 300 s).
+ * - `shutdownWaitLimit`: max graceful wait for running work during shutdown/drain (default 25 s).
  * - `workflows`: required when the definitions list a workflow (`WORKFLOW_POLICY_MISSING`).
  * - `parentCpu`: `"SHARED"` (default) or `"OWN_CORE"` (see `ParentCpu`). */
 export interface Worker {
@@ -6087,8 +6123,8 @@ export interface Perennial extends WriteCalls<"APP">, RunCommands<"APP"> {
   withGiveUpAfter(giveUpAfter: Duration): Perennial;
   /** Closes the connections of the app. A call of the app after it is a defect. A worker of the app that still drains
    * has connections of its own: the calls of its running attempts go on. `await using app = ...` closes it at the end of
-   * the block. */
-  close(): Promise<void>;
+   * the block. A call that writes gets up to 5 seconds to end; the answer counts the ones that did not. */
+  close(): Promise<CloseOutcome>;
   [Symbol.asyncDispose](): Promise<void>;
 }
 /** The state code of a run of this ref. */
@@ -6167,7 +6203,7 @@ export interface TestRuntime {
   /** The next engine pass that reaches `point` dies there; the runtime then recovers as a new worker would. */
   crashAt(point: CrashPoint): void;
   /** The next call of this name commits, and its reply is lost; the call repeats it inside `giveUpAfter`, so a test
-   * sees the repair. `SERVE`, `CREATE`, `CHECK`, `PARSE` and `TEST_RUNTIME` have no reply to lose: naming one is a
+   * sees the repair. Each arm stands for one call: armed twice, the next two calls of this name lose a reply. `SERVE`, `CREATE`, `CHECK`, `PARSE` and `TEST_RUNTIME` have no reply to lose: naming one is a
    * defect. */
   loseNextReply(call: CallName): void;
   /** The next call of this name commits, and the reply of every try is lost until the bound of `giveUpAfter` passes:
@@ -6187,8 +6223,8 @@ export interface TestRuntime {
   /** Runs due work until none is due; answers the number of items that ran. `maxItems`: 1 to 1,000,000. */
   runUntilIdle(options: { readonly maxItems: number }): Promise<Ok<number> | Err<ItemLimitReached | TestRunUntilIdleFaults>>;
   /** Drops the test schema and closes the database connections of the runtime. `await using runtime = ...` closes it
-   * at the end of the block. A fault that the test armed and that never happened, or that another armed fault replaced
-   * before it happened, is a `PerennialDefect` after the close. */
+   * at the end of the block. A fault that the test armed and that never happened is a `PerennialDefect` after the
+   * close. An armed crash point that another armed crash point replaced did not happen. */
   close(): Promise<void>;
   [Symbol.asyncDispose](): Promise<void>;
 }

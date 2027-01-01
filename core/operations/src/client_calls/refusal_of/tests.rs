@@ -300,6 +300,26 @@ fn a_lost_reply_on_the_callers_transaction_is_a_failed_caller_transaction_with_a
     );
 }
 
+/// The core ended its work on the write before it had the answer: the call has a reason of its
+/// own, and its repair is that of a lost reply.
+#[test]
+fn a_write_whose_work_ended_with_no_answer_has_a_reason_of_its_own() {
+    let ended = StatementFailure::OutcomeUnknown {
+        statement: "test_statement",
+        cause: UnknownOutcomeCause::WorkEndedWithNoAnswer,
+    };
+
+    let answer = database_failure(&ended, &write_site());
+
+    assert_eq!(
+        kind_of(&answer),
+        &RefusalKind::OutcomeUnknown {
+            why: WhyUnknown::WorkEndedWithNoAnswer,
+            lost_call: record()
+        }
+    );
+}
+
 /// One SQLSTATE of each family that the classification reads as transient:
 /// a terminated session, a lost connection, a server out of memory.
 const SESSION_ENDING_SQLSTATES: [&str; 3] = ["57P01", "08006", "53200"];

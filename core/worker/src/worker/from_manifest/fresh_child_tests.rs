@@ -31,7 +31,7 @@ use super::*;
 use crate::worker::executor::slots::dispatch::LOST_CHILD_REASON_PREFIX;
 use crate::worker::executor::slots::scripted::{
     isolated_child_dying_at_its_run, isolated_child_dying_at_its_run_or_slow_to_ready,
-    process_ended, runs_by_child_log,
+    isolated_child_ending_at_its_run, process_ended, runs_by_child_log, RunDeath,
 };
 use perennial_core_model::catalog::{ChildProcessExitKind, RunEndKind, SeatEndCode};
 use perennial_core_model::core::declarations::TaskOptionsSpec;
@@ -130,6 +130,90 @@ async fn a_task_whose_fresh_child_dies_ends_crashed_with_the_loss_of_its_child()
     let _stopped = worker.stop().await;
     every_child_ended(Path::new(&pid_file));
     database.drop().await;
+}
+
+/// The end of a task whose fresh isolated child ends itself with `code` at its
+/// first run, while it holds it.
+async fn end_of_a_fresh_child_that_exits_with(
+    code: i32,
+) -> perennial_core_store::history::reads::detail::TaskRunEndRecord {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("children.pids");
+    let command =
+        isolated_child_ending_at_its_run(Path::new(&pid_file), 1, RunDeath::ExitsWith(code));
+    let worker = RunningWorker::start(worker_manifest_on(database.url(), &command), definitions());
+    let class = registered_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let task_run_id = send_when_open(&pool, class, br#"{"n":0}"#).await;
+    let record = ended_run(&pool, task_run_id).await;
+    pool.close();
+    let _stopped = worker.stop().await;
+    every_child_ended(Path::new(&pid_file));
+    database.drop().await;
+    record
+}
+
+/// A fresh child that passed its memory limit (exit 81) with one run ends that
+/// run with the memory limit, blamed: seat end 32,
+/// `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`, the exit code as its exit facts.
+/// Before, it was a crash (`ATTEMPT_CRASHED_ITS_CHILD_PROCESS`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_whose_fresh_child_passes_its_memory_limit_ends_with_the_memory_limit() {
+    let record = end_of_a_fresh_child_that_exits_with(81).await;
+    assert_eq!(record.outcome, RunEndKind::Failed);
+    assert_eq!(
+        record.ended_how,
+        Some(SeatEndCode::MemoryLimitAloneInFreshChildProcess)
+    );
+    assert_eq!(
+        record.error_code.as_deref(),
+        Some("ATTEMPT_PASSED_CHILD_MEMORY_LIMIT")
+    );
+    assert_eq!(
+        (record.exit_kind, record.exit_value),
+        (Some(ChildProcessExitKind::ExitCode), Some(81))
+    );
+}
+
+/// A fresh child whose core stopped after a body began in it (exit 80) with
+/// one run blames that run, as any other death: the body can have caused the
+/// defect. Seat end 8, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, and the exit facts
+/// keep the exit 80, so the quarantine of a run that does it each time names it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_whose_fresh_child_core_stops_after_a_body_began_is_blamed() {
+    let record = end_of_a_fresh_child_that_exits_with(80).await;
+    assert_eq!(record.outcome, RunEndKind::Failed);
+    assert_eq!(
+        record.ended_how,
+        Some(SeatEndCode::CrashedAloneInFreshChildProcess)
+    );
+    assert_eq!(
+        record.error_code.as_deref(),
+        Some("ATTEMPT_CRASHED_ITS_CHILD_PROCESS")
+    );
+    assert_eq!(
+        (record.exit_kind, record.exit_value),
+        (Some(ChildProcessExitKind::CoreStopped), Some(80))
+    );
+}
+
+/// A fresh child that ended at a defect of Perennial before any body began in
+/// it (exit 86) ends its run as a seat defect, not blamed: seat end 25,
+/// `ATTEMPT_LOST_SEAT_DEFECT`. No code of the run can have caused it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_whose_fresh_child_ends_at_a_defect_before_any_body_is_a_seat_defect() {
+    let record = end_of_a_fresh_child_that_exits_with(86).await;
+    assert_eq!(record.outcome, RunEndKind::Failed);
+    assert_eq!(record.ended_how, Some(SeatEndCode::SeatDefect));
+    assert_eq!(
+        record.error_code.as_deref(),
+        Some("ATTEMPT_LOST_SEAT_DEFECT")
+    );
+    assert_eq!(
+        (record.exit_kind, record.exit_value),
+        (Some(ChildProcessExitKind::ExitCode), Some(86))
+    );
 }
 
 /// Sends one task of `max_attempts` attempts and waits until it ended.

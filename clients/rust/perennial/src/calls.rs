@@ -2119,6 +2119,30 @@ impl Drop for RunningServe {
     }
 }
 
+/// The task that waits for a stop signal. The drop ends it.
+struct StopSignalTask(tokio::task::JoinHandle<()>);
+
+impl Drop for StopSignalTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Runs `run` with a stop token, and beside it a task that runs `wait`, which cancels the token. The task ends with
+/// this future: when `run` returns or panics, and when the caller drops the future.
+async fn run_until_stopped<Ran, Waiting>(
+    wait: impl FnOnce(CancellationToken) -> Waiting,
+    run: impl FnOnce(CancellationToken) -> Ran,
+) -> Ran::Output
+where
+    Ran: Future,
+    Waiting: Future<Output = ()> + Send + 'static,
+{
+    let stop = CancellationToken::new();
+    let _waiting = StopSignalTask(tokio::spawn(wait(stop.clone())));
+    run(stop).await
+}
+
 /// Runs the worker of `client` until a stop signal (`SIGINT` or `SIGTERM`) or a drain request. In a child process of
 /// a worker it serves the child and does not return ([`serve_pending_child`]). One `serve` runs in a process at a time
 /// ([`RunningServe::begin`]).
@@ -2126,10 +2150,10 @@ pub(crate) async fn serve(client: &Client) -> Result<WorkerStopped, ServeReason>
     let _running = RunningServe::begin();
     serve_pending_child(client);
     let _installed = install_worker_logs(client);
-    let stop = CancellationToken::new();
-    let signals = tokio::spawn(wait_for_stop_signal(stop.clone()));
-    let served = crate::link::with_defects(client.shared.link.core().serve(stop)).await;
-    signals.abort();
+    let served = run_until_stopped(wait_for_stop_signal, |stop| {
+        crate::link::with_defects(client.shared.link.core().serve(stop))
+    })
+    .await;
     match served {
         Ok(stopped) => Ok(WorkerStopped {
             cause: match stopped.cause {
@@ -2256,6 +2280,28 @@ mod tests {
         );
         drop(first);
         let _again = RunningServe::begin();
+    }
+
+    /// The sender lives in the task that waits for the signal, so the receiver ends when that task is gone.
+    #[tokio::test]
+    async fn a_dropped_serve_ends_the_task_that_waits_for_the_stop_signal() {
+        let (held_by_the_task, task_is_gone) = tokio::sync::oneshot::channel::<()>();
+        let (started, has_started) = tokio::sync::oneshot::channel::<()>();
+        let serving = run_until_stopped(
+            |_stop| async move {
+                let _held = held_by_the_task;
+                started.send(()).expect("the test waits for the start");
+                std::future::pending::<()>().await;
+            },
+            |_stop| std::future::pending::<()>(),
+        );
+        // The future is dropped when the other branch ends.
+        tokio::select! {
+            () = serving => panic!("the serve does not end by itself"),
+            waiting = has_started => waiting.expect("the task runs"),
+        }
+        let gone = tokio::time::timeout(std::time::Duration::from_secs(10), task_is_gone).await;
+        assert!(gone.expect("the task ended with the serve").is_err());
     }
 
     #[test]

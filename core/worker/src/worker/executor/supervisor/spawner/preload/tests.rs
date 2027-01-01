@@ -172,7 +172,8 @@ while True:
                 if time.monotonic() > deadline:
                     os._exit(76)
                 time.sleep(0.0002)
-            ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0)
+            unused = ctypes.c_ulong(0)
+            ctypes.CDLL(None).prctl(ctypes.c_int(1), ctypes.c_ulong(signal.SIGKILL), unused, unused, unused)
             os.set_inheritable(child_fd, True)
             os.execv('{script_shell}', ['{script_shell}', '-c', CHILD, str(child_fd), str(worker_pid)])
         if behaviour == 'exit_at_once':

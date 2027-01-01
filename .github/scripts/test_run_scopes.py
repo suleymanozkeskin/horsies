@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -18,9 +19,15 @@ JOBS_OF_SCOPE = {
     'compile': COMPILE,
     'core': COMPILE | {'core-tests'},
     'clients': COMPILE | {'python-wheel', 'unit', 'python-integration', 'typescript-addon', 'typescript', 'rust'},
+    'rehearsal': frozenset({
+        'contract-check', 'core-tests-build', 'core-tests', 'python-wheel', 'python-integration', 'rust', 'typescript', 'typescript-addon',
+        'typescript-e2e', 'unit',
+    }),
 }
 
 document: dict[Any, Any] = yaml.safe_load(WORKFLOW.read_text(encoding='utf-8'))
+FULL_SUITE: dict[Any, Any] = yaml.safe_load((WORKFLOW.parent / 'tests-full.yml').read_text(encoding='utf-8'))
+SCOPE_OF_A_CALL = 'full, or rehearsal for the part that a fast rehearsal runs'
 # YAML 1.1 reads the key `on` as true.
 SCOPE_INPUT: dict[str, Any] = document[True]['workflow_dispatch']['inputs']['scope']
 # The job `scope` names the scope of the run, so it runs in each one. The writers change files and check nothing, so they
@@ -67,18 +74,27 @@ def test_the_jobs_of_a_landing_run_are_in_no_other_scope() -> None:
         assert job['needs'] == 'scope', name
 
 
-def test_a_landing_run_skips_only_the_core_integration_tests_that_need_a_server() -> None:
+def test_a_landing_run_skips_only_the_scans_that_need_a_server() -> None:
     # landing_plan.py refuses the name of a file of core/tests/, because this step runs them.
-    steps = [step for step in JOBS['generated-files']['steps'] if '--test core_integration' in step.get('run', '')]
-    assert len(steps) == 1
-    skipped = re.findall(r'--skip (\S+)', steps[0]['run'])
+    (step,) = [step for step in JOBS['generated-files']['steps'] if '--test store_scans' in step.get('run', '')]
+    assert 'cargo test --locked -p perennial-core-source-scans --test source_scans\n' in step['run']
+    skipped = re.findall(r'--skip (\S+)', step['run'])
     # A name that matches nothing skips nothing, so each of them must be in the sources.
     for name in skipped:
         module, _, test = name.partition('::')
         source = (WORKFLOW.parents[2] / 'core' / 'tests' / f'{module}.rs').read_text(encoding='utf-8')
-        assert re.search(r'\b(?:test|installed)_database::', source), f'{name} needs no server'
+        assert re.search(r'\binstalled_database::', source), f'{name} needs no server'
         assert not test or f'async fn {test}(' in source, f'{name} is in no source'
-    assert {name.partition('::')[0] for name in skipped} == {'built_ins_by_schema', 'db_statement_layer', 'listener_contract', 'writer_inventory'}
+    assert {name.partition('::')[0] for name in skipped} == {'built_ins_by_schema', 'end_writers_of_the_server'}
+
+
+def test_a_full_run_has_each_program_of_the_tests_folder_of_the_core() -> None:
+    manifests = [WORKFLOW.parents[2] / 'core' / folder / 'Cargo.toml' for folder in ('', 'source-scans', 'store-scans')]
+    programs = {test['name'] for manifest in manifests for test in tomllib.loads(manifest.read_text(encoding='utf-8'))['test']}
+    assert programs == {'core_integration', 'source_scans', 'store_scans'}
+    (step,) = [step for step in JOBS['rust']['steps'] if step.get('name') == 'Test the core from outside its library']
+    assert "-p perennial-core --features web,metrics-endpoint --test '*'" in step['run']
+    assert all(f'--test {program}' in step['run'] for program in programs - {'core_integration'})
 
 
 def test_the_writers_run_only_in_their_scope_and_beside_no_check() -> None:
@@ -86,8 +102,36 @@ def test_the_writers_run_only_in_their_scope_and_beside_no_check() -> None:
     assert not any('writers' in scopes_of(job) for job in JOBS)
 
 
-def test_only_a_run_that_is_started_by_hand_has_a_scope() -> None:
-    assert 'scope' not in document[True]['workflow_call']['inputs']
+def test_the_caller_names_the_scope_and_the_release_gets_every_job() -> None:
+    assert document[True]['workflow_call']['inputs']['scope'] == {
+        'description': SCOPE_OF_A_CALL, 'required': True, 'type': 'string',
+    }
+    # A release calls the full suite with no input, so `fast` is empty there.
+    assert FULL_SUITE[True]['workflow_call'] is None
+    assert FULL_SUITE[True]['workflow_dispatch']['inputs']['fast']['default'] is False
+    called = FULL_SUITE['jobs']['tests']['with']
+    assert called['scope'] == "${{ inputs.fast && 'rehearsal' || 'full' }}"
+    assert called['postgres_majors'] == """${{ inputs.fast && '["18"]' || '["16", "17", "18"]' }}"""
+
+
+def test_a_red_native_test_does_not_hide_the_jobs_that_need_only_the_addon() -> None:
+    addon = JOBS['typescript-addon']
+    (upload,) = [step for step in addon['steps'] if step.get('id') == 'upload']
+    assert upload['with']['name'] == 'typescript-dev-addon'
+    assert addon['outputs'] == {'built': "${{ steps.upload.outputs.artifact-id != '' }}"}
+    for name in ('typescript', 'typescript-e2e'):
+        # Without a status function in its condition, a job is skipped after a red job that it needs.
+        assert JOBS[name]['if'].endswith(" && !cancelled() && needs.typescript-addon.outputs.built == 'true'"), name
+
+
+def test_a_fast_rehearsal_has_its_jobs_and_the_jobs_that_they_need() -> None:
+    fast = {name for name, job in FULL_SUITE['jobs'].items() if 'if' not in job}
+    # rust-serverless-tests: no other fast job runs the tests inside the crate of the Python bridge.
+    assert fast == {'wheel', 'tests', 'count-tests', 'python-scenarios', 'rust-serverless-tests', 'typescript-addon', 'typescript-live'}
+    for name, job in FULL_SUITE['jobs'].items():
+        assert job.get('if', '${{ !inputs.fast }}') == '${{ !inputs.fast }}', name
+        needs = job.get('needs', [])
+        assert name not in fast or ({needs} if isinstance(needs, str) else set(needs)) <= fast, name
 
 
 def runs_in(arguments: str, test: str) -> bool:

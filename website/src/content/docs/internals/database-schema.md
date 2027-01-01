@@ -70,9 +70,9 @@ A restored copy of a database has the installation id of the original. `perennia
 
 ## Rules of the Schema
 
-- Two columns have a default: `perennial_run_limits.scope` (`1`) and `perennial_workflow_run_steps.recorded_at` (`now()`). No other column has one. Every insert of the engine names every other value, including the trace identity columns, and names `recorded_at` too.
+- These columns have a default: `perennial_run_limits.scope` (`1`), `perennial_cluster_settings.suspected_tasks` (`1`), `perennial_attempt_queue.failed_begins` (`0`), `perennial_workflow_run_steps.recorded_at` (`now()`), and in `perennial_task_names` the columns `placement` (`1`), `tests_owed`, `tests_open`, `incident_streak` and `runs_without_crash` (`0`). No other column has one. An insert of the engine names every other column that has a value, including the trace identity columns, and names `recorded_at` too.
 - A closed set is a `smallint` code with a CHECK of its codes. The codes are contiguous, except `ended_how` of `perennial_task_run_ends`.
-- Each table of `0001_schema.sql` that has a CHECK constraint holds its CHECK constraints as the rules of two functions, `<table>_row_rules` and `<table>_refuse_row`. The three bookkeeping tables of `0000_bookkeeping.sql` keep their CHECK constraints as they are. PostgreSQL reads the stored text of every CHECK of a table again in each statement that writes the table, and it keeps the planned expressions of a function for the session. Such a table has one CHECK, `<table>_row_rules`, which calls the first function with the columns that a rule reads. That function tests all rules at once. It gives a row that breaks a rule to `<table>_refuse_row`, so a session that writes only valid rows does not load the texts of the refusals. The second function refuses the row with SQLSTATE `23514` and the name of the constraint of that rule in `0001_schema.sql`; where a row breaks more than one rule, it names the first in the byte order of the names, as PostgreSQL does for the CHECKs of a table. The table reference counts these rules as the CHECK constraints of the table.
+- Each table of `0001_schema.sql` that has a CHECK constraint holds its CHECK constraints as the rules of two functions, `<table>_row_rules` and `<table>_refuse_row`. The three bookkeeping tables of `0000_bookkeeping.sql` keep their CHECK constraints as they are. PostgreSQL reads the stored text of every CHECK of a table again in each statement that writes the table, and it keeps the planned expressions of a function for the session. Such a table has one CHECK, `<table>_row_rules`, which calls the first function with the columns that a rule reads. That function tests all rules at once. For `perennial_task_runs` and `perennial_attempt_queue` it has short tests before that, for the rows that the engine writes most: the task run and the queue entry of a send of an app and of a workflow step, and the entry after its first claim and its begin. A row that passes a short test breaks no rule of the table, and every other row goes on to the test of all rules. The function gives a row that breaks a rule to `<table>_refuse_row`, so a session that writes only valid rows does not load the texts of the refusals. The second function refuses the row with SQLSTATE `23514` and the name of the constraint of that rule in `0001_schema.sql`; where a row breaks more than one rule, it names the first in the byte order of the names, as PostgreSQL does for the CHECKs of a table. The table reference counts these rules as the CHECK constraints of the table.
 - A foreign key exists only between registry tables. Live tables and fact tables hold references by construction, so the hot paths pay for no foreign key check.
 - Columns are ordered from the widest alignment to the narrowest. A column that a later build added follows the columns before it, so a row can have padding.
 - A function binds `search_path` to `perennial, pg_temp`, or it binds no search path. A function that binds none names each object of the schema with `perennial.` and each built-in function with `pg_catalog.`, so an object of the same name in another schema of the session does not take its place. These functions bind none: the ones that the planner inlines, the helpers `perennial_owe_notice`, `perennial_owe_permit_notice`, `perennial_task_fact_leaf_name` and `perennial_workflow_fact_leaf_name`, and the `<table>_row_rules` and `<table>_refuse_row` functions.
@@ -244,14 +244,13 @@ CHECK constraints: 2.
 
 The time that retention counts. One row. Each purge pass and each drop pass writes it, and each cutoff of retention follows from it.
 
-CHECK constraints: 2.
+CHECK constraints: 1.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `seen_at` | `timestamp with time zone` | no | The latest server time that a pass saw. It never goes back |
-| `stepped_back_at` | `timestamp with time zone` | yes | Set while the server clock is behind `seen_at` by more than `trusted_for` |
+| `seen_at` | `timestamp with time zone` | no | The server time of the last pass. It goes back with the clock |
 | `trusted_for` | `interval` | no | The longest time between two passes that counts as time |
-| `last_gap` | `interval` | no | The time between the last two passes |
+| `last_gap` | `interval` | no | The time between the last two passes. Below zero when the clock stepped back |
 
 #### `perennial_retention_clock_gaps`
 
@@ -266,7 +265,7 @@ CHECK constraints: 1.
 
 ### Registries
 
-Small tables that registration writes. A write that decides something reads these rows in its own statement, never from a process cache.
+Small tables that registration writes. A write that decides something reads these rows in its own statement, never from a process cache. A send reads one digest of them in place of the rows: `perennial_registry_digest()` covers each row and column from which a send takes an id or an option, and the last step of each registration stores it in `perennial_cluster_settings.registry_digest`. A send writes the ids that its process read with a digest, and nothing when the registry has another digest. Two equal digests mean equal rows, so an id never means another task, also after a failover that lost a registration. Only a registration may change these rows: it also gives each route the priority that its sends need. After a change by hand, the clients send with the ids and the options of before.
 
 #### `perennial_queues`
 
@@ -287,7 +286,7 @@ Indexes:
 
 #### `perennial_task_names`
 
-One registered task name with its kind, its stored options and, for a queued task, its declared execution mode and its queue. The newest registration wins. A writer of a task run reads the route and the options from this row.
+One registered task name with its kind, its stored options and, for a queued task, its declared execution mode and its queue. The newest registration wins. A writer of a task run reads the route and the options from this row. A send takes them from its process, while the registry has the digest that they were read with.
 
 CHECK constraints: 6.
 
@@ -308,7 +307,7 @@ CHECK constraints: 6.
 | `tests_open` | `integer` | no | the live queue entries of the task with sent_alone |
 | `incident_streak` | `smallint` | no | the incidents that the task stood in since it last proved itself, counted up to 6 |
 | `runs_without_crash` | `smallint` | no | placement 3: the attempts alone in sequence that ended no process |
-| `found_by` | `smallint` | yes | placement 3: 1 it crashed alone, 2 it blocked the event loop, 3 its body was stuck |
+| `found_by` | `smallint` | yes | placement 3: 1 it crashed alone, 2 it blocked the event loop, 3 its body was stuck, 4 it passed the memory limit of its child alone |
 | `found_in_task_run_id` | `uuid` | yes | placement 3: the task run that proved it |
 | `placed_at` | `timestamp with time zone` | yes | placements 2, 3 and 4: since when |
 | `placed_reason` | `text` | yes | placement 4: the reason of the operator |
@@ -461,7 +460,7 @@ Indexes:
 
 #### `perennial_route_priorities`
 
-The priorities present on a claim route. The claim reads these rows instead of probing the claim index.
+The priorities present on a claim route. The claim reads these rows instead of probing the claim index. Each registration gives the route of every registered task the priority of its queue, so a send with that priority looks for no row.
 
 CHECK constraints: 1.
 
@@ -638,6 +637,7 @@ CHECK constraints: 7.
 | `incident_record_days` | `smallint` | no | the window of perennial_child_process_incidents |
 | `request_record_days` | `smallint` | no | the window of every side record of a request: perennial_operator_commands, applied perennial_caller_commands and perennial_idempotency_keys whose keep window passed |
 | `batches_at_once` | `integer` | no | 0 to 10,000 (`Cluster(batches_at_once=)`) |
+| `registry_digest` | `uuid` | no | `perennial_registry_digest()` at the end of the last write of the registry. A send writes the ids that its process read with this digest, and nothing when the row holds another one |
 | `suspected_tasks` | `smallint` | no | a task that stood in a child process incident: 1 its next attempts are tested alone, 2 it keeps sharing a process |
 
 Foreign keys: `FOREIGN KEY (registered_by) REFERENCES perennial.perennial_workers(worker_id)`.
@@ -1211,7 +1211,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 20.
 | `task_name_id` | `integer` | no | the task of the task run (from its entry or its step) |
 | `final_attempt` | `smallint` | yes | the attempt that ended the task run; NULL when another path ended it |
 | `claims` | `smallint` | yes | the claims of the final attempt (more than 1: a lease expired or a release) |
-| `ended_how` | `smallint` | yes | how the final attempt ended on its seat: the seat end code list of the wake-up record, attempt codes 7-14, 16, 19-25, 27, 31 (22: an inline step stopped by its wake-up's time limit; 23: the stored input does not decode; 24, 25: the split of code 7; 27: the end of an inline step was not written, because a database call of its wake-up failed) |
+| `ended_how` | `smallint` | yes | how the final attempt ended on its seat: the seat end code list of the wake-up record, attempt codes 7-14, 16, 19-25, 27, 31, 32 (22: an inline step stopped by its wake-up's time limit; 23: the stored input does not decode; 24, 25: the split of code 7; 27: the end of an inline step was not written, because a database call of its wake-up failed) |
 | `exit_kind` | `smallint` | yes | how the child process ended, by the list of perennial_child_process_incidents.exit_kind: 1 an OS signal, 2 the core stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not seen (the worker killed it and saw no exit in CHILD_KILL_WAIT) |
 | `outcome` | `smallint` | no | 1 completed, 2 failed, 3 cancelled, 4 expired |
 | `ended_by` | `smallint` | no | 1 worker, 2 recovery (the reaper; the next wake-up for a lost inline attempt), 3 task run cancel, 4 workflow run ending, 5 deadline expiry, 6 stopped by its workflow's code, 7 task run cancel by a run, 8 refused by its run limit at its arrival, 9 its stored record could not be read: its last claim ended it before a begin. An attempt that a stop request reached (queue entry state 5) ends with the stopper's code (3, 4, 6, 7), outcome cancelled, whoever writes the end; its seat end code tells how its body ended |
@@ -1278,7 +1278,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 7.
 | `exit_value` | `integer` | yes | exit_kind 1: the signal number; 2, 3: the exit code (any value) |
 | `attempt` | `smallint` | no |  |
 | `claims` | `smallint` | no | the claims of this attempt |
-| `ended_how` | `smallint` | no | how this attempt ended on its seat: attempt codes 7-14, 16, 19, 21, 22, 24, 25, 27, 31 (20 ends the task run, so it is never superseded; 23 is never retried) |
+| `ended_how` | `smallint` | no | how this attempt ended on its seat: attempt codes 7-14, 16, 19, 21, 22, 24, 25, 27, 31, 32 (20 ends the task run, so it is never superseded; 23 is never retried) |
 | `exit_kind` | `smallint` | yes | how the child process ended, by the list of perennial_child_process_incidents.exit_kind: 1 an OS signal, 2 the core stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not seen (the worker killed it and saw no exit in CHILD_KILL_WAIT) |
 | `ended_by` | `smallint` | no | 1 worker, 2 recovery (the reaper; the next wake-up for a lost inline attempt) |
 | `retention_class_id` | `smallint` | no |  |
@@ -1371,7 +1371,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 37.
 | `form` | `smallint` | no | 1 graph, 2 durable function |
 | `depth` | `smallint` | no |  |
 | `wake_up_state` | `smallint` | no | 1 idle, 2 running |
-| `wake_up_crash_count` | `smallint` | no | the ends of wake-ups that count toward the crash limit (8, 9, 13, 14, 28, 29, 30) since the last end that ran well (1, 2, 3, 6); at most the crash limit |
+| `wake_up_crash_count` | `smallint` | no | the ends of wake-ups that count toward the crash limit (8, 9, 13, 14, 28, 29, 30, 32) since the last end that ran well (1, 2, 3, 6); at most the crash limit |
 | `wake_up_suspect_count` | `smallint` | no | the unexplained shared child process deaths that took a wake-up of this workflow run (0, 1, 2). Under solo-at-once probation, at 1 the next wake-up runs once alone on the ISOLATED wake-up route; at 2 wake_up_placement becomes 2 for the rest of the run |
 | `wake_up_placement` | `smallint` | no | the route of every new wake-up entry of the run, and the route that a clean wake-up end writes back: 1 the declared route of the version, 2 the ISOLATED route of the version for the rest of the run (set at the first blamed wake-up or when the suspect count reaches 2; never cleared; the placement rule). A wake-up that runs no code of the run (an ending, or the deadline of a quarantined run) takes the declared route |
 | `build_stage` | `smallint` | yes | graph: 1 built (shape_id set), 2 awaiting build (no shape, no step): every graph run starts in stage 2; the first wake-up of an active run in stage 2 builds it |
@@ -1830,7 +1830,7 @@ A tried lock never waits, so it stays outside this order. One of them is the cla
 
 ## Functions
 
-The schema has 198 functions. A function that a client calls is part of the install, not an API. 114 of them are the row rule functions: two for each table that has a CHECK constraint, with the names `<table>_row_rules` and `<table>_refuse_row`. The names of the other 84 are:
+The schema has 205 functions. A function that a client calls is part of the install, not an API. 118 of them are the row rule functions: two for each table that has a CHECK constraint, with the names `<table>_row_rules` and `<table>_refuse_row`. The names of the other 87 are:
 
 - `perennial_active_wake_up_span_id`
 - `perennial_arm_wake_up`
@@ -1879,6 +1879,7 @@ The schema has 198 functions. A function that a client calls is part of the inst
 - `perennial_park_waiting_step_tasks`
 - `perennial_place_task`
 - `perennial_quarantine_workflow_run`
+- `perennial_registry_digest`
 - `perennial_release_attempt`
 - `perennial_release_attempt_to_isolated_route`
 - `perennial_release_begun_attempt`
@@ -1887,6 +1888,7 @@ The schema has 198 functions. A function that a client calls is part of the inst
 - `perennial_release_wake_up`
 - `perennial_renew_attempt_leases`
 - `perennial_reset_installation`
+- `perennial_retention_cutoff`
 - `perennial_return_attempt_permits`
 - `perennial_return_owed_permits`
 - `perennial_return_permits`
@@ -1903,6 +1905,7 @@ The schema has 198 functions. A function that a client calls is part of the inst
 - `perennial_run_limit_remove_waiter_locked`
 - `perennial_run_limit_shrink_free`
 - `perennial_send_attempts_alone`
+- `perennial_send_one_task_run`
 - `perennial_send_owed_notices`
 - `perennial_settle_sent_alone`
 - `perennial_span_carrier`

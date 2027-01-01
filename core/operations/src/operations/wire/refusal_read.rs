@@ -222,6 +222,7 @@ fn why_of(from: &Reader<'_>) -> Result<WhyUnknown, ReadFailure> {
     let kind = from.member("kind")?;
     match kind.text()? {
         "REPLY_LOST" => Ok(WhyUnknown::ReplyLost),
+        "WORK_ENDED_WITH_NO_ANSWER" => Ok(WhyUnknown::WorkEndedWithNoAnswer),
         "REPEAT_REFUSED_FIRST_MAY_ARRIVE" => Ok(WhyUnknown::RepeatRefusedFirstMayArrive {
             refusal: code_of(from, "refusal", RefusalCode::from_wire_value)?,
             final_from: instant_of(from, "final_from")?,
@@ -364,10 +365,16 @@ fn apply_cause_of(from: &Reader<'_>) -> Result<ApplyRefusedCause, ReadFailure> {
     }
 }
 
-/// `Some` when `text` is the code of the cause "the transaction was aborted
-/// before the call".
-fn transaction_already_aborted_of(text: &str) -> Option<()> {
-    (text == RefusalCode::TransactionAlreadyAborted.wire_value()).then_some(())
+/// The cause of the class `CallerTransaction` whose code is `text`; `None` for another
+/// code. Pure.
+fn caller_transaction_cause_of(text: &str) -> Option<CallerStatementCause> {
+    [
+        CallerStatementCause::TransactionAlreadyAborted,
+        CallerStatementCause::SqlstateNotClassified,
+        CallerStatementCause::CallerDriverFailed,
+    ]
+    .into_iter()
+    .find(|cause| cause.code().wire_value() == text)
 }
 
 fn caller_cause_of(from: &Reader<'_>) -> Result<CallerStatementCause, ReadFailure> {
@@ -379,8 +386,7 @@ fn caller_cause_of(from: &Reader<'_>) -> Result<CallerStatementCause, ReadFailur
         "Deploy" => {
             code_of(from, "code", DeployCode::from_str_code).map(CallerStatementCause::Deploy)
         }
-        "CallerTransaction" => code_of(from, "code", transaction_already_aborted_of)
-            .map(|()| CallerStatementCause::TransactionAlreadyAborted),
+        "CallerTransaction" => code_of(from, "code", caller_transaction_cause_of),
         _ => Err(class.shape(ShapeCause::VariantUnknown)),
     }
 }

@@ -187,7 +187,9 @@ impl CoreForm for RunRefusalWire {
                 limit_key_digest,
                 max_open: max_open.0,
             },
-            Self::InputRefused { cause } => RecordedRunRefusal::InputRefused {
+            Self::InvalidCall { code, field, cause } => RecordedRunRefusal::InvalidCall {
+                code: code.0,
+                field: field.0,
                 cause: cause.into(),
             },
         }
@@ -209,9 +211,13 @@ impl CoreForm for StartWithSignalRefusalWire {
                 limit_key_digest,
                 max_open: max_open.0,
             },
-            Self::InputRefused { cause } => RecordedStartWithSignalRefusal::InputRefused {
-                cause: cause.into(),
-            },
+            Self::InvalidCall { code, field, cause } => {
+                RecordedStartWithSignalRefusal::InvalidCall {
+                    code: code.0,
+                    field: field.0,
+                    cause: cause.into(),
+                }
+            }
         }
     }
 }

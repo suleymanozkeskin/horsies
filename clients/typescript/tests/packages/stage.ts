@@ -9,7 +9,7 @@ import type { Result } from "./json.ts";
 import type { ParsedJson } from "./json.ts";
 import { CURRENT_COMPILER, PACKAGE_DIR, WORKSPACE_DIR } from "./tools.ts";
 import { commandFailedText, runCommand } from "./command.ts";
-import { binaryFileOf, SKILL_FOLDER } from "./content.ts";
+import { binaryFileOf, SKILL_FOLDER, THIRD_PARTY_NAME } from "./content.ts";
 import type { SkillFolder } from "./content.ts";
 import { lintManifestOf, packedManifestOf, withoutPrivate } from "./manifest.ts";
 import type { PerennialManifest, JsonObject } from "./manifest.ts";
@@ -17,6 +17,9 @@ import type { ReleasePlatform } from "./platforms.ts";
 
 /** The license of the repository: each package holds a copy. */
 const LICENSE_FILE = `${WORKSPACE_DIR}../../LICENSE`;
+
+/** The licences of the crates and the npm packages that the addon holds. Written by scripts/third_party_licences.py. */
+const THIRD_PARTY_FILE = `${WORKSPACE_DIR}bridge/${THIRD_PARTY_NAME}`;
 
 /** The bridge folder: its `package.json` holds the napi config. */
 const BRIDGE_DIR = `${WORKSPACE_DIR}bridge/`;
@@ -127,9 +130,17 @@ function napiManifest(manifest: PerennialManifest): JsonObject {
   };
 }
 
+/** Adds the licences of third-party code to `files` of a manifest that napi wrote: npm packs only LICENSE by itself. */
+function addThirdPartyFile(file: string): void {
+  // SAFETY: JSON.parse gives a parsed JSON document, and napi writes an object with the list `files`.
+  const manifest = JSON.parse(readFileSync(file, "utf8")) as JsonObject & { readonly files: readonly string[] };
+
+  writeJson(file, { ...manifest, files: [...manifest.files, THIRD_PARTY_NAME] });
+}
+
 /**
  * Stage one platform package per row in `stageDir/platforms/npm/<platform>`: `napi create-npm-dirs` writes the
- * manifest and README, then the row's addon file and the license are copied in. The platforms that napi writes must be
+ * manifest and README, then the row's addon file, the license and the licences of third-party code are copied in. The platforms that napi writes must be
  * the platforms of the list. Effects: writes the folders; runs the napi CLI. Gives each row with its folder.
  */
 export function stagePlatforms(
@@ -168,6 +179,8 @@ export function stagePlatforms(
 
     copyFileSync(binary, join(packageDir, binaryFileOf(row)));
     copyFileSync(LICENSE_FILE, join(packageDir, "LICENSE"));
+    copyFileSync(THIRD_PARTY_FILE, join(packageDir, THIRD_PARTY_NAME));
+    addThirdPartyFile(join(packageDir, "package.json"));
     folders.push([row, packageDir]);
   }
 

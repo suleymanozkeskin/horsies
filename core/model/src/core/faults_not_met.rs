@@ -8,8 +8,8 @@ use crate::catalog::CodeEnum;
 use crate::core::call_name::CallName;
 use crate::core::crash_points::CrashPoint;
 
-/// A fault that a test armed and that did not happen: the runtime ended, or
-/// another armed fault of its kind took its place.
+/// A fault that a test armed and that did not happen: the runtime ended, or another
+/// armed crash point took the place of a crash point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FaultNotMet {
     /// No pass of the engine reached the crash point.

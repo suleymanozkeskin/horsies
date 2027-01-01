@@ -574,6 +574,9 @@ fn decode_task_placement(
         (3, 3) => TaskPlacementChange::Stuck {
             task_run_id: subject(event)?,
         },
+        (3, 7) => TaskPlacementChange::PassedMemoryLimitAlone {
+            task_run_id: subject(event)?,
+        },
         (4, 4) => TaskPlacementChange::SetAloneByOperator { reason: reason()? },
         (1, 5) => TaskPlacementChange::RanWithoutCrash,
         (1, 6) => TaskPlacementChange::SharedAgainByOperator { reason: reason()? },

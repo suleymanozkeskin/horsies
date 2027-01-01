@@ -1,6 +1,6 @@
 //! The state that a test runtime shares with its fault hooks, and the hooks.
 //!
-//! One [`RuntimeShared`] holds the crash plan, the armed lost reply and the
+//! One [`RuntimeShared`] holds the crash plan, the armed lost replies and the
 //! in-process worker. It is the [`TestFaultHooks`] of the runtime's own
 //! client (`TestRuntime.app`): every call of the app passes the one seam in
 //! `dispatch`, so every call is lossable and crashable. The attempt of a
@@ -80,7 +80,8 @@ enum LostSoFar {
     AtLeastOneReply,
 }
 
-/// The lost reply that a test armed.
+/// One lost reply that a test armed. It belongs to one call: the first call of its name that
+/// gets an answer while no earlier arm of that name is left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ArmedReply {
     call: CallName,
@@ -88,109 +89,108 @@ struct ArmedReply {
     lost: LostSoFar,
 }
 
-/// The armed lost reply, and the calls whose arm ended with no lost reply.
-#[derive(Default)]
-struct LostReplyArms {
-    armed: Option<ArmedReply>,
-    not_met: Vec<CallName>,
-}
-
-impl LostReplyArms {
-    /// Ends the arm `ended`; its call stands in `not_met` when it lost no reply.
-    fn note_end(&mut self, ended: ArmedReply) {
-        match ended.lost {
-            LostSoFar::AtLeastOneReply => {}
-            LostSoFar::NoReply => note_not_met(&mut self.not_met, ended.call),
+impl ArmedReply {
+    /// Whether a reply can still be lost by this arm. Pure.
+    const fn is_armed(self) -> bool {
+        match (self.reach, self.lost) {
+            (LostReplyReach::NextReply, LostSoFar::AtLeastOneReply) => false,
+            (LostReplyReach::NextReply, LostSoFar::NoReply)
+            | (LostReplyReach::UntilGiveUp, LostSoFar::NoReply | LostSoFar::AtLeastOneReply) => {
+                true
+            }
         }
     }
 }
 
-/// The lost reply that a test armed: at most one call.
+/// The armed lost replies, and the calls whose arm ended with no lost reply.
+#[derive(Default)]
+struct LostReplyArms {
+    /// In the order in which the test armed them. Bounded by the arms of the test.
+    armed: Vec<ArmedReply>,
+    not_met: Vec<CallName>,
+}
+
+/// The lost replies that a test armed. Each arm stands for one call: two arms of one name
+/// are the lost replies of two calls.
 #[derive(Default)]
 pub(crate) struct LostReplyTable {
     arms: Mutex<LostReplyArms>,
 }
 
 impl LostReplyTable {
-    /// Arms the lost reply of `call` for `reach`; an earlier armed call is
-    /// replaced, and stands in [`LostReplyTable::not_met`] when it lost no
-    /// reply. The same arm again is one arm.
+    /// Arms the lost reply of one more call named `call` for `reach`. The earlier arms stay.
     pub(crate) fn arm(&self, call: CallName, reach: LostReplyReach) {
-        let mut arms = self.lock();
-        let earlier = arms.armed.replace(ArmedReply {
+        self.lock().armed.push(ArmedReply {
             call,
             reach,
             lost: LostSoFar::NoReply,
         });
-        match earlier {
-            Some(earlier) if (earlier.call, earlier.reach) != (call, reach) => {
-                arms.note_end(earlier);
-            }
-            Some(_) | None => {}
-        }
     }
 
     fn lock(&self) -> MutexGuard<'_, LostReplyArms> {
         self.arms.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The armed call, if any.
+    /// The call of the first arm that can still lose a reply, if any.
     pub(crate) fn armed(&self) -> Option<CallName> {
-        self.lock().armed.map(|armed| armed.call)
+        self.lock()
+            .armed
+            .iter()
+            .find(|arm| arm.is_armed())
+            .map(|arm| arm.call)
     }
 
     /// The calls whose reply was armed to be lost and was not: the ones whose
-    /// arm ended, then the one that is still armed.
+    /// arm ended, then the ones that are still armed.
     pub(crate) fn not_met(&self) -> Vec<CallName> {
         let arms = self.lock();
         let mut calls = arms.not_met.clone();
-        match arms.armed {
-            Some(ArmedReply {
-                call,
-                lost: LostSoFar::NoReply,
-                ..
-            }) => note_not_met(&mut calls, call),
-            Some(ArmedReply {
-                lost: LostSoFar::AtLeastOneReply,
-                ..
-            })
-            | None => {}
+        for arm in &arms.armed {
+            match arm.lost {
+                LostSoFar::NoReply => note_not_met(&mut calls, arm.call),
+                LostSoFar::AtLeastOneReply => {}
+            }
         }
         calls
     }
 
-    /// Takes the arm of `call`: an arm for the next reply is disarmed, an arm
-    /// until the call gives up stays.
+    /// Takes the first arm of `call` for an answer of one of its tries. The arm stays until
+    /// the call ends ([`Self::end_of_call`]), so the next try of the same call takes no arm
+    /// that stands for a later call.
     pub(crate) fn take(&self, call: CallName) -> LostReplyArm {
         let mut arms = self.lock();
-        let armed = match arms.armed {
-            Some(armed) if armed.call == call => armed,
-            Some(_) | None => return LostReplyArm::NotArmed,
+        let Some(arm) = arms.armed.iter_mut().find(|arm| arm.call == call) else {
+            return LostReplyArm::NotArmed;
         };
-        match armed.reach {
-            LostReplyReach::NextReply => {
-                arms.armed = None;
-                LostReplyArm::ArmedForNextTry
-            }
-            LostReplyReach::UntilGiveUp => {
-                arms.armed = Some(ArmedReply {
-                    lost: LostSoFar::AtLeastOneReply,
-                    ..armed
-                });
-                LostReplyArm::ArmedUntilGiveUp
-            }
+        if !arm.is_armed() {
+            return LostReplyArm::NotArmed;
+        }
+        arm.lost = LostSoFar::AtLeastOneReply;
+        match arm.reach {
+            LostReplyReach::NextReply => LostReplyArm::ArmedForNextTry,
+            LostReplyReach::UntilGiveUp => LostReplyArm::ArmedUntilGiveUp,
         }
     }
 
-    /// Disarms an arm of `call` that lasts until the call gives up.
+    /// Ends the first arm of `call`, because the call ended. An arm for the next reply that
+    /// lost none stays for the next call of the name; an arm until the call gives up ends.
     pub(crate) fn end_of_call(&self, call: CallName) {
         let mut arms = self.lock();
-        match arms.armed {
-            Some(ended) if (ended.call, ended.reach) == (call, LostReplyReach::UntilGiveUp) => {
-                arms.armed = None;
-                arms.note_end(ended);
+        let Some(first) = arms.armed.iter().position(|arm| arm.call == call) else {
+            return;
+        };
+        match (arms.armed[first].reach, arms.armed[first].lost) {
+            (LostReplyReach::NextReply, LostSoFar::NoReply) => {}
+            (
+                LostReplyReach::NextReply | LostReplyReach::UntilGiveUp,
+                LostSoFar::AtLeastOneReply,
+            ) => {
+                let _met = arms.armed.remove(first);
             }
-            Some(_) | None => {}
+            (LostReplyReach::UntilGiveUp, LostSoFar::NoReply) => {
+                let _not_met = arms.armed.remove(first);
+                note_not_met(&mut arms.not_met, call);
+            }
         }
     }
 }
@@ -330,17 +330,44 @@ mod tests {
         assert!(table.not_met().is_empty());
     }
 
+    /// The next try of a call runs before the call ends: it gets its reply.
     #[test]
-    fn a_replaced_arm_and_an_arm_whose_call_ended_with_no_lost_reply_are_not_met() {
+    fn two_arms_of_one_name_are_the_lost_replies_of_two_calls() {
+        let table = LostReplyTable::default();
+        table.arm(CallName::Signal, LostReplyReach::NextReply);
+        table.arm(CallName::Signal, LostReplyReach::NextReply);
+        for _call in 0..2 {
+            assert_eq!(table.armed(), Some(CallName::Signal));
+            assert_eq!(table.not_met(), [CallName::Signal]);
+            assert_eq!(table.take(CallName::Signal), LostReplyArm::ArmedForNextTry);
+            assert_eq!(table.take(CallName::Signal), LostReplyArm::NotArmed);
+            table.end_of_call(CallName::Signal);
+        }
+        assert_eq!(table.armed(), None);
+        assert!(table.not_met().is_empty());
+    }
+
+    #[test]
+    fn an_arm_that_no_call_used_is_not_met_beside_a_later_arm_of_its_name() {
+        let table = LostReplyTable::default();
+        table.arm(CallName::Send, LostReplyReach::NextReply);
+        table.end_of_call(CallName::Send);
+        table.arm(CallName::Send, LostReplyReach::NextReply);
+        assert_eq!(table.take(CallName::Send), LostReplyArm::ArmedForNextTry);
+        table.end_of_call(CallName::Send);
+        assert_eq!(table.not_met(), [CallName::Send]);
+    }
+
+    #[test]
+    fn an_arm_stays_beside_an_arm_of_another_name() {
         let table = LostReplyTable::default();
         table.arm(CallName::Send, LostReplyReach::NextReply);
         table.arm(CallName::Start, LostReplyReach::UntilGiveUp);
         table.end_of_call(CallName::Start);
-        assert_eq!(table.not_met(), [CallName::Send, CallName::Start]);
-        table.arm(CallName::Signal, LostReplyReach::NextReply);
-        table.arm(CallName::Signal, LostReplyReach::NextReply);
-        assert_eq!(table.take(CallName::Signal), LostReplyArm::ArmedForNextTry);
-        assert_eq!(table.not_met(), [CallName::Send, CallName::Start]);
+        assert_eq!(table.not_met(), [CallName::Start, CallName::Send]);
+        assert_eq!(table.take(CallName::Send), LostReplyArm::ArmedForNextTry);
+        table.end_of_call(CallName::Send);
+        assert_eq!(table.not_met(), [CallName::Start]);
     }
 
     #[test]

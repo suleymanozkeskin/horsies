@@ -65,6 +65,7 @@ pub mod event_loop;
 mod frame_writer;
 mod handler_host;
 pub mod handlers;
+pub mod holder_cell;
 pub mod host;
 pub mod host_core;
 mod host_seat;
@@ -101,6 +102,8 @@ mod ended_spans_tests;
 mod frame_writer_tests;
 #[cfg(test)]
 mod handler_tests;
+#[cfg(test)]
+mod host_panic_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod in_process;
 #[cfg(test)]
@@ -128,7 +131,9 @@ mod unfit_body_tests;
 use perennial_core_durable::host::running_body::{run_work, wake_up_body_scope};
 
 use crate::worker::executor::protocol::RunWorkflow;
-pub use args::{child_mode, ChildArgs, ChildArgsError, ChildMode, CHILD_MODE_ARGUMENT};
+pub use args::{
+    child_mode, report_boot_failure_on, ChildArgs, ChildArgsError, ChildMode, CHILD_MODE_ARGUMENT,
+};
 pub use body_scope::{
     BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodyScope, BodyScopeSource, BodySpans,
 };
@@ -142,6 +147,7 @@ pub use handlers::{
     HANDLER_ERROR_LOG_EVERY, HANDLER_LAST_STATS_BOUND, HANDLER_QUEUE_EVENTS,
     HANDLER_STATISTICS_INTERVAL,
 };
+pub use holder_cell::{HolderCell, HolderCode, HOLDER_VERSION_STEP};
 pub(crate) use host::CHILD_POOL_CHECKOUT_WAIT_SECONDS;
 pub use host::{
     child_command, child_runtime_shape, default_child_runtime_shape, run_child_host, ChildApp,

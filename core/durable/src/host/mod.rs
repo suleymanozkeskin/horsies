@@ -91,13 +91,13 @@ pub use unhandled_maybe_outcome::{
 pub use perennial_core_model::core::defaults::{BATCH_ITEM_MAXIMUM, START_STEPS_ITEM_MAXIMUM};
 pub use perennial_core_model::core::registry::task::{TaskRegistrationRefused, TaskRegistry};
 pub use perennial_core_model::core::task::fn_trait::{
-    AsyncTaskFn, BlockingTaskFn, HostSeat, HostSeatRefused, HostSeatStart, RawTaskResult,
-    RegisteredTask, TaskMetadata, TaskModule,
+    AsyncBodyStart, AsyncTaskFn, BlockingTaskFn, HostSeat, HostSeatRefused, HostSeatStart,
+    RawTaskResult, RegisteredTask, TaskMetadata, TaskModule,
 };
 pub use perennial_core_model::core::task::{
-    BuiltInTaskCode, CatalogOnlyCode, ContractCode, CustomCode, CustomCodeRefused, ExceptionRecord,
-    OperationalCode, OutcomeCode, ResultBlocks, ResultOverBound, StoredErrorRefused, TaskError,
-    TaskErrorCode, TaskErrorKind, MAX_RESULT_VALUE_BYTES,
+    BuiltInTaskCode, CatalogOnlyCode, ClientEnd, ContractCode, CustomCode, CustomCodeRefused,
+    ExceptionRecord, OperationalCode, OutcomeCode, ResultBlocks, ResultOverBound,
+    StoredErrorRefused, TaskError, TaskErrorCode, TaskErrorKind, MAX_RESULT_VALUE_BYTES,
 };
 
 // How an app stores its values (`AppCode` and the client config hold it).
@@ -124,7 +124,7 @@ pub use perennial_core_model::core::child_command::ChildCommand;
 pub use perennial_core_model::core::served_app::{ServedApp, ServedDefinitions};
 pub use running_body::end_path::{EndPathEntry, EndPathRefused, EndPathStep};
 pub use running_body::run_work::{
-    end_path_latch, end_path_step, enter_end_path, in_end_path, EndPathLatch,
+    end_path_latch, end_path_step, enter_end_path, in_end_path, EndPathLatch, EndPathWork,
 };
 // The fencing token of an attempt (`run_fencing_token`) and the failure of a
 // child workflow that a task error carries.

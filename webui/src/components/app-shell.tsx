@@ -13,14 +13,14 @@
 
 import type { ReactNode } from 'react';
 
-import { AlertTriangle, Database, ShieldOff } from 'lucide-react';
+import { AlertTriangle, Database, RefreshCw, ShieldOff } from 'lucide-react';
 import { Link, Outlet } from '@tanstack/react-router';
 
 import markSvg from '@/assets/perennial-mark.svg?raw';
 import wordmarkSvg from '@/assets/perennial-wordmark.svg?raw';
-import { ErrorState } from '@/components/views/error-state';
 import { errorText } from '@/components/views/shared';
 import { ThemeToggle } from '@/components/theme-toggle';
+import { Button } from '@/components/ui/button';
 import { Capsule, CapsuleSeparator } from '@/components/ui/capsule';
 import { Hint } from '@/components/ui/hint';
 import { useFeedStream, type StreamState } from '@/hooks/use-feed-stream';
@@ -254,10 +254,13 @@ export function AppShell(): ReactNode {
   if (error !== null && error !== undefined) {
     return (
       <FullScreen icon={AlertTriangle} title={failureTitle(error)}>
-        <ErrorState
-          message={errorText(error)}
-          onRetry={refetch}
-        />
+        <p className="text-sm break-words text-muted-foreground" role="alert">
+          {errorText(error)}
+        </p>
+        <Button variant="outline" size="sm" onClick={refetch}>
+          <RefreshCw className="size-3.5" />
+          retry
+        </Button>
       </FullScreen>
     );
   }

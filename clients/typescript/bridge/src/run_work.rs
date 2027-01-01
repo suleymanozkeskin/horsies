@@ -44,11 +44,12 @@ use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi::Status;
 use napi_derive::napi;
 use perennial_core::host::{
-    current_run, run_cancel_signal, HostWait, HostWork, HostWorkRefused, RunHandle, MAX_RUN_WORK,
+    current_run, run_cancel_signal, ClientEnd, HostWait, HostWork, HostWorkRefused, RunHandle,
+    MAX_RUN_WORK,
 };
 use tokio::sync::oneshot;
 
-use crate::call::callback::{AnswerWait, CallbackFailure, JsCallback, LeftCall};
+use crate::call::callback::{AnswerWait, CallbackFailure, JsCallback, LeftCall, NotRunCause};
 use crate::call::guard::sync_call;
 use crate::call::thrown::{Envelope, NativeThrown};
 use crate::values::boundary::{bigint_of_u64, u64_of_bigint};
@@ -272,6 +273,39 @@ pub(crate) enum NoBodyAnswer {
     NotStarted(HostWorkRefused),
     /// The call into JavaScript failed.
     CallFailed(CallbackFailure),
+}
+
+impl NoBodyAnswer {
+    /// The end that the client gives to the run of a body that gave no answer.
+    /// Pure.
+    pub(crate) fn client_end(&self) -> ClientEnd {
+        match self {
+            Self::NotStarted(_) => ClientEnd::BeforeBodyStart,
+            Self::CallFailed(failure) => client_end_of_callback(failure),
+        }
+    }
+}
+
+/// The end that the client gives to the run of a body whose call into
+/// JavaScript gave no answer for `failure`: a call that never reached
+/// JavaScript ran no body; an environment that ended while a call waited may
+/// have ended a body that ran; every other cause is a defect of the package or
+/// of the bridge. Pure.
+pub(crate) fn client_end_of_callback(failure: &CallbackFailure) -> ClientEnd {
+    match failure {
+        CallbackFailure::NotRun {
+            cause: NotRunCause::QueueFull,
+        } => ClientEnd::BeforeBodyStart,
+        CallbackFailure::NotRun {
+            cause: NotRunCause::EnvClosing,
+        } => ClientEnd::ChildProcessEnded,
+        CallbackFailure::NoAnswer { .. }
+        | CallbackFailure::Threw { .. }
+        | CallbackFailure::Panicked { .. }
+        | CallbackFailure::AnswerRefused { .. }
+        | CallbackFailure::NodeApiRefused { .. }
+        | CallbackFailure::OnJavaScriptThread => ClientEnd::ClientDefect,
+    }
 }
 
 impl fmt::Display for NoBodyAnswer {

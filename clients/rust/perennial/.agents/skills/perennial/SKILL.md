@@ -122,15 +122,15 @@ fn main() -> ExitCode {
 
 | Command | Does |
 |---|---|
-| `worker` | Serves until a stop signal or a drain request. The config needs a `Worker`. It takes no flag. |
+| `worker` | Serves until a stop signal or a drain request. The config needs a `Worker`. It takes no flag except `--help`. |
 | `check` | The static check, with no database. |
 | `check --live` | The static check, then the live check against the database. |
-| `--help` | The usage, exit 0. |
+| `--help` | The usage, exit 0. Also after `worker` and `check`. |
 | `--version` | The version, exit 0. Any other command line gives the usage and exit 64. |
 
-Exit codes of `worker` (`WorkerExitCode`, and `.number()` gives the number): 0 `Stopped`, 1 `ConfigInvalid`, 2 `WorkerConfigMissing`, 3 `DeploymentProblem`, 4 `DatabaseUnreachable`, 5 `SelfStoppedByLiveness`,
-6 `ModuleImportFailed` (no Rust command gives it), 64 `UsageInvalid`.
-Exit codes of `check`: 0 nothing listed, 7 findings only, 8 a problem, 64 usage, 70 a panic stopped the check. `check --live` adds 4 when a transient fault stopped the live check, and 3 when the deployment refused it. A CI gate must fail on every code except 0.
+Exit codes of `worker` (`WorkerExitCode`, and `.number()` gives the number): 0 `Stopped`, 1 `ConfigInvalid`, 2 `WorkerConfigMissing`, 3 `DeploymentProblem`, 4 `TransientError`, 5 `SelfStoppedByLiveness`, 9 `DeploymentProblemMayClear`,
+6 `ModuleImportFailed` (no Rust command gives it), 64 `UsageInvalid`, 70 `WorkerDefect` (a panic of `serve`, a defect, ended the worker; `WORKER_DEFECT: <cause>` on stderr).
+Exit codes of `check`: 0 nothing listed, 7 findings only, 8 a problem, 64 usage, 70 a panic stopped the check. `check --live` adds 4 when a transient fault stopped the live check, 3 when the deployment refused it, and 9 when the cause of the refusal can pass. Start a worker again after 4, 5, 9 and 70 (a defect ended the worker; when it ends the same way again, a restart does not repair it: read the log), and after a crash. A CI gate must fail on every code except 0.
 Each problem prints its code, its place in the code (`-->`) and a suggested fix (`= fix:`).
 
 Form 2: your own `main` calls `serve`. Use it when the program needs an async `main`.
@@ -231,7 +231,7 @@ A reason set is one closed enum for each call. A `match` on it has no wildcard, 
 
 The types of one call have names by one rule: `[place][Keyed][Batch][target]Verb`, and then `Outcome`, `Reason` or `Answer`. `SendReason` holds the reasons of `app.send`, `KeyedBatchSendReason` those of `app.send_batch_keyed`. The place says where the call is made: `Tx` (in your transaction), `Outbox`, `Held`, `NoWait`, `Recorded` (in a durable body) or `Repeat`; no place is the app. So `TxKeyedSendReason` holds the reasons of `tx.after_commit().send_keyed`. The codes of one reason have the same name with `Transient`, `Deploy` or `Invalid` (`SendDeploy`). These exact sets are in `perennial::sets` and not in the root. The outcome and answer enums (`SendOutcome`, `WaitAnswer`) stay in the root, because you match their variants.
 
-A write that can lose its reply returns a flat outcome enum (`Sent`, `NotSent` or `MaybeSent`), never a `Result`, so `?` cannot treat an unknown outcome as a failure. A call with a certain answer that can fail (a step, a read, `app.wait`, a call in your transaction, `create`, `check`) returns a `Result`. `ctx.wait` returns an enum of its own. A task body returns `Result<T, AttemptStop<E>>`, and a durable body returns `Result<T, RunStop<E>>`. A declared error of the body goes through `E` (the variant `Failed`). In a durable body, `NotCompleted`, `NewSegment` and the error of a step that declares no error convert into `RunStop`, with `?` or `.into()`. The error of a step that declares one has no conversion: match it, and decide what it means for the run.
+A write that can lose its reply returns a flat outcome enum (`Sent`, `NotSent` or `MaybeSent`), never a `Result`, so `?` cannot treat an unknown outcome as a failure. A call with a certain answer that can fail (a step, a read, `app.wait`, a call in your transaction, `create`, `check`) returns a `Result`. `ctx.wait` returns an enum of its own. A task body returns `Result<T, AttemptStop<E>>`, and a durable body returns `Result<T, RunStop<E>>`. A declared error of the body goes through `E` (the variant `Failed`). In a durable body, `NotCompleted`, `NewSegment` and the error of a step or a child convert into `RunStop`, with `?` or `.into()`, when the step declares no error or the error type of the run. The error of a step that declares another error type has no conversion: match it, and decide what it means for the run.
 
 Make a call from the definition type (`app.send(Greet::call(input))`), and list the same type in `Definitions` (`.task::<Greet>()`): it is the definition and the body in one. The sender and the worker use the same `Definitions`. The stored values are `serde` types: their `Serialize` and `Deserialize` are the schema.
 

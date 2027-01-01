@@ -4,9 +4,13 @@
 //! could not be undone.
 
 use std::ffi::CString;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
+use std::process::Stdio;
 use std::time::Duration;
 
+use super::super::exec_child;
+use super::super::standard_outputs::{ChildOutput, ChildOutputs, DevNullCause};
 use super::*;
 use crate::worker::executor::supervisor::{
     wait_for_exit, ChildExit, ReapedExit, SpawnedChild, Spawner, SpawnerStopReport,
@@ -85,6 +89,123 @@ async fn a_spawned_child_holds_the_raised_oom_score_and_the_worker_keeps_its_own
     assert_eq!(spawner.stop(TEST_WAIT), SpawnerStopReport::AllReaped);
     let failures = capture.lines_starting(tracing::Level::WARN, "Child pid=");
     assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// The variable that makes [`closed_standard_streams_probe`] run its body.
+const CLOSED_STREAMS_PROBE_ENV: &str = "PERENNIAL_TEST_OOM_REPORT_CLOSED_STREAMS_PROBE";
+/// The full name of that probe, for `--exact`.
+const CLOSED_STREAMS_PROBE_TEST: &str =
+    "worker::executor::supervisor::spawner::oom_score::tests::closed_standard_streams_probe";
+/// The exit code of a probe whose child reported its raise, with no byte on
+/// the standard error of the child. Not 0: a probe that does not run its body
+/// ends with 0.
+const PROBE_CLEAN: i32 = 40;
+/// Added to [`PROBE_CLEAN`]: the standard error of the child held bytes.
+const PROBE_STDERR_HELD_BYTES: i32 = 1;
+/// Added to [`PROBE_CLEAN`]: the spawner logged a child with no report.
+const PROBE_WARNED: i32 = 2;
+/// Added to [`PROBE_CLEAN`]: a standard stream of the probe was open, or the
+/// socket pair did not take fd 0, so the case of the test did not occur.
+const PROBE_CASE_NOT_MADE: i32 = 4;
+
+/// A bash child that exits 0 at once. The spawner appends its socket
+/// descriptor and the worker pid.
+fn exiting_child() -> ChildCommand {
+    ChildCommand {
+        program: SCRIPT_SHELL.into(),
+        args: vec!["-c".into(), "exit 0".into()],
+    }
+}
+
+/// Whether descriptor `number` of this process is closed.
+fn closed(number: RawFd) -> bool {
+    // SAFETY: fcntl on a descriptor number with integer arguments.
+    let flags = unsafe { libc::fcntl(number, libc::F_GETFD) };
+    flags == -1 && last_errno() == libc::EBADF
+}
+
+/// The body of the probe process: a worker whose fds 0, 1 and 2 are closed
+/// when it spawns a child, as a daemon can have them. The socket pair takes
+/// fds 0 and 1, and its child end moves above fd 2. The report socket then
+/// gets fds 1 and 2, and the spawn puts the standard error of the child on
+/// fd 2 before the hook writes the report. The standard error of the child
+/// is a pipe that this probe reads. The probe ends with [`PROBE_CLEAN`] plus
+/// the codes of what went wrong. Without [`CLOSED_STREAMS_PROBE_ENV`] it
+/// returns at once.
+#[test]
+fn closed_standard_streams_probe() {
+    if std::env::var_os(CLOSED_STREAMS_PROBE_ENV).is_none() {
+        return;
+    }
+    let (mut child_stderr, stderr_write) =
+        std::io::pipe().expect("a pipe for the standard error of the child");
+    let outputs = ChildOutputs {
+        stdout: ChildOutput::DevNull {
+            cause: DevNullCause::ClosedAtLoad,
+        },
+        stderr: ChildOutput::Stream(OwnedFd::from(stderr_write)),
+    };
+    let capture = LogCapture::new();
+    let _guard = capture.set_default();
+    let standard = [libc::STDIN_FILENO, libc::STDOUT_FILENO, libc::STDERR_FILENO];
+    for number in standard {
+        // SAFETY: close with an integer argument. The probe writes nothing
+        // to its standard streams: it answers with its exit code.
+        let _closed = unsafe { libc::close(number) };
+    }
+    let streams_closed = standard.into_iter().all(closed);
+    let mut raises = OomScoreRaises::default();
+    let (_pid, socket) = exec_child(
+        &exiting_child(),
+        std::process::id(),
+        &[],
+        &outputs,
+        &mut raises,
+    )
+    .expect("the child starts");
+    let case_made = streams_closed && socket.as_raw_fd() == libc::STDIN_FILENO;
+    drop(outputs);
+    drop(socket);
+    let mut written = Vec::new();
+    child_stderr
+        .read_to_end(&mut written)
+        .expect("read the standard error of the child");
+    let warned = !capture
+        .lines_starting(tracing::Level::WARN, "Child pid=")
+        .is_empty();
+    let code = PROBE_CLEAN
+        + i32::from(!written.is_empty()) * PROBE_STDERR_HELD_BYTES
+        + i32::from(warned) * PROBE_WARNED
+        + i32::from(!case_made) * PROBE_CASE_NOT_MADE;
+    std::process::exit(code);
+}
+
+/// A worker whose fds 0, 1 and 2 are closed when it spawns a child: the
+/// child's report of its raise reaches the spawner, and no byte of it
+/// reaches the standard error of the child.
+#[test]
+fn a_worker_with_closed_standard_streams_reads_the_report_of_its_child() {
+    let status = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "--exact",
+            CLOSED_STREAMS_PROBE_TEST,
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CLOSED_STREAMS_PROBE_ENV, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("the probe process runs");
+    let found = status.code().map(|code| code - PROBE_CLEAN);
+    assert_eq!(
+        found,
+        Some(0),
+        "the probe ended with {status}: add {PROBE_STDERR_HELD_BYTES} = the standard error of the \
+         child held bytes, {PROBE_WARNED} = the spawner logged a child with no report, \
+         {PROBE_CASE_NOT_MADE} = the case did not occur",
+    );
 }
 
 /// The text that a child writes.
@@ -169,21 +290,29 @@ fn bytes_that_form_no_record_are_a_report_loss() {
 }
 
 #[test]
-fn a_report_pipe_with_no_record_reads_as_empty() {
-    assert_eq!(ReportPipe::open().unwrap().read(), Err(ReportLoss::Empty));
+fn a_report_socket_with_no_record_reads_as_empty() {
+    assert_eq!(ReportSocket::open().unwrap().read(), Err(ReportLoss::Empty));
+}
+
+/// A process that another thread forked can hold a copy of the write end:
+/// the read does not wait for it.
+#[test]
+fn a_report_socket_whose_write_end_is_still_held_reads_as_empty_at_once() {
+    let report = ReportSocket::open().unwrap();
+    let _held = report.write.try_clone().unwrap();
+
+    assert_eq!(report.read(), Err(ReportLoss::Empty));
 }
 
 #[test]
-fn a_report_pipe_reads_the_record_that_it_holds() {
-    let pipe = ReportPipe::open().unwrap();
+fn a_report_socket_reads_the_record_that_it_holds() {
+    let report = ReportSocket::open().unwrap();
     let score = ChildOomScore::OpenFailed {
         errno: libc::EACCES,
     };
-    let mut writer = std::fs::File::from(pipe.write.try_clone().unwrap());
-    writer.write_all(encode(score).bytes()).unwrap();
-    drop(writer);
+    (&report.write).write_all(encode(score).bytes()).unwrap();
 
-    assert_eq!(pipe.read(), Ok(score));
+    assert_eq!(report.read(), Ok(score));
 }
 
 #[test]

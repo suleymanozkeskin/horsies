@@ -127,13 +127,13 @@ pub use perennial_core_model::core::config::idle_close::IdleClose;
 pub use pool::sent_statements;
 pub(crate) use pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;
 pub use pool::{core_statement_settings, runs_at_read_committed, server_statement_settings};
-pub use pool::{CancelTarget, LateCancel, LoopWork, PoolDeadlines, SessionSetup};
 pub use pool::{
-    CheckoutClass, ConnectionAge, CorePool, IdlePing, KeptOpen, PoolPlan, PoolRole, PoolSizing,
-    PoolSizingError, PoolStatus, PooledConnection, Reserve, TapFeedOutcome,
+    AutocommitWrite, CheckoutClass, ConnectionAge, CorePool, IdlePing, KeptOpen, PoolPlan,
+    PoolRole, PoolSizing, PoolSizingError, PoolStatus, PooledConnection, Reserve, TapFeedOutcome,
     DEFAULT_IDLE_PING_AFTER, IDLE_PING_BOUND, KEPT_OPEN_CHECK_INTERVAL, KEPT_SESSION_SETUP_SQL,
     POSTGRES_MAX_BACKENDS,
 };
+pub use pool::{CancelTarget, LateCancel, LoopWork, PoolDeadlines, SessionSetup};
 pub use pool::{Followed, FollowerEnd, Growth, IntervalShare, NeedRule};
 #[cfg(any(test, feature = "test-support"))]
 pub use pool::{ReadOnlyProof, PING_SQL};

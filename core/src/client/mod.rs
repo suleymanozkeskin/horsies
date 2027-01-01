@@ -30,7 +30,7 @@ pub use perennial_core_model::client_settings::worker_settings;
 
 pub use app_code::AppCodeOperation;
 pub use client_core::ClientCore;
-pub use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateOf};
+pub use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateCodeRefused, SqlStateOf};
 pub use perennial_core_operations::client_calls::attempt::{
     AttemptApp, AttemptAppFacts, AttemptHandle, AttemptTransport, HeldFence, RelayCalls,
     RelayFuture, RelayLink, RelayOutcome,
@@ -71,8 +71,6 @@ pub use perennial_core_model::core::config::app_databases::{
     AppDatabasesRefused, OutboxSchema, OutboxSchemaRefused, RelayPollEveryMicros,
     RelayWakeManifest, APP_DATABASE_NAME_MAX_BYTES,
 };
-// What the close of the pools of a client found.
-pub use perennial_core_store::broker::pools::CloseOutcome as PoolsCloseOutcome;
 // The process-exit choice of a self-stopping worker on `ClientConfigData`.
 pub use perennial_core_model::process_exit::{ExitDrain, ProcessExit};
 // The stop signal of `serve`.
@@ -94,8 +92,10 @@ pub use perennial_core_operations::client_calls::guards::{
 };
 use perennial_core_store::broker::connected::{ConnectedScope, ListenerAccess};
 pub use perennial_core_worker::worker::executor::child_host::{ProcessRole, ThreadRole};
+pub use perennial_core_worker::worker::run_end::WorkerExitCode;
 pub use serve::{ServeStopped, WorkerStopCause};
 pub use tokio_util::sync::CancellationToken;
+pub use wire_calls::refuse_app_call;
 
 /// What a close of a client found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,10 +104,24 @@ pub enum CloseOutcome {
     NeverConnected,
     /// The client was closed already.
     AlreadyClosed,
-    /// The client closed its connection; `pools` says what the pools found.
-    Closed {
-        pools: perennial_core_store::broker::pools::CloseOutcome,
-    },
+    /// The client closed its connections. Every call in flight that writes
+    /// ended before.
+    Closed,
+    /// The client closed its connections. `unfinished` calls that write did not
+    /// end within the bound of the close; their outcome is unknown.
+    ClosedWithWritesUnfinished { unfinished: usize },
+}
+
+impl From<perennial_core_store::broker::pools::CloseOutcome> for CloseOutcome {
+    fn from(pools: perennial_core_store::broker::pools::CloseOutcome) -> Self {
+        use perennial_core_store::broker::pools::CloseOutcome as Pools;
+        match pools {
+            Pools::AlreadyIdle | Pools::Closed => Self::Closed,
+            Pools::ClosedWithWritesUnfinished { unfinished } => {
+                Self::ClosedWithWritesUnfinished { unfinished }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

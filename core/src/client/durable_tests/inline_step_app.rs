@@ -62,6 +62,7 @@ use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::SendItemOutcome;
 use perennial_core_store::broker::pools::{CoreHandle, PoolProfile};
 use perennial_core_store::broker::repeat::OutcomeUnknownTaskSend;
+use perennial_core_store::test_support::registry_reads::end_the_deploy;
 use perennial_core_store::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
 use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
@@ -115,7 +116,7 @@ where
     F: Future<Output = T> + Send + 'static,
     T: Send + 'static,
 {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(self.run())
     }
 }
@@ -126,7 +127,7 @@ where
     F: Future<Output = T> + Send + 'static,
     T: Send + 'static,
 {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         tokio::runtime::Handle::current().block_on(self.run())
     }
 }
@@ -689,6 +690,7 @@ async fn send_lost_after_a_deploy(
         .await
         .expect("the deploy of the priority");
     assert!(changed >= 1, "the deploy changed a queue");
+    end_the_deploy(&deploy).await;
     hooks.arm(CallName::Send);
     let lost = called(&attempt, "send_task", send_with_left_out_options(), b"{}")
         .await

@@ -32,15 +32,15 @@ fn state(code: &str) -> SqlStateOf {
 #[test]
 fn each_driver_state_maps_to_one_outcome() {
     assert_eq!(
-        rollback_only_of(state("22012")),
+        rollback_only_of(state("22012"), &Never),
         Ok(RollbackOnly::AbortedByStatement)
     );
     assert_eq!(
-        rollback_only_of(state("25P02")),
+        rollback_only_of(state("25P02"), &Never),
         Ok(RollbackOnly::AbortedBefore)
     );
     assert_eq!(
-        rollback_only_of(SqlStateOf::ConnectionLost),
+        rollback_only_of(SqlStateOf::ConnectionLost, &Never),
         Ok(RollbackOnly::ConnectionGone)
     );
 }
@@ -54,7 +54,7 @@ fn any_error_answer_of_the_server_confirms_the_abort() {
         SqlStateOf::DatabaseCodeMalformed,
     ] {
         assert_eq!(
-            rollback_only_of(answered),
+            rollback_only_of(answered, &Never),
             Ok(RollbackOnly::AbortedByServerError(answered))
         );
     }
@@ -63,8 +63,10 @@ fn any_error_answer_of_the_server_confirms_the_abort() {
 #[test]
 fn a_driver_failure_without_a_server_answer_is_not_confirmed() {
     assert_eq!(
-        rollback_only_of(SqlStateOf::NotADatabaseError),
-        Err(NotConfirmed::NoServerAnswer(SqlStateOf::NotADatabaseError))
+        rollback_only_of(SqlStateOf::NotADatabaseError, &Never),
+        Err(NotConfirmed::NoServerAnswer {
+            driver: "never".to_owned()
+        })
     );
 }
 
@@ -142,7 +144,9 @@ fn a_driver_failure_without_a_server_answer_raises_the_defect() {
     assert_eq!(
         defect.cause,
         DefectCause::CallerTransactionNotAborted {
-            cause: AbortNotConfirmed::NoServerAnswer
+            cause: AbortNotConfirmed::NoServerAnswer {
+                driver: BoundedText::new("never")
+            }
         }
     );
 }

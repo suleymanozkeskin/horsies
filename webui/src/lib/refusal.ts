@@ -29,7 +29,7 @@ export function refusalText(refusal: ErrorBody): string {
     case 'HOST_NOT_SERVED':
       return 'This web UI does not serve the host name in the address of this page (HOST_NOT_SERVED). Open it under a host that it serves, or add this one to the hosts of open_to_every_caller where the app makes the web UI.';
     case 'ACCESS_RULE_FAILED':
-      return 'Your access could not be checked: the access rule of the app failed (ACCESS_RULE_FAILED). Try again. The log of the server has the cause.';
+      return 'The access rule of the app could not decide (ACCESS_RULE_FAILED). Try again. The log of the server has the cause.';
     case 'OUTCOME_UNKNOWABLE':
       return 'The first command can have been done: retention deleted its record (OUTCOME_UNKNOWABLE). Read the run to see its state.';
     case 'NOT_AUTHORIZED':

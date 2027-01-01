@@ -119,7 +119,7 @@ pub fn config(url: &str) -> Config {
 
 pub fn create(order: Order, url: &str) -> Result<Client, InvalidConfig> {
     let app = Client::create(registry(order), config(url))?;
-    Ok(app.with_give_up_after(Duration::ZERO))
+    app.with_give_up_after(Duration::ZERO)
 }
 
 fn once(key: &str) -> Once {
@@ -1323,6 +1323,7 @@ pub async fn task_placement(app: &Client) {
         }) => {
             match cause {
                 RunsAloneCause::CrashedAlone { run_id }
+                | RunsAloneCause::PassedMemoryLimitAlone { run_id }
                 | RunsAloneCause::BlockedEventLoop { run_id }
                 | RunsAloneCause::Stuck { run_id } => read(run_id),
                 RunsAloneCause::SetByOperator { reason } => read(reason),

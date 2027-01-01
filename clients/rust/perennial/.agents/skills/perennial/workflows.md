@@ -237,6 +237,8 @@ Rules of a durable function:
   It compiles when the step declares the error type of the run, or no error (`NoError`). For another error type, match `StepError::Failed(error)` and say what it means for the run.
 - The failed outcome of a `ctx` call (`Err(reason)` of `ctx.send`, `ctx.state`, ...) converts with `?` into `RunStop::CallFailed`. The run ends failed with `FailedOutcomeReturned`.
 - A body that does not look at an outcome does not compile (`#[must_use]`). `let _ = outcome;` is the one deliberate discard.
+- A body makes one `ctx` call at a time. A call that comes while another one runs (`tokio::join!`, a spawned task) quarantines the run with `WORKFLOW_CODE_RAISED`. To run steps beside each other, use `ctx.start_step` and `ctx.wait_all`.
+- A `ctx` call with no `InvalidCall` outcome panics when Perennial refuses it, for example a sleep of zero or a step input that serde cannot encode. The run is quarantined with `WORKFLOW_CODE_RAISED`, also when the body catches the panic.
 - A durable function has no cancel grace. Cleanup time belongs on the tasks that do the work.
 - When the body returns, Perennial stops every step that is still open (a member that lost a `wait_first!` too): waiting steps are cancelled, running steps get a stop request, and a child follows its `ChildAtParentEnd`. A running step gets its stop request in the next wake-up after the run is `Ending`, also after a cancel and at the deadline. A body that returns before that keeps its value, and its step ends `Completed`. For work that goes on after the run, use `ctx.send` or `ctx.start`.
 - Use ordered collections (`Vec`, `BTreeMap`, `BTreeSet`) in the input of a call on `ctx`. A `HashMap` or a `HashSet` has another order in each process: the replay sees another input, and the run is quarantined (`STEP_INPUT_CHANGED` for a step).
@@ -288,7 +290,7 @@ wait_first!(ctx, until = Duration::from_secs(600), unfinished = Unfinished::Stop
 Wait members: `Signal::arrival()`, `Signal::arrival_matching(key)`, `EndRequest::arrival()`, `ChangeOf::end(&run)`, `ChangeOf::state(&run)`,
 `ChangeOf::published(&run, VALUE)`, `ChangeOf::reply(&signaled)`, and a `Pending` of a started step or a `ChildPending` of a child.
 Name with `.other_target(Definition::definition())` the definition of each run that the body reads (`ctx.state`, `ctx.published`) or watches with `ChangeOf`. `check` refuses a body that does so with no `.other_target` (`WAIT_TARGETS_NOT_DECLARED`). It also refuses a call that writes a definition that the list does not have (`ctx.state(&ChargeCard::ref_of(run_id))`). A ref whose definition the call does not write is checked at run time: the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
-Every `ctx` call that makes a run or sends a signal (`ctx.send`, `ctx.start`, `ctx.signal`, ...) is recorded. It gives `Result<answer, reason>`: a recorded call has no `Maybe`. A durable body also has the commands `ctx.cancel`, `pause`, `resume`, `unblock`, `fail`, `request_end` and `move_to_version` on another run; they are recorded too.
+Every `ctx` call that makes a run or sends a signal (`ctx.send`, `ctx.start`, `ctx.signal`, ...) is recorded. It gives `Result<answer, reason>`: a recorded call has no `Maybe`. A refused argument of `ctx.send`, `ctx.start` or `ctx.signal_or_start` is recorded as `InvalidCall` with its code and `field` (for example `DEADLINE_NOT_AFTER_DUE_TIME` at `start_by`); the replay gives the same refusal. A durable body also has the commands `ctx.cancel`, `pause`, `resume`, `unblock`, `fail`, `request_end` and `move_to_version` on another run; they are recorded too.
 
 ```rust
 pub struct Double;
@@ -375,10 +377,10 @@ impl DatabaseStepTask for CountSku {
 ```
 
 - List it with `.database_step_task::<CountSku>()`. A durable body runs it with `ctx.run_database_step(CountSku::call(item)).await`.
-- `execute(sql, params)` gives a `StatementAnswer`: `rows` (the values of each row) and `row_count` (`None` for a command with no count). A parameter and a value are an `SqlValue`: `input.cents.into()` makes one, and `None` makes `Null`. Cast a value of another type, and an array, in the SQL (`$1::numeric`, `ids::text`).
+- `execute(sql, params)` gives a `StatementAnswer`: `rows` (the values of each row) and `row_count` (`None` for a command with no count). A parameter and a value are an `SqlValue`: `input.cents.into()` makes one, and `None` makes `Null`. One statement answers at most 10,000 rows. Cast a value of another type, and an array, in the SQL (`$1::numeric`, `ids::text`).
 - `?` gives back a declared error or the refusal of a call of `tx` (`tx.now().send(call).await?` ends the step with `FAILED_OUTCOME_RETURNED`).
 - A failed statement gives `DatabaseStatementFailed`. Its `cause` is `RefusedByDatabase { sqlstate }`, `ConnectionLost` (the next wake-up runs the body again) or `RefusedByEngine { code }`.
-- A returned error, a panic or the timeout rolls the writes back. After a failed statement, return an error, never `Ok`: nothing of the transaction can commit. A deadlock and a serialization failure (SQLSTATE class 40) need no retry policy: they use no attempt, and the next wake-up runs the body again, whatever the body returned.
+- A returned error, a panic or the timeout rolls the writes back. After a failed statement, return an error, never `Ok`: nothing of the transaction can commit. A deadlock, a serialization failure (SQLSTATE class 40) and a lost connection need no retry policy: they use no attempt, and the next wake-up runs the body again, whatever the body returned.
 - The step runs at READ COMMITTED, and the body cannot raise the level (PostgreSQL refuses it with `25001`). When a write depends on rows that the body read, lock them with `SELECT ... FOR UPDATE`. For rows that do not exist yet, use a unique constraint or `pg_advisory_xact_lock`.
 - The body can run again after a lost connection, so it does nothing but SQL and the calls of `tx.now()` and `tx.after_commit()`. A send or a start of `tx.now()` exists if and only if the step commits.
 
@@ -411,6 +413,7 @@ Declare a `Patch::new("name")` constant and list it with `.patch(PATCH)` for a s
 A replay that finds a different step than the record quarantines the run (see `monitoring.md`). A run input or a recorded value that does not decode into the type of this build quarantines it with `RECORD_UNREADABLE`.
 `app.ops().replay_test(max_runs)` finds such runs before a deploy, and `app.ops().check_live()` reports a changed output type of a task, a step or a workflow version (`STORED_OUTCOME_TYPE_CHANGED`).
 `app.move_to_version(&run, version, reason)` moves an open durable-function run to another version. A graph run has no version move. The next wake-up replays on that version. A quarantined run has no wake-up until you unblock it, so move it first and then unblock it.
+A move to a version that no worker registered gives a `DeployError` with `WORKFLOW_VERSION_NOT_REGISTERED`, also from `ctx.move_to_version`. A later call works after a worker registered it.
 
 ```rust
 use perennial::Patch;
@@ -544,7 +547,7 @@ pub async fn start_and_approve(app: &Client) -> Result<i64, String> {
 }
 ```
 
-- `app.start(call)`, `start_keyed(call, key)`, `start_batch(calls)`, `start_batch_keyed(items)`: the same outcomes as `send`
+- `app.start(call)`, `start_keyed(call, key)`, `start_batch(calls)`, `start_batch_keyed(items)`: the same outcomes as `send`. `.deadline(length)` of a start and of a child call takes a `Duration`; with no call, the run has the deadline of its version. Only a definition can say `RunDeadline::NoDeadline`
   (`Started`, `NotStarted`, `MaybeStarted`; a keyed start also `AlreadyStarted` and `KeyConflict`, and `MaybeKeyedStarted` for a lost reply; `start_batch_keyed` gives `KeyedBatchStarted`). A lost reply of a batch start gives `MaybeBatchStarted`, repaired only with `app.repeat(maybe)`; with keys `MaybeKeyedBatchStarted`, repaired by the same call again or by `app.repeat(maybe)`. Options are builder calls on the call: `.deadline(..)`, `.delay(..)`, `.priority(n)`, `.retention(..)`. `.retention(..)` must be one that a registered definition uses. Another one gives `NotStarted` with the deploy error `RETENTION_CLASS_NOT_REGISTERED`.
 - `app.wait(&run, max_wait)` gives `Ok(WaitAnswer::Completed(value))`, `Ok(WaitAnswer::StillOpen(..))`, `Err(WaitError::Failed(error))`, `Err(WaitError::NotCompleted(..))` or `Err(WaitError::NotRead(..))`.
   A graph run adds `EndJoinNotMet` to the `NotCompleted` reasons.

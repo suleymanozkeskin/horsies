@@ -10,6 +10,7 @@ import json
 import sys
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import timedelta
+from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal, assert_never, cast
 
 import perennial._core as _core
@@ -214,17 +215,16 @@ def _queue_declarations(definitions: Definitions) -> list[BridgeDict]:
     from perennial._definitions import Task
 
     queues: list[Queue] = [t._execution.queue for t in definitions._tasks if isinstance(t, Task)]
-    for wf in definitions._workflows:
-        # SAFETY: `AnyWorkflow` has one subclass, `_WorkflowBase`, whose subclasses are `DurableFunction` and `Graph`; `WorkflowDefinition` is that union.
-        queues.append(cast('WorkflowDefinition', wf)._execution.queue)
+    # SAFETY: `AnyWorkflow` has one subclass, `_WorkflowBase`, whose subclasses are `DurableFunction` and `Graph`; `WorkflowDefinition` is that union.
+    queues.extend(cast('WorkflowDefinition', wf)._execution.queue for wf in definitions._workflows)
     distinct: list[BridgeDict] = []
-    seen: list[BridgeDict] = []
+    # The facts of `_queue_declaration` but the site: two queues with equal facts are one declaration.
+    seen: set[tuple[str, int, int | None]] = set()
     for queue in queues:
-        declaration = _queue_declaration(queue)
-        key = {k: v for k, v in declaration.items() if k != 'site'}
+        key = (queue.name, queue._priority, queue._cap._limit)
         if key not in seen:
-            seen.append(key)
-            distinct.append(declaration)
+            seen.add(key)
+            distinct.append(_queue_declaration(queue))
     return distinct
 
 
@@ -322,6 +322,8 @@ def compile_app_definitions(
                 error_codes.append(code)
                 error_code_sites.append(_class_site_of(cls))
 
+    seen_run_limits: set[tuple[tuple[str, object], ...]] = set()
+
     def _add_run_limit(rl: RunLimit | KeyedRunLimit | None) -> None:
         """Lists the run limit declaration of `rl` once: two identical declarations are one entry; two declarations of
         one name with other settings (or another scope) are two entries, and the core reports the name
@@ -343,9 +345,9 @@ def compile_app_definitions(
             'scope': scope,
             'site': _site_of(base),
         }
-        if {k: v for k, v in declaration.items() if k != 'site'} not in [
-            {k: v for k, v in existing.items() if k != 'site'} for existing in run_limits
-        ]:
+        key = tuple((k, v) for k, v in declaration.items() if k != 'site')
+        if key not in seen_run_limits:
+            seen_run_limits.add(key)
             run_limits.append(declaration)
 
     for t in definitions._tasks:
@@ -522,8 +524,11 @@ class _WorkflowDeclaration:
 
         A version of another form is not merged into the form: the core reports `WORKFLOW_FORM_MISMATCH`. The client
         reports none of these codes itself. Effects: it changes this declaration only."""
+        seen_signal_facts = {tuple(sorted(existing.facts().items())) for existing in self.signals}
         for signal in signals:
-            if all(signal.facts() != existing.facts() for existing in self.signals):
+            facts = tuple(sorted(signal.facts().items()))
+            if facts not in seen_signal_facts:
+                seen_signal_facts.add(facts)
                 self.signals.append(signal)
         for index, entry in enumerate(published):
             value_name = entry[0]
@@ -627,27 +632,30 @@ def wrap_task_body(
         async def _async_runner(core_attempt: _core.CoreAttempt, raw_input: bytes) -> BridgeDict:
             nonlocal in_plan, ok_plan
             ledger, token = begin_ledger()
+            step = _RunnerStep.BEFORE_BODY
             try:
                 if in_plan is None:
                     in_plan = plan_of(in_tp)
                 decoded_in = await in_turns(decode_plan_bytes_in_pieces(in_plan, raw_input), None)
                 if isinstance(decoded_in, Err):
                     return _stored_input_unreadable_end(decoded_in.error)
+                step = _RunnerStep.BODY
                 try:
                     res = await fn(AsyncAttempt(core_attempt), decoded_in.value)
                 finally:
                     # Before the coroutine ends: a wait that the body left open is then no work that the attempt waits for.
                     core_attempt.end_stop_waits()
+                step = _RunnerStep.AFTER_BODY
                 if _was_stopped_first(core_attempt, res):
                     return {'kind': 'STOP_REQUESTED'}
                 if ok_plan is None:
                     ok_plan = plan_of(ok_tp)
+                step = _RunnerStep.ENCODE
                 return await in_later_turns(
                     _task_end_in_pieces(res, ledger, ok_tp, WalkWork(limit=text_limit), ok_plan), core_attempt
                 )
             except (Exception, KeyboardInterrupt, SystemExit) as exc:
-                log_raised(task_body(core_attempt), exc)
-                return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
+                return _raised_end(step, task_body(core_attempt), exc)
             finally:
                 end_ledger(token)
 
@@ -656,6 +664,7 @@ def wrap_task_body(
     def _sync_runner(core_attempt: _core.CoreAttempt, raw_input: bytes) -> BridgeDict:
         nonlocal in_plan, ok_plan
         ledger, token = begin_ledger()
+        step = _RunnerStep.BEFORE_BODY
         try:
             if in_plan is None:
                 in_plan = plan_of(in_tp)
@@ -663,17 +672,19 @@ def wrap_task_body(
             if not ok_in:
                 # SAFETY: `TypePlan.decode_bytes` returns `(False, DecodeFailure)` on refusal.
                 return _stored_input_unreadable_end(cast('DecodeFailure', val_in))
+            step = _RunnerStep.BODY
             res = fn(Attempt(core_attempt), val_in)
+            step = _RunnerStep.AFTER_BODY
             if _was_stopped_first(core_attempt, res):
                 return {'kind': 'STOP_REQUESTED'}
             if ok_plan is None:
                 ok_plan = plan_of(ok_tp)
+            step = _RunnerStep.ENCODE
             return at_once(
                 _task_end_in_pieces(res, ledger, ok_tp, WalkWork(limit=text_limit), ok_plan), core_attempt
             )
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
-            log_raised(task_body(core_attempt), exc)
-            return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
+            return _raised_end(step, task_body(core_attempt), exc)
         finally:
             end_ledger(token)
 
@@ -701,6 +712,7 @@ def wrap_database_step_body(
         async def _async_runner(core_tx: _core.CoreStepTx, raw_input: bytes) -> BridgeDict:
             nonlocal in_plan, ok_plan
             ledger, token = begin_ledger()
+            step = _RunnerStep.BEFORE_BODY
             try:
                 if in_plan is None:
                     in_plan = plan_of(in_tp)
@@ -709,19 +721,21 @@ def wrap_database_step_body(
                     return _stored_input_unreadable_end(decoded_in.error)
                 work = StepWork(core_tx)
                 tx = AsyncCallerTransaction._for_database_step(AsyncStepConnection(work), work)
+                step = _RunnerStep.BODY
                 try:
                     res = await fn(tx, decoded_in.value)
                 finally:
                     await work.end()
+                step = _RunnerStep.AFTER_BODY
                 if ok_plan is None:
                     ok_plan = plan_of(ok_tp)
+                step = _RunnerStep.ENCODE
                 # The transaction of the step is open: this work waits for no other body.
                 return await in_turns(
                     _task_end_in_pieces(res, ledger, ok_tp, WalkWork(limit=text_limit), ok_plan), None
                 )
             except (Exception, KeyboardInterrupt, SystemExit) as exc:
-                log_raised(AppCode(f'the body of the database step task {task.name!r}'), exc)
-                return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
+                return _raised_end(step, AppCode(f'the body of the database step task {task.name!r}'), exc)
             finally:
                 end_ledger(token)
 
@@ -730,6 +744,7 @@ def wrap_database_step_body(
     def _sync_runner(core_tx: _core.CoreStepTx, raw_input: bytes) -> BridgeDict:
         nonlocal in_plan, ok_plan
         ledger, token = begin_ledger()
+        step = _RunnerStep.BEFORE_BODY
         try:
             if in_plan is None:
                 in_plan = plan_of(in_tp)
@@ -738,17 +753,45 @@ def wrap_database_step_body(
                 # SAFETY: `TypePlan.decode_bytes` returns `(False, DecodeFailure)` on refusal.
                 return _stored_input_unreadable_end(cast('DecodeFailure', val_in))
             tx = CallerTransaction._for_database_step(StepConnection(core_tx), core_tx)
+            step = _RunnerStep.BODY
             res = fn(tx, val_in)
+            step = _RunnerStep.AFTER_BODY
             if ok_plan is None:
                 ok_plan = plan_of(ok_tp)
+            step = _RunnerStep.ENCODE
             return at_once(_task_end_in_pieces(res, ledger, ok_tp, WalkWork(limit=text_limit), ok_plan), None)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
-            log_raised(AppCode(f'the body of the database step task {task.name!r}'), exc)
-            return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
+            return _raised_end(step, AppCode(f'the body of the database step task {task.name!r}'), exc)
         finally:
             end_ledger(token)
 
     return _sync_runner, True
+
+
+class _RunnerStep(Enum):
+    """The part of the wrapper of a body that runs. A raise ends the attempt by the part that raised (`_raised_end`)."""
+
+    BEFORE_BODY = 'the wrapper before the body'
+    BODY = 'the body'
+    AFTER_BODY = 'the wrapper after the body returned'
+    ENCODE = 'the encode of the returned value'
+
+
+def _raised_end(step: _RunnerStep, code: AppCode, exc: BaseException) -> BridgeDict:
+    """The end of a body whose wrapper met `exc` in `step`: the raise of the body ends it unhandled; a raise in the encode
+    of the returned value, which runs code of the app, ends it `RESULT_ENCODE_RAISED`; a raise in the wrapper itself is a
+    defect of the client. Effects: one ERROR log record that names `code`."""
+    log_raised(code, exc)
+    text = exception_end_text(exc)
+    match step:
+        case _RunnerStep.BODY:
+            return {'kind': 'UNHANDLED', 'message': text}
+        case _RunnerStep.ENCODE:
+            return {'kind': 'ENCODE_RAISED', 'message': f'{step.value} raised {text}'}
+        case _RunnerStep.BEFORE_BODY | _RunnerStep.AFTER_BODY:
+            return {'kind': 'CLIENT_DEFECT', 'message': f'{step.value} raised {text}'}
+        case _:
+            assert_never(step)
 
 
 def _built_in_failure_end(code: BuiltInCode, message: str) -> BridgeDict:
@@ -907,7 +950,11 @@ def _wrap_graph_builder(wf: Graph[Any, Any]) -> Callable[[str, int, bytes, Bridg
                 'declared_type': type_text(wf._input_type),
                 'cause': failure.message,
             }
-        state = GraphBuildState(origin=decode_origin_dict(origin), root_origin=decode_origin_dict(root_origin))
+        state = GraphBuildState(
+            origin=decode_origin_dict(origin),
+            root_origin=decode_origin_dict(root_origin),
+            collect_sites=False,
+        )
         try:
             end_obj = wf._builder(GraphBuilder(state), val_in)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
@@ -959,6 +1006,7 @@ def compile_app_code(
     worker: Worker | None = None,
     value_codec: ValueCodec | None = None,
     event_loop: asyncio.AbstractEventLoop | None = None,
+    body_scans: list[DurableBodyScan] | None = None,
 ) -> BridgeDict:
     """Compile Python task/db-step/workflow bodies, value checks, hooks, and codec for `parse_app_code`.
 
@@ -999,6 +1047,9 @@ def compile_app_code(
             value_types.append({'kind': 'TASK_INPUT', 'name': db_impl.name, 'check': _make_value_checker(db_impl._input_type)})
             value_types.append({'kind': 'TASK_OUTCOME', 'name': db_impl.name, 'check': _make_value_checker(db_impl._ok_type)})
 
+    scans_by_key: dict[tuple[str, int], DurableBodyScan] = (
+        {(scan['workflow_name'], scan['version']): scan for scan in body_scans} if body_scans is not None else {}
+    )
     seen_wf_keys: set[tuple[str, int]] = set()
     for wf in definitions._workflows:
         wf_key = (wf.name, wf.version)
@@ -1025,7 +1076,9 @@ def compile_app_code(
                     'body': wrap_body(df_impl, value_codec=value_codec),
                 }
             )
-            scan, _scan_problems = scan_durable_body(df_impl)
+            scan = scans_by_key.get(wf_key)
+            if scan is None:
+                scan, _scan_problems = scan_durable_body(df_impl)
             step_candidates: list[tuple[str, str]] = [(item['kind'], item['name']) for item in scan['step_calls']]
             step_candidates.extend(('TASK', name) for name in scan['inline_step_tasks'])
             step_candidates.extend(
@@ -1079,7 +1132,6 @@ def compile_app_code(
             child_start.append({'name': 'child_process_start', 'is_blocking': True, 'hook': _sync_hook})
 
     return {
-        'event_loop': event_loop,
         'tasks': tasks_map,
         'database_steps': db_steps_map,
         'workflows': {'durable': durable_list, 'graphs': graph_list},
@@ -1365,9 +1417,7 @@ def _add_scanned_graph_targets(
     (`DEFINITION_REFERENCED_NOT_LISTED`). A target of a checked graph is not added here: `_merge_listed_targets` added a
     listed one, and the core refuses an unlisted one at its node (`NODE_DEFINITION_NOT_IN_DEFINITIONS`)."""
     known = {(item['kind'], item['name']) for item in step_definitions} | set(in_checked_graphs)
-    for kind, name in dict.fromkeys(named):
-        if (kind, name) not in known:
-            step_definitions.append({'kind': kind, 'name': name})
+    step_definitions.extend({'kind': kind, 'name': name} for kind, name in dict.fromkeys(named) if (kind, name) not in known)
 
 
 def _enrich_workflow_version_targets(app_defs: BridgeDict, definitions: Definitions, found: ClientCheckFindings) -> None:
@@ -1423,7 +1473,7 @@ def compile_check_inputs(definitions: Definitions) -> BridgeDict:
     app_defs = compile_app_definitions(definitions)
     found = run_client_checks(definitions)
     _enrich_workflow_version_targets(app_defs, definitions, found)
-    code = compile_app_code(definitions)
+    code = compile_app_code(definitions, body_scans=found.body_scans)
     return {
         'code': code,
         'definitions': app_defs,
@@ -1445,19 +1495,25 @@ def compile_client_inputs(
     value_codec: ValueCodec | None,
     refuse_sends_and_starts: bool,
     give_up_after: timedelta | None,
+    # SAFETY: the compiled client config of `ClientSettings.config`; `None` when the caller did not compile it.
+    compiled_config: Mapping[str, object] | None = None,
 ) -> BridgeDict:
     app_defs = compile_app_definitions(definitions)
     found = run_client_checks(definitions)
     _enrich_workflow_version_targets(app_defs, definitions, found)
-    code = compile_app_code(definitions, worker=worker, value_codec=value_codec)
-    config = compile_client_config(
-        database=database,
-        worker=worker,
-        scheduler=scheduler,
-        app_databases=app_databases,
-        telemetry=telemetry,
-        refuse_sends_and_starts=refuse_sends_and_starts,
-        give_up_after=give_up_after,
+    code = compile_app_code(definitions, worker=worker, value_codec=value_codec, body_scans=found.body_scans)
+    config = (
+        compiled_config
+        if compiled_config is not None
+        else compile_client_config(
+            database=database,
+            worker=worker,
+            scheduler=scheduler,
+            app_databases=app_databases,
+            telemetry=telemetry,
+            refuse_sends_and_starts=refuse_sends_and_starts,
+            give_up_after=give_up_after,
+        )
     )
     return {
         'config': config,
@@ -1474,7 +1530,7 @@ def compile_test_runtime_inputs(definitions: Definitions) -> BridgeDict:
     app_defs = compile_app_definitions(definitions)
     found = run_client_checks(definitions)
     _enrich_workflow_version_targets(app_defs, definitions, found)
-    code = compile_app_code(definitions)
+    code = compile_app_code(definitions, body_scans=found.body_scans)
     return {
         'code': code,
         'definitions': app_defs,

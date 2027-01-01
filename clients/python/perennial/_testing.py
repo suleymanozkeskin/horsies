@@ -199,8 +199,8 @@ class TestRuntime:
         """Drops the test schema of the runtime and closes its database connections. `async with runtime:` closes it
         at the end of the block.
 
-        Raises `PerennialDefect` when a fault that the test armed never happened, or when another armed fault replaced it
-        before it happened. A test that already failed keeps its own exception.
+        Raises `PerennialDefect` when a fault that the test armed never happened. An armed crash point that another armed
+        crash point replaced did not happen. A test that already failed keeps its own exception.
         """
         await self._end(failure=sys.exception())
 
@@ -228,7 +228,8 @@ class TestRuntime:
 
     def lose_next_reply(self, call: CallName) -> None:
         """Commits the next call of `call` and loses its reply. The library repeats it inside the call with the same run id,
-        so the caller sees the committed answer. `SERVE`, `PARSE` and `TEST_RUNTIME` have no reply to lose: naming one
+        so the caller sees the committed answer. Each arm stands for one call: armed twice, the next two calls of `call`
+        lose a reply. `SERVE`, `PARSE` and `TEST_RUNTIME` have no reply to lose: naming one
         is a test-setup defect."""
         self._core.lose_next_reply(call.value)
 

@@ -1388,7 +1388,7 @@ $perennial$;
 -- and the record of a begun wake-up gets the count of perennial_steps_recorded_since.
 -- p_next_due_at: when the next wake-up is due. NULL: now. A wake-up whose engine stopped (26, 28, 29, 30) names none: this
 -- function gives its delay, for each writer of such an end.
--- p_crash_limit: the count at which a blamed end (8, 9, 13, 14) quarantines the run. The ends 28, 29 and 30 count too, but they
+-- p_crash_limit: the count at which a blamed end (8, 9, 13, 14, 32) quarantines the run. The ends 28, 29 and 30 count too, but they
 -- quarantine nothing here: the engine writes that quarantine, with its cause, in place of the end that reaches the limit.
 CREATE FUNCTION perennial_release_wake_up(
     p_workflow_run_id uuid,
@@ -1586,14 +1586,14 @@ BEGIN
             IF NOT p_keep_crash_count THEN
                 v_new_crash_count := 0;
             END IF;
-        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30) THEN
+        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30, 32) THEN
             -- An ending runs none of the run's code. A wake-up that began before the ending of its run ran that code, so
             -- its end does not count against the wake-ups of the ending.
             IF v_run.ending_started_at IS NULL OR v_began_at >= v_run.ending_started_at THEN
                 v_new_crash_count := v_run.wake_up_crash_count + 1;
             END IF;
             -- The culprit of 28, 29 and 30 is no child process, so the run keeps its route.
-            IF p_ended_how IN (8, 9, 13, 14) THEN
+            IF p_ended_how IN (8, 9, 13, 14, 32) THEN
                 v_new_placement := 2::smallint;
             END IF;
         ELSIF p_ended_how = 11 THEN
@@ -1603,7 +1603,7 @@ BEGIN
             END IF;
         END IF;
 
-        IF p_ended_how IN (8, 9, 13, 14)
+        IF p_ended_how IN (8, 9, 13, 14, 32)
            AND p_crash_limit IS NOT NULL
            AND v_new_crash_count >= p_crash_limit
            AND v_run.state IN (1, 2, 4) THEN

@@ -42,7 +42,7 @@ use perennial_core_model::refusal::{
 };
 use perennial_core_model::wire::forms::shared::INT8_MAXIMUM;
 use perennial_core_model::wire::read::{read_member, ReadFailure, ReadWire, Reader, ShapeCause};
-use perennial_core_model::wire::scalars::{Decimal, Items, Text, UserJson};
+use perennial_core_model::wire::scalars::{Decimal, Items, UserJson};
 use perennial_core_model::wire::shape::{Presence, WireField, WireShape, WireType, WireVariant};
 use perennial_core_model::wire::write::{WireOut, WriteWire};
 use perennial_core_model::{wire_answer_rw, wire_request, wire_union_rw};
@@ -421,14 +421,15 @@ impl WriteWire for LimitRunsAfter {
 
 impl ReadWire for LimitRunsAfter {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let text = Text::<TEXT_FORM_MAX_PAGE_CURSOR>::read(from)?.0;
-        LimitRunsCursor::parse(&text).map(Self).map_err(|refused| {
-            refused_as(
-                from,
-                (refused.invalid_call_code(), CallField::After),
-                refused,
-            )
-        })
+        LimitRunsCursor::parse(from.text()?)
+            .map(Self)
+            .map_err(|refused| {
+                refused_as(
+                    from,
+                    (refused.invalid_call_code(), CallField::After),
+                    refused,
+                )
+            })
     }
 }
 

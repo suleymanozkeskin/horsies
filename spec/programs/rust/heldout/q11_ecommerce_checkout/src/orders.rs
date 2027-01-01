@@ -1,9 +1,10 @@
 use std::time::Duration;
 
 use perennial::{
-    AnyHeldCall, CallerConnection, CallerStatementError, Client, DurableFunction, DurableRunRef,
-    EncodedWorkflowRunRef, HeldAnswer, HeldKeyedStart, KeyedStartOutcome, Once,
-    PublishedReadAnswer, Reason, RetryCondition, StartHeld, WorkflowRunId,
+    AnyHeldCall, CallerConnection, CallerStatementError, Client, DriverFailureCause,
+    DurableFunction, DurableRunRef, EncodedWorkflowRunRef, HeldAnswer, HeldKeyedStart,
+    KeyedStartOutcome, Once, PublishedReadAnswer, Reason, ReasonCode, RetryCondition, StartHeld,
+    WorkflowRunId,
 };
 
 use super::domain::{
@@ -29,7 +30,13 @@ fn to_ops_error(reason: &impl Reason) -> CheckoutOpsError {
 
 fn statement_error(err: CallerStatementError) -> CheckoutOpsError {
     CheckoutOpsError {
-        code: err.sqlstate,
+        code: match err.cause {
+            DriverFailureCause::RefusedByDatabase { sqlstate } => sqlstate.to_string(),
+            DriverFailureCause::ConnectionLost => {
+                ReasonCode::DatabaseConnectionLost.text().to_string()
+            }
+            DriverFailureCause::DriverFailed => ReasonCode::CallerDriverFailed.text().to_string(),
+        },
         retry_guidance: RetryCondition::AfterCallerTransactionRestart
             .text()
             .to_string(),

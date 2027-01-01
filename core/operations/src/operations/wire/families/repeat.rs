@@ -74,12 +74,13 @@ impl WireShape for LostCallArgument {
 
 impl ReadWire for LostCallArgument {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let bytes = RawBytes::<TEXT_FORM_MAX_OUTCOME_UNKNOWN>::read(from)?;
-        let text =
-            std::str::from_utf8(&bytes.0).map_err(|_| from.shape(ShapeCause::SlotNotUtf8))?;
-        let text = text.to_owned();
-        Repeat::of_text(&text)
-            .map(|repeat| Self { repeat, text })
+        let bytes = from.raw_slot()?;
+        let text = std::str::from_utf8(bytes).map_err(|_| from.shape(ShapeCause::SlotNotUtf8))?;
+        Repeat::of_text(text)
+            .map(|repeat| Self {
+                repeat,
+                text: text.to_owned(),
+            })
             .map_err(|error| match error {
                 LostCallUnreadable::TextForm(_) | LostCallUnreadable::RequestNotBuilt { .. } => {
                     tracing::error!(%error, "the lost call text of a repeat is not readable: {error}");

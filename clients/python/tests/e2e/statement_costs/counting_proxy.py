@@ -28,14 +28,16 @@ CANCEL_REQUEST: Final = 80877102
 GSS_REQUEST: Final = 80877104
 READ_BYTES: Final = 65_536
 """Engine tuning: the bytes of one read. Another value changes the number of reads and no count."""
-STATEMENT_TEXT_CHARS: Final = 150
-"""The characters of a statement that name it in a report. Another value changes the names and no count."""
 
 
 def statement_name(sql: str) -> str:
-    """The statement on one line, with the ids of partition leaves cut, so that all leaves of a table share one name."""
+    """The whole statement on one line, with the ids of partition leaves cut, so that all leaves of a table share one name.
+
+    The text is never cut at a length: a count finds its transactions by words that can stand anywhere in a statement, and a
+    statement grows at its start too (`WITH ... UPDATE`). The name changes no count: one message of the protocol is one
+    statement, whatever its text is."""
     flat = re.sub(r'\s+', ' ', sql).strip()
-    return re.sub(r'_c\d+_\d+', '_LEAF', flat)[:STATEMENT_TEXT_CHARS]
+    return re.sub(r'_c\d+_\d+', '_LEAF', flat)
 
 
 @dataclass(frozen=True)

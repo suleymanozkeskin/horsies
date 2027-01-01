@@ -15,7 +15,7 @@ from faults.tier2.harness.failover_forms import (
     decide_two_primaries_verdict,
 )
 
-WAITS = SignalsWaitedForTheStandby(latency_s=2.5, least_wait_s=2.0, shortest_call_s=2.6, last_answer_to_kill_s=0.3)
+WAITS = SignalsWaitedForTheStandby(latency_s=2.5, least_wait_s=2.0, shortest_call_s=2.6, first_answer_to_kill_s=0.3)
 SYNC = SignalFailoverObservation(
     synchronous=True, replication_as_wanted=True, runs=6, runs_waiting_before=6, signals_accepted=6, replication_cut=False,
     waits=WAITS, primary_killed=True, promoted=True, runs_completed_with_their_signal=6, runs_still_waiting=0,
@@ -44,7 +44,8 @@ TWO = TwoPrimariesObservation(
         # Nothing proves that the answers waited for the standby: the signals can have reached it by luck.
         (replace(SYNC, waits=None), Verdict.INCONCLUSIVE),
         (replace(SYNC, waits=replace(WAITS, shortest_call_s=0.02)), Verdict.INCONCLUSIVE),
-        (replace(SYNC, waits=replace(WAITS, last_answer_to_kill_s=2.5)), Verdict.INCONCLUSIVE),
+        # The first call answered so long before the kill that its commit can be on a standby that nobody waited for.
+        (replace(SYNC, waits=replace(WAITS, first_answer_to_kill_s=2.5)), Verdict.INCONCLUSIVE),
         (replace(CONTROL, replication_cut=False), Verdict.INCONCLUSIVE),
         (replace(SYNC, post_fault_error='x'), Verdict.INCONCLUSIVE),
         (replace(SYNC, setup_failed=True), Verdict.SETUP_FAILED),

@@ -79,10 +79,13 @@ fn an_expected_form_that_no_writer_gives_is_malformed() {
 
 #[test]
 fn a_text_over_its_byte_cap_is_refused_before_decode() {
+    let valid = encode_text_form(TextFormKind::OutcomeUnknown, &[]).expect("encodes");
     let text = format!(
-        "ou_{}",
-        "A".repeat(TextFormKind::OutcomeUnknown.max_bytes())
+        "{}{}",
+        &valid[..7],
+        "A".repeat(TextFormKind::OutcomeUnknown.max_bytes() - 6)
     );
+    assert!(text.len() > TextFormKind::OutcomeUnknown.max_bytes());
     assert!(matches!(
         OutcomeUnknownSignal::parse(&text),
         Err(TextFormError::TooLarge { .. })

@@ -72,6 +72,8 @@ async def test_program_2_keyed_send_lost_reply_is_repaired_by_the_same_call(db_u
         repaired = await rt.app.send_keyed(generate_report, request, key=key)
         assert isinstance(repaired, Sent), repaired
 
+        # An arm of its own: a first call that lost no reply leaves one, and the end of the runtime reports it.
+        rt.lose_next_reply(CallName.SEND)
         second = await rt.app.send_keyed(generate_report, request, key=key)
         assert isinstance(second, AlreadySent)
         assert second.run.id == repaired.run.id

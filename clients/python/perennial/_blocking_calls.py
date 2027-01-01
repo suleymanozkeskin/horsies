@@ -200,6 +200,7 @@ if TYPE_CHECKING:
         ValueCodec,
         WebAccess,
         Worker,
+        CloseOutcome,
         WorkerStopped,
     )
     from perennial._codes import *  # noqa: F403
@@ -226,12 +227,8 @@ if TYPE_CHECKING:
 
 def _has_running_loop() -> bool:
     """True when an event loop runs on this thread: a blocking call there would stall it."""
-    try:
-        asyncio.get_running_loop()
-    # kein-slop: ignore[no-swallowed-failure] -- RuntimeError is the answer of `get_running_loop` when no loop runs: the function returns that fact
-    except RuntimeError:
-        return False
-    return True
+    # SAFETY: CPython's `asyncio._get_running_loop()` returns `None` when no loop is running, though typeshed omits `None`.
+    return cast('object', asyncio._get_running_loop()) is not None
 
 
 from typing import LiteralString
@@ -266,8 +263,8 @@ class _ClientWire:
     ) -> tuple[bool, bytes, bytes]:
         return self.client.run_caller_wire_blocking(meta, values, runner, _has_running_loop())
 
-    def close_blocking(self) -> None:
-        self.client.close_blocking(_has_running_loop())
+    def close_blocking(self) -> tuple[str, int | None]:
+        return self.client.close_blocking(_has_running_loop())
 
     def serve_blocking(self, stop_signal: _core.CoreStopSignal) -> dict[str, object]:
         return self.client.serve_blocking(stop_signal, _has_running_loop())
@@ -310,11 +307,18 @@ def _queue_name_for_task(task: Task[Any, Any, Any], queue: Queue | None) -> str:
 
 
 def _queue_name_for_batch(task: Task[Any, Any, Any], items: Sequence[SendItem[Any] | KeyedSendItem[Any]]) -> str:
-    if not items:
-        return _queue_name_for_task(task, None)
-    # SAFETY: `_queue` holds the optional queue override of a send item.
-    names = {_queue_name_for_task(task, item._queue) for item in items}
-    return next(iter(names)) if len(names) == 1 else '(unknown)'
+    """The queue label of a batch send: the one queue that all items go to, or `(unknown)` for items of two queues.
+    One pass that stops at the second queue name; the queue of the task is read once for the batch."""
+    of_task = _queue_name_for_task(task, None)
+    first: str | None = None
+    for item in items:
+        # SAFETY: `_queue` holds the optional queue override of a send item.
+        name = of_task if item._queue is None else item._queue.name
+        if first is None:
+            first = name
+        elif name != first:
+            return '(unknown)'
+    return of_task if first is None else first
 
 
 def _run_send_sync(
@@ -848,6 +852,9 @@ class Perennial(NoWaitApp):
         database: Database,
         worker: Worker | None,
         value_codec: ValueCodec | None,
+        *,
+        _notice_handlers: list[tuple[str, Callable[[object], None]]] | None = None,
+        _segment_limits: list[tuple[str, int, int]] | None = None,
     ) -> None:
         wire = _ClientWire(core_client)
         super().__init__(wire)
@@ -856,11 +863,13 @@ class Perennial(NoWaitApp):
         self._database = database
         self._worker = worker
         self._value_codec = value_codec
-        self._notice_handlers: list[tuple[str, Callable[[object], None]]] = []
+        self._notice_handlers: list[tuple[str, Callable[[object], None]]] = (
+            [] if _notice_handlers is None else _notice_handlers
+        )
         self._schedules = Schedules(wire)
         self._queues = Queues(wire)
         self._tasks = Tasks(wire)
-        segment_limits = _workflow_segment_limits(definitions)
+        segment_limits = _workflow_segment_limits(definitions) if _segment_limits is None else _segment_limits
         self._limits = Limits(wire)
         self._feed = Feed(wire)
         self._ops = Ops(wire, worker, self._notice_handlers, segment_limits)
@@ -900,19 +909,20 @@ class Perennial(NoWaitApp):
         )
 
         telemetry = telemetry if telemetry is not None else _DEFAULT_TELEMETRY
+        settings = client_settings_of(
+            database=database,
+            worker=worker,
+            scheduler=scheduler,
+            app_databases=app_databases,
+            telemetry=telemetry,
+            refuse_sends_and_starts=refuse_sends_and_starts,
+            give_up_after=give_up_after,
+        )
         refusal = client_refusal(
             definitions,
             CallName.CREATE,
             give_up_after=give_up_after,
-            settings=client_settings_of(
-                database=database,
-                worker=worker,
-                scheduler=scheduler,
-                app_databases=app_databases,
-                telemetry=telemetry,
-                refuse_sends_and_starts=refuse_sends_and_starts,
-                give_up_after=give_up_after,
-            ),
+            settings=settings,
         )
         if refusal is not None:
             return _Err(refusal)
@@ -926,6 +936,7 @@ class Perennial(NoWaitApp):
             value_codec=value_codec,
             refuse_sends_and_starts=refuse_sends_and_starts,
             give_up_after=give_up_after,
+            compiled_config=settings.config,
         )
         core_client, err_dict = _core.CoreClient.create(inputs)
         if core_client is None:
@@ -939,7 +950,7 @@ class Perennial(NoWaitApp):
 
     def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None) -> None:
         _ = (kind, error, trace)
-        self._core.close_blocking()
+        _ = self.close()
 
     def with_give_up_after(self, give_up_after: timedelta) -> Perennial:
         """The same app with another `give_up_after`: how long its calls repeat a lost or failed database call (zero is one
@@ -954,18 +965,23 @@ class Perennial(NoWaitApp):
                 18446744073709551615 microseconds. A `timedelta` holds no part below a microsecond."""
         from perennial._give_up import give_up_micros
 
-        app = Perennial(
-            self._core.client.with_give_up_after(give_up_micros(give_up_after)), self._definitions, self._database, self._worker, self._value_codec,
+        return Perennial(
+            self._core.client.with_give_up_after(give_up_micros(give_up_after)),
+            self._definitions,
+            self._database,
+            self._worker,
+            self._value_codec,
+            _notice_handlers=self._notice_handlers,
+            _segment_limits=self._ops._segment_limits,
         )
-        app._notice_handlers = self._notice_handlers
-        app._ops = Ops(app._core, self._worker, self._notice_handlers, _workflow_segment_limits(self._definitions))
-        return app
 
-    def close(self) -> None:
+    def close(self) -> CloseOutcome:
         """Closes the connections of the app. It waits up to 5 seconds for the calls in flight that write. A call made
                 after it is a defect, and a call that is still in flight then can be one. A worker of the app that still drains
-                has connections of its own: the calls of its running attempts go on."""
-        self._core.close_blocking()
+                has connections of its own: the calls of its running attempts go on. A write that did not end within the 5 seconds has an unknown outcome: the answer counts it."""
+        from perennial._app import decode_close_outcome
+
+        return decode_close_outcome(self._core.close_blocking())
 
     @property
     def schedules(self) -> Schedules:

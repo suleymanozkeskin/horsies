@@ -1,10 +1,15 @@
 //! The caller-transaction forms of the task sends: `SendTaskInCaller` (v9
 //! `transaction.send`, `send_keyed`) and `SendTaskBatchInCaller` (`send_batch`).
 //!
-//! Each runs the own-pool prelude first (the route priorities of the items),
-//! then its statements on the caller's transaction. A failure of the prelude
+//! A send of one task with no key is first tried as one call of a function of the
+//! schema on the caller's transaction
+//! ([`send_in_caller_by_one_call`]): one round trip, and nothing on the own pool. The function
+//! writes the ids that a read of the registry gave, so a send whose maker read none skips it.
+//! When that writes nothing, the send goes on as every other one: the own-pool
+//! prelude (the options that the registry gives now, and the route priorities of the
+//! items), then its statements on the caller's transaction. A failure of the prelude
 //! is `TransientError`, `DeployError` or `InvalidCall`: the caller's
-//! transaction is untouched. A failure of a statement on the caller's
+//! transaction holds nothing of the send. A failure of a statement on the caller's
 //! transaction is `CallerTransactionFailed`.
 
 #![deny(
@@ -28,8 +33,9 @@ use crate::operations::{
 };
 use perennial_core_db::db::{Transaction, WorkDeadline};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_model::core::operation_form::sealed;
-use perennial_core_model::refusal::{RefusalCode, RunId, SubjectTarget};
+use perennial_core_model::refusal::{Failure, RefusalCode, RunId, SubjectTarget};
 use perennial_core_store::broker::connected::Connected;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::{
@@ -37,11 +43,13 @@ use perennial_core_store::broker::enqueue_task::{
 };
 use perennial_core_store::broker::outbox::call_names::OutboxRow;
 use perennial_core_store::broker::outbox::task_caller::{
-    send_batch_in_caller_with_origin, send_in_caller_with_origin,
+    commit_of_one_call, send_batch_in_caller_with_origin, send_in_caller_by_one_call,
+    send_in_caller_with_origin, FunctionSend, KnownOfRegistry, SentRun,
 };
 use perennial_core_store::broker::outbox::{
     CallerBatchOutcome, CallerSendOutcome, DeferredCallRecord, HeldCallOrigin,
 };
+use perennial_core_store::history::enqueue::PreparedTaskSend;
 use perennial_core_store::history::rerun::caller::OwedAtCommit;
 use perennial_core_store::history::rerun::{CallerCommit, CallerTransaction};
 
@@ -143,6 +151,84 @@ impl SendTaskInCaller {
         }
     }
 
+    /// Writes `send` on the Perennial database in the transaction of `run`: inline for a
+    /// send with no key, else held.
+    async fn write<T: CallerTransaction>(
+        &self,
+        send: &SendTask,
+        on: &Connected,
+        run: &mut CallerRun<'_, T>,
+    ) -> Result<CallerCommit<CallerSendAnswer>, Failure> {
+        let prelude = prelude_site(CallName::Send);
+        if send.prepared().once.is_some() {
+            return self.write_by_statements(send.prepared(), run).await;
+        }
+        let pools = on.open_pools().map_err(|error| error.failure(&prelude))?;
+        let class = send.prepared().retention_class_id;
+        let has_id_ranges = pools
+            .main()
+            .retention_class_cache()
+            .class_has_ranges(RetentionFamily::Task, class);
+        if let Some(sent) = self.write_by_one_call(send, has_id_ranges, run).await? {
+            return Ok(sent);
+        }
+        let item = send.prepared_now(on, &prelude).await?;
+        ensure_route_priorities_for_items(
+            pools.main(),
+            on.statement_log(),
+            std::slice::from_ref(&*item),
+        )
+        .await
+        .map_err(|error| error.failure(&prelude))?;
+        self.write_by_statements(&item, run).await
+    }
+
+    /// Writes `send`, which has no key, by one call of the function of the schema.
+    /// `has_id_ranges` says whether its retention class has id ranges, when the sender knows it.
+    /// `None`: nothing is written, and the statements answer the send.
+    async fn write_by_one_call<T: CallerTransaction>(
+        &self,
+        send: &SendTask,
+        has_id_ranges: Option<bool>,
+        run: &mut CallerRun<'_, T>,
+    ) -> Result<Option<CallerCommit<CallerSendAnswer>>, Failure> {
+        let Some(read) = send.read_of_the_registry() else {
+            return Ok(None);
+        };
+        let (item, known) = (
+            send.prepared(),
+            KnownOfRegistry {
+                has_id_ranges,
+                read,
+            },
+        );
+        match send_in_caller_by_one_call(run, item, known, self.origin)
+            .await
+            .map_err(|error| error.failure(&caller_site(CallName::Send)))?
+        {
+            FunctionSend::Sent(sent) => Ok(Some(self.answer_of(item, sent))),
+            FunctionSend::NotWritten => Ok(None),
+        }
+    }
+
+    /// The answer of `item`, which one call of the function wrote as `sent`. Pure.
+    fn answer_of(&self, item: &PreparedTaskSend, sent: SentRun) -> CallerCommit<CallerSendAnswer> {
+        commit_of_one_call(self.app_database.clone(), item, sent).map(CallerSendAnswer::Engine)
+    }
+
+    /// Writes `item` with the statements of a send in the caller's transaction.
+    async fn write_by_statements<T: CallerTransaction>(
+        &self,
+        item: &PreparedTaskSend,
+        run: &mut CallerRun<'_, T>,
+    ) -> Result<CallerCommit<CallerSendAnswer>, Failure> {
+        let database = self.app_database.clone();
+        send_in_caller_with_origin(run, database, item, SendMode::Fresh, self.origin)
+            .await
+            .map(|commit| commit.map(CallerSendAnswer::Engine))
+            .map_err(|error| error.failure(&caller_site(CallName::Send)))
+    }
+
     /// Runs this send on an open database-step transaction with no extra pool
     /// checkout.
     pub(crate) async fn apply_in_tx(
@@ -154,6 +240,12 @@ impl SendTaskInCaller {
         let site = caller_site(CallName::Send);
         let item = self.send().prepared();
         if item.once.is_none() {
+            let mut own =
+                perennial_core_store::history::rerun::caller::OwnTransaction::new(tx, deadline);
+            let mut run = CallerRun::new(&mut own);
+            if let Some(sent) = self.write_by_one_call(self.send(), None, &mut run).await? {
+                return Ok(sent);
+            }
             let _ = ensure_route_priorities_in_tx(tx, log, std::slice::from_ref(item), deadline)
                 .await
                 .map_err(|error| error.failure(&site))?;
@@ -203,33 +295,10 @@ impl CallerOperation for SendTaskInCaller {
         caller: &'a mut T,
     ) -> OperationFuture<'a, CallerCommit<CallerSendAnswer>> {
         Box::pin(async move {
-            let prelude = prelude_site(CallName::Send);
             let site = caller_site(CallName::Send);
             let mut run = CallerRun::of_client(caller, on);
             match &self.source {
-                SendSource::Prepared(send) => {
-                    let item = send.prepared();
-                    if item.once.is_none() {
-                        let pools = on.open_pools().map_err(|error| error.failure(&prelude))?;
-                        ensure_route_priorities_for_items(
-                            pools.main(),
-                            on.statement_log(),
-                            std::slice::from_ref(item),
-                        )
-                        .await
-                        .map_err(|error| error.failure(&prelude))?;
-                    }
-                    send_in_caller_with_origin(
-                        &mut run,
-                        self.app_database.clone(),
-                        item,
-                        SendMode::Fresh,
-                        self.origin,
-                    )
-                    .await
-                    .map(|commit| commit.map(CallerSendAnswer::Engine))
-                    .map_err(|error| error.failure(&site))
-                }
+                SendSource::Prepared(send) => self.write(send, on, &mut run).await,
                 SendSource::Outbox(row) => (**row)
                     .clone()
                     .write(&mut run)

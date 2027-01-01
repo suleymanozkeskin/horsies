@@ -406,7 +406,7 @@ impl ServeKind {
 struct SleepsAsync;
 
 impl AsyncTaskFn for SleepsAsync {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             tokio::time::sleep(BODY_SLEEP).await;
             returns_one()
@@ -418,7 +418,7 @@ impl AsyncTaskFn for SleepsAsync {
 struct SleepsBlocking;
 
 impl BlockingTaskFn for SleepsBlocking {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         std::thread::sleep(BODY_SLEEP);
         returns_one()
     }
@@ -535,8 +535,7 @@ fn child_host_probe(fast_return: bool) {
         .expect("the socket descriptor is set")
         .parse()
         .expect("a descriptor number");
-    // SAFETY: getppid takes no argument.
-    let parent_pid = u32::try_from(unsafe { libc::getppid() }).expect("a parent pid");
+    let parent_pid = std::os::unix::process::parent_id();
     let mut registry = TaskRegistry::new();
     let task = if fast_return {
         async_task(ReturnsAsync)
@@ -565,11 +564,14 @@ fn child_host_probe(fast_return: bool) {
         worker_pid: ProcessId::new(parent_pid).expect("a parent pid in bounds"),
     };
     let end = match std::env::var(PROBE_HOST_STACK_ENV) {
-        Err(_) => run_child_host(app, args),
+        // SAFETY: the test passed the socket of `PROBE_SOCKET_FD_ENV` to this
+        // probe process, and nothing else in the probe owns it.
+        Err(_) => unsafe { run_child_host(app, args) },
         Ok(bytes) => std::thread::Builder::new()
             .name("perennial-child-host".to_owned())
             .stack_size(bytes.parse().expect("a stack size in bytes"))
-            .spawn(move || run_child_host(app, args))
+            // SAFETY: as in the arm above; only this thread runs the host.
+            .spawn(move || unsafe { run_child_host(app, args) })
             .expect("the host thread starts")
             .join()
             .expect("the child host ends without a panic"),
@@ -750,11 +752,10 @@ fn fill_stderr_pipe() {
     set_nonblocking(libc::STDERR_FILENO, true);
     let mut refused = false;
     for _ in 0..STDERR_FILL_MAX_CHUNKS {
-        // SAFETY: `chunk` is valid for `chunk.len()` bytes for the call.
-        let written =
-            unsafe { libc::write(libc::STDERR_FILENO, chunk.as_ptr().cast(), chunk.len()) };
-        if written == -1 {
-            match std::io::Error::last_os_error().kind() {
+        // `Stderr` is not buffered: each call is one write of the descriptor.
+        let written = std::io::Write::write(&mut std::io::stderr(), &chunk);
+        if let Err(error) = written {
+            match error.kind() {
                 std::io::ErrorKind::WouldBlock => {
                     refused = true;
                     break;
@@ -1298,7 +1299,7 @@ fn a_plain_task_child_executes_begun_attempt_with_zero_database_connection() {
 struct ReturnsAsync;
 
 impl AsyncTaskFn for ReturnsAsync {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move { returns_one() })
     }
 }
@@ -1307,7 +1308,7 @@ impl AsyncTaskFn for ReturnsAsync {
 struct ReturnsBlocking;
 
 impl BlockingTaskFn for ReturnsBlocking {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         returns_one()
     }
 }

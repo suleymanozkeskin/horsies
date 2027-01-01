@@ -100,7 +100,7 @@ impl StepBodies {
 }
 
 impl AsyncTaskFn for StepBodies {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         let _before = self.runs.fetch_add(1, Ordering::SeqCst);
         let result = match self.end {
             AttemptEnd::Succeeds => RawTaskResult::Ok(ResultBlocks::from_vec(b"1".to_vec())),

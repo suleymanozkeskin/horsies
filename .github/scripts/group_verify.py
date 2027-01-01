@@ -2153,6 +2153,8 @@ PATH_RULES: tuple[PathRule, ...] = (
     # The pictures of the README.
     PathRule('docs/', ('docs-website',)),
     PathRule('LICENSE', ('docs-website',)),
+    # The licences that the notices accept: static-checks builds the crates that they name.
+    PathRule('licences/', ('static-checks',)),
     PathRule('.gitignore', ('docs-website',)),
 )
 

@@ -22,7 +22,9 @@
 
 use super::*;
 use perennial_core_model::core::defaults::END_BATCH_MAXIMUM;
-use perennial_core_store::broker::terminalization::EndTaskRunItemOutcome;
+use perennial_core_store::broker::terminalization::{
+    lock_entries_of_several_ends, EndTaskRunItemOutcome,
+};
 use perennial_core_store::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
 use perennial_core_store::workflow_engine::stop_notices::{request_stops_in, StopRequestTime};
 
@@ -227,6 +229,20 @@ impl TaskStop<'_> {
             .chain(hook_keys.iter().copied())
             .collect();
         lock_limit_key_pairs_in(tx, self.log, &keys, self.deadline).await?;
+        let to_ask = match self.begun_attempts {
+            BegunAttempts::AskedToStop => begun,
+            BegunAttempts::GoOn => Vec::new(),
+        };
+        if !not_begun.is_empty() && !to_ask.is_empty() {
+            // The ends lock the names of tasks, and a registration locks entries that run
+            // before names. So the entries of the ends and of the requests come first.
+            let entries: Vec<Uuid> = not_begun
+                .iter()
+                .map(|found| found.step.task_run_id)
+                .chain(to_ask.iter().copied())
+                .collect();
+            lock_entries_of_several_ends(tx, self.log, &entries, self.deadline).await?;
+        }
         let mut stopped = match self.cancel_in(tx, &not_begun).await? {
             LeafAnswer::Answered(stopped) => stopped,
             LeafAnswer::LeafGone => return Ok(LeafAnswer::LeafGone),
@@ -234,12 +250,9 @@ impl TaskStop<'_> {
         if slice_rest == StopRest::Steps {
             stopped.rest = StopRest::Steps;
         }
-        match self.begun_attempts {
-            BegunAttempts::AskedToStop if !begun.is_empty() => {
-                self.ask_to_stop_in(tx, &begun).await?;
-                stopped.owes_notices = true;
-            }
-            BegunAttempts::AskedToStop | BegunAttempts::GoOn => {}
+        if !to_ask.is_empty() {
+            self.ask_to_stop_in(tx, &to_ask).await?;
+            stopped.owes_notices = true;
         }
         Ok(LeafAnswer::Answered(stopped))
     }

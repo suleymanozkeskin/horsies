@@ -338,7 +338,7 @@ def test_a_reused_command_id_is_a_defect_because_the_client_makes_each_id() -> N
             id='QuarantineNotCurrent_current',
         ),
         pytest.param(
-            {'class': 'FeedGap', 'code': 'FEED_GAP', 'retry': 'NEVER', 'subject': {'call': 'READ_FEED', 'target': None}, 'detail': 'gap', 'lowest_position': {'text': perennial.FeedPosition('EVENT', 1, 5).to_text()}},
+            {'class': 'FeedGap', 'code': 'FEED_GAP', 'retry': 'AFTER_CALL_CHANGE', 'subject': {'call': 'READ_FEED', 'target': None}, 'detail': 'gap', 'lowest_position': {'text': perennial.FeedPosition('EVENT', 1, 5).to_text()}},
             FeedGap,
             id='FeedGap',
         ),

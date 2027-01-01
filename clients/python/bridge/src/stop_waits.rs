@@ -48,22 +48,32 @@ impl StopWaits {
     /// body can wait many times. A wait that ends during this call stays in the
     /// list until the next one.
     pub fn keep(&self, py: Python<'_>, wait: &Bound<'_, PyAny>) -> WaitTaken {
-        let known: Vec<Py<PyAny>> = match &*self.lock() {
-            Waits::OfRunningBody(open) => open.iter().map(|one| one.clone_ref(py)).collect(),
+        let mut known: Vec<Py<PyAny>> = match &mut *self.lock() {
+            Waits::OfRunningBody(open) => {
+                if open.is_empty() {
+                    open.push(wait.clone().unbind());
+                    return WaitTaken::Kept;
+                }
+                open.iter().map(|one| one.clone_ref(py)).collect()
+            }
             Waits::BodyEnded => return WaitTaken::BodyEnded,
         };
-        let ended: Vec<&Py<PyAny>> = known.iter().filter(|one| is_done(one.bind(py))).collect();
-        let (taken, _dropped_after_the_lock) = match &mut *self.lock() {
+        // Check `done()` and drop still-alive clones outside the lock.
+        // `known` retains one strong reference per ended wait, so removing them
+        // from `open` under the lock only decrements refcount (>= 2 -> >= 1)
+        // and never triggers `__del__` while the lock is held.
+        known.retain(|one| is_done(one.bind(py)));
+        let taken = match &mut *self.lock() {
             Waits::OfRunningBody(open) => {
-                let (gone, mut alive): (Vec<_>, Vec<_>) = std::mem::take(open)
-                    .into_iter()
-                    .partition(|one| ended.iter().any(|done| done.as_ptr() == one.as_ptr()));
-                alive.push(wait.clone().unbind());
-                *open = alive;
-                (WaitTaken::Kept, gone)
+                if !known.is_empty() {
+                    open.retain(|one| !known.iter().any(|done| done.as_ptr() == one.as_ptr()));
+                }
+                open.push(wait.clone().unbind());
+                WaitTaken::Kept
             }
-            Waits::BodyEnded => (WaitTaken::BodyEnded, Vec::new()),
+            Waits::BodyEnded => WaitTaken::BodyEnded,
         };
+        drop(known);
         taken
     }
 
@@ -81,7 +91,7 @@ impl StopWaits {
 /// Whether the asyncio future `wait` ended. A future that cannot say so is
 /// kept as open: a second cancel changes nothing.
 fn is_done(wait: &Bound<'_, PyAny>) -> bool {
-    wait.call_method0("done")
+    wait.call_method0(pyo3::intern!(wait.py(), "done"))
         .and_then(|done| done.is_truthy())
         .unwrap_or(false)
 }
@@ -151,5 +161,34 @@ class ReportingFuture:
             assert!(seen.iter().any(|(name, _)| name == what), "no {what}");
         }
         assert!(seen.iter().all(|(_, is_free)| *is_free), "{seen:?}");
+    }
+
+    #[test]
+    fn stop_waits_keep_allocates_at_most_one_vec() {
+        Python::initialize();
+        let waits = StopWaits::of_running_body();
+        Python::attach(|py| -> PyResult<()> {
+            let ns = PyDict::new(py);
+            py.run(
+                c"class F:\n    def __init__(self, d): self._d = d\n    def done(self): return self._d\n",
+                Some(&ns),
+                None,
+            )?;
+            let cls = ns.get_item("F")?.expect("F");
+            for i in 0..10 {
+                let f = cls.call1((i % 2 == 0,))?;
+                assert_eq!(waits.keep(py, &f), WaitTaken::Kept);
+            }
+            let next = cls.call1((false,))?;
+            let (taken, stats) = crate::efficiency_counts::measure_allocs(|| waits.keep(py, &next));
+            assert_eq!(taken, WaitTaken::Kept);
+            assert!(
+                stats.allocs <= 1,
+                "StopWaits::keep made {} Rust heap allocations (known + ended + gone + alive Vecs)",
+                stats.allocs
+            );
+            Ok(())
+        })
+        .expect("stop waits keep test");
     }
 }

@@ -192,7 +192,7 @@ class Worker:
     and `workflows` when `Definitions.workflows` is non-empty (`WORKFLOW_POLICY_MISSING`). `prefetch_buffer`: attempts
     claimed ahead (`None`: none; incompatible with `Cluster.cluster_cap` of the definitions). Defaults: `claim_lease` 60 s (claim expiry);
     `beat_interval` 30 s (heartbeat cadence); `self_stop_after` 120 s (stop before lease expiry); `liveness_margin` 30 s
-    (reaper grace beyond `self_stop_after`); `shutdown_wait_limit` 300 s (drain timeout). Bounds: `claim_lease` 1 s to 1 h;
+    (reaper grace beyond `self_stop_after`); `shutdown_wait_limit` 25 s (drain timeout). Bounds: `claim_lease` 1 s to 1 h;
     `beat_interval` 1 s to 2 min; `self_stop_after` 2 s to 1 h; `liveness_margin` 1 s to 10 min. `parent_cpu`
     (`ParentCpu.SHARED` by default): `ParentCpu.OWN_CORE` gives the parent process a CPU core of its own on Linux (see `ParentCpu`). `child_preload`
     (`ChildPreload.LIBRARY` by default): what the children share before they load the app, on Linux (see `ChildPreload`)."""
@@ -1156,6 +1156,31 @@ class WorkerStopped:
     cause: WorkerStopCause
     stopped_at: datetime
 
+@final
+@dataclass(frozen=True)
+class NeverConnected:
+    """The app made no call that needs the database, so there was no connection to close."""
+
+@final
+@dataclass(frozen=True)
+class AlreadyClosed:
+    """The app was closed before."""
+
+@final
+@dataclass(frozen=True)
+class Closed:
+    """The connections are closed. Every call in flight that writes ended before."""
+
+@final
+@dataclass(frozen=True)
+class ClosedWithWritesUnfinished:
+    """The connections are closed, and `unfinished` calls that write did not end within 5 seconds. Nobody knows whether they
+    committed: read the state of their runs before you make them again. The app logs this as a warning."""
+    unfinished: int
+
+type CloseOutcome = NeverConnected | AlreadyClosed | Closed | ClosedWithWritesUnfinished
+"""What `app.close()` found. A close that comes while another one runs waits for the end of that one and gives the same answer."""
+
 
 @final
 class AsyncSchedules:
@@ -1517,10 +1542,10 @@ class AsyncPerennial(AsyncNoWaitApp):
         Two bounds are defects (`PerennialDefect`), as the call has no refusal for them: a negative bound, and a bound above
         18446744073709551615 microseconds. A `timedelta` holds no part below a microsecond."""
         ...
-    async def close(self) -> None:
+    async def close(self) -> CloseOutcome:
         """Closes the connections of the app. It waits up to 5 seconds for the calls in flight that write. A call made
         after it is a defect, and a call that is still in flight then can be one. A worker of the app that still drains
-        has connections of its own: the calls of its running attempts go on."""
+        has connections of its own: the calls of its running attempts go on. A write that did not end within the 5 seconds has an unknown outcome: the answer counts it."""
         # close is a model call in all three languages; `async with` stays.
     @property
     def schedules(self) -> AsyncSchedules: ...

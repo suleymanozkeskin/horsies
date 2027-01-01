@@ -162,7 +162,7 @@ def _hold_s(timing: ProfileTiming) -> float:
     """
     after_deadline_s = WORST_END_AFTER_DEADLINE_S + HOLD_EXTRA_S
     every_waiter_s = max(timing.runner_heartbeat_s, L27_PRODUCER_STATEMENT_BOUND_S) + after_deadline_s
-    if every_waiter_s < timing.fail_closed_window_s:
+    if every_waiter_s < timing.survivable_outage_s:
         return every_waiter_s
     return timing.runner_heartbeat_s + after_deadline_s
 

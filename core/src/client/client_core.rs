@@ -15,7 +15,9 @@
     clippy::unused_result_ok
 )]
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::check::{
     format_lost_worker_line, CheckProblem, CheckedApp, CheckedClient, LostWorkerLine,
@@ -37,7 +39,9 @@ use perennial_core_operations::client_calls::calls::app_call::{BuiltOperation, C
 use perennial_core_operations::client_calls::calls::ClientCalls;
 use perennial_core_operations::client_calls::checked_settings::CheckedSettings;
 use perennial_core_operations::client_calls::config::CheckedWorker;
-use perennial_core_operations::client_calls::connect_stage::{ClientStage, ConnectWait};
+use perennial_core_operations::client_calls::connect_stage::{
+    output_or_panic, ClientShared, ClientStage, ConnectWait,
+};
 use perennial_core_operations::client_calls::give_up::{CallGiveUp, RepairCountsSnapshot};
 use perennial_core_operations::client_calls::guarded_call::raise_defect;
 use perennial_core_operations::operations::caller::failure::lift_refusal;
@@ -45,7 +49,6 @@ use perennial_core_operations::operations::commands::refusal_sets::SERVICE_CODES
 use perennial_core_operations::operations::{CallCopy, CallName, CallerOperation, CoreOperation};
 use perennial_core_store::broker::caller_transaction::rollback_only::end_failed_call;
 use perennial_core_store::broker::connected::OwnPoolsClosed;
-use perennial_core_store::broker::pools::CloseOutcome as PoolsCloseOutcome;
 use perennial_core_store::history::rerun::CallerTransaction;
 use perennial_core_worker::worker::executor::child_host::{EventHandlerRefused, EventHandlerSet};
 use perennial_core_worker::worker::executor::protocol::MAX_EVENT_HANDLERS;
@@ -59,6 +62,65 @@ pub(crate) enum NoticeRegistration {
     Served(EventHandlers),
 }
 
+/// The work of a close.
+type CloseWork = Pin<Box<dyn Future<Output = CloseOutcome> + Send>>;
+
+/// The one close of a client, which every caller of [`ClientCore::close`]
+/// shares.
+#[derive(Default)]
+struct SharedClose {
+    /// The work after its start and before its end. The caller that has the
+    /// lock drives it. When that caller goes away, the work stays here and the
+    /// next caller goes on with it.
+    work: tokio::sync::Mutex<Option<CloseWork>>,
+    /// What the close found, after its end.
+    found: OnceLock<CloseOutcome>,
+}
+
+impl SharedClose {
+    /// The outcome of the close of the client `shared`: of the work that this
+    /// call starts, or of the work that runs already. `AlreadyClosed` when the
+    /// close ended before this call.
+    ///
+    /// A panic of the work goes on to the caller that drives it. The work is
+    /// over then, and a later close starts the work of a closed client.
+    async fn outcome(&self, shared: &Arc<ClientShared>) -> CloseOutcome {
+        self.outcome_of(|| Box::pin(close_connection_and_pools(Arc::clone(shared))))
+            .await
+    }
+
+    /// [`SharedClose::outcome`] with the work that `start` makes.
+    async fn outcome_of(&self, start: impl FnOnce() -> CloseWork) -> CloseOutcome {
+        if self.found.get().is_some() {
+            return CloseOutcome::AlreadyClosed;
+        }
+        let mut work = self.work.lock().await;
+        if let Some(found) = self.found.get() {
+            return *found;
+        }
+        let ended = output_or_panic(work.get_or_insert_with(start).as_mut()).await;
+        *work = None;
+        match ended {
+            Ok(outcome) => *self.found.get_or_init(|| outcome),
+            Err(panicked) => std::panic::resume_unwind(panicked),
+        }
+    }
+}
+
+/// Makes the transaction `caller` able only to roll back after the call
+/// `call` failed in it, with no subject target: the call ended before its
+/// target was known, or it ended with a defect.
+///
+/// A transaction that is not confirmed as able only to roll back is the
+/// defect `CallerTransactionNotAborted`.
+async fn leave_rollback_only<T: CallerTransaction>(call: CallName, caller: &mut T) {
+    let subject = RefusalSubject {
+        call,
+        target: perennial_core_model::refusal::SubjectTarget::NoTarget,
+    };
+    let _confirmed = end_failed_call(caller, &subject).await;
+}
+
 /// The core part of one client.
 pub struct ClientCore {
     /// What the calls of the client run on.
@@ -66,6 +128,7 @@ pub struct ClientCore {
     /// The code of the app and its declaration.
     app: CheckedApp,
     notices: Mutex<NoticeRegistration>,
+    close: SharedClose,
 }
 
 impl ClientCore {
@@ -96,6 +159,7 @@ impl ClientCore {
             calls: ClientCalls::new(settings, faults, ids),
             app,
             notices: Mutex::new(NoticeRegistration::Open(EventHandlerSet::new())),
+            close: SharedClose::default(),
         }
     }
 
@@ -255,21 +319,18 @@ impl ClientCore {
     /// caller decides. A transient failure of the lazy connect is a refusal
     /// that the caller's transaction did not meet.
     ///
-    /// A refusal leaves the transaction able only to roll back
-    /// ([`perennial_core_store::broker::caller_transaction::rollback_only`]). The call commits and
-    /// rolls back nothing itself.
+    /// A refusal and a defect leave the transaction able only to roll back
+    /// ([`perennial_core_store::broker::caller_transaction::rollback_only`], and
+    /// [`ClientCore::end_caller_call`]). The call commits and rolls back nothing itself.
     pub async fn run_caller<O: CallerOperation, T: CallerTransaction>(
         &self,
         op: O,
         caller: &mut T,
         form: CallForm,
     ) -> Result<O::Answer, Refusal> {
-        let result = self
-            .calls
-            .run_caller_leaving_transaction(op, caller, form)
-            .await;
-        self.close_failed_call(&result, caller).await;
-        result
+        let ended =
+            output_or_panic(self.calls.run_caller_leaving_transaction(op, caller, form)).await;
+        self.end_caller_call(O::CALL, ended, caller).await
     }
 
     /// Builds the caller-transaction operation `O` from `request` and runs it
@@ -288,20 +349,52 @@ impl ClientCore {
         caller: &mut T,
         form: CallForm,
     ) -> Result<O::Answer, Refusal> {
-        let result = match self
-            .build_caller::<O>(request, form)
-            .await
-            .map_err(lift_refusal)
-        {
-            Ok(operation) => {
-                self.calls
-                    .run_caller_leaving_transaction(operation, caller, form)
-                    .await
+        let ended = output_or_panic(async {
+            match self
+                .build_caller::<O>(request, form)
+                .await
+                .map_err(lift_refusal)
+            {
+                Ok(operation) => {
+                    self.calls
+                        .run_caller_leaving_transaction(operation, &mut *caller, form)
+                        .await
+                }
+                Err(refusal) => Err(refusal),
             }
-            Err(refusal) => Err(refusal),
-        };
-        self.close_failed_call(&result, caller).await;
-        result
+        })
+        .await;
+        self.end_caller_call(O::CALL, ended, caller).await
+    }
+
+    /// The end of the call `call` in the transaction `caller`, from what its
+    /// run `ended` with: an answer, a refusal, or the payload of a defect
+    /// panic. A refusal and a defect both leave the transaction able only to
+    /// roll back, because the core can have written a part of the call before
+    /// it; the defect then goes on with its payload. An answer changes
+    /// nothing.
+    ///
+    /// Errors: the refusal of the call. A defect panics again, after the
+    /// transaction can only roll back; a transaction that is not confirmed as
+    /// able only to roll back is the defect `CallerTransactionNotAborted` in
+    /// its place.
+    pub(crate) async fn end_caller_call<A, T: CallerTransaction>(
+        &self,
+        call: CallName,
+        ended: Result<Result<A, Refusal>, Box<dyn std::any::Any + Send>>,
+        caller: &mut T,
+    ) -> Result<A, Refusal> {
+        match ended {
+            Ok(result) => {
+                self.close_failed_call(&result, caller).await;
+                result
+            }
+            Err(defect) => {
+                leave_rollback_only(call, caller).await;
+                // `resume_unwind` runs no panic hook: the hook ran at the panic.
+                std::panic::resume_unwind(defect)
+            }
+        }
     }
 
     /// Makes the caller's transaction able only to roll back when `result` is
@@ -332,11 +425,7 @@ impl ClientCore {
         call: CallName,
         caller: &mut T,
     ) {
-        let subject = RefusalSubject {
-            call,
-            target: perennial_core_model::refusal::SubjectTarget::NoTarget,
-        };
-        let _confirmed = end_failed_call(caller, &subject).await;
+        leave_rollback_only(call, caller).await;
     }
 
     /// The facts of this client that the attempts of its test runtime read for
@@ -417,35 +506,48 @@ impl ClientCore {
     /// the owed notices (bound `CLOSE_NOTICE_DRAIN_BOUND`) and closes its
     /// pools. A call that is still in flight then gets the defect
     /// `CLIENT_USED_AFTER_CLOSE` at its next checkout of a connection.
+    ///
+    /// A close that comes while another one runs waits for the end of that one
+    /// and gives the same outcome. A close after the end gives
+    /// [`CloseOutcome::AlreadyClosed`]. A caller that drops its close stops
+    /// nothing for the others: the next close goes on with the same work. With
+    /// no other caller the work rests, and the drop of the client closes the
+    /// connections with no wait for the writes.
     pub fn close(&self) -> EntryFuture<'_, CloseOutcome> {
-        Box::pin(self.close_connection_and_pools())
+        Box::pin(self.close.outcome(&self.calls.shared))
     }
+}
 
-    /// The body of [`Self::close`].
-    async fn close_connection_and_pools(&self) -> CloseOutcome {
-        let outcome = match self.calls.shared.stage.take_for_close() {
-            ClientStage::NotConnected => CloseOutcome::NeverConnected,
-            ClientStage::Closed => CloseOutcome::AlreadyClosed,
-            ClientStage::Connecting(attempt) => match attempt.end_by_close().await {
-                perennial_core_operations::client_calls::connect_stage::AttemptEnd::NothingLeftOpen => {
-                    CloseOutcome::NeverConnected
-                }
-                perennial_core_operations::client_calls::connect_stage::AttemptEnd::ClosedByClose(pools) => {
-                    CloseOutcome::Closed { pools }
-                }
-            },
-            ClientStage::Connected(connected) => {
-                connected.calls().cancel();
-                let pools = match connected.close_own_pools().await {
-                    OwnPoolsClosed::Closed(outcome) => outcome,
-                    OwnPoolsClosed::NoneOwned => PoolsCloseOutcome::AlreadyIdle,
-                };
-                CloseOutcome::Closed { pools }
+/// The body of [`ClientCore::close`].
+async fn close_connection_and_pools(shared: Arc<ClientShared>) -> CloseOutcome {
+    let outcome = match shared.stage.take_for_close() {
+        ClientStage::NotConnected => CloseOutcome::NeverConnected,
+        ClientStage::Closed => CloseOutcome::AlreadyClosed,
+        ClientStage::Connecting(attempt) => match attempt.end_by_close().await {
+            perennial_core_operations::client_calls::connect_stage::AttemptEnd::NothingLeftOpen => {
+                CloseOutcome::NeverConnected
             }
-        };
-        perennial_core_telemetry::telemetry::hierarchy::flush();
-        outcome
+            perennial_core_operations::client_calls::connect_stage::AttemptEnd::ClosedByClose(
+                pools,
+            ) => CloseOutcome::from(pools),
+        },
+        ClientStage::Connected(connected) => {
+            connected.calls().cancel();
+            match connected.close_own_pools().await {
+                OwnPoolsClosed::Closed(pools) => CloseOutcome::from(pools),
+                OwnPoolsClosed::NoneOwned => CloseOutcome::Closed,
+            }
+        }
+    };
+    if let CloseOutcome::ClosedWithWritesUnfinished { unfinished } = outcome {
+        tracing::warn!(
+            unfinished,
+            "the app closed its connections while calls that write still ran; their outcome is \
+             unknown"
+        );
     }
+    perennial_core_telemetry::telemetry::hierarchy::flush();
+    outcome
 }
 
 #[cfg(test)]

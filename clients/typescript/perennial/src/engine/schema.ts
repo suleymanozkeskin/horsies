@@ -30,7 +30,6 @@ import {
   isEngineKey,
   keysInTextOrder,
   parseJsonText,
-  parseJsonTextInPieces,
   scalarTextWithin,
   utf8Length,
   writeJsonTextInPieces,
@@ -42,6 +41,12 @@ import type { Pieces } from "./pieces.ts";
 import { isAnyReasonCode } from "./reason_codes.ts";
 import { PerennialDefect } from "./results.ts";
 import { RecordUnion, Recursion, isOptionalSchema, requireRecordMember } from "./schema_nodes.ts";
+import {
+  decodeInPiecesNative,
+  decodeSchemaBytesNative,
+  parseStoredJsonNative,
+} from "./schema_plan.ts";
+import type { EnvelopeKind } from "./schema_plan_compile.ts";
 import { hasLoneSurrogate } from "./text_utf8.ts";
 import { brand } from "./types.ts";
 import { base64Text, instantText, isDecimalText, isInstant, isPlainDate, isPlainDateTime, isPlainTime, plainDateText, plainDateTimeText, plainTimeText, readBase64, readInstant, readPlainDate, readPlainDateTime, readPlainTime, readUuid } from "./value_kinds.ts";
@@ -732,8 +737,18 @@ function openContainer(walk: TextWalk, container: Open, opening: "[" | "{"): und
   emit(walk, opening);
 }
 
+/** Shows an object of the value to the check of the walk (`WalkWork.onObject`) before the walk reads it. Effects: those
+ * of the check. */
+function showObject(walk: TextWalk, value: unknown): void {
+  if (walk.work.onObject !== undefined && value !== null && typeof value === "object") {
+    walk.work.onObject(value);
+  }
+}
+
 /** Writes `value` under `schema`, or opens its container. `name`: its member name in the container that holds it. */
 function beginValue(walk: TextWalk, schema: SchemaInternal<unknown>, value: unknown, name: string | undefined, holder: Holder): Stop {
+  showObject(walk, value);
+
   let kind = schema._kind;
 
   // `Recursion.complete` refuses a schema that reaches itself with no container between, so the loop ends.
@@ -829,13 +844,14 @@ function beginObject(
   }
 
   // A member that the schema does not name has no place in the stored text: it is refused before the fields are read.
+  // Only the value of such a member is read here; a named field is read once, when it is written.
   const keys = keysInTextOrder(record);
 
   for (let position = 0; position < keys.length; position += 1) {
     // SAFETY: `position` is below the number of keys.
     const key = keys[position] as string;
 
-    if (record[key] !== undefined && !Object.hasOwn(kind.fields, key)) {
+    if (!Object.hasOwn(kind.fields, key) && record[key] !== undefined) {
       return within(holder, unfit(noMemberText(kind.fields), entryPlace("", position)));
     }
   }
@@ -1017,7 +1033,13 @@ function writeNextJsonItem(walk: TextWalk, container: OpenJsonArray): Stop {
   const item = container.items[container.at];
   const above = container.tallies ? countedPart(walk.work, item, undefined) : undefined;
 
-  return above ?? beginJson(walk, item, undefined, container);
+  if (above !== undefined) {
+    return above;
+  }
+
+  showObject(walk, item);
+
+  return beginJson(walk, item, undefined, container);
 }
 
 function writeNextJsonMember(walk: TextWalk, container: OpenJsonObject): Stop {
@@ -1045,6 +1067,7 @@ function writeNextJsonMember(walk: TextWalk, container: OpenJsonObject): Stop {
 
   emitScalar(walk, key);
   emit(walk, ":");
+  showObject(walk, member);
 
   return beginJson(walk, member, key, container);
 }
@@ -1578,29 +1601,39 @@ export function encodeRefusalCode<C extends string>(failure: SchemaFailure, othe
   return failure.kind === "VALUE_TOO_LARGE" ? "VALUE_TOO_LARGE" : otherwise;
 }
 
+/** Reads an envelope that perennial wrote: the core checked it as JSON only. */
+function reviveEnvelope(raw: unknown, kind: EnvelopeKind): SchemaResult<unknown> {
+  switch (kind.tag) {
+    case "nodeOutcome":
+      return reviveNodeOutcome(raw, kind.outputSchema, kind.errors);
+    case "runEndHookInput":
+      return reviveRunEndHookInput(raw, kind.inputSchema, kind.outputSchema, kind.errors);
+    case "stepEndHookInput":
+      return reviveStepEndHookInput(raw, kind.inputSchema, kind.outputSchema, kind.errors);
+  }
+}
+
 /** Reads the bytes of a stored JSON document. A value codec of the app gives the bytes of an encoded value, so they can
  * be anything: bytes that are no UTF-8 text are no JSON document. Pure. */
 export function parseStoredJson(bytes: Uint8Array): JsonParse {
-  return atOnce(parseStoredJsonInPieces(bytes, new WalkWork(undefined)));
+  return parseStoredJsonNative(bytes);
 }
 
-/** `parseStoredJson` in pieces. The decode of the UTF-8 text is one piece. */
-function* parseStoredJsonInPieces(bytes: Uint8Array, work: WalkWork): Pieces<JsonParse> {
-  let text: string;
+/** Pure-JS reference decoder used as the differential test oracle against the core-checked reader. */
+export function decodeSchemaBytesOracle<T>(schema: Schema<T>, bytes: Uint8Array): SchemaResult<T> {
+  const defect = encodedValueDefect(bytes);
 
-  try {
-    text = UTF8_DECODER.decode(bytes);
-  } catch (error) {
-    const defect = encodedValueDefect(bytes);
-
-    if (defect === undefined) {
-      throw error;
-    }
-
-    return { ok: false, message: defect.cause };
+  if (defect !== undefined) {
+    return schemaFailed({ kind: "BYTES_NOT_JSON", message: defect.cause });
   }
 
-  return yield* parseJsonTextInPieces(text, work);
+  const parsed = parseJsonText(UTF8_DECODER.decode(bytes));
+
+  if (!parsed.ok) {
+    return schemaFailed({ kind: "BYTES_NOT_JSON", message: parsed.message });
+  }
+
+  return fromWireJsonValue(schema, parsed.value);
 }
 
 /** The bytes that each input of an end hook was read from. Perennial writes that form itself, and a new segment of a run
@@ -1633,19 +1666,18 @@ export function encodeSegmentInput<T>(schema: Schema<T>, value: T): SchemaResult
 
 /** Decode plain UTF-8 JSON bytes into a typed value validated against `schema`, or name why the bytes do not fit. */
 export function decodeSchemaBytes<T>(schema: Schema<T>, bytes: Uint8Array): SchemaResult<T> {
-  return atOnce(decodeInPieces(schema, bytes));
-}
+  const decoded = decodeSchemaBytesNative(asSchemaInternal(schema), bytes, reviveEnvelope);
 
-/** `decodeSchemaBytes` in pieces: the parse of the text, then the read of the values. */
-export function* decodeInPieces<T>(schema: Schema<T>, bytes: Uint8Array): Pieces<SchemaResult<T>> {
-  const work = new WalkWork(undefined);
-  const parsed = yield* parseStoredJsonInPieces(bytes, work);
-
-  if (!parsed.ok) {
-    return schemaFailed({ kind: "BYTES_NOT_JSON", message: parsed.message });
+  if (decoded.ok && isHookInputSchema(schema) && typeof decoded.value === "object" && decoded.value !== null) {
+    bytesOfHookInputs.set(decoded.value, bytes.slice());
   }
 
-  const decoded = yield* readInPieces(schema, parsed.value, work);
+  return decoded;
+}
+
+/** `decodeSchemaBytes` in pieces: core byte check in timed slices, then `JSON.parse`, hazard patch, and chunked revival. */
+export function* decodeInPieces<T>(schema: Schema<T>, bytes: Uint8Array): Pieces<SchemaResult<T>> {
+  const decoded = yield* decodeInPiecesNative(asSchemaInternal(schema), bytes, reviveEnvelope);
 
   if (decoded.ok && isHookInputSchema(schema) && typeof decoded.value === "object" && decoded.value !== null) {
     bytesOfHookInputs.set(decoded.value, bytes.slice());
@@ -1656,13 +1688,21 @@ export function* decodeInPieces<T>(schema: Schema<T>, bytes: Uint8Array): Pieces
 
 /** Decode the bytes of an untyped stored value (`EncodedValue`), or name why the bytes are not UTF-8 text. */
 export function decodeEncodedValue(bytes: Uint8Array): SchemaResult<EncodedValue> {
-  const defect = encodedValueDefect(bytes);
+  try {
+    return schemaOk(
+      Object.freeze({
+        text: UTF8_DECODER.decode(bytes),
+        sizeBytes: bytes.byteLength,
+      }),
+    );
+  } catch {
+    const defect = encodedValueDefect(bytes);
 
-  if (defect !== undefined) {
-    return schemaFailed({ kind: "BYTES_NOT_JSON", message: defect.cause });
+    return schemaFailed({
+      kind: "BYTES_NOT_JSON",
+      message: defect !== undefined ? defect.cause : `the stored value is not UTF-8; the value has ${String(bytes.byteLength)} bytes`,
+    });
   }
-
-  return schemaOk(makeEncodedValue(bytes));
 }
 
 /** The error `code` of the app with its stored data as text, for a reader that knows no declaration of it, or why the bytes
@@ -1713,7 +1753,8 @@ export function unwrapStoredValueBytes(
     }
 
     const ctx: CodecContext = { role, root };
-    const decoded = codec.decode(stored.subarray(1), ctx);
+    // A copy: `stored` can be a view into the buffer of a whole reply, and the codec of the app holds no view of it.
+    const decoded = codec.decode(stored.slice(1), ctx);
 
     if (decoded === undefined) {
       return { ok: false, erased: true };

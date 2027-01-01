@@ -18,7 +18,10 @@ Each ceiling below is the most round trips that one call of its path takes on a 
 
 | Path | Ceiling | The statements |
 |------|---------|----------------|
-| Send of 1 to 1,000 items by an app: no run limit, at most one item with a key, and that key is new | 1 | One statement in autocommit: it admits the period ranges, and writes the route priority, the key, the task run row with its feed event and the attempt queue row. For 2 to 1,000 items it writes the route notices owed too. For 1 item on a direct or session-mode connection it owes no notice: a second statement is sent with it, and calls `pg_notify` for the route after the commit of the send, in a transaction that writes nothing. Through a transaction pooler 1 item owes its notice as a list does |
+| Send of 1 to 1,000 items by an app: no run limit, at most one item with a key, and that key is new | 1 | One statement in autocommit: it admits the period ranges, and writes the key, the task run row with its feed event and the attempt queue row. For 2 to 1,000 items it writes the route priorities and the route notices owed too. It reads no row of the task, the queue or the route: it compares one digest of the registry with the one that the client read, and writes the ids of that read. For 1 item that names a priority or a queue it also reads the route priority. A registration writes the priority of the queue for the route of each task, so only the first send that names another priority finds none, and takes the way of the next row. For 1 item on a direct or session-mode connection it owes no notice: a second statement is sent with it, and calls `pg_notify` for the route after the commit of the send, in a transaction that writes nothing. Through a transaction pooler 1 item owes its notice as a list does |
+| Group of 2 to 32 sends of one item that waited for a connection together ([Groups of Sends](#groups-of-sends)) | 1 | One statement in autocommit, as for a list. A second statement is sent with it, and rings each route of the group once after its commit. The group owes no notice |
+| Send of one item in your own transaction (`tx.now`): no key, no run limit, and the registry has not changed since the client read the options of the task | 1 | One call of a function of the schema on your connection: it writes what the send above writes, and the route notice owed. It also compares the installation of the client. When it writes nothing, 8 statements on your connection and up to 4 on the pool of the client send the item |
+| Send of one item from the body of a task: no key and no run limit | 2 | The read of the options of the task; one call of the same function in autocommit, which holds the claim of the attempt as its last step and owes the route notice |
 | Every other send, of one item with no key and no run limit | 11 | `BEGIN`; the clock and the settings; the period ranges; their admission; the task registration; the attempt route; the route priority; the task run row with its feed event; the attempt queue row; the route notices owed; `COMMIT` |
 | Every other send, of one item with a key and no run limit | 12 | The send in the row above, and the statement that takes the key |
 | Claim, queues and cluster with no permit pool | 1 | One statement in autocommit: it locks the live worker row and claims the due attempts |
@@ -56,6 +59,25 @@ Source: `core/store/src/broker/round_trip_ceilings.rs`.
 - The begin of an attempt changes `state` and `begun_at`. For attempt 1 of a run with a deadline before its first attempt, it also sets `deadline` to NULL, and the index `perennial_attempt_queue_deadline` names `deadline`, so that begin is not a HOT update. Every other begin is a HOT update when the page has room.
 
 No client sets the doorbell bound or the poll interval.
+
+## Groups of Sends
+
+A send of one item goes alone when its pool has a free connection or may open one. When every connection is busy, the send waits. All sends that wait when a connection comes back go together: one statement, one round trip and one commit. No timer holds a send back to collect others, and a send that waits with no other goes alone.
+
+- A group holds sends of one item with no key and no run limit, that an app makes itself. They can name different tasks and queues. Every other send waits for a connection alone.
+- Each call gets the answer of its own send. The statement leaves out a send that the rules refuse, such as one whose deadline has passed or whose value is over the limit, and it writes the others. So a refused send stops no other send.
+- A call waits for a connection no longer than it waits alone: at most `acquire_timeout` of the app, also when its send goes alone after a group.
+- When the reply of a group is lost, each of its calls answers `MaybeSent` with its own run, and `app.repeat` repairs each one. When Perennial itself ends its work on a group before the answer, each of its calls answers `MaybeSent` too, with the reason `WorkEndedWithNoAnswer`: the repair is the same, and the log has the cause.
+- A pool for a transaction pooler makes no groups.
+
+| Bound | Value |
+|-------|-------|
+| Sends of one group | 32 |
+| Stored bytes of one group. A larger send goes alone | 4 MiB |
+
+The size of a group follows from the connections of the pool, `pool_size` of the app. With fewer connections more sends wait for each one, so each statement carries more sends and the server does less work for each send. Near the database a pool of about 4 connections gives larger groups than the default of 15. On a network with a long round trip a send waits for the network and not for the server, so keep more connections there.
+
+Source: `core/store/src/broker/waiting_sends.rs`.
 
 ## Storage Settings
 
@@ -177,8 +199,8 @@ Source: `core/db/src/db/leaf_statements.rs`.
 
 ## Deployment Consequences
 
-- A usual send takes 1 round trip, for 1 to 1,000 items. A send takes the longer way of 11 round trips or more when its task has a run limit, when its key exists already, when more than one item has a key, or when an attempt or a wake-up makes it. Each end takes 1 round trip, and 4 on a session that is not at READ COMMITTED. Run workers and producers close to PostgreSQL.
-- A producer process remembers what a task definition gives a send: the stored options of the task, the priority of its queue and its retention class. After a deploy that changes one of them, the first send of that task from each producer process takes 4 round trips, and each later send takes 1 again. The first send of a task from a new process finds no retention class in the cache of its pool: it takes the way of the transaction, its 11 round trips and one more that reads the class. Each later send of the task takes 1. The first start of one run of a workflow version whose retention class changed takes 4 round trips too, or the 10 of the transaction.
+- A usual send takes 1 round trip, for 1 to 1,000 items. A send takes the longer way of 11 round trips or more when its task has a run limit, when its key exists already, when more than one item has a key, when a durable function records it, or when an attempt sends a batch or a keyed item. The first send of one item that names a priority that its route never had takes that way too, once in the life of the database. Sends of one item that wait for a connection go together, up to 32 in 1 round trip: see [Groups of Sends](#groups-of-sends). Each end takes 1 round trip, and 4 on a session that is not at READ COMMITTED. Run workers and producers close to PostgreSQL.
+- A producer process remembers what the registry gives a send: the ids of the task, its options and its route, the priority of its queue and its retention class, with the digest of the registry. After a deploy that changes a task, a queue or a route of a send, also those of another task, the first send of each task from each producer process takes at most 4 round trips, and each later send takes 1 again. A restart of a worker, and a deploy that changes none of them, store the same digest: no producer reads again. The first send of a task from a new process reads these facts in 1 round trip, and then sends as each later one. A send that names a retention reads that class too, once for each process. The first start of one run of a workflow version reads the retention class of the version in the same way, and takes 4 round trips after a deploy that changed it.
 - A worker listens for notices on a session URL: see [Broker Connections](/perennial/configuration/broker-connections/).
 - Each pooled connection that keeps its session costs memory in its server process: a session of a child process had about 9 MB of private memory on PostgreSQL 18, with 8 child processes and 96 open runs. The prepared statements are a part of it, and grow with the leaves that the connection ran: see [Prepared Statements of a Connection](#prepared-statements-of-a-connection). Count this memory for each connection of each pool when you size the server.
 - A claim on a capped queue takes 5 round trips when an entry is due and a permit is free, and 1 when nothing is due or no permit is free. A claim on an uncapped queue takes 1. A cap costs round trips.

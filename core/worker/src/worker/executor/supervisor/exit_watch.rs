@@ -172,6 +172,11 @@ pub(super) struct ExitWatch {
 impl ExitWatch {
     pub fn new(waker_fd: RawFd) -> io::Result<Self> {
         // SAFETY: kqueue takes no argument and returns a new descriptor or -1.
+        // No child of the worker holds the queue, so it needs no close-on-exec
+        // flag of ours: the kernel gives no kqueue to a child of `fork`,
+        // `fork` + `exec` or `posix_spawn`, and `kqueue()` returns it with
+        // `FD_CLOEXEC` set (measured on macOS 27.0.1, also with the flag
+        // cleared).
         let fd = unsafe { libc::kqueue() };
         if fd == -1 {
             return Err(io::Error::last_os_error());

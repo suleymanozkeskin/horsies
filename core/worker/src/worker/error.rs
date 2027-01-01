@@ -2,9 +2,7 @@ use crate::worker::liveness::BeatError;
 use perennial_core_model::core::worker_liveness::LivenessTimingError;
 use perennial_core_store::broker::registries::RegistrationError;
 use perennial_core_store::broker::worker_state::WorkerStateError;
-use perennial_core_store::broker::{
-    is_retryable_statement_failure, BrokerError, ListenError, SessionCheckFailure,
-};
+use perennial_core_store::broker::{BrokerError, ListenError, SessionCheckFailure};
 
 /// Message emitted when a child process's `child_process_start` hook fails.
 pub const CHILD_HOOK_FAILURE_MESSAGE: &str =
@@ -106,35 +104,6 @@ pub enum WorkerError {
     /// The broker's listener refused a notification subscription.
     #[error("listener subscription failed: {0}")]
     Listener(ListenError),
-}
-
-impl WorkerError {
-    /// Whether this error is transient and the operation can be retried.
-    pub fn is_retryable(&self) -> bool {
-        match self {
-            Self::Broker(error) => error.is_retryable(),
-            Self::History(error) => error.is_retryable(),
-            Self::Registration(RegistrationError::Statement(_)) => true,
-            Self::Registration(_) => false,
-            Self::Beat(error) => error.is_retryable(),
-            Self::LivenessTiming(_) => false,
-            Self::WorkerState(WorkerStateError::Statement(failure)) => {
-                is_retryable_statement_failure(failure)
-            }
-            Self::WorkerState(_) => false,
-            Self::SelfStopped { .. } | Self::LivenessThreadStart(_) => false,
-            Self::Config(_) | Self::ServiceLoopDied { .. } => false,
-            Self::StartTimedOut { .. } | Self::CoverageGateBusy { .. } => true,
-            Self::PlacementRefused(_)
-            | Self::SpawnerStart(_)
-            | Self::ChildHookFailed
-            | Self::ChildrenStartFailed(_)
-            | Self::PoolFailed(_)
-            | Self::BaselineOverLimit(_) => false,
-            Self::SessionCheck(failure) => failure.is_retryable(),
-            Self::Listener(refused) => refused.is_retryable(),
-        }
-    }
 }
 
 #[cfg(test)]

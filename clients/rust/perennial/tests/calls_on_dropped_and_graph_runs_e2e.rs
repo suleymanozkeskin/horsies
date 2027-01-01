@@ -213,7 +213,7 @@ where
 
 /// A client of the runtime that a spawned task can own.
 fn client_of(rt: &TestRuntime) -> Client {
-    rt.app().with_give_up_after(TRY_FOR)
+    rt.app().with_give_up_after(TRY_FOR).expect("a whole bound")
 }
 
 async fn idle(rt: &TestRuntime) {

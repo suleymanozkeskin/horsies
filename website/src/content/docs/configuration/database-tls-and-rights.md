@@ -33,6 +33,8 @@ The parameter `sslmode` of the URL says what a connection checks. The meaning is
 | `verify-ca` | Always TLS. | A trusted authority signed the certificate. The host name is not checked. |
 | `verify-full` | Always TLS. | A trusted authority signed the certificate, and it is a certificate for the host name of the URL. |
 
+Under `prefer`, a server certificate that the root certificate file does not sign makes the connection try again in plain text, as libpq does. `verify-full` refuses such a server.
+
 **Set `verify-full` for each server that is not on the same machine.** With every other mode, and without `channel_binding=require`, a machine in the network path can take the place of the server. It then reads the password, and it reads and changes the inputs and the results of your runs. `require` encrypts the connection. It does not check the host name, and it checks the certificate only when a root certificate file exists.
 
 The parameter `sslrootcert` names the trusted authorities:
@@ -46,6 +48,8 @@ postgresql://perennial:<password>@db.example.com/perennial?sslmode=verify-full&s
 ```
 
 Each client takes the URL as it is: see [Client Forms](#client-forms).
+
+**A refused certificate** gives the code `DATABASE_SERVER_CERTIFICATE_REFUSED`: no trusted authority signed the certificate, it is a certificate for another host name, or the time is outside its validity. The detail names the cause. A new try cannot repair it, so a worker ends at its start and does not wait for the database. Correct the `sslrootcert` or the host name of the URL, or the certificate of the server.
 
 **`channel_binding=require`** is the other setting that proves the server, and many managed databases put it in the URL that they give you. It accepts only a login with `scram-sha-256` that is bound to the certificate of the TLS connection. In that login the server shows that it holds the stored keys of the user, and no input and no result is sent before. So a machine in the network path cannot take the place of the server, and it cannot pass the login on. The server must offer channel binding; a login of another kind is refused. The default is `prefer`: channel binding when the server offers it, and a login without it when it does not. `verify-full` stays the stronger choice: it refuses a false server before the login begins.
 

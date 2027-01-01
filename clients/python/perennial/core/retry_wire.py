@@ -5,8 +5,10 @@ step's task."""
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import TYPE_CHECKING
+from functools import lru_cache
+from typing import TYPE_CHECKING, Final
 
+import perennial._core as _core
 from perennial._reasons import BuiltInCode, PerennialDefect
 from perennial._class_markers import error_code_of
 from perennial.core.bridge_dict import BridgeDict
@@ -103,9 +105,21 @@ def retry_code_strings(retry: Retry) -> list[str]:
 def stored_step_options(retry: Retry | None, timeout: timedelta | None) -> str | None:
     """The stored `task_options` text that the core writes for the retry of an inline or database step, from the
     typed retry declaration and timeout. `None` when the task has no retry policy. Pure."""
-    import perennial._core as _core
-
     declaration = retry_declaration(retry)
     if declaration is None:
         return None
     return _core.stored_step_options(declaration, None if timeout is None else td_us(timeout))
+
+
+# Engine tuning: the number of (retry, timeout) pairs whose stored options stay kept. A step of a pair past it asks the
+# core again; no answer changes, because the text depends only on the pair.
+_STORED_STEP_OPTIONS_KEPT: Final[int] = 256
+
+
+@lru_cache(maxsize=_STORED_STEP_OPTIONS_KEPT)
+def stored_step_options_bytes(retry: Retry | None, timeout: timedelta | None) -> bytes | None:
+    """The UTF-8 bytes of `stored_step_options(retry, timeout)`, kept for each retry and timeout: a step asks the core
+    only for its first pair. A `Retry` compares by identity. A retry or timeout that the core refuses raises at each
+    call: no refusal is kept."""
+    text = stored_step_options(retry, timeout)
+    return None if text is None else text.encode('utf-8')

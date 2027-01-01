@@ -207,3 +207,121 @@ async fn a_fire_by_hand_gets_the_failure_of_the_storage_step_and_the_same_comman
         "{fired:?}"
     );
 }
+
+/// The answer of the fire transaction that opens the ranges of `runs`: its slots, the next
+/// fire time, and whether more fire times are due.
+async fn second_transaction(
+    fx: &TaskSendFixture,
+    batch: FireBatch<'_>,
+    runs: &[RunOfCall],
+) -> (Vec<FireSlotOutcome>, DateTime<Utc>, bool) {
+    let storage = over_days::make_ranges(&fx.core, StatementLog::Off, runs).await;
+    let days = OverDays::Open {
+        runs,
+        storage: &storage,
+    };
+    match fire_batch(&fx.core, StatementLog::Off, None, batch, days).await {
+        Ok(FireBatchEnd::Ended(FireScheduleSlotOutcome::Processed {
+            slots,
+            next_fire_at,
+            has_more_due,
+            ..
+        })) => (slots, next_fire_at, has_more_due),
+        Ok(FireBatchEnd::Ended(other)) => panic!("expected a processed fire, got {other:?}"),
+        Ok(FireBatchEnd::MetOverDays(runs)) => panic!("the days were named again: {runs:?}"),
+        Err(error) => panic!("the fire failed: {error}"),
+    }
+}
+
+/// The runs that the first fire transaction names, because their day is over.
+async fn first_transaction(fx: &TaskSendFixture, batch: FireBatch<'_>) -> Vec<RunOfCall> {
+    match fire_batch(&fx.core, StatementLog::Off, None, batch, OverDays::Name).await {
+        Ok(FireBatchEnd::MetOverDays(runs)) => runs,
+        Ok(FireBatchEnd::Ended(outcome)) => panic!("no day was named: {outcome:?}"),
+        Err(error) => panic!("the fire failed: {error}"),
+    }
+}
+
+fn batch_of(schedule_name_id: i32, batch_cap: usize) -> FireBatch<'static> {
+    FireBatch {
+        schedule_name_id,
+        batch_cap,
+        codec: None,
+    }
+}
+
+/// The next tick fires `left` and refuses nothing.
+async fn assert_the_next_tick_fires(fx: &TaskSendFixture, schedule: i32, left: DateTime<Utc>) {
+    assert!(refusal_rows(fx, schedule).await.is_empty());
+    let (slots, _, _) = fire(&fx.core, schedule).await;
+    assert_eq!(slots.first().and_then(fired_at), Some(left), "{slots:?}");
+    assert!(refusal_rows(fx, schedule).await.is_empty());
+}
+
+/// The first transaction ran out of time after the first of two days that are over.
+#[tokio::test]
+async fn a_day_that_the_first_transaction_had_no_time_for_is_left_and_not_refused() {
+    let fx = TaskSendFixture::new().await;
+    at_noon(&fx).await;
+    let (schedule, first) = daily(&fx, "cut.by.time", fx.period_14d_class, 2).await;
+    let _now = fx.advance_clock(6 * DAY - MINUTE).await;
+    make_the_range_of_today(&fx).await;
+    let (missed, left) = (first + days(3), first + days(4));
+    let batch = batch_of(schedule, 32);
+    let runs = first_transaction(&fx, batch).await;
+    assert_eq!(runs.len(), 2, "{runs:?}");
+
+    let (slots, next_fire_at, has_more_due) = second_transaction(&fx, batch, &runs[..1]).await;
+
+    let times: Vec<_> = slots.iter().map(fired_at).collect();
+    assert_eq!(times, vec![Some(missed)], "{slots:?}");
+    assert_eq!((next_fire_at, has_more_due), (left, true));
+    assert_the_next_tick_fires(&fx, schedule, left).await;
+}
+
+/// The day of the newest fire time has no range, and it ends between the two transactions.
+#[tokio::test]
+async fn a_day_that_ends_between_the_two_transactions_is_left_and_not_refused() {
+    let fx = TaskSendFixture::new().await;
+    at_noon(&fx).await;
+    let (schedule, first) = daily(&fx, "midnight", fx.period_14d_class, 2).await;
+    let _now = fx.advance_clock(5 * DAY + MINUTE).await;
+    let (missed, left) = (first + days(3), first + days(4));
+    let batch = batch_of(schedule, 32);
+    let runs = first_transaction(&fx, batch).await;
+    assert_eq!(runs.len(), 1, "the day of today is not over: {runs:?}");
+    let _after_midnight = fx.advance_clock(DAY / 2).await;
+
+    let (slots, next_fire_at, has_more_due) = second_transaction(&fx, batch, &runs).await;
+
+    let times: Vec<_> = slots.iter().map(fired_at).collect();
+    assert_eq!(times, vec![Some(missed)], "{slots:?}");
+    assert_eq!((next_fire_at, has_more_due), (left, true));
+    assert_the_next_tick_fires(&fx, schedule, left).await;
+}
+
+/// Another scheduler fires the named fire time between the two transactions, so the second
+/// one meets the next day first.
+#[tokio::test]
+async fn a_day_that_another_scheduler_moved_on_to_is_left_and_not_refused() {
+    let fx = TaskSendFixture::new().await;
+    at_noon(&fx).await;
+    let (schedule, first) = daily(&fx, "two.schedulers", fx.period_14d_class, 2).await;
+    let _now = fx.advance_clock(6 * DAY - MINUTE).await;
+    make_the_range_of_today(&fx).await;
+    let (missed, left) = (first + days(3), first + days(4));
+    let batch = batch_of(schedule, 1);
+    let runs = first_transaction(&fx, batch).await;
+    let other = fire_schedule_slot(&fx.core, StatementLog::Off, None, schedule, 1)
+        .await
+        .expect("the fire of the other scheduler");
+    assert!(
+        matches!(&other, FireScheduleSlotOutcome::Processed { slots, .. } if slots.first().and_then(fired_at) == Some(missed)),
+        "{other:?}"
+    );
+
+    let answer = second_transaction(&fx, batch, &runs).await;
+
+    assert_eq!(answer, (Vec::new(), left, true));
+    assert_the_next_tick_fires(&fx, schedule, left).await;
+}

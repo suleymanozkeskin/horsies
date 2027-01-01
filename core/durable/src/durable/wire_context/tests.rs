@@ -1132,3 +1132,57 @@ fn a_start_of_many_steps_reads_into_one_batch_with_an_item_for_each() {
     let expected: [(&[u8], Option<i16>); 2] = [(b"1", None), (b"2", Some(7))];
     assert_eq!(items, expected);
 }
+
+#[test]
+fn a_recorded_refusal_of_an_argument_writes_its_code_and_its_field() {
+    use super::answers::{RecordedSendWire, SignalOrStartRefusalWire};
+    use super::failures::DeferredCauseWire;
+    use crate::durable::recorded_calls::{
+        RecordedRunRefusal, RecordedSend, RecordedSignalOrStartRefusal,
+        RecordedStartWithSignalRefusal,
+    };
+    use crate::durable::DeferredCallCause;
+    use perennial_core_model::wire::write::WriteWire;
+
+    let mut out = WireOut::new();
+    let sent = RecordedSendWire::of(RecordedSend::Refused(RecordedRunRefusal::InvalidCall {
+        code: InvalidCallCode::DeadlineNotAfterDueTime,
+        field: CallField::StartBy,
+        cause: "start_by is not after the due time".to_owned(),
+    }))
+    .write(&mut out);
+    assert_eq!(
+        sent,
+        json!({
+            "kind": "refused",
+            "refusal": {
+                "kind": "invalid_call",
+                "code": "DEADLINE_NOT_AFTER_DUE_TIME",
+                "field": "start_by",
+                "cause": "start_by is not after the due time",
+            },
+        })
+    );
+    let refused = SignalOrStartRefusalWire::of(RecordedSignalOrStartRefusal::Start(
+        RecordedStartWithSignalRefusal::InvalidCall {
+            code: InvalidCallCode::NameInvalid,
+            field: CallField::Payload,
+            cause: "signal name of 0 bytes".to_owned(),
+        },
+    ))
+    .write(&mut out);
+    assert_eq!(
+        refused,
+        json!({
+            "kind": "start",
+            "refusal": {
+                "kind": "invalid_call",
+                "code": "NAME_INVALID",
+                "field": "payload",
+                "cause": "signal name of 0 bytes",
+            },
+        })
+    );
+    let deferred = DeferredCauseWire::from(DeferredCallCause::IdGenerationFailed).write(&mut out);
+    assert_eq!(deferred, json!({ "kind": "id_generation_failed" }));
+}

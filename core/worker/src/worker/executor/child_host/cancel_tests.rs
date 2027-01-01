@@ -40,9 +40,9 @@ use super::seats::{
 };
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
-    decode_child_frame, CancelGraceMicros, CancelRunCause, CancelTarget, CancelledBody,
-    CancelledLoop, ChildFrame, FrameReader, IsolatedWork, LeftWorkEnd, NoLeftWork, ParentFrame,
-    RunEnd, RunFrame, RunRef, SeatEnd, SharedRunFrame, SharedWork, TaskInputText,
+    decode_child_frame, BodyInProcess, CancelGraceMicros, CancelRunCause, CancelTarget,
+    CancelledBody, CancelledLoop, ChildFrame, FrameReader, IsolatedWork, LeftWorkEnd, NoLeftWork,
+    ParentFrame, RunEnd, RunFrame, RunRef, SeatEnd, SharedRunFrame, SharedWork, TaskInputText,
     TaskTimeoutMicros,
 };
 use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
@@ -149,7 +149,7 @@ struct WaitsForCancel {
 }
 
 impl AsyncTaskFn for WaitsForCancel {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             self.log.note_start();
             let signal = run_cancel_signal().expect("a body reads the signal of its run");
@@ -167,7 +167,7 @@ struct IgnoresCancel {
 }
 
 impl AsyncTaskFn for IgnoresCancel {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             self.log.note_start();
             tokio::time::sleep(Duration::from_secs(600)).await;
@@ -183,7 +183,7 @@ struct PollsCancelState {
 }
 
 impl BlockingTaskFn for PollsCancelState {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         self.log.note_start();
         let mut state = run_cancel_state();
         for _ in 0..STATE_POLLS {
@@ -256,7 +256,7 @@ struct HoldsHostWork {
 }
 
 impl AsyncTaskFn for HoldsHostWork {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             self.slot.put(register_host_work());
             self.log.note_start();
@@ -274,7 +274,7 @@ struct LeavesHostWork {
 }
 
 impl AsyncTaskFn for LeavesHostWork {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             self.slot.put(register_host_work());
             self.log.note_start();
@@ -300,7 +300,7 @@ struct HostEndsItsWork {
 }
 
 impl AsyncTaskFn for HostEndsItsWork {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             let work = register_host_work();
             let (ended, ended_seen) = tokio::sync::oneshot::channel();
@@ -335,7 +335,7 @@ struct HostEndsWhenAsked {
 }
 
 impl AsyncTaskFn for HostEndsWhenAsked {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             let work = register_host_work();
             let _host = std::thread::spawn(move || {
@@ -362,7 +362,7 @@ struct ReturnsWhenReleased {
 }
 
 impl AsyncTaskFn for ReturnsWhenReleased {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             self.log.note_start();
             self.release.notified().await;
@@ -917,7 +917,7 @@ async fn an_isolated_child_ignores_a_late_cancel_and_refuses_a_shared_target() {
             .expect("the serve loop reads");
     };
     let (end, ()) = tokio::join!(serve, script);
-    assert_eq!(end, TaskServeEnd::BadParentFrame);
+    assert!(matches!(end, TaskServeEnd::BadParentFrame(_)), "{end:?}");
 }
 
 /// A shared async body gets the operator cancel: `cancel_fired`, then the
@@ -1283,7 +1283,7 @@ const LATE_SEAT_RUNS: u64 = 64;
 struct ReturnsBeforeALateSeat;
 
 impl AsyncTaskFn for ReturnsBeforeALateSeat {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             let _other_task = tokio::spawn(tokio::time::advance(PAST_THE_DEADLINE));
             returns_one()
@@ -1744,7 +1744,7 @@ struct HostEndsAfter {
 }
 
 impl AsyncTaskFn for HostEndsAfter {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         let delay = self.delay;
         Box::pin(async move {
             let work = register_host_work();
@@ -1906,7 +1906,7 @@ async fn an_events_frame_ends_the_serve_of_an_isolated_task_child_as_a_bad_paren
             .expect("the serve loop reads");
     };
     let (end, ()) = tokio::join!(serve, script);
-    assert_eq!(end, TaskServeEnd::BadParentFrame);
+    assert!(matches!(end, TaskServeEnd::BadParentFrame(_)), "{end:?}");
 }
 
 /// A shared async child ignores a cancel of a dispatch that it does not run,
@@ -2069,13 +2069,13 @@ impl StopsTheCore {
 }
 
 impl AsyncTaskFn for StopsTheCore {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move { self.run() })
     }
 }
 
 impl BlockingTaskFn for StopsTheCore {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         self.run()
     }
 }
@@ -2196,7 +2196,11 @@ async fn a_stopped_host_core_refuses_the_start(kind: ServedKind) {
     let log = BodyLog::default();
     let (end, reported, _task_id) = serve_with_core(kind, CoreStop::BeforeTheStart, &log).await;
 
-    assert_eq!(end, TaskServeEnd::CoreStopped, "{kind:?}");
+    // Another test of this process can have begun a body.
+    assert!(
+        matches!(end, TaskServeEnd::CoreStopped(_)),
+        "{kind:?}: {end:?}"
+    );
     assert!(
         matches!(reported.end, RunEnd::WorkerFailure(_)),
         "{kind:?}: {reported:?}"
@@ -2215,7 +2219,11 @@ async fn a_host_core_stopped_in_the_body_keeps_the_result(kind: ServedKind) {
     let log = BodyLog::default();
     let (end, reported, _task_id) = serve_with_core(kind, CoreStop::DuringTheBody, &log).await;
 
-    assert_eq!(end, TaskServeEnd::CoreStopped, "{kind:?}");
+    assert_eq!(
+        end,
+        TaskServeEnd::CoreStopped(BodyInProcess::OneBegan),
+        "{kind:?}"
+    );
     assert!(
         matches!(reported.end, RunEnd::Result(_)),
         "{kind:?}: {reported:?}"
@@ -2296,7 +2304,7 @@ struct LeavesWorkAndStopsTheCore {
 }
 
 impl AsyncTaskFn for LeavesWorkAndStopsTheCore {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             let work = register_host_work();
             let _host = std::thread::spawn(move || {
@@ -2336,7 +2344,7 @@ async fn an_isolated_child_ends_after_its_left_work_when_its_host_core_stopped()
     };
     let (end, (returned, ended)) = tokio::join!(serve, script);
 
-    assert_eq!(end, TaskServeEnd::CoreStopped);
+    assert_eq!(end, TaskServeEnd::CoreStopped(BodyInProcess::OneBegan));
     match returned {
         ChildFrame::BodyReturned(frame) => assert_eq!(frame.task_id, task_id),
         other => panic!("expected body_returned, got {other:?}"),
@@ -2356,7 +2364,7 @@ struct HangsUntilReleased {
 }
 
 impl BlockingTaskFn for HangsUntilReleased {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         self.log.note_start();
         while !self.released.load(Ordering::Acquire) {
             std::thread::sleep(STATE_POLL_INTERVAL);

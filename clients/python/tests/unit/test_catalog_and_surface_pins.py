@@ -267,7 +267,7 @@ def test_core_public_constants_and_process_loss_codes() -> None:
     assert cat_defaults.WORKFLOW_MAX_STEPS_PER_SEGMENT == 1000
     assert cat_defaults.GRAPH_BLUEPRINT_DATA_VERSION == 6
     assert isinstance(perennial.PROCESS_LOSS_CODES, tuple)
-    assert len(perennial.PROCESS_LOSS_CODES) == 10
+    assert len(perennial.PROCESS_LOSS_CODES) == 12
     assert all(isinstance(code, perennial.BuiltInCode) for code in perennial.PROCESS_LOSS_CODES)
     assert perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER in perennial.PROCESS_LOSS_CODES
     assert perennial.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP in perennial.PROCESS_LOSS_CODES

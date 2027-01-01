@@ -23,7 +23,7 @@
 //! - Transient database, connection, lock, and statement-timeout errors NEVER
 //!   increment `wake_up_crash_count`.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -46,7 +46,9 @@ use perennial_core_store::broker::run_limits::run_workflow_arrival_pass;
 use perennial_core_store::test_support::registries::registration_of;
 
 use perennial_core_db::db::row_decode::RowDecodeError;
-use perennial_core_db::db::{CorePool, IsolationLevel, ParameterType, Row, TypedStatement};
+use perennial_core_db::db::{
+    CorePool, IsolationLevel, ParameterType, Row, TypedStatement, WorkDeadline,
+};
 use perennial_core_model::catalog::{SeatEndCode, WorkflowRunState};
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_store::broker::claims::{
@@ -63,7 +65,7 @@ use perennial_core_store::broker::terminalization::LostWorkCause;
 use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 
 use perennial_core_store::workflow_engine::unbegun_wake_up::{
-    invoke_release_wake_up, CrashCountRule,
+    invoke_release_wake_up, invoke_release_wake_up_waiting, CrashCountRule, LockWait,
 };
 use perennial_core_store::workflow_engine::unbegun_wake_up::{
     release_wake_up_unhosted, BegunWakeUp, OwedWork, StepsRecorded, WakeUpExitFacts,
@@ -572,9 +574,65 @@ pub struct ReconciledWorkerWakeUps {
     pub released_unhosted: usize,
     /// Unhosted claimed wake-up rows that had already changed before release.
     pub skipped: usize,
+    /// Unhosted claimed wake-up rows that had no turn before the time of the reconcile
+    /// ended. They stay claimed.
+    pub not_tried: usize,
     /// The claims of the rows in `released_unhosted`. One that had begun has a
     /// wake-up record, whose steps the server counted.
     pub released: Vec<WakeUpRecordKey>,
+}
+
+/// What [`release_unheld_wake_ups`] released, and how it ended.
+#[derive(Debug)]
+pub struct ReleasedUnheldWakeUps {
+    pub reconciled: ReconciledWorkerWakeUps,
+    pub end: ReleasesEnd,
+}
+
+/// How the releases of [`release_unheld_wake_ups`] ended.
+#[derive(Debug)]
+pub enum ReleasesEnd {
+    /// No release failed. The time can have ended before each claim had its turn
+    /// ([`ReconciledWorkerWakeUps::not_tried`]).
+    WithoutAFailure,
+    /// A release failed, or waited for a lock to its bound. At least its claim stays.
+    StoppedBy(BrokerError),
+}
+
+impl ReconciledWorkerWakeUps {
+    /// Counts what the release of `claim` did.
+    fn note(&mut self, claim: ClaimOfNoHolder, outcome: WakeUpReleaseOutcome) {
+        match outcome {
+            WakeUpReleaseOutcome::Released
+            | WakeUpReleaseOutcome::Suspended
+            | WakeUpReleaseOutcome::AlreadyEnded => {
+                self.released_unhosted += 1;
+                self.released.push(WakeUpRecordKey {
+                    run: claim.run,
+                    wake_up_generation: claim.claim_generation,
+                });
+            }
+            WakeUpReleaseOutcome::LostClaim
+            | WakeUpReleaseOutcome::WakeUpAbsent
+            | WakeUpReleaseOutcome::RunAbsent
+            | WakeUpReleaseOutcome::Defect
+            | WakeUpReleaseOutcome::Quarantined => self.skipped += 1,
+        }
+    }
+
+    const fn without_a_failure(self) -> ReleasedUnheldWakeUps {
+        ReleasedUnheldWakeUps {
+            reconciled: self,
+            end: ReleasesEnd::WithoutAFailure,
+        }
+    }
+
+    const fn stopped_by(self, error: BrokerError) -> ReleasedUnheldWakeUps {
+        ReleasedUnheldWakeUps {
+            reconciled: self,
+            end: ReleasesEnd::StoppedBy(error),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1467,13 +1525,30 @@ pub async fn read_recorded_steps(
 /// Locally held wake-ups stay untouched; unhosted claims are released cleanly
 /// with the seat end of `cause` (recording it if begun, or
 /// releasing permits with no wake-up fact if never begun).
+///
+/// A release waits for the session that holds its run or its entry. The whole call, with
+/// every wait that ends well or not, ends at one deadline: one runner heartbeat interval
+/// from its start. A claim that no session holds is released also when others wait, unless
+/// the time ends before its turn. The claims without a turn stay claimed and are counted
+/// ([`ReconciledWorkerWakeUps::not_tried`]).
+///
+/// At the deadline the core sends a cancel request for the statement that still runs, and
+/// the server ends it with 57014, also when it waits for its second or third lock. The
+/// transaction of that release rolls back: the claim, the run and the permits stay as they
+/// were, and a later release can take them. A `COMMIT` gets no cancel request. When its
+/// answer does not come, the outcome is unknown: the claim is released or as it was, and a
+/// later release finds which ([`WakeUpReleaseOutcome::LostClaim`]). The releases before it
+/// are committed.
+///
+/// Errors: the read of the claims failed, and nothing is released. A release that failed is
+/// in the answer ([`ReleasesEnd::StoppedBy`]), beside what was released before it.
 pub async fn release_unheld_wake_ups(
     pool: &CorePool,
     log: StatementLog,
     registration: WorkerRegistration,
     locally_held: &HashSet<Uuid>,
     cause: LostWorkCause,
-) -> Result<ReconciledWorkerWakeUps, BrokerError> {
+) -> Result<ReleasedUnheldWakeUps, BrokerError> {
     let WorkerRegistration {
         worker_id,
         booted_at,
@@ -1502,64 +1577,111 @@ pub async fn release_unheld_wake_ups(
             continue;
         }
         if seen.insert(workflow_run_id) {
-            to_release.push((workflow_run_id, retention_class_id, gen_id));
+            to_release.push(ClaimOfNoHolder {
+                run: WorkflowRunLocation {
+                    workflow_run_id,
+                    retention_class_id,
+                },
+                claim_generation: gen_id,
+            });
         }
     }
 
-    // The first release that waited for the lock of its run: the others go on.
-    let mut behind_a_lock: Option<BrokerError> = None;
-    for (workflow_run_id, retention_class_id, gen_id) in to_release {
-        let outcome = invoke_release_wake_up(
-            pool,
-            log,
-            workflow_run_id,
-            retention_class_id,
-            worker_id,
-            gen_id,
-            cause.seat_end(),
+    let releases = ReleasesOfOneReconcile {
+        pool,
+        log,
+        worker_id,
+        cause,
+        deadline,
+    };
+    let first_wait = match to_release.len() {
+        0 | 1 => LockWait::UntilTheDeadline,
+        _ => LockWait::AtMost(FIRST_LOCK_WAIT),
+    };
+    let mut behind_a_lock: VecDeque<(ClaimOfNoHolder, BrokerError)> = VecDeque::new();
+    for claim in to_release {
+        if deadline.left().is_none() {
+            summary.not_tried += 1;
+            continue;
+        }
+        match releases.release(claim, first_wait).await {
+            Ok(outcome) => summary.note(claim, outcome),
+            Err(error) if error.waited_in_the_server() => behind_a_lock.push_back((claim, error)),
+            Err(error) => return Ok(summary.stopped_by(error)),
+        }
+    }
+    while let (Some(left), Some((claim, _))) = (deadline.left(), behind_a_lock.front()) {
+        let claim = *claim;
+        match releases.release(claim, LockWait::AtMost(left)).await {
+            Ok(outcome) => {
+                let _released = behind_a_lock.pop_front();
+                summary.note(claim, outcome);
+            }
+            Err(error) => return Ok(summary.stopped_by(error)),
+        }
+    }
+    Ok(match behind_a_lock.pop_front() {
+        None => summary.without_a_failure(),
+        Some((_, error)) => summary.stopped_by(error),
+    })
+}
+
+/// A claimed wake-up of a worker that no part of the worker holds.
+#[derive(Debug, Clone, Copy)]
+struct ClaimOfNoHolder {
+    run: WorkflowRunLocation,
+    claim_generation: i64,
+}
+
+/// The longest first wait of one release for each of its locks, when others wait for their
+/// turn. Engine tuning: a larger one leaves less of the shared time for the others. No
+/// result depends on it, because a second try takes the time that is left.
+const FIRST_LOCK_WAIT: Duration = Duration::from_secs(1);
+
+/// The releases of one reconcile. The claim loop and the stop of the worker wait for all of
+/// them, and the stop grace counts one database step for it, so they share one deadline.
+struct ReleasesOfOneReconcile<'a> {
+    pool: &'a CorePool,
+    log: StatementLog,
+    worker_id: i32,
+    cause: LostWorkCause,
+    deadline: WorkDeadline,
+}
+
+impl ReleasesOfOneReconcile<'_> {
+    /// Releases `claim`, and waits for a lock as `lock_wait` says, but never past the
+    /// deadline of the reconcile.
+    ///
+    /// Errors: as [`invoke_release_wake_up_waiting`].
+    async fn release(
+        &self,
+        claim: ClaimOfNoHolder,
+        lock_wait: LockWait,
+    ) -> Result<WakeUpReleaseOutcome, BrokerError> {
+        let lock_wait = match (lock_wait, self.deadline.left()) {
+            (LockWait::AtMost(wait), Some(left)) => LockWait::AtMost(wait.min(left)),
+            (LockWait::AtMost(_), None) | (LockWait::UntilTheDeadline, _) => {
+                LockWait::UntilTheDeadline
+            }
+        };
+        invoke_release_wake_up_waiting(
+            self.pool,
+            self.log,
+            claim.run.workflow_run_id,
+            claim.run.retention_class_id,
+            self.worker_id,
+            claim.claim_generation,
+            self.cause.seat_end(),
             None,
             StepsRecorded::CountFromJournal,
             None,
             None,
             OwedWork::MakesTheRunDueNow,
             CrashCountRule::ByTheEnd,
+            lock_wait,
+            self.deadline,
         )
-        .await;
-        let outcome = match outcome {
-            Ok(outcome) => outcome,
-            Err(error) if error.waited_in_the_server() => {
-                let _first = behind_a_lock.get_or_insert(error);
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
-
-        match outcome {
-            WakeUpReleaseOutcome::Released
-            | WakeUpReleaseOutcome::Suspended
-            | WakeUpReleaseOutcome::AlreadyEnded => {
-                summary.released_unhosted += 1;
-                summary.released.push(WakeUpRecordKey {
-                    run: WorkflowRunLocation {
-                        workflow_run_id,
-                        retention_class_id,
-                    },
-                    wake_up_generation: gen_id,
-                });
-            }
-            WakeUpReleaseOutcome::LostClaim
-            | WakeUpReleaseOutcome::WakeUpAbsent
-            | WakeUpReleaseOutcome::RunAbsent
-            | WakeUpReleaseOutcome::Defect
-            | WakeUpReleaseOutcome::Quarantined => {
-                summary.skipped += 1;
-            }
-        }
-    }
-
-    match behind_a_lock {
-        None => Ok(summary),
-        Some(error) => Err(error),
+        .await
     }
 }
 
@@ -3125,6 +3247,11 @@ mod tests {
         )
         .await
         .unwrap();
+        assert!(
+            matches!(recon.end, ReleasesEnd::WithoutAFailure),
+            "{recon:?}"
+        );
+        let recon = recon.reconciled;
         assert_eq!(recon.kept_hosted, 1);
         assert_eq!(recon.released_unhosted, 1);
         assert_eq!(recon.skipped, 0);

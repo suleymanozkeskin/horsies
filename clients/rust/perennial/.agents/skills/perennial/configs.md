@@ -73,10 +73,11 @@ pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
   Run no session-level `SET` on a pool in transaction mode that Perennial shares, also not in a database step: it stays on the server session for the next client. Use `SET LOCAL`. `SET synchronous_commit = off` in a transaction of the app can lose the begin of an attempt in a crash, and its body runs twice.
   After a database step Perennial resets the user and the role, `synchronous_commit`, `client_min_messages`, `default_transaction_isolation`, `default_transaction_read_only`, `statement_timeout`, `lock_timeout` and `session_replication_role`. Another session setting of the body stays on the shared session.
   The commit of a database step takes the `synchronous_commit` of the server, also after `SET LOCAL synchronous_commit = off` in the body. For an asynchronous commit, write in a transaction of your own, outside the step.
-- For a database that is not on the same machine, set `sslmode=verify-full` in the URL, with `sslrootcert=system` or the file of the authority. The default `prefer` can go on in plain text. `require` does not check the host name, and checks the certificate only when a root certificate file exists. `channel_binding=require` proves the server too. For a remote server with neither, the live check gives the finding `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`, and a worker logs it at its start.
+- For a database that is not on the same machine, set `sslmode=verify-full` in the URL, with `sslrootcert=system` or the file of the authority. The default `prefer` can go on in plain text. `require` does not check the host name, and checks the certificate only when a root certificate file exists. `channel_binding=require` proves the server too. For a remote server with neither, the live check gives the finding `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`, and a worker logs it at its start. Neither reads the session URL of a `RelayWake`: give it `sslmode=verify-full` too.
+  A refused certificate (an unknown authority, another host name, a time outside its validity) gives the `DeployError` `DATABASE_SERVER_CERTIFICATE_REFUSED`. A new try cannot repair it: a worker ends at once with exit code 3.
 - Other `Config` calls: `.scheduler(..)`, `.app_database(..)` (once for each database), `.telemetry(..)`, `.value_codec(..)`, `.refuse_sends_and_starts()` (a rolling deploy), `.give_up_after(5 s)`. With `.refuse_sends_and_starts()` every send and start of this client gives `NotSent` or `NotStarted` with the `DeployError` `SENDS_AND_STARTS_TURNED_OFF`.
-- `app.close().await` closes the connections. There is no close on drop. A call after it is a defect, also on a client made from this one. The close waits up to 5 seconds for the calls in flight that write, so each of them ends with its answer. A write that takes longer can end with a defect, and what it wrote may be stored. A read or a wait in flight can end with a defect.
-- `app.with_give_up_after(bound)` is the same client with another `give_up_after` for its calls. It shares the connections.
+- `app.close().await` closes the connections. There is no close on drop. A call after it is a defect, also on a client made from this one. The close waits up to 5 seconds for the calls in flight that write, so each of them ends with its answer. A write that takes longer can end with a defect, and what it wrote may be stored. `close` returns a `CloseOutcome`: `NeverConnected`, `AlreadyClosed`, `Closed` or `ClosedWithWritesUnfinished { unfinished }`. After the last one, read the state of the runs of these writes before you make them again. The client has no limit on the calls in flight: your program bounds how many it starts. A read or a wait in flight can end with a defect.
+- `app.with_give_up_after(bound)?` is the same client with another `give_up_after` for its calls. It shares the connections. It gives `Err(InvalidConfig)` for a bound that the config refuses: a part below a microsecond (`DURATION_NOT_WHOLE_MICROSECONDS`), or above the maximum (`VALUE_OUT_OF_BOUND`).
 - `perennial::blocking::Client::create(..)` is the blocking twin with the same arguments (`client.close()`, `client.serve()`).
 
 ## Worker and execution modes
@@ -114,14 +115,16 @@ pub fn full_worker() -> Worker {
   It needs `.workflows(WorkflowPolicy::new(..))` when `Definitions` holds a workflow (`WORKFLOW_POLICY_MISSING`).
 - Each group has `.recycle_after_count(attempts)` and `.recycle_above_memory_bytes(bytes)`. A shared group has `.database_step_connections(per_process)`: not set, it follows the definitions; 0 disables database steps on that group, and the check refuses a workflow that runs one (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`).
 - The function of `ChildProcessStart` returns `Ok(())`, or `Err(ChildStartFailure { message })` when the child is not ready. A failure, a panic or a timeout keeps the child from taking work (`CHILD_START_HOOK_FAILED`).
-- Worker timing, all with defaults: `claim_lease` 60 s, `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 300 s, `prefetch_buffer` 0 (none).
+- Worker timing, all with defaults: `claim_lease` 60 s, `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 25 s, `prefetch_buffer` 0 (none).
   `prefetch_buffer` is not compatible with `Cluster::cluster_cap` (`CLUSTER_CAP_WITH_PREFETCH`).
-- Give the process supervisor (systemd, Docker, Kubernetes) a stop time of at least the one that the worker logs at its start: 562 s with the default times. A supervisor that kills the worker earlier loses its running attempts. On a platform with a shorter stop time, set `shutdown_wait_limit` so that it and the steps after the drain (the kill of the children, the writes of the ends and of the stop, the close of the pools) fit inside that time: the worker then ends a body that still runs with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN` before the kill.
+- At a stop the worker waits up to `shutdown_wait_limit` (25 s) for its running bodies, and then ends the ones that still run with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`. When your bodies run longer, set `shutdown_wait_limit` above the longest one (at most 1 hour).
+- Give the process supervisor a stop time about 5 s longer than `shutdown_wait_limit`: 30 s with the default. Kubernetes and a Kamal role wait 30 s. Docker and Compose wait 10 s: raise that. A supervisor that kills the worker earlier loses its running attempts, and another worker ends them only minutes later. When the database does not answer, a stop takes longer: at most the time that the worker logs at its start, 287 s with the default times.
+- In a container, run the worker below an init process (`docker run --init`, `init: true` in Compose, `tini` in the image). Linux drops a signal that the first process of a container has no handler for, so a `SIGTERM` in the first moments of the start is lost there. The settings of each deploy tool: https://suleymanozkeskin.github.io/perennial/operations/rolling-deploys/
 - `WorkflowPolicy::new(wake_up_crash_limit)` (required, 1 to 1,000: the count of failed wake-ups that quarantines a run. These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run, a body that does not stop, a statement that the database refuses for a cause that stays, a stored row or an answer of the database that breaks its contract, a value codec that fails on the value that ends the run. A stop, a lost worker and a database failure that can clear do not count. A wake-up that ran well sets the count to 0), `wake_up_time_limit` 60 s,
   `wake_up_time_slice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
   `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
-- `Definitions::cluster(Cluster::new()..)` holds the settings of the whole database: `stored_value_limit` (8 MiB; `StoredValueLimit::AtMostBytes(n)` with `n` from 1,024 to 267,386,880 (255 MiB), or `StoredValueLimit::LargestStorable` for no limit of your own), `repeat_records` 1 day, `worker_snapshots` 7 days,
-  `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000, `suspected_tasks` (`SuspectedTasks::TestAlone`) (after a shared child process dies with no known cause, the next attempts of each task in it run alone; `SuspectedTasks::KeepShared` lets only the retry of such a run run alone, as in 0.9.0), `cluster_cap` (`Cap::Unlimited`). A live worker with other settings is a finding of the live check.
+- `Definitions::cluster(Cluster::new()..)` holds the settings of the whole database: `stored_value_limit` (8 MiB; `StoredValueLimit::AtMostBytes(n)` with `n` from 1,024 to 267,386,880 (255 MiB), or `StoredValueLimit::LargestStorable` for no limit of your own; a call above the limit is refused with `VALUE_OVER_REGISTERED_LIMIT`, and a larger result ends the run with `RESULT_TOO_LARGE`), `repeat_records` 1 day, `worker_snapshots` 7 days,
+  `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000, `suspected_tasks` (`SuspectedTasks::TestAlone`) (after a shared child process dies with no known cause, the next attempts of each task in it run alone; `SuspectedTasks::KeepShared` lets only the retry of such a run run alone), `cluster_cap` (`Cap::Unlimited`). A live worker with other settings is a finding of the live check.
 - `app.serve().await` runs the worker until a stop signal or a drain. It gives `Ok(WorkerStopped { cause, stopped_at })` or `Err(ServeReason)`.
 - Run the deployed worker and the sender from the same `Definitions`. A worker serves every queue of its definitions.
 
@@ -152,9 +155,12 @@ fn main() -> ExitCode {
 }
 ```
 
-Exit codes of `worker` (`WorkerExitCode::number()`): 0 `Stopped`, 1 `ConfigInvalid`, 2 `WorkerConfigMissing`, 3 `DeploymentProblem`, 4 `DatabaseUnreachable`, 5 `SelfStoppedByLiveness`,
-64 `UsageInvalid`. Code 6 (`ModuleImportFailed`) is for the Python and TypeScript commands.
-Exit codes of `check`: 0 nothing listed, 7 findings only, 8 a problem. `check --live` adds 4 for a transient fault, and 3 when the deployment refused the live check. `worker` takes no flag.
+Exit codes of `worker` (`WorkerExitCode::number()`): 0 `Stopped`, 1 `ConfigInvalid`, 2 `WorkerConfigMissing`, 3 `DeploymentProblem`, 4 `TransientError`, 5 `SelfStoppedByLiveness`, 9 `DeploymentProblemMayClear`,
+64 `UsageInvalid`, 70 `WorkerDefect` (a defect ended the worker: a panic of `serve`). Code 6 (`ModuleImportFailed`) is for the Python and TypeScript commands.
+Exit codes of `check`: 0 nothing listed, 7 findings only, 8 a problem. `check --live` adds 4 for a transient fault, 3 when the deployment refused the live check, and 9 when the cause of the refusal can pass. `worker` takes no flag except `--help`.
+Code 9 stands for `CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and `DATABASE_SERVER_DISK_FULL`. When the cause does not pass, each start ends with 9: put an alert on a worker that starts again and again.
+A `SIGTERM` before `serve` ends the process by the signal itself: a shell shows 143, and nothing was claimed.
+Let the supervisor start the worker again after 4, 5, 9 and 70 (a defect ended the worker: start it again; when it ends the same way again, a restart does not repair it: read the log), and after a crash. After 1, 2, 3 and 64, first change the configuration, the code or the deployment.
 Each problem and finding of `check` is three lines on stderr: the code with its subject and detail, the place in the code (`--> src/tasks.rs:18:1`) and a suggested fix (`= fix: ...`). A problem with no place in the code prints `--> no source:` and its cause.
 
 The `main` of form 2:
@@ -210,11 +216,12 @@ pub fn schedule_definitions() -> Definitions {
 - A pattern is `SchedulePattern::interval(every)`, `hourly(minute, second)`, `daily(hour, minute)`, `weekly(&[Weekday::Monday], hour, minute)`,
   `monthly(day, hour, minute)` or `cron("5-field expression")`. It fires in the IANA zone that you give (`chrono_tz::Tz`).
 - `catch_up` (the last argument of `Schedule::new`, 1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a past UTC day fires too. Only when retention deletes that day, or deleted it, is the fire refused (`ID_RANGE_CLOSED`), and the schedule goes on.
+  When the worker cannot make the storage of that day, the fire is deferred: a later tick fires it, and no later fire time runs before it. So a failure that stays holds the schedule until you repair it. The log of the worker has the cause, and the metric `perennial_schedule_fires_deferred_total` counts it.
 - A schedule fires a task, a durable function or a graph (`Schedule::new(name, Target::call(input), pattern, zone, catch_up)`).
   A workflow target starts the version of its type.
   Set the options on the schedule: `Schedule::new(..).priority(n).start_within(duration)` (task targets only) and `.retention(..)`.
   An option on the target call (a `delay`, a `priority`) is refused (`SCHEDULE_OPTION_NOT_FOR_TARGET`).
-  A wrong code schedule is a problem of `check` and `create`: `CRON_EXPRESSION_MALFORMED`, `DURATION_NOT_WHOLE_SECONDS`, `SCHEDULE_INPUT_DOES_NOT_FIT` or `SCHEDULE_LIMIT_KEY_INVALID`. `app.schedules().create` gives `ScheduleNotCreated` with an `InvalidCall`: `TEXT_FORM_MALFORMED` for the pattern, `INPUT_REFUSED` for an input that serde cannot encode or for an option on the target call.
+  A wrong code schedule is a problem of `check` and `create`: `CRON_EXPRESSION_MALFORMED`, `DURATION_NOT_WHOLE_SECONDS`, `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_INPUT_TOO_LARGE` (the stored input has one byte more than its JSON text) or `SCHEDULE_LIMIT_KEY_INVALID`. `app.schedules().create` gives `ScheduleNotCreated` with an `InvalidCall`: `TEXT_FORM_MALFORMED` for the pattern, `INPUT_REFUSED` for an input that serde cannot encode or for an option on the target call.
   A data schedule whose target no worker registered gives a `DeployError` with `SCHEDULE_TARGET_NOT_REGISTERED`: start the worker first.
 - Give the config a `.scheduler(Scheduler::new())` (or `.check_interval(..)`, 1 to 60 s) to make its worker fire schedules: the ones of the code and the ones of the database. A worker without it fires none; the command `check` gives the finding `WORKER_HAS_NO_SCHEDULER` when its definitions list one. Every worker of a service must still list every schedule of its set, because its start deletes the others. Several schedulers never fire one slot twice.
 - The set name says which service owns the schedules. A worker that starts deletes only schedules of its own set. An empty set removes all of them, and definitions with no set delete nothing. A name of another set refuses the start (`SCHEDULE_NAME_OWNED_BY_OTHER_SET`).
@@ -332,9 +339,9 @@ pub fn definitions_pass_the_check() -> Result<(), String> {
 }
 ```
 
-- `Ok(CheckPassed)` holds `definitions`, `builders_run`, `findings` and `defaults` (the options that took their default; the command prints each as a `[DEFAULT]` line). A finding is advice: it does not stop the app. Examples: `BODY_SOURCE_NOT_AVAILABLE` (the check could not read a body) and `WORKER_HAS_NO_SCHEDULER`. A finding never refuses `create`, and `perennial check` exits with 7.
+- `Ok(CheckPassed)` holds `definitions`, `builders_run`, `findings` and `defaults` (the options that took their default; the command prints each as a `[DEFAULT]` line). A finding is advice: it does not stop the app. Examples: `BODY_SCAN_BOUND_REACHED` (the scan could not read a body to its end), `WAIT_TARGET_NOT_NAMED` and `STOP_REQUEST_NOT_READ`. The command `check` also reads the config and adds `WORKER_HAS_NO_SCHEDULER`. A finding never refuses `create`, and the command exits with 7.
 - `Err(InvalidConfig)` lists every problem in `problems`. A `ConfigProblem` has `code` (`CheckProblemCode`), `severity` (`Problem` or `Finding`), `subject`, `detail` and `location`: `ProblemLocation::AtSource(SourceLocation { file, line, column })` or `ProblemLocation::NoSource(cause)`.
-- Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `AttemptCrashedItsChildProcess` must also name `PROCESS_LOSS_CODES`),
+- Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `AttemptCrashedItsChildProcess` or `AttemptPassedChildMemoryLimit` must also name `PROCESS_LOSS_CODES`),
   `RETRY_POLICY_HAS_NO_CODES`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`, `WAIT_TARGETS_NOT_DECLARED`, `ERROR_CODE_RESERVED`, `SCHEDULE_OPTION_NOT_FOR_TARGET`,
   `PANIC_STRATEGY_IS_ABORT` (a build with `panic = "abort"`) and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` (each blocking durable function under it).
   These two follow the panic strategy of the build that runs the check: a test build always unwinds, so this test does not report them; `Client::create` and the `check` command of the program's own binary do.
@@ -343,7 +350,7 @@ pub fn definitions_pass_the_check() -> Result<(), String> {
 - `app.ops().check_live().await` reads the database: the connections of one worker against the server limit, workers that disagree on settings or modes, waiting work on an unserved route,
   the settings of a transaction pooler (`STATEMENT_TIMEOUT_OFF`, `POOLED_SESSION_LACKS_PLANNER_SETTINGS`), the identity of a remote server (`DATABASE_SERVER_IDENTITY_NOT_VERIFIED`), tasks that run alone (`TASK_RUNS_ALONE`),
   synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LiveCheckAnswer::LiveCheckPassed` or `LiveCheckReport { problems, findings, .. }`.
-  Each of these four codes is a finding: a check that gave the exit code 0 on 0.9.0 can give 7 now, for example with the database in another container.
+  Each of these four codes is a finding, so the check exits with 7 when it has no problem. A database in another container is not local for `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`.
 - `app.ops().replay_test(max_runs).await` replays the open durable-function runs on this build with no side effects. It gives `ReplayClean`, `ReplayFoundProblems` (runs that would quarantine, grouped by first difference) or `ReplayIncomplete`. Run it before a deploy.
 
 ## Test runtime
@@ -351,7 +358,7 @@ pub fn definitions_pass_the_check() -> Result<(), String> {
 `TestRuntime::run` runs the engine in the test process on a real PostgreSQL test database. It has a clock that the test moves and fault switches.
 A task body has the timeout, the stop request and the cancel grace that a worker gives it. These times pass in real time, not on the test clock.
 Use a database that holds nothing else: `run` makes a fresh schema, refuses a production schema (`TEST_DATABASE_IS_PRODUCTION`)
-and a database that another live runtime holds (`TEST_DATABASE_IN_USE`). The runtime exists only inside the scope: `run` drops the schema after the body ends, also after an early `?`.
+and a database that another live runtime holds (`TEST_DATABASE_IN_USE`, a `TransientError`: wait until that runtime ends, or use another database). The runtime exists only inside the scope: `run` drops the schema after the body ends, also after an early `?`.
 Registered task bodies run in the test process, with no child process.
 
 | Call | Meaning |
@@ -362,11 +369,11 @@ Registered task bodies run in the test process, with no child process.
 | `rt.run_next().await` | Run one due item (an attempt, a wake-up, a timer, a schedule fire). `Ok(NextItem::ItemRan)` or `Ok(NextItem::NothingDue)`. |
 | `rt.run_until_idle(max_items).await` | Run every due item (1 to 1,000,000 items). `Ok(steps)`. It gives `Err` with `ITEM_LIMIT_REACHED` when it ran `max_items` items and did not yet find that nothing is due: give more than the count of due items. |
 | `rt.clock().advance(by).await` | Move the database clock. Due timers fire at the next step. `rt.clock().now().await?` reads it. |
-| `rt.crash_at(CrashPoint::X)` | The next pass that reaches the point dies as a process crash would. A fresh worker recovers. |
+| `rt.crash_at(CrashPoint::X)` | The next pass that reaches the point dies as a process crash would. A fresh worker recovers. One point is armed at a time: a second call replaces the first. |
 | `rt.lose_worker().await` | Lose the worker with its claims. The next step recovers as a new worker. |
-| `rt.lose_next_reply(CallName::Send)` | Commit the next call and lose its reply. The library repairs it inside the call. |
+| `rt.lose_next_reply(CallName::Send)` | Commit the next call and lose its reply. The library repairs it inside the call. Each arm stands for one call: arm it again before each later call of that name. |
 | `rt.lose_reply_until_give_up(CallName::Send)` | Commit the next call and lose every reply until `give_up_after` passes. The app sees the `Maybe` outcome. A fault that is armed and never happens is a defect at the end of the runtime. |
-| `rt.with_body::<Task, _, _>(stand_in)` | Replace a task body in this runtime with a stand-in closure. `with_blocking_body` and `with_database_step_body` are the other forms. |
+| `rt.with_body::<Task, _, _>(stand_in)` | Replace a task body in this runtime with a stand-in closure. `with_blocking_body`, `with_database_step_body` and `with_blocking_database_step_body` are the other forms. |
 
 A crash point is a place where the engine can die: `AfterSendCommit`, `AfterClaimCommit`, `AfterBeginCommit`, `ChildProcessDiesInBody`, `BeforeEndCommit`, `AfterEndCommit`,
 the commits of a wake-up, `AfterQuarantineCommit`, and others. See `CrashPoint`.

@@ -861,6 +861,7 @@ pub fn evaluate_retry_with_jitter(
         | SeatEndCode::NewSegment
         | SeatEndCode::WorkerShutdownDrainBound
         | SeatEndCode::CrashedAloneInFreshChildProcess
+        | SeatEndCode::MemoryLimitAloneInFreshChildProcess
         | SeatEndCode::TimeLimitAloneInOwnCode
         | SeatEndCode::WorkerLost
         | SeatEndCode::NotHeldByWorker

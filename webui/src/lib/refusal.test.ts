@@ -14,7 +14,7 @@ describe('the refusal of a web route', () => {
 
   it.each([
     ['HOST_NOT_SERVED', /does not serve the host name .*open_to_every_caller/],
-    ['ACCESS_RULE_FAILED', /access could not be checked.*Try again/],
+    ['ACCESS_RULE_FAILED', /access rule of the app could not decide.*Try again/],
     ['OUTCOME_UNKNOWABLE', /first command can have been done/],
   ] as const)('has words for %s, and its code', (code, words) => {
     const text = refusalText({ code, detail: 'why' });

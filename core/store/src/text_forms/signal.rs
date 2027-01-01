@@ -126,9 +126,9 @@ impl OutcomeUnknownSignal {
 
     /// Reads the text of a lost signal.
     ///
-    /// Errors: [`TextFormError`] for a text over its cap (refused before
-    /// decode), of another kind, from a newer format, malformed, or of
-    /// another subtag.
+    /// Errors: [`TextFormError`] for a text of another kind, from a newer
+    /// format, over the byte cap of its known version, malformed, or of another
+    /// subtag.
     pub fn parse(text: &str) -> Result<Self, TextFormError> {
         let bytes = decode_text_form(TextFormKind::OutcomeUnknown, text)?;
         Self::from_payload(&bytes)

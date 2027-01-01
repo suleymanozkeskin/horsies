@@ -12,10 +12,12 @@ use perennial_core_model::catalog::{AttemptEndedBy, EndingTaskPolicy};
 use perennial_core_model::core::declarations::WaitTarget;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::process_listener::CANCEL_CHANNEL;
+use perennial_core_store::test_support::isolation::until_a_session_waits_for_a_lock;
 use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use std::future::Future;
 use std::sync::Arc;
 
 const GRAPH: &str = "wf.main";
@@ -178,6 +180,194 @@ async fn a_stop_steps_owes_one_stop_notice_for_the_running_step_that_it_stops() 
     );
 
     let expected = vec![notice_of(&step, AttemptEndedBy::StoppedByWorkflowCode)];
+    assert_eq!(stop_notices(&h).await, expected);
+    h.teardown().await;
+}
+
+/// Makes the step that waits an attempt that was sent alone, so its end locks the name of its
+/// task.
+async fn mark_the_waiting_step_as_sent_alone(client: &tokio_postgres::Client) {
+    let marked = client
+        .execute(
+            "UPDATE perennial.perennial_attempt_queue SET sent_alone = 1 WHERE state = 1",
+            &[],
+        )
+        .await
+        .expect("mark the step that waits");
+    assert_eq!(marked, 1);
+    let on_test = client
+        .execute(
+            "UPDATE perennial.perennial_task_names \
+             SET placement = 2, incident_streak = 1, tests_open = 1, \
+                 placed_at = perennial.perennial_now() \
+             WHERE name = $1",
+            &[&STEP],
+        )
+        .await
+        .expect("put the task on test");
+    assert_eq!(on_test, 1);
+}
+
+/// Runs `stop` while another writer holds the name of the task, so the stop has its entries and
+/// waits. The body of `running` makes a call meanwhile: the call holds its claim as its last
+/// statement, with the function that every call of an attempt uses, and it is not refused.
+async fn a_call_of_the_body_goes_on_beside<T>(
+    h: &GraphTestHarness,
+    running: &RunningTestAttempt,
+    stop: impl Future<Output = T>,
+) -> T {
+    let mut holder = h.db.connect().await;
+    mark_the_waiting_step_as_sent_alone(&holder).await;
+    let holder = holder.transaction().await.expect("a transaction");
+    let _held = holder
+        .execute(
+            "SELECT 1 FROM perennial.perennial_task_names WHERE name = $1 FOR NO KEY UPDATE",
+            &[&STEP],
+        )
+        .await
+        .expect("the name of the task");
+    let observer = h.db.connect().await;
+    let (stopped, ()) = tokio::join!(stop, async {
+        until_a_session_waits_for_a_lock(&observer).await;
+        let call = observer
+            .query_one(
+                "SELECT perennial.perennial_hold_claim_of_attempt( \
+                     q.task_run_id, q.worker_id, q.claim_generation, q.attempt, false)::text \
+                 FROM perennial.perennial_attempt_queue q WHERE q.task_run_id = $1",
+                &[&running.claimed.task_run_id],
+            )
+            .await;
+        holder.commit().await.expect("the release of the name");
+        let _claim_is_held = call.expect("the stop refuses no call of the body");
+    });
+    stopped
+}
+
+/// Runs `stop` while another writer holds the entry of `running`, and checks that the stop
+/// waits for this entry before it holds the name of the task of the step that waits: a
+/// registration that adds a cap locks the entries that run, and then the names.
+async fn the_stop_waits_for_the_entry_before_the_name<T>(
+    h: &GraphTestHarness,
+    running: &RunningTestAttempt,
+    stop: impl Future<Output = T>,
+) -> T {
+    let mut holder = h.db.connect().await;
+    mark_the_waiting_step_as_sent_alone(&holder).await;
+    let holder = holder.transaction().await.expect("a transaction");
+    let _held = holder
+        .execute(
+            "SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
+            &[&running.claimed.task_run_id],
+        )
+        .await
+        .expect("the entry that runs");
+    let observer = h.db.connect().await;
+    let (stopped, ()) = tokio::join!(stop, async {
+        until_a_session_waits_for_a_lock(&observer).await;
+        let free: i64 = observer
+            .query_one(
+                "SELECT count(*) FROM ( \
+                     SELECT 1 FROM perennial.perennial_task_names WHERE name = $1 \
+                     FOR NO KEY UPDATE SKIP LOCKED) free",
+                &[&STEP],
+            )
+            .await
+            .expect("a probe of the name")
+            .get(0);
+        holder.commit().await.expect("the release of the entry");
+        assert_eq!(free, 1, "the stop holds the name and waits for an entry");
+    });
+    stopped
+}
+
+fn awaits_its_two_steps(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        let first = ctx
+            .start_task(DurableTaskRequest::new(STEP, b"1".to_vec()))
+            .await?;
+        let second = ctx
+            .start_task(DurableTaskRequest::new(STEP, b"2".to_vec()))
+            .await?;
+        ctx.await_step(first)?;
+        ctx.await_step(second)?;
+        Ok(DurableBodyResult::Completed(b"null".to_vec()))
+    })
+}
+
+#[tokio::test]
+async fn an_ending_durable_run_locks_the_entries_of_its_steps_before_a_task_name() {
+    let h = harness().await;
+    let run = h.start_graph(DURABLE, 1, b"{}").await;
+    let _started = h.durable_turn_of(DURABLE, awaits_its_two_steps).await;
+    let step = begin_the_step(&h).await;
+    h.command_applies(run, CANCEL).await;
+    let ending = h.durable_turn_of(DURABLE, awaits_its_two_steps);
+    let _drained = the_stop_waits_for_the_entry_before_the_name(&h, &step, Box::pin(ending)).await;
+
+    let expected = vec![notice_of(&step, AttemptEndedBy::WorkflowRunEnding)];
+    assert_eq!(stop_notices(&h).await, expected);
+    h.teardown().await;
+}
+
+/// The harness with a graph of two task steps in place of the one of a single step.
+async fn harness_of_two_nodes() -> GraphTestHarness {
+    let mut h = harness().await;
+    h.register_builder(GRAPH, 1, |_| {
+        let step =
+            |seq, name: &str| GraphNodeSpec::task(seq, name, GraphTaskNodeSpec::new(STEP), vec![]);
+        Ok(GraphBlueprint {
+            nodes: vec![step(1, "first"), step(2, "second")],
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)]),
+        })
+    });
+    h
+}
+
+#[tokio::test]
+async fn an_ending_graph_locks_the_entries_of_its_steps_before_a_task_name() {
+    let h = harness_of_two_nodes().await;
+    let run = h.start_graph(GRAPH, 1, b"{}").await;
+    let _built = h.pump_one_wake_up(None).await.expect("the build");
+    let step = begin_the_step(&h).await;
+    h.command_applies(run, CANCEL).await;
+    let ending = h.pump_one_wake_up(None);
+    let _drained = the_stop_waits_for_the_entry_before_the_name(&h, &step, Box::pin(ending))
+        .await
+        .expect("the ending");
+
+    let expected = vec![notice_of(&step, AttemptEndedBy::WorkflowRunEnding)];
+    assert_eq!(stop_notices(&h).await, expected);
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn an_ending_durable_run_lets_a_call_of_a_running_step_go_on() {
+    let h = harness().await;
+    let run = h.start_graph(DURABLE, 1, b"{}").await;
+    let _started = h.durable_turn_of(DURABLE, awaits_its_two_steps).await;
+    let step = begin_the_step(&h).await;
+    h.command_applies(run, CANCEL).await;
+    let ending = h.durable_turn_of(DURABLE, awaits_its_two_steps);
+    let _drained = a_call_of_the_body_goes_on_beside(&h, &step, Box::pin(ending)).await;
+
+    let expected = vec![notice_of(&step, AttemptEndedBy::WorkflowRunEnding)];
+    assert_eq!(stop_notices(&h).await, expected);
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn an_ending_graph_lets_a_call_of_a_running_step_go_on() {
+    let h = harness_of_two_nodes().await;
+    let run = h.start_graph(GRAPH, 1, b"{}").await;
+    let _built = h.pump_one_wake_up(None).await.expect("the build");
+    let step = begin_the_step(&h).await;
+    h.command_applies(run, CANCEL).await;
+    let ending = h.pump_one_wake_up(None);
+    let _drained = a_call_of_the_body_goes_on_beside(&h, &step, Box::pin(ending))
+        .await
+        .expect("the ending");
+
+    let expected = vec![notice_of(&step, AttemptEndedBy::WorkflowRunEnding)];
     assert_eq!(stop_notices(&h).await, expected);
     h.teardown().await;
 }

@@ -14,7 +14,9 @@
 export const SNAPSHOT_REFRESH_MS = 15_000;
 
 /**
- * The detail of a live run: a claim and a begin of an attempt have no event.
+ * The detail of a live run: a claim and a begin of an attempt have no event. A
+ * workflow run that waits for an operator has no such change
+ * (`run-timers.ts`), so it has no timer.
  *
  * Engine tuning. A longer time shows the begin of an attempt later; a shorter
  * one sends the statements of a detail more often. The end of the run comes by

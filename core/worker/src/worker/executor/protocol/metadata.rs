@@ -4,17 +4,24 @@
 use std::fmt;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use super::PROTOCOL_VERSION;
 use perennial_core_model::core::bounded_values::{BoundedCount, BoundedText};
-use perennial_core_model::core::codec::{check_json_bytes, StrictJsonError};
+use perennial_core_model::core::codec::{
+    read_borrowed_json, BorrowedJson, BorrowedNumber, BorrowedObject, StrictJsonError,
+};
 use perennial_core_model::core::frame_bounds::{MAX_EVENTS_PER_FRAME, MAX_EVENT_WIRE_BYTES};
 use perennial_core_model::core::reported_work::{DispatchNumber, RssMb, RssReading};
 
 /// The longest text of an unknown kind that an error repeats.
 const MAX_KIND_ECHO_CHARS: usize = 64;
+
+/// The most arrays and objects inside each other that the reader follows in
+/// the metadata of a frame. Engine tuning: no frame of this protocol has more
+/// than some 6, so the value decides only which refusal a broken frame gets.
+/// The reader calls itself for each level, so it also bounds its call stack.
+const METADATA_LEVELS: usize = 16;
 
 /// The type a field must have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,8 +60,6 @@ impl fmt::Display for ExpectedType {
 pub enum MalformedFrame {
     #[error("the frame metadata is not strict JSON: {0}")]
     MetadataNotJson(StrictJsonError),
-    #[error("the frame metadata could not be read: {detail}")]
-    MetadataNotReadable { detail: String },
     #[error("the frame metadata is not a JSON object")]
     MetadataNotObject,
     #[error("field '{field}' is missing")]
@@ -128,14 +133,15 @@ pub struct ProtocolMismatch {
 }
 
 /// Parse frame metadata: strict JSON (no repeated key, no `NaN`), one object.
-pub(super) fn parse_metadata(meta: &[u8]) -> Result<Map<String, Value>, MalformedFrame> {
-    check_json_bytes(meta).map_err(MalformedFrame::MetadataNotJson)?;
-    match serde_json::from_slice::<Value>(meta) {
-        Ok(Value::Object(map)) => Ok(map),
-        Ok(_) => Err(MalformedFrame::MetadataNotObject),
-        Err(error) => Err(MalformedFrame::MetadataNotReadable {
-            detail: error.to_string(),
-        }),
+/// Its texts are parts of `meta`.
+pub(super) fn parse_metadata(meta: &[u8]) -> Result<BorrowedObject<'_>, MalformedFrame> {
+    match read_borrowed_json(meta, METADATA_LEVELS).map_err(MalformedFrame::MetadataNotJson)? {
+        BorrowedJson::Object(object) => Ok(object),
+        BorrowedJson::Null
+        | BorrowedJson::Bool(_)
+        | BorrowedJson::Number(_)
+        | BorrowedJson::Text(_)
+        | BorrowedJson::Array(_) => Err(MalformedFrame::MetadataNotObject),
     }
 }
 
@@ -164,21 +170,30 @@ pub(super) fn time_text(time: &DateTime<Utc>) -> String {
 }
 
 /// The protocol version that a frame names, compared with this build.
-pub(super) fn check_protocol(map: &Map<String, Value>) -> Result<(), ProtocolCheck> {
-    match map.get("protocol") {
+pub(super) fn check_protocol(metadata: &BorrowedObject<'_>) -> Result<(), ProtocolCheck> {
+    match metadata.get("protocol") {
         None => Err(ProtocolCheck::Mismatch(ProtocolMismatch {
             received: ReceivedProtocol::NotNamed,
         })),
-        Some(value) => match value.as_u64() {
-            Some(version) if version == u64::from(PROTOCOL_VERSION) => Ok(()),
-            Some(version) => Err(ProtocolCheck::Mismatch(ProtocolMismatch {
-                received: ReceivedProtocol::Named(version),
-            })),
-            None => Err(ProtocolCheck::Malformed(MalformedFrame::WrongType {
-                field: "protocol".to_owned(),
-                expected: ExpectedType::WholeNumber,
-            })),
-        },
+        Some(BorrowedJson::Number(BorrowedNumber::Whole(version))) => {
+            match *version == u64::from(PROTOCOL_VERSION) {
+                true => Ok(()),
+                false => Err(ProtocolCheck::Mismatch(ProtocolMismatch {
+                    received: ReceivedProtocol::Named(*version),
+                })),
+            }
+        }
+        Some(
+            BorrowedJson::Null
+            | BorrowedJson::Bool(_)
+            | BorrowedJson::Number(_)
+            | BorrowedJson::Text(_)
+            | BorrowedJson::Array(_)
+            | BorrowedJson::Object(_),
+        ) => Err(ProtocolCheck::Malformed(MalformedFrame::WrongType {
+            field: "protocol".to_owned(),
+            expected: ExpectedType::WholeNumber,
+        })),
     }
 }
 
@@ -188,25 +203,64 @@ pub(super) enum ProtocolCheck {
     Malformed(MalformedFrame),
 }
 
-/// The fields of one metadata object, and its path for errors.
+/// Where an object stands in the metadata. A good frame makes no text of it.
+#[derive(Debug, Clone, Copy)]
+enum Place<'a> {
+    /// The object that the metadata is.
+    Root,
+    /// The field `key` of the object at `outer`.
+    Field { outer: &'a Place<'a>, key: &'a str },
+    /// The item `index` of the list in the field `key` of the object at `outer`.
+    Item {
+        outer: &'a Place<'a>,
+        key: &'a str,
+        index: usize,
+    },
+}
+
+impl Place<'_> {
+    /// The path of the field `key` of the object at this place, for the text of
+    /// an error: `key` in the root, else `outer.key` or `outer[index].key`. Pure.
+    fn path_of(&self, key: &str) -> String {
+        match self {
+            Self::Root => key.to_owned(),
+            Self::Field { outer, key: own } => format!("{}.{key}", outer.path_of(own)),
+            Self::Item {
+                outer,
+                key: own,
+                index,
+            } => format!("{}[{index}].{key}", outer.path_of(own)),
+        }
+    }
+}
+
+/// The size in MiB that `number` states, or `None` for a whole number that has
+/// no place in 64 bits. Pure.
+fn mebibytes(number: BorrowedNumber) -> Option<f64> {
+    match number {
+        BorrowedNumber::Whole(whole) => Some(whole as f64),
+        BorrowedNumber::Negative(whole) => Some(whole as f64),
+        BorrowedNumber::Float(float) => Some(float),
+        BorrowedNumber::WiderThan64Bits => None,
+    }
+}
+
+/// The fields of one metadata object, and its place for errors.
 pub(super) struct Fields<'a> {
-    map: &'a Map<String, Value>,
-    path: String,
+    object: &'a BorrowedObject<'a>,
+    place: Place<'a>,
 }
 
 impl<'a> Fields<'a> {
-    pub fn root(map: &'a Map<String, Value>) -> Self {
+    pub fn root(metadata: &'a BorrowedObject<'a>) -> Self {
         Self {
-            map,
-            path: String::new(),
+            object: metadata,
+            place: Place::Root,
         }
     }
 
     fn field_path(&self, key: &str) -> String {
-        match self.path.is_empty() {
-            true => key.to_owned(),
-            false => format!("{}.{}", self.path, key),
-        }
+        self.place.path_of(key)
     }
 
     fn wrong_type(&self, key: &str, expected: ExpectedType) -> MalformedFrame {
@@ -231,12 +285,12 @@ impl<'a> Fields<'a> {
 
     /// The names of the fields, for an object whose names are data.
     pub fn keys(&self) -> impl Iterator<Item = &'a str> {
-        self.map.keys().map(String::as_str)
+        self.object.names()
     }
 
     /// Refuse every field outside `allowed`.
     pub(super) fn only(&self, allowed: &[&str]) -> Result<(), MalformedFrame> {
-        match self.map.keys().find(|key| !allowed.contains(&key.as_str())) {
+        match self.object.names().find(|key| !allowed.contains(key)) {
             None => Ok(()),
             Some(key) => Err(MalformedFrame::UnknownField {
                 field: self.field_path(key),
@@ -244,8 +298,23 @@ impl<'a> Fields<'a> {
         }
     }
 
-    fn value(&self, key: &str) -> Result<&'a Value, MalformedFrame> {
-        self.map
+    /// The fields of `object`, the value of the field `key` of this one.
+    fn inner<'inner>(
+        &'inner self,
+        object: &'inner BorrowedObject<'inner>,
+        key: &'inner str,
+    ) -> Fields<'inner> {
+        Fields {
+            object,
+            place: Place::Field {
+                outer: &self.place,
+                key,
+            },
+        }
+    }
+
+    fn value(&self, key: &str) -> Result<&'a BorrowedJson<'a>, MalformedFrame> {
+        self.object
             .get(key)
             .ok_or_else(|| MalformedFrame::MissingField {
                 field: self.field_path(key),
@@ -254,12 +323,12 @@ impl<'a> Fields<'a> {
 
     pub fn text(&self, key: &str) -> Result<&'a str, MalformedFrame> {
         match self.value(key)? {
-            Value::String(text) => Ok(text.as_str()),
-            Value::Null
-            | Value::Bool(_)
-            | Value::Number(_)
-            | Value::Array(_)
-            | Value::Object(_) => Err(self.wrong_type(key, ExpectedType::Text)),
+            BorrowedJson::Text(text) => Ok(text),
+            BorrowedJson::Null
+            | BorrowedJson::Bool(_)
+            | BorrowedJson::Number(_)
+            | BorrowedJson::Array(_)
+            | BorrowedJson::Object(_) => Err(self.wrong_type(key, ExpectedType::Text)),
         }
     }
 
@@ -289,16 +358,16 @@ impl<'a> Fields<'a> {
 
     pub fn whole(&self, key: &str) -> Result<u64, MalformedFrame> {
         match self.value(key)? {
-            Value::Number(number) => match (number.as_u64(), number.is_i64()) {
-                (Some(whole), _) => Ok(whole),
-                (None, true) => Err(self.out_of_bounds(key)),
-                (None, false) => Err(self.wrong_type(key, ExpectedType::WholeNumber)),
-            },
-            Value::Null
-            | Value::Bool(_)
-            | Value::String(_)
-            | Value::Array(_)
-            | Value::Object(_) => Err(self.wrong_type(key, ExpectedType::WholeNumber)),
+            BorrowedJson::Number(BorrowedNumber::Whole(whole)) => Ok(*whole),
+            BorrowedJson::Number(BorrowedNumber::Negative(_)) => Err(self.out_of_bounds(key)),
+            BorrowedJson::Number(BorrowedNumber::WiderThan64Bits | BorrowedNumber::Float(_)) => {
+                Err(self.wrong_type(key, ExpectedType::WholeNumber))
+            }
+            BorrowedJson::Null
+            | BorrowedJson::Bool(_)
+            | BorrowedJson::Text(_)
+            | BorrowedJson::Array(_)
+            | BorrowedJson::Object(_) => Err(self.wrong_type(key, ExpectedType::WholeNumber)),
         }
     }
 
@@ -315,28 +384,28 @@ impl<'a> Fields<'a> {
 
     pub fn flag(&self, key: &str) -> Result<bool, MalformedFrame> {
         match self.value(key)? {
-            Value::Bool(flag) => Ok(*flag),
-            Value::Null
-            | Value::Number(_)
-            | Value::String(_)
-            | Value::Array(_)
-            | Value::Object(_) => Err(self.wrong_type(key, ExpectedType::Flag)),
+            BorrowedJson::Bool(flag) => Ok(*flag),
+            BorrowedJson::Null
+            | BorrowedJson::Number(_)
+            | BorrowedJson::Text(_)
+            | BorrowedJson::Array(_)
+            | BorrowedJson::Object(_) => Err(self.wrong_type(key, ExpectedType::Flag)),
         }
     }
 
     pub(super) fn text_list(&self, key: &str) -> Result<Vec<String>, MalformedFrame> {
-        let Value::Array(items) = self.value(key)? else {
+        let BorrowedJson::Array(items) = self.value(key)? else {
             return Err(self.wrong_type(key, ExpectedType::ListOfText));
         };
         items
             .iter()
             .map(|item| match item {
-                Value::String(text) => Ok(text.clone()),
-                Value::Null
-                | Value::Bool(_)
-                | Value::Number(_)
-                | Value::Array(_)
-                | Value::Object(_) => Err(self.wrong_type(key, ExpectedType::ListOfText)),
+                BorrowedJson::Text(text) => Ok(text.clone().into_owned()),
+                BorrowedJson::Null
+                | BorrowedJson::Bool(_)
+                | BorrowedJson::Number(_)
+                | BorrowedJson::Array(_)
+                | BorrowedJson::Object(_) => Err(self.wrong_type(key, ExpectedType::ListOfText)),
             })
             .collect()
     }
@@ -356,14 +425,15 @@ impl<'a> Fields<'a> {
     /// could not read it.
     pub fn rss(&self, key: &str) -> Result<RssReading, MalformedFrame> {
         match self.value(key)? {
-            Value::Null => Ok(RssReading::Unreadable),
-            Value::Number(number) => match number.as_f64().and_then(RssMb::new) {
+            BorrowedJson::Null => Ok(RssReading::Unreadable),
+            BorrowedJson::Number(number) => match mebibytes(*number).and_then(RssMb::new) {
                 Some(rss) => Ok(RssReading::Mb(rss)),
                 None => Err(self.out_of_bounds(key)),
             },
-            Value::Bool(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {
-                Err(self.wrong_type(key, ExpectedType::Number))
-            }
+            BorrowedJson::Bool(_)
+            | BorrowedJson::Text(_)
+            | BorrowedJson::Array(_)
+            | BorrowedJson::Object(_) => Err(self.wrong_type(key, ExpectedType::Number)),
         }
     }
 
@@ -377,25 +447,32 @@ impl<'a> Fields<'a> {
             .map_err(|_| self.wrong_type(key, ExpectedType::Rfc3339Time))
     }
 
-    /// The objects of the list in field `key`, each with its path
+    /// The objects of the list in field `key`, each with its place
     /// (`key[index]`).
-    pub(super) fn objects(&self, key: &str) -> Result<Vec<Fields<'a>>, MalformedFrame> {
-        let Value::Array(items) = self.value(key)? else {
+    pub(super) fn objects<'inner>(
+        &'inner self,
+        key: &'inner str,
+    ) -> Result<Vec<Fields<'inner>>, MalformedFrame> {
+        let BorrowedJson::Array(items) = self.value(key)? else {
             return Err(self.wrong_type(key, ExpectedType::ListOfObjects));
         };
         items
             .iter()
             .enumerate()
             .map(|(index, item)| match item {
-                Value::Object(map) => Ok(Fields {
-                    map,
-                    path: format!("{}[{index}]", self.field_path(key)),
+                BorrowedJson::Object(object) => Ok(Fields {
+                    object,
+                    place: Place::Item {
+                        outer: &self.place,
+                        key,
+                        index,
+                    },
                 }),
-                Value::Null
-                | Value::Bool(_)
-                | Value::Number(_)
-                | Value::String(_)
-                | Value::Array(_) => Err(self.wrong_type(key, ExpectedType::ListOfObjects)),
+                BorrowedJson::Null
+                | BorrowedJson::Bool(_)
+                | BorrowedJson::Number(_)
+                | BorrowedJson::Text(_)
+                | BorrowedJson::Array(_) => Err(self.wrong_type(key, ExpectedType::ListOfObjects)),
             })
             .collect()
     }
@@ -403,41 +480,42 @@ impl<'a> Fields<'a> {
     /// The number of items of the list in field `key`.
     pub(super) fn list_len(&self, key: &str) -> Result<usize, MalformedFrame> {
         match self.value(key)? {
-            Value::Array(items) => Ok(items.len()),
-            Value::Null
-            | Value::Bool(_)
-            | Value::Number(_)
-            | Value::String(_)
-            | Value::Object(_) => Err(self.wrong_type(key, ExpectedType::ListOfObjects)),
+            BorrowedJson::Array(items) => Ok(items.len()),
+            BorrowedJson::Null
+            | BorrowedJson::Bool(_)
+            | BorrowedJson::Number(_)
+            | BorrowedJson::Text(_)
+            | BorrowedJson::Object(_) => Err(self.wrong_type(key, ExpectedType::ListOfObjects)),
         }
     }
 
-    /// The object in field `key`, with its path.
-    pub(super) fn object(&self, key: &str) -> Result<Fields<'a>, MalformedFrame> {
+    /// The object in field `key`, with its place.
+    pub(super) fn object<'inner>(
+        &'inner self,
+        key: &'inner str,
+    ) -> Result<Fields<'inner>, MalformedFrame> {
         match self.value(key)? {
-            Value::Object(map) => Ok(Fields {
-                map,
-                path: self.field_path(key),
-            }),
-            Value::Null
-            | Value::Bool(_)
-            | Value::Number(_)
-            | Value::String(_)
-            | Value::Array(_) => Err(self.wrong_type(key, ExpectedType::Object)),
+            BorrowedJson::Object(object) => Ok(self.inner(object, key)),
+            BorrowedJson::Null
+            | BorrowedJson::Bool(_)
+            | BorrowedJson::Number(_)
+            | BorrowedJson::Text(_)
+            | BorrowedJson::Array(_) => Err(self.wrong_type(key, ExpectedType::Object)),
         }
     }
 
     /// An optional object in field `key`: `null` gives `None`, an object gives `Some`.
-    pub(super) fn optional_object(&self, key: &str) -> Result<Option<Fields<'a>>, MalformedFrame> {
+    pub(super) fn optional_object<'inner>(
+        &'inner self,
+        key: &'inner str,
+    ) -> Result<Option<Fields<'inner>>, MalformedFrame> {
         match self.value(key)? {
-            Value::Null => Ok(None),
-            Value::Object(map) => Ok(Some(Fields {
-                map,
-                path: self.field_path(key),
-            })),
-            Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
-                Err(self.wrong_type(key, ExpectedType::Object))
-            }
+            BorrowedJson::Null => Ok(None),
+            BorrowedJson::Object(object) => Ok(Some(self.inner(object, key))),
+            BorrowedJson::Bool(_)
+            | BorrowedJson::Number(_)
+            | BorrowedJson::Text(_)
+            | BorrowedJson::Array(_) => Err(self.wrong_type(key, ExpectedType::Object)),
         }
     }
 
@@ -476,12 +554,12 @@ impl<'a> Fields<'a> {
     /// An optional RFC 3339 time (`null` or a time).
     pub(super) fn optional_time(&self, key: &str) -> Result<Option<DateTime<Utc>>, MalformedFrame> {
         match self.value(key)? {
-            Value::Null => Ok(None),
-            Value::Bool(_)
-            | Value::Number(_)
-            | Value::String(_)
-            | Value::Array(_)
-            | Value::Object(_) => Ok(Some(self.time(key)?)),
+            BorrowedJson::Null => Ok(None),
+            BorrowedJson::Bool(_)
+            | BorrowedJson::Number(_)
+            | BorrowedJson::Text(_)
+            | BorrowedJson::Array(_)
+            | BorrowedJson::Object(_) => Ok(Some(self.time(key)?)),
         }
     }
 
@@ -493,30 +571,30 @@ impl<'a> Fields<'a> {
     /// An optional strictly positive signed 64-bit integer (`null` or `>= 1`).
     pub(super) fn optional_positive_i64(&self, key: &str) -> Result<Option<i64>, MalformedFrame> {
         match self.value(key)? {
-            Value::Null => Ok(None),
-            Value::Bool(_)
-            | Value::Number(_)
-            | Value::String(_)
-            | Value::Array(_)
-            | Value::Object(_) => Ok(Some(self.positive_i64(key)?)),
+            BorrowedJson::Null => Ok(None),
+            BorrowedJson::Bool(_)
+            | BorrowedJson::Number(_)
+            | BorrowedJson::Text(_)
+            | BorrowedJson::Array(_)
+            | BorrowedJson::Object(_) => Ok(Some(self.positive_i64(key)?)),
         }
     }
 
     /// An optional strictly positive signed 32-bit integer (`null` or `>= 1`).
     pub(super) fn optional_positive_i32(&self, key: &str) -> Result<Option<i32>, MalformedFrame> {
         match self.value(key)? {
-            Value::Null => Ok(None),
-            Value::Bool(_)
-            | Value::Number(_)
-            | Value::String(_)
-            | Value::Array(_)
-            | Value::Object(_) => Ok(Some(self.positive_i32(key)?)),
+            BorrowedJson::Null => Ok(None),
+            BorrowedJson::Bool(_)
+            | BorrowedJson::Number(_)
+            | BorrowedJson::Text(_)
+            | BorrowedJson::Array(_)
+            | BorrowedJson::Object(_) => Ok(Some(self.positive_i32(key)?)),
         }
     }
 
     /// Whether the member `key` is `null`.
     pub fn is_null(&self, key: &str) -> Result<bool, MalformedFrame> {
-        Ok(matches!(self.value(key)?, Value::Null))
+        Ok(matches!(self.value(key)?, BorrowedJson::Null))
     }
 
     /// An optional dispatch number (`null` or `>= 1`).
@@ -525,12 +603,12 @@ impl<'a> Fields<'a> {
         key: &str,
     ) -> Result<Option<DispatchNumber>, MalformedFrame> {
         match self.value(key)? {
-            Value::Null => Ok(None),
-            Value::Bool(_)
-            | Value::Number(_)
-            | Value::String(_)
-            | Value::Array(_)
-            | Value::Object(_) => Ok(Some(self.dispatch(key)?)),
+            BorrowedJson::Null => Ok(None),
+            BorrowedJson::Bool(_)
+            | BorrowedJson::Number(_)
+            | BorrowedJson::Text(_)
+            | BorrowedJson::Array(_)
+            | BorrowedJson::Object(_) => Ok(Some(self.dispatch(key)?)),
         }
     }
 }

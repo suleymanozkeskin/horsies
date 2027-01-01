@@ -19,7 +19,9 @@ use crate::broker::core_rows::{
     column, first_row, query_in, query_unnamed_in, read_ahead_in, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::workflow_reads::{hold_leaf_in, LeafPresence, WorkflowRunLocation};
+use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::history::names::FIRST_TABLE_OF_A_DROP;
+use crate::workflow_engine::change_waiters::leaves::hold_leaves_in;
 use perennial_core_db::db::read_ahead::AheadRead;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
@@ -199,10 +201,11 @@ pub struct WorkflowRunLeaves {
     pub wake_ups: String,
 }
 
-/// The leaves of one workflow run, whose run leaf `tx` holds from here on
-/// ([`hold_leaf_in`]): no later read of `tx` finds one of them gone. `None`:
-/// its class is not registered or its run leaf no longer exists (the range was
-/// dropped by retention).
+/// The leaves of one workflow run. From here on `tx` holds its run leaf and, before it, the
+/// leaf that the drop of the range takes first ([`FIRST_TABLE_OF_A_DROP`]): the drop waits
+/// for `tx` while it holds no leaf, so no later read of `tx` finds a leaf gone and none
+/// waits for the drop. `None`: its class is not registered or its run leaf no longer exists
+/// (the range was dropped by retention).
 #[compiled_once]
 pub async fn workflow_run_leaves_in(
     tx: &mut Transaction<'_>,
@@ -227,10 +230,9 @@ pub async fn workflow_run_leaves_in(
         published: leaf("perennial_workflow_run_published_values")?,
         wake_ups: leaf("perennial_workflow_run_wake_ups")?,
     };
-    match hold_leaf_in(tx, log, &leaves.run, deadline).await? {
-        LeafPresence::Present => Ok(Some(leaves)),
-        LeafPresence::Missing => Ok(None),
-    }
+    let in_drop_order = [leaf(FIRST_TABLE_OF_A_DROP)?, leaves.run.clone()];
+    let held = hold_leaves_in(tx, log, &in_drop_order, deadline).await?;
+    Ok(held.contains(&leaves.run).then_some(leaves))
 }
 
 /// Where the wake-ups of a run claim: its declared route, or its isolated route.

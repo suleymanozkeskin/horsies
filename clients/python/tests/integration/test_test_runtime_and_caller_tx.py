@@ -560,6 +560,8 @@ async def test_crash_and_lost_reply_repeat(db_url: str) -> None:
             return perennial.Ok(f'stub:{text}')
 
         rt.with_body(_echo_task, _stand_in)
+        # An arm of its own: a first send that lost no reply leaves one, and the end of the runtime reports it.
+        rt.lose_next_reply(perennial.CallName.SEND)
         s2 = await rt.app.send(_echo_task, 'abc')
         assert isinstance(s2, perennial.Sent)
         await _idle(rt)

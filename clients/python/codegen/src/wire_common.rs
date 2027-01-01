@@ -149,30 +149,27 @@ def _default_of(record: WireRecord, name: str) -> object:
 class WireEncoder:
     """Encodes metadata and collects value-slot bytes into one contiguous buffer."""
 
-    __slots__ = ('_first', '_values')
+    __slots__ = ('_first', '_chunks', '_len')
+    _first: bytes | None
+    _chunks: list[bytes] | None
+    _len: int
 
     def __init__(self) -> None:
-        self._first: bytes | None = None
-        self._values: bytearray | None = None
+        self._first = None
+        self._chunks = None
+        self._len = 0
 
     def slot(self, data: bytes) -> dict[str, int]:
+        offset = self._len
         length = len(data)
-        if self._values is not None:
-            offset = len(self._values)
-            if length:
-                self._values.extend(data)
-            return {'offset': offset, 'length': length}
-        if self._first is None:
-            if length:
-                self._first = data
-            return {'offset': 0, 'length': length}
-        if not length:
-            return {'offset': len(self._first), 'length': 0}
-        buf = bytearray(self._first)
-        offset = len(buf)
-        buf.extend(data)
-        self._values = buf
-        self._first = None
+        if self._chunks is not None:
+            self._chunks.append(data)
+        elif self._first is None:
+            self._first = data
+        else:
+            self._chunks = [self._first, data]
+            self._first = None
+        self._len = offset + length
         return {'offset': offset, 'length': length}
 
     def epoch_micros(self, value: datetime) -> int:
@@ -189,8 +186,8 @@ class WireEncoder:
 
     def finish(self, meta_obj: object) -> tuple[bytes, bytes]:
         meta = json.dumps(meta_obj, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode('utf-8')
-        if self._values is not None:
-            return meta, bytes(self._values)
+        if self._chunks is not None:
+            return meta, b''.join(self._chunks)
         if self._first is not None:
             return meta, self._first
         return meta, b''
@@ -265,8 +262,12 @@ class WireDecoder:
 
     def expect_slot(self, raw: object, path: str) -> bytes:
         obj = self.expect_dict(raw, path)
-        offset = self.expect_int(obj.get('offset'), f'{path}.offset')
-        length = self.expect_int(obj.get('length'), f'{path}.length')
+        offset = obj.get('offset')
+        if isinstance(offset, bool) or not isinstance(offset, int):
+            raise WireDecodeError(self.in_answer(f'{path}.offset: expected int, got {type(offset).__name__}'))
+        length = obj.get('length')
+        if isinstance(length, bool) or not isinstance(length, int):
+            raise WireDecodeError(self.in_answer(f'{path}.length: expected int, got {type(length).__name__}'))
         end = offset + length
         if offset < 0 or length < 0 or end > len(self._values):
             raise WireDecodeError(self.in_answer(f'{path}: slot [{offset}..{end}] outside value buffer of {len(self._values)} bytes'))

@@ -46,7 +46,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::body_task::{BodyEnd, BodyTask};
 use super::{
-    commit_with_reconciliation, linger_after_suspend, linger_window_of,
+    commit_with_reconciliation, linger_after_suspend, linger_window_of, now_of_the_timers,
     resolve_wake_up_time_limit_code, stop_body_within, BodyDropSentinel, HostedWakeUp, LingerEnd,
     LingerStart, PendingLinger, StoppedBody, SuspendLinger, WakeUpBodyDecision,
     WakeUpCommitRequest, WakeUpCommitter, WakeUpControlSignal, WakeUpEnginePanic, WakeUpHostError,
@@ -202,13 +202,14 @@ fn stuck_frame(hosted: &HostedWakeUp, phase: WakeUpPhase) -> WakeUpStuckFrame {
 
 impl<'a> Turn<'a> {
     fn new(hosted: &'a HostedWakeUp) -> Self {
-        let started = Instant::now();
+        let started = now_of_the_timers();
+        let deadline = started + hosted.policy.wake_up_time_limit;
         Self {
             hosted,
             started,
-            phase: WakeUpPhaseTracker::new(WakeUpPhase::ReplayOrUserCode),
+            phase: WakeUpPhaseTracker::with_limit(WakeUpPhase::ReplayOrUserCode, deadline),
             work_came: WakeUpWorkBell::default(),
-            deadline: started + hosted.policy.wake_up_time_limit,
+            deadline,
             steps_recorded: 0,
             linger_wakes_handled: 0,
             control_open: true,
@@ -219,7 +220,7 @@ impl<'a> Turn<'a> {
         self.hosted
             .policy
             .wake_up_time_limit
-            .saturating_sub(self.started.elapsed())
+            .saturating_sub(now_of_the_timers().saturating_duration_since(self.started))
     }
 
     /// Starts the body through `body_factory`, with its cancel and its drop
@@ -267,7 +268,7 @@ impl<'a> Turn<'a> {
     {
         let remaining = self.time_left();
         if remaining.is_zero() {
-            let phase = self.phase.current();
+            let phase = self.phase.at_the_time_limit();
             let code = resolve_wake_up_time_limit_code(self.hosted.seat_kind, phase, true);
             return ends(code, phase, None, Arc::new(AtomicBool::new(true)));
         }
@@ -285,7 +286,7 @@ impl<'a> Turn<'a> {
             StepExit::Panicked(cause) => self.engine_panicked(cause),
             StepExit::TimeLimitFired(task) => {
                 control_rx.close();
-                let fired_in = self.phase.current();
+                let fired_in = self.phase.at_the_time_limit();
                 let grace = self.hosted.policy.cancel_grace;
                 match self.stop_body(task, &control, grace).await {
                     Stopped::Stuck(frame) => RunEnd::Returns(WakeUpTurnOutcome::Stuck(frame)),

@@ -18,10 +18,11 @@ decide, as of a test that a macro makes, is allowed, and the plan says so: the j
 
     python3 -I .github/scripts/landing_plan.py --base <ref> --guards
 
-prints one JSON object for each guard of the changed paths (GUARDS_OF_FILES), with its name, the first path that asks for it and
+prints one JSON object for each guard of the changed paths (the targets of scripts/repository_graph.toml with a command), with its name, the first path that asks for it and
 its command, and nothing else. A command runs from the root of the repository; it needs a PostgreSQL server where `server` is true.
 
-It prints the plan, and writes it to $GITHUB_OUTPUT. A changed path that no check knows starts every check.
+It prints the plan, and writes it to $GITHUB_OUTPUT. scripts/repository_graph.py says which checks a path
+needs; a path that it does not know starts every check.
 Exit codes: 0 the plan is written, 2 a name is not one of these or names nothing, the list of the crates is not valid, or git
 finds no merge base.
 """
@@ -41,9 +42,10 @@ from pathlib import Path
 from typing import Final
 
 # `python3 -I` leaves the folder of the script out.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[2] / 'scripts')]
 
 from core_crates import CoreCrate, CrateListRefused, read_core_crates, unit_test_arguments
+from repository_graph import Graph, Selection, command_of, read_graph, select_change
 from rust_test_names import Match, read_crate
 
 REPOSITORY: Final[Path] = Path(__file__).resolve().parents[2]
@@ -51,42 +53,7 @@ EXIT_REFUSED: Final[int] = 2
 # The root file of the crate whose library tests a filter chooses. Those of the core: core_crates.py.
 RUST_CLIENT_LIBRARY: Final[str] = 'clients/rust/perennial/src/lib.rs'
 
-# The paths that each check reads. One that ends with `/` stands for everything below that folder.
-CHECKS: Final[dict[str, tuple[str, ...]]] = {
-    'rust': (
-        '.cargo/', 'Cargo.lock', 'Cargo.toml', 'clippy.toml', 'rust-toolchain.toml', 'rustfmt.toml', 'core/', 'clients/rust/',
-        'clients/python/bridge/', 'clients/python/codegen/', 'clients/typescript/bridge/', 'clients/typescript/codegen/',
-        'tools/contract-check/', 'webui/src/', 'deploy/',
-    ),
-    'generated': (
-        'Cargo.lock', 'Cargo.toml', 'rustfmt.toml', 'core/', 'clients/', 'scripts/', 'spec/', 'tools/', 'website/', 'CHANGELOG.md',
-        'crossclient/',
-    ),
-    'python': ('clients/python/', 'spec/python/', 'spec/model/', 'spec/programs/'),
-    'typescript': (
-        'clients/typescript/', 'spec/typescript/', 'spec/model/', 'spec/programs/', 'website/src/content/docs/typescript/',
-        'crossclient/', 'faults/tier1/clients/typescript/',
-    ),
-    # The page and its committed build, which the core embeds.
-    'webui': ('webui/', 'core/webui-dist/'),
-    # The inputs of perennial-typescript-codegen: the core crates that it depends on, its own crate with its model, the
-    # version in package.json, and the files that it writes (a hand edit of one).
-    'typescript_codegen': (
-        '.cargo/', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'core/', 'clients/typescript/codegen/',
-        'clients/typescript/perennial/package.json', 'clients/typescript/perennial/src/_catalog/',
-        'clients/typescript/perennial/src/engine/reason_codes.ts',
-    ),
-    # The crates that are workspaces of their own (check-outside-crates.sh lists them), and what they are built from. No command
-    # on the root workspace compiles them. Of the core: its model and its root, whose names they use. The full run has every change.
-    'outside_crates': (
-        '.cargo/', 'Cargo.toml', 'rust-toolchain.toml', 'core/model/', 'core/src/lib.rs', 'core/Cargo.toml', 'clients/rust/',
-        'spec/rust/', 'spec/programs/rust/', 'spec/tests/rust/', 'crossclient/cross_language/rust/', 'faults/tier1/clients/rust/', 'tools/end-path-bench/rust/',
-        'website/src/content/docs/rust/',  # clients/rust/tests/docs-check compiles the examples of these pages
-    ),
-    # The unit tests of the fault harness compare its numbers with the constants in the sources of the core.
-    'fault_harness': ('core/', 'faults/', '.github/workflows/fault-suite.yml'),
-}
-# The tests of the CI scripts that guard a file. A file of this table is a known path, also when none of the checks reads it.
+# The tests of the CI scripts that guard a file.
 PLANNER_TESTS: Final[tuple[str, ...]] = ('.github/scripts/test_landing_plan.py', '.github/scripts/test_run_scopes.py')
 SCRIPT_TESTS_OF_PATH: Final[dict[str, tuple[str, ...]]] = {
     '.github/workflows/fault-suite.yml': (
@@ -96,10 +63,7 @@ SCRIPT_TESTS_OF_PATH: Final[dict[str, tuple[str, ...]]] = {
     '.github/scripts/landing_plan.py': PLANNER_TESTS,
     '.github/scripts/test_landing_plan.py': PLANNER_TESTS,
 }
-# Known paths that none of the checks reads: named tests show a change of them, or the full run does.
-READ_BY_NO_CHECK: Final[tuple[str, ...]] = (
-    'CONTRIBUTING.md', 'DOCUMENTATION_STANDARD.md', 'README.md', 'ci/', 'docs/',
-)
+CI_SCRIPT_TEST: Final[re.Pattern[str]] = re.compile(r'(?:\.github/scripts|ci)/test_\w+\.py')
 
 # The core tests that compare a generated or recorded file with the code. They run with every change of Rust code.
 GUARDS_OF_GENERATED_FILES: Final[tuple[str, ...]] = (
@@ -113,51 +77,19 @@ GUARDS_OF_GENERATED_FILES: Final[tuple[str, ...]] = (
 @dataclass(frozen=True, slots=True)
 class GuardOfFiles:
     """A test that reads source files or counts names. A change of one of its files can make it red in a landing whose own tests
-    are green."""
+    are green. Its files: the target with this name in scripts/repository_graph.toml."""
 
     name: str
-    # The files that it reads, and its own. One that ends with `/` stands for everything below that folder.
-    reads: tuple[str, ...]
     command: tuple[str, ...]
     server: bool
 
 
-PYTEST: Final[tuple[str, ...]] = ('uv', 'run', '--project', 'clients/python', '--no-sync', '--offline', 'python', '-m', 'pytest', '-q', '-p', 'no:cacheprovider')
-GUARDS_OF_FILES: Final[tuple[GuardOfFiles, ...]] = (
-    # The labels and the event fields that a metric can have: the crate, and the model with the kinds and the events.
-    GuardOfFiles(
-        'the metric labels and the text fields of the events', ('core/telemetry/', 'core/model/'),
-        ('cargo', 'test', '--offline', '-p', 'perennial-core-telemetry', '--lib'), False,
-    ),
-    GuardOfFiles(
-        'the alerts and the dashboard against the metric catalog',
-        (
-            'deploy/', 'core/telemetry/src/telemetry/catalog_snapshot.txt', 'clients/python/tests/deploy_checks.py',
-            'clients/python/tests/unit/test_deploy_files_against_catalog.py',
-        ),
-        (*PYTEST, 'clients/python/tests/unit/test_deploy_files_against_catalog.py'), False,
-    ),
-    GuardOfFiles(
-        'the functions of the Python library that may raise',
-        ('clients/python/perennial/', 'clients/python/tests/unit/test_raise_discipline.py'),
-        (*PYTEST, 'clients/python/tests/unit/test_raise_discipline.py'), False,
-    ),
-    GuardOfFiles(
-        'the public enums of the Rust client are exhaustive',
-        ('clients/rust/perennial/src/', 'spec/rust/perennial/src/', 'clients/rust/tests/surface/'),
-        ('cargo', 'test', '--offline', '--manifest-path', 'clients/rust/tests/surface/Cargo.toml', '--test', 'exhaustive_enums'), False,
-    ),
-    GuardOfFiles(
-        'the lint of the TypeScript client: dropped outcomes, thrown values and switch cases', ('clients/typescript/',),
-        ('node', 'clients/typescript/eslint-plugin/lint-client.ts'), False,
-    ),
-    GuardOfFiles(
-        'the schema cases and the row rules', ('core/store/baseline/', 'core/src/sql_tests/'),
-        (
-            'cargo', 'test', '--offline', '-p', 'perennial-core', '--features', 'web,metrics-endpoint', '--lib', '--',
-            'sql_tests::v57::v57_ddl_checks', 'sql_tests::v57::v57_row_rules_equivalence_proof',
-        ), True,
-    ),
+GRAPH: Final[Graph] = read_graph(REPOSITORY)
+# The checks of a landing, in the order of their targets in the graph.
+CHECKS: Final[tuple[str, ...]] = tuple(target['check'] for target in GRAPH.targets.values() if 'check' in target)
+GUARDS_OF_FILES: Final[tuple[GuardOfFiles, ...]] = tuple(
+    GuardOfFiles(name, command_of(target, GRAPH.declared), target.get('server', False))
+    for name, target in GRAPH.targets.items() if 'command' in target
 )
 
 
@@ -194,30 +126,26 @@ class CoreRun:
     crates: tuple[CoreCrate, ...]
 
 
-def covers(pattern: str, path: str) -> bool:
-    return path.startswith(pattern) if pattern.endswith('/') else path == pattern
+def checks_in(chosen: Selection) -> dict[str, str]:
+    """Each check of the chosen targets, with the first path that asks for it."""
+    every = f'{chosen.start_everything[0]}, which no target of the graph knows' if chosen.start_everything else None
+    facts = ((GRAPH.targets.get(name, {}).get('check'), path) for name, path in chosen.targets.items())
+    return {check: every or path for check, path in facts if check is not None}
+
+
+def guards_in(chosen: Selection) -> tuple[tuple[GuardOfFiles, str], ...]:
+    """Each guard of the chosen targets, with the first path that asks for it."""
+    return tuple((guard, chosen.targets[guard.name]) for guard in GUARDS_OF_FILES if guard.name in chosen.targets)
 
 
 def checks_of(paths: Sequence[str]) -> dict[str, str]:
-    """Each check that `paths` need, with the first path that asks for it."""
-    needed: dict[str, str] = {}
-    for path in paths:
-        readers = [check for check, patterns in CHECKS.items() if any(covers(pattern, path) for pattern in patterns)]
-        if not readers and path not in SCRIPT_TESTS_OF_PATH and not any(covers(pattern, path) for pattern in READ_BY_NO_CHECK):
-            return dict.fromkeys(CHECKS, f'{path}, which no check knows')
-        for check in readers:
-            needed.setdefault(check, path)
-    return needed
+    """Each check that a change of the content of `paths` needs."""
+    return checks_in(GRAPH.select(paths))
 
 
 def guards_of(paths: Sequence[str]) -> tuple[tuple[GuardOfFiles, str], ...]:
-    """Each guard that `paths` ask for, with the first path that asks for it."""
-    found: list[tuple[GuardOfFiles, str]] = []
-    for guard in GUARDS_OF_FILES:
-        path = next((path for path in paths if any(covers(pattern, path) for pattern in guard.reads)), None)
-        if path is not None:
-            found.append((guard, path))
-    return tuple(found)
+    """Each guard that a change of the content of `paths` needs."""
+    return guards_in(GRAPH.select(paths))
 
 
 def named_tests(names: Sequence[str], repository: Path) -> NamedTests | NameRefused:
@@ -240,7 +168,7 @@ def named_tests(names: Sequence[str], repository: Path) -> NamedTests | NameRefu
                 typescript.append(name.removeprefix('clients/typescript/'))
             elif file.startswith('clients/python/tests/') and file.endswith('.py'):
                 python.append(name)
-            elif re.fullmatch(r'(?:\.github/scripts|ci)/test_\w+\.py', file):
+            elif CI_SCRIPT_TEST.fullmatch(file):
                 ci_scripts.append(name)
             elif re.fullmatch(r'clients/rust/perennial/tests/\w+\.rs', name):
                 client_files.append(Path(name).stem)
@@ -330,26 +258,17 @@ def outputs_of(checks: dict[str, str], tests: NamedTests, core: CoreRun) -> dict
     }
 
 
-def changed_paths(base: str) -> tuple[str, ...] | None:
-    """The paths that HEAD changes against its merge base with `base`, of a renamed file both names. None without a base."""
+def merge_base(base: str) -> str | None:
     found = subprocess.run(['git', 'merge-base', base, 'HEAD'], cwd=REPOSITORY, capture_output=True, text=True, check=False)
-    if found.returncode != 0:
-        return None
+    return found.stdout.strip() if found.returncode == 0 else None
+
+
+def changed_paths(since: str) -> tuple[str, ...]:
+    """The paths that HEAD changes against the commit `since`, of a renamed file both names."""
     listed = subprocess.run(
-        ['git', 'diff', '--name-only', '--no-renames', '-z', found.stdout.strip(), 'HEAD'],
-        cwd=REPOSITORY, capture_output=True, text=True, check=True,
+        ['git', 'diff', '--name-only', '--no-renames', '-z', since, 'HEAD'], cwd=REPOSITORY, capture_output=True, text=True, check=True
     )
     return tuple(path for path in listed.stdout.split('\0') if path)
-
-
-def print_guards(base: str) -> int:
-    paths = changed_paths(base)
-    if paths is None:
-        print(f'::error::git finds no merge base of HEAD and {base}', file=sys.stderr)
-        return EXIT_REFUSED
-    for guard, path in guards_of(paths):
-        print(json.dumps({'name': guard.name, 'because': path, 'command': guard.command, 'server': guard.server}))
-    return 0
 
 
 def main() -> int:
@@ -359,21 +278,25 @@ def main() -> int:
     asked.add_argument('--tests', help='the names of the tests, or none')
     asked.add_argument('--guards', action='store_true', help='print the guards of the changed paths, each as one JSON object')
     arguments = parser.parse_args()
-    if arguments.guards:
-        return print_guards(arguments.base)
-    tests = named_tests(arguments.tests.split(), REPOSITORY)
-    if isinstance(tests, NameRefused):
-        print(f'::error::{tests.name or "no test"}: {tests.cause}', file=sys.stderr)
-        return EXIT_REFUSED
-    paths = changed_paths(arguments.base)
-    if paths is None:
+    if not arguments.guards:
+        tests = named_tests(arguments.tests.split(), REPOSITORY)
+        if isinstance(tests, NameRefused):
+            print(f'::error::{tests.name or "no test"}: {tests.cause}', file=sys.stderr)
+            return EXIT_REFUSED
+    since = merge_base(arguments.base)
+    if since is None:
         print(f'::error::git finds no merge base of HEAD and {arguments.base}', file=sys.stderr)
         return EXIT_REFUSED
+    if arguments.guards:
+        for guard, path in guards_in(select_change(REPOSITORY, since)):
+            print(json.dumps({'name': guard.name, 'because': path, 'command': guard.command, 'server': guard.server}))
+        return 0
+    paths = changed_paths(since)
     core_crates = read_core_crates(REPOSITORY)
     if isinstance(core_crates, CrateListRefused):
         print(f'::error::{core_crates.entry}: {core_crates.cause}', file=sys.stderr)
         return EXIT_REFUSED
-    checks = checks_of(paths)
+    checks = checks_in(select_change(REPOSITORY, since))
     tests = with_the_guards_of(paths, tests)
     filters = check_filters(core_filters_of(checks, tests), tests.rust_client_filters, core_crates, REPOSITORY)
     if isinstance(filters, NameRefused):

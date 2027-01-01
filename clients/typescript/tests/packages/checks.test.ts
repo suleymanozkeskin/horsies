@@ -37,7 +37,7 @@ const TARBALL: PackedTarball = {
   filename: "perennial-engine-darwin-arm64-0.8.1.tgz",
   integrity: "sha512-abc",
   shasum: "0123",
-  files: ["package.json", "README.md", "LICENSE", EXPECTED.binary],
+  files: ["package.json", "README.md", "LICENSE", "THIRD_PARTY_LICENSES", EXPECTED.binary],
 };
 
 /** Run `check` with an unpacked package folder that holds `binaryText` as the addon file. */
@@ -55,7 +55,7 @@ function withPackage(binaryText: string, check: (packageDir: string) => void): v
         os: ["darwin"],
         cpu: ["arm64"],
         main: EXPECTED.binary,
-        files: [EXPECTED.binary],
+        files: [EXPECTED.binary, "THIRD_PARTY_LICENSES"],
         publishConfig: { access: "public" },
       }),
     );

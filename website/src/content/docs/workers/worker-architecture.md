@@ -75,6 +75,10 @@ With `ChildPreload.APP`:
 
 On other platforms `child_preload` has no effect. There, and for the Rust and TypeScript clients, each child starts as a new process: a Rust child is the program itself, and a TypeScript child loads its own copy of the library.
 
+### Child Processes on macOS
+
+On macOS a child process can go on for a while after its worker ended. macOS has no signal that ends a child with its parent, so a child ends when its socket to the worker closes. The worker makes this socket in two steps: the socket, and then the mark that no other program gets it. A program that another thread of the worker process starts between the two steps gets a copy of the socket, and the child ends only when that program ends too. On Linux both steps are one, and the kernel ends each child with its worker.
+
 ### The Files of a Running Worker
 
 A child process loads the files of the program when it starts: the modules in Python and TypeScript, the binary in Rust. The worker starts children during its whole life, for example after a crash, a kill or a recycle limit. So when the files change under a running worker, each later child has the new code. A child that the preload process forked has the Perennial library of the start of the worker, and the new code of your app. With `ChildPreload.APP` it has the app code of the start of the worker too.
@@ -151,7 +155,7 @@ Example: the `Definitions` hold a workflow, and the worker has 2 shared async ch
 | `beat_interval` | 30 s | The interval of the heartbeat. |
 | `self_stop_after` | 120 s | A worker that has not confirmed a beat for this time stops itself. It is greater than `beat_interval`. |
 | `liveness_margin` | 30 s | The reaper waits this extra time before it declares a worker dead. |
-| `shutdown_wait_limit` | 300 s | The longest wait of a stopping worker for its running work. |
+| `shutdown_wait_limit` | 25 s | The longest wait of a stopping worker for its running work. |
 
 | Python | TypeScript (key of `worker`) | Rust (method of `Worker`) |
 |--------|------------------------------|---------------------------|
@@ -237,17 +241,17 @@ When the end of an inline step of a wake-up that ended with `DATABASE_CALL_FAILE
 
 ## Run the Worker under a Supervisor
 
-- Start the worker again after the exit codes 4 (`DATABASE_UNREACHABLE`), 5 (`SELF_STOPPED_BY_LIVENESS`) and 70 (`WORKER_DEFECT`), and after a crash. After 1, 2, 3, 6 and 64, a new start gives the same exit until you change the configuration, the code, the schema or the build. One case is different: after 3, a new start can help when the output names a cause of the child processes, such as `CHILD_START_HOOK_FAILED`. See [CLI Reference](/perennial/cli/).
+- Start the worker again after the exit codes 4 (`TRANSIENT_ERROR`), 5 (`SELF_STOPPED_BY_LIVENESS`), 9 (`DEPLOYMENT_PROBLEM_MAY_CLEAR`) and 70 (`WORKER_DEFECT`), and after a crash. After 1, 2, 3, 6 and 64, a new start gives the same exit until you change the configuration, the code, the schema or the build. In systemd that is `RestartPreventExitStatus=1 2 3 6 64`. A cause that does not pass gives 9 at each start, for example a start hook with a defect. So put an alert on a worker that starts again and again: the code in its output names what to repair. The default start limit of systemd (5 starts in 10 s) does not end such restarts when one start takes longer than 2 s. See [CLI Reference](/perennial/cli/).
 - Give the worker at least the stop time that it logs at its start, and let the supervisor start it again for as long as an outage of the database lasts. See [Restart Settings](#restart-settings).
 
 ### Restart Settings
 
 The worker exits with the code 5 after an outage of the database that is longer than it rides through ([The Outage That a Worker Rides Through](/perennial/workers/heartbeats-recovery/#the-outage-that-a-worker-rides-through)). A new start tries the database again by itself: 16 times, with waits from 0.5 s to 30 s, 331.5 s in all before a jitter of up to 25 %. A start that still fails then exits with the code 4. So the supervisor must start the worker again for as long as the outage lasts. A worker that is in a start when the database is back connects within one wait: at most 30 s before its jitter, 37.5 s with it, and the time of one connect.
 
-The longest stop is the sum of `shutdown_wait_limit` (300 s by default), `self_stop_after`, two times `beat_interval` and 82 s for the fixed steps: 562 s with the default times. A worker takes this long only when running work uses its whole drain time and the database does not answer. The worker logs the number at its start. One of two rules must hold for the stop time of the supervisor:
+The longest stop is the sum of `shutdown_wait_limit` (25 s by default), `self_stop_after`, two times `beat_interval` and 82 s for the fixed steps: 287 s with the default times. A worker takes this long only when running work uses its whole drain time and the database does not answer. The worker logs the number at its start. One of two rules must hold for the stop time of the supervisor:
 
 - **Rule A:** the stop time is at least the stop time that the worker logs. A body that runs past `shutdown_wait_limit` is ended by the worker itself, with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`.
-- **Rule B,** for a platform whose stop time is shorter: `shutdown_wait_limit` and the steps of the stop after the drain fit inside the stop time. Then the worker ends each body that still runs itself, with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`, and writes its own stop before the supervisor kills it. After the drain, the worker kills the child processes that still run and waits for them (up to 10 s), writes the ends, stops the spawner (up to 10 s), writes its own stop, and closes its pools (up to 5 s and 5 s). The writes wait for the database, so leave a margin for them.
+- **Rule B,** for a platform whose stop time is shorter: `shutdown_wait_limit` and the steps of the stop after the drain fit inside the stop time. Then the worker ends each body that still runs itself, with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`, and writes its own stop before the supervisor kills it. After the drain, the worker kills the child processes that still run and waits for them (up to 10 s), writes the ends, stops the spawner (up to 10 s), writes its own stop, and closes its pools (up to 5 s and 5 s). The writes wait for the database, so leave a margin for them. With a database that answers, all these steps together took under 0.5 s in our measurement, so the default of 25 s fits a stop time of 30 s: see [Rolling Deploys](/perennial/operations/rolling-deploys/).
 
 When neither rule holds, the supervisor kills the worker in its stop. The running work is then lost (`ATTEMPT_LOST_WITH_WORKER`), and another worker recovers it only after the death span and the settle span. By default such an attempt does not run again: see [When a Worker Is Lost](/perennial/tasks/retry-policy/#when-a-worker-is-lost).
 
@@ -269,7 +273,7 @@ When neither rule holds, the supervisor kills the worker in its stop. The runnin
 
 The kubelet starts a container that exited again after a wait that doubles: 10 s, 20 s, 40 s and so on, at most 300 s (5 minutes). The wait goes back to 10 s after the container ran for 10 minutes. A start with no database lasts about 331.5 s, so in a long outage the wait grows by one step for each failed start. The wait of 300 s comes after the stop for the outage and five failed starts, about 35 minutes into the outage. A worker that waits between two starts when the database is back first waits for the rest of that wait.
 
-**Docker and Docker Compose**: give the stop time with `docker stop --time` or `stop_grace_period`, by rule A or rule B. The default is 10 s.
+**Docker and Docker Compose**: give the stop time with `docker stop --timeout` or `stop_grace_period`, by rule A or rule B. The default is 10 s.
 
 In a container, start the worker below an init process, for example with `docker run --init` or `tini`. When the worker is process 1 of the container, a helper process that the code of a killed child process started stays as a zombie process after its end.
 

@@ -85,6 +85,9 @@ pub enum FoundBy {
     BlockedEventLoop,
     /// The body of its attempt did not stop.
     Stuck,
+    /// Its attempt was alone in a fresh child process, and the process passed
+    /// its memory limit.
+    PassedMemoryLimitAlone,
 }
 
 impl FoundBy {
@@ -95,6 +98,7 @@ impl FoundBy {
             1 => Some(Self::CrashedAlone),
             2 => Some(Self::BlockedEventLoop),
             3 => Some(Self::Stuck),
+            4 => Some(Self::PassedMemoryLimitAlone),
             _ => None,
         }
     }

@@ -8,7 +8,7 @@
 //!   dispatch on each thread) and the log forwarder thread, and stamps them
 //!   with the process id. The core's pools and listener drive their
 //!   connections on that runtime. There is no callback thread: core threads
-//!   attach with `Python::try_attach`, and no Rust lock is held across an
+//!   attach with `thread_state::attach`, and no Rust lock is held across an
 //!   attach, across Python code, or across the drop of a `Py`.
 //! - A call in a process whose id differs from the stamp is refused with
 //!   `ForkedAfterCoreStart`: the process was forked without `exec` after the
@@ -328,7 +328,7 @@ fn abort_after_background_panic(report: &PanicReport) -> ! {
 fn flush_log_before_abort(core: &Core, report: &PanicReport) {
     core.log().push_bridge_record(
         RecordLevel::Error,
-        format!(
+        format_args!(
             "panic in core background task {}: {}; the worker process aborts",
             report.subject, report.cause
         ),

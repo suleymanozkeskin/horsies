@@ -47,7 +47,7 @@ The `PerennialError` derive and the required `#[perennial::task]` attribute are 
 - `#[perennial::task]` puts `#[deny(unused_must_use)]` on `run`, so a dropped outcome fails to compile. `let _ = outcome;` is the documented deliberate discard. Do not discard a `Maybe...`.
 - A declared error converts into `AttemptStop<E>`, not into a `Maybe...` reason. The compiler checks the error type of each call against the body's error type.
 
-A durable function body returns `Result<T, RunStop<E>>`. `RunStop` converts from the reason of a failed `ctx` call and from a declared error; a step with a declared error must be handled explicitly before `?`. `RunStop::ReturnedDeclaredError(error)` returns the declared error of a step or child as the outcome of the run: the run ends failed with `FailedOutcomeReturned`. See [Workflow API](/perennial/rust/concepts/workflows/workflow-api/).
+A durable function body returns `Result<T, RunStop<E>>`. `RunStop` converts from the reason of a failed `ctx` call and from a declared error; a step whose declared error differs from the error of the run must be handled explicitly before `?`. `RunStop::ReturnedDeclaredError(error)` returns the declared error of a step or child as the outcome of the run: the run ends failed with `FailedOutcomeReturned`. See [Workflow API](/perennial/rust/concepts/workflows/workflow-api/).
 
 A cancel, a fail or a passed deadline of the run is no error of a `ctx` call. The next `ctx` call that starts a step or records a value suspends the body, and the next wake-up applies the stop. When the wake-up also lost its claim, the call gives the lost claim first. The closure of `ctx.record` can run after such a stop, and its value is dropped.
 
@@ -63,7 +63,7 @@ A cancel, a fail or a passed deadline of the run is no error of a `ctx` call. Th
 - `RetryCondition::AfterCallChange`: the same call is refused again; change the call or its input.
 - `RetryCondition::AfterDeploymentChange`: the same call can work after a deployment change (registration, grant, schema, setting or build).
 - `RetryCondition::AfterTargetStateChange`: nothing was written; the state of the target refuses the call now, and the same call can work after the state changes.
-- `RetryCondition::ReconcileByIds`: only `app.repeat` and `app.held_answer` give it (`OutcomeUnknowable`): retention removed the record of the first call, so no call can tell whether it committed. Read the runs that its `run_ids` names.
+- `RetryCondition::ReconcileByIds`: `app.repeat`, `app.held_answer`, and a repeated command whose record retention removed give it (`OutcomeUnknowable`): retention removed the record of the first call, so no call can tell whether it committed. Read the runs that `run_ids` names (empty for a command that names no run; read the state of its target).
 - `RetryCondition::AfterCallerTransactionRestart`: the caller transaction can only roll back; run the whole transaction again.
 
 Built-in codes are the variants of `BuiltInCode`; the full code catalog is `ReasonCode`. Examples of built-in codes are `UNHANDLED_EXCEPTION`, `TASK_TIMEOUT`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `ATTEMPT_LOST_WITH_WORKER` and `RESULT_TOO_LARGE`. The [Errors Reference](/perennial/tasks/errors/#failure-codes-builtincode) gives the meaning of each code. A policy retries a built-in code only when it lists that code with `Retry::on_built_in`. `PROCESS_LOSS_CODES` lists the codes of a lost process that the attempt did not cause.
@@ -81,6 +81,7 @@ Two codes of `DeployError` say that a login failed before the server answered:
 
 - `DeployCode::DatabasePasswordMissing`: the server asks for a password, and the connection has none. Set the password in the URL, in `PGPASSWORD` or in `~/.pgpass`.
 - `DeployCode::DatabaseAuthenticationFailedInClient`: the client could not complete the login exchange that the server asked for. Check the login method of the server and the `channel_binding` of the URL. Check the identity of the server and the password.
+- `DeployCode::DatabaseServerCertificateRefused`: the client refused the certificate of the server. The detail names the cause: an unknown authority, a certificate for another host name, or a time outside its validity. Check the `sslrootcert` and the host name of the URL, and the certificate of the server. A worker does not try again.
 
 ## When a Repeat Is Refused
 
@@ -89,10 +90,13 @@ Two codes of `DeployError` say that a login failed before the server answered:
 | `reason.why()` | What it means | What to do |
 |---|---|---|
 | `WhyUnknown::ReplyLost` | The reply was lost. | Repeat now: `app.repeat(maybe)`. |
+| `WhyUnknown::WorkEndedWithNoAnswer` | Perennial ended its work on the call before it had the answer. The log of the process that made the call has the cause. | The same as for a lost reply: `app.repeat(maybe)`. |
 | `WhyUnknown::RepeatRefusedFirstMayArrive` | The repeat was refused with the code in `refusal`. The first call did not run then, and it can still arrive. | Repeat at `final_from` or later. That answer is final. |
 | `WhyUnknown::RepeatRefusedFirstStillRuns` | The repeat was refused with the code in `refusal`, while the first call ran. | Repeat again. The first call ends soon. |
 
 `final_from` is five minutes after the first call made its id.
+
+When a fault of the database stops `app.repeat`, the reason is `WhyUnknown::ReplyLost`, also when the first call had `WhyUnknown::WorkEndedWithNoAnswer`: the text of a lost call does not hold its cause.
 
 The `refusal` of a repeat can be `RepeatRefusalCode::Reason(ReasonCode::OptionsOfDefinitionDiffer)` (`OPTIONS_OF_DEFINITION_DIFFER`): the call left an option out, and the definition has another value for it now than when the call was made. The repeat wrote nothing. A send, a send batch and the start of one workflow run can give it. After the time in `final_from`, a repeat of the same lost call answers `REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED`: nothing was written, and the repeat can never send it. Make the call again; it takes the options that the definition has now.
 
@@ -102,7 +106,7 @@ The other repair is the same call again. That call has a run id of its own, so i
 
 ## Programmer Defects
 
-No Perennial call panics. Only a defect of the program panics, with a `PerennialDefect` payload that names the subject and the cause. A `PerennialDefect` that unwinds prints its subject and cause as `perennial defect at <subject>: <cause>` with the panic location, not `Box<dyn Any>`. `Client::create` installs the panic hook once per process; every other panic goes to the hook that was there before. A panic in a task body is stored as a run failure (the code `UNHANDLED_EXCEPTION`). Return `Err(error.into())` for an expected failure; do not use a panic for it.
+No Perennial call panics. Only a defect of the program panics, with a `PerennialDefect` payload that names the subject and the cause. A `PerennialDefect` that unwinds prints its subject and cause as `perennial defect at <subject>: <cause>` with the panic location, not `Box<dyn Any>`. `Client::create` installs the panic hook once per process; every other panic goes to the hook that was there before. A panic in a task body is stored as a run failure (the code `UNHANDLED_EXCEPTION`). A panic in the `Serialize` of the value that the body returned, or of its declared error, is not a panic of the body: the run fails with `RESULT_ENCODE_RAISED`, and the detail is `the encode of the returned value raised <the text of the panic>`, as in Python and TypeScript. Return `Err(error.into())` for an expected failure; do not use a panic for it.
 
 ## Reading a Stored Error
 

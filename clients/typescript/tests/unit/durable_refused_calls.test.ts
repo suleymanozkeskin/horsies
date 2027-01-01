@@ -10,7 +10,7 @@ import { durableBodyAnswer, encodeDurableResultToNativeAnswer } from "../../pere
 import type { NativeDurableAnswer } from "../../perennial/src/engine/bridge.ts";
 import { ChangeOf } from "../../perennial/src/engine/context.ts";
 import type { WorkflowContextWithLedger } from "../../perennial/src/engine/context.ts";
-import { defineDurableFunction, definePublishedValue, defineTask, RunDeadline } from "../../perennial/src/engine/definitions.ts";
+import { defineDurableFunction, definePublishedValue, defineSignal, defineTask, RunDeadline } from "../../perennial/src/engine/definitions.ts";
 import { PerennialDefect } from "../../perennial/src/defect.ts";
 import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../perennial/src/engine/ids.ts";
 import { ok } from "../../perennial/src/engine/results.ts";
@@ -40,6 +40,8 @@ const settle = defineDurableFunction({
   deadline: RunDeadline.after(Duration.minutes(10)),
   published: [STAGE],
 });
+
+const GO = defineSignal({ name: "go", payload: h.string(), bufferLimit: 1 });
 
 /** A number that the type `number` takes and `h.int()` refuses. */
 const WRONG = 1.5;
@@ -98,23 +100,83 @@ describe("a call of a durable function with a value that does not fit its schema
   });
 });
 
+/** Options of a wait whose `until` throws `thrown`. */
+function optionsThatThrow(thrown: unknown): { readonly until: Duration } {
+  return {
+    get until(): Duration {
+      throw thrown;
+    },
+  };
+}
+
+/** A value that throws for each question about it, also for `instanceof`. */
+function revoked(): unknown {
+  const { proxy, revoke } = Proxy.revocable({}, {});
+
+  revoke();
+
+  return proxy;
+}
+
+describe("a thrown value that is no usual Error", () => {
+  const thrownValues: readonly (readonly [string, () => unknown])[] = [
+    ["undefined", () => undefined],
+    ["null", () => null],
+    ["a revoked Proxy", revoked],
+    ["an object with the prototype of a defect and no facts", () => Object.create(PerennialDefect.prototype) as unknown],
+  ];
+
+  for (const [name, make] of thrownValues) {
+    test(`${name}, thrown by an argument of a call, ends the wake-up`, async () => {
+      const { ctx, calls } = scriptedContext("settle");
+      const answer = await answerOfABodyThatCatches(ctx, (body) => body.wait(GO.arrival(), optionsThatThrow(make())));
+
+      assert.equal(answer.kind, "RAISED");
+      assert.equal(answer.errorType, "PerennialDefect");
+      assert.match(answer.message ?? "", /^ctx\.wait: /u);
+      assert.equal(calls.length, 0);
+    });
+
+    test(`${name}, thrown by the body, is the answer RAISED`, async () => {
+      const { ctx } = scriptedContext("settle");
+
+      const answer = await durableBodyAnswer(
+        ctx.ledger,
+        () => "settle",
+        async () => {
+          throw make();
+        },
+      );
+
+      assert.equal(answer.kind, "RAISED");
+    });
+  }
+});
+
+describe("a signal with a run that is none", () => {
+  test("reaches the core with no call, so no request id stays in the journal", async () => {
+    const { ctx, calls } = scriptedContext("settle");
+    // SAFETY: the test gives the call an argument that its type does not take.
+    const noRun = undefined as never;
+
+    await assert.rejects(ctx.signal(noRun, GO, "a"), PerennialDefect);
+    assert.deepEqual(calls, []);
+  });
+});
+
 describe("an answer of the core that breaks its contract", () => {
   test("a completed run with no stored value is a defect and not a null value", async () => {
     const member = 0;
     const flow = { kind: "workflow_ended", state: "COMPLETED", ...NO_CAUSE, codec_root: RUN_UUID } as const;
     const task = { kind: "task_ended", outcome: "COMPLETED", ...NO_CAUSE, codec_root: { kind: "task_run", id: RUN_UUID } } as const;
 
-    const { ctx } = scriptedContext(
-      "settle",
-      () => ({ kind: "changed", member, answer: { kind: "observed", fact: flow } }),
-      () => ({ kind: "changed", member, answer: { kind: "observed", fact: task } }),
-    );
+    // A context for each answer: the first defect ends its wake-up, and a later call would give that defect again.
+    const ofFlow = scriptedContext("settle", () => ({ kind: "changed", member, answer: { kind: "observed", fact: flow } }));
+    const ofTask = scriptedContext("settle", () => ({ kind: "changed", member, answer: { kind: "observed", fact: task } }));
 
     const until = { until: Duration.hours(1) } as const;
-    const noValue = /a completed end holds no stored value/u;
-
-    await assert.rejects(ctx.wait(ChangeOf.end(settle.ref(makeWorkflowRunIdFromUuid(RUN_UUID))), until), noValue);
-    await assert.rejects(ctx.wait(ChangeOf.end(charge.ref(makeTaskRunIdFromUuid(RUN_UUID))), until), noValue);
+    await assert.rejects(ofFlow.ctx.wait(ChangeOf.end(settle.ref(makeWorkflowRunIdFromUuid(RUN_UUID))), until), /a completed end holds no stored value \(workflow output\)/u);
+    await assert.rejects(ofTask.ctx.wait(ChangeOf.end(charge.ref(makeTaskRunIdFromUuid(RUN_UUID))), until), /a completed end holds no stored value \(task output\)/u);
   });
 
   test("an answer of newSegment that is no new segment is a defect", () => {

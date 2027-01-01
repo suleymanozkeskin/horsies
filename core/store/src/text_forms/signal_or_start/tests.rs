@@ -85,10 +85,13 @@ fn a_lost_signal_or_start_text_of_a_start_with_no_deadline_round_trips() {
 
 #[test]
 fn a_text_over_its_byte_cap_is_refused_before_decode() {
+    let valid = encode_text_form(TextFormKind::OutcomeUnknown, &[]).expect("encodes");
     let text = format!(
-        "ou_{}",
-        "A".repeat(TextFormKind::OutcomeUnknown.max_bytes())
+        "{}{}",
+        &valid[..7],
+        "A".repeat(TextFormKind::OutcomeUnknown.max_bytes() - 6)
     );
+    assert!(text.len() > TextFormKind::OutcomeUnknown.max_bytes());
     assert!(matches!(
         OutcomeUnknownSignalOrStart::parse(&text),
         Err(TextFormError::TooLarge { .. })

@@ -39,7 +39,8 @@ use crate::broker::outbox::{OutboxError, RunDefinition};
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::repeat::{
-    end_of_start, probe_operator_command_repeat, EndOfRepeat, OperatorCommandRepeatProbe,
+    end_of_start, probe_operator_command_repeat, wait_and_probe_operator_command_repeat,
+    EndOfRepeat, OperatorCommandLock, OperatorCommandRepeatProbe,
 };
 use crate::broker::run_limits::RunLimitError;
 use crate::broker::workflow_reads::{
@@ -352,13 +353,15 @@ pub async fn rerun_workflow_run(
             return Ok(answer);
         }
     }
-    let source = read_rerun_source(pool, log, request.source).await?;
-    let source = eligible_source(source).map_err(WorkflowRerunError::Refused)?;
-    let plain_input = source_plain_input(pool, log, codec, &source).await?;
-    let prepared = prepare_rerun_start(request, &source, &plain_input, codec)?;
-    let lineage = StartLineage::RerunOf {
-        rerun_of_workflow_run_id: source.location.workflow_run_id,
-        rerun_root_workflow_run_id: rerun_root_of(&source),
+    let (prepared, lineage) = match prepare_rerun_on_pool(pool, log, codec, request).await {
+        Ok(ready) => ready,
+        Err(error) if mode == StartMode::Repeat && is_final_pre_commit_error(&error) => {
+            return match wait_and_probe_rerun_command(pool, log, request).await? {
+                Some(answer) => Ok(answer),
+                None => Err(error),
+            };
+        }
+        Err(error) => return Err(error),
     };
     let outcome = commit_rerun(pool, log, request, &prepared, lineage, mode).await?;
     match outcome {
@@ -382,12 +385,55 @@ pub async fn rerun_workflow_run(
         RerunCommit::NotStarted(failure) => {
             let first_copy = match (mode, end_of_start(&failure)) {
                 (StartMode::Repeat, EndOfRepeat::Refused | EndOfRepeat::RangeNotOpen) => {
-                    probe_rerun_command(pool, log, request).await?
+                    wait_and_probe_rerun_command(pool, log, request).await?
                 }
                 (StartMode::Repeat, EndOfRepeat::SaysNothing) | (StartMode::Fresh, _) => None,
             };
             first_copy.map_or_else(|| Err(start_failure(failure)), Ok)
         }
+    }
+}
+
+async fn prepare_rerun_on_pool(
+    pool: &CorePool,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    request: &WorkflowRerunRequest,
+) -> Result<(PreparedWorkflowStart, StartLineage), WorkflowRerunError> {
+    let source = read_rerun_source(pool, log, request.source).await?;
+    let source = eligible_source(source).map_err(WorkflowRerunError::Refused)?;
+    let plain_input = source_plain_input(pool, log, codec, &source).await?;
+    let prepared = prepare_rerun_start(request, &source, &plain_input, codec)?;
+    let lineage = StartLineage::RerunOf {
+        rerun_of_workflow_run_id: source.location.workflow_run_id,
+        rerun_root_workflow_run_id: rerun_root_of(&source),
+    };
+    Ok((prepared, lineage))
+}
+
+/// Whether `error`, returned before `commit_rerun`, is a final refusal rather
+/// than a fault of the database: a repeat must wait for any open first copy
+/// before it answers with such a refusal. Pure.
+fn is_final_pre_commit_error(error: &WorkflowRerunError) -> bool {
+    match error {
+        WorkflowRerunError::Refused(refusal) => match refusal {
+            WorkflowRerunRefusal::RequestRecordLostToRetention { .. } => false,
+            WorkflowRerunRefusal::SourceAbsent(_)
+            | WorkflowRerunRefusal::SourceIsChild { .. }
+            | WorkflowRerunRefusal::SourceNotEnded { .. }
+            | WorkflowRerunRefusal::SourceCompleted
+            | WorkflowRerunRefusal::SourceInputErased(_)
+            | WorkflowRerunRefusal::KeyConflict { .. }
+            | WorkflowRerunRefusal::RunLimitFull { .. }
+            | WorkflowRerunRefusal::IdRangeClosed { .. } => true,
+        },
+        WorkflowRerunError::SourceInputNotDecoded { .. } | WorkflowRerunError::Prepare(_) => true,
+        WorkflowRerunError::Start(failure) => end_of_start(failure) != EndOfRepeat::SaysNothing,
+        WorkflowRerunError::ReasonLength { .. }
+        | WorkflowRerunError::CommandIdNotUuid7 { .. }
+        | WorkflowRerunError::OutcomeUnknown { .. }
+        | WorkflowRerunError::Held(_)
+        | WorkflowRerunError::Broker(_) => false,
     }
 }
 
@@ -979,21 +1025,49 @@ async fn probe_rerun_command(
 ) -> Result<Option<WorkflowRerunAnswer>, WorkflowRerunError> {
     let probe = probe_operator_command_repeat(pool, log, request.command_id)
         .await
-        .map_err(|cause| match cause {
-            RunLimitError::Broker(broker) => WorkflowRerunError::Broker(broker),
-            other @ (RunLimitError::MaxOpenOutOfRange { .. }
-            | RunLimitError::InvalidLimitName { .. }
-            | RunLimitError::InvalidOperatorReason { .. }
-            | RunLimitError::InvalidCommandId { .. }
-            | RunLimitError::NotRegistered { .. }
-            | RunLimitError::RequestRecordLostToRetention { .. }
-            | RunLimitError::CommandIdReused { .. }
-            | RunLimitError::OutcomeUnknown { .. }) => panic!(
-                "the command id probe of rerun {} gave {other}, which a probe of a validated \
-                 command id never gives",
-                request.command_id
-            ),
-        })?;
+        .map_err(|cause| probe_error(request.command_id, cause))?;
+    decode_rerun_command_probe(request, probe)
+}
+
+/// Waits until no copy of `request.command_id` holds its root start lock, then
+/// probes the rerun's command id in a fresh snapshot.
+async fn wait_and_probe_rerun_command(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &WorkflowRerunRequest,
+) -> Result<Option<WorkflowRerunAnswer>, WorkflowRerunError> {
+    let probe = wait_and_probe_operator_command_repeat(
+        pool,
+        log,
+        request.command_id,
+        OperatorCommandLock::RootStart,
+    )
+    .await
+    .map_err(|cause| probe_error(request.command_id, cause))?;
+    decode_rerun_command_probe(request, probe)
+}
+
+fn probe_error(command_id: Uuid, cause: RunLimitError) -> WorkflowRerunError {
+    match cause {
+        RunLimitError::Broker(broker) => WorkflowRerunError::Broker(broker),
+        other @ (RunLimitError::MaxOpenOutOfRange { .. }
+        | RunLimitError::InvalidLimitName { .. }
+        | RunLimitError::InvalidOperatorReason { .. }
+        | RunLimitError::InvalidCommandId { .. }
+        | RunLimitError::NotRegistered { .. }
+        | RunLimitError::RequestRecordLostToRetention { .. }
+        | RunLimitError::CommandIdReused { .. }
+        | RunLimitError::OutcomeUnknown { .. }) => panic!(
+            "the command id probe of rerun {command_id} gave {other}, which a probe of a \
+             validated command id never gives"
+        ),
+    }
+}
+
+fn decode_rerun_command_probe(
+    request: &WorkflowRerunRequest,
+    probe: OperatorCommandRepeatProbe,
+) -> Result<Option<WorkflowRerunAnswer>, WorkflowRerunError> {
     match probe {
         OperatorCommandRepeatProbe::NotCommitted => Ok(None),
         OperatorCommandRepeatProbe::LostToRetention { deleted_below, .. } => {

@@ -160,7 +160,7 @@ struct HoldsBeforeTheLatch {
 }
 
 impl AsyncTaskFn for HoldsBeforeTheLatch {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             self.log.started.notify_one();
             released(&self.release).await;
@@ -179,7 +179,7 @@ struct WorksInItsEndPath {
 }
 
 impl AsyncTaskFn for WorksInItsEndPath {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             let _entry = self.log.enter();
             let _first = self.log.step();
@@ -198,7 +198,7 @@ struct SeesTheStopInItsEndPath {
 }
 
 impl AsyncTaskFn for SeesTheStopInItsEndPath {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             let _entry = self.log.enter();
             let signal = run_cancel_signal().expect("a body reads the signal of its run");
@@ -216,7 +216,7 @@ struct ThreadHoldsBeforeTheLatch {
 }
 
 impl BlockingTaskFn for ThreadHoldsBeforeTheLatch {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         self.log.started.notify_one();
         thread_released(&self.release);
         let _entry = self.log.enter();
@@ -242,7 +242,7 @@ impl ThreadWorksInItsEndPath {
 }
 
 impl BlockingTaskFn for ThreadWorksInItsEndPath {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         let _entry = self.log.enter();
         self.work_until_released()
     }
@@ -254,7 +254,7 @@ impl BlockingTaskFn for ThreadWorksInItsEndPath {
 struct ReturnsOnAThreadOfItsHost(ThreadWorksInItsEndPath);
 
 impl BlockingTaskFn for ReturnsOnAThreadOfItsHost {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         let Self(script) = self;
         let latch = end_path_latch().expect("the thread of the seat is in its run");
         let (entry, step) = std::thread::spawn(move || (latch.enter(), latch.step(1)))
@@ -279,7 +279,7 @@ struct ThreadSeesTheStopInItsEndPath {
 }
 
 impl BlockingTaskFn for ThreadSeesTheStopInItsEndPath {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         let _entry = self.log.enter();
         while let EndPathStep::Continue = self.log.step() {
             std::thread::sleep(STEP_PAUSE);

@@ -18,6 +18,7 @@ import { ViewSwitch } from '@/components/views/view-switch';
 import { formatMilliseconds } from '@/lib/format-duration';
 import { longestChain } from '@/lib/longest-chain';
 import { LIVE_DETAIL_REFRESH_MS, whileLive } from '@/lib/refresh-timers';
+import { changesWithNoEvent } from '@/lib/run-timers';
 import { drawingNow, phaseTotals, stepSpans, workSpans, type ChildTimes, type Span } from '@/lib/run-timeline';
 import { getStepTiming, getWorkflow } from '@/services/api';
 import type { GraphNode, Step, StepTiming, WorkflowDetail } from '@/types/api';
@@ -130,7 +131,7 @@ export function GraphPart({ detail, graph, nowMs, onOpen }: { detail: WorkflowDe
   const query = useQuery({
     queryKey: ['workflow-timing', runId],
     queryFn: () => getStepTiming(runId),
-    refetchInterval: whileLive(detail.run.ended_at === null, LIVE_DETAIL_REFRESH_MS),
+    refetchInterval: whileLive(changesWithNoEvent(detail), LIVE_DETAIL_REFRESH_MS),
   });
   return (
     <ReadPart query={query}>

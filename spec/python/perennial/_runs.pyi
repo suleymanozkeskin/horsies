@@ -867,6 +867,12 @@ class Stuck:
 
 @final
 @dataclass(frozen=True)
+class PassedMemoryLimitAlone:
+    """This run was alone in a new child process, and the process passed its memory limit."""
+    run_id: TaskRunId
+
+@final
+@dataclass(frozen=True)
 class SetByOperator:
     """An operator decided it, with this reason."""
     reason: str
@@ -876,7 +882,7 @@ class SetByOperator:
 class RanWithoutCrash:
     """100 attempts of the task in sequence ran alone and ended without a crash."""
 
-type RunsAloneCause = CrashedAlone | BlockedEventLoop | Stuck | SetByOperator
+type RunsAloneCause = CrashedAlone | BlockedEventLoop | Stuck | PassedMemoryLimitAlone | SetByOperator
 
 @final
 @dataclass(frozen=True)
@@ -1070,7 +1076,7 @@ class RegisteredWorkflow:
     versions: tuple[RegisteredVersion, ...]
 
 class WorkerExitCode(Enum):
-    """Process exit status of `perennial worker` (numeric exit codes 0 through 6, 64 and 70)."""
+    """Process exit status of `perennial worker` (numeric exit codes 0 through 6, 9, 64 and 70)."""
     STOPPED = "STOPPED"
     """Exit code 0: clean stop after signal or drain request."""
     CONFIG_INVALID = "CONFIG_INVALID"
@@ -1078,13 +1084,18 @@ class WorkerExitCode(Enum):
     WORKER_CONFIG_MISSING = "WORKER_CONFIG_MISSING"
     """Exit code 2: no `Worker` profile configured."""
     DEPLOYMENT_PROBLEM = "DEPLOYMENT_PROBLEM"
-    """Exit code 3: incompatible schema, registration, or permissions."""
-    DATABASE_UNREACHABLE = "DATABASE_UNREACHABLE"
-    """Exit code 4: database unreachable at startup."""
+    """Exit code 3: the deployment refused the worker (schema, registration, permissions). A new start alone is refused
+    again."""
+    TRANSIENT_ERROR = "TRANSIENT_ERROR"
+    """Exit code 4: a cause that may clear stopped the start or the serve, for example a database that cannot be
+    reached, a deadlock or a serialization conflict. The code in the line on stderr tells which."""
     SELF_STOPPED_BY_LIVENESS = "SELF_STOPPED_BY_LIVENESS"
     """Exit code 5: worker stopped itself before its lease expired."""
     MODULE_IMPORT_FAILED = "MODULE_IMPORT_FAILED"
     """Exit code 6: importing the module of the app raised."""
+    DEPLOYMENT_PROBLEM_MAY_CLEAR = "DEPLOYMENT_PROBLEM_MAY_CLEAR"
+    """Exit code 9: the deployment refused the worker for a cause that can pass with no change of the deployment, for
+    example an older worker that still runs or a start hook that failed. Start the worker again."""
     USAGE_INVALID = "USAGE_INVALID"
     """Exit code 64: the command line was called wrong (EX_USAGE of sysexits.h)."""
     WORKER_DEFECT = "WORKER_DEFECT"
@@ -1217,6 +1228,8 @@ class WakeUpEndCode(Enum):
     """The value codec of the app failed on the value that ends the run: its output, or the data of its error. The run is due again after 30 seconds. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
     NOT_HELD_BY_WORKER = "NOT_HELD_BY_WORKER"
     """The database showed the wake-up begun, and its worker lived and did not hold it: a failover lost the record of its end."""
+    MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS = "MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS"
+    """The wake-up was alone in a fresh child process, and the child went above its memory limit and ended itself. The wake-up is blamed."""
 
 @final
 @dataclass(frozen=True)

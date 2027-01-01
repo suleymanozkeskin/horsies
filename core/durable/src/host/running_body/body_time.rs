@@ -63,6 +63,21 @@ enum OpenWaits {
     },
 }
 
+impl Waits {
+    fn end(&mut self, now: Instant) {
+        let OpenWaits::Since { at, count } = self.open else {
+            unreachable!("a wait ends once, and it began before")
+        };
+        self.open = match NonZeroU32::new(count.get() - 1) {
+            Some(count) => OpenWaits::Since { at, count },
+            None => {
+                self.ended += now.saturating_duration_since(at);
+                OpenWaits::NoWait
+            }
+        };
+    }
+}
+
 /// What a run has waited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Waited {
@@ -87,27 +102,23 @@ impl HostWaits {
     }
 
     fn end(&self, now: Instant) {
-        let mut waits = self.waits.lock().unwrap_or_else(PoisonError::into_inner);
-        let OpenWaits::Since { at, count } = waits.open else {
-            unreachable!("a wait ends once, and it began before")
-        };
-        waits.open = match NonZeroU32::new(count.get() - 1) {
-            Some(count) => OpenWaits::Since { at, count },
-            None => {
-                waits.ended += now.saturating_duration_since(at);
-                OpenWaits::NoWait
-            }
-        };
+        self.waits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .end(now);
     }
 
     /// The time of all waits so far.
     pub(super) fn so_far(&self) -> Duration {
-        self.until(Instant::now()).time
+        self.until_now().1.time
     }
 
-    fn until(&self, now: Instant) -> Waited {
+    /// The time now, and the waits until then. The clock is read under the lock: a wait
+    /// that ended before this read never counts longer than until the time that it gives.
+    fn until_now(&self) -> (Instant, Waited) {
         let waits = self.waits.lock().unwrap_or_else(PoisonError::into_inner);
-        match waits.open {
+        let now = Instant::now();
+        let waited = match waits.open {
             OpenWaits::NoWait => Waited {
                 time: waits.ended,
                 waits: false,
@@ -116,7 +127,8 @@ impl HostWaits {
                 time: waits.ended + now.saturating_duration_since(at),
                 waits: true,
             },
-        }
+        };
+        (now, waited)
     }
 }
 
@@ -236,8 +248,7 @@ impl BodyTimeLimit {
             // Registered before the read, so a word between the read and the
             // wait still wakes it.
             woken.as_mut().enable();
-            let now = Instant::now();
-            let waited = signal.host_waits().until(now);
+            let (now, waited) = signal.host_waits().until_now();
             let seat = signal.seat_start();
             if seat != self.seat {
                 self.seat = seat;

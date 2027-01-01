@@ -63,12 +63,15 @@ describe('the title of a failed first read', () => {
     ['a host that is not served', 421, '{"code":"HOST_NOT_SERVED","detail":"d"}', 'This host is not served', /open_to_every_caller/],
     ['an access rule that failed', 503, '{"code":"ACCESS_RULE_FAILED","detail":"d"}', 'Your access could not be checked', /Try again/],
     ['a refusal of the read', 503, '{"code":"DATABASE_UNAVAILABLE","detail":"down"}', 'The web API refused the read', /DATABASE_UNAVAILABLE: down/],
-    ['an answer of a proxy', 502, '<html>bad gateway</html>', 'Another server answered with HTTP 502', /bad gateway/],
+    ['an answer of a proxy', 502, '<html>bad gateway</html>', 'Another server answered with HTTP 502', /HTTP 502: an HTML page of another server/],
   ])('names %s', async (_name, status, body, title, words) => {
     failWith(status, body);
     renderWithQueries(<AppShell />);
     expect(await screen.findByText(title, undefined, { timeout: 5_000 })).toBeTruthy();
-    expect(screen.getByText(words)).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toMatch(words);
+    expect(screen.getByRole('alert').textContent).not.toContain('<');
+    expect(screen.queryByText('not read')).toBeNull();
+    expect(screen.getByRole('button', { name: 'retry' })).toBeTruthy();
   });
 
   it('says that the web API was not reached when no answer came', async () => {
@@ -84,6 +87,8 @@ describe('the mark of the feed', () => {
     const { label, hint } = streamMark({ kind: 'retrying', error });
     expect(label).toBe('retrying');
     expect(hint).toBe('The feed gave no events. The lists refresh every 10 seconds. HTTP 503: proxy down');
+    const page = new ApiError({ status: 503, code: null, detail: '<html>no upstream</html>' });
+    expect(streamMark({ kind: 'retrying', error: page }).hint).toContain('HTTP 503: an HTML page of another server');
   });
 });
 

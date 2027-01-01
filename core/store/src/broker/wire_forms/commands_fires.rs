@@ -42,8 +42,7 @@ impl WriteWire for FiresAfter {
 
 impl ReadWire for FiresAfter {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let text = Text::<TEXT_FORM_MAX_PAGE_CURSOR>::read(from)?.0;
-        ScheduleFiresCursor::parse(&text)
+        ScheduleFiresCursor::parse(from.text()?)
             .map(Self)
             .map_err(|refused| {
                 refused_as(

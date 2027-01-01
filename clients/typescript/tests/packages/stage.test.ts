@@ -54,6 +54,8 @@ describe("stagePlatforms", () => {
       for (const [row, folder] of staged.value) {
         assert.ok(existsSync(join(folder, binaryFileOf(row))));
         assert.ok(existsSync(join(folder, "LICENSE")));
+        assert.ok(existsSync(join(folder, "THIRD_PARTY_LICENSES")));
+        assert.deepEqual(JSON.parse(readFileSync(join(folder, "package.json"), "utf8")).files, [binaryFileOf(row), "THIRD_PARTY_LICENSES"]);
         assert.equal(JSON.parse(readFileSync(join(folder, "package.json"), "utf8")).version, manifest.value.version);
       }
     });

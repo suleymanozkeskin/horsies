@@ -36,7 +36,7 @@ const END_WORK: u64 = 10;
 struct WorksInItsEndPath;
 
 impl AsyncTaskFn for WorksInItsEndPath {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             let entry = enter_end_path().expect("a body of a run latches");
             assert_eq!(entry, EndPathEntry::Latched);
@@ -52,7 +52,7 @@ impl AsyncTaskFn for WorksInItsEndPath {
 struct BlockingWorksInItsEndPath;
 
 impl BlockingTaskFn for BlockingWorksInItsEndPath {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         let entry = enter_end_path().expect("a body of a run latches");
         assert_eq!(entry, EndPathEntry::Latched);
         let step = end_path_step(END_WORK).expect("the end path of a run takes work");
@@ -77,7 +77,7 @@ enum EndPathCall {
 struct EndPathAskedFromAnotherThread;
 
 impl BlockingTaskFn for EndPathAskedFromAnotherThread {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         let (calls, received) = std::sync::mpsc::sync_channel(1);
         let asker = std::thread::spawn(move || {
             let (latch_reply, latched) = std::sync::mpsc::sync_channel(1);
@@ -110,7 +110,7 @@ impl BlockingTaskFn for EndPathAskedFromAnotherThread {
 struct WorksUntilStopped;
 
 impl AsyncTaskFn for WorksUntilStopped {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             let entry = enter_end_path().expect("a body of a run latches");
             assert_eq!(entry, EndPathEntry::Latched);
@@ -130,7 +130,7 @@ impl AsyncTaskFn for WorksUntilStopped {
 struct LatchesAfterTheStop;
 
 impl AsyncTaskFn for LatchesAfterTheStop {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             run_cancel_signal()
                 .expect("a body reads the signal of its run")
@@ -393,7 +393,7 @@ struct LatchesThenReturnsAnError {
 }
 
 impl AsyncTaskFn for LatchesThenReturnsAnError {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             let entry = enter_end_path().expect("a body of a run latches");
             assert_eq!(entry, EndPathEntry::Latched);

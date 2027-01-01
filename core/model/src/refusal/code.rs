@@ -52,6 +52,7 @@ pub enum RefusalCode {
     KeyMovedDuringCall,
     /// The code of a `TransientError` refusal: the database could not serve the call.
     AppDatabaseUnreachable,
+    TestDatabaseInUse,
     DatabaseServerInternalError,
     /// The code of a `TransientError` refusal: the database could not serve the call.
     DatabaseConnectionException,
@@ -81,6 +82,7 @@ pub enum RefusalCode {
     DatabaseObjectInUse,
     /// The code of a `TransientError` refusal: the database could not serve the call.
     DatabaseStorageFailed,
+    ClientCallsInFlightLimitReached,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     DatabaseServerDiskFull,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
@@ -206,7 +208,6 @@ pub enum RefusalCode {
     /// A child process slot used all its boot attempts and no child came up. `detail` names the last failure.
     ChildBootAttemptsExhausted,
     /// A child process slot met a defect again and again, with no finished task between them. `detail` names the last one.
-    ChildSlotDefectsRepeated,
     /// The settled memory of a ready child process is at or above the memory limit of its kind. The app does not fit the per-child budget.
     ChildBaselineOverLimit,
     AppPreloadRefused,
@@ -238,8 +239,6 @@ pub enum RefusalCode {
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     DatabaseInstallationTableMissing,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
-    WorkerStoppedDuringCheck,
-    /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     DatabaseServerVersionUnsupported,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     WakeUpRouteNotRegistered,
@@ -251,6 +250,9 @@ pub enum RefusalCode {
     DatabasePasswordMissing,
     /// The client could not complete the login exchange the server asked for. `detail` names what to check.
     DatabaseAuthenticationFailedInClient,
+    /// The client refused the certificate of the server: an unknown authority, another host name, or a time outside its
+    /// validity. `detail` names the cause.
+    DatabaseServerCertificateRefused,
     /// A required partition of a live run's window is missing and partition maintenance does not cover that window.
     DatabasePartitionMissing,
     /// Two workflow declarations have the same name. A workflow is declared once.
@@ -295,7 +297,6 @@ pub enum RefusalCode {
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     TestDatabaseIsProduction,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
-    TestDatabaseInUse,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     FeedStartPositionOutOfRange,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
@@ -478,6 +479,12 @@ pub enum RefusalCode {
     /// transaction was aborted before this call, by an earlier failed call or
     /// by a failed statement of the caller.
     TransactionAlreadyAborted,
+    /// The cause of a `CallerTransactionFailed` refusal: the server refused a statement
+    /// with a SQLSTATE that Perennial does not classify.
+    SqlstateNotClassified,
+    /// The cause of a `CallerTransactionFailed` refusal: the caller's driver failed a
+    /// statement and gave no SQLSTATE that can be read.
+    CallerDriverFailed,
     /// The code of a domain or recovery class of refusal.
     CommandIdReused,
 }
@@ -515,6 +522,7 @@ impl From<TransientCode> for RefusalCode {
             TransientCode::IdRangeNotOpen => Self::IdRangeNotOpen,
             TransientCode::KeyMovedDuringCall => Self::KeyMovedDuringCall,
             TransientCode::AppDatabaseUnreachable => Self::AppDatabaseUnreachable,
+            TransientCode::TestDatabaseInUse => Self::TestDatabaseInUse,
             TransientCode::DatabaseServerInternalError => Self::DatabaseServerInternalError,
             TransientCode::DatabaseConnectionException => Self::DatabaseConnectionException,
             TransientCode::DatabaseConnectionRejected => Self::DatabaseConnectionRejected,
@@ -538,6 +546,7 @@ impl From<TransientCode> for RefusalCode {
             }
             TransientCode::DatabaseObjectInUse => Self::DatabaseObjectInUse,
             TransientCode::DatabaseStorageFailed => Self::DatabaseStorageFailed,
+            TransientCode::ClientCallsInFlightLimitReached => Self::ClientCallsInFlightLimitReached,
         }
     }
 }
@@ -610,7 +619,6 @@ macro_rules! deploy_code_arms {
             DeployCode::WorkerThreadCpusRefused => Self::WorkerThreadCpusRefused,
             DeployCode::ChildStartHookFailed => Self::ChildStartHookFailed,
             DeployCode::ChildBootAttemptsExhausted => Self::ChildBootAttemptsExhausted,
-            DeployCode::ChildSlotDefectsRepeated => Self::ChildSlotDefectsRepeated,
             DeployCode::ChildBaselineOverLimit => Self::ChildBaselineOverLimit,
             DeployCode::AppPreloadRefused => Self::AppPreloadRefused,
             DeployCode::SessionUrlKeepsNoSessionState => Self::SessionUrlKeepsNoSessionState,
@@ -633,7 +641,6 @@ macro_rules! deploy_code_arms {
             DeployCode::DatabaseSchemaMissing => Self::DatabaseSchemaMissing,
             DeployCode::DatabaseInstallationNotRecorded => Self::DatabaseInstallationNotRecorded,
             DeployCode::DatabaseInstallationTableMissing => Self::DatabaseInstallationTableMissing,
-            DeployCode::WorkerStoppedDuringCheck => Self::WorkerStoppedDuringCheck,
             DeployCode::DatabaseServerVersionUnsupported => Self::DatabaseServerVersionUnsupported,
             DeployCode::WakeUpRouteNotRegistered => Self::WakeUpRouteNotRegistered,
             DeployCode::TaskNotQueued => Self::TaskNotQueued,
@@ -644,6 +651,7 @@ macro_rules! deploy_code_arms {
             DeployCode::DatabaseAuthenticationFailedInClient => {
                 Self::DatabaseAuthenticationFailedInClient
             }
+            DeployCode::DatabaseServerCertificateRefused => Self::DatabaseServerCertificateRefused,
             DeployCode::DatabasePartitionMissing => Self::DatabasePartitionMissing,
         }
     };
@@ -680,7 +688,6 @@ impl From<InvalidCallCode> for RefusalCode {
             InvalidCallCode::NotAFireTimeOfPattern => Self::NotAFireTimeOfPattern,
             InvalidCallCode::WorkerConfigMissing => Self::WorkerConfigMissing,
             InvalidCallCode::TestDatabaseIsProduction => Self::TestDatabaseIsProduction,
-            InvalidCallCode::TestDatabaseInUse => Self::TestDatabaseInUse,
             InvalidCallCode::FeedStartPositionOutOfRange => Self::FeedStartPositionOutOfRange,
             InvalidCallCode::DurationOverMaximum => Self::DurationOverMaximum,
             InvalidCallCode::StepOfAnotherDefinition => Self::StepOfAnotherDefinition,

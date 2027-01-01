@@ -56,7 +56,7 @@ use crate::history::periods::aligned_range_for_date;
 use perennial_core_db::db::retention_class_cache::CachedClass;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{
-    CorePool, IsolationLevel, ParameterType, PooledConnection, RefusalCause, StatementFailure,
+    CorePool, IsolationLevel, ParameterType, PooledConnection, RefusalCause, Row, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::catalog::SeatEndCode;
@@ -173,26 +173,81 @@ macro_rules! claim_named_by_the_batch {
     };
 }
 
-static BEGIN_UPDATE_BATCH: TypedStatement = TypedStatement::new(
-    "claims_begin_update_batch",
-    concat!(
-        "UPDATE perennial.perennial_attempt_queue e \
+/// Locks the entries of the ids in the array parameter `$ids` in the order of the ids, before
+/// the statement changes a row of [`entries_are_locked`]. The renewal of the leases locks
+/// several entries in this order, so a statement that holds one entry and waits for one with
+/// a lower id can meet it in a deadlock.
+///
+/// The order comes from the form of the statement: the locks are taken on the sorted rows. The
+/// order of an update alone comes from its plan, and a session behind a pooler does not have
+/// the planner settings of the core. The lock is the one that the update takes, so a call of a
+/// body that holds its claim (`FOR KEY SHARE`) does not wait for it.
+macro_rules! with_locked_entries {
+    ($ids:literal) => {
+        concat!(
+            "WITH locked AS MATERIALIZED ( \
+                 SELECT q.task_run_id \
+                 FROM perennial.perennial_attempt_queue q \
+                 WHERE q.task_run_id = ANY(",
+            $ids,
+            "::uuid[]) \
+                 ORDER BY q.task_run_id \
+                 FOR NO KEY UPDATE \
+             ) "
+        )
+    };
+}
+
+/// The condition of a row that waits for the locks of [`with_locked_entries`]. Always true.
+macro_rules! entries_are_locked {
+    () => {
+        " AND (SELECT count(*) FROM locked) >= 0"
+    };
+}
+
+/// The batch update of a begin, with `$first` before it and `$condition` as its last condition.
+macro_rules! begin_update_batch {
+    ($first:expr, $condition:expr) => {
+        concat!(
+            $first,
+            "UPDATE perennial.perennial_attempt_queue e \
      SET state = 3, \
          begun_at = greatest(perennial.perennial_now(), e.claimed_at), \
          deadline = ",
-        deadline_after_begin!(),
-        " \
+            deadline_after_begin!(),
+            " \
      WHERE e.task_run_id = ANY($1::uuid[]) \
        AND ",
-        claim_named_by_the_batch!(),
-        " \
+            claim_named_by_the_batch!(),
+            " \
        AND e.worker_id = $4 \
        AND e.state = 2 \
        AND e.lease_until > perennial.perennial_now() \
        AND e.due_at <= perennial.perennial_now() \
-       AND (e.deadline IS NULL OR e.deadline > perennial.perennial_clock_timestamp()) \
+       AND (e.deadline IS NULL OR e.deadline > perennial.perennial_clock_timestamp())",
+            $condition,
+            " \
      RETURNING e.task_run_id, e.begun_at, e.deadline"
-    ),
+        )
+    };
+}
+
+static BEGIN_UPDATE_BATCH: TypedStatement = TypedStatement::new(
+    "claims_begin_update_batch",
+    begin_update_batch!("", ""),
+    &[
+        ParameterType::UuidArray,
+        ParameterType::Int8Array,
+        ParameterType::UuidArray,
+        ParameterType::Int4,
+    ],
+);
+
+/// [`BEGIN_UPDATE_BATCH`] for two or more items: it locks their entries first
+/// ([`with_locked_entries`]).
+static BEGIN_UPDATE_BATCH_LOCKED: TypedStatement = TypedStatement::new(
+    "claims_begin_update_batch_locked",
+    begin_update_batch!(with_locked_entries!("$1"), entries_are_locked!()),
     &[
         ParameterType::UuidArray,
         ParameterType::Int8Array,
@@ -214,7 +269,6 @@ static READ_ATTEMPT_QUEUE_FOR_CLASSIFY: TypedStatement = TypedStatement::new(
          q.deadline, \
          q.stop_cause, \
          q.stop_requested_at, \
-         q.sent_alone IS NOT NULL AS was_sent_alone, \
          perennial.perennial_now() AS db_now, \
          perennial.perennial_clock_timestamp() AS db_clock \
      FROM perennial.perennial_attempt_queue q \
@@ -1436,6 +1490,28 @@ pub(crate) fn retention_meta_of(
     }
 }
 
+/// Keeps in the cache of `pool` the retention class `class_id` of `family`, as `row` of
+/// `statement` gives it in the columns `class_kind` and `class_leaf_days`.
+///
+/// Each read of the registry that gives a call its class gives these columns too. Without them
+/// the first send or start of a process does not know whether its class has id ranges, and a
+/// transaction writes it in the place of one statement.
+///
+/// Errors: a kind or a leaf width that no class has.
+pub fn remember_class_of_row(
+    pool: &CorePool,
+    statement: &TypedStatement,
+    row: &Row,
+    (family, class_id): (RetentionFamily, i16),
+) -> Result<(), BrokerError> {
+    let kind: i16 = column(row, statement, "class_kind")?;
+    let leaf_days: Option<i16> = column(row, statement, "class_leaf_days")?;
+    let meta = retention_meta_of(statement.name(), class_id, kind, leaf_days)?;
+    pool.retention_class_cache()
+        .remember(&[(class_id, CachedClass { family, meta })]);
+    Ok(())
+}
+
 /// The microseconds of the `label` (a lease or a delay) as an `int8`. Pure.
 ///
 /// Errors: the time is zero, or its microseconds do not fit an `int8`.
@@ -1882,9 +1958,15 @@ struct LiveQueueRow {
     deadline: Option<DateTime<Utc>>,
     stop_cause: Option<i16>,
     stop_requested_at: Option<DateTime<Utc>>,
-    was_sent_alone: bool,
     db_now: DateTime<Utc>,
     db_clock: DateTime<Utc>,
+}
+
+impl LiveQueueRow {
+    /// Whether `worker_id` has the claim that `item` names. Pure.
+    fn has_claim_of(&self, worker_id: i32, item: &BeginAttemptItem) -> bool {
+        self.worker_id == Some(worker_id) && self.claim_generation == Some(item.claim_generation)
+    }
 }
 
 enum WorkflowStateProbe {
@@ -2122,16 +2204,21 @@ async fn classify_unbegun(
                     &READ_ATTEMPT_QUEUE_FOR_CLASSIFY,
                     "stop_requested_at",
                 )?,
-                was_sent_alone: column(row, &READ_ATTEMPT_QUEUE_FOR_CLASSIFY, "was_sent_alone")?,
                 db_now: column(row, &READ_ATTEMPT_QUEUE_FOR_CLASSIFY, "db_now")?,
                 db_clock: column(row, &READ_ATTEMPT_QUEUE_FOR_CLASSIFY, "db_clock")?,
             },
         );
     }
 
-    // Each item is settled by a statement of its own, and an attempt that was sent alone also
-    // locks the row of its task name. Several of them take these rows first, in one order.
-    if live_by_id.values().filter(|row| row.was_sent_alone).count() > 1 {
+    // Each claim that did not begin is settled by a statement of its own, which locks its entry
+    // and then other rows, such as the task name of an attempt that was sent alone. Every other
+    // writer locks all its entries before such rows. So a begin with several claims does too.
+    let claims_not_begun = remaining.iter().filter(|item| {
+        live_by_id
+            .get(&item.task_run_id)
+            .is_some_and(|row| row.state == 2 && row.has_claim_of(worker_id, item))
+    });
+    if claims_not_begun.count() > 1 {
         lock_entries_of_several_ends(tx, log, &rem_ids, deadline).await?;
     }
     for item in remaining {
@@ -2143,8 +2230,7 @@ async fn classify_unbegun(
             outcomes.insert(item.task_run_id, ended_or_lost);
             continue;
         };
-        if live.worker_id != Some(worker_id) || live.claim_generation != Some(item.claim_generation)
-        {
+        if !live.has_claim_of(worker_id, item) {
             outcomes.insert(item.task_run_id, BeginAttemptOutcome::LostClaim);
             continue;
         }
@@ -2483,6 +2569,24 @@ fn update_values(update_items: &[&BeginAttemptItem]) -> (Vec<Uuid>, Vec<i64>, Ve
     )
 }
 
+/// The batch update of a Group A of `items`. A single item has no order, so it takes no lock
+/// before its update. Pure.
+fn begin_statement_of(items: &[&BeginAttemptItem]) -> &'static TypedStatement {
+    match items.len() > 1 {
+        true => &BEGIN_UPDATE_BATCH_LOCKED,
+        false => &BEGIN_UPDATE_BATCH,
+    }
+}
+
+/// The entries that a begin of step attempts locks before its first update: those of all
+/// `items`. None for a single item, which has no order. Pure.
+fn entries_to_lock(items: &[&BeginAttemptItem]) -> Vec<Uuid> {
+    match items.len() > 1 {
+        true => items.iter().map(|item| item.task_run_id).collect(),
+        false => Vec::new(),
+    }
+}
+
 /// Begins the items of a Group A that needs no lock first: the batch update
 /// in autocommit, one round trip. Items that it does not begin are classified
 /// in a transaction of their own.
@@ -2500,7 +2604,8 @@ async fn begin_in_autocommit(
     let mut update_items: Vec<&BeginAttemptItem> = group.items.to_vec();
     update_items.sort_by_key(|item| item.task_run_id);
     let (ids, generations, clears) = update_values(&update_items);
-    let bound = BEGIN_UPDATE_BATCH
+    let statement = begin_statement_of(group.items);
+    let bound = statement
         .bind()
         .value(&ids)
         .value(&generations)
@@ -2510,7 +2615,7 @@ async fn begin_in_autocommit(
     let rows = query_on(conn, log, &bound, deadline).await?;
     let mut begun = HashMap::with_capacity(group.items.len());
     for row in &rows {
-        let (id, outcome) = begun_of_row(row, BEGIN_UPDATE_BATCH.name())?;
+        let (id, outcome) = begun_of_row(row, statement.name())?;
         begun.insert(id, outcome);
     }
     let remaining = items_not_begun(group.items, &begun);
@@ -2684,7 +2789,8 @@ async fn update_group_a_in(
     let mut update_items: Vec<&BeginAttemptItem> = group.items.to_vec();
     update_items.sort_by_key(|item| item.task_run_id);
     let (ids, generations, clears) = update_values(&update_items);
-    let bound = BEGIN_UPDATE_BATCH
+    let statement = begin_statement_of(group.items);
+    let bound = statement
         .bind()
         .value(&ids)
         .value(&generations)
@@ -2692,7 +2798,7 @@ async fn update_group_a_in(
         .value(&group.worker_id)
         .finish();
     for row in &query_in(tx, log, &bound, deadline).await? {
-        let (id, begun) = begun_of_row(row, BEGIN_UPDATE_BATCH.name())?;
+        let (id, begun) = begun_of_row(row, statement.name())?;
         outcomes.insert(id, begun);
     }
     Ok(())
@@ -2704,10 +2810,10 @@ const BEGIN_UPDATE_STEPS_STATEMENT: &str = "claims_begin_update_batch_steps";
 /// [`BEGIN_UPDATE_BATCH`], and only for an owning workflow run in state 1
 /// (active). The state and the begin time are read in the update, under the
 /// `S(R)` locks that the transaction holds: a begin that waited for a resume
-/// begins after it.
+/// begins after it. It locks the entries of `$6` first ([`entries_to_lock`]).
 pub fn begin_update_steps_sql(workflow_runs_leaf: &str) -> String {
     format!(
-        "UPDATE perennial.perennial_attempt_queue e \
+        "{locked_entries}UPDATE perennial.perennial_attempt_queue e \
          SET state = 3, \
              begun_at = greatest(perennial.perennial_clock_timestamp(), e.claimed_at), \
              deadline = {deadline} \
@@ -2720,8 +2826,10 @@ pub fn begin_update_steps_sql(workflow_runs_leaf: &str) -> String {
            AND (e.deadline IS NULL OR e.deadline > perennial.perennial_clock_timestamp()) \
            AND (SELECT w.state FROM perennial.{workflow_runs_leaf} w \
                 WHERE w.id = e.workflow_run_id \
-                  AND w.retention_class_id = $5) = 1 \
+                  AND w.retention_class_id = $5) = 1{are_locked} \
          RETURNING e.task_run_id, e.begun_at, e.deadline",
+        locked_entries = with_locked_entries!("$6"),
+        are_locked = entries_are_locked!(),
         deadline = deadline_after_begin!(),
         named_claim = claim_named_by_the_batch!(),
     )
@@ -2730,7 +2838,8 @@ pub fn begin_update_steps_sql(workflow_runs_leaf: &str) -> String {
 /// The batch update of a Group B: one statement for each leaf of its owning
 /// workflow runs. A step attempt that is claimed keeps the range of its owner
 /// open, so the leaf of an owner exists; a missing leaf is a defect of the
-/// stored data.
+/// stored data. The first statement locks the entries of all leaves: the order
+/// of the leaves is not the order of the task runs.
 async fn update_group_b_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -2747,6 +2856,7 @@ async fn update_group_b_in(
         let leaf = retention_leaf_name("perennial_workflow_runs", owner, class, meta)?;
         by_leaf.entry((class, leaf)).or_default().push(item);
     }
+    let mut to_lock = entries_to_lock(group.items);
     for ((class, leaf), mut update_items) in by_leaf {
         update_items.sort_by_key(|item| item.task_run_id);
         let Some(first) = update_items.first().map(|item| item.task_run_id) else {
@@ -2754,6 +2864,7 @@ async fn update_group_b_in(
         };
         let (ids, generations, clears) = update_values(&update_items);
         let sql = begin_update_steps_sql(&leaf);
+        let to_lock_now = std::mem::take(&mut to_lock);
         let result = query_leaf_in(
             tx,
             log,
@@ -2765,8 +2876,16 @@ async fn update_group_b_in(
                 ParameterType::UuidArray,
                 ParameterType::Int4,
                 ParameterType::Int2,
+                ParameterType::UuidArray,
             ],
-            &[&ids, &generations, &clears, &group.worker_id, &class],
+            &[
+                &ids,
+                &generations,
+                &clears,
+                &group.worker_id,
+                &class,
+                &to_lock_now,
+            ],
             deadline,
         )
         .await;

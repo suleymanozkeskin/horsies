@@ -268,15 +268,6 @@ const KNOWN_SITES: &[Known] = &[
         allowed: Allowed::NotUserValue("the code of an error"),
     },
     Known {
-        file: "core/worker/src/worker/executor/protocol/metadata.rs",
-        item: "parse_metadata",
-        kind: SiteKind::TurbofishValue,
-        count: 1,
-        allowed: Allowed::NotUserValue(
-            "the metadata of a frame; a result envelope travels in the body",
-        ),
-    },
-    Known {
         file: "core/store/src/broker/caller_transaction/values.rs",
         item: "read",
         kind: SiteKind::FromValue,
@@ -1278,7 +1269,7 @@ fn each_listed_site_has_a_reason_and_a_file_of_a_scanned_crate() {
         .iter()
         .map(|one| format!("{}/", relative_text(&root, &one.source())))
         .collect();
-    assert_eq!(KNOWN_SITES.len(), 21);
+    assert_eq!(KNOWN_SITES.len(), 20);
     for site in KNOWN_SITES {
         assert!(!site.allowed.reason().is_empty(), "{}", site.file);
         assert!(site.count > 0, "{}", site.file);

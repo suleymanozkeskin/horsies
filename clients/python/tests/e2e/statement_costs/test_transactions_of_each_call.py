@@ -30,6 +30,7 @@ from typing import Any, Final
 import pytest
 from _pytest.mark.structures import ParameterSet
 
+from tests.e2e.statement_costs.counting_proxy import statement_name
 from tests.e2e.statement_costs.measure import SHORT, main
 
 FEW: Final = 1
@@ -226,6 +227,13 @@ def _marked(case: Case) -> ParameterSet:
 def test_a_statement_alone_in_its_transaction_has_one_kind(statement: str, kind: Kind) -> None:
     alone = (Kind.ENGINE_COMMIT, Kind.STOP_CHECK, Kind.SIGNAL_READ, Kind.SINGLE_READ, Kind.NOTICE_DRAIN)
     assert [one for one in alone if one.matches('child', [statement])] == [kind]
+
+
+def test_the_kind_of_a_statement_does_not_depend_on_how_far_its_words_stand_in_it() -> None:
+    begin = 'UPDATE perennial.perennial_attempt_queue e SET state = 3 WHERE e.task_run_id = ANY($1)'
+    locked_first = f'WITH locked AS MATERIALIZED ( {"SELECT q.task_run_id FROM the_entries q " * 50}) {begin}'
+    assert Kind.ATTEMPT_BEGIN.matches('parent', [statement_name(begin)])
+    assert Kind.ATTEMPT_BEGIN.matches('parent', [statement_name(locked_first)])
 
 
 @pytest.mark.e2e

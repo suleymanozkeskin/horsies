@@ -37,7 +37,9 @@ use perennial_core_model::core::declarations::{
 };
 use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::task::SendOnce;
-use perennial_core_model::refusal::{Refusal, RefusalCode, RefusalKind, WhyUnknown};
+use perennial_core_model::refusal::{
+    DefectCause, Failure, Refusal, RefusalCode, RefusalKind, WhyUnknown,
+};
 use perennial_core_operations::client_calls::give_up::GiveUpAfter;
 use perennial_core_operations::client_calls::give_up::RepairCounts;
 use perennial_core_operations::operations::commands::test_kit::{
@@ -63,6 +65,9 @@ use perennial_core_store::history::enqueue::{
 };
 use perennial_core_store::history::identity::uuid7::mint_task_id_at;
 use perennial_core_store::test_support::registries::empty_request;
+use perennial_core_store::test_support::registry_reads::{
+    end_the_deploy, END_OF_A_REGISTRATION_SQL,
+};
 use perennial_core_store::test_support::sql;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_store::test_support::LogCapture;
@@ -133,6 +138,7 @@ async fn deploy_the_class(fixture: &TaskSendFixture, class: i16) {
     .await
     .expect("the deploy of the class");
     assert_eq!(changed.rows_affected(), 1, "the deploy changed the task");
+    end_the_deploy(&fixture.pool).await;
 }
 
 /// The answer of `reply`, or a panic that names the defect that the call met.
@@ -185,21 +191,9 @@ pub(super) async fn repeated_by_its_text(client: &ClientCore, text: &[u8]) -> Va
     answer_of(reply, "the repeat")
 }
 
-/// The first copy of a send with remembered options committed, and its reply was lost.
-/// After that the stored options of the task do not read: a read of the defaults of the
-/// task is a defect. The repeat answers with the run of the first copy. So it looks for
-/// the first copy before it reads the registry, and it reads the registry only when it
-/// must write.
-#[tokio::test]
-async fn the_repeat_of_a_lost_send_finds_its_first_copy_before_it_reads_the_registry() {
-    let fixture = TaskSendFixture::new().await;
-    let hooks = Arc::new(LostReplyHooks::default());
-    let client = client_losing_replies(&fixture, &hooks);
-    let _remembered = class_that_the_client_remembers(&fixture, &client).await;
-    let input = b"{\"n\":3}";
-    let lost = (SendTask::CALL, "send_task");
-    let args = send_with_left_out_options(input);
-    let text = text_of_the_lost_call(&client, &hooks, lost, args, input).await;
+/// Gives [`PLAIN_TASK`] stored options that do not read. From here on, a read of the defaults of
+/// the task is a defect, so a call that answers did not read them.
+async fn break_the_stored_options(fixture: &TaskSendFixture) {
     let unreadable = sql::query(
         "UPDATE perennial.perennial_task_options SET options = '\\xff'::bytea \
          WHERE options_id = (SELECT options_id FROM perennial.perennial_task_names \
@@ -211,10 +205,30 @@ async fn the_repeat_of_a_lost_send_finds_its_first_copy_before_it_reads_the_regi
     assert_eq!(unreadable.rows_affected(), 1, "the options of the task");
     let on = Connected::for_test_url(fixture.pool.url()).await;
     let read = task_send_defaults(&on, SendTask::CALL, PLAIN_TASK, &[]).await;
+    let Err(Failure::Defect(defect)) = read else {
+        panic!("a read of the defaults of the task is a defect now: {read:?}");
+    };
     assert!(
-        read.is_err(),
-        "a read of the defaults of the task fails now"
+        matches!(defect.cause, DefectCause::StoredValueCorrupt { .. }),
+        "{defect:?}"
     );
+}
+
+/// The first copy of a send with remembered options committed, and its reply was lost.
+/// After that the stored options of the task do not read. The repeat answers with the run of
+/// the first copy. So it looks for the first copy before it reads the registry, and it reads
+/// the registry only when it must write.
+#[tokio::test]
+async fn the_repeat_of_a_lost_send_finds_its_first_copy_before_it_reads_the_registry() {
+    let fixture = TaskSendFixture::new().await;
+    let hooks = Arc::new(LostReplyHooks::default());
+    let client = client_losing_replies(&fixture, &hooks);
+    let _remembered = class_that_the_client_remembers(&fixture, &client).await;
+    let input = b"{\"n\":3}";
+    let lost = (SendTask::CALL, "send_task");
+    let args = send_with_left_out_options(input);
+    let text = text_of_the_lost_call(&client, &hooks, lost, args, input).await;
+    break_the_stored_options(&fixture).await;
 
     let answer = repeated_by_its_text(&client, &text).await;
 
@@ -258,6 +272,33 @@ fn batch_with_left_out_options() -> Value {
     json!({ "task": task(PLAIN_TASK), "items": [item(0), item(2)] })
 }
 
+/// As for one send: the first copy of a batch committed, and then the stored options of its task
+/// do not read. The repeat answers with the run of each item, so a batch too looks for its first
+/// copy before it reads the registry.
+#[tokio::test]
+async fn the_repeat_of_a_lost_send_batch_finds_its_first_copy_before_it_reads_the_registry() {
+    let fixture = TaskSendFixture::new().await;
+    let hooks = Arc::new(LostReplyHooks::default());
+    let client = client_losing_replies(&fixture, &hooks);
+    let _remembered = class_that_the_client_remembers(&fixture, &client).await;
+    let lost = (SendTaskBatch::CALL, "send_task_batch");
+    let args = batch_with_left_out_options();
+    let text = text_of_the_lost_call(&client, &hooks, lost, args, b"{}{}").await;
+    break_the_stored_options(&fixture).await;
+
+    let answer = repeated_by_its_text(&client, &text).await;
+
+    assert_eq!(answer["first_call_committed"], true, "{answer}");
+    let items = answer["repaired"]["answer"]["items"]
+        .as_array()
+        .expect("the items of the batch");
+    assert_eq!(items.len(), 2, "{answer}");
+    for item in items {
+        let runs = task_runs_of(&fixture, run_of(item)).await;
+        assert_eq!(runs, 1, "one run of the item");
+    }
+}
+
 /// As for one send: the batch writes its runs in the class of the deploy, and the repeat
 /// of the lost batch finds each of them. One run exists for each item.
 #[tokio::test]
@@ -295,6 +336,7 @@ async fn deploy_the_class_with_the_next_run(fixture: &TaskSendFixture, class: i1
          BEGIN \
              UPDATE perennial.perennial_task_names SET retention_class_id = {class} \
              WHERE name = 'plain_task'; \
+             {END_OF_A_REGISTRATION_SQL}; \
              RETURN NULL; \
          END $$"
     );
@@ -579,6 +621,7 @@ async fn deploy_another_priority(fixture: &TaskSendFixture) {
         .await
         .expect("the deploy of the priority");
     assert!(deployed.rows_affected() >= 1, "the deploy changed a queue");
+    end_the_deploy(&fixture.pool).await;
 }
 
 /// The first try of a send that was made with remembered options loses its reply before it

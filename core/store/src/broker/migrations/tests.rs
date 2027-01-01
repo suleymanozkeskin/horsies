@@ -164,6 +164,25 @@ fn embedded_baseline_files_match_core_baseline_directory() {
     }
 }
 
+/// The checksum of the baseline that 0.10.0 installs. Each database of 0.10.0 holds it.
+const BASELINE_CHECKSUM_OF_0_10_0: &str = "1b8dc8a477feace527f93aaa389e3577547e2ceb318ab07f\
+     59ee5ac6c0537849de09f69cf4c179517bd7dcc4a68190ae";
+
+/// A build with another baseline text refuses every database of 0.10.0. So no byte of the
+/// files in `core/store/baseline/` changes after the release, not even in a comment: a change
+/// of the schema is a new entry of [`LATER_MIGRATIONS`].
+#[test]
+fn the_released_baseline_keeps_its_checksum() {
+    let checksum: String = baseline_checksum(BaselineForm::RowRules)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(
+        checksum, BASELINE_CHECKSUM_OF_0_10_0,
+        "a baseline file changed after the release: undo it, and write a migration in LATER_MIGRATIONS"
+    );
+}
+
 #[test]
 fn readable_form_omits_the_row_rules_and_has_a_distinct_checksum() {
     let readable_names: Vec<&str> = READABLE_BASELINE_SQL_FILE_TEXTS
@@ -198,6 +217,28 @@ fn install_lock_key_matches_sha256_prefix_of_fixed_name() {
     assert_eq!(install_lock_key(), expected);
     assert_eq!(InstallLockPlan::fleet().key, expected);
     assert_eq!(InstallLockPlan::fleet().wait, INSTALL_LOCK_WAIT);
+    // Builds that install at the same time must wait for one key.
+    assert_eq!(install_lock_key(), -6_906_232_819_088_600_366);
+}
+
+#[test]
+fn the_checksum_of_a_migration_is_its_stored_value() {
+    // The value is computed outside this crate, from the form that the function documents. A stored digest must not change.
+    let built = EmbeddedLater::build(&LaterMigration {
+        version: 3,
+        min_compatible_version: 3,
+        description: "a test",
+        sql: "SELECT 1;\n",
+    });
+    let hex: String = built
+        .checksum
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(
+        hex,
+        "24454095d8d7876ca8e842f34296ca645c83e0f7b50f048c99db4b2ff4da659267afc4ef3e994f3d74e18c741165d931"
+    );
 }
 
 #[test]

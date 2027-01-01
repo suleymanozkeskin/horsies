@@ -480,7 +480,10 @@ async def test_a_slotted_dataclass_result_comes_back_and_one_whose_slot_was_dele
     deleted = await _make(db_url, _SLOTTED, 4)
     assert whole == perennial.Completed([Slotted(x=1, c=2)])
     failure = system_failure_text(deleted)
-    assert failure.detail.startswith('AttributeError: ') and "has no attribute 'c'" in failure.detail
+    # The encode of the returned value reads the slot, so the raise is of the encode, not of the body.
+    assert failure.code is perennial.BuiltInCode.RESULT_ENCODE_RAISED, failure
+    assert failure.detail.startswith('the encode of the returned value raised AttributeError: '), failure.detail
+    assert "has no attribute 'c'" in failure.detail, failure.detail
 
 
 @pytest.mark.integration

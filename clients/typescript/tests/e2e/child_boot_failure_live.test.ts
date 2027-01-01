@@ -26,7 +26,7 @@ import { withTempDatabase } from "../support/pg.ts";
 const TIMEOUT_MS = 120_000;
 const RUNTIMES = { bun: process.execPath, node: execFileSync("which", ["node"], { encoding: "utf8" }).trim() } as const;
 const CHILD_STATE_URL = pathToFileURL(path.join(TS_ROOT, "perennial/src/engine/child_process_state.ts")).href;
-const DEPLOYMENT_PROBLEM_EXIT_CODE = 3;
+const MAY_CLEAR_EXIT_CODE = 9;
 
 /** The boots of a child after which a worker that serves nothing yet stops. */
 const CHILD_BOOT_ATTEMPTS = 3;
@@ -54,7 +54,7 @@ function script(fault: string): string {
     `if (created.kind !== "OK") { throw new Error(JSON.stringify(created.error.problems)); }`,
     `const stopped = await created.value.serve();`,
     `if (stopped.kind !== "OK") { process.stderr.write("refused [" + stopped.error.code + "]: " + stopped.error.detail + "\\n"); }`,
-    `process.exit(stopped.kind === "OK" ? 0 : ${String(DEPLOYMENT_PROBLEM_EXIT_CODE)});`,
+    `process.exit(stopped.kind === "OK" ? 0 : ${String(MAY_CLEAR_EXIT_CODE)});`,
     "",
   ].join("\n");
 }
@@ -238,7 +238,7 @@ describe("a child that cannot serve", () => {
               const boots = lines.filter((line) => line.includes("Child boot attempt") && line.includes(boot.named));
               const refused = lines.filter((line) => line.includes("[CHILD_BOOT_ATTEMPTS_EXHAUSTED]"));
 
-              assert.equal(code, DEPLOYMENT_PROBLEM_EXIT_CODE, worker.stderr().slice(-3_000));
+              assert.equal(code, MAY_CLEAR_EXIT_CODE, worker.stderr().slice(-3_000));
               assert.equal(boots.length, CHILD_BOOT_ATTEMPTS, worker.stderr().slice(-3_000));
               assert.ok(refused.some((line) => line.includes(boot.named)), worker.stderr().slice(-3_000));
             } finally {

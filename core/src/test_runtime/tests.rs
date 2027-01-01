@@ -753,11 +753,10 @@ fn place_seen_by(run: Uuid) -> Option<perennial_core_model::core::task::AttemptP
 struct EchoTask;
 
 impl AsyncTaskFn for EchoTask {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let input = args.to_vec();
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             note_place();
-            RawTaskResult::Ok(ResultBlocks::from_vec(input))
+            RawTaskResult::Ok(ResultBlocks::from_vec(args))
         })
     }
 }
@@ -766,9 +765,9 @@ impl AsyncTaskFn for EchoTask {
 struct BlockingEchoTask;
 
 impl BlockingTaskFn for BlockingEchoTask {
-    fn execute(&self, args: &[u8]) -> RawTaskResult {
+    fn execute(&self, args: Vec<u8>) -> RawTaskResult {
         note_place();
-        RawTaskResult::Ok(ResultBlocks::from_vec(args.to_vec()))
+        RawTaskResult::Ok(ResultBlocks::from_vec(args))
     }
 }
 
@@ -776,7 +775,7 @@ impl BlockingTaskFn for BlockingEchoTask {
 struct FailTask;
 
 impl AsyncTaskFn for FailTask {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async {
             RawTaskResult::Err(perennial_core_model::core::task::TaskError::built_in(
                 perennial_core_model::core::OperationalCode::UnhandledException,
@@ -792,15 +791,14 @@ struct HookTask {
 }
 
 impl AsyncTaskFn for HookTask {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let input = args.to_vec();
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         let texts = Arc::clone(&self.texts);
         Box::pin(async move {
             texts
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .push(String::from_utf8_lossy(&input).into_owned());
-            RawTaskResult::Ok(ResultBlocks::from_vec(input))
+                .push(String::from_utf8_lossy(&args).into_owned());
+            RawTaskResult::Ok(ResultBlocks::from_vec(args))
         })
     }
 }

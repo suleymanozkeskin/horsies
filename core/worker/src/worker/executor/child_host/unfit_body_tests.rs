@@ -29,13 +29,13 @@ const SEATS: usize = 2;
 struct NeverRuns;
 
 impl AsyncTaskFn for NeverRuns {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         panic!("a thread seat ran an async body");
     }
 }
 
 impl BlockingTaskFn for NeverRuns {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         panic!("an async seat ran a blocking body");
     }
 }

@@ -259,14 +259,14 @@ A body that does not stop after its timeout ends with `TASK_STUCK`, not with `TA
 
 A body that returned does not run again after a timeout code. When the work of Perennial after the return stops, the attempt ends with `TASK_STUCK_AFTER_RETURN`. A policy retries it only when `on=` names `BuiltInCode.TASK_STUCK_AFTER_RETURN`. Name it only for a body that can run twice: its effects already happened once.
 
-A retry after a code of a dead or stuck child process runs in an isolated child process: `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK` and `TASK_STUCK_AFTER_RETURN`. A worker with shared groups only starts one isolated child process for such a retry, in the place of one shared seat. See [Where the Next Attempt Runs](/perennial/workers/execution-modes/#where-the-next-attempt-runs). After a crash of a shared child process, the attempts of other runs of the same task can run alone too: see [A Task That Crashes Shared Child Processes](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes).
+A retry after a code of a dead or stuck child process runs in an isolated child process: `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK` and `TASK_STUCK_AFTER_RETURN`. A worker with shared groups only starts one isolated child process for such a retry, in the place of one shared seat. See [Where the Next Attempt Runs](/perennial/workers/execution-modes/#where-the-next-attempt-runs). After a crash of a shared child process, the attempts of other runs of the same task can run alone too: see [A Task That Crashes Shared Child Processes](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes).
 
 `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: a body that left a `Maybe...` outcome unlooked-at may have written, and a retry could write twice. A policy that lists it is refused with `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`.
 
 `AsyncPerennial.create` and `perennial check` also refuse these policies:
 
 - A policy that names `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `TASK_RUN_BEGIN_REFUSED`, `RESULT_TOO_LARGE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` or `SIGNAL_WAIT_TIMED_OUT` (`RETRY_CODE_NOT_DECLARED_BY_TASK`). A task retry policy never retries these ends.
-- A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` without every code of `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
+- A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` or `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT` without every code of `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
 
 ## When a Worker Is Lost
 
@@ -282,7 +282,7 @@ A run is never lost with its worker:
 These events end the running attempts of a task with no retry by default:
 
 - **A worker process dies or is killed:** a crash, an out-of-memory kill, a lost machine, a `SIGKILL` in a deploy.
-- **A worker stops, and a body runs longer than the stop allows** (`shutdown_wait_limit`, 300 s by default).
+- **A worker stops, and a body runs longer than the stop allows** (`shutdown_wait_limit`, 25 s by default).
 - **A child process dies,** or the worker kills it because another run in it blocked or got stuck.
 - **The database does not answer for a long time.** A worker whose beats do not commit for `self_stop_after` (120 s by default), counted from the send of its last committed beat, kills its child processes and stops. An outage of about 85 s can be enough: see [The Outage That a Worker Rides Through](/perennial/workers/heartbeats-recovery/#the-outage-that-a-worker-rides-through).
 
@@ -295,15 +295,19 @@ These events end the running attempts of a task with no retry by default:
 | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` | A shared child process died with several runs in it. |
 | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | A child process that had run other work before died with this one run in it. |
 | `ATTEMPT_LOST_SEAT_LEASE_EXPIRED` | The child process got no confirmed beat of its worker in time, and ended itself. |
-| `ATTEMPT_LOST_SEAT_DEFECT` | A defect of the seat ended the attempt. |
+| `ATTEMPT_LOST_SEAT_DEFECT` | A defect of Perennial ended the attempt where no code of a run can have caused it: of the seat, a frame of another protocol version, or a defect of the child process before any body began in it (exit 86). |
 | `ATTEMPT_LOST_SEAT_START_TIMED_OUT` | TypeScript: the thread seat did not start within 30 seconds. No body ran. |
 | `ATTEMPT_LOST_SEAT_START_FAILED` | TypeScript: the thread seat cannot start. No body ran. |
+| `ATTEMPT_LOST_BEFORE_BODY_START` | The client process could not begin the body: its runtime was ending, or the run could not be handed to the body. No body ran. |
+| `ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED` | The child process was ending while the body ran, and its runtime stopped under the body. The body may have run in part, so a retry repeats what it did: calls to other systems use the operation key. |
 | `NEIGHBOUR_BLOCKED_LOOP` | Another run blocked the event loop of the shared child process, and the worker killed the child. |
 | `NEIGHBOUR_STUCK` | Another run in the shared child process was stuck, and the worker killed the child at `max_drain_time`. |
 
 These codes are not in the set, and a policy must name them itself:
 
-- `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`: the attempt was alone in a fresh child process, and the child died. It can be the cause, for example with too much memory, and then the next attempt dies too. A policy that names it must also name `PROCESS_LOSS_CODES`.
+- `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`: the attempt was alone in a fresh child process, and the child died. It can be the cause, for example with too much memory, and then the next attempt dies too. The body ran, so a retry runs its effects again. A policy that names it must also name `PROCESS_LOSS_CODES`.
+- `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`: No client of 0.10.0 gives this code. A child above `recycle_above_memory_bytes` takes no new run and is replaced after its runs end. A policy that names it must also name `PROCESS_LOSS_CODES`.
+- `ATTEMPT_LOST_AFTER_BODY_RETURNED`: the body returned, and the runtime of the client process stopped before its result went out. A retry runs a body again that had returned.
 - `ATTEMPT_LOST_NOT_HELD_BY_WORKER`: a failover of the database lost the record of the end. The body has normally run to its end. See [After a Failover to an Asynchronous Standby](/perennial/operations/deployment-topology/#after-a-failover-to-an-asynchronous-standby).
 - `TASK_TIMEOUT`, `TASK_STUCK` and `TASK_BLOCKED_EVENT_LOOP`: the attempt itself ran too long or blocked its child process.
 
@@ -353,7 +357,7 @@ The same task in [TypeScript](/perennial/typescript/tasks/retry-policy/#when-a-w
 
 **A deploy that kills a worker without a drain fails the attempts that run in it, unless their policy names `PROCESS_LOSS_CODES`.** Let the worker drain instead: send it `SIGTERM`, or call `app.ops.drain_worker(worker_id, reason=)`. It then claims nothing more, waits for its running bodies up to `shutdown_wait_limit`, and stops.
 
-- Give the process supervisor a stop time of at least the one that the worker logs at its start, 562 s with the default times. A supervisor that ends the wait earlier kills the worker. On a platform with a shorter stop time (for example Kubernetes, 30 s by default), set `shutdown_wait_limit` so that it and the steps after the drain fit inside that time. The worker then ends each body that still runs with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN` before the kill. See [Restart Settings](/perennial/workers/worker-architecture/#restart-settings).
+- Give the process supervisor a stop time of at least the one that the worker logs at its start, 287 s with the default times. A supervisor that ends the wait earlier kills the worker. On a platform with a shorter stop time (for example Kubernetes, 30 s by default), set `shutdown_wait_limit` so that it and the steps after the drain fit inside that time. The worker then ends each body that still runs with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN` before the kill. See [Restart Settings](/perennial/workers/worker-architecture/#restart-settings).
 - Set `shutdown_wait_limit` (at most 1 hour) above the longest `timeout` of your tasks. A body that runs longer ends with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`.
 - A long body can look for the stop request with the cause `WORKER_DRAINING` and return it. Its attempt is then released: it is no failure, and another worker runs the body again from its start.
 

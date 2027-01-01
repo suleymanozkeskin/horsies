@@ -19,6 +19,9 @@
     clippy::unused_result_ok
 )]
 
+use std::borrow::Cow;
+use std::sync::Arc;
+
 use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::dispatch::new_build_asked_where_none_follows;
 use crate::operations::operation::Tried;
@@ -26,8 +29,9 @@ use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::sends::made_ids::MadeIds;
 use crate::operations::sends::task_send::convert::repeated_answer;
 use crate::operations::sends::task_send::made_with::{
-    first_copy_statement, repeated, repeated_one, tried_of_repeat_in_call, AfterFirstStatement,
-    MadeWith, OptionsOfSend,
+    first_copy_statement, repeated, repeated_one, tried_of_repeat_in_call,
+    with_the_options_of_the_registry, AfterFirstStatement, ItemsOfFirstCopy, MadeWith,
+    OptionsOfSend,
 };
 use crate::operations::sends::task_send::refusals::{SEND_BATCH_REFUSALS, SEND_REFUSALS};
 use crate::operations::{
@@ -35,6 +39,7 @@ use crate::operations::{
     LostCallRecord, LostCallText, LostReplyRepair, NoWaitOperation, OperationFuture,
     StatementAccess,
 };
+use perennial_core_db::db::send_defaults_cache::TaskSendDefaults;
 use perennial_core_model::catalog::InvalidCallCode;
 use perennial_core_model::core::id_texts::{CheckedTextForm, TextFormError};
 use perennial_core_model::core::operation_form::sealed;
@@ -117,7 +122,9 @@ pub(crate) fn lost_call_record(
 /// One task send (v9 `send` and `send_keyed`, call `SEND`).
 #[derive(Debug, Clone)]
 pub struct SendTask {
-    prepared: PreparedTaskSend,
+    /// Shared with the group in which the item goes, when it waits for a connection beside
+    /// the sends of other calls.
+    prepared: Arc<PreparedTaskSend>,
     /// Where the options come from that the call left out. The lost call record
     /// says the same ([`OptionsOfSend::in_the_record`]).
     options: OptionsOfSend,
@@ -138,14 +145,29 @@ pub(crate) fn repeat_by_text_ran_as_first_copy() -> ! {
 }
 
 impl SendTask {
-    /// Prepares the send of `item`: validates it, digests it, encodes its
+    /// Prepares the send of `item`, whose maker gave every option and read no registry:
+    /// validates it, digests it, encodes its
     /// input with the codec of `config` and mints its run id when the item has
-    /// none. Writes nothing.
+    /// none. Writes nothing. The transaction writes such a send, because a statement needs
+    /// the ids of a read.
     ///
     /// Errors: the refusal that the v9 `send` answers for a call that fails
     /// its boundary check.
     pub fn prepare(item: &TaskSendItem, config: &PrepareSendConfig<'_>) -> Result<Self, Refusal> {
         Self::of_prepared(Self::prepared_of(item, config)?)
+    }
+
+    /// Prepares the send of `item` as [`SendTask::prepare`] does, with the options that this
+    /// call read from the registry as `read`.
+    ///
+    /// Errors: as [`SendTask::prepare`].
+    pub fn prepare_read(
+        item: &TaskSendItem,
+        config: &PrepareSendConfig<'_>,
+        read: TaskSendDefaults,
+    ) -> Result<Self, Refusal> {
+        let options = OptionsOfSend::ReadForTheCall(read);
+        Self::with_options(Self::prepared_of(item, config)?, options, MadeIds::now())
     }
 
     /// Prepares the send of `item` as [`SendTask::prepare`] does, with left-out
@@ -180,13 +202,12 @@ impl SendTask {
         })
     }
 
-    /// The send of a prepared request whose options the call read from the
-    /// registry, or whose maker gave them all.
+    /// The send of a prepared request whose maker gave every option ([`SendTask::prepare`]).
     ///
     /// Errors: the invalid-call refusal for a send whose repair text is over
     /// its size bound.
     pub fn of_prepared(prepared: PreparedTaskSend) -> Result<Self, Refusal> {
-        Self::with_options(prepared, OptionsOfSend::ReadForTheCall, MadeIds::now())
+        Self::with_options(prepared, OptionsOfSend::GivenByTheMaker, MadeIds::now())
     }
 
     /// The send that the text of a lost call holds: the call `repeat` decodes
@@ -225,7 +246,7 @@ impl SendTask {
         )
         .map_err(|failure| refusal_at_prepare(CallName::Send, target, failure, SEND_REFUSALS))?;
         Ok(Self {
-            prepared,
+            prepared: Arc::new(prepared),
             options,
             lost,
             ids,
@@ -242,6 +263,24 @@ impl SendTask {
     /// The prepared request.
     pub fn prepared(&self) -> &PreparedTaskSend {
         &self.prepared
+    }
+
+    /// What a read of the registry gave for the task of this send. A statement writes its ids
+    /// while the registry has its digest. Pure.
+    pub(crate) fn read_of_the_registry(&self) -> Option<&TaskSendDefaults> {
+        self.options.read_of_the_registry()
+    }
+
+    /// The prepared request with the options that the registry gives now, after a statement
+    /// that compared remembered ones wrote nothing ([`with_the_options_of_the_registry`]).
+    ///
+    /// Errors: the failure of the read of the registry. Nothing is written.
+    pub(crate) async fn prepared_now(
+        &self,
+        on: &Connected,
+        site: &CallSite,
+    ) -> Result<Cow<'_, PreparedTaskSend>, Failure> {
+        with_the_options_of_the_registry(on, site, &self.prepared, &self.options).await
     }
 
     /// The id of the task run that the send creates.
@@ -370,7 +409,7 @@ impl SendTask {
         origin: CallOrigin,
     ) -> Result<Tried<SendTaskAnswer>, Failure> {
         let site = self.site();
-        let items = std::slice::from_ref(&self.prepared);
+        let items = ItemsOfFirstCopy::One(&self.prepared);
         let Some(first_copy) = self.options.of_the_first_copy() else {
             repeat_by_text_ran_as_first_copy()
         };
@@ -471,6 +510,19 @@ impl SendTaskBatch {
         Self::of_prepared(Self::prepared_of(batch, config)?)
     }
 
+    /// Prepares the batch as [`SendTaskBatch::prepare`] does, with the options that this call
+    /// read from the registry as `read`.
+    ///
+    /// Errors: as [`SendTaskBatch::prepare`].
+    pub fn prepare_read(
+        batch: &TaskSendBatch,
+        config: &PrepareSendConfig<'_>,
+        read: TaskSendDefaults,
+    ) -> Result<Self, Refusal> {
+        let options = OptionsOfSend::ReadForTheCall(read);
+        Self::with_options(Self::prepared_of(batch, config)?, options, MadeIds::now())
+    }
+
     /// Prepares the batch as [`SendTaskBatch::prepare`] does, with left-out
     /// options that the process remembered as `made_with`. The lost call record
     /// of the batch says that no statement compared them.
@@ -503,13 +555,13 @@ impl SendTaskBatch {
         })
     }
 
-    /// The batch of a prepared request whose options the call read from the
-    /// registry, or whose maker gave them all.
+    /// The batch of a prepared request whose maker gave every option
+    /// ([`SendTaskBatch::prepare`]).
     ///
     /// Errors: the invalid-call refusal for a batch whose repair text is over
     /// its size bound.
     pub fn of_prepared(prepared: PreparedTaskSendBatch) -> Result<Self, Refusal> {
-        Self::with_options(prepared, OptionsOfSend::ReadForTheCall, MadeIds::now())
+        Self::with_options(prepared, OptionsOfSend::GivenByTheMaker, MadeIds::now())
     }
 
     /// The batch that the text of a lost call holds: the call `repeat` decodes
@@ -693,7 +745,7 @@ impl SendTaskBatch {
         origin: CallOrigin,
     ) -> Result<Tried<SendTaskBatchAnswer>, Failure> {
         let site = self.site();
-        let items = self.prepared.items.as_slice();
+        let items = ItemsOfFirstCopy::Batch(&self.prepared.items);
         let Some(first_copy) = self.options.of_the_first_copy() else {
             repeat_by_text_ran_as_first_copy()
         };

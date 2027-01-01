@@ -36,7 +36,7 @@ use crate::operations::wire::families::sends::build::CallContract;
 use crate::operations::wire::families::sends::requests::{
     RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest, SendTaskRequest,
     SignalOrStartWorkflowRequest, SignalWorkflowRequest, StartWorkflowBatchRequest,
-    StartWorkflowRequest,
+    StartWorkflowRequest, TaskItem,
 };
 use crate::operations::wire::operation::DefaultsFrom;
 use crate::operations::wire::operation::{
@@ -111,6 +111,18 @@ fn database_of(
     resolve_database(context.settings(), wire).map_err(BuildFailure::Failed)
 }
 
+/// Where the options come from that the send `item` in the caller's transaction leaves out.
+///
+/// The one call that writes a send with no key and no run limit compares remembered options
+/// with the registry. A held send, and a send with a run limit, takes statements that compare
+/// nothing, so it reads the registry.
+fn options_of_a_send_from(item: &TaskItem) -> DefaultsFrom {
+    match (&item.key, &item.run_limit) {
+        (None, None) => DefaultsFrom::TheMemoryOfThePool,
+        (Some(_), _) | (None, Some(_)) => DefaultsFrom::TheRegistry,
+    }
+}
+
 impl WireCallerOperation for SendTaskInCaller {
     const NAME: &'static str = "send_task_in_caller";
     type Request = InCaller<SendTaskRequest>;
@@ -128,8 +140,8 @@ impl WireCallerOperation for SendTaskInCaller {
             let on = database_of(context, &request.database)?;
             match &on.database {
                 CallerDatabase::Engine => {
-                    let send =
-                        build::task_send(request.call, context, DefaultsFrom::TheRegistry).await?;
+                    let from = options_of_a_send_from(&request.call.item);
+                    let send = build::task_send(request.call, context, from).await?;
                     Ok(SendTaskInCaller::new(send, on.record_name))
                 }
                 CallerDatabase::App(outbox) => {

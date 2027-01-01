@@ -229,6 +229,8 @@ The UI app reads the mount path from the `root_path` of the ASGI scope. A site t
 | `/metrics` | GET | read, the [fleet metrics](/perennial/observability/fleet-collector/) of the cluster in the Prometheus text format |
 | `/api/tasks/{id}/cancel`, `/api/workflows/{id}/commands/{command}`, `/api/queues/{name}/{command}`, `/api/schedules/{name}/{command}`, `/api/workers/{id}/drain` | POST | command |
 
+`GET /api/health` answers 200 when each check passes and 503 when one fails (`"status": "FAILING"`), so an uptime checker can read the status alone. Both have the checks in the body. A 503 with a `code` and no `checks` is a read that failed, for example with no database.
+
 A page of `/api/tasks` with `task_name` or `origin` looks at 10,000 runs at most, also with `live_only=true`. It can hold fewer entries than `size`, or none, and still have a next page. Read on with `after=<next_cursor>` until `has_more` is `false`.
 
 A query parameter such as `state`, `sort` or `owner` takes one of a closed set of values. Another value is refused with status 400 and the code `QUERY_VALUE_NOT_ACCEPTED`. The body names the parameter, the refused value and every accepted value:

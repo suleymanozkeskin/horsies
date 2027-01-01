@@ -401,7 +401,7 @@ fn rerun_refusal_by_code<E: RefusalOf + std::fmt::Display>(error: E) -> ResolveE
         perennial_core_operations::operations::CallName::Rerun,
     ) {
         Ok(StoredRefusalCode::Deploy(code)) => deploy(0, code),
-        Ok(StoredRefusalCode::InvalidCall(code)) => {
+        Ok(StoredRefusalCode::InvalidCall { code, field: _ }) => {
             refused(CallRefusedAtApply::InvalidCallRefused {
                 item_index: 0,
                 code,

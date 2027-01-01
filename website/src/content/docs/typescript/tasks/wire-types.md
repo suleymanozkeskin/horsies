@@ -185,6 +185,8 @@ joinedAt a text: INVALID_CALL INPUT_REFUSED
 | `h.union([...])` | a union of the member types | One of two or more records. See [Unions](#unions). |
 | `h.recursive<T>(name, build)` | `T` | A schema that holds itself. See [Recursive Types](#recursive-types). |
 
+Define a schema one time, at the top of a module. The first read of a value under a schema makes a plan of the schema, which takes about 0.1 ms for 60 fields. A schema that a body builds again at each call pays that at each read.
+
 ### Unions
 
 `h.union` takes two or more records. A member is `h.object`, or `h.recursive` whose body is `h.object`.

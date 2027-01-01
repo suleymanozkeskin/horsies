@@ -208,17 +208,18 @@ describe("platformFileProblems and platformManifestProblems", () => {
     cpu: ["x64"],
     libc: ["glibc"],
     main: "perennial.linux-x64-gnu.node",
-    files: ["perennial.linux-x64-gnu.node"],
+    files: ["perennial.linux-x64-gnu.node", "THIRD_PARTY_LICENSES"],
     publishConfig: { access: "public" },
   };
 
-  test("pass the four files and the manifest of the platform", () => {
-    assert.deepEqual(platformFileProblems(["package.json", "README.md", "LICENSE", "perennial.linux-x64-gnu.node"], expected), []);
+  test("pass the five files and the manifest of the platform", () => {
+    assert.deepEqual(platformFileProblems(["package.json", "README.md", "LICENSE", "THIRD_PARTY_LICENSES", "perennial.linux-x64-gnu.node"], expected), []);
     assert.deepEqual(platformManifestProblems(manifest, expected), []);
   });
 
-  test("a missing binary and an extra file", () => {
+  test("a missing binary, missing licences of third-party code and an extra file", () => {
     assert.deepEqual(platformFileProblems(["package.json", "README.md", "LICENSE", "index.js"], expected), [
+      "perennial-engine-linux-x64-gnu does not hold THIRD_PARTY_LICENSES",
       "perennial-engine-linux-x64-gnu does not hold perennial.linux-x64-gnu.node",
       "perennial-engine-linux-x64-gnu holds index.js, which it must not",
     ]);
@@ -239,7 +240,7 @@ describe("platformFileProblems and platformManifestProblems", () => {
       os: ["darwin"],
       cpu: ["arm64"],
       main: macos.binary,
-      files: [macos.binary],
+      files: [macos.binary, "THIRD_PARTY_LICENSES"],
     };
 
     assert.deepEqual(platformManifestProblems(darwinManifest, macos), ['perennial-engine-darwin-arm64: libc is ["glibc"], not undefined']);

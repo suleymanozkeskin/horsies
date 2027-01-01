@@ -240,6 +240,8 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
             return True if isinstance(facts[-1].end, perennial.AttemptCompleted) else None
 
         await wait_until(stamp_done, bound=RECOVERY_BOUND, what='the retried stamp step completed')
+        # The first read can have the second attempt of stamp while it runs.
+        attempts['stamp'] = await inv.attempts(app, task_runs[('stamp', ENTRY)])
 
         for name, facts in attempts.items():
             for attempt in facts:

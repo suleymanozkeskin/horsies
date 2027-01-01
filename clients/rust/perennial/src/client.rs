@@ -22,7 +22,7 @@ use crate::definitions::{
 };
 use crate::outcomes::{
     BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, BatchStartedOnCommit, ChangeWaitAnswer,
-    CommandOutcome, EncodedWorkflowRunRef, EndHooksReadAnswer, FeedReadOutcome,
+    CloseOutcome, CommandOutcome, EncodedWorkflowRunRef, EndHooksReadAnswer, FeedReadOutcome,
     FeedRegisterOutcome, FeedUnregisterOutcome, HeldAnswer, HeldBatchSend, HeldBatchStart,
     HeldCall, HeldKeyedBatchSend, HeldKeyedBatchStart, HeldKeyedRerun, HeldKeyedSend,
     HeldKeyedStart, HeldRerun, HeldSend, HeldSignal, HeldSignalOrStart, HeldStart,
@@ -468,7 +468,7 @@ impl std::fmt::Debug for ChildProcessStart {
 }
 
 /// A worker: what this process runs when `serve` is called. Defaults: `claim_lease` 60 s;
-/// `beat_interval` 30 s; `self_stop_after` 120 s; `liveness_margin` 30 s; `shutdown_wait_limit` 300 s; no prefetch; no
+/// `beat_interval` 30 s; `self_stop_after` 120 s; `liveness_margin` 30 s; `shutdown_wait_limit` 25 s; no prefetch; no
 /// child process start; `parent_cpu` [`ParentCpu::Shared`]. A worker needs at least one group of child processes; an
 /// app with workflows gives `workflows` (`WorkflowPolicyMissing`).
 #[derive(Debug, Clone)]
@@ -502,7 +502,7 @@ impl Worker {
             beat_interval: Duration::from_secs(30),
             self_stop_after: Duration::from_secs(120),
             liveness_margin: Duration::from_secs(30),
-            shutdown_wait_limit: Duration::from_secs(300),
+            shutdown_wait_limit: Duration::from_secs(25),
             parent_cpu: ParentCpu::Shared,
         }
     }
@@ -1195,19 +1195,99 @@ pub fn check(definitions: &Definitions) -> Result<CheckPassed, InvalidConfig> {
 // Caller transactions
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// A failed statement on the caller's connection, as its driver adapter reports it (a lost connection: SQLSTATE 08).
-#[derive(Debug, Clone)]
+/// A statement that failed on the caller's connection, as its driver adapter reports it. `cause` says what is known of
+/// the server, and Perennial decides by it whether the call can run again.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallerStatementError {
-    pub sqlstate: String,
+    pub cause: DriverFailureCause,
+    /// The text of the server or of the driver.
     pub message: String,
 }
+
+/// What the driver knows of a statement that failed on the caller's connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriverFailureCause {
+    /// The database refused the statement. The transaction can only roll back.
+    RefusedByDatabase {
+        /// The SQLSTATE that the database gave.
+        sqlstate: SqlState,
+    },
+    /// The connection is lost: nothing of its transaction commits. The call answers the cause
+    /// `DATABASE_CONNECTION_LOST`.
+    ConnectionLost,
+    /// The driver failed with no answer of the database, and its connection is not known to be lost: a parameter that it
+    /// cannot encode, a cell that it cannot read. The transaction can still be open. The call answers the cause
+    /// `CALLER_DRIVER_FAILED`.
+    DriverFailed,
+}
+
+/// A SQLSTATE of PostgreSQL: five ASCII digits or uppercase letters, such as `23505`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SqlState(perennial_core::client::SqlStateCode);
+
+impl SqlState {
+    /// The SQLSTATE that `text` is.
+    pub fn parse(text: &str) -> Result<SqlState, SqlStateRefused> {
+        use perennial_core::client::SqlStateCodeRefused;
+        match perennial_core::client::SqlStateCode::parse(text) {
+            Ok(code) => Ok(SqlState(code)),
+            Err(SqlStateCodeRefused::WrongLength { given_bytes }) => {
+                Err(SqlStateRefused::WrongLength { given_bytes })
+            }
+            Err(SqlStateCodeRefused::InvalidByte { position }) => {
+                Err(SqlStateRefused::InvalidByte { position })
+            }
+        }
+    }
+
+    /// The five characters.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    pub(crate) fn code(self) -> perennial_core::client::SqlStateCode {
+        self.0
+    }
+}
+
+impl std::fmt::Display for SqlState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Why a text is no [`SqlState`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqlStateRefused {
+    /// The text is not five bytes long.
+    WrongLength { given_bytes: usize },
+    /// The byte at `position` (from 0) is not an ASCII digit or an uppercase letter.
+    InvalidByte { position: usize },
+}
+
+impl std::fmt::Display for SqlStateRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SqlStateRefused::WrongLength { given_bytes } => {
+                write!(f, "a SQLSTATE has 5 bytes; the text has {given_bytes}")
+            }
+            SqlStateRefused::InvalidByte { position } => write!(
+                f,
+                "byte {position} of a SQLSTATE must be an ASCII digit or an uppercase letter"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for SqlStateRefused {}
 
 /// The caller's own async driver connection, in an open transaction. Parameters use PostgreSQL `$1, $2, ...`.
 ///
 /// The server reads each parameter text by the type that the statement gives it. It refuses a text that does not fit the
 /// type with its SQLSTATE (`22P02` for a text that is no number), and the transaction is then aborted: it can only roll back. The
-/// adapter for `sqlx` reads the text before it sends the statement: its refusal has an empty SQLSTATE, and the
-/// transaction goes on.
+/// adapter for `sqlx` reads the text before it sends the statement: its failure is [`DriverFailureCause::DriverFailed`],
+/// and the transaction goes on. A call of Perennial on the connection that meets such a failure answers
+/// `CALLER_DRIVER_FAILED`, and the transaction can only roll back.
 pub trait CallerConnection: Send {
     /// Executes a statement and answers the number of rows affected.
     fn execute(
@@ -2473,9 +2553,18 @@ impl Client {
     /// Closes the connections of the client. It waits up to 5 seconds for the calls in flight that write. A call after
     /// it is a defect, and a call that is still in flight then can be one. There is no close on drop (a drop cannot wait
     /// for I/O).
+    /// When the only caller drops the future, the close rests: the next close of a client that shares the connections
+    /// goes on with it, and the drop of the last such client closes the connections with no wait for the writes.
     /// A worker of the client that still drains has connections of its own: the calls of its running attempts go on.
-    pub async fn close(self) {
-        let _ = crate::link::with_defects(self.shared.link.core().close()).await;
+    pub async fn close(self) -> CloseOutcome {
+        match crate::link::with_defects(self.shared.link.core().close()).await {
+            perennial_core::client::CloseOutcome::NeverConnected => CloseOutcome::NeverConnected,
+            perennial_core::client::CloseOutcome::AlreadyClosed => CloseOutcome::AlreadyClosed,
+            perennial_core::client::CloseOutcome::Closed => CloseOutcome::Closed,
+            perennial_core::client::CloseOutcome::ClosedWithWritesUnfinished { unfinished } => {
+                CloseOutcome::ClosedWithWritesUnfinished { unfinished }
+            }
+        }
     }
     /// The same client with another `give_up_after`: how long its calls repeat a lost or failed database call (zero is
     /// one try). It shares the connections.
@@ -2485,23 +2574,18 @@ impl Client {
     /// seconds for the cancel of a statement.
     // The Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
     ///
-    /// A bound with a part below a microsecond, or above `u64::MAX` microseconds, is a defect (a panic with
-    /// `PerennialDefect`): the core holds the bound in whole microseconds, and the call has no refusal for it.
-    pub fn with_give_up_after(&self, bound: Duration) -> Client {
-        let bound = match perennial_core::client::GiveUpAfter::new(bound) {
-            Ok(bound) => bound,
-            Err(refused) => crate::link::defect(
-                "Client::with_give_up_after".to_owned(),
-                format!("the bound {bound:?} is no give_up_after: {refused}"),
-            ),
-        };
-        Client::over(Arc::new(ClientShared {
+    /// Refused as `Config::give_up_after` is by `create`: a bound with a part below a microsecond
+    /// (`DURATION_NOT_WHOLE_MICROSECONDS`), and a bound above `u64::MAX` microseconds (`VALUE_OUT_OF_BOUND`).
+    pub fn with_give_up_after(&self, bound: Duration) -> Result<Client, InvalidConfig> {
+        let bound =
+            crate::config_data::give_up_after_of(bound).map_err(crate::checks::refused_config)?;
+        Ok(Client::over(Arc::new(ClientShared {
             link: self.shared.link.with_give_up_after(bound),
             registry: Arc::clone(&self.shared.registry),
             specs: Arc::clone(&self.shared.specs),
             host: Arc::clone(&self.shared.host),
             logs: self.shared.logs,
-        }))
+        })))
     }
     pub fn schedules(&self) -> &Schedules {
         &self.schedules

@@ -283,6 +283,7 @@ export type {
   RepeatRefusedFirstMayArrive,
   RepeatRefusedFirstStillRuns,
   WhyUnknown,
+  WorkEndedWithNoAnswer,
   LostReplyReadsTheState,
   LostReplyRetry,
   MatchKey,

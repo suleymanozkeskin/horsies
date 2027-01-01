@@ -16,7 +16,7 @@
 )]
 
 use crate::broker::connected::{CallerInstallation, Connected};
-use crate::broker::installation::{InstallationQueryFailure, RecordedInstallation};
+use crate::broker::installation::{InstallationId, InstallationQueryFailure, RecordedInstallation};
 use crate::history::rerun::{
     BoundedRows, CallerResult, CallerRow, CallerRowRefused, CallerStatement,
     CallerStatementRefused, CallerTransaction, RowBoundRefused,
@@ -24,13 +24,16 @@ use crate::history::rerun::{
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_model::core::sql_state::SqlStateOf;
 
+/// The text before the driver's own text in [`CallerTxError::Driver`].
+pub const DRIVER_FAILED_TEXT: &str = "the caller's driver failed the statement: ";
+
 /// Why a statement on the caller's transaction gave no result, or why a call
 /// goes no further on that transaction.
 #[derive(Debug, thiserror::Error)]
 pub enum CallerTxError {
     /// The driver failed the statement. `sqlstate` is what the driver says
     /// about the server's answer; `message` is the driver's own text.
-    #[error("the caller's driver failed the statement: {message}")]
+    #[error("{}{message}", DRIVER_FAILED_TEXT)]
     Driver {
         sqlstate: SqlStateOf,
         message: String,
@@ -130,6 +133,15 @@ impl<'t, T: CallerTransaction> CallerRun<'t, T> {
         self.made_by
     }
 
+    /// The installation of the client that makes the call, when the client has read it. `None`
+    /// also for a call of the core on its own transaction, which has no installation to check.
+    pub(crate) fn installation_of_client(&self) -> Option<InstallationId> {
+        match self.made_by {
+            MadeBy::Core => None,
+            MadeBy::Client(client) => client.installation_that_it_read(),
+        }
+    }
+
     /// Runs `statement` and gives its result in its declared shape.
     ///
     /// Errors: [`CallerTxError::Driver`] when the driver fails the statement;
@@ -157,7 +169,10 @@ impl<'t, T: CallerTransaction> CallerRun<'t, T> {
     pub async fn execute(&mut self, statement: &CallerStatement) -> Result<u64, CallerTxError> {
         match self.run(statement).await? {
             CallerResult::Affected(count) => Ok(count),
-            CallerResult::One(_) | CallerResult::Rows(_) => Err(another_shape(statement)),
+            CallerResult::One(_)
+            | CallerResult::OneRowStatementGaveNoRow
+            | CallerResult::OneRowStatementGaveRows { .. }
+            | CallerResult::Rows(_) => Err(another_shape(statement)),
         }
     }
 
@@ -167,7 +182,11 @@ impl<'t, T: CallerTransaction> CallerRun<'t, T> {
     pub async fn one(&mut self, statement: &CallerStatement) -> Result<CallerRow, CallerTxError> {
         match self.run(statement).await? {
             CallerResult::One(row) => Ok(row),
-            CallerResult::Affected(_) | CallerResult::Rows(_) => Err(another_shape(statement)),
+            // `run` refuses a wrong count of rows of a one-row statement with its own cause first.
+            CallerResult::Affected(_)
+            | CallerResult::OneRowStatementGaveNoRow
+            | CallerResult::OneRowStatementGaveRows { .. }
+            | CallerResult::Rows(_) => Err(another_shape(statement)),
         }
     }
 
@@ -180,7 +199,10 @@ impl<'t, T: CallerTransaction> CallerRun<'t, T> {
     ) -> Result<BoundedRows, CallerTxError> {
         match self.run(statement).await? {
             CallerResult::Rows(rows) => Ok(rows),
-            CallerResult::Affected(_) | CallerResult::One(_) => Err(another_shape(statement)),
+            CallerResult::Affected(_)
+            | CallerResult::One(_)
+            | CallerResult::OneRowStatementGaveNoRow
+            | CallerResult::OneRowStatementGaveRows { .. } => Err(another_shape(statement)),
         }
     }
 }

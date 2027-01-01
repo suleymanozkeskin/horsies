@@ -403,6 +403,27 @@ fn a_statement_of_the_registration_goes_through_the_database_failure_rule() {
     );
 }
 
+/// A statement of the registration that the server refuses with a SQLSTATE that does not clear (`42501`, permission
+/// denied) is the deploy refusal of that code, as every failed statement of the core is: the worker ends with 3, and
+/// no retry of its start sends it again.
+#[tokio::test]
+async fn a_statement_of_the_registration_that_does_not_clear_is_the_deploy_refusal_of_its_sqlstate()
+{
+    use perennial_core_db::db::{RefusalCause, StatementFailure};
+    let server =
+        perennial_core_db::db_test_support::errors::raised_server_error("42501", "refused").await;
+    let refused = registry(RegistrationError::Statement(
+        StatementFailure::StatementRefused {
+            statement: "registry transaction",
+            cause: RefusalCause::Server(Box::new(server)),
+        },
+    ));
+    assert_eq!(
+        kind_of(refused),
+        RefusalKind::Deploy(DeployCode::DatabasePermissionDenied)
+    );
+}
+
 #[test]
 fn each_cause_of_the_served_queues_is_a_check_defect() {
     let causes = [
@@ -567,8 +588,11 @@ fn a_child_slot_that_used_its_boot_attempts_or_met_defects_again_has_its_own_dep
         detail: failure().detail,
     });
     assert_eq!(
-        deploy_code_of(WorkerStartRefused::ChildrenStart(repeated)),
-        DeployCode::ChildSlotDefectsRepeated
+        defect_cause_of(WorkerStartRefused::ChildrenStart(repeated)),
+        DefectCause::ContractBroken {
+            what: ContractDefect::WorkerServiceLoopDied
+        },
+        "a fault of the engine is no deployment problem"
     );
 }
 
@@ -597,13 +621,6 @@ fn a_failure_of_the_children_while_the_worker_serves_has_the_deploy_code_of_its_
         (
             ChildrenServeFailed::Pool(hook_failed()),
             DeployCode::ChildStartHookFailed,
-        ),
-        (
-            ChildrenServeFailed::Pool(PoolFailure::SlotDefectsRepeated {
-                slot: 0,
-                detail: last.detail.clone(),
-            }),
-            DeployCode::ChildSlotDefectsRepeated,
         ),
         (
             ChildrenServeFailed::Pool(PoolFailure::BootAttemptsExhausted { attempts: 3, last }),

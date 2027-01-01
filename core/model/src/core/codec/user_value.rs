@@ -69,12 +69,17 @@ impl UserValueRefused {
     }
 }
 
+/// The start of each key that only the engine writes. A key of a user rarely has it, so it is the first look.
+const ENGINE_KEY_START: &str = "__";
+
 /// Whether only the engine may write this object key.
+#[inline]
 pub fn is_engine_key(key: &str) -> bool {
-    key == BUILTIN_CODE_KEY
-        || ENGINE_KEY_PREFIXES
-            .iter()
-            .any(|prefix| key.starts_with(prefix))
+    key.starts_with(ENGINE_KEY_START)
+        && (key == BUILTIN_CODE_KEY
+            || ENGINE_KEY_PREFIXES
+                .iter()
+                .any(|prefix| key.starts_with(prefix)))
 }
 
 /// Check a user value: no engine key at any depth, and at most `depth_limit` levels of arrays and objects.
@@ -304,6 +309,15 @@ mod tests {
             value = serde_json::Value::Array(vec![value]);
         }
         value
+    }
+
+    /// The first look at a key passes each one that the full comparison knows.
+    #[test]
+    fn each_engine_key_has_the_start_that_is_looked_at_first() {
+        for key in ENGINE_KEY_PREFIXES.into_iter().chain([BUILTIN_CODE_KEY]) {
+            assert!(key.starts_with(ENGINE_KEY_START), "{key}");
+            assert!(is_engine_key(key), "{key}");
+        }
     }
 
     /// Python `clients/python/tests/unit/test_typed_codec.py:474-610`: each engine key is refused at any depth.

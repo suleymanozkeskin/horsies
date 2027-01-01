@@ -887,9 +887,9 @@ async fn apply_task_command_decoded(
                 tx,
                 log,
                 &rerun_cmd.send,
-                lineage,
-                origin,
+                origin.rerun_send_lineage(lineage),
                 SendMode::Repeat,
+                CallLock::NotAsked,
                 deadline,
             )
             .await
@@ -1257,7 +1257,7 @@ fn send_refusal_by_code(err: SendTaskError) -> RelayApplyDisposition {
                 code,
             })
         }
-        Ok(StoredRefusalCode::InvalidCall(code)) => {
+        Ok(StoredRefusalCode::InvalidCall { code, field: _ }) => {
             RelayApplyDisposition::TerminalRefusal(CallRefusedAtApply::InvalidCallRefused {
                 item_index,
                 code,

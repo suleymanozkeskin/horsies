@@ -169,6 +169,7 @@ fn transient_answer(code: TransientCode) -> (StatusCode, ApiCode) {
         | TransientCode::KeyMovedDuringCall
         | TransientCode::DatabaseServerInternalError
         | TransientCode::AppDatabaseUnreachable
+        | TransientCode::TestDatabaseInUse
         | TransientCode::DatabaseConnectionException
         | TransientCode::DatabaseConnectionRejected
         | TransientCode::DatabaseConnectionClosed
@@ -183,6 +184,10 @@ fn transient_answer(code: TransientCode) -> (StatusCode, ApiCode) {
         | TransientCode::DatabaseObjectNotInPrerequisiteState
         | TransientCode::DatabaseObjectInUse
         | TransientCode::DatabaseStorageFailed => (UNAVAILABLE, ApiCode::DatabaseUnavailable),
+        // The operations of the web run in the core and enter no call queue of a client.
+        TransientCode::ClientCallsInFlightLimitReached => {
+            (SERVER_ERROR, ApiCode::UnexpectedRefusal)
+        }
     }
 }
 
@@ -236,12 +241,12 @@ macro_rules! deploy_answer_arms {
             | DeployCode::DatabaseConnectionVariableRefused
             | DeployCode::DatabasePasswordMissing
             | DeployCode::DatabaseAuthenticationFailedInClient
+            | DeployCode::DatabaseServerCertificateRefused
             | DeployCode::SessionUrlKeepsNoSessionState
             | DeployCode::AppDatabaseRelayListenNotDelivered
             | DeployCode::DatabaseDataCorrupted
             | DeployCode::DatabaseInstallationNotRecorded
             | DeployCode::DatabaseInstallationTableMissing
-            | DeployCode::WorkerStoppedDuringCheck
             | DeployCode::AppDatabaseIsEngineDatabase
             | DeployCode::AppDatabaseOutboxSchemaOld
             | DeployCode::AppDatabaseOutboxOfAnotherInstallation
@@ -283,7 +288,6 @@ macro_rules! deploy_answer_arms {
             | DeployCode::WorkerThreadCpusRefused
             | DeployCode::ChildStartHookFailed
             | DeployCode::ChildBootAttemptsExhausted
-            | DeployCode::ChildSlotDefectsRepeated
             | DeployCode::ChildBaselineOverLimit
             | DeployCode::AppPreloadRefused
             | DeployCode::DatabaseServerVersionUnsupported => {

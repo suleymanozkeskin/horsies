@@ -7,7 +7,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::worker::executor::supervisor::exit::{ChildExit, ReapedExit};
+use crate::worker::executor::supervisor::exit::{ChildExit, LossReading, ReapedExit};
 use perennial_core_model::catalog::ChildProcessExitKind;
 use perennial_core_model::core::lifecycle::ExitFacts;
 
@@ -211,7 +211,7 @@ fn child_exit_maps_to_exit_facts_and_detects_parent_gone_and_lease_end() {
         }
     );
     let lease_exit = ChildExit::Reaped(ReapedExit::ExitedWith(RUN_LEASE_ENDED_EXIT_CODE));
-    assert!(lease_exit.is_seat_lease_expired());
+    assert_eq!(lease_exit.loss_reading(), LossReading::SeatLeaseExpired);
     assert!(!lease_exit.is_live_parent_gone_defect());
     assert_eq!(
         lease_exit.to_exit_facts(),

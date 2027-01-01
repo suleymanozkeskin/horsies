@@ -2145,7 +2145,8 @@ async fn write_queues_and_limits_in_tx(
 
 /// Step 9 of a registration: writes the rows of `tasks` with the worker of `ids`
 /// as their registrant. The queues and the run limits that they name are
-/// registered, and `ids` holds their retention classes.
+/// registered, and `ids` holds their retention classes. The caller stores the digest
+/// of the registry after it.
 async fn write_tasks_in_tx(
     tx: &Transaction<'_>,
     tasks: &[&TaskDeclaration],
@@ -2606,14 +2607,17 @@ async fn write_workflows_and_schedules_in_tx(
         SchedulesOfDeclaration::LeftOut => {}
     }
 
-    // 16. Singleton cluster settings (newest registration wins).
+    // 16. Singleton cluster settings (newest registration wins), with the digest of the registry:
+    //     no step after this one writes a row that the digest covers.
+    batched_rows::ensure_priorities_of_task_routes(tx).await?;
     tx.execute(
         "INSERT INTO perennial.perennial_cluster_settings ( \
              registered_at, stored_value_limit, registered_by, cluster_cap, \
              worker_snapshot_days, incident_record_days, request_record_days, batches_at_once, \
-             suspected_tasks, stored_value_limit_kind \
+             suspected_tasks, stored_value_limit_kind, registry_digest \
          ) VALUES ( \
-             perennial.perennial_now(), $1, $2, $3, $4, $5, $6, $7, $8, $9 \
+             perennial.perennial_now(), $1, $2, $3, $4, $5, $6, $7, $8, $9, \
+             perennial.perennial_registry_digest() \
          ) \
          ON CONFLICT ((true)) DO UPDATE SET \
              registered_at = EXCLUDED.registered_at, \
@@ -2625,7 +2629,8 @@ async fn write_workflows_and_schedules_in_tx(
              request_record_days = EXCLUDED.request_record_days, \
              batches_at_once = EXCLUDED.batches_at_once, \
              suspected_tasks = EXCLUDED.suspected_tasks, \
-             stored_value_limit_kind = EXCLUDED.stored_value_limit_kind",
+             stored_value_limit_kind = EXCLUDED.stored_value_limit_kind, \
+             registry_digest = EXCLUDED.registry_digest",
         &[
             &req.cluster_settings.stored_value_limit.stored_bytes(),
             &worker_id,

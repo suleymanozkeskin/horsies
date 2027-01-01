@@ -16,8 +16,10 @@
 //!   argument when it copies the bytes into Rust memory before it returns.
 //!   That call runs entirely on the JavaScript thread. No asynchronous
 //!   operation takes a `Uint8Array`, and no call keeps a reference to one.
-//!   An answer of JavaScript holds [`super::answer_bytes::AnswerBytes`],
-//!   which copies the bytes inside the settle call.
+//!   Each such argument, field and answer is a [`super::js_bytes::JsBytes`],
+//!   which copies the bytes inside the call, or a
+//!   [`super::js_bytes::JsByteView`] for a call that only reads them; both
+//!   refuse a view of a `SharedArrayBuffer`.
 //! - A UUID crosses as text in lower-case hyphenated form.
 //! - Text crosses as a string. napi-rs replaces a lone surrogate with U+FFFD
 //!   and gives no error, so the package checks `isWellFormed()` before each
@@ -29,7 +31,6 @@
 
 use chrono::{DateTime, Utc};
 use napi::bindgen_prelude::BigInt;
-use uuid::Uuid;
 
 /// The rule of a `BigInt` that must hold a `u64`.
 const U64_RULE: &str = "an integer from 0 to 18446744073709551615";
@@ -41,10 +42,6 @@ const I64_RULE: &str = "an integer from -9223372036854775808 to 9223372036854775
 #[cfg(test)]
 const INSTANT_RULE: &str =
     "epoch microseconds of an instant from year -262143 to year 262142 (UTC)";
-
-/// The rule of a UUID text.
-const UUID_RULE: &str = "a UUID in lower-case hyphenated form, for example \
-                         01890a5d-ac96-774b-bcce-b302099a8057";
 
 /// The rule of a number that must hold a `u32`.
 #[cfg(test)]
@@ -157,21 +154,6 @@ pub fn instant_of_epoch_micros(
         .ok_or_else(|| BoundaryRefusal::new(subject, INSTANT_RULE))
 }
 
-/// The UUID of a lower-case hyphenated text, or the refusal of `subject`.
-/// Another form of the same UUID (upper case, braces, no hyphens) is
-/// refused: the package sends one form. Pure.
-pub fn uuid_of_text(subject: &str, text: &str) -> Result<Uuid, BoundaryRefusal> {
-    match Uuid::try_parse(text) {
-        Ok(id) if text_of_uuid(id) == text => Ok(id),
-        Ok(_) | Err(_) => Err(BoundaryRefusal::new(subject, UUID_RULE)),
-    }
-}
-
-/// `id` as lower-case hyphenated text. Pure.
-pub fn text_of_uuid(id: Uuid) -> String {
-    id.hyphenated().to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use chrono::TimeZone;
@@ -274,29 +256,6 @@ mod tests {
             assert_eq!(
                 bytes_of_hex("traceIdHex", refused),
                 Err(BoundaryRefusal::new("traceIdHex", HEX_RULE)),
-                "{refused}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_lower_case_hyphenated_uuid_is_read() {
-        let text = "01890a5d-ac96-774b-bcce-b302099a8057";
-        let id = uuid_of_text("taskId", text).expect("the text is a UUID");
-        assert_eq!(text_of_uuid(id), text);
-    }
-
-    #[test]
-    fn another_form_of_a_uuid_is_refused() {
-        for refused in [
-            "01890A5D-AC96-774B-BCCE-B302099A8057",
-            "01890a5dac96774bbcceb302099a8057",
-            "{01890a5d-ac96-774b-bcce-b302099a8057}",
-            "not a uuid",
-        ] {
-            assert_eq!(
-                uuid_of_text("taskId", refused),
-                Err(BoundaryRefusal::new("taskId", UUID_RULE)),
                 "{refused}"
             );
         }

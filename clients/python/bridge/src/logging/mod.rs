@@ -471,9 +471,10 @@ impl LogBridge {
     }
 
     /// Push a record of the bridge itself, if Python would handle it.
-    pub fn push_bridge_record(&self, level: RecordLevel, message: String) {
+    pub fn push_bridge_record(&self, level: RecordLevel, message: std::fmt::Arguments<'_>) {
         if self.sink.enabled(LoggerName::Bridge, level) {
-            self.sink.push(CoreLogRecord::bridge(level, message));
+            self.sink
+                .push(CoreLogRecord::bridge(level, message.to_string()));
         }
     }
 

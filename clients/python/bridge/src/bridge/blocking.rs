@@ -156,7 +156,7 @@ where
                 let _outcome_unknown_to_caller = guarded.await;
                 core.log().push_bridge_record(
                     RecordLevel::Debug,
-                    format!("a write of {subject} ended after its caller left"),
+                    format_args!("a write of {subject} ended after its caller left"),
                 );
             });
         }

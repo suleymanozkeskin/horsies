@@ -62,25 +62,25 @@ fn perennial() -> CallerDatabase {
     CallerDatabase::Engine
 }
 
-fn name() -> AppDatabaseName {
+pub(super) fn name() -> AppDatabaseName {
     AppDatabaseName::parse("billing").expect("an app database name")
 }
 
-fn config() -> PrepareSendConfig<'static> {
+pub(super) fn config() -> PrepareSendConfig<'static> {
     PrepareSendConfig::default()
 }
 
-fn item(fixture: &TaskSendFixture, task: &str, input: &[u8]) -> TaskSendItem {
+pub(super) fn item(fixture: &TaskSendFixture, task: &str, input: &[u8]) -> TaskSendItem {
     let mut item = TaskSendItem::new(task, fixture.period_14d_class, input.to_vec());
     item.max_attempts = 2;
     item
 }
 
-async fn connected(fixture: &TaskSendFixture) -> Connected {
+pub(super) async fn connected(fixture: &TaskSendFixture) -> Connected {
     Connected::for_test_url(fixture.pool.url()).await
 }
 
-async fn count_runs(fixture: &TaskSendFixture, id: Uuid) -> i64 {
+pub(super) async fn count_runs(fixture: &TaskSendFixture, id: Uuid) -> i64 {
     sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs WHERE id = $1")
         .bind(id)
         .fetch_one(&fixture.pool)
@@ -481,16 +481,37 @@ impl CallerTransaction for FailsOn {
     }
 }
 
+/// On each way of a send of one item: the one call writes it, or the statements do when the send
+/// names a priority that its route never had.
 #[tokio::test]
 async fn a_statement_that_fails_with_40001_answers_caller_transaction_failed_and_leaves_the_transaction_open(
 ) {
     let fixture = TaskSendFixture::new().await;
-    let on = connected(&fixture).await;
-    let send =
-        SendTask::prepare(&item(&fixture, "plain_task", b"{}"), &config()).expect("prepares");
+    let by_the_one_call = item(&fixture, "plain_task", b"{}");
+    let mut by_the_statements = by_the_one_call.clone();
+    by_the_statements.priority = 77;
+    for (item, failing) in [
+        (by_the_one_call, "enqueue_send_one_item_by_function"),
+        (
+            by_the_statements,
+            "enqueue_caller_insert_task_runs_queue_and_feed",
+        ),
+    ] {
+        assert_a_statement_with_40001_leaves_the_transaction_open(&fixture, &item, failing).await;
+    }
+}
+
+async fn assert_a_statement_with_40001_leaves_the_transaction_open(
+    fixture: &TaskSendFixture,
+    item: &TaskSendItem,
+    failing: &'static str,
+) {
+    let on = connected(fixture).await;
+    let read = fixture.plain_task.clone();
+    let send = SendTask::prepare_read(item, &config(), read).expect("prepares");
     let mut caller = FailsOn {
         inner: TestCallerTransaction::begin(fixture.pool.url()).await,
-        failing: "enqueue_caller_insert_task_runs_queue_and_feed",
+        failing,
     };
     let kind = refused_kind(
         dispatch_caller(
@@ -505,7 +526,8 @@ async fn a_statement_that_fails_with_40001_answers_caller_transaction_failed_and
         kind,
         RefusalKind::CallerTransactionFailed {
             cause: CallerStatementCause::Transient(TransientCode::DatabaseTransactionConflict)
-        }
+        },
+        "{failing}"
     );
     // The core neither committed nor rolled back: the caller's transaction is open and usable.
     let still_open: i64 = caller

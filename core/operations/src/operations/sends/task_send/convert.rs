@@ -33,6 +33,7 @@ use perennial_core_store::broker::repeat::{
     NotCommittedCause, RepeatOutcome, RepeatSendError, UnsettledFirstCopy,
     NOT_COMMITTED_AND_OPTIONS_DIFFER,
 };
+use perennial_core_store::broker::waiting_sends::SendOfOneItemError;
 use perennial_core_store::history::enqueue::SendValidationError;
 use perennial_core_store::history::reads::TaskAbsenceReason;
 use perennial_core_store::history::rerun::{TaskRerunError, TaskRerunRefusal};
@@ -283,6 +284,15 @@ impl RefusalOf for SendTaskError {
             ),
             SendTaskError::OutcomeUnknown { source, .. } => statement_failure(&source, site),
             SendTaskError::Broker(error) => error.failure(site),
+        }
+    }
+}
+
+impl RefusalOf for SendOfOneItemError {
+    fn failure(self, site: &CallSite) -> Failure {
+        match self {
+            Self::Send(error) => error.failure(site),
+            Self::GroupReplyLost(failure) => statement_failure(&failure, site),
         }
     }
 }

@@ -3,18 +3,18 @@
 
 use std::sync::Arc;
 
-use napi::bindgen_prelude::{
-    check_status, sys, BigInt, FnArgs, Function, Object, ToNapiValue, Uint8Array,
-};
+use napi::bindgen_prelude::{BigInt, FnArgs, Function, Object, Uint8Array};
 use napi::Env;
 use napi_derive::napi;
 use perennial_core::check::{check_client, ClientInputs, LostWorkerLine};
+use perennial_core::client::refuse_app_call;
 use perennial_core::client::{
     CallForm, CallGiveUp, CancellationToken, ClientCore, ClientFamily, CloseOutcome, GiveUpAfter,
     ServeStopped, WorkerStopCause,
 };
 use perennial_core::host::{AppCode, ServedApp};
-use perennial_core::operations::wire::{AppCall, WireReply};
+use perennial_core::operations::wire::run::AppCall;
+use perennial_core::operations::wire::WireReply;
 use perennial_core::refusal::{
     CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal,
 };
@@ -27,12 +27,13 @@ use crate::app_code::{
 };
 use crate::call::callback::JsCallback;
 use crate::call::guard::{sync_call, CallKind};
-use crate::call::operation::{resolve, spawn_operation, spawn_wire_operation};
+use crate::call::operation::{resolve, spawn_operation, spawn_operation_unless_full};
 use crate::call::service_run::spawn_service_run;
 use crate::call::thrown::{Envelope, NativeThrown};
 use crate::caller_tx::{JsCallerTransaction, NativeCallerStatement};
 use crate::parse_config::parse_client_config_json;
 use crate::parse_definitions::parse_definitions_bundle_json;
+use crate::values::js_bytes::JsBytes;
 use crate::wire::{
     native_check_problems, refusal_meta_bytes, wire_call_of, NativeCheckProblem, NativeWireReply,
 };
@@ -40,7 +41,12 @@ use crate::wire::{
 #[derive(Clone)]
 enum ClientTarget {
     Standalone(Arc<ClientCore>),
-    TestRuntime(Arc<RwLock<Option<TestRuntime>>>),
+    TestRuntime {
+        slot: Arc<RwLock<Option<TestRuntime>>>,
+        /// The client of the runtime. It outlives the runtime, so a close of the
+        /// app waits for the close that the end of the runtime runs.
+        client: Arc<ClientCore>,
+    },
 }
 
 fn test_runtime_closed_defect() -> ! {
@@ -52,23 +58,11 @@ fn test_runtime_closed_defect() -> ! {
 }
 
 /// Outcome of `createCoreClient` (Rust -> JS only).
+#[napi(object, object_from_js = false, use_nullable = true)]
 pub struct NativeClientCreateOutcome {
     pub ok: bool,
     pub client: Option<CoreClient>,
     pub problems: Option<Vec<NativeCheckProblem>>,
-}
-
-impl ToNapiValue for NativeClientCreateOutcome {
-    unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> napi::Result<sys::napi_value> {
-        let mut raw = std::ptr::null_mut();
-        // SAFETY: `env` is the live JS thread environment from napi-rs.
-        check_status!(unsafe { sys::napi_create_object(env, &mut raw) })?;
-        let mut obj = Object::from_raw(env, raw);
-        obj.set("ok", val.ok)?;
-        obj.set("client", val.client)?;
-        obj.set("problems", val.problems)?;
-        Ok(raw)
-    }
 }
 
 /// Outcome of `CoreClient.serve`.
@@ -129,7 +123,10 @@ impl CoreClient {
         web_client: Arc<ClientCore>,
     ) -> Self {
         Self {
-            target: ClientTarget::TestRuntime(slot),
+            target: ClientTarget::TestRuntime {
+                slot,
+                client: Arc::clone(&web_client),
+            },
             web_client: Some(web_client),
             give_up: CallGiveUp::AppDefault,
         }
@@ -144,7 +141,7 @@ impl CoreClient {
     pub fn served_app(&self) -> ServedApp {
         match &self.target {
             ClientTarget::Standalone(client) => client.served_app(),
-            ClientTarget::TestRuntime(_) => ServedApp::NoClient,
+            ClientTarget::TestRuntime { .. } => ServedApp::NoClient,
         }
     }
 }
@@ -244,17 +241,24 @@ impl CoreClient {
     pub fn run_wire<'env>(
         &self,
         env: &'env Env,
-        meta: Uint8Array,
-        values: Uint8Array,
+        #[napi(ts_arg_type = "Uint8Array")] meta: JsBytes,
+        #[napi(ts_arg_type = "Uint8Array")] values: JsBytes,
     ) -> napi::Result<Object<'env>> {
         let target = self.target.clone();
         let give_up = self.give_up;
-        let call = wire_call_of(&meta, &values);
-        spawn_wire_operation(
+        let call = wire_call_of(meta, values);
+        spawn_operation_unless_full(
             env,
             "CoreClient.run_wire",
-            call,
-            move |_core, call| async move {
+            move || {
+                let call = AppCall::read(call);
+                (CallKind::from(call.kind()), call)
+            },
+            |call, full| {
+                let reply = refuse_app_call(call, ClientFamily::TypeScript, full);
+                Some(NativeWireReply::from(reply))
+            },
+            move |call| async move {
                 let reply = dispatch_wire_on_target(target, call, CallForm::Async, give_up).await;
                 NativeWireReply::from(reply)
             },
@@ -265,8 +269,8 @@ impl CoreClient {
     pub fn run_caller_wire<'env>(
         &self,
         env: &'env Env,
-        meta: Uint8Array,
-        values: Uint8Array,
+        #[napi(ts_arg_type = "Uint8Array")] meta: JsBytes,
+        #[napi(ts_arg_type = "Uint8Array")] values: JsBytes,
         execute_statement: Function<'env, FnArgs<(BigInt, NativeCallerStatement)>, ()>,
     ) -> napi::Result<Object<'env>> {
         let mut tx = match JsCallerTransaction::register(&execute_statement) {
@@ -284,7 +288,7 @@ impl CoreClient {
             }
         };
         let target = self.target.clone();
-        let call = wire_call_of(&meta, &values);
+        let call = wire_call_of(meta, values);
         spawn_operation(
             env,
             "CoreClient.run_caller_wire",
@@ -294,7 +298,7 @@ impl CoreClient {
                     ClientTarget::Standalone(client) => {
                         Box::pin(client.run_caller_wire(call, &mut tx, CallForm::Async)).await
                     }
-                    ClientTarget::TestRuntime(slot) => {
+                    ClientTarget::TestRuntime { slot, client: _ } => {
                         let guard_rt = slot
                             .try_read()
                             .unwrap_or_else(|_| test_runtime_closed_defect());
@@ -315,7 +319,7 @@ impl CoreClient {
         sync_call("CoreClient.lost_worker_line", || {
             let line = match &self.target {
                 ClientTarget::Standalone(client) => client.lost_worker_line(),
-                ClientTarget::TestRuntime(slot) => {
+                ClientTarget::TestRuntime { slot, client: _ } => {
                     let guard_rt = slot
                         .try_read()
                         .unwrap_or_else(|_| test_runtime_closed_defect());
@@ -350,7 +354,7 @@ impl CoreClient {
         sync_call("CoreClient.config_findings", || {
             Envelope::Value(match &self.target {
                 ClientTarget::Standalone(client) => native_check_problems(client.config_findings()),
-                ClientTarget::TestRuntime(slot) => {
+                ClientTarget::TestRuntime { slot, client: _ } => {
                     let guard_rt = slot
                         .try_read()
                         .unwrap_or_else(|_| test_runtime_closed_defect());
@@ -411,14 +415,17 @@ impl CoreClient {
         })
     }
 
-    #[napi(ts_return_type = "Promise<NativeEnvelope<string>>")]
+    #[napi(ts_return_type = "Promise<NativeEnvelope<NativeCloseOutcome>>")]
     pub fn close<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
-        let target = self.target.clone();
+        let client = match &self.target {
+            ClientTarget::Standalone(client) => Arc::clone(client),
+            ClientTarget::TestRuntime { client, slot: _ } => Arc::clone(client),
+        };
         spawn_operation(
             env,
             "CoreClient.close",
             CallKind::Write,
-            move |_core| async move { close_on_target(target).await.to_owned() },
+            move |_core| async move { NativeCloseOutcome::from(client.close().await) },
         )
     }
 }
@@ -431,7 +438,7 @@ async fn dispatch_wire_on_target(
 ) -> WireReply {
     match target {
         ClientTarget::Standalone(client) => client.run_app_call_of(call, form, give_up).await,
-        ClientTarget::TestRuntime(slot) => {
+        ClientTarget::TestRuntime { slot, client: _ } => {
             let guard_rt = slot
                 .try_read()
                 .unwrap_or_else(|_| test_runtime_closed_defect());
@@ -449,7 +456,7 @@ async fn serve_on_target(
 ) -> Result<ServeStopped, Refusal> {
     match target {
         ClientTarget::Standalone(client) => client.serve(token).await,
-        ClientTarget::TestRuntime(slot) => {
+        ClientTarget::TestRuntime { slot, client: _ } => {
             let guard_rt = slot
                 .try_read()
                 .unwrap_or_else(|_| test_runtime_closed_defect());
@@ -464,7 +471,7 @@ async fn serve_on_target(
 async fn oldest_transaction_line_on_target(target: ClientTarget) -> String {
     match target {
         ClientTarget::Standalone(client) => client.oldest_transaction_line(CallForm::Async).await,
-        ClientTarget::TestRuntime(slot) => {
+        ClientTarget::TestRuntime { slot, client: _ } => {
             let guard_rt = slot
                 .try_read()
                 .unwrap_or_else(|_| test_runtime_closed_defect());
@@ -476,26 +483,33 @@ async fn oldest_transaction_line_on_target(target: ClientTarget) -> String {
     }
 }
 
-async fn close_on_target(target: ClientTarget) -> &'static str {
-    match target {
-        ClientTarget::Standalone(client) => close_outcome_str(client.close().await),
-        ClientTarget::TestRuntime(slot) => {
-            let Ok(guard_rt) = slot.try_read() else {
-                return "ALREADY_CLOSED";
-            };
-            match guard_rt.as_ref() {
-                Some(rt) => close_outcome_str(rt.app().close().await),
-                None => "ALREADY_CLOSED",
-            }
-        }
-    }
+/// What a close of the app found.
+#[napi(discriminant = "kind", discriminant_case = "UPPER_SNAKE")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeCloseOutcome {
+    NeverConnected,
+    AlreadyClosed,
+    Closed,
+    /// `unfinished` calls that write did not end within the bound of the close;
+    /// their outcome is unknown.
+    ClosedWithWritesUnfinished {
+        unfinished: u32,
+    },
 }
 
-fn close_outcome_str(outcome: CloseOutcome) -> &'static str {
-    match outcome {
-        CloseOutcome::NeverConnected => "NEVER_CONNECTED",
-        CloseOutcome::Closed { .. } => "CLOSED",
-        CloseOutcome::AlreadyClosed => "ALREADY_CLOSED",
+impl From<CloseOutcome> for NativeCloseOutcome {
+    fn from(outcome: CloseOutcome) -> Self {
+        match outcome {
+            CloseOutcome::NeverConnected => Self::NeverConnected,
+            CloseOutcome::AlreadyClosed => Self::AlreadyClosed,
+            CloseOutcome::Closed => Self::Closed,
+            CloseOutcome::ClosedWithWritesUnfinished { unfinished } => {
+                Self::ClosedWithWritesUnfinished {
+                    unfinished: u32::try_from(unfinished)
+                        .expect("a process has fewer calls in flight than a u32 counts"),
+                }
+            }
+        }
     }
 }
 

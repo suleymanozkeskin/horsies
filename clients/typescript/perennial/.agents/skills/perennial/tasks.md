@@ -58,7 +58,8 @@ Rules of a definition:
 - Write the return type of the body: `Promise<TaskResult<O, E>>`. `O` is the output. `E` is the union of the declared errors. Leave `E` out when there are none.
   With the written type, a declared error that the task does not list fails the type check on that line.
 - A body returns `ok(value)` or `err(declaredError)`. It does not throw for an expected failure.
-  A body that throws ends the attempt with `UNHANDLED_EXCEPTION`. A statement of a database step that the database refuses for a cause that does not pass (for example a missing right) gives this code too. So read the text of the error before you add the code to a retry policy: such a cause stays, and the body can have run. The attempt retries only when the retry policy lists that code.
+  A body that throws ends the attempt with `UNHANDLED_EXCEPTION`. A statement of a database step that the database refuses for a cause that does not pass (for example a missing right) gives this code too, when the body does not catch it. Read the text of the error before you add the code to a retry policy: such a cause stays, and the body can have run.
+  When the client, not the body, ends the attempt, the code names why: `ATTEMPT_LOST_BEFORE_BODY_START` (no body ran), `ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED` (the child process ended while the body ran; the body may have run in part), `ATTEMPT_LOST_AFTER_BODY_RETURNED` (the result was lost after the return), `RESULT_ENCODE_RAISED` (the encode of the returned value threw) and `ATTEMPT_LOST_CLIENT_DEFECT` (a defect of the client). The first two are in `PROCESS_LOSS_CODES`. An attempt retries only when the retry policy lists its code.
 - A returned value belongs to Perennial until the end of the run is stored. Other code must not change it: a large value is encoded in pieces, and other code of the process runs between them. Return a copy when other code keeps the object.
 - A declared error comes from `defineError(code, dataSchema?)`. Call the definition to make a value: `CardDeclined({ declineCode: "X" })`.
   The value has `kind` (its code) and its data fields beside it. Match it by `kind`.
@@ -67,7 +68,7 @@ Rules of a definition:
 - Required: `name`, `input`, `output`, `execution`, `timeout`.
   Defaults: `queue: Queue.DEFAULT`, `retry: Retry.none()` (at most one attempt), retention from `Definitions` (7 days), `cancelGrace` 5 s, `outputLimit` 1 GiB.
   Bounds: `timeout` 1 s to 49.7 days. `maxAttempts` 2 to 32,767. `jitterPct` 0 to 100.
-  One attempt stores at most 1 GiB of live output by default. The output is cut there, and the body goes on. `outputLimit` sets another limit: `OutputLimit.atMostBytes(bytes)` or `OutputLimit.UNLIMITED`.
+  One attempt stores at most 1 GiB of live output by default. Each chunk counts its bytes and 112 more. The output is cut there, and the body goes on. `outputLimit` sets another limit: `OutputLimit.atMostBytes(bytes)` or `OutputLimit.UNLIMITED`.
 - A name is unique in the app (`TASK_NAME_REPEATED`). Never change the name or the code of a stored declared error: stored runs keep them.
 - Wire schemas (`h`): each kind has one value type and one stored form. A value that does not fit its schema is refused at the call (`INPUT_REFUSED`).
   An object member that the schema does not name is refused too, at a send and at a read. The type check accepts such an object when it is not a literal: build the input with exactly the fields of the schema.
@@ -89,6 +90,7 @@ Rules of a definition:
 | `h.json()` | `JsonValue` (`bigint` above 2^53) | strict JSON |
 | `h.map(value)` | `ReadonlyMap<string, V>`; entry order is kept | JSON object |
 
+- Define a schema one time, at the top of a module and not in a body: the first read under a schema makes a plan of it.
 - `h.date()` does not exist. A `Date` holds milliseconds, so it is not a schema value: use `h.instant()`.
 - Each time that a call gives (`sentAt`, `endedAt`, `at`, `fireTime`) is an `Instant`, never a `Date`. `a < b` compares two instants and `a.equals(b)` tests for the same time; `===` compares the objects. Take a difference with `a.epochMicroseconds - b.epochMicroseconds` (a `bigint`). `instanceof Date` is false for a fact.
 - A repeated key in stored JSON is refused when the value is read.
@@ -142,8 +144,8 @@ const renderReportBody = implement(renderReport, async (_attempt, input): Promis
   A body that returned, and whose result Perennial could not encode and send in time, ends `TASK_STUCK_AFTER_RETURN`. No timeout code retries it: name this code only for a body that can run twice.
 - Isolated: the process is the boundary. `cancelGrace` after a cancel it is killed (`"KILL_AFTER_GRACE"`, the default),
   or it is left to the body (`"LEAVE_TO_BODY"`): the body checks `attempt.stopRequest()` in its loop, or uses `attempt.stopSignal`. `check` lists a body that never does (`STOP_REQUEST_NOT_READ`, a finding). Only an isolated task names `onStopRequest`. Its timeout is a stop request too: a body that goes on is killed after `cancelGrace` (5 s with `"LEAVE_TO_BODY"`).
-- A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` (a member of `PROCESS_LOSS_CODES`).
-  A run whose retry policy lists that code runs again alone in an isolated child. After a crash, each shared task with a run in the child is tested alone. A task that crashes alone, blocks its loop or does not stop runs alone until 100 attempts end without a crash or `app.tasks.shareAgain`. `Definitions({ cluster: { suspectedTasks: "KEEP_SHARED" } })` turns this off. See `monitoring.md`. After a crash, a retry and the next wake-up of a workflow run in an isolated child. A worker with shared groups only starts one isolated child for this work, in the place of one shared seat. With `isolated: { count: 1 }` every shared seat stays for the other runs.
+- A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` (a member of `PROCESS_LOSS_CODES`). With one run in it, the attempt ends with `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` when the child ran nothing before, and else with `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`. A child that ends at a defect of Perennial before any body began in it ends each run in it `ATTEMPT_LOST_SEAT_DEFECT`, and blames none. After a body began, such an end counts as a death of the child, because the body can have caused it. `PROCESS_LOSS_CODES` holds the `ATTEMPT_LOST_...` codes of this rule, and not `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`.
+  A run whose retry policy lists the code runs again alone in an isolated child. After a crash, each shared task with a run in the child is tested alone. A task that crashes alone, blocks its loop or does not stop runs alone until 100 attempts end without a crash or `app.tasks.shareAgain`. `Definitions({ cluster: { suspectedTasks: "KEEP_SHARED" } })` turns this off. See `monitoring.md`. After a crash, a retry and the next wake-up of a workflow run in an isolated child. A worker with shared groups only starts one isolated child for this work, in the place of one shared seat. With `isolated: { count: 1 }` every shared seat stays for the other runs.
   With the default `Retry.none()` the run ends failed.
 
 ## Retry
@@ -176,7 +178,7 @@ const STEADY = Retry.fixed({ maxAttempts: 3, delay: Duration.seconds(5), on: [Ca
 - **By default a body does not run again when its process is lost.** With `Retry.none()`, the run ends as failed. Perennial cannot know whether the body already had its outside effect, so it repeats nothing by itself.
 - This holds for a worker that dies or is killed (a crash, a lost machine, a deploy without a drain), a body that still runs at the end of the drain, a lost child process, and a database outage that stops the worker.
 - To run again, name `PROCESS_LOSS_CODES` in the policy, and pass `attempt.operationKey` to each outside system as its idempotency key. Without such a key the effect can happen twice: ask the user before you add the codes.
-- A deploy without a drain fails the running attempts, unless their policy names the codes. Stop a worker with `SIGTERM` or `app.ops.drainWorker(workerId, { reason })`: it waits for its running bodies up to `shutdownWaitLimit` (300 s). systemd with `KillMode=control-group` (the default) and Heroku send `SIGTERM` to each process of the worker: the child processes go on, and the worker drains them. A process that a body started itself ends at once, unless it handles the signal. Give the supervisor the stop time of `configs.md`: 562 s with the default times, less with a smaller `shutdownWaitLimit`.
+- A deploy without a drain fails the running attempts, unless their policy names the codes. Stop a worker with `SIGTERM` or `app.ops.drainWorker(workerId, { reason })`: it waits for its running bodies up to `shutdownWaitLimit` (25 s). systemd with `KillMode=control-group` (the default) and Heroku send `SIGTERM` to each process of the worker: the child processes go on, and the worker drains them. A process that a body started itself ends at once, unless it handles the signal. Give the supervisor a longer stop time than `shutdownWaitLimit`: 30 s with the default. See `configs.md`.
 - Each code, and when it comes: https://suleymanozkeskin.github.io/perennial/tasks/retry-policy/#when-a-worker-is-lost .
 
 ## Queues, priority, retention, run limits
@@ -289,11 +291,11 @@ async function sendCharge(app: Perennial): Promise<string> {
 
 - `SENT` (`run`): the run is committed. `run` is a typed `TaskRunRef`.
 - `NOT_SENT` (`reason`): nothing was written, and nothing will be. `reason.code` names the cause. `reason.retry` says what must change before a second try works.
-- `MAYBE_SENT` (`run`, `reason`): the reply was lost and the write may have committed. Never call `send` again. See `Lost replies`.
+- `MAYBE_SENT` (`run`, `reason`): the reply was lost, or Perennial ended its work on the call before it had the answer (`reason.why`). The write may have committed. Never call `send` again. See `Lost replies`.
 - Options: `delay: Duration | Date | Instant`, `startBy: FirstAttempt(time)` or `EveryAttempt(time)`, `priority`, `retention`, `queue`.
   `retention` must be one that a registered definition uses. Another one gives `NOT_SENT` with the deploy error `RETENTION_CLASS_NOT_REGISTERED`.
-- The library repeats a lost write inside the call, within `giveUpAfter` (5 s by default), always with the same run id.
-  Only after that does a call give `NOT_...` or `MAYBE_...`.
+- A call of the app repeats a lost write and retries a passing fault inside the call, within `giveUpAfter` (5 s by default), always with the same run id.
+  Only after that does it give `MAYBE_...`, or `NOT_...` for the passing fault. A call of `attempt.app` is one try: it gives the `NOT_...` or the `MAYBE_...` at once. Repair its `MAYBE_...` with `attempt.app.repeat(maybe)`.
 
 ### Keyed send: one run per key
 
@@ -323,7 +325,7 @@ async function sendChargeOnce(app: Perennial, orderId: string): Promise<string> 
 
 - While the run is open, and for `keep` after it ends, the same request gives the existing run: `ALREADY_SENT`.
   Another request with the same key gives `KEY_CONFLICT`. `Once.forever(key)` keeps the key with no end.
-- A key belongs to one definition name. A request is the input and the options (delay, start bound or deadline, priority, retention, queue): another option under the key is another request. Give a delay, a start bound or a deadline as a `Duration`, not as a `Date` that the code computes again.
+- A key belongs to one definition name. A request is the input and the options (delay, start bound or deadline, priority, retention, queue): another option under the key is another request. Give a delay or a start bound as a `Duration`, not as a `Date` that the code computes again.
 - A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id: it answers
   `SENT`.
 - A lost reply of a keyed send gives `MAYBE_KEYED_SENT`. Make the same call again, or call `app.repeat(maybe)`: the answer can also be `ALREADY_SENT` or `KEY_CONFLICT`.
@@ -390,7 +392,7 @@ A reply can be lost after the commit. The outcome is then `MAYBE_SENT`, `MAYBE_S
 | `"SAME_CALL_AGAIN"` | The call had a key (or a signal dedup key). Call it again, or call `app.repeat(maybe)`. |
 | `"ONLY_AS_REPEAT"` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
 | `"SAME_CALL_READS_THE_STATE"` | A command, a schedule write or a schedule fire. Make the same call again: its answer says which state it found (a second `pause` answers `ALREADY_IN_TARGET_STATE`). `app.repeat` does not take it. |
-| `"RECONCILE_BY_IDS"` | `app.repeat` and `app.heldAnswer` give it: retention removed the record of the first call, so no call can tell whether it committed. The `MAYBE_COMMITTED` of `app.inTransaction` has it too: no answer to the `COMMIT` came, for example after a lost connection or a timeout of the driver. Read the runs that `reason.runIds` names. |
+| `"RECONCILE_BY_IDS"` | `app.repeat`, `app.heldAnswer`, and a repeated command whose record retention removed give it: retention removed the record of the first call, so no call can tell whether it committed. The `MAYBE_COMMITTED` of `app.inTransaction` has it too: no answer to the `COMMIT` came, for example after a lost connection or a timeout of the driver. Read the runs that `reason.runIds` names (empty for a command that names no run; read the state of its target). |
 
 ```ts
 async function sendAndRepair(app: Perennial, input: ChargeInput): Promise<string> {
@@ -455,14 +457,15 @@ async function cancelThenRerun(app: Perennial, run: RunRefOf<typeof chargeCard>)
 - `APPLIED` for a running task says that the stop was requested, not that the run has ended. Wait for the end with `app.wait` before `app.rerun`: a rerun of a run that has not ended gives `NOT_RERUN` with `RERUN_REFUSED_SOURCE_NOT_ENDED`.
 - `app.rerun(run, { reason })` makes a new run from a failed, cancelled or deadline-passed run. The new run has the origin `RERUN_OF`.
   `rerunKeyed` takes a `key: Once(...)`. A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now. A rerun of a workflow run keeps the version and the run limit of its source.
+- A cancel of a run that the database does not have gives `NOT_APPLIED` with the reason of the absence: `RUN_NOT_FOUND_MAY_STILL_COMMIT` (a transaction can still commit the run: cancel it again later), `RUN_NOT_FOUND`, `RUN_DROPPED_BY_RETENTION` or `RUN_DROPPED_OUTSIDE_RETENTION`.
 - A cancel of a run of a workflow step is refused (`TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`): cancel the workflow run.
 
 ## Caller transactions
 
 `app.inTransaction(connection, body)` runs `body` in a transaction on a driver connection to the Perennial database.
-Give one client (`await pool.connect()`), not a `Pool` of `pg`: a pool is a defect.
+Give one client (`await pool.connect()`), not a `Pool` of `pg`: a pool is a defect. An object of your own with a `query` method must use one connection too: Perennial cannot see a pool behind it, and statements could commit on their own.
 The connection must have no open transaction: do not send `BEGIN` before the call. An open transaction is a defect too.
-Perennial sends `BEGIN` and `COMMIT`. A new run with no key is written in that transaction; every other call is held. The object of a call says when the call takes effect:
+Perennial sends `BEGIN` and `COMMIT`: send no `COMMIT` and no `ROLLBACK` in the body. A new run with no key is written in that transaction; every other call is held. The object of a call says when the call takes effect:
 
 | Are your tables in the Perennial database? | Which call do you make? | Use | What it guarantees |
 |------|------|------|------|
@@ -528,13 +531,14 @@ export async function runCallerTransactionExample(url: string): Promise<void> {
 ```
 
 - A call in a caller transaction has no `MAYBE_...`: a failed call leaves the transaction able only to roll back, and the commit decides.
+  A statement that fails in a call gives `CALLER_TRANSACTION_FAILED` with its `cause`: a database code, `TRANSACTION_ALREADY_ABORTED`, `SQLSTATE_NOT_CLASSIFIED` or `CALLER_DRIVER_FAILED` (`detail` has the text of the server or the driver). The transaction can only roll back. Run the whole transaction again.
   The outcome of the whole block is `COMMITTED`, `ROLLED_BACK`, `NOT_COMMITTED` or `MAYBE_COMMITTED` (reconcile by `reason.runIds`).
 - A call of `tx.now` gives `SENT_ON_COMMIT`, `STARTED_ON_COMMIT`, `BATCH_SENT_ON_COMMIT`, `BATCH_STARTED_ON_COMMIT` or `RERUN_ON_COMMIT`.
   Nothing of a workflow runs at the start: a worker builds the graph, or runs the function for the first time, after the commit. A start in the transaction does not read a run limit: at a full limit that refuses, its run ends `REFUSED_BY_RUN_LIMIT` after the commit.
   A call of `tx.afterCommit` gives a held outcome (`SEND_HELD`, `START_HELD`, `SIGNAL_HELD`, ...). Read its answer with `app.heldAnswer(held.call)`. Import a type name of these calls from `perennial-engine/sets` (`TxKeyedSendOutcome`, `HeldKeyedSendAnswer`), not from `perennial-engine`. A refusal at the apply also writes a `HELD_CALL_REFUSED_EVENT` to the feed and to `app.ops.onNotice`. Its `callId` equals `held.call.id`.
 - `app.inTransaction(connection, { database: "name" }, body)` wraps a connection to a separate app database declared in `appDatabases`.
   Install the outbox once with `app.ops.installOutbox("billing")` (idempotent). It has only `tx.afterCommit`, with every call. Each call writes one outbox row, and a worker relays it. See `configs.md`.
-- An exception that the body throws rolls the transaction back and is thrown again. It is not a Perennial failure.
+- An exception that the body throws rolls the transaction back and is thrown again. It is not a Perennial failure. A `BEGIN` or a `COMMIT` that fails for a cause that does not pass, for example a deferred constraint, throws the error of the driver too, and nothing is stored.
 
 ## The client has one app type
 

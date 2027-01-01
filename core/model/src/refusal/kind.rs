@@ -34,6 +34,9 @@ use crate::refusal::subject::{NamedTarget, RegisteredName};
 pub enum WhyUnknown {
     /// The reply of the call, or of its repeat, was lost. Repeat the call now, as `retry` says.
     ReplyLost,
+    /// Perennial ended its work on the call before it had the answer, and the log of this
+    /// process has the cause. Repeat the call now, as `retry` says.
+    WorkEndedWithNoAnswer,
     /// The repeat was refused for `refusal`. The first copy did not run then, and it can
     /// still arrive. A repeat at `final_from` or later gives a final answer.
     RepeatRefusedFirstMayArrive {
@@ -91,6 +94,13 @@ pub enum CallerStatementCause {
     /// The caller's transaction was aborted before this call: by an earlier
     /// failed call, or by a failed statement of the caller (SQLSTATE `25P02`).
     TransactionAlreadyAborted,
+    /// The server refused a statement of the call with a SQLSTATE that Perennial does
+    /// not classify. The detail has the SQLSTATE.
+    SqlstateNotClassified,
+    /// The caller's driver failed a statement of the call and gave no SQLSTATE that can
+    /// be read: the server did not answer with an error, or the driver kept no code of
+    /// it. The detail has the text of the driver.
+    CallerDriverFailed,
 }
 
 impl CallerStatementCause {
@@ -100,6 +110,8 @@ impl CallerStatementCause {
             Self::Transient(code) => RefusalCode::from(code),
             Self::Deploy(code) => RefusalCode::from(code),
             Self::TransactionAlreadyAborted => RefusalCode::TransactionAlreadyAborted,
+            Self::SqlstateNotClassified => RefusalCode::SqlstateNotClassified,
+            Self::CallerDriverFailed => RefusalCode::CallerDriverFailed,
         }
     }
 }
@@ -364,7 +376,8 @@ impl RefusalKind {
             | Self::ScheduleOwnedByCode
             | Self::KeyRunEndedKeyKeptForever { .. }
             | Self::BatchItemRefused { .. }
-            | Self::BatchItemKeyConflict { .. } => RetryCondition::AfterCallChange,
+            | Self::BatchItemKeyConflict { .. }
+            | Self::FeedGap { .. } => RetryCondition::AfterCallChange,
             Self::RunNotFound
             | Self::RunDroppedByRetention
             | Self::RunDroppedOutsideRetention
@@ -380,7 +393,6 @@ impl RefusalKind {
             | Self::QuarantineNotCurrent { .. }
             | Self::RerunRefusedSourceCompleted
             | Self::StepNotInGraph
-            | Self::FeedGap { .. }
             | Self::IdRangeClosed
             | Self::WorkerNotFound
             | Self::WorkerAlreadyDeclaredDead { .. }

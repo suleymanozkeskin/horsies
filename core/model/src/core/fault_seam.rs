@@ -67,12 +67,12 @@ pub trait TestFaultHooks: sealed::Sealed + Send + Sync {
         apply: OperationFuture<'a, ()>,
     ) -> OperationFuture<'a, CrashOr<()>>;
 
-    /// Takes the lost reply armed for `call`, if one is armed.
+    /// Takes the lost reply armed for `call`, if one is armed. Runs after each try of a
+    /// call that has an answer.
     fn take_lost_reply(&self, call: CallName) -> LostReplyArm;
 
-    /// Ends the lost reply of every try that was armed for `call`: the call
-    /// ended. An arm for the next reply only is gone by then. The default
-    /// holds none.
+    /// Ends the lost reply that a try of `call` took, and the one of every try that was
+    /// armed for `call`: the call ended. Runs once for each call. The default holds none.
     fn end_of_call(&self, call: CallName) {
         let _ = call;
     }
@@ -108,8 +108,8 @@ impl fmt::Debug for FaultSeam {
 }
 
 impl FaultSeam {
-    /// Ends the lost reply of every try that was armed for `call`; nothing on
-    /// a production client.
+    /// Ends the lost reply of a call named `call` that ended
+    /// ([`TestFaultHooks::end_of_call`]); nothing on a production client.
     pub fn end_of_call(&self, call: CallName) {
         match self {
             Self::Production => {}

@@ -575,7 +575,8 @@ impl Names {
         Ok(out)
     }
 
-    /// The names in `&[ParameterType::A, ..]`, or in the constant that holds them.
+    /// The names in `&[ParameterType::A, ..]`, in the constant that holds them, or in its first part
+    /// `CONSTANT.split_at(count).0`.
     fn types(&self, tokens: &[TokenTree]) -> Result<Vec<String>, String> {
         match tokens {
             [_, TokenTree::Group(list)] if list.delimiter() == Delimiter::Bracket => {
@@ -592,8 +593,26 @@ impl Names {
                         .ok_or_else(|| format!("no constant `{name}`"))?,
                 )
             }
+            [TokenTree::Ident(_), _, TokenTree::Ident(method), TokenTree::Group(count), _, TokenTree::Literal(part)]
+                if method == "split_at" && part.to_string() == "0" =>
+            {
+                let first = whole_number(&inside(count))
+                    .ok_or_else(|| format!("no count in `split_at{count}`"))?;
+                let all = self.types(&tokens[..1])?;
+                all.get(..first)
+                    .map(<[String]>::to_vec)
+                    .ok_or_else(|| format!("`split_at({first})` of {} types", all.len()))
+            }
             _ => Err("no list of parameter types".to_owned()),
         }
+    }
+}
+
+/// The number that `tokens` are, or `None` when they are anything else.
+fn whole_number(tokens: &[TokenTree]) -> Option<usize> {
+    match tokens {
+        [TokenTree::Literal(number)] => literal_text(number).ok()?.parse().ok(),
+        _ => None,
     }
 }
 

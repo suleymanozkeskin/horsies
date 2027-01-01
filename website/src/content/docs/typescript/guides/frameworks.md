@@ -163,7 +163,7 @@ process.once("SIGTERM", () => {
 });
 ```
 
-`app.close()` waits up to 5 seconds for the calls in flight that write, so each of them ends with its answer. A write that takes longer can end with a defect, and what it wrote may be stored. A read or a wait in flight can end with a defect. A call after the close is a defect.
+`app.close()` waits up to 5 seconds for the calls in flight that write, so each of them ends with its answer. A write that takes longer can end with a defect, and what it wrote may be stored. The answer of `close` then has the `kind` `"CLOSED_WITH_WRITES_UNFINISHED"` with the count of these writes, and the app logs a warning. A read or a wait in flight can end with a defect. A call after the close is a defect.
 
 Start the worker and the server:
 

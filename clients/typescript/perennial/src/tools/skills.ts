@@ -1,11 +1,11 @@
 // `perennial skills install --target <dir> [--force]`: copy the agent skill folder of this release to
-// `<dir>/perennial/`, as the Python client's `perennial skills install` and the Rust client's shipped binary do.
+// `<dir>/perennial/`, as the Python client's `perennial skills install` does.
 //
 // The skill files are in the package, in `.agents/skills/perennial/`. A copy at the destination that differs from them is
-// replaced only with `--force`. The new copy is written beside the destination first and then moved into place, so a
+// replaced only with `--force`, and a symbolic link at the destination is never replaced. The new copy is written beside the destination first and then moved into place, so a
 // failure says what is at the destination.
 
-import { mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 
@@ -62,12 +62,18 @@ export type InstallOperation =
   | "back up the old copy"
   | "remove the backup";
 
+/** Why a skill file gave no bytes. Only a regular file is opened: the open of a FIFO waits for a writer. */
+export type SkillReadError = BoundedReadError | { readonly kind: "notRegularFile" };
+
 /** Why an install wrote nothing, or did not finish. */
 export type InstallError =
   /** A skill file of the package cannot be read: the package is not complete. Nothing was written. */
-  | { readonly kind: "packagedSkillUnreadable"; readonly path: string; readonly cause: BoundedReadError }
+  | { readonly kind: "packagedSkillUnreadable"; readonly path: string; readonly cause: SkillReadError }
   /** The target, or the skill folder inside it, is not a directory. Nothing was written. */
   | { readonly kind: "targetNotDirectory"; readonly path: string }
+  /** The destination is a symbolic link, and what it names is not the packaged skill. `--force` does not replace a link.
+   * Nothing was written. */
+  | { readonly kind: "destinationIsLink"; readonly destination: string }
   /** The destination differs from the skill files and `--force` was not given. Nothing was written. */
   | { readonly kind: "changedCopyExists"; readonly destination: string; readonly differingPaths: readonly string[] }
   /** A system call failed. `destination` and `staging` say what is on disk. */
@@ -98,6 +104,22 @@ function pathKindOf(path: string): Result<PathKind, IoCause> {
   return ok(stats.value.isDirectory() ? "directory" : "notDirectory");
 }
 
+/** Whether the entry at `path` is a symbolic link; no entry is no link. Effects: reads the entry. */
+function isLink(path: string): Result<boolean, IoCause> {
+  return attempt(() => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ?? false);
+}
+
+/** The bytes of the skill file at `path`, following a symbolic link. Effects: reads the file. */
+function readSkillFile(path: string): Result<Buffer, SkillReadError> {
+  const stats = attempt(() => statSync(path));
+
+  if (!stats.ok) {
+    return err({ kind: "io", cause: stats.error });
+  }
+
+  return stats.value.isFile() ? readBounded(path, MAX_SKILL_FILE_BYTES) : err({ kind: "notRegularFile" });
+}
+
 function unchangedFailure(path: string, operation: InstallOperation, cause: IoCause): InstallError {
   return { kind: "ioFailed", path, operation, cause, destination: { kind: "unchanged" }, staging: { kind: "removed" } };
 }
@@ -108,7 +130,7 @@ export function packagedSkillFiles(packageFolder: string): Result<SkillFiles, In
 
   for (const name of SKILL_FILE_NAMES) {
     const path = join(packageFolder, PACKAGE_SKILL_FOLDER, name);
-    const bytes = readBounded(path, MAX_SKILL_FILE_BYTES);
+    const bytes = readSkillFile(path);
 
     if (!bytes.ok) {
       return err({ kind: "packagedSkillUnreadable", path, cause: bytes.error });
@@ -137,8 +159,8 @@ type InstalledWalk = { readonly files: Map<string, Buffer> };
 
 /**
  * The files of an installed copy by relative path, read with the bounds of the skill folder. Effects: reads the
- * folder. Errors: the relative path where the read stopped (a bound passed, or an entry that cannot be read); the copy
- * then counts as different there.
+ * folder. Errors: the relative path where the read stopped (a bound passed, a symbolic link, an entry that is no
+ * regular file, or one that cannot be read); the copy then counts as different there.
  */
 export function readInstalledFiles(destination: string): Result<SkillFiles, string> {
   const walk: InstalledWalk = { files: new Map() };
@@ -161,6 +183,12 @@ function collectFiles(walk: InstalledWalk, folder: string, prefix: string, depth
   for (const name of names.value.toSorted()) {
     const path = join(folder, name);
     const relative = `${prefix}${name}`;
+    const link = isLink(path);
+
+    if (!link.ok || link.value) {
+      return err(relative);
+    }
+
     const kind = pathKindOf(path);
 
     if (!kind.ok) {
@@ -181,7 +209,7 @@ function collectFiles(walk: InstalledWalk, folder: string, prefix: string, depth
       return err(relative);
     }
 
-    const bytes = readBounded(path, MAX_SKILL_FILE_BYTES);
+    const bytes = readSkillFile(path);
 
     if (!bytes.ok) {
       return err(relative);
@@ -252,10 +280,21 @@ export function installSkill(target: string, packaged: SkillFiles, overwriteChan
     return destinationKind;
   }
 
-  const verdict = destinationVerdict(destination, destinationKind.value, packaged, overwriteChanged);
+  const link = isLink(destination);
+
+  if (!link.ok) {
+    return err(unchangedFailure(destination, "inspect the target", link.error));
+  }
+
+  // A link is never replaced, so its copy is read as if `--force` allowed a write, and the write is then refused here.
+  const verdict = destinationVerdict(destination, destinationKind.value, packaged, overwriteChanged || link.value);
 
   if (!verdict.ok || verdict.value.kind === "current") {
     return verdict.ok ? ok({ kind: "alreadyCurrent", destination }) : verdict;
+  }
+
+  if (link.value) {
+    return err({ kind: "destinationIsLink", destination });
   }
 
   const created = attempt(() => mkdirSync(target, { recursive: true }));
@@ -372,6 +411,7 @@ function withStagingRemoved(failure: InstallError, staging: string): InstallErro
       return removed.ok ? failure : { ...failure, staging: { kind: "leftAt", path: staging } };
     case "packagedSkillUnreadable":
     case "targetNotDirectory":
+    case "destinationIsLink":
     case "changedCopyExists":
       return failure;
   }
@@ -397,13 +437,19 @@ function stagingText(state: StagingState): string {
   }
 }
 
-/** The message of a failed install, as Python's `describe_install_error` and the Rust tool write it. Pure. */
+function skillReadText(error: SkillReadError): string {
+  return error.kind === "notRegularFile" ? "it is not a regular file" : boundedReadText(error);
+}
+
+/** The message of a failed install, as Python's `describe_install_error` writes it. Pure. */
 export function installErrorText(error: InstallError): string {
   switch (error.kind) {
     case "packagedSkillUnreadable":
-      return `the skill file ${error.path} of the package cannot be read: ${boundedReadText(error.cause)}. Nothing was changed. Install the Perennial package again.`;
+      return `the skill file ${error.path} of the package cannot be read: ${skillReadText(error.cause)}. Nothing was changed. Install the Perennial package again.`;
     case "targetNotDirectory":
       return `${error.path} exists and is not a directory`;
+    case "destinationIsLink":
+      return `${error.destination} is a symbolic link, and what it names differs from the packaged skill. Nothing was changed. Remove the link, or update the folder that it names.`;
     case "changedCopyExists":
       return `${error.destination} differs from the packaged skill (${error.differingPaths.join(", ")}). Nothing was changed. Run again with --force to replace it.`;
     case "ioFailed":

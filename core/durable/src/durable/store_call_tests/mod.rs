@@ -47,6 +47,8 @@ mod schedules_workflow_target;
 #[cfg(test)]
 mod send_equivalence;
 #[cfg(test)]
+mod short_tests_of_rows;
+#[cfg(test)]
 mod terminalization;
 #[cfg(test)]
 mod terminalization_batch_statement;

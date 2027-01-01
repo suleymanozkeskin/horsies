@@ -339,6 +339,9 @@ pub enum TaskPlacementChangeNotice {
     BlockedEventLoop { run: Uuid },
     /// Each attempt runs alone now: the body of this run did not stop.
     Stuck { run: Uuid },
+    /// Each attempt runs alone now: this run was alone in a fresh child
+    /// process, and the process passed its memory limit.
+    PassedMemoryLimitAlone { run: Uuid },
     /// Each attempt runs alone now, by an operator.
     SetAloneByOperator { reason: ReasonText },
     /// The attempts share a process again: 100 of them in sequence ran alone

@@ -10,6 +10,7 @@ pub mod declarations;
 pub mod defaults;
 pub mod error;
 
+pub mod body_in_process;
 pub mod bounded_values;
 pub mod call_name;
 pub mod call_site;
@@ -87,3 +88,6 @@ pub use workflow::{
     MIN_WAKE_UP_PRIORITY, MIN_WORKFLOW_VERSION, WF_TASK_TERMINAL_VALUES,
     WORKFLOW_NODE_TERMINAL_STATES, WORKFLOW_TERMINAL_STATES,
 };
+
+#[cfg(test)]
+mod sha2_vectors_tests;

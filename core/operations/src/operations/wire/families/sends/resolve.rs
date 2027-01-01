@@ -23,8 +23,11 @@ use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::operation::BuildContext;
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
-use perennial_core_db::db::send_defaults_cache::TaskSendDefaults;
-use perennial_core_db::db::{ParameterType, TypedStatement};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::send_defaults_cache::{
+    QueueOfTask, RegistryDigest, RouteOnQueue, RunLimitOfTask, TaskSendDefaults,
+};
+use perennial_core_db::db::{ParameterType, Row, TypedStatement};
 use perennial_core_model::catalog::DeployCode;
 use perennial_core_model::client_settings::app_settings::SendsAndStarts;
 use perennial_core_model::core::declarations::{RetentionFamily, RetentionKind};
@@ -33,10 +36,12 @@ use perennial_core_model::core::task::retry::stored_max_retries;
 use perennial_core_model::refusal::{
     CoreComponent, DefectCause, Failure, RefusalKind, StoredWhat, WorkflowRunId,
 };
+use perennial_core_store::broker::claims::remember_class_of_row;
 use perennial_core_store::broker::connected::Connected;
 use perennial_core_store::broker::core_rows::{
     checkout_batch, column, first_row, read_on, StatementLog,
 };
+use perennial_core_store::broker::enqueue_task::SendTaskError;
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::history_reads::read_task_run_detail;
 use perennial_core_store::broker::ops::database_time::read_database_time;
@@ -53,10 +58,11 @@ use perennial_core_store::history::reads::TaskReadOutcome;
 use perennial_core_store::history::rerun::{end_kind_of, retention_class_of_rerun, TaskRerunError};
 use perennial_core_store::workflow_engine::start::PrepareWorkflowStartConfig;
 
-/// The class of a period retention of a family.
+/// The class of a period retention of a family, with what [`remember_class_of_row`] keeps of it.
 pub(crate) static PERIOD_CLASS: TypedStatement = TypedStatement::new(
     "wire_retention_period_class",
-    "SELECT retention_class_id FROM perennial.perennial_retention_classes \
+    "SELECT retention_class_id, kind AS class_kind, leaf_days AS class_leaf_days \
+     FROM perennial.perennial_retention_classes \
      WHERE family = $1 AND kind = $2 AND period_days = $3",
     &[
         ParameterType::Int2,
@@ -65,10 +71,11 @@ pub(crate) static PERIOD_CLASS: TypedStatement = TypedStatement::new(
     ],
 );
 
-/// The forever class of a family.
+/// The forever class of a family, with what [`remember_class_of_row`] keeps of it.
 pub(crate) static FOREVER_CLASS: TypedStatement = TypedStatement::new(
     "wire_retention_forever_class",
-    "SELECT retention_class_id FROM perennial.perennial_retention_classes \
+    "SELECT retention_class_id, kind AS class_kind, leaf_days AS class_leaf_days \
+     FROM perennial.perennial_retention_classes \
      WHERE family = $1 AND kind = $2",
     &[ParameterType::Int2, ParameterType::Int2],
 );
@@ -162,38 +169,106 @@ pub(crate) async fn retention_class_id(
     };
     let class_id: i16 =
         column(&row, statement, "retention_class_id").map_err(|error| error.failure(&site))?;
+    remember_class_of_row(pool, statement, &row, (family, class_id))
+        .map_err(|error| error.failure(&site))?;
     pool.send_defaults().remember_class(family, kind, class_id);
     Ok(class_id)
 }
 
-/// The queue priority and the stored options of a registered task, and the
-/// priority of the queue that the task is registered on.
+/// What the registry gives the sends of the task `$1`: the ids that a send writes with the digest
+/// of the registry, its stored options, its queue, and its retention class with what
+/// [`remember_class_of_row`] keeps of it. The queues `$2`, as far as they are registered, have one
+/// place each in three lists. A task that no queue runs has no queue, no route and no class.
+///
+/// It is one statement, so every id comes from the registry of the digest.
 pub(crate) static TASK_DEFAULTS: TypedStatement = TypedStatement::new(
     "wire_task_send_defaults",
-    "SELECT t.options_id, q.priority AS queue_priority, o.options AS task_options, \
-            t.retention_class_id AS retention_class_id \
+    "SELECT s.registry_digest, t.task_name_id, t.options_id, o.options AS task_options, \
+            t.run_limit_id IS NOT NULL AS has_run_limit, \
+            q.priority AS queue_priority, r.route_id, \
+            t.retention_class_id AS retention_class_id, \
+            c.kind AS class_kind, c.leaf_days AS class_leaf_days, \
+            coalesce(named.queues, '{}'::text[]) AS named_queues, \
+            coalesce(named.priorities, '{}'::smallint[]) AS named_priorities, \
+            coalesce(named.routes, '{}'::integer[]) AS named_routes \
      FROM perennial.perennial_task_names t \
      JOIN perennial.perennial_task_options o ON o.options_id = t.options_id \
+     LEFT JOIN perennial.perennial_cluster_settings s ON true \
      LEFT JOIN perennial.perennial_queues q ON q.queue_id = t.queue_id \
+     LEFT JOIN perennial.perennial_claim_routes r \
+       ON r.kind = 1 AND r.queue_id = t.queue_id AND r.execution_mode = t.execution_mode \
+     LEFT JOIN perennial.perennial_retention_classes c \
+       ON c.retention_class_id = t.retention_class_id \
+     LEFT JOIN LATERAL ( \
+         SELECT pg_catalog.array_agg(n.name) AS queues, \
+                pg_catalog.array_agg(n.priority) AS priorities, \
+                pg_catalog.array_agg(nr.route_id) AS routes \
+         FROM perennial.perennial_queues n \
+         LEFT JOIN perennial.perennial_claim_routes nr \
+           ON nr.kind = 1 AND nr.queue_id = n.queue_id AND nr.execution_mode = t.execution_mode \
+         WHERE n.name = ANY ($2::text[]) \
+     ) named ON true \
      WHERE t.name = $1",
-    &[ParameterType::Text],
+    &[ParameterType::Text, ParameterType::TextArray],
 );
 
-/// The registered retention class of a workflow version.
+/// The columns of a row of [`TASK_DEFAULTS`].
+struct TaskDefaultsRow {
+    /// `None` when no registration wrote the cluster settings.
+    registry_digest: Option<Uuid>,
+    task_name_id: i32,
+    options_id: i32,
+    options: Vec<u8>,
+    has_run_limit: bool,
+    queue_priority: Option<i16>,
+    route_id: Option<i32>,
+    retention_class_id: Option<i16>,
+    named_queues: Vec<String>,
+    named_priorities: Vec<i16>,
+    named_routes: Vec<Option<i32>>,
+}
+
+impl TaskDefaultsRow {
+    fn of(row: &Row) -> Result<Self, RowDecodeError> {
+        let from = &TASK_DEFAULTS;
+        Ok(Self {
+            registry_digest: column(row, from, "registry_digest")?,
+            task_name_id: column(row, from, "task_name_id")?,
+            options_id: column(row, from, "options_id")?,
+            options: column(row, from, "task_options")?,
+            has_run_limit: column(row, from, "has_run_limit")?,
+            queue_priority: column(row, from, "queue_priority")?,
+            route_id: column(row, from, "route_id")?,
+            retention_class_id: column(row, from, "retention_class_id")?,
+            named_queues: column(row, from, "named_queues")?,
+            named_priorities: column(row, from, "named_priorities")?,
+            named_routes: column(row, from, "named_routes")?,
+        })
+    }
+}
+
+/// A queue with the priority `priority`, on which the task has the route `route`. Pure.
+fn queue_of_task(priority: i16, route: Option<i32>) -> QueueOfTask {
+    QueueOfTask {
+        priority,
+        route: match route {
+            Some(route_id) => RouteOnQueue::Registered { route_id },
+            None => RouteOnQueue::NotRegistered,
+        },
+    }
+}
+
+/// The registered retention class of a workflow version, with what
+/// [`remember_class_of_row`] keeps of it.
 pub(crate) static WORKFLOW_DEFAULT_RETENTION: TypedStatement = TypedStatement::new(
     "wire_workflow_default_retention",
-    "SELECT v.retention_class_id \
+    "SELECT v.retention_class_id, c.kind AS class_kind, c.leaf_days AS class_leaf_days \
      FROM perennial.perennial_workflow_versions v \
      JOIN perennial.perennial_workflows w ON w.workflow_id = v.workflow_id \
+     JOIN perennial.perennial_retention_classes c \
+       ON c.retention_class_id = v.retention_class_id \
      WHERE w.name = $1 AND v.version = $2",
     &[ParameterType::Text, ParameterType::Int2],
-);
-
-/// The priority of the queue that is registered under a name.
-pub(crate) static QUEUE_PRIORITY: TypedStatement = TypedStatement::new(
-    "wire_queue_priority",
-    "SELECT priority FROM perennial.perennial_queues WHERE name = $1",
-    &[ParameterType::Text],
 );
 
 /// The registered default retention class of `task_name`. The schema
@@ -249,6 +324,9 @@ pub async fn workflow_default_retention_class_id(
         return Err(workflow_version_not_registered(workflow_name, version));
     };
     let class_id: i16 = column(&row, &WORKFLOW_DEFAULT_RETENTION, "retention_class_id")
+        .map_err(|error| error.failure(&site))?;
+    let class = (RetentionFamily::Workflow, class_id);
+    remember_class_of_row(pool, &WORKFLOW_DEFAULT_RETENTION, &row, class)
         .map_err(|error| error.failure(&site))?;
     pool.send_defaults()
         .remember_workflow_class(workflow_name, version, class_id);
@@ -350,12 +428,7 @@ pub(crate) async fn resolve_workflow_retention_classes(
 /// The defaults of a send of the task `task_name`, with the queues `queues`
 /// that its items name.
 ///
-/// Errors: `DeployError(TASK_NOT_REGISTERED)` for a task that is not
-/// registered; `DeployError(TASK_NOT_QUEUED)` for a task that is registered
-/// without a queue (such as a database step task);
-/// `DeployError(QUEUE_NOT_REGISTERED)` for a queue that is not registered, as
-/// the apply of the send answers; the failure of the reads. A stored retry
-/// policy that does not read is a defect: the registration refuses it.
+/// Errors: as [`defaults_of_row`]; the failure of the read.
 pub async fn task_send_defaults(
     on: &Connected,
     call: CallName,
@@ -369,55 +442,85 @@ pub async fn task_send_defaults(
     let mut connection = checkout_batch(pool, &TASK_DEFAULTS, deadline)
         .await
         .map_err(|error| error.failure(&site))?;
-    let task_text = task_name.to_owned();
-    let bound = TASK_DEFAULTS.bind().value(&task_text).finish();
+    let bound = TASK_DEFAULTS
+        .bind()
+        .value(&task_name)
+        .value(&queues)
+        .finish();
     let rows = read_on(&mut connection, on.statement_log(), &bound, deadline)
         .await
         .map_err(|error| error.failure(&site))?;
     let row = first_row(rows).ok_or_else(|| task_not_registered(task_name))?;
-    let queue_priority: Option<i16> =
-        column(&row, &TASK_DEFAULTS, "queue_priority").map_err(|error| error.failure(&site))?;
-    let task_queue_priority = queue_priority.ok_or_else(|| {
+    let defaults = defaults_of_row(&row, (task_name, queues), &site)?;
+    if let Some(class_id) = defaults.retention_class_id {
+        remember_class_of_row(
+            pool,
+            &TASK_DEFAULTS,
+            &row,
+            (RetentionFamily::Task, class_id),
+        )
+        .map_err(|error| error.failure(&site))?;
+    }
+    pool.send_defaults().remember(&defaults);
+    Ok(defaults)
+}
+
+/// The defaults of a send of the task `task_name` with the queues `queues`, from `row`, its row
+/// of [`TASK_DEFAULTS`]. The caller answers a task that has no row ([`task_not_registered`]).
+/// Pure.
+///
+/// Errors: `DeployError(TASK_NOT_QUEUED)` for a task that is registered
+/// without a queue (such as a database step task);
+/// `DeployError(QUEUE_NOT_REGISTERED)` for a queue that is not registered, and
+/// `DeployError(CLUSTER_SETTINGS_NOT_REGISTERED)` when no registration wrote the cluster
+/// settings, both as the apply of the send answers. A stored retry
+/// policy that does not read is a defect: the registration refuses it.
+pub(crate) fn defaults_of_row(
+    row: &Row,
+    (task_name, queues): (&str, &[&str]),
+    site: &CallSite,
+) -> Result<TaskSendDefaults, Failure> {
+    let row = TaskDefaultsRow::of(row).map_err(|error| error.failure(site))?;
+    let queue_priority = row.queue_priority.ok_or_else(|| {
         Failure::refused(
             RefusalKind::Deploy(DeployCode::TaskNotQueued),
             &format!("task {task_name} is not a queued task"),
         )
     })?;
-    let options: Vec<u8> =
-        column(&row, &TASK_DEFAULTS, "task_options").map_err(|error| error.failure(&site))?;
-    let retention_class_id: Option<i16> =
-        column(&row, &TASK_DEFAULTS, "retention_class_id").map_err(|error| error.failure(&site))?;
-    let max_attempts = max_attempts_of_options(&options)?;
-    let mut named_queues = HashMap::new();
-    for queue in queues {
-        if named_queues.contains_key(*queue) {
-            continue;
-        }
-        let queue_text = (*queue).to_owned();
-        let bound = QUEUE_PRIORITY.bind().value(&queue_text).finish();
-        let rows = read_on(&mut connection, on.statement_log(), &bound, deadline)
-            .await
-            .map_err(|error| error.failure(&site))?;
-        let row = first_row(rows).ok_or_else(|| {
-            Failure::refused(
-                RefusalKind::Deploy(DeployCode::QueueNotRegistered),
-                &format!("queue {queue} is not registered"),
-            )
-        })?;
-        let priority: i16 =
-            column(&row, &QUEUE_PRIORITY, "priority").map_err(|error| error.failure(&site))?;
-        let _earlier: Option<i16> = named_queues.insert((*queue).to_owned(), priority);
+    let max_attempts = max_attempts_of_options(&row.options)?;
+    let named_queues: HashMap<String, QueueOfTask> = row
+        .named_queues
+        .into_iter()
+        .zip(row.named_priorities)
+        .zip(row.named_routes)
+        .map(|((name, priority), route)| (name, queue_of_task(priority, route)))
+        .collect();
+    if let Some(queue) = queues
+        .iter()
+        .find(|queue| !named_queues.contains_key(**queue))
+    {
+        return Err(Failure::refused(
+            RefusalKind::Deploy(DeployCode::QueueNotRegistered),
+            &format!("queue {queue} is not registered"),
+        ));
     }
-    let defaults = TaskSendDefaults {
-        options_id: column(&row, &TASK_DEFAULTS, "options_id")
-            .map_err(|error| error.failure(&site))?,
+    let registry = row
+        .registry_digest
+        .ok_or_else(|| SendTaskError::ClusterSettingsNotRegistered.failure(site))?;
+    Ok(TaskSendDefaults {
+        registry: RegistryDigest::of_stored(registry),
+        task_name: task_name.into(),
+        task_name_id: row.task_name_id,
+        options_id: row.options_id,
         max_attempts,
-        task_queue_priority,
+        run_limit: match row.has_run_limit {
+            true => RunLimitOfTask::Limited,
+            false => RunLimitOfTask::Unlimited,
+        },
+        retention_class_id: row.retention_class_id,
+        own_queue: queue_of_task(queue_priority, row.route_id),
         named_queues,
-        retention_class_id,
-    };
-    pool.send_defaults().remember(task_name, &defaults);
-    Ok(defaults)
+    })
 }
 
 /// Where the defaults of one send, or the retention class of one start, came from.

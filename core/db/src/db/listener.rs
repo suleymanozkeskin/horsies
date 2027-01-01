@@ -43,11 +43,14 @@ use tokio::time::Instant;
 use tokio_postgres::{AsyncMessage, Client, SimpleQueryMessage, SimpleQueryRow};
 
 use super::connect::{open_connection, ConnectPlan, ConnectPurpose, DriverConnection};
-use super::failure::{ConnectError, ConnectFailure, DriverErrorText, Transience};
+use super::failure::{
+    driver_error_transience, ConnectError, ConnectFailure, DriverErrorText, Transience,
+};
 use super::server_writes::{
     server_writes_of, ReadOnlyServer, ServerWrites, ServerWritesUnknown, SERVER_WRITES_SQL,
 };
 use crate::process_runtime::spawn_on_process_runtime;
+use perennial_core_model::catalog::DeployCode;
 
 /// PostgreSQL's identifier limit (NAMEDATALEN - 1).
 pub const MAX_CHANNEL_NAME_BYTES: usize = 63;
@@ -227,12 +230,13 @@ pub enum ListenerStartFailure {
 }
 
 impl ListenerStartFailure {
+    /// Whether a later start can succeed. A `LISTEN` that the server refused
+    /// follows its SQLSTATE; one that got no answer can succeed later.
     pub fn transience(&self) -> Transience {
         match self {
             ListenerStartFailure::Connect(error) => error.transience(),
-            ListenerStartFailure::Listen(_) | ListenerStartFailure::ListenTimedOut { .. } => {
-                Transience::Transient
-            }
+            ListenerStartFailure::Listen(error) => driver_error_transience(error),
+            ListenerStartFailure::ListenTimedOut { .. } => Transience::Transient,
         }
     }
 }
@@ -251,11 +255,17 @@ pub enum SubscribeError {
 }
 
 impl SubscribeError {
+    /// Whether a later subscription can succeed: a listener that stopped is
+    /// started again with its process, so it reads as a lost connection. A full
+    /// subscription table is as its code says
+    /// ([`DeployCode::ListenerSubscriptionLimitReached`]).
     pub fn transience(&self) -> Transience {
         match self {
-            SubscribeError::ListenerStopped => Transience::Permanent,
-            SubscribeError::SubscriptionLimit { .. } | SubscribeError::TimedOut { .. } => {
+            SubscribeError::ListenerStopped | SubscribeError::TimedOut { .. } => {
                 Transience::Transient
+            }
+            SubscribeError::SubscriptionLimit { .. } => {
+                Transience::of_deploy_code(DeployCode::ListenerSubscriptionLimitReached)
             }
             SubscribeError::StartFailed { cause } => cause.transience(),
         }

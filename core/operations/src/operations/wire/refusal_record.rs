@@ -143,7 +143,9 @@ fn caller_cause_json(cause: &CallerStatementCause) -> Value {
             json!({"class": "Transient", "code": code.as_str()})
         }
         CallerStatementCause::Deploy(code) => json!({"class": "Deploy", "code": code.as_str()}),
-        CallerStatementCause::TransactionAlreadyAborted => json!({
+        CallerStatementCause::TransactionAlreadyAborted
+        | CallerStatementCause::SqlstateNotClassified
+        | CallerStatementCause::CallerDriverFailed => json!({
             "class": "CallerTransaction",
             "code": cause.code().wire_value(),
         }),
@@ -177,6 +179,7 @@ fn apply_cause_json(cause: &ApplyRefusedCause, family: ClientFamily) -> Value {
 fn why_json(why: &WhyUnknown) -> Value {
     match why {
         WhyUnknown::ReplyLost => json!({"kind": "REPLY_LOST"}),
+        WhyUnknown::WorkEndedWithNoAnswer => json!({"kind": "WORK_ENDED_WITH_NO_ANSWER"}),
         WhyUnknown::RepeatRefusedFirstMayArrive {
             refusal,
             final_from,

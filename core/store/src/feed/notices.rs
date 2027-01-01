@@ -673,6 +673,9 @@ fn task_placement_changed(source: &TaskPlacementChanged) -> Result<FeedEventNoti
             TaskPlacementChange::Stuck { task_run_id } => {
                 TaskPlacementChangeNotice::Stuck { run: *task_run_id }
             }
+            TaskPlacementChange::PassedMemoryLimitAlone { task_run_id } => {
+                TaskPlacementChangeNotice::PassedMemoryLimitAlone { run: *task_run_id }
+            }
             TaskPlacementChange::SetAloneByOperator { reason } => {
                 TaskPlacementChangeNotice::SetAloneByOperator {
                     reason: text("change.reason", reason)?,

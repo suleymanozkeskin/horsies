@@ -15,6 +15,7 @@ A task runs in one of three execution modes: an async seat of a shared child pro
 Graphs and durable functions call each other in both directions.
 
 The package has one entry point: `import { ... } from "perennial-engine"`. It is an ES module. It runs on Node 26 and later and on Bun 1.4 and later, and it loads the core as a native addon.
+The addon is there for Linux with glibc (x64, arm64) and for macOS (arm64). It does not load on Linux with musl, such as Alpine: use an image with glibc, for example `node:26-trixie-slim` or `oven/bun:debian`.
 Importing starts no thread and no connection.
 
 | File | Open it for |
@@ -27,7 +28,7 @@ Importing starts no thread and no connection.
 ## The model in six rules
 
 1. Every call gives its outcome as a value. No call throws for an expected failure. A defect of the program throws `PerennialDefect`. `inTransaction` throws again an exception of your body.
-   More than 65,536 calls in flight in one process throw `PerennialDefect`: bound the concurrency, or use `sendBatch`.
+   The call past 65,536 in flight in one process is refused with the transient code `CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED`, and nothing was sent: bound the concurrency, or use `sendBatch`.
    Do not wrap Perennial calls in `try`. Switch on the `kind` of the outcome, and end the `switch` with `default: return outcome satisfies never` so that the type checker proves every outcome is handled.
 2. A write has three facts: it happened (`SENT`, `STARTED`, `SIGNALED`, `RERUN`), it did not happen (`NOT_SENT`, ...: nothing was written and nothing will be),
    or it may have happened (`MAYBE_SENT`, ...: the reply was lost). A `MAYBE_...` is repaired, never repeated blind.
@@ -82,7 +83,7 @@ export function buildApp(): Ok<Perennial> | Err<InvalidConfig> {
 The CLI takes the module path and the name of the function: `perennial check ./setup.ts:buildApp`, then `perennial worker ./setup.ts:buildApp`.
 The command calls the function with no argument, and so do each child and each thread seat of the worker. The function is not async and returns the result of `create`.
 When `create` refuses the app, the command prints each problem with its place and its fix: `check` exits with 8, `worker` with 1.
-Do not throw at the import of the module: the command then gives `APP_IMPORT_RAISED` and 6, and no problems.
+Do not throw at the import of the module or in the function: the command then gives `APP_IMPORT_RAISED` and 6, and no problems.
 A program that sends calls `buildApp()` too, and switches on `kind`. Send and wait with the app:
 
 ```ts
@@ -196,4 +197,4 @@ Pass a definition to a call (`app.send(greet, ...)`), and its implementation (`i
 - Start a worker with the same `Definitions` before the first send. The worker installs the schema and registers the definitions. Its database role needs `CREATE` on the database, and every worker uses that same role. A send before that gives `NOT_SENT` with a `DEPLOY_ERROR`: `DATABASE_SCHEMA_OBJECT_MISSING`, `TASK_NOT_REGISTERED` or `RETENTION_CLASS_NOT_REGISTERED`. A send while the first worker still makes its id ranges gives a `TRANSIENT_ERROR` with `ID_RANGE_NOT_OPEN`: repeat it later. The app is ready for sends when `app.ops.health()` has the worker as `WORKER_FACTS` and its check `FUTURE_ID_RANGES` passes. Before a worker has registered its definitions, that check passes too, with 0 classes.
 - 0.10.0 needs a new database. A worker or an app refuses a database that 0.9.0 installed (`DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`), and nothing changes in it.
 - The docs site is https://suleymanozkeskin.github.io/perennial/ . The TypeScript section is https://suleymanozkeskin.github.io/perennial/typescript/ .
-- `npx perennial get-docs [--output DIR]` fetches the docs pages of this release. `npx perennial skills install --target DIR` copies these skill files into `DIR/perennial/`.
+- `npx perennial get-docs [--output DIR]` fetches the docs pages of this release. `npx perennial skills install --target DIR` copies these skill files into `DIR/perennial/`. `--force` replaces a changed copy, never a symbolic link.

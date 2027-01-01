@@ -268,6 +268,8 @@ A failed run carries `BuiltInFailure(code=...)`, or `FailedOutcomeReturned(cause
 | Code | Cause |
 |------|-------|
 | `UNHANDLED_EXCEPTION` | The body raised an exception that it did not catch. |
+| `RESULT_ENCODE_RAISED` | The body returned, and the encode of its value raised. |
+| `ATTEMPT_LOST_BEFORE_BODY_START`, `ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED`, `ATTEMPT_LOST_AFTER_BODY_RETURNED`, `ATTEMPT_LOST_CLIENT_DEFECT` | The client process ended the attempt, not the body: no body ran, the child process ended while the body ran, the result was lost after the return, or a defect of the client. |
 | `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT` | The body returned a value that is not a `TaskResult` of the declared types. |
 | `RESULT_DOES_NOT_READ_BACK` | The returned value reads back from its stored form as another value. |
 | `RETURN_VALUE_NOT_STORABLE` | The body returned a value of the declared type that has no stored form, such as a float that is not finite. |
@@ -280,7 +282,7 @@ A failed run carries `BuiltInFailure(code=...)`, or `FailedOutcomeReturned(cause
 | `TASK_TIMEOUT` | The attempt ran longer than `timeout`, counted from the begin of its body. On an async seat, the time that the body waits for the event loop does not count. |
 | `TASK_STUCK_AFTER_RETURN` | The body returned, and the encode and the send of its result made no progress. |
 | `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` | An inline step was stopped because its wake-up passed the wake-up time limit. |
-| `ATTEMPT_LOST_*`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `NEIGHBOUR_BLOCKED_LOOP`, `NEIGHBOUR_STUCK`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK` | The child process or the worker was lost, or a body blocked its neighbours. `PROCESS_LOSS_CODES` lists the codes of a lost process that the attempt did not cause. |
+| `ATTEMPT_LOST_*`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`, `NEIGHBOUR_BLOCKED_LOOP`, `NEIGHBOUR_STUCK`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK` | The child process or the worker was lost, or a body blocked its neighbours. `PROCESS_LOSS_CODES` lists the codes of a lost process that the attempt did not cause. |
 | `ATTEMPT_LOST_NOT_HELD_BY_WORKER` | A failover of the database lost the record of the end, and the worker lives. The body has normally run to its end. `PROCESS_LOSS_CODES` does not hold this code. |
 | `UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME` | The body ignored the failed outcome of one of its own calls. See below. |
 | `VALUE_TOO_LARGE_TO_RECORD` | The value of a durable step is over the size limit of a stored value. |

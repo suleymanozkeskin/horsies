@@ -1007,8 +1007,8 @@ mod tests {
 
     #[test]
     fn subscribe_refusals_keep_the_listener_s_transience() {
-        let transient = ListenError::Subscribe(SubscribeError::SubscriptionLimit { limit: 1 });
-        let permanent = ListenError::Subscribe(SubscribeError::ListenerStopped);
+        let transient = ListenError::Subscribe(SubscribeError::ListenerStopped);
+        let permanent = ListenError::Subscribe(SubscribeError::SubscriptionLimit { limit: 1 });
 
         assert!(transient.is_retryable());
         assert!(!permanent.is_retryable());
@@ -1048,7 +1048,10 @@ mod tests {
         assert!(!not_capable.is_retryable());
         let message = not_capable.to_string();
         assert!(!message.contains("secret"), "{message}");
-        assert!(message.contains("session_database"), "{message}");
+        assert!(
+            message.ends_with("give a direct or session-pooled URL of the same database"),
+            "{message}"
+        );
         for interruption in [CheckInterruption::Reconnected, CheckInterruption::Stopped] {
             assert!(SessionCheckFailure::Interrupted(interruption).is_retryable());
         }

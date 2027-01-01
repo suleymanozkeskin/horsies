@@ -4,6 +4,7 @@ use crate::client_calls::refusal_of::stored_code::{stored_code_in_test, StoredRe
 use perennial_core_model::catalog::{DeployCode, InvalidCallCode};
 use perennial_core_model::core::call_name::CallName;
 use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_model::refusal::CallField;
 use perennial_core_store::broker::outbox::held_signal_calls::pure_tests::prepared_signal;
 use perennial_core_store::broker::outbox::{encode_held_values, HeldSignalCallError, PayloadBound};
 use perennial_core_store::workflow_engine::signals::SignalMatchKey;
@@ -38,8 +39,9 @@ fn a_payload_over_its_bound_is_refused_by_the_bound_that_the_call_can_read() {
     };
     assert_eq!(
         stored_code_in_test(over_maximum, CallName::Signal),
-        Some(StoredRefusalCode::InvalidCall(
-            InvalidCallCode::ValueTooLarge
-        ))
+        Some(StoredRefusalCode::InvalidCall {
+            code: InvalidCallCode::ValueTooLarge,
+            field: CallField::Payload,
+        })
     );
 }

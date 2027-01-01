@@ -16,6 +16,7 @@ use crate::call::guard::{sync_call, CallKind};
 use crate::call::operation::spawn_operation;
 use crate::call::thrown::{Envelope, NativeThrown};
 use crate::client::CoreClient;
+use crate::values::js_bytes::JsBytes;
 
 #[napi(object)]
 pub struct NativeWebHeader {
@@ -23,7 +24,7 @@ pub struct NativeWebHeader {
     pub value: String,
 }
 
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 pub struct NativeWebRequest {
     pub method: String,
     pub path: String,
@@ -31,7 +32,8 @@ pub struct NativeWebRequest {
     pub intent_header: Option<String>,
     pub content_type: Option<String>,
     pub host: Option<String>,
-    pub body: Uint8Array,
+    #[napi(ts_type = "Uint8Array")]
+    pub body: JsBytes,
     pub base_path: String,
     pub view_verdict: String,
     pub act_verdict: String,
@@ -58,7 +60,7 @@ impl From<ResponseParts> for NativeWebResponse {
         Self {
             status: parts.status.as_u16(),
             headers,
-            body: Uint8Array::new(parts.body.to_vec()),
+            body: Uint8Array::new(Vec::from(parts.body)),
         }
     }
 }
@@ -221,7 +223,7 @@ impl CoreWebHandler {
                 intent_header: request.intent_header,
                 content_type: request.content_type,
                 host: request.host,
-                body: request.body.to_vec().into(),
+                body: request.body.into_vec().into(),
                 base_path: request.base_path,
             };
             Ok((parts, AccessGrant { view, act }, kind))
@@ -319,4 +321,30 @@ pub fn create_web_handler(
             )),
         })
     })
+}
+
+#[cfg(all(test, not(target_env = "musl")))]
+mod efficiency_tests {
+    use perennial_core::web::{Bytes, ResponseParts, StatusCode};
+
+    use super::NativeWebResponse;
+
+    #[test]
+    fn web_response_from_parts_copies_no_body() {
+        let body = Bytes::from(vec![b'x'; 65_536]);
+        let parts = ResponseParts {
+            status: StatusCode::OK,
+            headers: Vec::new(),
+            body,
+        };
+        let (resp, counts) =
+            crate::efficiency_alloc::measure_allocs(|| NativeWebResponse::from(parts));
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.body.len(), 65_536);
+        assert_eq!(
+            counts.large_allocs, 0,
+            "web_handler: expected 0 large (>=64 KiB) body copies in NativeWebResponse::from, observed {} ({} bytes)",
+            counts.large_allocs, counts.bytes
+        );
+    }
 }

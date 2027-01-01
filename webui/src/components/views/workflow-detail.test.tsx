@@ -2,7 +2,7 @@
 // writes (`test/server-views.ts`): each field that the server sends for a run
 // has a test that fails when the page does not show it.
 
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { stepsAround } from '@/components/views/quarantine-panel';
@@ -13,8 +13,10 @@ import {
   holdLines,
   segmentSegments,
   WorkflowDetailBody,
+  WorkflowDetailPanel,
 } from '@/components/views/workflow-detail';
 import { formatTime } from '@/lib/format-duration';
+import { LIVE_DETAIL_REFRESH_MS } from '@/lib/refresh-timers';
 import { instantMs } from '@/lib/time-text';
 import { renderWithQueries, stubServer } from '@/test/render';
 import { actingMeta, commandAnswer, failedRun, quarantinedDurableRun, stepTiming, waitingGraphRun } from '@/test/server-views';
@@ -521,5 +523,37 @@ describe('the nodes and the steps of a run', () => {
     const depends_on = [...names.keys()].map(from_step_seq => ({ from_step_seq, allow_failure: false }));
     const join = { step_seq: 1_000, node_id: 'all', kind: 'JOIN' as const, depends_on };
     expect(waitsForText(join, names)).toBe('n0, n1, n2, n3 and 996 more');
+  });
+});
+
+describe('the timer of a run', () => {
+  /** How often the page reads `detail` in ten times of the timer, the first read included. */
+  async function readsOf(detail: WorkflowDetail): Promise<number> {
+    vi.useFakeTimers();
+    try {
+      const server = stubServer({ '/meta': actingMeta, '/timing': stepTiming, [`/workflows/${detail.run.workflow_run_id}`]: detail });
+      const { unmount } = renderWithQueries(<WorkflowDetailPanel runId={detail.run.workflow_run_id} onOpen={() => undefined} />);
+      await act(() => vi.advanceTimersByTimeAsync(10 * LIVE_DETAIL_REFRESH_MS + 500));
+      unmount();
+      return server.mock.calls.filter(([url]) => String(url).endsWith(`/workflows/${detail.run.workflow_run_id}`)).length;
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+  const step = quarantinedDurableRun.steps[0]!;
+  const ended: WorkflowDetail['steps'] = quarantinedDurableRun.steps.map(each => ({ ...each, task_run_id: null }));
+  const inState = (state: WorkflowRun['state'], steps = ended): WorkflowDetail => ({ ...withRun(quarantinedDurableRun, { state, ended_at: null }), steps });
+
+  it.each(['QUARANTINED', 'PAUSED', 'QUARANTINED_WHILE_PAUSED', 'QUARANTINED_WHILE_ENDING'] as const)('reads a run that is %s once: it waits for an operator', async state => {
+    expect(await readsOf(inState(state))).toBe(1);
+  });
+
+  it('reads a run that goes on at each time', async () => {
+    expect(await readsOf(inState('ACTIVE'))).toBe(11);
+  });
+
+  it('reads a quarantined run at each time while a task run of it is open', async () => {
+    const open = { ...step, task_run_id: 'tr_1', ended_at: null };
+    expect(await readsOf(inState('QUARANTINED', [open]))).toBe(11);
   });
 });

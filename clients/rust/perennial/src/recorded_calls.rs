@@ -239,6 +239,22 @@ fn recorded_run_limit_full(
     })
 }
 
+/// The `InvalidCall` of an argument that the core refused and recorded: the code and the field of the record, so the
+/// call and its replay give the same refusal.
+fn recorded_invalid_call(
+    subject: ReasonSubject,
+    code: perennial_core::catalog::InvalidCallCode,
+    field: perennial_core::refusal::CallField,
+    cause: String,
+) -> InvalidCall {
+    InvalidCall {
+        code: crate::link::invalid_call_code_of_core(code),
+        field: field.text(perennial_core::client::ClientFamily::Rust),
+        subject,
+        detail: cause,
+    }
+}
+
 /// The refusal of a recorded send or start as the reason of the recorded call. A key conflict is not here: it is an
 /// answer of the keyed calls, and an unkeyed recorded call never gets it.
 fn reason_of_refusal<N: FromAnyRefusal>(
@@ -260,12 +276,9 @@ fn reason_of_refusal<N: FromAnyRefusal>(
             max_open,
             ..
         } => from_any(recorded_run_limit_full(subject, limit_name, max_open)),
-        RecordedRunRefusal::InputRefused { cause } => reason_of_invalid(InvalidCall {
-            code: InvalidCallCode::InputRefused,
-            field: "input".to_owned(),
-            subject,
-            detail: cause,
-        }),
+        RecordedRunRefusal::InvalidCall { code, field, cause } => {
+            reason_of_invalid(recorded_invalid_call(subject, code, field, cause))
+        }
         RecordedRunRefusal::KeyConflict { .. } => crate::link::defect(
             format!("{call:?}"),
             "a recorded call without a key got a key conflict from the core".to_owned(),
@@ -788,14 +801,11 @@ fn signal_or_start_refusal_any(
             max_open,
             ..
         }) => recorded_run_limit_full(subject, limit_name, max_open),
-        RecordedSignalOrStartRefusal::Start(RecordedStartWithSignalRefusal::InputRefused {
+        RecordedSignalOrStartRefusal::Start(RecordedStartWithSignalRefusal::InvalidCall {
+            code,
+            field,
             cause,
-        }) => AnyRefusal::InvalidCall(InvalidCall {
-            code: InvalidCallCode::InputRefused,
-            field: "input".to_owned(),
-            subject,
-            detail: cause,
-        }),
+        }) => AnyRefusal::InvalidCall(recorded_invalid_call(subject, code, field, cause)),
         RecordedSignalOrStartRefusal::Signal(
             refusal @ (CoreSignalRefusal::NotDeclared
             | CoreSignalRefusal::BufferFull { .. }
@@ -1163,9 +1173,8 @@ fn command_refusal_any(
                 detail: "the version does not accept a signal that the run buffers".to_owned(),
             })
         }
-        CommandRefusal::VersionNotRegistered { version } => AnyRefusal::InvalidCall(InvalidCall {
-            code: InvalidCallCode::CountOutOfRange,
-            field: "version".to_owned(),
+        CommandRefusal::VersionNotRegistered { version } => AnyRefusal::DeployError(DeployError {
+            code: DeployCode::WorkflowVersionNotRegistered,
             subject,
             detail: format!(
                 "the version {version} is not registered: start a worker that has it, then make the same call"
@@ -1852,7 +1861,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_version_move_to_a_version_that_is_not_registered_is_an_invalid_call() {
+    fn a_recorded_version_move_to_a_version_that_is_not_registered_is_a_deployment_problem() {
         let reason: RecordedVersionMoveReason = from_any(command_refusal_any(
             CallName::MoveWorkflowToVersion,
             subject(),
@@ -1860,12 +1869,14 @@ mod tests {
             CommandRefusal::VersionNotRegistered { version: 3 },
         ));
         match reason {
-            RecordedVersionMoveReason::InvalidCall(invalid) => {
-                assert_eq!(invalid.code, RecordedVersionMoveInvalid::CountOutOfRange);
-                assert_eq!(invalid.field, "version");
-                assert!(invalid.detail.contains('3'), "{}", invalid.detail);
+            RecordedVersionMoveReason::DeployError(problem) => {
+                assert_eq!(
+                    problem.code,
+                    RecordedVersionMoveDeploy::WorkflowVersionNotRegistered
+                );
+                assert!(problem.detail.contains('3'), "{}", problem.detail);
             }
-            other => panic!("expected InvalidCall, got {other:?}"),
+            other => panic!("expected DeployError, got {other:?}"),
         }
     }
 
@@ -1992,18 +2003,25 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_send_refused_for_its_input_becomes_an_invalid_call_with_the_cause() {
+    fn a_recorded_send_refused_for_an_argument_gives_its_code_field_and_cause() {
         let reason: RecordedNewRunReason = reason_of_refusal(
             CallName::Send,
             NameKind::Task,
             "echo",
-            RecordedRunRefusal::InputRefused {
-                cause: "not json".to_owned(),
+            RecordedRunRefusal::InvalidCall {
+                code: perennial_core::catalog::InvalidCallCode::DeadlineNotAfterDueTime,
+                field: perennial_core::refusal::CallField::StartBy,
+                cause: "start_by is not after the due time".to_owned(),
             },
         );
-        assert!(
-            matches!(reason, RecordedNewRunReason::InvalidCall(ref invalid) if invalid.detail == "not json")
-        );
+        match reason {
+            RecordedNewRunReason::InvalidCall(invalid) => {
+                assert_eq!(invalid.code, RecordedSendInvalid::DeadlineNotAfterDueTime);
+                assert_eq!(invalid.field, "start_by");
+                assert_eq!(invalid.detail, "start_by is not after the due time");
+            }
+            other => panic!("expected InvalidCall, got {other:?}"),
+        }
     }
 
     #[test]

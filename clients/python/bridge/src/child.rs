@@ -35,10 +35,13 @@ use uuid::Uuid;
 use crate::app_code::{
     add_py_notice_handler, parse_app_code, parse_child_start_hooks, EventLoopSlot,
 };
+use crate::bridge::completion_queue::LoopArrivals;
 use crate::client::CoreClient;
 use crate::logging::{self, set_record_output, RecordOutput};
+use crate::loop_turns::give_turns_to_answers;
 use crate::parse_config::req_list;
 use crate::process_core::{pure_call_refusal, CallRefusal};
+use crate::thread_state::attach;
 
 fn span_err(err: LoopSpanDefect) -> PyErr {
     PyRuntimeError::new_err(err.to_string())
@@ -54,7 +57,7 @@ impl PyLoopProgram {
     /// What `call` gives for the object. An exception goes to
     /// `sys.unraisablehook`: a question about the loop never ends the child.
     fn ask<T>(&self, call: impl FnOnce(&Bound<'_, PyAny>) -> PyResult<T>) -> Option<T> {
-        Python::try_attach(|py| {
+        attach(|py| {
             let object = self.object.bind(py);
             match call(object) {
                 Ok(answer) => Some(answer),
@@ -83,33 +86,53 @@ impl HostLoopProgram for PyLoopProgram {
     }
 }
 
-/// Event loop watchdog handle driven from the Python child's `asyncio` loop.
+/// The `asyncio` loop of a Python child, as the core sees it: its watch, which the
+/// loop drives, and the way of the bodies to it.
 #[pyclass(module = "perennial._core", frozen)]
 pub struct CoreHostLoop {
     inner: Arc<HostLoop>,
+    /// `None` without a program: the core starts nothing on the loop.
+    arrivals: Option<LoopArrivals>,
 }
 
 impl CoreHostLoop {
     pub fn inner(&self) -> Arc<HostLoop> {
         Arc::clone(&self.inner)
     }
+
+    /// The slot of the bodies that run on this loop.
+    fn slot(&self) -> EventLoopSlot {
+        EventLoopSlot::watched(self.inner(), self.arrivals.clone())
+    }
 }
 
 #[pymethods]
 impl CoreHostLoop {
-    /// The loop of `program`, an object with the methods
-    /// `set_executor_threads(threads)` and `place()`. With no `program` the
-    /// core asks nothing about the loop.
+    /// The loop `program.event_loop`. `program` also has the methods
+    /// `set_executor_threads(threads)` and `place()`. Call it on the thread that
+    /// will run the loop, before the loop runs: the queue of the loop opens here,
+    /// and only that thread may add a reader to a loop. With no `program` the core
+    /// asks nothing about the loop.
+    ///
+    /// Errors: as [`LoopArrivals::of`].
     #[new]
     #[pyo3(signature = (program=None))]
-    fn new(program: Option<Py<PyAny>>) -> Self {
-        let inner = match program {
-            Some(object) => HostLoop::of_program(Arc::new(PyLoopProgram { object })),
-            None => HostLoop::new(),
+    fn new(program: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
+        let Some(program) = program else {
+            return Ok(Self {
+                inner: Arc::new(HostLoop::new()),
+                arrivals: None,
+            });
         };
-        Self {
-            inner: Arc::new(inner),
-        }
+        let event_loop = program.getattr("event_loop")?;
+        give_turns_to_answers(&event_loop)?;
+        let asked = PyLoopProgram {
+            object: program.clone().unbind(),
+        };
+        Ok(Self {
+            inner: Arc::new(HostLoop::of_program(Arc::new(asked))),
+            arrivals: Some(LoopArrivals::of(&event_loop)?),
+        })
     }
 
     fn turned(&self) -> PyResult<()> {
@@ -229,10 +252,10 @@ fn hold_socket(socket_fd: RawFd) -> io::Result<OwnedFd> {
     // gives EBADF, so the number from Python needs no other check.
     let duplicate =
         unsafe { libc::fcntl(socket_fd, libc::F_DUPFD_CLOEXEC, FIRST_DUPLICATE_DESCRIPTOR) };
-    if duplicate == -1 {
+    if duplicate < 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: fcntl gave a new descriptor that nothing else owns.
+    // SAFETY: fcntl gave a new descriptor (not negative, checked above) that nothing else owns.
     Ok(unsafe { OwnedFd::from_raw_fd(duplicate) })
 }
 
@@ -258,7 +281,7 @@ pub fn serve_child_blocking(
     let client = client.get().client();
     let output = RecordOutput::of_format(client.log_format());
     let child_args = build_child_args(socket_fd, worker_pid)?;
-    let loop_slot = EventLoopSlot::watched(host_loop.get().inner());
+    let loop_slot = host_loop.get().slot();
     let code_parts = parse_app_code(py, code, &loop_slot)?;
     let handler_start_hook = parse_child_start_hooks(&req_list(code, "child_start")?, &loop_slot)?;
     let handlers = parse_notice_handlers(notice_handlers)?;
@@ -290,7 +313,12 @@ pub fn serve_child_blocking(
     // open has nothing to keep: the host names it.
     let held_socket = hold_socket(socket_fd).ok();
     let exit = py.detach(move || {
-        let exit = run_child_host(child_app, child_args);
+        // SAFETY: the child program of the Python package calls
+        // `serve_child_blocking` once, with the socket number and the worker pid
+        // of its own arguments, which the supervisor wrote. The package makes no
+        // Python object of that number; `held_socket` is a duplicate with a
+        // number of its own.
+        let exit = unsafe { run_child_host(child_app, child_args) };
         // The caller ends the process with `os._exit`: the last records, such
         // as the cause of a start hook that failed, reach their output first.
         logging::drain_before_exit();

@@ -14,6 +14,8 @@ pub const PROCESS_LOSS_CODES: &[BuiltInCode] = &[
     BuiltInCode::AttemptLostSeatDefect,
     BuiltInCode::AttemptLostSeatStartTimedOut,
     BuiltInCode::AttemptLostSeatStartFailed,
+    BuiltInCode::AttemptLostBeforeBodyStart,
+    BuiltInCode::AttemptLostAsChildProcessEnded,
     BuiltInCode::NeighbourBlockedLoop,
     BuiltInCode::NeighbourStuck,
 ];
@@ -69,6 +71,9 @@ pub(crate) fn transient_code_to_core(
         TransientCode::AppDatabaseUnreachable => {
             perennial_core::catalog::TransientCode::AppDatabaseUnreachable
         }
+        TransientCode::TestDatabaseInUse => {
+            perennial_core::catalog::TransientCode::TestDatabaseInUse
+        }
         TransientCode::DatabaseServerInternalError => {
             perennial_core::catalog::TransientCode::DatabaseServerInternalError
         }
@@ -117,98 +122,105 @@ pub(crate) fn transient_code_to_core(
     }
 }
 
+/// `None` for a member of the core that the client does not list.
 pub(crate) fn transient_code_of_core(
     value: perennial_core::catalog::TransientCode,
-) -> TransientCode {
+) -> Option<TransientCode> {
     match value {
         perennial_core::catalog::TransientCode::DatabaseUnreachable => {
-            TransientCode::DatabaseUnreachable
+            Some(TransientCode::DatabaseUnreachable)
         }
         perennial_core::catalog::TransientCode::DatabaseConnectionLost => {
-            TransientCode::DatabaseConnectionLost
+            Some(TransientCode::DatabaseConnectionLost)
         }
         perennial_core::catalog::TransientCode::DatabasePoolWaitTimedOut => {
-            TransientCode::DatabasePoolWaitTimedOut
+            Some(TransientCode::DatabasePoolWaitTimedOut)
         }
         perennial_core::catalog::TransientCode::DatabaseConnectionLimitReached => {
-            TransientCode::DatabaseConnectionLimitReached
+            Some(TransientCode::DatabaseConnectionLimitReached)
         }
         perennial_core::catalog::TransientCode::DatabaseServerResourcesExhausted => {
-            TransientCode::DatabaseServerResourcesExhausted
+            Some(TransientCode::DatabaseServerResourcesExhausted)
         }
         perennial_core::catalog::TransientCode::DatabaseServerOutOfMemory => {
-            TransientCode::DatabaseServerOutOfMemory
+            Some(TransientCode::DatabaseServerOutOfMemory)
         }
         perennial_core::catalog::TransientCode::DatabaseTransactionConflict => {
-            TransientCode::DatabaseTransactionConflict
+            Some(TransientCode::DatabaseTransactionConflict)
         }
         perennial_core::catalog::TransientCode::DatabaseTransactionRolledBack => {
-            TransientCode::DatabaseTransactionRolledBack
+            Some(TransientCode::DatabaseTransactionRolledBack)
         }
         perennial_core::catalog::TransientCode::DatabaseLockWaitTimedOut => {
-            TransientCode::DatabaseLockWaitTimedOut
+            Some(TransientCode::DatabaseLockWaitTimedOut)
         }
         perennial_core::catalog::TransientCode::DatabaseStatementTimedOut => {
-            TransientCode::DatabaseStatementTimedOut
+            Some(TransientCode::DatabaseStatementTimedOut)
         }
         perennial_core::catalog::TransientCode::DatabaseServerUnavailable => {
-            TransientCode::DatabaseServerUnavailable
+            Some(TransientCode::DatabaseServerUnavailable)
         }
         perennial_core::catalog::TransientCode::DatabaseStatementCompletionUnknown => {
-            TransientCode::DatabaseStatementCompletionUnknown
+            Some(TransientCode::DatabaseStatementCompletionUnknown)
         }
-        perennial_core::catalog::TransientCode::IdRangeNotOpen => TransientCode::IdRangeNotOpen,
+        perennial_core::catalog::TransientCode::IdRangeNotOpen => {
+            Some(TransientCode::IdRangeNotOpen)
+        }
         perennial_core::catalog::TransientCode::KeyMovedDuringCall => {
-            TransientCode::KeyMovedDuringCall
+            Some(TransientCode::KeyMovedDuringCall)
         }
         perennial_core::catalog::TransientCode::AppDatabaseUnreachable => {
-            TransientCode::AppDatabaseUnreachable
+            Some(TransientCode::AppDatabaseUnreachable)
+        }
+        perennial_core::catalog::TransientCode::TestDatabaseInUse => {
+            Some(TransientCode::TestDatabaseInUse)
         }
         perennial_core::catalog::TransientCode::DatabaseServerInternalError => {
-            TransientCode::DatabaseServerInternalError
+            Some(TransientCode::DatabaseServerInternalError)
         }
         perennial_core::catalog::TransientCode::DatabaseConnectionException => {
-            TransientCode::DatabaseConnectionException
+            Some(TransientCode::DatabaseConnectionException)
         }
         perennial_core::catalog::TransientCode::DatabaseConnectionRejected => {
-            TransientCode::DatabaseConnectionRejected
+            Some(TransientCode::DatabaseConnectionRejected)
         }
         perennial_core::catalog::TransientCode::DatabaseConnectionClosed => {
-            TransientCode::DatabaseConnectionClosed
+            Some(TransientCode::DatabaseConnectionClosed)
         }
         perennial_core::catalog::TransientCode::DatabaseConnectionDiscarded => {
-            TransientCode::DatabaseConnectionDiscarded
+            Some(TransientCode::DatabaseConnectionDiscarded)
         }
         perennial_core::catalog::TransientCode::DatabaseProtocolViolation => {
-            TransientCode::DatabaseProtocolViolation
+            Some(TransientCode::DatabaseProtocolViolation)
         }
         perennial_core::catalog::TransientCode::DatabaseIdleInTransactionSessionTimeout => {
-            TransientCode::DatabaseIdleInTransactionSessionTimeout
+            Some(TransientCode::DatabaseIdleInTransactionSessionTimeout)
         }
         perennial_core::catalog::TransientCode::DatabaseTransactionResolutionUnknown => {
-            TransientCode::DatabaseTransactionResolutionUnknown
+            Some(TransientCode::DatabaseTransactionResolutionUnknown)
         }
         perennial_core::catalog::TransientCode::DatabaseDeadlockDetected => {
-            TransientCode::DatabaseDeadlockDetected
+            Some(TransientCode::DatabaseDeadlockDetected)
         }
         perennial_core::catalog::TransientCode::DatabaseTransactionIntegrityViolation => {
-            TransientCode::DatabaseTransactionIntegrityViolation
+            Some(TransientCode::DatabaseTransactionIntegrityViolation)
         }
         perennial_core::catalog::TransientCode::DatabaseServerAdminShutdown => {
-            TransientCode::DatabaseServerAdminShutdown
+            Some(TransientCode::DatabaseServerAdminShutdown)
         }
         perennial_core::catalog::TransientCode::DatabaseServerCrashShutdown => {
-            TransientCode::DatabaseServerCrashShutdown
+            Some(TransientCode::DatabaseServerCrashShutdown)
         }
         perennial_core::catalog::TransientCode::DatabaseObjectNotInPrerequisiteState => {
-            TransientCode::DatabaseObjectNotInPrerequisiteState
+            Some(TransientCode::DatabaseObjectNotInPrerequisiteState)
         }
         perennial_core::catalog::TransientCode::DatabaseObjectInUse => {
-            TransientCode::DatabaseObjectInUse
+            Some(TransientCode::DatabaseObjectInUse)
         }
         perennial_core::catalog::TransientCode::DatabaseStorageFailed => {
-            TransientCode::DatabaseStorageFailed
+            Some(TransientCode::DatabaseStorageFailed)
         }
+        perennial_core::catalog::TransientCode::ClientCallsInFlightLimitReached => None,
     }
 }
 
@@ -361,9 +373,6 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> perennial_core::catalog:
         DeployCode::ChildBootAttemptsExhausted => {
             perennial_core::catalog::DeployCode::ChildBootAttemptsExhausted
         }
-        DeployCode::ChildSlotDefectsRepeated => {
-            perennial_core::catalog::DeployCode::ChildSlotDefectsRepeated
-        }
         DeployCode::ChildBaselineOverLimit => {
             perennial_core::catalog::DeployCode::ChildBaselineOverLimit
         }
@@ -410,9 +419,6 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> perennial_core::catalog:
         DeployCode::DatabaseInstallationTableMissing => {
             perennial_core::catalog::DeployCode::DatabaseInstallationTableMissing
         }
-        DeployCode::WorkerStoppedDuringCheck => {
-            perennial_core::catalog::DeployCode::WorkerStoppedDuringCheck
-        }
         DeployCode::DatabaseServerVersionUnsupported => {
             perennial_core::catalog::DeployCode::DatabaseServerVersionUnsupported
         }
@@ -428,6 +434,9 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> perennial_core::catalog:
         }
         DeployCode::DatabaseAuthenticationFailedInClient => {
             perennial_core::catalog::DeployCode::DatabaseAuthenticationFailedInClient
+        }
+        DeployCode::DatabaseServerCertificateRefused => {
+            perennial_core::catalog::DeployCode::DatabaseServerCertificateRefused
         }
         DeployCode::DatabasePartitionMissing => {
             perennial_core::catalog::DeployCode::DatabasePartitionMissing
@@ -584,9 +593,6 @@ pub(crate) fn deploy_code_of_core(value: perennial_core::catalog::DeployCode) ->
         perennial_core::catalog::DeployCode::ChildBootAttemptsExhausted => {
             DeployCode::ChildBootAttemptsExhausted
         }
-        perennial_core::catalog::DeployCode::ChildSlotDefectsRepeated => {
-            DeployCode::ChildSlotDefectsRepeated
-        }
         perennial_core::catalog::DeployCode::ChildBaselineOverLimit => {
             DeployCode::ChildBaselineOverLimit
         }
@@ -633,9 +639,6 @@ pub(crate) fn deploy_code_of_core(value: perennial_core::catalog::DeployCode) ->
         perennial_core::catalog::DeployCode::DatabaseInstallationTableMissing => {
             DeployCode::DatabaseInstallationTableMissing
         }
-        perennial_core::catalog::DeployCode::WorkerStoppedDuringCheck => {
-            DeployCode::WorkerStoppedDuringCheck
-        }
         perennial_core::catalog::DeployCode::DatabaseServerVersionUnsupported => {
             DeployCode::DatabaseServerVersionUnsupported
         }
@@ -651,6 +654,9 @@ pub(crate) fn deploy_code_of_core(value: perennial_core::catalog::DeployCode) ->
         }
         perennial_core::catalog::DeployCode::DatabaseAuthenticationFailedInClient => {
             DeployCode::DatabaseAuthenticationFailedInClient
+        }
+        perennial_core::catalog::DeployCode::DatabaseServerCertificateRefused => {
+            DeployCode::DatabaseServerCertificateRefused
         }
         perennial_core::catalog::DeployCode::DatabasePartitionMissing => {
             DeployCode::DatabasePartitionMissing
@@ -713,9 +719,6 @@ pub(crate) fn invalid_call_code_to_core(
         }
         InvalidCallCode::TestDatabaseIsProduction => {
             perennial_core::catalog::InvalidCallCode::TestDatabaseIsProduction
-        }
-        InvalidCallCode::TestDatabaseInUse => {
-            perennial_core::catalog::InvalidCallCode::TestDatabaseInUse
         }
         InvalidCallCode::DurationOverMaximum => {
             perennial_core::catalog::InvalidCallCode::DurationOverMaximum
@@ -861,9 +864,6 @@ pub(crate) fn invalid_call_code_of_core(
         perennial_core::catalog::InvalidCallCode::TestDatabaseIsProduction => {
             InvalidCallCode::TestDatabaseIsProduction
         }
-        perennial_core::catalog::InvalidCallCode::TestDatabaseInUse => {
-            InvalidCallCode::TestDatabaseInUse
-        }
         perennial_core::catalog::InvalidCallCode::DurationOverMaximum => {
             InvalidCallCode::DurationOverMaximum
         }
@@ -993,6 +993,9 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> perennial_core::catal
         BuiltInCode::AttemptCrashedItsChildProcess => {
             perennial_core::catalog::BuiltInCode::AttemptCrashedItsChildProcess
         }
+        BuiltInCode::AttemptPassedChildMemoryLimit => {
+            perennial_core::catalog::BuiltInCode::AttemptPassedChildMemoryLimit
+        }
         BuiltInCode::AttemptLostWithSharedChildProcess => {
             perennial_core::catalog::BuiltInCode::AttemptLostWithSharedChildProcess
         }
@@ -1019,6 +1022,18 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> perennial_core::catal
         }
         BuiltInCode::AttemptLostSeatStartFailed => {
             perennial_core::catalog::BuiltInCode::AttemptLostSeatStartFailed
+        }
+        BuiltInCode::AttemptLostBeforeBodyStart => {
+            perennial_core::catalog::BuiltInCode::AttemptLostBeforeBodyStart
+        }
+        BuiltInCode::AttemptLostAsChildProcessEnded => {
+            perennial_core::catalog::BuiltInCode::AttemptLostAsChildProcessEnded
+        }
+        BuiltInCode::AttemptLostAfterBodyReturned => {
+            perennial_core::catalog::BuiltInCode::AttemptLostAfterBodyReturned
+        }
+        BuiltInCode::AttemptLostClientDefect => {
+            perennial_core::catalog::BuiltInCode::AttemptLostClientDefect
         }
         BuiltInCode::NeighbourBlockedLoop => {
             perennial_core::catalog::BuiltInCode::NeighbourBlockedLoop
@@ -1051,6 +1066,7 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> perennial_core::catal
         BuiltInCode::ResultRefusedByDatabase => {
             perennial_core::catalog::BuiltInCode::ResultRefusedByDatabase
         }
+        BuiltInCode::ResultEncodeRaised => perennial_core::catalog::BuiltInCode::ResultEncodeRaised,
         BuiltInCode::TaskCancelled => perennial_core::catalog::BuiltInCode::TaskCancelled,
         BuiltInCode::ValueTooLargeToRecord => {
             perennial_core::catalog::BuiltInCode::ValueTooLargeToRecord
@@ -1102,6 +1118,9 @@ pub(crate) fn built_in_code_of_core(value: perennial_core::catalog::BuiltInCode)
         perennial_core::catalog::BuiltInCode::AttemptCrashedItsChildProcess => {
             BuiltInCode::AttemptCrashedItsChildProcess
         }
+        perennial_core::catalog::BuiltInCode::AttemptPassedChildMemoryLimit => {
+            BuiltInCode::AttemptPassedChildMemoryLimit
+        }
         perennial_core::catalog::BuiltInCode::AttemptLostWithSharedChildProcess => {
             BuiltInCode::AttemptLostWithSharedChildProcess
         }
@@ -1128,6 +1147,18 @@ pub(crate) fn built_in_code_of_core(value: perennial_core::catalog::BuiltInCode)
         }
         perennial_core::catalog::BuiltInCode::AttemptLostSeatStartFailed => {
             BuiltInCode::AttemptLostSeatStartFailed
+        }
+        perennial_core::catalog::BuiltInCode::AttemptLostBeforeBodyStart => {
+            BuiltInCode::AttemptLostBeforeBodyStart
+        }
+        perennial_core::catalog::BuiltInCode::AttemptLostAsChildProcessEnded => {
+            BuiltInCode::AttemptLostAsChildProcessEnded
+        }
+        perennial_core::catalog::BuiltInCode::AttemptLostAfterBodyReturned => {
+            BuiltInCode::AttemptLostAfterBodyReturned
+        }
+        perennial_core::catalog::BuiltInCode::AttemptLostClientDefect => {
+            BuiltInCode::AttemptLostClientDefect
         }
         perennial_core::catalog::BuiltInCode::NeighbourBlockedLoop => {
             BuiltInCode::NeighbourBlockedLoop
@@ -1160,6 +1191,7 @@ pub(crate) fn built_in_code_of_core(value: perennial_core::catalog::BuiltInCode)
         perennial_core::catalog::BuiltInCode::ResultRefusedByDatabase => {
             BuiltInCode::ResultRefusedByDatabase
         }
+        perennial_core::catalog::BuiltInCode::ResultEncodeRaised => BuiltInCode::ResultEncodeRaised,
         perennial_core::catalog::BuiltInCode::TaskCancelled => BuiltInCode::TaskCancelled,
         perennial_core::catalog::BuiltInCode::ValueTooLargeToRecord => {
             BuiltInCode::ValueTooLargeToRecord
@@ -2961,6 +2993,9 @@ pub(crate) fn reason_code_to_core(
         ReasonCode::AppDatabaseUnreachable => {
             Some(perennial_core::refusal::RefusalCode::AppDatabaseUnreachable)
         }
+        ReasonCode::TestDatabaseInUse => {
+            Some(perennial_core::refusal::RefusalCode::TestDatabaseInUse)
+        }
         ReasonCode::DatabaseServerInternalError => {
             Some(perennial_core::refusal::RefusalCode::DatabaseServerInternalError)
         }
@@ -3167,9 +3202,6 @@ pub(crate) fn reason_code_to_core(
         ReasonCode::ChildBootAttemptsExhausted => {
             Some(perennial_core::refusal::RefusalCode::ChildBootAttemptsExhausted)
         }
-        ReasonCode::ChildSlotDefectsRepeated => {
-            Some(perennial_core::refusal::RefusalCode::ChildSlotDefectsRepeated)
-        }
         ReasonCode::ChildBaselineOverLimit => {
             Some(perennial_core::refusal::RefusalCode::ChildBaselineOverLimit)
         }
@@ -3218,9 +3250,6 @@ pub(crate) fn reason_code_to_core(
         ReasonCode::DatabaseInstallationTableMissing => {
             Some(perennial_core::refusal::RefusalCode::DatabaseInstallationTableMissing)
         }
-        ReasonCode::WorkerStoppedDuringCheck => {
-            Some(perennial_core::refusal::RefusalCode::WorkerStoppedDuringCheck)
-        }
         ReasonCode::DatabaseServerVersionUnsupported => {
             Some(perennial_core::refusal::RefusalCode::DatabaseServerVersionUnsupported)
         }
@@ -3236,6 +3265,9 @@ pub(crate) fn reason_code_to_core(
         }
         ReasonCode::DatabaseAuthenticationFailedInClient => {
             Some(perennial_core::refusal::RefusalCode::DatabaseAuthenticationFailedInClient)
+        }
+        ReasonCode::DatabaseServerCertificateRefused => {
+            Some(perennial_core::refusal::RefusalCode::DatabaseServerCertificateRefused)
         }
         ReasonCode::DatabasePartitionMissing => {
             Some(perennial_core::refusal::RefusalCode::DatabasePartitionMissing)
@@ -3287,9 +3319,6 @@ pub(crate) fn reason_code_to_core(
         }
         ReasonCode::TestDatabaseIsProduction => {
             Some(perennial_core::refusal::RefusalCode::TestDatabaseIsProduction)
-        }
-        ReasonCode::TestDatabaseInUse => {
-            Some(perennial_core::refusal::RefusalCode::TestDatabaseInUse)
         }
         ReasonCode::DurationOverMaximum => {
             Some(perennial_core::refusal::RefusalCode::DurationOverMaximum)
@@ -3393,6 +3422,7 @@ pub(crate) fn reason_code_to_core(
         ReasonCode::InlineStepStoppedByDatabaseFailure => None,
         ReasonCode::StepTransactionAborted => None,
         ReasonCode::AttemptCrashedItsChildProcess => None,
+        ReasonCode::AttemptPassedChildMemoryLimit => None,
         ReasonCode::AttemptLostWithSharedChildProcess => None,
         ReasonCode::AttemptLostWhenReusedChildProcessDied => None,
         ReasonCode::AttemptLostWithWorker => None,
@@ -3402,6 +3432,10 @@ pub(crate) fn reason_code_to_core(
         ReasonCode::AttemptLostSeatDefect => None,
         ReasonCode::AttemptLostSeatStartTimedOut => None,
         ReasonCode::AttemptLostSeatStartFailed => None,
+        ReasonCode::AttemptLostBeforeBodyStart => None,
+        ReasonCode::AttemptLostAsChildProcessEnded => None,
+        ReasonCode::AttemptLostAfterBodyReturned => None,
+        ReasonCode::AttemptLostClientDefect => None,
         ReasonCode::NeighbourBlockedLoop => None,
         ReasonCode::NeighbourStuck => None,
         ReasonCode::TaskBlockedEventLoop => None,
@@ -3414,6 +3448,7 @@ pub(crate) fn reason_code_to_core(
         ReasonCode::WorkerResolutionError => None,
         ReasonCode::ResultRefusedByValueCodec => None,
         ReasonCode::ResultRefusedByDatabase => None,
+        ReasonCode::ResultEncodeRaised => None,
         ReasonCode::TaskCancelled => None,
         ReasonCode::ValueTooLargeToRecord => None,
         ReasonCode::ValueTooLargeToPublish => None,
@@ -3438,6 +3473,12 @@ pub(crate) fn reason_code_to_core(
         ReasonCode::WorkflowRunDeadlinePassedWhileQueuePaused => None,
         ReasonCode::TransactionAlreadyAborted => {
             Some(perennial_core::refusal::RefusalCode::TransactionAlreadyAborted)
+        }
+        ReasonCode::SqlstateNotClassified => {
+            Some(perennial_core::refusal::RefusalCode::SqlstateNotClassified)
+        }
+        ReasonCode::CallerDriverFailed => {
+            Some(perennial_core::refusal::RefusalCode::CallerDriverFailed)
         }
     }
 }
@@ -3491,6 +3532,9 @@ pub(crate) fn reason_code_of_core(
         perennial_core::refusal::RefusalCode::AppDatabaseUnreachable => {
             Some(ReasonCode::AppDatabaseUnreachable)
         }
+        perennial_core::refusal::RefusalCode::TestDatabaseInUse => {
+            Some(ReasonCode::TestDatabaseInUse)
+        }
         perennial_core::refusal::RefusalCode::DatabaseServerInternalError => {
             Some(ReasonCode::DatabaseServerInternalError)
         }
@@ -3536,6 +3580,7 @@ pub(crate) fn reason_code_of_core(
         perennial_core::refusal::RefusalCode::DatabaseStorageFailed => {
             Some(ReasonCode::DatabaseStorageFailed)
         }
+        perennial_core::refusal::RefusalCode::ClientCallsInFlightLimitReached => None,
         perennial_core::refusal::RefusalCode::DatabaseServerDiskFull => {
             Some(ReasonCode::DatabaseServerDiskFull)
         }
@@ -3697,9 +3742,6 @@ pub(crate) fn reason_code_of_core(
         perennial_core::refusal::RefusalCode::ChildBootAttemptsExhausted => {
             Some(ReasonCode::ChildBootAttemptsExhausted)
         }
-        perennial_core::refusal::RefusalCode::ChildSlotDefectsRepeated => {
-            Some(ReasonCode::ChildSlotDefectsRepeated)
-        }
         perennial_core::refusal::RefusalCode::ChildBaselineOverLimit => {
             Some(ReasonCode::ChildBaselineOverLimit)
         }
@@ -3748,9 +3790,6 @@ pub(crate) fn reason_code_of_core(
         perennial_core::refusal::RefusalCode::DatabaseInstallationTableMissing => {
             Some(ReasonCode::DatabaseInstallationTableMissing)
         }
-        perennial_core::refusal::RefusalCode::WorkerStoppedDuringCheck => {
-            Some(ReasonCode::WorkerStoppedDuringCheck)
-        }
         perennial_core::refusal::RefusalCode::DatabaseServerVersionUnsupported => {
             Some(ReasonCode::DatabaseServerVersionUnsupported)
         }
@@ -3766,6 +3805,9 @@ pub(crate) fn reason_code_of_core(
         }
         perennial_core::refusal::RefusalCode::DatabaseAuthenticationFailedInClient => {
             Some(ReasonCode::DatabaseAuthenticationFailedInClient)
+        }
+        perennial_core::refusal::RefusalCode::DatabaseServerCertificateRefused => {
+            Some(ReasonCode::DatabaseServerCertificateRefused)
         }
         perennial_core::refusal::RefusalCode::DatabasePartitionMissing => {
             Some(ReasonCode::DatabasePartitionMissing)
@@ -3817,9 +3859,6 @@ pub(crate) fn reason_code_of_core(
         }
         perennial_core::refusal::RefusalCode::TestDatabaseIsProduction => {
             Some(ReasonCode::TestDatabaseIsProduction)
-        }
-        perennial_core::refusal::RefusalCode::TestDatabaseInUse => {
-            Some(ReasonCode::TestDatabaseInUse)
         }
         perennial_core::refusal::RefusalCode::FeedStartPositionOutOfRange => {
             Some(ReasonCode::FeedStartPositionOutOfRange)
@@ -4042,6 +4081,12 @@ pub(crate) fn reason_code_of_core(
         }
         perennial_core::refusal::RefusalCode::TransactionAlreadyAborted => {
             Some(ReasonCode::TransactionAlreadyAborted)
+        }
+        perennial_core::refusal::RefusalCode::SqlstateNotClassified => {
+            Some(ReasonCode::SqlstateNotClassified)
+        }
+        perennial_core::refusal::RefusalCode::CallerDriverFailed => {
+            Some(ReasonCode::CallerDriverFailed)
         }
         perennial_core::refusal::RefusalCode::CommandIdReused => None,
     }

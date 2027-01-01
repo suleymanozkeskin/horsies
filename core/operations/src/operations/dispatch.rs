@@ -486,6 +486,7 @@ pub async fn dispatch<O: CoreOperation>(
     let answered = dispatch_once(on, &mut call, mode, faults)
         .await
         .map(|()| call.into_answer());
+    faults.end_of_call(O::CALL);
     #[cfg(any(test, feature = "test-support"))]
     crate::operations_test_support::code_sets::refusal_of_type_must_be_in_the_model::<O, _>(
         &answered,

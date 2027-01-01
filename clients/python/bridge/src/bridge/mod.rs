@@ -22,7 +22,7 @@
 //! and an async form whose cancel asks the run to stop.
 //!
 //! For the other direction, the core calling Python, core threads attach with
-//! `Python::try_attach`. No Rust lock is held across an attach, across Python
+//! `thread_state::attach`. No Rust lock is held across an attach, across Python
 //! code, or across the drop of a `Py`.
 
 pub mod blocking;
@@ -119,7 +119,7 @@ where
                 let defect = panic_to_defect(payload, CoreComponent::Dispatch);
                 core.log().push_bridge_record(
                     RecordLevel::Error,
-                    format!("defect in core operation {subject}: {defect}"),
+                    format_args!("defect in core operation {subject}: {defect}"),
                 );
                 Guarded::Panicked { defect }
             }

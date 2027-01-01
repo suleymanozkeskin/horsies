@@ -125,6 +125,31 @@ async fn a_body_that_holds_the_thread_on_which_its_wait_ended_meets_its_timeout(
     assert!(passed_after < TIMEOUT * 8, "{passed_after:?}");
 }
 
+/// The wait ends while the limit, which is due, waits for the record of the waits. The end is
+/// later than the look of the limit began, and the body still has at most its timeout left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_wait_that_ends_during_a_look_leaves_at_most_the_timeout() {
+    const TIMEOUT: Duration = Duration::from_millis(20);
+    let signal = RunCancelSignal::new();
+    let mut limit = BodyTimeLimit::new(signal.clone(), TIMEOUT, Instant::now());
+    let wait = signal.waits_for_its_host();
+    tokio::time::sleep(TIMEOUT * 2).await;
+    let look = {
+        let mut waits = signal.host_waits().waits.lock().expect("the record");
+        let look = tokio::spawn(async move { limit.next().await });
+        // Long enough for the look to reach the record that this test holds.
+        std::thread::sleep(TIMEOUT * 10);
+        waits.end(Instant::now());
+        look
+    };
+    // The record of this wait ended above, so its drop must not end it again.
+    std::mem::forget(wait);
+    let LimitStep::Moves { left } = look.await.expect("the look") else {
+        panic!("the body did not have its timeout yet")
+    };
+    assert!(left <= TIMEOUT, "{left:?}");
+}
+
 #[tokio::test(start_paused = true)]
 async fn two_waits_at_the_same_time_count_once() {
     let signal = RunCancelSignal::new();

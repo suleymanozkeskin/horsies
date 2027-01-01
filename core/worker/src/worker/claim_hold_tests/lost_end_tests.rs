@@ -6,9 +6,9 @@
 use chrono::{DateTime, Utc};
 
 use super::*;
-use crate::worker::from_manifest::write_own_stop_past_lost_ends;
+use crate::worker::from_manifest::{write_own_stop_past_lost_ends, ReleasesAtTheStop};
 use crate::worker::own_stop::OwnStopWrite;
-use crate::worker::worker::lost_ends::{LostEndRule, LostEndWatch};
+use crate::worker::worker::lost_ends::{LookCause, LostEndRule, LostEndWatch};
 use perennial_core_model::core::lifecycle::AttemptFence;
 use perennial_core_store::broker::terminalization::{
     end_task_run_batch, EndTaskRunItem, EndTaskRunItemOutcome, LostWorkCause,
@@ -57,7 +57,7 @@ fn lose_the_ends(turn: WorkerClaimTurn) {
 
 async fn look(coordinator: &WorkerCoordinator, watch: &mut LostEndWatch, now: Instant) -> u64 {
     coordinator
-        .look_for_lost_ends(watch, now)
+        .look_for_lost_ends(watch, now, LookCause::Due)
         .await
         .expect("the look runs")
 }
@@ -187,7 +187,9 @@ async fn a_failed_look_keeps_its_candidates_and_comes_again_soon() {
     )
     .await;
     let failed_at = first + CONFIRM_AFTER;
-    let failed = coordinator.look_for_lost_ends(&mut watch, failed_at).await;
+    let failed = coordinator
+        .look_for_lost_ends(&mut watch, failed_at, LookCause::Due)
+        .await;
     assert!(failed.is_err(), "the read has no table: {failed:?}");
     assert_eq!(watch.next_look_at(), failed_at + CONFIRM_AFTER);
     rename_the_queue(
@@ -218,7 +220,9 @@ async fn the_stop_ends_a_lost_end_and_then_writes_itself() {
     let first = coordinator.write_own_stop().await;
     assert!(matches!(first, OwnStopWrite::NotMatched), "{first:?}");
 
-    let stopped = write_own_stop_past_lost_ends(&coordinator, rule(&fx).await).await;
+    let stopped =
+        write_own_stop_past_lost_ends(&coordinator, rule(&fx).await, ReleasesAtTheStop::MayTry)
+            .await;
     assert!(
         matches!(stopped, OwnStopWrite::Written { .. }),
         "{stopped:?}"
@@ -230,7 +234,9 @@ async fn the_stop_ends_a_lost_end_and_then_writes_itself() {
 async fn the_stop_leaves_an_attempt_that_the_worker_lost_sight_of_to_the_reaper() {
     let (fx, coordinator, run, turn) = one_begun().await;
     drop(turn);
-    let stopped = write_own_stop_past_lost_ends(&coordinator, rule(&fx).await).await;
+    let stopped =
+        write_own_stop_past_lost_ends(&coordinator, rule(&fx).await, ReleasesAtTheStop::MayTry)
+            .await;
     assert!(matches!(stopped, OwnStopWrite::NotMatched), "{stopped:?}");
     assert_eq!(end_of(&fx, run).await, None);
 }

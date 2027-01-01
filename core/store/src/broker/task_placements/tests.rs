@@ -12,13 +12,15 @@ use super::{
 };
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, send_attempts_alone, BeginAttemptItem,
-    ClaimAttemptsRequest, ClaimRouteInput, ClaimToSendAlone, ClaimedAttempt, ClaimedPlacement,
-    ReleaseAttemptOutcome, SendAloneOutcome, SentAlone, SkippedTaskNameIds,
+    BeginAttemptOutcome, ClaimAttemptsRequest, ClaimRouteInput, ClaimToSendAlone, ClaimedAttempt,
+    ClaimedPlacement, ReleaseAttemptOutcome, SendAloneOutcome, SentAlone, SkippedTaskNameIds,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
+use crate::broker::pools::{core_pool_for_test_url, transaction_mode_core_pool_for_test_url};
 use crate::broker::registries::register_worker;
 use crate::broker::terminalization::{end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem};
+use crate::feed::packed::decode_group;
 use crate::history::enqueue::TaskSendItem;
 use crate::test_support::isolation::{until_a_session_waits_for_a_lock, until_sessions_wait};
 use crate::test_support::registries::registration_of;
@@ -32,6 +34,7 @@ use perennial_core_model::catalog::{AttemptEndedBy, SeatEndCode};
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::declarations::{QueueDeclaration, SuspectedTasks};
 use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::events::feed_codes::FeedEventKind;
 
 const LOG: StatementLog = StatementLog::Off;
 const TASK: &str = "plain_task";
@@ -43,11 +46,22 @@ struct Shared {
     alone: ClaimRouteInput,
 }
 
+/// The id of the server process of `client`.
+async fn pid_of(client: &tokio_postgres::Client) -> i32 {
+    client
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .expect("the process of the session")
+        .get(0)
+}
+
 /// How an attempt of a test ends.
 #[derive(Clone, Copy)]
 enum End {
     Body,
     CrashAlone,
+    /// Alone in a fresh child process that passed its memory limit (exit 81).
+    MemoryLimitAlone,
     TimeLimit,
     /// The recovery of another worker writes the end.
     WorkerLost,
@@ -89,6 +103,15 @@ impl End {
                     1,
                     SeatEndCode::CrashedAloneInFreshChildProcess,
                     "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
+                )
+            },
+            Self::MemoryLimitAlone => EndFacts {
+                exit_kind: Some(3),
+                exit_value: Some(81),
+                ..failed(
+                    1,
+                    SeatEndCode::MemoryLimitAloneInFreshChildProcess,
+                    "ATTEMPT_PASSED_CHILD_MEMORY_LIMIT",
                 )
             },
             Self::TimeLimit => failed(1, SeatEndCode::TimeLimitAloneInOwnCode, "TASK_TIMEOUT"),
@@ -215,10 +238,74 @@ impl Shared {
             == 1
     }
 
+    /// Whether no other session holds the entry of `claimed`.
+    async fn is_entry_free(&self, claimed: &ClaimedAttempt) -> bool {
+        sql::query_scalar::<i64>(
+            "SELECT count(*) FROM ( \
+                 SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 \
+                 FOR UPDATE SKIP LOCKED) free",
+        )
+        .bind(claimed.task_run_id)
+        .fetch_one(&self.fx.pool)
+        .await
+        .expect("a probe of the entry")
+            == 1
+    }
+
+    /// Writes the entry of `moved` again until its row stands behind the one of `other` in the
+    /// table. Each write puts the new row at another free place of the page.
+    async fn move_behind(&self, moved: &ClaimedAttempt, other: &ClaimedAttempt) {
+        for _write in 0..16 {
+            let is_behind: bool = sql::query_scalar(
+                "SELECT (SELECT ctid FROM perennial.perennial_attempt_queue WHERE task_run_id = $1) \
+                      > (SELECT ctid FROM perennial.perennial_attempt_queue WHERE task_run_id = $2)",
+            )
+            .bind(moved.task_run_id)
+            .bind(other.task_run_id)
+            .fetch_one(&self.fx.pool)
+            .await
+            .expect("the places of the two rows");
+            if is_behind {
+                return;
+            }
+            self.execute(&format!(
+                "UPDATE perennial.perennial_attempt_queue SET claims = claims \
+                 WHERE task_run_id = '{}'",
+                moved.task_run_id
+            ))
+            .await;
+        }
+        panic!("the row did not move behind the other one");
+    }
+
     /// Waits until a session of this database waits for a lock.
     async fn until_one_waits(&self) {
         let observer = crate::test_support::connect(self.fx.pool.url()).await;
         until_a_session_waits_for_a_lock(&observer).await;
+    }
+
+    /// Waits until a client of this database waits for a lock of the session `pid`.
+    async fn until_one_waits_for(&self, pid: i32) {
+        let started = tokio::time::Instant::now();
+        loop {
+            let is_waited_for: bool = sql::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                     WHERE datname = current_database() AND backend_type = 'client backend' \
+                       AND wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(pid)
+            .fetch_one(&self.fx.pool)
+            .await
+            .expect("read the sessions that wait");
+            if is_waited_for {
+                return;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "no session waited for the session {pid} within 30 s"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     /// Waits until `count` sessions of this database wait for a lock.
@@ -396,6 +483,50 @@ async fn a_crash_alone_proves_the_task_and_its_next_attempts_run_alone() {
     }
     let counted = shared.one_attempt_alone().await;
     assert_eq!(counted.sent_alone, SentAlone::Counted);
+}
+
+/// A test alone whose child process passed its memory limit proves the task, as a crash does,
+/// and names its own cause (found_by 4). Before, the end was a crash, and the cause was
+/// `CRASHED_ALONE`.
+#[tokio::test]
+async fn a_memory_limit_alone_proves_the_task_with_its_own_cause() {
+    let shared = Shared::new().await;
+    shared.incident().await;
+    let alone = shared.one_attempt_alone().await;
+    shared.end(&alone, End::MemoryLimitAlone).await;
+    match shared.placement().await {
+        TaskPlacement::RunsAlone {
+            cause: AloneCause::Found {
+                by, task_run_id, ..
+            },
+            ..
+        } => {
+            assert_eq!(by, FoundBy::PassedMemoryLimitAlone);
+            assert_eq!(task_run_id, alone.task_run_id);
+        }
+        other @ (TaskPlacement::SharesProcess
+        | TaskPlacement::OnTest { .. }
+        | TaskPlacement::RunsAlone {
+            cause: AloneCause::SetByOperator { .. },
+            ..
+        }) => panic!("the task runs alone: {other:?}"),
+    }
+    let groups: Vec<(Vec<u8>, i16)> =
+        sql::query_as("SELECT events, event_count FROM perennial.perennial_feed_pending")
+            .fetch_all(&shared.fx.pool)
+            .await
+            .expect("the pending feed groups");
+    let placements: Vec<(i16, i16, Option<Uuid>)> = groups
+        .iter()
+        .flat_map(|(events, count)| decode_group(events, *count).expect("a group decodes"))
+        .filter(|event| event.kind == FeedEventKind::TaskPlacementChanged)
+        .map(|event| (event.code, event.detail, event.subject))
+        .collect();
+    assert_eq!(
+        placements,
+        [(3, 7, Some(alone.task_run_id))],
+        "the feed names the memory limit with its own cause, 7"
+    );
 }
 
 /// The worker of a test dies. Its recovery ends the run through the same statement as every
@@ -931,6 +1062,22 @@ async fn several_end_batches_lock_the_task_names_in_the_order_of_their_ids() {
     assert_eq!(open, 0);
 }
 
+/// The item of a begin batch for `attempt`, a run of a caller with no limit. Pure.
+fn begin_item(attempt: &ClaimedAttempt) -> BeginAttemptItem {
+    BeginAttemptItem {
+        task_run_id: attempt.task_run_id,
+        claim_generation: attempt.claim_generation,
+        retention_class_id: attempt.retention_class_id,
+        origin: 1,
+        attempt: 1,
+        deadline: None,
+        deadline_scope: None,
+        workflow_run_id: None,
+        run_limit_id: None,
+        limit_key_digest: None,
+    }
+}
+
 /// A begin batch settles each attempt whose deadline passed with a statement of its own. It
 /// takes the rows of their task names before the first one, in one order.
 #[tokio::test]
@@ -945,21 +1092,7 @@ async fn the_ends_of_a_begin_batch_lock_the_task_names_in_the_order_of_their_ids
              SET deadline = perennial.perennial_now() - interval '1 minute'",
         )
         .await;
-    let items: Vec<BeginAttemptItem> = claimed
-        .iter()
-        .map(|attempt| BeginAttemptItem {
-            task_run_id: attempt.task_run_id,
-            claim_generation: attempt.claim_generation,
-            retention_class_id: attempt.retention_class_id,
-            origin: 1,
-            attempt: 1,
-            deadline: None,
-            deadline_scope: None,
-            workflow_run_id: None,
-            run_limit_id: None,
-            limit_key_digest: None,
-        })
-        .collect();
+    let items: Vec<BeginAttemptItem> = claimed.iter().map(begin_item).collect();
     let worker_id = shared.fx.ids.worker_id;
     let drain = NoticeDrain::LeaveInOutbox;
     let begun = waits_for_the_lower_name_first(
@@ -975,6 +1108,193 @@ async fn the_ends_of_a_begin_batch_lock_the_task_names_in_the_order_of_their_ids
         .await
         .expect("the entries");
     assert_eq!(left, 0, "both ended");
+}
+
+/// A begin batch settles two attempts, and only the first one was sent alone. Its update has
+/// committed, and another writer takes the entry of the second attempt before the transaction
+/// that settles them. That transaction waits for the entry before it holds the task name: a
+/// writer that has the entry can lock the name next.
+#[tokio::test]
+async fn a_begin_batch_locks_its_entries_before_the_task_name_of_one_attempt() {
+    let shared = Shared::new().await;
+    shared.send(2).await;
+    let mut claimed = shared.claim(shared.route, 2).await;
+    claimed.sort_by_key(|attempt| attempt.task_run_id);
+    let [alone, plain] = claimed.as_slice() else {
+        panic!("two claims, not {}", claimed.len())
+    };
+    shared
+        .execute(&format!(
+            "UPDATE perennial.perennial_attempt_queue \
+             SET deadline = perennial.perennial_now() - interval '1 minute', \
+                 sent_alone = CASE WHEN task_run_id = '{}' THEN 1::smallint END",
+            alone.task_run_id
+        ))
+        .await;
+    shared
+        .execute(
+            "UPDATE perennial.perennial_task_names \
+             SET placement = 2, incident_streak = 1, tests_open = 1, \
+                 placed_at = perennial.perennial_now() \
+             WHERE name = 'plain_task'",
+        )
+        .await;
+    // A pool that has read no retention class yet: the transaction that settles the attempts
+    // reads them first, so it stops at the gate before it reads or locks an entry.
+    let pool = core_pool_for_test_url(shared.fx.pool.url());
+    let mut gate = crate::test_support::connect(shared.fx.pool.url()).await;
+    let gate_pid = pid_of(&gate).await;
+    let gate = gate.transaction().await.expect("a transaction");
+    gate.batch_execute("LOCK TABLE perennial.perennial_retention_classes IN ACCESS EXCLUSIVE MODE")
+        .await
+        .expect("the gate");
+    let mut holder = crate::test_support::connect(shared.fx.pool.url()).await;
+    let holder_pid = pid_of(&holder).await;
+    let holder = holder.transaction().await.expect("a transaction");
+    let items = [begin_item(alone), begin_item(plain)];
+    let worker_id = shared.fx.ids.worker_id;
+    let drain = NoticeDrain::LeaveInOutbox;
+    let (begun, ()) = tokio::join!(
+        begin_attempt_batch(&pool, LOG, worker_id, &items, drain),
+        async {
+            shared.until_one_waits_for(gate_pid).await;
+            let _taken_after_the_update = holder
+                .execute(
+                    "SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 \
+                     FOR UPDATE NOWAIT",
+                    &[&plain.task_run_id],
+                )
+                .await
+                .expect("the update of the begin has committed, so its entries are free");
+            gate.commit().await.expect("the release of the gate");
+            shared.until_one_waits_for(holder_pid).await;
+            let is_free = shared.is_free(TASK).await;
+            holder.commit().await.expect("the release of the entry");
+            assert!(
+                is_free,
+                "the begin holds the task name and waits for an entry"
+            );
+        }
+    );
+    assert_eq!(begun.expect("the begin").outcomes.len(), 2);
+}
+
+/// A begin in one transaction begins the attempt with the higher id and settles the one with
+/// the lower id. Another writer holds the lower entry. The begin waits for it before it holds
+/// the higher one: the renewal of the leases locks both in the order of their ids.
+#[tokio::test]
+async fn a_begin_in_one_transaction_locks_its_entries_in_the_order_of_their_ids() {
+    let shared = Shared::new().await;
+    shared.send(2).await;
+    let mut claimed = shared.claim(shared.route, 2).await;
+    claimed.sort_by_key(|attempt| attempt.task_run_id);
+    let [passed, begins] = claimed.as_slice() else {
+        panic!("two claims, not {}", claimed.len())
+    };
+    shared
+        .execute(&format!(
+            "UPDATE perennial.perennial_attempt_queue \
+             SET deadline = perennial.perennial_now() - interval '1 minute' \
+             WHERE task_run_id = '{}'",
+            passed.task_run_id
+        ))
+        .await;
+    let mut holder = crate::test_support::connect(shared.fx.pool.url()).await;
+    let holder = holder.transaction().await.expect("a transaction");
+    let _held = holder
+        .execute(
+            "SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
+            &[&passed.task_run_id],
+        )
+        .await
+        .expect("the entry");
+    // A limited item with a deadline makes the begin one transaction.
+    let limited = BeginAttemptItem {
+        deadline: Some(chrono::Utc::now()),
+        run_limit_id: Some(1),
+        limit_key_digest: Some(Uuid::nil()),
+        ..begin_item(passed)
+    };
+    let items = [limited, begin_item(begins)];
+    let worker_id = shared.fx.ids.worker_id;
+    let drain = NoticeDrain::LeaveInOutbox;
+    let (begun, ()) = tokio::join!(
+        begin_attempt_batch(&shared.fx.core, LOG, worker_id, &items, drain),
+        async {
+            shared.until_one_waits().await;
+            let is_free = shared.is_entry_free(begins).await;
+            holder.commit().await.expect("the release of the entry");
+            assert!(is_free, "the begin holds the higher entry");
+        }
+    );
+    let begun = begun.expect("the begin").outcomes;
+    assert!(
+        matches!(
+            begun.get(&begins.task_run_id),
+            Some(BeginAttemptOutcome::Begun { .. })
+        ),
+        "{begun:?}"
+    );
+    assert!(
+        matches!(
+            begun.get(&passed.task_run_id),
+            Some(BeginAttemptOutcome::DeadlinePassed { .. })
+        ),
+        "{begun:?}"
+    );
+}
+
+/// As the test above, for the begin in autocommit on a session with no planner settings of the
+/// core, as behind PgBouncer. The table has the higher entry first, and the server reads it as
+/// a whole: an update alone would lock in the order of the table.
+#[tokio::test]
+async fn a_begin_behind_a_pooler_locks_its_entries_in_the_order_of_their_ids() {
+    let shared = Shared::new().await;
+    shared.send(2).await;
+    let mut claimed = shared.claim(shared.route, 2).await;
+    claimed.sort_by_key(|attempt| attempt.task_run_id);
+    let [low, high] = claimed.as_slice() else {
+        panic!("two claims, not {}", claimed.len())
+    };
+    shared.move_behind(low, high).await;
+    shared
+        .execute(
+            "DO $$ BEGIN \
+                 EXECUTE format('ALTER DATABASE %I SET enable_indexscan = off', current_database()); \
+                 EXECUTE format('ALTER DATABASE %I SET enable_bitmapscan = off', current_database()); \
+             END $$",
+        )
+        .await;
+    let pooled = transaction_mode_core_pool_for_test_url(shared.fx.pool.url(), 2);
+    let mut holder = crate::test_support::connect(shared.fx.pool.url()).await;
+    let holder = holder.transaction().await.expect("a transaction");
+    let _held = holder
+        .execute(
+            "SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
+            &[&low.task_run_id],
+        )
+        .await
+        .expect("the entry");
+    let items = [begin_item(high), begin_item(low)];
+    let worker_id = shared.fx.ids.worker_id;
+    let drain = NoticeDrain::LeaveInOutbox;
+    let (begun, ()) = tokio::join!(
+        begin_attempt_batch(&pooled, LOG, worker_id, &items, drain),
+        async {
+            shared.until_one_waits().await;
+            let is_free = shared.is_entry_free(high).await;
+            holder.commit().await.expect("the release of the entry");
+            assert!(is_free, "the begin holds the higher entry");
+        }
+    );
+    let begun = begun.expect("the begin").outcomes;
+    assert_eq!(begun.len(), 2);
+    assert!(
+        begun
+            .values()
+            .all(|outcome| matches!(outcome, BeginAttemptOutcome::Begun { .. })),
+        "{begun:?}"
+    );
 }
 
 /// A deploy adds a cap to a queue while an attempt of it that was sent alone ends. The end

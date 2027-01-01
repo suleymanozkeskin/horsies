@@ -664,6 +664,7 @@ fn not_written_end(code: SeatEndCode) -> NotWrittenEnd {
         ),
         SeatEndCode::WorkerShutdownDrainBound
         | SeatEndCode::CrashedAloneInFreshChildProcess
+        | SeatEndCode::MemoryLimitAloneInFreshChildProcess
         | SeatEndCode::TimeLimitAloneInOwnCode
         | SeatEndCode::WorkerLost
         | SeatEndCode::NotHeldByWorker

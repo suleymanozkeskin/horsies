@@ -17,7 +17,6 @@ use perennial_core_model::wire::forms::broker_ops_list_runs_filter::{
 };
 use perennial_core_model::wire::forms::feed_ops_kit::raise_unwritable;
 use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader};
-use perennial_core_model::wire::scalars::Text;
 use perennial_core_model::wire::shape::{WireShape, WireType};
 use perennial_core_model::wire::write::{WireOut, WriteWire};
 use serde_json::Value;
@@ -236,8 +235,7 @@ impl ReadWire for RunListCursor {
     /// The text form of a page cursor. Errors: the code of the cursor
     /// refusal (`CURSOR_OF_ANOTHER_LIST`, a malformed text form).
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let text = Text::<TEXT_FORM_MAX_PAGE_CURSOR>::read(from)?;
-        RunListCursor::parse(&text.0)
+        RunListCursor::parse(from.text()?)
             .map_err(|error| from.refuse(error.invalid_call_code(), error.to_string()))
     }
 }

@@ -30,7 +30,7 @@ from ._codes import (
     ReadPagesInvalid, ReadPagesTransient, PublishedReadDeploy, PublishedReadInvalid, PublishedReadTransient,
     StateReadDeploy, StateReadInvalid, StateReadTransient, DurableStepReadDeploy, GraphStepReadDeploy,
     DurableStepReadInvalid, GraphStepReadInvalid, DurableStepReadTransient, GraphStepReadTransient, InputReadDeploy,
-    InputReadInvalid, InputReadTransient, RecordedCommandInvalid, RecordedVersionMoveInvalid,
+    InputReadInvalid, InputReadTransient, RecordedCommandInvalid, RecordedVersionMoveDeploy, RecordedVersionMoveInvalid,
     RecordedPublishedReadInvalid, RecordedReadInvalid, RecordedRequestEndInvalid, RecordedSendInvalid,
     RecordedKeyedSendInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid, RepeatTaskRerunDeploy,
     RepeatWorkflowRerunDeploy, RepeatBatchSendDeploy, RepeatBatchSendInvalid, RepeatSendDeploy, RepeatSendInvalid,
@@ -1511,7 +1511,7 @@ type RecordedRequestEndOutcome = (
 type RecordedVersionMoveOutcome = (
     VersionMoveRecorded | NotApplied[CommandNotAllowedInState] | NotApplied[VersionMoveChangesRunLimit]
     | NotApplied[VersionMoveDropsBufferedSignal] | NotApplied[CommandOnOwnRun] | _CommandTarget
-    | NotApplied[InvalidCall[RecordedVersionMoveInvalid]]
+    | NotApplied[InvalidCall[RecordedVersionMoveInvalid]] | NotApplied[DeployError[RecordedVersionMoveDeploy]]
 )
 
 # Schedules, queues, limits, the feed, operations

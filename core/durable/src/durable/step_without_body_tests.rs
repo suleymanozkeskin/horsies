@@ -75,7 +75,7 @@ enum FirstAttempt {
 struct Registered(FirstAttempt);
 
 impl AsyncTaskFn for Registered {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         let end = match self.0 {
             FirstAttempt::Succeeds => {
                 RawTaskResult::Ok(ResultBlocks::from_vec(STEP_OUTPUT.to_vec()))

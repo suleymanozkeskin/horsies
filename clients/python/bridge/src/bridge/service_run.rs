@@ -145,7 +145,7 @@ where
         Some(interrupt) => {
             core.log().push_bridge_record(
                 RecordLevel::Debug,
-                format!(
+                format_args!(
                     "the run {subject} ended after a signal handler raised; its outcome was \
                      discarded"
                 ),

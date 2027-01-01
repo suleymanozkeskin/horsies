@@ -1,7 +1,7 @@
 ---
 title: Guarantees
 section: shared
-summary: The guarantees of Perennial 0.9.1 that a test proves, each with its precondition and the named test that proves it, and the intended behaviour that no test run proves yet.
+summary: The guarantees of Perennial 0.10.0 that a test proves, each with its precondition and the named test that proves it, and the intended behaviour that no test run proves yet.
 related: [fencing-token, task-lifecycle, ../workers/heartbeats-recovery, ../operations/deployment-topology, ../operations/send-in-your-transaction, ../quick-start/first-durable-function, ../configuration/remote-postgres, ../benchmarks]
 tags: [guarantees, proof, tests, durable functions, replay, signals, caller transaction, outbox, fault harness, preconditions]
 ---
@@ -549,7 +549,7 @@ A step of that clock has these effects. A failover to a host with another time i
 | The clock steps | What happens |
 | --------------- | ------------ |
 | Forward | The keep window of a key ends early, so the same keyed call can make a second run. A deadline ends its run early. A schedule fires early, and so does a timer of a workflow. The lease of a claimed run that has not begun expires, and the run goes back to the queue. Retention deletes no record early when the step is longer than one hour: it does not count that time, and the records live longer by it. A shorter step counts as time |
-| Back | Retention deletes nothing early. A deadline and a schedule come later. `app.repeat` can answer that the first call did not commit while that call is still on its way and commits later. A new send after that answer makes a second run |
+| Back | Retention deletes nothing early, with one exception: a clock that goes back and ahead again between two passes of the workers is not seen, so the record of a run that ends in that time can go early. See [How Records Are Dropped](/perennial/configuration/retention-config/#how-records-are-dropped). A deadline and a schedule come later. `app.repeat` can answer that the first call did not commit while that call is still on its way and commits later. A new send after that answer makes a second run |
 
 Let the time service of the server change the clock slowly and not in steps, and keep the clocks of the primary and of its standbys equal. The recovery of a dead worker reads no clock of the database: the workers measure it on their own monotonic clocks.
 
@@ -598,7 +598,7 @@ A verdict of a fault row is a proof only for the code and the settings that the 
 - **A repeated effect after a lost attempt.** A body that ran when its worker was lost can run again, on another worker, when its retry policy retries a lost attempt. A write of the body to another system happens again. Use the [fencing token and the operation key](/perennial/concepts/fencing-token/). Proof: `attempt-lost-with-worker`.
 - **A side effect outside a recorded call.** A durable function runs again from its first line on each turn. A helper that has a side effect and does not go through a recorded call repeats on each replay. Put the effect in a step. No test runs this case.
 - **A step that an outside system saw.** A step that loses its claim stops at its next recorded call. An effect between the last record and the stop can repeat once. The operation key of the step lets the outside system drop the repeat. No test runs this case.
-- **A send with an unknown outcome.** `MaybeSent` and `MaybeKeyedSent` mean that the send may have committed. A keyed send (`MaybeKeyedSent`) is repaired by the same call again or by `app.repeat(maybe)`. An unkeyed send is repaired by `app.repeat(maybe)`. See [Getting Started](/perennial/quick-start/getting-started/). The fault row `L28-peered` gives `MaybeSent`. No test of this page repeats such a send.
+- **A send with an unknown outcome.** `MaybeSent` and `MaybeKeyedSent` mean that the send may have committed. A keyed send (`MaybeKeyedSent`) is repaired by the same call again or by `app.repeat(maybe)`. An unkeyed send is repaired by `app.repeat(maybe)`. See [Getting Started](/perennial/quick-start/getting-started/). Proof: `send-with-a-lost-reply`.
 - **What joins your transaction.** A plain send commits alone. A send, a start or a rerun with no key in your transaction joins it when the Perennial tables are in the database of that transaction, or when the app declares the database of the transaction as an app database: the call is then written into the outbox of that database. A keyed call and a signal take effect after your commit, when the relay applied them. Proof of the first two cases: `send-and-rerun-in-caller-transaction`; the outbox, unkeyed and held cases are in `outbox-relay`, `unkeyed-send-in-transaction` and `keyed-send-start-signal-in-transaction`.
 - **A guarantee that reads a record.** It holds only while the record exists. A key replays only inside its keep window.
 

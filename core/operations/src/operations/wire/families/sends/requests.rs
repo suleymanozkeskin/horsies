@@ -375,15 +375,37 @@ wire_request!(WorkflowRunForKey {
     key: KeyText => CallField::Key,
 });
 
-/// The request of `call_answer`: the text form of the held call
-/// (`DeferredCall.to_text()`), at most [`TEXT_FORM_MAX_DEFERRED_CALL`] bytes.
+/// The text form of a held call on the wire (`HeldCall.to_text()`). `DeferredCallRecord::parse`
+/// checks its format and then the size bound of that format.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldCallWireText(pub String);
+
+impl WireShape for HeldCallWireText {
+    const SHAPE: WireType = WireType::Text {
+        max_bytes: TEXT_FORM_MAX_DEFERRED_CALL,
+    };
+}
+
+impl ReadWire for HeldCallWireText {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        Ok(Self(from.text()?.to_owned()))
+    }
+}
+
+impl WriteWire for HeldCallWireText {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+/// The request of `call_answer`: the text form of the held call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallAnswerRequest {
-    pub call: Text<TEXT_FORM_MAX_DEFERRED_CALL>,
+    pub call: HeldCallWireText,
 }
 
 wire_request!(CallAnswerRequest {
-    call: Text<TEXT_FORM_MAX_DEFERRED_CALL> => CallField::Call,
+    call: HeldCallWireText => CallField::Call,
 });
 
 /// What a refusal of a send names before the build mints a run id: the task

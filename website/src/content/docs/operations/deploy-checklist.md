@@ -12,8 +12,8 @@ Check each item before a worker runs in production. Each item names the setting 
 
 ## The Worker Process
 
-- **Stop time.** Give the process supervisor a stop time of at least the stop time that the worker logs at its start (rule A). With the default `shutdown_wait_limit` (300 s), `self_stop_after` (120 s) and `beat_interval` (30 s), it is 562 s. The defaults of the platforms are shorter: Docker 10 s, Kubernetes 30 s, systemd 90 s. On a platform whose stop time you cannot raise, lower `shutdown_wait_limit` by rule B (see [Rule B on Kubernetes](#rule-b-on-kubernetes)). When neither rule holds, the supervisor kills the worker in its stop, and its running work is lost (`ATTEMPT_LOST_WITH_WORKER`). See [Restart Settings](/perennial/workers/worker-architecture/#restart-settings).
-- **Restarts.** Let the supervisor start the worker again after a crash and after the exit codes 4, 5 and 70, for as long as an outage of the database lasts. See [Run the Worker under a Supervisor](/perennial/workers/worker-architecture/#run-the-worker-under-a-supervisor).
+- **Stop time.** Give the process supervisor a stop time of at least the stop time that the worker logs at its start (rule A). With the default `shutdown_wait_limit` (25 s), `self_stop_after` (120 s) and `beat_interval` (30 s), it is 287 s. That covers a database that does not answer. With one that answers, 30 s are enough for the default limit (rule B): Kubernetes waits 30 s and systemd 90 s by default, and Docker only 10 s, so raise it there. See [Rolling Deploys](/perennial/operations/rolling-deploys/) for each tool, and [Rule B on Kubernetes](#rule-b-on-kubernetes). When neither rule holds, the supervisor kills the worker in its stop, and its running work is lost (`ATTEMPT_LOST_WITH_WORKER`). See [Restart Settings](/perennial/workers/worker-architecture/#restart-settings).
+- **Restarts.** Let the supervisor start the worker again after a crash and after the exit codes 4, 5, 9 and 70, for as long as an outage of the database lasts. See [Run the Worker under a Supervisor](/perennial/workers/worker-architecture/#run-the-worker-under-a-supervisor).
 - **Init process.** In a container, start the worker below an init process: `docker run --init`, `init: true` in Compose, or `tini`. When the worker is process 1, a helper process that a killed child process started stays as a zombie process.
 - **Memory limit.** Give the worker a memory limit of its own: a container limit, or `MemoryMax=` in a systemd unit. See [Out-of-Memory Kills on Linux](/perennial/workers/worker-architecture/#out-of-memory-kills-on-linux).
 
@@ -35,11 +35,11 @@ services:
     environment:
       DATABASE_URL: ${DATABASE_URL}
     init: true
-    stop_grace_period: 562s
+    stop_grace_period: 287s
     restart: on-failure
 ```
 
-`stop_grace_period: 562s` is rule A with the default times. Put the command of your client in `command`.
+`stop_grace_period: 287s` is rule A with the default times. Put the command of your client in `command`.
 
 ### A systemd Unit
 
@@ -54,7 +54,7 @@ WorkingDirectory=/srv/app
 EnvironmentFile=/etc/perennial/worker.env
 ExecStart=/srv/app/.venv/bin/perennial worker app:build_app
 KillMode=mixed
-TimeoutStopSec=562
+TimeoutStopSec=287
 Restart=on-failure
 
 [Install]
@@ -62,12 +62,12 @@ WantedBy=multi-user.target
 ```
 
 - `KillMode=mixed` sends `SIGTERM` to the worker only, and the worker drains its child processes. With the default `control-group`, each process of the unit gets `SIGTERM`. The child processes ignore it, so the worker drains them too.
-- `TimeoutStopSec=562` is rule A with the default times. `Restart=on-failure` starts the worker again after each exit code other than 0.
+- `TimeoutStopSec=287` is rule A with the default times. `Restart=on-failure` starts the worker again after each exit code other than 0.
 - `EnvironmentFile=` holds `DATABASE_URL`. Put the command of your client in `ExecStart=`.
 
 ### Rule B on Kubernetes
 
-A pod with `terminationGracePeriodSeconds: 120` cannot hold rule A with the default times. Rule B: `shutdown_wait_limit` and the steps after the drain fit inside the 120 s. After the drain, the worker kills the child processes that still run (up to 10 s), stops the spawner (up to 10 s), and closes its pools (up to 5 s and 5 s): 30 s, plus the writes of the ends and of its own stop, which wait for the database. A `shutdown_wait_limit` of 60 s leaves 30 s for these writes:
+The default `shutdown_wait_limit` of 25 s holds rule B in the default 30 s of a pod while the database answers. For longer bodies, raise both. An example with `terminationGracePeriodSeconds: 120`, by rule B: `shutdown_wait_limit` and the steps after the drain fit inside the 120 s. After the drain, the worker kills the child processes that still run (up to 10 s), stops the spawner (up to 10 s), and closes its pools (up to 5 s and 5 s): 30 s, plus the writes of the ends and of its own stop, which wait for the database. A `shutdown_wait_limit` of 60 s leaves 30 s for these writes:
 
 | Client | Setting |
 |--------|---------|

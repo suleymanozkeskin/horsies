@@ -23,6 +23,10 @@ fn classify_builtin_code(code: BuiltInCode) -> (CrashCauseCategory, &'static str
             CrashCauseCategory::NativeTaskCrashedOwnProcess,
             "attempt crashed its own child process",
         ),
+        BuiltInCode::AttemptPassedChildMemoryLimit => (
+            CrashCauseCategory::NativeTaskCrashedOwnProcess,
+            "attempt passed the memory limit of its own child process",
+        ),
         BuiltInCode::AttemptLostWithSharedChildProcess => (
             CrashCauseCategory::CollateralSharedProcessLoss,
             "lost when shared child process died",
@@ -63,6 +67,16 @@ fn classify_builtin_code(code: BuiltInCode) -> (CrashCauseCategory, &'static str
             CrashCauseCategory::WorkerOrHostLost,
             "attempt lost because its seat did not start",
         ),
+        BuiltInCode::AttemptLostBeforeBodyStart => (
+            CrashCauseCategory::WorkerOrHostLost,
+            "attempt lost before its body began",
+        ),
+        BuiltInCode::AttemptLostAsChildProcessEnded | BuiltInCode::AttemptLostAfterBodyReturned => {
+            (
+                CrashCauseCategory::WorkerOrHostLost,
+                "attempt lost as its child process ended",
+            )
+        }
         BuiltInCode::TaskTimeout
         | BuiltInCode::TaskStuck
         | BuiltInCode::TaskStuckAfterReturn
@@ -72,6 +86,8 @@ fn classify_builtin_code(code: BuiltInCode) -> (CrashCauseCategory, &'static str
             "attempt timed out or blocked its runtime",
         ),
         BuiltInCode::UnhandledException
+        | BuiltInCode::AttemptLostClientDefect
+        | BuiltInCode::ResultEncodeRaised
         | BuiltInCode::ReturnTypeMismatch
         | BuiltInCode::ReturnNotATaskResult
         | BuiltInCode::ResultDoesNotReadBack

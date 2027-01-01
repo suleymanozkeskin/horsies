@@ -10,6 +10,8 @@
 --   3. State-7 delayed/transactional run-limit arrival helper.
 --   4. Attempt lease helpers (release, renew, lease-expiry pass).
 --   5. The claim of a call that an attempt makes (`perennial_hold_claim_of_attempt`).
+--   6. The digest of the registry (`perennial_registry_digest`).
+--   7. The send of one task run in one call (`perennial_send_one_task_run`).
 --
 -- Rules enforced throughout:
 --   - Every clock read goes through `perennial_now()` or `perennial_clock_timestamp()`.
@@ -2065,7 +2067,7 @@ BEGIN
         array_agg(c.lookup_key_digest ORDER BY c.task_run_id),
         array_agg(c.sent_alone ORDER BY c.task_run_id),
         array_agg(CASE WHEN c.has_attempt THEN c.ended_how END ORDER BY c.task_run_id),
-        coalesce(bool_or(c.sent_alone IS NOT NULL OR (NOT c.is_direct AND c.has_attempt AND c.ended_how IN (8, 13, 14))), false),
+        coalesce(bool_or(c.sent_alone IS NOT NULL OR (NOT c.is_direct AND c.has_attempt AND c.ended_how IN (8, 13, 14, 32))), false),
         coalesce(bool_or(c.queue_stripe IS NOT NULL OR c.cluster_stripe IS NOT NULL), false),
         coalesce(bool_or(c.will_retry AND NOT c.is_direct), false),
         coalesce(bool_or(NOT c.will_retry AND NOT c.is_direct AND c.run_limit_id IS NOT NULL), false),
@@ -2143,7 +2145,7 @@ BEGIN
             )
             FROM generate_series(1, v_del_count) AS u(i)
             WHERE v_del_sent_alone[u.i] IS NOT NULL
-               OR (NOT v_del_is_direct[u.i] AND v_del_ended_hows[u.i] IN (8, 13, 14));
+               OR (NOT v_del_is_direct[u.i] AND v_del_ended_hows[u.i] IN (8, 13, 14, 32));
         END IF;
 
         -- Re-enqueue retrying attempts in a subsequent command ID (after DELETE) while keeping
@@ -3292,8 +3294,9 @@ $perennial$;
 -- the ends that prove a culprit. The arrays have one element for each such end. perennial_end_task_run_batch calls it in
 -- its transaction, and only for a batch that holds such an end.
 -- What an end says:
---   - proof: seat end 8 (crashed alone in a fresh child process), 13 (blocked the event loop of its child process) and 14
---     (its body was stuck; not TASK_STUCK_AFTER_RETURN, where the body had returned). The task runs alone from now on;
+--   - proof: seat end 8 (crashed alone in a fresh child process), 13 (blocked the event loop of its child process), 14
+--     (its body was stuck; not TASK_STUCK_AFTER_RETURN, where the body had returned) and 32 (alone in a fresh child
+--     process that passed its memory limit). The task runs alone from now on;
 --   - pass: seat ends 9, 17 and 19: the body ran to its end or to its time limit, and it did not end its process. A task on test that has no test left shares a
 --     process again. It keeps its incident_streak, but the streak 6 becomes 0: it passed 32 tests, so its crash share is
 --     below 9 percent with 95 percent confidence. A task that runs alone shares again after c_runs_to_share_again such
@@ -3332,6 +3335,7 @@ BEGIN
             WHEN v_end.ended_how = 8 THEN 1
             WHEN v_end.ended_how = 13 THEN 2
             WHEN v_end.ended_how = 14 AND v_end.error_code IS DISTINCT FROM 'TASK_STUCK_AFTER_RETURN' THEN 3
+            WHEN v_end.ended_how = 32 THEN 4
         END;
 
         UPDATE perennial_task_names tn
@@ -3381,7 +3385,11 @@ BEGIN
 
         SELECT tn.placement INTO v_is FROM perennial_task_names tn WHERE tn.task_name_id = v_end.task_name_id;
         IF v_was <> 3 AND v_is = 3 THEN
-            PERFORM perennial_feed_task_placement(v_end.task_name_id, v_end.task_run_id, 3::smallint, v_found_by, v_now, NULL);
+            -- The feed names the cause of found_by 4 with its own code 7: its code 4 is the run_alone of an operator.
+            PERFORM perennial_feed_task_placement(
+                v_end.task_name_id, v_end.task_run_id, 3::smallint,
+                CASE v_found_by WHEN 4 THEN 7::smallint ELSE v_found_by END, v_now, NULL
+            );
         ELSIF v_was = 3 AND v_is = 1 THEN
             PERFORM perennial_feed_task_placement(v_end.task_name_id, NULL, 1::smallint, 5::smallint, v_now, NULL);
         END IF;
@@ -3889,5 +3897,218 @@ BEGIN
     END IF;
     RAISE EXCEPTION 'attempt % of task run % no longer holds its claim', p_attempt, p_task_run_id
         USING ERRCODE = '22H03';
+END;
+$perennial$;
+
+------------------------------------------------------------------------------------------------------------------------
+-- The digest of the registry
+------------------------------------------------------------------------------------------------------------------------
+
+-- The digest of each row and column from which a send takes an id or an option: every queued task with its stored
+-- options, its queue, mode, retention class and run limit; every queue with its priority; every attempt route. Two equal
+-- digests mean equal rows. So a send may write the ids that its process read with a digest while
+-- perennial_cluster_settings holds that digest, also after a failover that lost a registration and gave the ids to other
+-- names.
+--
+-- The last step of each write of these rows stores it, under the registry order lock. Before that step the same transaction
+-- gives the route of every queued task the priority of its queue (perennial_route_priorities): the digest tells a send
+-- that this row is there, and the send does not look for it. A database step task is not in the digest, because no call
+-- sends one. The limit of a stored value is not in it: a send reads that limit in the row that holds the digest.
+CREATE FUNCTION perennial_registry_digest() RETURNS uuid
+LANGUAGE sql STABLE
+SET search_path = perennial, pg_temp
+AS $perennial$
+    SELECT encode(substr(sha256(convert_to(jsonb_build_array(
+        (SELECT jsonb_agg(
+                    jsonb_build_array(t.task_name_id, t.name, t.options_id, o.options_digest, t.queue_id, t.execution_mode,
+                        t.retention_class_id, t.run_limit_id)
+                    ORDER BY t.task_name_id)
+         FROM perennial_task_names t
+         JOIN perennial_task_options o ON o.options_id = t.options_id
+         WHERE t.kind = 1),
+        (SELECT jsonb_agg(jsonb_build_array(q.queue_id, q.name, q.priority) ORDER BY q.queue_id)
+         FROM perennial_queues q),
+        (SELECT jsonb_agg(jsonb_build_array(r.route_id, r.queue_id, r.execution_mode) ORDER BY r.route_id)
+         FROM perennial_claim_routes r
+         WHERE r.kind = 1)
+    )::text, 'UTF8')), 1, 16), 'hex')::uuid;
+$perennial$;
+
+------------------------------------------------------------------------------------------------------------------------
+-- The send of one task run in one call
+------------------------------------------------------------------------------------------------------------------------
+
+-- Sends one task run that has no key and no run limit, or writes nothing. It does what the statement
+-- enqueue_send_one_item of the core does, for a call that cannot send that statement: a call in the transaction of an
+-- application, and a call of an attempt. The test send_equivalence holds both to the same rows. It does not commit.
+--
+-- It returns the run that it wrote, with the id of the transaction. No row means that nothing is written: the caller
+-- then sends with the statements of the send transaction, which name each refusal and write a missing route priority.
+-- That is the answer for:
+--   - a transaction that is not at READ COMMITTED, and another installation than p_installation_id;
+--   - a registry with another digest than p_registry_digest;
+--   - a route that has no row for the priority;
+--   - a value over the limit of the cluster, and a deadline that is not after the due time;
+--   - a due time or a deadline after p_latest_time;
+--   - an id that is too old or too far ahead, a closed id range, and a call lock that a repeat holds.
+-- It takes the lock of the id range only when no other check stops the send. The transaction of the caller holds that
+-- lock up to its end, and the close of the range comes later then.
+--
+-- The notice of the route is owed in the outbox: only a drain after the commit may send it.
+--
+-- p_due_at or p_due_after_micros, p_deadline or p_deadline_after_micros: an instant, or a time after the call.
+-- p_has_id_ranges: whether the retention class of the run has id ranges, so that its range must be open. NULL: the
+--   sender does not know; then a class with no id ranges gives no row, because its partitions may not exist yet.
+-- p_registry_digest: the digest of the registry (perennial_registry_digest) that gave the sender the next three ids.
+-- p_task_name_id, p_options_id, p_route_id: a queued task with no run limit, its stored options, and its attempt route on
+--   the queue of the run.
+-- p_route_has_priority: whether p_priority is the priority of the queue of the task, which the registration gave the
+--   route. false: the function looks for the row.
+-- p_installation_id: the installation that the sender is connected to; NULL: not compared.
+-- p_call_lock: the class of the advisory lock on p_id, for a call that commits by itself: a repeat asks for that lock
+--   to know whether the call still runs. NULL in the transaction of an application, which has no such repeat and
+--   would keep one lock for each send.
+-- p_id_time, p_clock_skew_micros: the time in p_id, and how far the clock of a client may be off.
+-- p_origin: 1 an application, 7 a durable function, 8 an attempt. p_sent_by_run_id: the run that sends (7 and 8).
+--   p_sent_by_step_seq: its step (7).
+-- p_claim_worker_id, p_claim_generation, p_claim_attempt: the claim of the attempt of p_sent_by_run_id that makes the
+--   call (8). The function holds it up to the end of the transaction, as its last step. NULL: no claim.
+-- p_latest_time: the latest time that every client reads.
+--
+-- Raises 22H03 and 22H04 as perennial_hold_claim_of_attempt does: the transaction must roll back.
+CREATE FUNCTION perennial_send_one_task_run(
+    p_id uuid,
+    p_request_digest uuid,
+    p_trace_id uuid,
+    p_sent_at timestamptz,
+    p_due_at timestamptz,
+    p_due_after_micros bigint,
+    p_deadline timestamptz,
+    p_deadline_after_micros bigint,
+    p_deadline_scope smallint,
+    p_priority smallint,
+    p_max_attempts smallint,
+    p_retention_class_id smallint,
+    p_has_id_ranges boolean,
+    p_input bytea,
+    p_trace_carrier text,
+    p_stored_bytes bigint,
+    p_registry_digest uuid,
+    p_task_name_id integer,
+    p_options_id integer,
+    p_route_id integer,
+    p_route_has_priority boolean,
+    p_installation_id uuid,
+    p_call_lock integer,
+    p_id_time timestamptz,
+    p_clock_skew_micros bigint,
+    p_origin smallint,
+    p_sent_by_run_id uuid,
+    p_sent_by_step_seq integer,
+    p_claim_worker_id integer,
+    p_claim_generation bigint,
+    p_claim_attempt smallint,
+    p_doorbell_payload text,
+    p_latest_time timestamptz
+) RETURNS TABLE (
+    sent_run_id uuid,
+    sent_due_at timestamptz,
+    sent_deadline timestamptz,
+    sent_route_id integer,
+    sent_transaction_id bigint
+)
+LANGUAGE plpgsql
+SET search_path = perennial, pg_temp
+AS $perennial$
+BEGIN
+    WITH held AS MATERIALIZED (
+        SELECT CASE WHEN current_setting('transaction_isolation') <> 'read committed' THEN NULL
+            WHEN p_call_lock IS NULL OR pg_try_advisory_xact_lock(p_call_lock, hashtext(p_id::text))
+            THEN perennial_clock_timestamp() END AS at
+    ), checked AS MATERIALIZED (
+        SELECT d.due_at, d.deadline
+        FROM (SELECT perennial_now() AS db_now, perennial_clock_timestamp() AS called_at) c
+        CROSS JOIN LATERAL (
+            SELECT coalesce(p_due_at, greatest(c.called_at, c.db_now) + p_due_after_micros::float8 * interval '1 microsecond') AS due_at,
+                coalesce(p_deadline, greatest(c.called_at, c.db_now) + p_deadline_after_micros::float8 * interval '1 microsecond') AS deadline
+        ) d
+        CROSS JOIN held
+        JOIN perennial_cluster_settings s ON s.registry_digest = p_registry_digest
+        WHERE (s.stored_value_limit_kind = 2 OR p_stored_bytes <= s.stored_value_limit)
+            AND (d.deadline IS NULL OR d.deadline > d.due_at)
+            AND greatest(d.due_at, d.deadline) <= p_latest_time
+            AND held.at IS NOT NULL
+            AND (p_id_time IS NULL
+                OR (held.at - p_id_time <= p_clock_skew_micros::float8 * interval '1 microsecond'
+                    AND p_id_time - c.called_at <= p_clock_skew_micros::float8 * interval '1 microsecond'))
+            AND CASE WHEN current_setting('transaction_isolation') <> 'read committed' THEN false
+                WHEN p_installation_id IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM perennial_installation i WHERE i.installation_id = p_installation_id) THEN false
+                WHEN NOT p_route_has_priority AND NOT EXISTS (
+                    SELECT 1 FROM perennial_route_priorities pair
+                    WHERE pair.route_id = p_route_id AND pair.priority = p_priority) THEN false
+                WHEN p_has_id_ranges IS NULL AND NOT EXISTS (
+                    SELECT 1 FROM perennial_retention_classes k
+                    WHERE k.retention_class_id = p_retention_class_id AND k.family = 1 AND k.kind = 1) THEN false
+                ELSE true END
+    ), go AS MATERIALIZED (
+        -- The admission of the id range takes a lock up to the end of the transaction. The step before is materialized,
+        -- so no plan takes the lock for a send that another check stops.
+        SELECT c.due_at, c.deadline
+        FROM checked c
+        WHERE CASE WHEN p_has_id_ranges IS NOT FALSE THEN perennial_id_range_admit_one((
+                    SELECT p.range_id
+                    FROM (SELECT g.* FROM perennial_partition_ranges g
+                          WHERE g.retention_class_id = p_retention_class_id AND g.lower_id <= p_id
+                          ORDER BY g.lower_id DESC LIMIT 1) p
+                    WHERE p.upper_id > p_id))
+                ELSE true END
+    ), run AS (
+        INSERT INTO perennial_task_runs (
+            id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, key_digest,
+            rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, trace_id, sent_at, due_at, deadline,
+            task_name_id, route_id, options_id, step_seq, sent_by_step_seq, run_limit_id, schedule_name_id,
+            skipped_before, rerun_epoch, priority, max_attempts, retention_class_id, origin, hook_index, fired_by,
+            deadline_scope, answer_due_at, answer_limit_kind, answer_limit_wait_seq, answer_limit_arrives_at,
+            invocation, input, trace_carrier, key_text)
+        SELECT p_id, NULL, p_sent_by_run_id, NULL, p_request_digest, NULL,
+            NULL, NULL, NULL, p_trace_id, p_sent_at, go.due_at, go.deadline,
+            p_task_name_id, p_route_id, p_options_id, NULL, p_sent_by_step_seq, NULL, NULL,
+            NULL, NULL, p_priority, p_max_attempts, p_retention_class_id, p_origin, NULL, NULL,
+            p_deadline_scope, go.due_at, 1::smallint, NULL, NULL,
+            1::smallint, p_input, p_trace_carrier, NULL
+        FROM go
+        RETURNING perennial_task_runs.id, perennial_task_runs.due_at, perennial_task_runs.deadline,
+            perennial_task_runs.task_name_id, perennial_task_runs.route_id, perennial_task_runs.sent_at
+    ), feed AS (
+        INSERT INTO perennial_feed_pending (xact_id, seq, event_count, events)
+        SELECT pg_current_xact_id()::text::bigint, nextval('perennial_feed_pending_seq'::regclass), 1::smallint,
+            perennial_feed_event(1::smallint, run.id, p_sent_by_run_id, p_origin, 1::smallint, run.task_name_id::bigint,
+                run.sent_at, CASE p_origin WHEN 7 THEN int4send(p_sent_by_step_seq) END, NULL::text)
+        FROM run
+    ), entry AS (
+        INSERT INTO perennial_attempt_queue (
+            task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, lease_until, claimed_at, parked_at,
+            claim_generation, limit_wait_seq, begun_at, stop_requested_at, deadline, route_id, worker_id, task_name_id,
+            run_limit_id, step_seq, priority, state, attempt, claims, origin, suspect_count, failed_begins, stop_cause,
+            retention_class_id, queue_stripe, cluster_stripe, sent_alone)
+        SELECT run.id, NULL, NULL, run.due_at, NULL, NULL, NULL, NULL,
+            NULL, NULL, NULL, NULL, run.deadline, run.route_id, NULL, run.task_name_id,
+            NULL, NULL, p_priority, 1::smallint, 1::smallint, 0::smallint, p_origin, 0::smallint, 0::smallint, NULL,
+            p_retention_class_id, NULL, NULL, NULL
+        FROM run
+    )
+    SELECT run.id, run.due_at, run.deadline, run.route_id, pg_current_xact_id()::text::bigint
+    INTO sent_run_id, sent_due_at, sent_deadline, sent_route_id, sent_transaction_id
+    FROM run;
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+    PERFORM perennial_owe_notice('perennial_route_' || sent_route_id, p_doorbell_payload);
+    IF p_claim_attempt IS NOT NULL THEN
+        PERFORM perennial_hold_claim_of_attempt(
+            p_sent_by_run_id, p_claim_worker_id, p_claim_generation, p_claim_attempt, false);
+    END IF;
+    RETURN NEXT;
 END;
 $perennial$;

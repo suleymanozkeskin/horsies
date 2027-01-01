@@ -30,9 +30,15 @@ pub enum Failure {
 impl Failure {
     /// A refusal of `kind` with the detail `detail`. Pure.
     pub fn refused(kind: RefusalKind, detail: &str) -> Self {
+        Self::refused_with_detail(kind, RefusalDetail::new(detail))
+    }
+
+    /// A refusal of `kind` with the detail `detail`, which the caller built in
+    /// its bound (for example with [`RefusalDetail::of_parts`]). Pure.
+    pub fn refused_with_detail(kind: RefusalKind, detail: RefusalDetail) -> Self {
         Self::Refused {
             kind,
-            detail: RefusalDetail::new(detail),
+            detail,
             target: None,
         }
     }

@@ -34,6 +34,7 @@ pub const TRANSIENT_CODES: &[RefusalCode] = &[
     RefusalCode::IdRangeNotOpen,
     RefusalCode::KeyMovedDuringCall,
     RefusalCode::AppDatabaseUnreachable,
+    RefusalCode::TestDatabaseInUse,
     RefusalCode::DatabaseServerInternalError,
     RefusalCode::DatabaseConnectionException,
     RefusalCode::DatabaseConnectionRejected,
@@ -49,6 +50,7 @@ pub const TRANSIENT_CODES: &[RefusalCode] = &[
     RefusalCode::DatabaseObjectNotInPrerequisiteState,
     RefusalCode::DatabaseObjectInUse,
     RefusalCode::DatabaseStorageFailed,
+    RefusalCode::ClientCallsInFlightLimitReached,
 ];
 
 /// The codes of the class `DeployError`.
@@ -108,7 +110,6 @@ pub const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::WorkerThreadCpusRefused,
     RefusalCode::ChildStartHookFailed,
     RefusalCode::ChildBootAttemptsExhausted,
-    RefusalCode::ChildSlotDefectsRepeated,
     RefusalCode::ChildBaselineOverLimit,
     RefusalCode::AppPreloadRefused,
     RefusalCode::SessionUrlKeepsNoSessionState,
@@ -125,13 +126,13 @@ pub const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::DatabaseSchemaMissing,
     RefusalCode::DatabaseInstallationNotRecorded,
     RefusalCode::DatabaseInstallationTableMissing,
-    RefusalCode::WorkerStoppedDuringCheck,
     RefusalCode::DatabaseServerVersionUnsupported,
     RefusalCode::WakeUpRouteNotRegistered,
     RefusalCode::TaskNotQueued,
     RefusalCode::DatabaseConnectionVariableRefused,
     RefusalCode::DatabasePasswordMissing,
     RefusalCode::DatabaseAuthenticationFailedInClient,
+    RefusalCode::DatabaseServerCertificateRefused,
     RefusalCode::DatabasePartitionMissing,
 ];
 
@@ -157,7 +158,6 @@ pub const INVALID_CALL_CODES: &[RefusalCode] = &[
     RefusalCode::NotAFireTimeOfPattern,
     RefusalCode::WorkerConfigMissing,
     RefusalCode::TestDatabaseIsProduction,
-    RefusalCode::TestDatabaseInUse,
     RefusalCode::FeedStartPositionOutOfRange,
     RefusalCode::DurationOverMaximum,
     RefusalCode::StepOfAnotherDefinition,

@@ -44,22 +44,27 @@ type _Parse = Callable[[str], perennial.Ok[Any] | perennial.Err[perennial.Invali
 
 _RUN: Final = uuid.UUID('01900000-0000-7000-8000-00000000000a')
 
-# Each kind of text: its parse call, its prefix, the characters of a text that is too long (after the prefix), and the
-# most bytes that a text of the kind has.
-_KINDS: Final[tuple[tuple[str, _Parse, str, int, int], ...]] = (
-    ('TaskRunId', perennial.TaskRunId.parse, 'tr_', 5_000, 128),
-    ('WorkflowRunId', perennial.WorkflowRunId.parse, 'wr_', 5_000, 128),
-    ('QuarantineId', perennial.QuarantineId.parse, 'qr_', 5_000, 128),
-    ('WorkerId', perennial.WorkerId.parse, 'wk_', 5_000, 64),
-    ('ChildProcessIncidentId', perennial.ChildProcessIncidentId.parse, 'ci_', 5_000, 64),
-    ('FeedPosition', perennial.FeedPosition.parse, 'fp_', 5_000, 64),
-    ('ChangeToken', perennial.ChangeToken.parse, 'ct_', 5_000, 256),
-    ('PageCursor', perennial.PageCursor.parse, 'pc_', 5_000, 1_024),
-    ('HeldCall', perennial.HeldCall.parse, 'dc_', 32_768, 32_768),
+# Each kind of text: its parse call, its prefix, its kind byte, the characters of a text that is too long (after the
+# prefix), and the most bytes that a text of the kind has.
+_KINDS: Final[tuple[tuple[str, _Parse, str, int, int, int], ...]] = (
+    ('TaskRunId', perennial.TaskRunId.parse, 'tr_', 1, 5_000, 128),
+    ('WorkflowRunId', perennial.WorkflowRunId.parse, 'wr_', 2, 5_000, 128),
+    ('QuarantineId', perennial.QuarantineId.parse, 'qr_', 3, 5_000, 128),
+    ('WorkerId', perennial.WorkerId.parse, 'wk_', 4, 5_000, 64),
+    ('ChildProcessIncidentId', perennial.ChildProcessIncidentId.parse, 'ci_', 10, 5_000, 64),
+    ('FeedPosition', perennial.FeedPosition.parse, 'fp_', 5, 5_000, 64),
+    ('ChangeToken', perennial.ChangeToken.parse, 'ct_', 6, 5_000, 256),
+    ('PageCursor', perennial.PageCursor.parse, 'pc_', 7, 5_000, 1_024),
+    ('HeldCall', perennial.HeldCall.parse, 'dc_', 8, 32_768, 32_768),
 )
 _each_kind = pytest.mark.parametrize(
-    ('kind', 'parse', 'prefix', 'too_many', 'size_limit'), _KINDS, ids=[row[0] for row in _KINDS]
+    ('kind', 'parse', 'prefix', 'kind_byte', 'too_many', 'size_limit'), _KINDS, ids=[row[0] for row in _KINDS]
 )
+
+
+def _header(version: int, kind_byte: int) -> str:
+    """The first letters of the body of a text: its format version and its kind."""
+    return base64.urlsafe_b64encode(bytes((version, kind_byte, 0))).decode('ascii')
 
 
 @perennial.task('stored_text_echo', execution=perennial.Execution.SHARED, timeout=timedelta(seconds=10))
@@ -91,19 +96,31 @@ def _refused(answer: perennial.Ok[Any] | perennial.Err[perennial.InvalidCall[Any
 
 @_each_kind
 def test_a_text_above_the_size_limit_of_its_kind_is_malformed_and_the_refusal_names_its_size_and_the_limit(
-    kind: str, parse: _Parse, prefix: str, too_many: int, size_limit: int
+    kind: str, parse: _Parse, prefix: str, kind_byte: int, too_many: int, size_limit: int
 ) -> None:
-    refused = _refused(parse(prefix + 'A' * too_many))
+    header = _header(1, kind_byte)
+    refused = _refused(parse(prefix + header + 'A' * (too_many - len(header))))
     assert refused.code is InvalidCallCode.TEXT_FORM_MALFORMED
     assert refused.detail == f'{kind} text form of {len(prefix) + too_many} UTF-8 bytes exceeds maximum of {size_limit} bytes'
 
 
 @_each_kind
+def test_a_newer_format_text_above_the_size_limit_of_its_kind_reports_newer_format(
+    kind: str, parse: _Parse, prefix: str, kind_byte: int, too_many: int, size_limit: int
+) -> None:
+    _ = size_limit
+    header = _header(2, kind_byte)
+    refused = _refused(parse(prefix + header + 'A' * (too_many - len(header))))
+    assert refused.code is InvalidCallCode.TEXT_FROM_NEWER_FORMAT
+
+
+@_each_kind
 def test_a_text_of_the_largest_size_of_its_kind_is_not_refused_for_its_size(
-    kind: str, parse: _Parse, prefix: str, too_many: int, size_limit: int
+    kind: str, parse: _Parse, prefix: str, kind_byte: int, too_many: int, size_limit: int
 ) -> None:
     _ = too_many
-    refused = _refused(parse(prefix + 'A' * (size_limit - len(prefix))))
+    header = _header(1, kind_byte)
+    refused = _refused(parse(prefix + header + 'A' * (size_limit - len(prefix) - len(header))))
     assert refused.code is InvalidCallCode.TEXT_FORM_MALFORMED
     assert refused.detail.startswith(f'malformed {kind} text form'), refused.detail
 
@@ -136,7 +153,7 @@ def test_each_refusal_of_the_core_gives_a_code_that_every_parse_call_declares() 
     [
         ('parse_task_run_id', perennial.TaskRunId.parse),
         ('parse_deferred_call', perennial.HeldCall.parse),
-        ('lost_call_subtag', perennial.parse_lost_call),
+        ('lost_call_parse', perennial.parse_lost_call),
     ],
 )
 def test_a_refusal_of_the_core_that_no_parse_call_declares_is_a_defect_that_names_it(
@@ -159,21 +176,11 @@ def _core_reads(
 ) -> None:
     """Each text reads as the lost `call` of one run, with the facts that the core gives for that call."""
 
-    def subtag_of(text: str) -> str:
+    def parse(text: str) -> tuple[str, str, dict[str, list[uuid.UUID] | str | int]]:
         _ = text
-        return call
+        return call, key, {'runs': [_RUN], **runs}
 
-    def key_of(text: str) -> str:
-        _ = text
-        return key
-
-    def runs_of(text: str) -> dict[str, list[uuid.UUID] | str | int]:
-        _ = text
-        return {'runs': [_RUN], **runs}
-
-    monkeypatch.setattr('perennial._core.lost_call_subtag', subtag_of)
-    monkeypatch.setattr('perennial._core.lost_call_key', key_of)
-    monkeypatch.setattr('perennial._core.lost_call_runs', runs_of)
+    monkeypatch.setattr('perennial._core.lost_call_parse', parse)
 
 
 _ECHO_RUN: Final[dict[str, str | int]] = {'kind': 'TASK', 'task_name': 'stored_text_echo'}

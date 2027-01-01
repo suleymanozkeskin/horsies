@@ -10,18 +10,20 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use super::event_loop::{HostCulprit, HostLoopWatched, WatchPasses};
+use super::host::exit_of_serve;
 use super::link::{read_frame, start_control_thread, ReadEnd};
 use super::run::{error_end_under, refusal_end, result_end};
 use super::seats::{
-    end_seat_run, end_seat_run_blocking, BodyStart, DeadlineFire, GateCancel, GateEnd,
+    end_seat_run, end_seat_run_blocking, stop_end, BodyStart, DeadlineFire, GateCancel, GateEnd,
     InFlightRuns, PollWatch, RunGate,
 };
 use super::*;
 use crate::worker::executor::child_host::frame_writer::{FrameWriter, QueuedFrames};
 use crate::worker::executor::protocol::{
-    encode_parent_frame, CancelRunCause, ChildFrame, FrameReader, LoopCulprit, ParentFrame,
-    RefusalReason, ReportedError, RunEnd, RunRef, SeatEnd, SharedResultFrame, StoredOptionsRefusal,
-    BAD_PARENT_FRAME_EXIT_CODE, LOOP_BLOCK_LIMIT, PARENT_GONE_EXIT_CODE,
+    encode_parent_frame, note_a_body_began, BodyInProcess, CancelRunCause, ChildFrame, FrameReader,
+    LoopCulprit, ParentFrame, RefusalReason, ReportedError, RunEnd, RunRef, SeatEnd,
+    SharedResultFrame, StoredOptionsRefusal, BAD_PARENT_FRAME_EXIT_CODE,
+    DEFECT_BEFORE_ANY_BODY_EXIT_CODE, LOOP_BLOCK_LIMIT, PARENT_GONE_EXIT_CODE,
 };
 use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
 use perennial_core_model::core::bounded_values::MAX_BODY_BYTES;
@@ -103,15 +105,32 @@ fn child_mode_arguments_that_cannot_be_used_are_named() {
     );
 }
 
+/// The code of each end of a child. An end at a defect of Perennial has its
+/// own code when a body of a run began in the child before, and 86 when none
+/// did.
 #[test]
 fn every_end_has_its_protocol_code() {
     assert_eq!(ChildHostExit::Stopped.exit_code(), 0);
     assert_eq!(ChildHostExit::ParentGone.exit_code(), 71);
-    assert_eq!(ChildHostExit::BadParentFrame.exit_code(), 72);
     assert_eq!(ChildHostExit::BadArguments.exit_code(), 73);
     assert_eq!(ChildHostExit::BootFailed.exit_code(), 75);
     assert_eq!(ChildHostExit::ProtocolMismatch.exit_code(), 78);
+    assert_eq!(ChildHostExit::MemoryLimit.exit_code(), 81);
     assert_eq!(ChildHostExit::ChildHookFailed.exit_code(), 173);
+    for (body, core_stopped, engine_panicked, bad_parent_frame) in [
+        (BodyInProcess::OneBegan, 80, 84, 72),
+        (BodyInProcess::NoneBegan, 86, 86, 86),
+    ] {
+        assert_eq!(ChildHostExit::CoreStopped(body).exit_code(), core_stopped);
+        assert_eq!(
+            ChildHostExit::EnginePanicked(body).exit_code(),
+            engine_panicked
+        );
+        assert_eq!(
+            ChildHostExit::BadParentFrame(body).exit_code(),
+            bad_parent_frame
+        );
+    }
 }
 
 /// The task name that the tests of the result envelope pass to `result_end`.
@@ -974,10 +993,10 @@ fn the_parent_waits_past_the_end_of_left_work() {
     }
 }
 
-/// Set only in the process that
-/// [`an_immediate_child_exit_gives_its_code_while_a_body_thread_is_blocked`]
-/// starts; names the case.
+/// Set only in the process that [`child_exit_code`] starts; names the case.
 const CHILD_EXIT_PROBE_ENV: &str = "PERENNIAL_TEST_CHILD_EXIT_PROBE";
+/// Set beside it for a process in which a body of a run began.
+const CHILD_EXIT_PROBE_BODY_BEGAN_ENV: &str = "PERENNIAL_TEST_CHILD_EXIT_PROBE_BODY_BEGAN";
 const CHILD_EXIT_PROBE_TEST: &str = "worker::executor::child_host::tests::child_exit_probe";
 /// The longest run of a child exit probe.
 const CHILD_EXIT_PROBE_WAIT: Duration = Duration::from_secs(20);
@@ -988,13 +1007,17 @@ const CHILD_EXIT_PROBE_WAIT: Duration = Duration::from_secs(20);
 /// the parent's side or write a bad frame. The case `write-fails` starts the
 /// writer thread only, ends the parent's side, and queues a frame: no
 /// control thread reads the end, so only a writer that ends the process at
-/// the failed write gives the code. Without the variable this test returns
-/// at once.
+/// the failed write gives the code. In the case `bad-frame-then-a-body` the serve loop
+/// ends at a bad frame, and a body of a run begins before the process exits. Without the
+/// variable this test returns at once.
 #[test]
 fn child_exit_probe() {
     let Some(case) = std::env::var_os(CHILD_EXIT_PROBE_ENV) else {
         return;
     };
+    if std::env::var_os(CHILD_EXIT_PROBE_BODY_BEGAN_ENV).is_some() {
+        note_a_body_began();
+    }
     let exit = ProcessExit::Immediate(ExitDrain::OutputOnly);
     let (ours, theirs) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
     let _blocked_body = std::thread::spawn(|| std::thread::sleep(Duration::from_secs(600)));
@@ -1031,14 +1054,25 @@ fn child_exit_probe() {
                 task_id: Uuid::nil(),
             }));
         }
+        Some("bad-frame-then-a-body") => {
+            // A stop frame that comes while a run is in flight.
+            let end = stop_end(&AtomicUsize::new(1));
+            note_a_body_began();
+            std::process::exit(exit_of_serve(end).exit_code());
+        }
         other => panic!("unknown probe case {other:?}"),
     }
     std::thread::sleep(CHILD_EXIT_PROBE_WAIT);
     panic!("the child did not end the process");
 }
 
-/// The exit code of the child exit probe for `case`.
-fn child_exit_code(case: &str) -> Option<i32> {
+/// The exit code of the child exit probe for `case`, in a process in which
+/// `body` says whether a body of a run began.
+fn child_exit_code(case: &str, body: BodyInProcess) -> Option<i32> {
+    let body_began = match body {
+        BodyInProcess::OneBegan => Some((CHILD_EXIT_PROBE_BODY_BEGAN_ENV, "1")),
+        BodyInProcess::NoneBegan => None,
+    };
     std::process::Command::new(std::env::current_exe().expect("the test binary"))
         .args([
             "--exact",
@@ -1047,6 +1081,7 @@ fn child_exit_code(case: &str) -> Option<i32> {
             "--test-threads=1",
         ])
         .env(CHILD_EXIT_PROBE_ENV, case)
+        .envs(body_began)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
@@ -1058,16 +1093,38 @@ fn child_exit_code(case: &str) -> Option<i32> {
 /// control thread) it exits 71 while a body thread is blocked.
 #[test]
 fn an_immediate_child_exit_gives_its_code_while_a_body_thread_is_blocked() {
-    assert_eq!(child_exit_code("eof"), Some(PARENT_GONE_EXIT_CODE));
+    assert_eq!(
+        child_exit_code("eof", BodyInProcess::OneBegan),
+        Some(PARENT_GONE_EXIT_CODE)
+    );
     assert_eq!(PARENT_GONE_EXIT_CODE, 71);
 }
 
-/// A bad parent frame ends the child through its immediate exit with the
-/// bad-frame code.
+/// A bad parent frame ends the child through its immediate exit: with the
+/// bad-frame code after a body began in the child, and before that with the
+/// code that blames no run.
 #[test]
 fn an_immediate_child_exit_at_a_bad_parent_frame_gives_the_bad_frame_code() {
     assert_eq!(
-        child_exit_code("bad-frame"),
+        child_exit_code("bad-frame", BodyInProcess::OneBegan),
+        Some(BAD_PARENT_FRAME_EXIT_CODE)
+    );
+    assert_eq!(
+        child_exit_code("bad-frame", BodyInProcess::NoneBegan),
+        Some(DEFECT_BEFORE_ANY_BODY_EXIT_CODE)
+    );
+}
+
+/// The bodies on the other seats go on while the child ends at a bad frame. One that
+/// begins then did not cause the defect, and the code blames no run.
+#[test]
+fn a_body_that_begins_after_the_bad_frame_does_not_change_the_code() {
+    assert_eq!(
+        child_exit_code("bad-frame-then-a-body", BodyInProcess::NoneBegan),
+        Some(DEFECT_BEFORE_ANY_BODY_EXIT_CODE)
+    );
+    assert_eq!(
+        child_exit_code("bad-frame-then-a-body", BodyInProcess::OneBegan),
         Some(BAD_PARENT_FRAME_EXIT_CODE)
     );
 }
@@ -1078,5 +1135,8 @@ fn an_immediate_child_exit_at_a_bad_parent_frame_gives_the_bad_frame_code() {
 /// leaves the probe to its own panic (code 101), and this test fails.
 #[test]
 fn an_immediate_child_exit_at_a_failed_write_gives_71() {
-    assert_eq!(child_exit_code("write-fails"), Some(PARENT_GONE_EXIT_CODE));
+    assert_eq!(
+        child_exit_code("write-fails", BodyInProcess::OneBegan),
+        Some(PARENT_GONE_EXIT_CODE)
+    );
 }

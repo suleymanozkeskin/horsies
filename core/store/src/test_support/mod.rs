@@ -34,6 +34,7 @@ pub mod queue_plans;
 #[cfg(any(test, feature = "test-support"))]
 pub mod route_doorbells;
 pub mod schema_rules;
+pub mod sent_rows;
 
 pub mod sql;
 pub mod step_values;
@@ -51,6 +52,7 @@ pub mod purge_ranges;
 #[cfg(any(test, feature = "test-support"))]
 pub mod quarantine_detail;
 pub mod registries;
+pub mod registry_reads;
 pub mod round_trip_ceilings;
 #[cfg(any(test, feature = "test-support"))]
 pub mod schedules_id_range;

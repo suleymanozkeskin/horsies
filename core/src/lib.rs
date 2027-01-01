@@ -35,6 +35,7 @@ pub use perennial_core_model::events;
 pub mod host {
     pub use perennial_core_durable::host::*;
     pub use perennial_core_worker::worker::executor::child_host::args::child_mode;
+    pub use perennial_core_worker::worker::executor::child_host::args::report_boot_failure_on;
     pub use perennial_core_worker::worker::executor::child_host::args::ChildArgs;
     pub use perennial_core_worker::worker::executor::child_host::args::ChildArgsError;
     pub use perennial_core_worker::worker::executor::child_host::args::ChildMode;
@@ -58,6 +59,9 @@ pub mod host {
     pub use perennial_core_worker::worker::executor::child_host::handlers::EventHandlerSet;
     pub use perennial_core_worker::worker::executor::child_host::handlers::HandlerChildApp;
     pub use perennial_core_worker::worker::executor::child_host::handlers::HandlerError;
+    pub use perennial_core_worker::worker::executor::child_host::holder_cell::HolderCell;
+    pub use perennial_core_worker::worker::executor::child_host::holder_cell::HolderCode;
+    pub use perennial_core_worker::worker::executor::child_host::holder_cell::HOLDER_VERSION_STEP;
     pub use perennial_core_worker::worker::executor::child_host::host::child_command;
     pub use perennial_core_worker::worker::executor::child_host::host::child_runtime_shape;
     pub use perennial_core_worker::worker::executor::child_host::host::default_child_runtime_shape;
@@ -283,12 +287,12 @@ pub(crate) use perennial_core_model::core::keys::key_horizon::{
 };
 
 pub(crate) use perennial_core_model::catalog::{
-    AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, DeployCode,
-    EndingTaskPolicy, GraphBuildStage, InvalidCallCode, LimitPlace, PauseReason, QuarantineReason,
-    RetryCondition, RunEndKind, SeatEndCode, TaskRunStateCode, TransientCode, UnknownCatalogCode,
-    WakeUpQueueState, WorkflowCommand, WorkflowEventKind, WorkflowFailureCause, WorkflowOrigin,
-    WorkflowRunState, WorkflowRunStateCode, WorkflowStateChangeCause, PROCESS_LOSS_CODES,
-    TIMEOUT_CODES,
+    AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause,
+    DeployCausePasses, DeployCode, EndingTaskPolicy, GraphBuildStage, InvalidCallCode, LimitPlace,
+    PauseReason, QuarantineReason, RetryCondition, RunEndKind, SeatEndCode, TaskRunStateCode,
+    TransientCode, UnknownCatalogCode, WakeUpQueueState, WorkflowCommand, WorkflowEventKind,
+    WorkflowFailureCause, WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
+    WorkflowStateChangeCause, PROCESS_LOSS_CODES, TIMEOUT_CODES,
 };
 pub(crate) use perennial_core_model::core::client_family::ClientFamily;
 pub(crate) use perennial_core_model::core::config::app_databases::{

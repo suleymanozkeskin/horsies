@@ -326,7 +326,10 @@ pub fn serve_as_core_test_child() {
     let program = arguments[0].clone();
     let child_arguments = std::iter::once(program).chain(arguments[at..].iter().cloned());
     let exit = match child_mode(child_arguments) {
-        ChildMode::Child(args) => run_child_host(test_app(), args),
+        // SAFETY: `args` comes from the arguments of this process, which the
+        // supervisor of the test wrote; the child test takes no other
+        // descriptor of a number.
+        ChildMode::Child(args) => unsafe { run_child_host(test_app(), args) },
         ChildMode::BadArguments(refused) => panic!("the child arguments are refused: {refused}"),
         ChildMode::Worker => panic!("the child mode argument was found and not read"),
     };
@@ -580,9 +583,8 @@ fn record_notice(notice: FeedNotice) -> Result<(), HandlerError> {
 struct Echo;
 
 impl AsyncTaskFn for Echo {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let output = args.to_vec();
-        Box::pin(async move { RawTaskResult::Ok(ResultBlocks::from_vec(output)) })
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        Box::pin(async move { RawTaskResult::Ok(ResultBlocks::from_vec(args)) })
     }
 }
 
@@ -629,14 +631,13 @@ async fn until_its_file_exists(input: &[u8]) {
 struct Pause;
 
 impl AsyncTaskFn for Pause {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let output = args.to_vec();
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             tokio::select! {
-                () = tokio::time::sleep(pause_of(&output)) => {}
-                () = until_its_file_exists(&output) => {}
+                () = tokio::time::sleep(pause_of(&args)) => {}
+                () = until_its_file_exists(&args) => {}
             }
-            RawTaskResult::Ok(ResultBlocks::from_vec(output))
+            RawTaskResult::Ok(ResultBlocks::from_vec(args))
         })
     }
 }
@@ -647,20 +648,19 @@ impl AsyncTaskFn for Pause {
 struct AbortOnce;
 
 impl AsyncTaskFn for AbortOnce {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let output = args.to_vec();
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
-            let flag = input_value(&output)
+            let flag = input_value(&args)
                 .get("abort_flag")
                 .and_then(Value::as_str)
                 .map(PathBuf::from);
             if let Some(flag) = flag {
                 if std::fs::remove_file(&flag).is_ok() {
-                    tokio::time::sleep(pause_of(&output)).await;
+                    tokio::time::sleep(pause_of(&args)).await;
                     std::process::abort();
                 }
             }
-            RawTaskResult::Ok(ResultBlocks::from_vec(output))
+            RawTaskResult::Ok(ResultBlocks::from_vec(args))
         })
     }
 }

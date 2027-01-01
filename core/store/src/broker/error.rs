@@ -183,13 +183,13 @@ impl BrokerError {
     ///
     /// Retryable: `Statement` when its cause is transient (see
     /// [`is_retryable_statement_failure`]), `ConnectionFailed`,
-    /// `ListenerClosed`, `EndNotEncoded`, and `ProcessRuntime` and `InstallLock`
+    /// `ListenerClosed`, and `ProcessRuntime` and `InstallLock`
     /// by their own rules. Every other variant is a refusal
     /// or a broken contract, which the same call meets again.
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Statement(failure) => is_retryable_statement_failure(failure),
-            Self::ConnectionFailed(_) | Self::ListenerClosed | Self::EndNotEncoded(_) => true,
+            Self::ConnectionFailed(_) | Self::ListenerClosed => true,
             Self::ProcessRuntime(refusal) => match refusal {
                 perennial_core_db::process_runtime::ProcessRuntimeRefusal::StartFailed {
                     ..
@@ -211,17 +211,17 @@ impl BrokerError {
             | Self::ClaimContract(_)
             | Self::EndingCauseMissing { .. }
             | Self::PoolSettings(_)
-            | Self::RowDecode(_) => false,
+            | Self::RowDecode(_)
+            | Self::EndNotEncoded(_) => false,
         }
     }
 }
 
 /// Whether a failed core statement can be retried: its cause may clear.
 ///
-/// The rule is the statement layer's [`Transience`]: SQLSTATE classes 08,
-/// 40, 53, 55 and 57 ([`perennial_core_db::db::TRANSIENT_SQLSTATE_CLASSES`]), the
-/// answers of a server for its own state (25006, 25P03, 58030;
-/// [`perennial_core_db::db::sqlstate_code_transience`]) and lost connections are
+/// The rule is the statement layer's [`Transience`]: a SQLSTATE is as the code
+/// that a call answers for it
+/// ([`perennial_core_db::db::sqlstate_code_transience`]), and lost connections are
 /// transient; a closed pool and a statement-pooled URL are not. For
 /// `OutcomeUnknown` the flag says nothing about whether a replay is safe.
 pub fn is_retryable_statement_failure(failure: &StatementFailure) -> bool {

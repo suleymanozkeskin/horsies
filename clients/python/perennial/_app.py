@@ -406,7 +406,7 @@ class Worker:
     and `workflows` when `Definitions.workflows` is non-empty (`WORKFLOW_POLICY_MISSING`). `prefetch_buffer`: attempts
     claimed ahead (`None`: none; incompatible with `Cluster.cluster_cap` of the definitions). Defaults: `claim_lease` 60 s (claim expiry);
     `beat_interval` 30 s (heartbeat cadence); `self_stop_after` 120 s (stop before lease expiry); `liveness_margin` 30 s
-    (reaper grace beyond `self_stop_after`); `shutdown_wait_limit` 300 s (drain timeout). Bounds: `claim_lease` 1 s to 1 h;
+    (reaper grace beyond `self_stop_after`); `shutdown_wait_limit` 25 s (drain timeout). Bounds: `claim_lease` 1 s to 1 h;
     `beat_interval` 1 s to 2 min; `self_stop_after` 2 s to 1 h; `liveness_margin` 1 s to 10 min. `parent_cpu`
     (`ParentCpu.SHARED` by default): `ParentCpu.OWN_CORE` gives the parent process a CPU core of its own on Linux (see `ParentCpu`). `child_preload`
     (`ChildPreload.LIBRARY` by default): what the children share before they load the app, on Linux (see `ChildPreload`).
@@ -1286,6 +1286,52 @@ class WorkerStopCause(Enum):
 class WorkerStopped:
     cause: WorkerStopCause
     stopped_at: datetime
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class NeverConnected:
+    """The app made no call that needs the database, so there was no connection to close."""
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class AlreadyClosed:
+    """The app was closed before."""
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class Closed:
+    """The connections are closed. Every call in flight that writes ended before."""
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class ClosedWithWritesUnfinished:
+    """The connections are closed, and `unfinished` calls that write did not end within 5 seconds. Nobody knows whether they
+    committed: read the state of their runs before you make them again. The app logs this as a warning."""
+
+    unfinished: int
+
+
+type CloseOutcome = NeverConnected | AlreadyClosed | Closed | ClosedWithWritesUnfinished
+"""What `app.close()` found. A close that comes while another one runs waits for the end of that one and gives the same answer."""
+
+
+def decode_close_outcome(raw: tuple[str, int | None]) -> CloseOutcome:
+    """The answer of the native close: its kind, and the count of the unfinished writes for the last kind."""
+    match raw:
+        case ('NEVER_CONNECTED', None):
+            return NeverConnected()
+        case ('ALREADY_CLOSED', None):
+            return AlreadyClosed()
+        case ('CLOSED', None):
+            return Closed()
+        case ('CLOSED_WITH_WRITES_UNFINISHED', int(unfinished)):
+            return ClosedWithWritesUnfinished(unfinished=unfinished)
+        case _:
+            raise PerennialDefect('app.close', f'core fact broken: the core answered the close with {raw!r}')
 
 
 # SAFETY: `raw` is the answer dict of the native serve call; the function reads only the keys the core sets for `ok`.

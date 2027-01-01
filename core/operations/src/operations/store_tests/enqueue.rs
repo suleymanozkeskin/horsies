@@ -6,6 +6,7 @@ use perennial_core_model::catalog::{DeployCode, InvalidCallCode};
 use perennial_core_model::core::call_name::CallName;
 use perennial_core_model::core::defaults::{BATCH_ITEM_MAXIMUM, TRACE_CARRIER_MAXIMUM};
 use perennial_core_model::core::task::{DeadlineScope, SendOnce};
+use perennial_core_model::refusal::CallField;
 use perennial_core_store::history::enqueue::{
     prepare_task_send, prepare_task_send_batch, PrepareSendConfig, SendValidationError,
     TaskSendBatch, TaskSendDeadline, TaskSendDue, TaskSendItem, TaskSendTrace,
@@ -40,9 +41,10 @@ fn prepare_task_send_and_batch_enforce_all_validation_rules() {
         );
         assert_eq!(
             stored_code_in_test(err.clone(), CallName::Send),
-            Some(StoredRefusalCode::InvalidCall(
-                InvalidCallCode::CountOutOfRange
-            ))
+            Some(StoredRefusalCode::InvalidCall {
+                code: InvalidCallCode::CountOutOfRange,
+                field: CallField::Priority,
+            })
         );
     }
 
@@ -51,7 +53,10 @@ fn prepare_task_send_and_batch_enforce_all_validation_rules() {
     assert_eq!(empty, SendValidationError::BatchEmpty);
     assert_eq!(
         stored_code_in_test(empty.clone(), CallName::Send),
-        Some(StoredRefusalCode::InvalidCall(InvalidCallCode::BatchEmpty))
+        Some(StoredRefusalCode::InvalidCall {
+            code: InvalidCallCode::BatchEmpty,
+            field: CallField::Items,
+        })
     );
 
     let ok_1000 = prepare_task_send_batch(
@@ -90,9 +95,10 @@ fn prepare_task_send_and_batch_enforce_all_validation_rules() {
     ));
     assert_eq!(
         stored_code_in_test(dup_err.clone(), CallName::Send),
-        Some(StoredRefusalCode::InvalidCall(
-            InvalidCallCode::KeyRepeatedInBatch
-        ))
+        Some(StoredRefusalCode::InvalidCall {
+            code: InvalidCallCode::KeyRepeatedInBatch,
+            field: CallField::Items,
+        })
     );
 
     // InvalidKey & KeyWindowOutOfRange (overflow only; extended durations & forever accepted)

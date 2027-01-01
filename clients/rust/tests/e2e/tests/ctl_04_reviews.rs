@@ -9,6 +9,7 @@ use perennial::{
     WaitAnswer, WaitError,
     sets::{TaskCancelReason, TaskRunEndCancel, TaskRunEndReason},
 };
+use perennial_core::frame_protocol::ProcessId;
 use perennial_e2e::harness::{Scenario, producer, wait_for_workers, wait_until, when_range_open};
 use perennial_e2e::helpers::wait_for_end;
 use perennial_e2e::invariants::{self, StepAddress, body_key, completed_text, effect_set};
@@ -23,9 +24,28 @@ use perennial_e2e::selection::{Mode, Program, Selection};
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const CASE: &str = "R1";
 
+/// Whether the process `pid` of the ledger still exists (a zombie counts). A pid that names no single process is a
+/// defect of the ledger: 0 names the group of this process, and a pid above the largest `pid_t` a negative number.
 fn process_alive(pid: u32) -> bool {
-    let result = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    let Some(process) = ProcessId::new(pid) else {
+        panic!("the ledger pid {pid} names no single process");
+    };
+    // SAFETY: `kill` reads its two integer arguments only. Signal 0 checks the process and sends nothing, and the pid is
+    // from 1 to the largest `pid_t`.
+    let result = unsafe { libc::kill(process.as_pid_t(), 0) };
     result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[test]
+#[should_panic(expected = "names no single process")]
+fn a_pid_of_0_is_no_process_of_the_ledger() {
+    let _alive = process_alive(0);
+}
+
+#[test]
+#[should_panic(expected = "names no single process")]
+fn a_pid_above_the_largest_pid_t_is_no_process_of_the_ledger() {
+    let _alive = process_alive(u32::MAX);
 }
 
 async fn wait_body_started(url: &str, stage: &str, key: &str, what: &str) {

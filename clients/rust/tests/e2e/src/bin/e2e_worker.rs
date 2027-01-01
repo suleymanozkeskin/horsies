@@ -5,9 +5,9 @@
 //! binary again with arguments of their own (the core intercepts them inside `Client::create` and `serve`). The
 //! environment of the worker reaches its children, so a child serves the same selection.
 //!
-//! Exit codes are the `WorkerExitCode` numbers of the client: 0 the worker stopped; 1 the config is invalid; 2, 3 or 4 a
-//! refused serve (a worker setting is missing, a deployment problem, the database is unreachable); 64 the environment
-//! of this binary is wrong.
+//! Exit codes are the `WorkerExitCode` numbers of the client: 0 the worker stopped; 1 the config is invalid; 2, 3, 4 or 9 a
+//! refused serve (a worker setting is missing, a deployment problem, a transient cause, a deployment problem that may
+//! clear); 64 the environment of this binary is wrong.
 
 use std::process::ExitCode;
 

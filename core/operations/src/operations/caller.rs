@@ -144,6 +144,7 @@ pub async fn dispatch_caller<'a, O: CallerOperation, T: CallerTransaction>(
         None,
     )
     .await;
+    faults.end_of_call(O::CALL);
     let answered = settled.map(|()| answer.expect("a call that ended well has its answer"));
     #[cfg(any(test, feature = "test-support"))]
     crate::operations_test_support::code_sets::refusal_of_type_must_be_in_the_model::<O, _>(

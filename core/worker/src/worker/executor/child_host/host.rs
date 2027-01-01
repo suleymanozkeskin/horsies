@@ -6,6 +6,7 @@ use std::io;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::os::fd::{FromRawFd, RawFd};
 use std::os::unix::net::UnixStream;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,10 +31,11 @@ use super::stop_signals::keep_running_at_stop_signals;
 use super::wake_up_seat::{open_wake_up_database, StepConnections, WakeUpDatabase};
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
-    decode_parent_frame, BootDetail, BootErrorName, BootFailedFrame, ChildConnection,
-    ChildExitCode, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, FrameReader,
-    InitFrame, IsolatedChild, ParentFrame, ParentFrameRefusal, ProcessId, ReadyFrame,
-    ReportedBootCause, ServerSessions, SharedAsyncChild, SharedThreadChild, StartHookLimit,
+    body_in_process, decode_parent_frame, BodyInProcess, BootDetail, BootErrorName,
+    BootFailedFrame, ChildConnection, ChildExitCode, ChildFrame, ChildKind, ChildLogLevel,
+    ChildPool, ChildProgram, DefectExit, FrameReader, InitFrame, IsolatedChild, ParentFrame,
+    ParentFrameRefusal, ProcessId, ReadyFrame, ReportedBootCause, ServerSessions, SharedAsyncChild,
+    SharedThreadChild, StartHookLimit,
 };
 use crate::worker::executor::supervisor::MailboxBound;
 use crate::worker::otlp::OtlpTraceError;
@@ -188,7 +190,9 @@ pub enum ChildHostExit {
     /// The stop frame came: exit 0.
     Stopped,
     ParentGone,
-    BadParentFrame,
+    /// The worker sent a frame that does not fit: exit 72, or 86 when no body of a
+    /// run began in the child before the frame.
+    BadParentFrame(BodyInProcess),
     BadArguments,
     /// After a `boot_failed` frame that names the cause.
     BootFailed,
@@ -198,29 +202,31 @@ pub enum ChildHostExit {
     ChildHookFailed,
     /// The core of the child stopped: a run met the stopped host core
     /// ([`HostCoreWatch`]), or the seat of a run panicked outside its body; the
-    /// frames queued before are written: exit 80.
-    CoreStopped,
+    /// frames queued before are written: exit 80, or 86 when no body of a run
+    /// began in the child before.
+    CoreStopped(BodyInProcess),
     /// The workflow engine of a wake-up panicked outside its body; the
-    /// frames queued before are written: exit 84.
-    EnginePanicked,
+    /// frames queued before are written: exit 84, or 86 when no body of a run
+    /// began in the child before.
+    EnginePanicked(BodyInProcess),
     /// The resident memory of the child went above its `recycle_above`
     /// limit: exit 81. The worker recycles the child.
     MemoryLimit,
 }
 
 impl ChildHostExit {
-    /// The exit status of the child process.
+    /// The exit status of the child process. Pure.
     pub fn exit_code(self) -> i32 {
         match self {
             Self::Stopped => 0,
             Self::ParentGone => ChildExitCode::ParentGone.code(),
-            Self::BadParentFrame => ChildExitCode::BadParentFrame.code(),
+            Self::BadParentFrame(body) => DefectExit::BadParentFrame.exit_code_given(body).code(),
             Self::BadArguments => ChildExitCode::BadArguments.code(),
             Self::BootFailed => ChildExitCode::BootFailed.code(),
             Self::ProtocolMismatch => ChildExitCode::ProtocolMismatch.code(),
             Self::ChildHookFailed => ChildExitCode::ChildHookFailed.code(),
-            Self::CoreStopped => ChildExitCode::CoreStopped.code(),
-            Self::EnginePanicked => ChildExitCode::EnginePanicked.code(),
+            Self::CoreStopped(body) => DefectExit::CoreStopped.exit_code_given(body).code(),
+            Self::EnginePanicked(body) => DefectExit::EnginePanicked.exit_code_given(body).code(),
             Self::MemoryLimit => ChildExitCode::MemoryLimit.code(),
         }
     }
@@ -241,8 +247,36 @@ pub fn child_command() -> io::Result<ChildCommand> {
 /// task child runs task bodies; a handler child runs the app's event
 /// handlers (`handler_host`). From here on the process does not end at a stop
 /// signal (`stop_signals`): its worker decides when it ends.
-pub fn run_child_host(app: ChildApp, args: ChildArgs) -> ChildHostExit {
+///
+/// A panic of the host is a defect and no panic of the caller: the host gives
+/// [`ChildHostExit::CoreStopped`] then, so each client ends its child with the
+/// same code. The panic hook wrote the panic before.
+///
+/// # Safety
+///
+/// The descriptor of `args` ([`ChildArgs::socket_fd`]) is the socket that
+/// the supervisor passed to this process, and no other code of the process
+/// owns it, uses it or closes it while the host runs. The host takes it over:
+/// it sets its close-on-exec flag, reads and writes it from its threads, and
+/// closes it when it returns. A number that names another descriptor of the
+/// process is closed under the code that owns it.
+pub unsafe fn run_child_host(app: ChildApp, args: ChildArgs) -> ChildHostExit {
     install_panic_hook();
+    // Unwind safety: the host owns what it works on, and nothing reads it after a panic.
+    // SAFETY: the contract of this function is the one of `host_to_its_end`.
+    let host = AssertUnwindSafe(|| unsafe { host_to_its_end(app, args) });
+    match catch_unwind(host) {
+        Ok(exit) => exit,
+        Err(_panicked) => ChildHostExit::CoreStopped(body_in_process()),
+    }
+}
+
+/// [`run_child_host`] without the catch of its panics.
+///
+/// # Safety
+///
+/// As [`run_child_host`].
+unsafe fn host_to_its_end(app: ChildApp, args: ChildArgs) -> ChildHostExit {
     if let Err(error) = keep_running_at_stop_signals() {
         tracing::warn!(
             %error,
@@ -276,25 +310,44 @@ pub fn run_child_host(app: ChildApp, args: ChildArgs) -> ChildHostExit {
 /// thread sees the worker's end at the EOF of the socket.
 fn watch_parent(worker_pid: ProcessId) -> Result<(), ChildHostExit> {
     #[cfg(target_os = "linux")]
-    {
-        // SAFETY: prctl with integer arguments; the signal is passed as the
-        // unsigned long the kernel reads.
-        let set = unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) };
-        if set == -1 {
-            let error = io::Error::last_os_error();
-            tracing::error!(%error, "the parent-death signal could not be set: {error}");
-            return Err(ChildHostExit::ParentGone);
-        }
+    let death_signal = crate::worker::executor::process_control::die_with_parent;
+    #[cfg(not(target_os = "linux"))]
+    let death_signal = || Ok(());
+    watch_parent_with(worker_pid, death_signal)
+}
+
+/// [`watch_parent`] with `death_signal` as the call that makes this process
+/// die with its parent. A death signal that the kernel refuses ends nothing,
+/// as in the preload program of the Python client: an unusual kernel or a
+/// sandbox would otherwise end every child at its start. The child logs one
+/// WARN line, and then the check of its parent and the end of its socket to
+/// the worker are its guards, as on a platform with no such signal.
+///
+/// Errors: [`ChildHostExit::ParentGone`] when the worker is not the parent.
+fn watch_parent_with(
+    worker_pid: ProcessId,
+    death_signal: impl FnOnce() -> io::Result<()>,
+) -> Result<(), ChildHostExit> {
+    if let Err(error) = death_signal() {
+        tracing::warn!(
+            %error,
+            worker_pid = worker_pid.get(),
+            "Child pid={}: the kernel refused its parent-death signal ({error}). It does not end \
+             at the end of worker pid={}: it ends at the end of its socket to the worker, and it \
+             checked its parent once",
+            std::process::id(),
+            worker_pid.get(),
+        );
     }
-    // SAFETY: getppid takes no argument.
-    match unsafe { libc::getppid() } == worker_pid.as_pid_t() {
+    match std::os::unix::process::parent_id() == worker_pid.get() {
         true => Ok(()),
         false => Err(ChildHostExit::ParentGone),
     }
 }
 
 /// The child end of the socket, close-on-exec so that subprocesses of task
-/// code do not hold it open.
+/// code do not hold it open. `fd` is the descriptor of the arguments of
+/// [`run_child_host`], whose contract gives this process the socket.
 fn open_socket(fd: RawFd) -> io::Result<UnixStream> {
     // SAFETY: fcntl on a descriptor number with integer arguments.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
@@ -305,10 +358,14 @@ fn open_socket(fd: RawFd) -> io::Result<UnixStream> {
     if unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } == -1 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: the supervisor passed this descriptor to this process as its
-    // socket, and nothing else in the process owns it.
+    // SAFETY: the contract of `run_child_host`: the supervisor passed this
+    // descriptor to this process as its socket, and nothing else in the
+    // process owns it. It is open: F_GETFD above found it.
     Ok(unsafe { UnixStream::from_raw_fd(fd) })
 }
+
+/// The end at a first frame that does not fit: no body of a run began before it.
+const BAD_FIRST_FRAME: ChildHostExit = ChildHostExit::BadParentFrame(BodyInProcess::NoneBegan);
 
 /// Read the first frame, bounded: it must be the init frame of this
 /// protocol version, for a Rust child of any kind.
@@ -322,7 +379,7 @@ fn read_init(socket: &UnixStream, reader: &mut FrameReader) -> Result<InitFrame,
         Err(ReadEnd::Eof | ReadEnd::Failed) => return Err(ChildHostExit::ParentGone),
         Err(ReadEnd::OverBound(over)) => {
             tracing::error!(error = %over, "Parent sent a frame over the bounds: {over}");
-            return Err(ChildHostExit::BadParentFrame);
+            return Err(BAD_FIRST_FRAME);
         }
     };
     socket
@@ -346,7 +403,7 @@ fn read_init(socket: &UnixStream, reader: &mut FrameReader) -> Result<InitFrame,
             | ParentFrame::Stop,
         ) => {
             tracing::error!("the first parent frame was not an init frame");
-            return Err(ChildHostExit::BadParentFrame);
+            return Err(BAD_FIRST_FRAME);
         }
         Err(ParentFrameRefusal::ProtocolMismatch(mismatch)) => {
             tracing::error!(
@@ -357,14 +414,14 @@ fn read_init(socket: &UnixStream, reader: &mut FrameReader) -> Result<InitFrame,
         }
         Err(ParentFrameRefusal::Malformed(malformed)) => {
             tracing::error!(error = %malformed, "Parent sent a bad frame: {malformed}");
-            return Err(ChildHostExit::BadParentFrame);
+            return Err(BAD_FIRST_FRAME);
         }
     };
     match init.program {
         ChildProgram::Host => Ok(init),
         ChildProgram::Python(_) => {
             tracing::error!("a host child got the init frame of a Python child");
-            Err(ChildHostExit::BadParentFrame)
+            Err(BAD_FIRST_FRAME)
         }
     }
 }
@@ -1259,12 +1316,15 @@ fn boot_and_serve_tasks(
 pub(super) fn exit_of_serve(end: TaskServeEnd) -> ChildHostExit {
     match end {
         TaskServeEnd::Stopped => ChildHostExit::Stopped,
-        TaskServeEnd::BadParentFrame => ChildHostExit::BadParentFrame,
+        TaskServeEnd::BadParentFrame(body) => ChildHostExit::BadParentFrame(body),
         TaskServeEnd::ParentGone => ChildHostExit::ParentGone,
-        TaskServeEnd::CoreStopped => ChildHostExit::CoreStopped,
-        TaskServeEnd::EnginePanicked => ChildHostExit::EnginePanicked,
+        TaskServeEnd::CoreStopped(body) => ChildHostExit::CoreStopped(body),
+        TaskServeEnd::EnginePanicked(body) => ChildHostExit::EnginePanicked(body),
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod death_signal_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2182,10 +2242,7 @@ mod tests {
 
     use std::io::{Read, Write};
 
-    use crate::worker::executor::protocol::{
-        decode_child_frame, BAD_PARENT_FRAME_EXIT_CODE, HEADER_BYTES, PROTOCOL_MISMATCH_EXIT_CODE,
-        PROTOCOL_VERSION,
-    };
+    use crate::worker::executor::protocol::{decode_child_frame, HEADER_BYTES, PROTOCOL_VERSION};
     use perennial_core_operations::operations::wire::frame_bounds::MAX_META_BYTES;
     use perennial_core_store::test_support::LogCapture;
 
@@ -2207,9 +2264,49 @@ mod tests {
         bytes
     }
 
-    /// The exit code that [`read_init`] gives for `bytes` as the first
-    /// bytes of the parent, and the error lines it logged.
-    fn init_read_of(bytes: &[u8]) -> (Option<i32>, Vec<String>) {
+    /// The parent of this test process, as the worker of a child.
+    fn this_parent() -> ProcessId {
+        ProcessId::new(std::os::unix::process::parent_id()).expect("a parent pid in bounds")
+    }
+
+    /// A refused death signal ends nothing: one WARN line names the errno and
+    /// the other guards, and the check of the parent decides.
+    #[test]
+    fn a_refused_death_signal_is_one_warn_line_and_the_child_goes_on() {
+        let capture = LogCapture::new();
+        let _default = capture.set_default();
+        let watched = watch_parent_with(this_parent(), || {
+            Err(io::Error::from_raw_os_error(libc::EPERM))
+        });
+
+        assert!(watched.is_ok(), "{watched:?}");
+        let lines = capture.lines_starting(tracing::Level::WARN, "Child pid=");
+        assert_eq!(lines.len(), 1, "{:?}", capture.events());
+        let cause = io::Error::from_raw_os_error(libc::EPERM).to_string();
+        assert!(lines[0].message.contains(&cause), "{lines:?}");
+        assert!(lines[0].message.contains("end of its socket"), "{lines:?}");
+        assert_eq!(capture.events().len(), 1, "{:?}", capture.events());
+    }
+
+    #[test]
+    fn a_set_death_signal_logs_nothing_and_a_worker_that_is_not_the_parent_ends_the_child() {
+        let capture = LogCapture::new();
+        let _default = capture.set_default();
+
+        assert!(watch_parent_with(this_parent(), || Ok(())).is_ok());
+        let stranger = ProcessId::new(std::process::id()).expect("a pid in bounds");
+        assert!(matches!(
+            watch_parent_with(stranger, || Ok(())),
+            Err(ChildHostExit::ParentGone)
+        ));
+        assert!(capture.events().is_empty(), "{:?}", capture.events());
+    }
+
+    /// The end that [`read_init`] gives for `bytes` as the first bytes of the
+    /// parent, and the error lines it logged. The end and not its exit code:
+    /// that code also depends on whether another test of this process began a
+    /// body.
+    fn init_read_of(bytes: &[u8]) -> (Option<ChildHostExit>, Vec<String>) {
         let (ours, mut theirs) = UnixStream::pair().expect("a socket pair");
         theirs.write_all(bytes).expect("the parent side writes");
         let capture = LogCapture::new();
@@ -2221,18 +2318,17 @@ mod tests {
             .filter(|event| event.level == tracing::Level::ERROR)
             .map(|event| event.message)
             .collect();
-        (read.err().map(|exit| exit.exit_code()), lines)
+        (read.err(), lines)
     }
 
     #[test]
-    fn a_header_over_the_bounds_ends_the_child_with_the_bad_frame_code_and_the_log_names_both_sizes(
-    ) {
+    fn a_header_over_the_bounds_ends_the_child_at_a_bad_frame_and_the_log_names_both_sizes() {
         let mut header = Vec::new();
         header.extend_from_slice(&(MAX_META_BYTES + 1).to_be_bytes());
         header.extend_from_slice(&7_u64.to_be_bytes());
         assert_eq!(header.len(), HEADER_BYTES);
         let (exit, lines) = init_read_of(&header);
-        assert_eq!(exit, Some(BAD_PARENT_FRAME_EXIT_CODE));
+        assert_eq!(exit, Some(BAD_FIRST_FRAME));
         let named = format!(
             "declares {} bytes of metadata and 7 bytes of body",
             MAX_META_BYTES + 1
@@ -2247,7 +2343,7 @@ mod tests {
     }
 
     #[test]
-    fn a_run_frame_without_its_begin_time_ends_the_child_with_the_bad_frame_code_and_the_log_names_the_field(
+    fn a_run_frame_without_its_begin_time_ends_the_child_at_a_bad_frame_and_the_log_names_the_field(
     ) {
         let meta = concat!(
             r#"{"kind":"run","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
@@ -2255,7 +2351,7 @@ mod tests {
             r#""worker_id":1,"claim_generation":7}"#,
         );
         let (exit, lines) = init_read_of(&frame_bytes(meta, b"{}"));
-        assert_eq!(exit, Some(BAD_PARENT_FRAME_EXIT_CODE));
+        assert_eq!(exit, Some(BAD_FIRST_FRAME));
         assert!(
             lines
                 .iter()
@@ -2265,11 +2361,15 @@ mod tests {
     }
 
     #[test]
-    fn an_init_frame_of_another_protocol_version_ends_the_child_with_the_mismatch_code() {
+    fn an_init_frame_of_another_protocol_version_ends_the_child_at_a_mismatch() {
         for version in [1, 3, PROTOCOL_VERSION + 1] {
             let meta = format!(r#"{{"kind":"init","protocol":{version}}}"#);
             let (exit, lines) = init_read_of(&frame_bytes(&meta, b""));
-            assert_eq!(exit, Some(PROTOCOL_MISMATCH_EXIT_CODE), "version {version}");
+            assert_eq!(
+                exit,
+                Some(ChildHostExit::ProtocolMismatch),
+                "version {version}"
+            );
             assert!(
                 lines
                     .iter()
@@ -2280,22 +2380,22 @@ mod tests {
     }
 
     #[test]
-    fn an_init_frame_that_names_no_protocol_ends_the_child_with_the_mismatch_code() {
+    fn an_init_frame_that_names_no_protocol_ends_the_child_at_a_mismatch() {
         let (exit, _lines) = init_read_of(&frame_bytes(r#"{"kind":"init"}"#, b""));
-        assert_eq!(exit, Some(PROTOCOL_MISMATCH_EXIT_CODE));
+        assert_eq!(exit, Some(ChildHostExit::ProtocolMismatch));
     }
 
     #[test]
-    fn a_frame_of_an_unknown_kind_ends_the_child_with_the_bad_frame_code() {
+    fn a_frame_of_an_unknown_kind_ends_the_child_at_a_bad_frame() {
         let (exit, lines) = init_read_of(&frame_bytes(r#"{"kind":"dance"}"#, b""));
-        assert_eq!(exit, Some(BAD_PARENT_FRAME_EXIT_CODE));
+        assert_eq!(exit, Some(BAD_FIRST_FRAME));
         assert!(lines.iter().any(|line| line.contains("dance")), "{lines:?}");
     }
 
     #[test]
-    fn a_stop_frame_before_the_init_frame_ends_the_child_with_the_bad_frame_code() {
+    fn a_stop_frame_before_the_init_frame_ends_the_child_at_a_bad_frame() {
         let (exit, lines) = init_read_of(&frame_bytes(r#"{"kind":"stop"}"#, b""));
-        assert_eq!(exit, Some(BAD_PARENT_FRAME_EXIT_CODE));
+        assert_eq!(exit, Some(BAD_FIRST_FRAME));
         assert!(
             lines
                 .iter()

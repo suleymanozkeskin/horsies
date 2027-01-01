@@ -17,12 +17,12 @@ use napi::Env;
 use napi_derive::napi;
 use perennial_core::host::{
     child_mode as core_child_mode, run_child_host, AppCode, BodyScopeSource, ChildApp, ChildArgs,
-    ChildHostFacts, ChildMode, EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerSpanSource,
-    HostCoreState, HostCoreWatch, LeaseEndLog, CHILD_MODE_ARGUMENT,
+    ChildHostExit, ChildHostFacts, ChildMode, EventHandlerSet, EventLoopWatch, HandlerChildApp,
+    HandlerSpanSource, HostCoreState, HostCoreWatch, LeaseEndLog, CHILD_MODE_ARGUMENT,
 };
 
 use crate::app_code::{
-    add_js_notice_handler, build_app_code_parts, build_child_start_hooks, CodeManifestDto,
+    add_js_notice_handler, build_app_code_parts_from_dto, build_child_start_hooks, CodeManifestDto,
     NativeHostCallbacks, NativeNoticeAnswer, NativeNoticeInvocation, RegisteredHostCallbacks,
 };
 use crate::call::callback::JsCallback;
@@ -44,6 +44,8 @@ pub struct NativeChildMode {
     pub socket_fd: Option<i32>,
     pub worker_pid: Option<u32>,
     pub error: Option<String>,
+    /// The exit code of a child that cannot use its arguments (`BAD_ARGUMENTS` of the child protocol).
+    pub bad_arguments_exit_code: i32,
 }
 
 /// Inspect process argv to determine whether this process was launched by a
@@ -51,24 +53,28 @@ pub struct NativeChildMode {
 #[napi(ts_return_type = "NativeEnvelope<NativeChildMode>")]
 pub fn child_mode(argv: Vec<String>) -> Envelope<NativeChildMode> {
     sync_call("child_mode", || {
+        let bad_arguments_exit_code = ChildHostExit::BadArguments.exit_code();
         match core_child_mode(argv.into_iter().map(OsString::from)) {
             ChildMode::Worker => Envelope::Value(NativeChildMode {
                 mode: "WORKER".to_owned(),
                 socket_fd: None,
                 worker_pid: None,
                 error: None,
+                bad_arguments_exit_code,
             }),
             ChildMode::Child(args) => Envelope::Value(NativeChildMode {
                 mode: "CHILD".to_owned(),
                 socket_fd: Some(args.socket_fd()),
                 worker_pid: None,
                 error: None,
+                bad_arguments_exit_code,
             }),
             ChildMode::BadArguments(err) => Envelope::Value(NativeChildMode {
                 mode: "BAD_ARGUMENTS".to_owned(),
                 socket_fd: None,
                 worker_pid: None,
                 error: Some(err.to_string()),
+                bad_arguments_exit_code,
             }),
         }
     })
@@ -119,11 +125,11 @@ pub fn serve_child<'env>(
             .map_err(|e| format!("failed to register host callbacks: {e}"))?;
         let manifest_dto: CodeManifestDto = serde_json::from_str(&code_manifest_json)
             .map_err(|e| format!("invalid code manifest JSON: {e}"))?;
-        let code_parts = build_app_code_parts(&code_manifest_json, &registered)?;
         let handler_start_hook = build_child_start_hooks(
             &manifest_dto.child_start_hooks,
             registered.child_start_hook.as_ref(),
         )?;
+        let code_parts = build_app_code_parts_from_dto(manifest_dto, &registered)?;
         let app_code = AppCode::new(code_parts);
 
         let mut notice_set = EventHandlerSet::new();
@@ -198,7 +204,12 @@ pub fn serve_child<'env>(
             code: app_code,
             host: facts,
         };
-        run_child_host(app, child_args)
+        // SAFETY: the child entry of the TypeScript package calls `serveChild`
+        // once (`make_host_loop` refuses a second call), with the socket number
+        // and the worker pid of its own arguments, which the supervisor wrote.
+        // The package makes no JavaScript handle of that number; `socket_hold`
+        // is a duplicate with a number of its own.
+        unsafe { run_child_host(app, child_args) }
     };
 
     match spawn_host_thread(

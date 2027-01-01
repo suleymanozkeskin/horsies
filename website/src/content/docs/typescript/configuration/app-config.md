@@ -114,7 +114,7 @@ check passed: 1 definitions, 0 builders
 | Option | Meaning |
 |--------|---------|
 | `database` | The Perennial database. Required. |
-| `giveUpAfter` | How long a call repeats a lost write and retries a passing fault, always with the same run id. 0 or more; 0 is one try with no repeat. The default is 5 seconds. |
+| `giveUpAfter` | How long a call of the app repeats a lost write and retries a passing fault, always with the same run id. 0 or more; 0 is one try with no repeat. The default is 5 seconds. A call of `attempt.app` is always one try. |
 | `worker` | The worker that this process runs when it calls `app.serve()`. Absent: the process sends and reads only. See [Worker Setup](/perennial/typescript/workers/worker-setup/). |
 | `scheduler` | Runs the scheduler in this worker: it fires the schedules of the code and of the database. Absent: the worker fires none, and `perennial check` gives the finding `WORKER_HAS_NO_SCHEDULER` when the definitions list a schedule. See [Schedule Config](/perennial/typescript/scheduling/schedule-config/). |
 | `appDatabases` | The application databases that hold an outbox. See [Send in Your Transaction](/perennial/typescript/operations/send-in-your-transaction/). |
@@ -167,7 +167,7 @@ Perennial does not use libpq. When the URL has no password, it reads `PGPASSWORD
 
 ### TLS
 
-The parameter `sslmode` of the URL says what a connection checks. The default is `prefer`: TLS when the server offers it, else plain text. `require` always uses TLS, does not check the host name, and checks the certificate only when a root certificate file exists. Set `verify-full` for each server that is not on the same machine. The process reads the root certificates from the file that `sslrootcert` names, or from the operating system with `sslrootcert=system`. With no `sslrootcert`, it reads `~/.postgresql/root.crt`, and `verify-ca` and `verify-full` are refused when that file does not exist.
+The parameter `sslmode` of the URL says what a connection checks. The default is `prefer`: TLS when the server offers it, else plain text, also after a server certificate that the root certificate file does not sign, as in libpq. `require` always uses TLS, does not check the host name, and checks the certificate only when a root certificate file exists. Set `verify-full` for each server that is not on the same machine. The process reads the root certificates from the file that `sslrootcert` names, or from the operating system with `sslrootcert=system`. With no `sslrootcert`, it reads `~/.postgresql/root.crt`, and `verify-ca` and `verify-full` are refused when that file does not exist.
 
 ```typescript
 import { Definitions, Perennial } from "perennial-engine";
@@ -259,7 +259,7 @@ The core resolves the retention of a run. A send or start with no `retention` op
 
 ## Value Codec
 
-A `ValueCodec` has two functions: `encode(data, context)` and `decode(data, context)`. Each takes and returns a `Uint8Array`. The codec runs on every stored value. `context.role` says what the value is (`"INPUT"`, `"OUTPUT"`, `"SIGNAL_PAYLOAD"` and others). `context.root` names the run, schedule or held call that owns the value, so a codec can use one key for each tree. When a codec throws, the call answers `VALUE_CODEC_REFUSED` with the name of the error. The message of the error can hold a part of the value, so it is only on stderr of the process.
+A `ValueCodec` has two functions: `encode(data, context)` and `decode(data, context)`. Each takes and returns a `Uint8Array`. Do not return a view of a `SharedArrayBuffer`: Perennial refuses it, as an answer of another type, because another thread can write that memory while Perennial reads it. The codec runs on every stored value. `context.role` says what the value is (`"INPUT"`, `"OUTPUT"`, `"SIGNAL_PAYLOAD"` and others). `context.root` names the run, schedule or held call that owns the value, so a codec can use one key for each tree. When a codec throws, the call answers `VALUE_CODEC_REFUSED` with the name of the error. The message of the error can hold a part of the value, so it is only on stderr of the process.
 
 - Every process of an app declares the same codec.
 - `decode` returns `undefined` for a destroyed key. A typed read then gives `VALUE_ERASED`.

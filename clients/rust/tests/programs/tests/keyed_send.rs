@@ -128,6 +128,9 @@ async fn a_keyed_send_whose_reply_is_lost_makes_one_run() -> TestResult {
                 }
             };
             // The key names the run that the lost reply made: the same send again is a replay of it.
+            // It has a lost reply of its own: a first send that lost none leaves an arm, and the end of the runtime
+            // reports it.
+            rt.lose_next_reply(CallName::Send);
             let again = match rt
                 .app()
                 .send_keyed(GenerateReport::call(report("r2", ReportFormat::Json)), key)

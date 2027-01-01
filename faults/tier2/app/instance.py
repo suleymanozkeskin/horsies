@@ -166,6 +166,8 @@ async def l55_capped(attempt: perennial.AsyncAttempt, payload: dict[str, Any]) -
             perennial.BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
             perennial.BuiltInCode.ATTEMPT_LOST_SEAT_START_TIMED_OUT,
             perennial.BuiltInCode.ATTEMPT_LOST_SEAT_START_FAILED,
+            perennial.BuiltInCode.ATTEMPT_LOST_BEFORE_BODY_START,
+            perennial.BuiltInCode.ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED,
             perennial.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
             perennial.BuiltInCode.NEIGHBOUR_STUCK,
         ),

@@ -10,6 +10,7 @@ use uuid::Uuid;
 use super::*;
 use crate::test_support::TestDatabase;
 
+use perennial_core_model::core::declarations::StoredValueLimitDeclaration;
 use perennial_core_model::core::keys::MatchKeyRule;
 
 /// The stored `perennial_cluster_settings` values that these tests check.
@@ -1380,6 +1381,227 @@ async fn limit_wait_cycle_rules_for_direct_indirect_creating_run_and_sent_defini
         .unwrap()
         .get(0);
     assert_eq!(edge_count, 0);
+}
+
+/// The priorities of the attempt route `(queue, mode)` of `registered`, in ascending order.
+async fn priorities_of(
+    client: &tokio_postgres::Client,
+    registered: &RegisteredIds,
+    (queue, mode): (&str, ExecutionMode),
+) -> Vec<i16> {
+    let route = registered.attempt_routes[&(registered.queues[queue], mode)];
+    client
+        .query(
+            "SELECT priority FROM perennial.perennial_route_priorities WHERE route_id = $1 \
+             ORDER BY priority",
+            &[&route],
+        )
+        .await
+        .expect("read the priorities of the route")
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+/// A registration gives the route of each task the priority of its queue, so the first send of
+/// the task needs no transaction. The route for the time that a task runs alone gets none,
+/// because each claim looks at every priority of a route. A later build that gives the queue
+/// another priority writes that one too.
+#[tokio::test]
+async fn a_registration_gives_the_route_of_each_task_the_priority_of_its_queue() {
+    let db = crate::test_support::installed_database().await;
+    let mut client = db.connect().await;
+    let mut build = empty_request("first-build");
+    build.queues.push(uncapped_queue("default", 50));
+    build.queues.push(uncapped_queue("reports", 20));
+    build.tasks = vec![
+        queued_task("task.shared", "default", ExecutionMode::SharedAsync),
+        queued_task("task.also_shared", "default", ExecutionMode::SharedAsync),
+        queued_task("task.report", "reports", ExecutionMode::Isolated),
+    ];
+
+    let first = register_worker(&mut client, &build)
+        .await
+        .expect("the first build registers");
+
+    let shared = ("default", ExecutionMode::SharedAsync);
+    let alone = ("default", ExecutionMode::Isolated);
+    let report = ("reports", ExecutionMode::Isolated);
+    assert_eq!(priorities_of(&client, &first, shared).await, [50]);
+    assert_eq!(
+        priorities_of(&client, &first, alone).await,
+        Vec::<i16>::new()
+    );
+    assert_eq!(priorities_of(&client, &first, report).await, [20]);
+
+    build.worker = default_worker("later-build");
+    build.queues = vec![uncapped_queue("default", 60), uncapped_queue("reports", 20)];
+    let later = register_worker(&mut client, &build)
+        .await
+        .expect("the later build registers");
+
+    assert_eq!(priorities_of(&client, &later, shared).await, [50, 60]);
+    assert_eq!(
+        priorities_of(&client, &later, alone).await,
+        Vec::<i16>::new()
+    );
+    assert_eq!(priorities_of(&client, &later, report).await, [20]);
+}
+
+/// The digest that the registry stores. It is the digest of its rows, and the route of every
+/// queued task has the priority of its queue: the two promises that a send takes from it.
+async fn stored_digest(client: &tokio_postgres::Client, after: &str) -> Uuid {
+    let row = client
+        .query_one(
+            "SELECT s.registry_digest, perennial.perennial_registry_digest(), \
+                    ARRAY(SELECT t.name FROM perennial.perennial_task_names t \
+                          JOIN perennial.perennial_queues q ON q.queue_id = t.queue_id \
+                          WHERE NOT EXISTS ( \
+                              SELECT 1 FROM perennial.perennial_claim_routes r \
+                              JOIN perennial.perennial_route_priorities p \
+                                ON p.route_id = r.route_id AND p.priority = q.priority \
+                              WHERE r.kind = 1 AND r.queue_id = t.queue_id \
+                                AND r.execution_mode = t.execution_mode)) \
+             FROM perennial.perennial_cluster_settings s",
+            &[],
+        )
+        .await
+        .expect("read the digests");
+    let (stored, of_the_rows): (Uuid, Uuid) = (row.get(0), row.get(1));
+    assert_eq!(stored, of_the_rows, "{after}: the digest of the rows");
+    let with_no_priority: Vec<String> = row.get(2);
+    assert_eq!(with_no_priority, Vec::<String>::new(), "{after}");
+    stored
+}
+
+/// A change of a declaration, with its name.
+type Change = (&'static str, fn(&mut RegistrationRequest));
+
+/// Changes of what a send takes from the registry.
+const CHANGES_FOR_A_SEND: [Change; 7] = [
+    ("other options of a task", |build| {
+        build.tasks[0].options = TaskOptionsSpec::from_encoded(b"other-options".to_vec());
+    }),
+    ("another priority of a queue", |build| {
+        build.queues[0].priority += 1;
+    }),
+    ("another mode of a task", |build| {
+        build.tasks[0] = queued_task("task.a", "default", ExecutionMode::SharedThread);
+    }),
+    ("another queue of a task", |build| {
+        build.tasks[0] = queued_task("task.a", "reports", ExecutionMode::SharedThread);
+    }),
+    ("another retention of a task", |build| {
+        let retention = RetentionKind::Period { days: 30 };
+        build.retention_classes.push(RetentionClassDeclaration {
+            family: RetentionFamily::Task,
+            kind: retention,
+        });
+        let TaskPlacement::Queued {
+            retention: declared,
+            ..
+        } = &mut build.tasks[0].placement
+        else {
+            panic!("the task has a queue");
+        };
+        *declared = Some(retention);
+    }),
+    ("a new queue", |build| {
+        build.queues.push(uncapped_queue("new", 5));
+    }),
+    ("a new task", |build| {
+        build
+            .tasks
+            .push(queued_task("task.new", "new", ExecutionMode::Isolated));
+    }),
+];
+
+/// Changes that no send takes from the registry.
+const OTHER_CHANGES: [Change; 4] = [
+    ("nothing", |_build| {}),
+    ("another cap of a queue", |build| {
+        build.queues[0].permit_limit = Some(4);
+    }),
+    ("another limit of a stored value", |build| {
+        build.cluster_settings.stored_value_limit = StoredValueLimitDeclaration::AtMostBytes(2_048);
+    }),
+    ("a new workflow", |build| {
+        build
+            .workflows
+            .push(simple_workflow("wf.timed", WorkflowForm::Graph));
+        build.workflow_versions.push(simple_version(
+            "wf.timed",
+            1,
+            "default",
+            ExecutionMode::Isolated,
+        ));
+    }),
+];
+
+/// Each registration stores the digest of the rows that a send reads. It is another one after
+/// each change that a send can take, and the same one after every other registration: so a
+/// restart of a worker, or a deploy that changes nothing for the sends, makes no client read again.
+#[tokio::test]
+async fn a_registration_stores_another_digest_only_for_a_change_that_a_send_can_take() {
+    let db = crate::test_support::installed_database().await;
+    let mut client = db.connect().await;
+    let mut build = empty_request("build");
+    build.queues = vec![uncapped_queue("default", 50), uncapped_queue("reports", 20)];
+    build.tasks = vec![
+        queued_task("task.a", "default", ExecutionMode::SharedAsync),
+        queued_task("task.b", "reports", ExecutionMode::Isolated),
+    ];
+    let _first = register_worker(&mut client, &build)
+        .await
+        .expect("the first build registers");
+    let mut seen = vec![stored_digest(&client, "the first build").await];
+
+    for (change, apply) in CHANGES_FOR_A_SEND {
+        apply(&mut build);
+        let _ids = register_worker(&mut client, &build).await.expect(change);
+
+        let digest = stored_digest(&client, change).await;
+        assert!(!seen.contains(&digest), "{change}: another digest");
+        seen.push(digest);
+    }
+    let last = seen.pop().expect("the digest of the last build");
+    for (change, apply) in OTHER_CHANGES {
+        apply(&mut build);
+        let _ids = register_worker(&mut client, &build).await.expect(change);
+
+        assert_eq!(stored_digest(&client, change).await, last, "{change}");
+    }
+    db.drop().await;
+}
+
+/// A service with no task of its own gives a queue another priority. The tasks of another service
+/// are on that queue: their routes get the priority too, and the digest is another one. A client
+/// of the other service then sends with the new priority, and the workers claim its runs.
+#[tokio::test]
+async fn a_registration_gives_the_tasks_of_other_declarations_the_new_priority_of_their_queue() {
+    let db = crate::test_support::installed_database().await;
+    let mut client = db.connect().await;
+    let mut service = empty_request("the-service-with-the-task");
+    service.queues = vec![uncapped_queue("default", 50)];
+    service.tasks = vec![queued_task("task.a", "default", ExecutionMode::SharedAsync)];
+    let of_the_service = register_worker(&mut client, &service)
+        .await
+        .expect("the service registers");
+    let before = stored_digest(&client, "the service").await;
+    let mut other = empty_request("a-service-with-no-task");
+    other.queues = vec![uncapped_queue("default", 70)];
+
+    let _ids = register_worker(&mut client, &other)
+        .await
+        .expect("the other service registers");
+
+    assert_ne!(stored_digest(&client, "the other service").await, before);
+    let route = ("default", ExecutionMode::SharedAsync);
+    assert_eq!(
+        priorities_of(&client, &of_the_service, route).await,
+        [50, 70]
+    );
+    db.drop().await;
 }
 
 /// A later build changes the mode of `task.moved` on the queue `kept`, and it no

@@ -664,7 +664,10 @@ async fn a_repeat_of_a_committed_rerun_answers_what_the_first_rerun_answered() {
 async fn lose_a_keyed_rerun_and_call_again<R: RunRef + PartialEq>(rt: &TestRuntime, source: &R) {
     let day = Duration::from_secs(86_400);
     let key = Once::keep("lost-until-give-up", day);
-    let soon_gives_up = rt.app().with_give_up_after(Duration::from_millis(300));
+    let soon_gives_up = rt
+        .app()
+        .with_give_up_after(Duration::from_millis(300))
+        .expect("a whole bound");
     rt.lose_reply_until_give_up(CallName::Rerun);
     let lost = match soon_gives_up
         .rerun_keyed(source, key.clone(), "again")
@@ -909,7 +912,7 @@ async fn refuse_sends_and_starts_and_use_after_close_guards_work() {
                 perennial::StartOutcome::NotStarted(perennial::sets::StartReason::DeployError(ref d)) if matches!(d.code, perennial::sets::StartDeploy::SendsAndStartsTurnedOff)
             ));
             // `close` takes the client by value, so only a client made from it can be used after the close.
-            let client_for_close = refused_client.with_give_up_after(Duration::from_secs(1));
+            let client_for_close = refused_client.with_give_up_after(Duration::from_secs(1)).expect("a whole bound");
             refused_client.close().await;
 
             // Using a closed client raises PerennialDefect.

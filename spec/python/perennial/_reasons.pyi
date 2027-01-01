@@ -67,6 +67,7 @@ class TransientCode(StrEnum):
     ID_RANGE_NOT_OPEN = "ID_RANGE_NOT_OPEN"
     KEY_MOVED_DURING_CALL = "KEY_MOVED_DURING_CALL"
     APP_DATABASE_UNREACHABLE = "APP_DATABASE_UNREACHABLE"
+    TEST_DATABASE_IN_USE = "TEST_DATABASE_IN_USE"
     DATABASE_SERVER_INTERNAL_ERROR = "DATABASE_SERVER_INTERNAL_ERROR"
     DATABASE_CONNECTION_EXCEPTION = "DATABASE_CONNECTION_EXCEPTION"
     DATABASE_CONNECTION_REJECTED = "DATABASE_CONNECTION_REJECTED"
@@ -82,6 +83,8 @@ class TransientCode(StrEnum):
     DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE = "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE"
     DATABASE_OBJECT_IN_USE = "DATABASE_OBJECT_IN_USE"
     DATABASE_STORAGE_FAILED = "DATABASE_STORAGE_FAILED"
+    CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED = "CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED"
+    """The client has the most calls in flight that it may have. The call was not sent, and a later call can work."""
 
 class DeployCode(StrEnum):
     """The codes of `DeployError`: the call is valid, and the deployment is not ready."""
@@ -142,7 +145,6 @@ class DeployCode(StrEnum):
     WORKER_THREAD_CPUS_REFUSED = "WORKER_THREAD_CPUS_REFUSED"
     CHILD_START_HOOK_FAILED = "CHILD_START_HOOK_FAILED"
     CHILD_BOOT_ATTEMPTS_EXHAUSTED = "CHILD_BOOT_ATTEMPTS_EXHAUSTED"
-    CHILD_SLOT_DEFECTS_REPEATED = "CHILD_SLOT_DEFECTS_REPEATED"
     CHILD_BASELINE_OVER_LIMIT = "CHILD_BASELINE_OVER_LIMIT"
     APP_PRELOAD_REFUSED = "APP_PRELOAD_REFUSED"
     SESSION_URL_KEEPS_NO_SESSION_STATE = "SESSION_URL_KEEPS_NO_SESSION_STATE"
@@ -159,19 +161,23 @@ class DeployCode(StrEnum):
     DATABASE_SCHEMA_MISSING = "DATABASE_SCHEMA_MISSING"
     DATABASE_INSTALLATION_NOT_RECORDED = "DATABASE_INSTALLATION_NOT_RECORDED"
     DATABASE_INSTALLATION_TABLE_MISSING = "DATABASE_INSTALLATION_TABLE_MISSING"
-    WORKER_STOPPED_DURING_CHECK = "WORKER_STOPPED_DURING_CHECK"
     DATABASE_SERVER_VERSION_UNSUPPORTED = "DATABASE_SERVER_VERSION_UNSUPPORTED"
     WAKE_UP_ROUTE_NOT_REGISTERED = "WAKE_UP_ROUTE_NOT_REGISTERED"
     TASK_NOT_QUEUED = "TASK_NOT_QUEUED"
     DATABASE_CONNECTION_VARIABLE_REFUSED = "DATABASE_CONNECTION_VARIABLE_REFUSED"
     DATABASE_PASSWORD_MISSING = "DATABASE_PASSWORD_MISSING"
     DATABASE_AUTHENTICATION_FAILED_IN_CLIENT = "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT"
+    DATABASE_SERVER_CERTIFICATE_REFUSED = "DATABASE_SERVER_CERTIFICATE_REFUSED"
     DATABASE_PARTITION_MISSING = "DATABASE_PARTITION_MISSING"
 
 class CallerTransactionCode(StrEnum):
     """The causes of `CallerTransactionFailed` that are neither a transient nor a deployment code."""
     TRANSACTION_ALREADY_ABORTED = "TRANSACTION_ALREADY_ABORTED"
     """The caller's transaction was aborted before this call (SQLSTATE 25P02): a statement or a call before it failed."""
+    SQLSTATE_NOT_CLASSIFIED = "SQLSTATE_NOT_CLASSIFIED"
+    """The server refused a statement of the call with a SQLSTATE that Perennial does not classify. `detail` has it."""
+    CALLER_DRIVER_FAILED = "CALLER_DRIVER_FAILED"
+    """The driver failed a statement of the call and gave no SQLSTATE that can be read. `detail` has the text of the driver."""
 
 class InvalidCallCode(StrEnum):
     """The codes of `InvalidCall`: an argument failed the check at the boundary."""
@@ -196,7 +202,6 @@ class InvalidCallCode(StrEnum):
     WORKER_CONFIG_MISSING = "WORKER_CONFIG_MISSING"
     WORKER_ENTRY_NOT_RERUNNABLE = "WORKER_ENTRY_NOT_RERUNNABLE"
     TEST_DATABASE_IS_PRODUCTION = "TEST_DATABASE_IS_PRODUCTION"
-    TEST_DATABASE_IN_USE = "TEST_DATABASE_IN_USE"
     DURATION_OVER_MAXIMUM = "DURATION_OVER_MAXIMUM"
     STEP_OF_ANOTHER_DEFINITION = "STEP_OF_ANOTHER_DEFINITION"
     NODE_ID_ON_DURABLE_FUNCTION_RUN = "NODE_ID_ON_DURABLE_FUNCTION_RUN"
@@ -315,6 +320,9 @@ class BuiltInCode(StrEnum):
     STEP_TRANSACTION_ABORTED = "STEP_TRANSACTION_ABORTED"
     """The body of a database step went on after a refused call or a failed statement of its transaction, so its writes could only roll back."""
     ATTEMPT_CRASHED_ITS_CHILD_PROCESS = "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
+    """The attempt was alone in a fresh child process, and the child died for no cause that the protocol names: a signal, or an exit code outside the protocol. The attempt is blamed."""
+    ATTEMPT_PASSED_CHILD_MEMORY_LIMIT = "ATTEMPT_PASSED_CHILD_MEMORY_LIMIT"
+    """The attempt was alone in a fresh child process, and the child went above its memory limit and ended itself. The body ran. The attempt is blamed, so its next attempt runs alone."""
     ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS = "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
     ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED = "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
     ATTEMPT_LOST_WITH_WORKER = "ATTEMPT_LOST_WITH_WORKER"
@@ -325,6 +333,14 @@ class BuiltInCode(StrEnum):
     ATTEMPT_LOST_SEAT_DEFECT = "ATTEMPT_LOST_SEAT_DEFECT"
     ATTEMPT_LOST_SEAT_START_TIMED_OUT = "ATTEMPT_LOST_SEAT_START_TIMED_OUT"
     ATTEMPT_LOST_SEAT_START_FAILED = "ATTEMPT_LOST_SEAT_START_FAILED"
+    ATTEMPT_LOST_BEFORE_BODY_START = "ATTEMPT_LOST_BEFORE_BODY_START"
+    """The client process could not begin the body: its runtime was ending, or the run could not be handed to the body. No body ran. The attempt is not blamed. `PROCESS_LOSS_CODES` holds this code."""
+    ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED = "ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED"
+    """The body began, and the child process that ran it was ending, so its runtime stopped under the body. The body may have run in part, and no result is there. The attempt is not blamed. `PROCESS_LOSS_CODES` holds this code."""
+    ATTEMPT_LOST_AFTER_BODY_RETURNED = "ATTEMPT_LOST_AFTER_BODY_RETURNED"
+    """The body returned, and the runtime of the client process stopped before its result went out. The result is lost. The attempt is not blamed. A retry runs a body again that had returned, so `PROCESS_LOSS_CODES` does not hold this code."""
+    ATTEMPT_LOST_CLIENT_DEFECT = "ATTEMPT_LOST_CLIENT_DEFECT"
+    """A defect of the client library or its bridge ended the attempt. The body can have run. The attempt is not blamed."""
     NEIGHBOUR_BLOCKED_LOOP = "NEIGHBOUR_BLOCKED_LOOP"
     NEIGHBOUR_STUCK = "NEIGHBOUR_STUCK"
     TASK_BLOCKED_EVENT_LOOP = "TASK_BLOCKED_EVENT_LOOP"
@@ -343,6 +359,8 @@ class BuiltInCode(StrEnum):
     """The body ran, but the app's value codec refused, raised, or panicked on its result. A retry policy can name it."""
     RESULT_REFUSED_BY_DATABASE = "RESULT_REFUSED_BY_DATABASE"
     """The body ran, but PostgreSQL refused a field of the attempt end (SQLSTATE class 22 or 23). A retry policy can name it."""
+    RESULT_ENCODE_RAISED = "RESULT_ENCODE_RAISED"
+    """The body returned, and the encode of its value raised: code of the app that the encode runs raised. A retry runs the body again."""
     TASK_CANCELLED = "TASK_CANCELLED"
     VALUE_TOO_LARGE_TO_RECORD = "VALUE_TOO_LARGE_TO_RECORD"
     VALUE_TOO_LARGE_TO_PUBLISH = "VALUE_TOO_LARGE_TO_PUBLISH"
@@ -604,6 +622,12 @@ type _LostReplyRetry = Literal[
 class ReplyLost:
     """The reply of the call, or of its repeat, was lost. Repeat the call now, as `retry` says."""
 
+@final
+@dataclass(frozen=True)
+class WorkEndedWithNoAnswer:
+    """Perennial ended its work on the call before it had the answer. The log of this process has the cause. Repeat the
+    call now, as `retry` says."""
+
 type RepeatRefusalCode = ReasonCode | TransientCode | DeployCode | InvalidCallCode | Literal['KEY_CONFLICT']
 """What can refuse a repeat while the first copy can still commit: a reason code, or `'KEY_CONFLICT'`."""
 
@@ -621,15 +645,16 @@ class RepeatRefusedFirstStillRuns:
     """The repeat was refused with the code `refusal` and wrote nothing, while the first call ran. Repeat it again."""
     refusal: RepeatRefusalCode
 
-type WhyUnknown = ReplyLost | RepeatRefusedFirstMayArrive | RepeatRefusedFirstStillRuns
+type WhyUnknown = ReplyLost | WorkEndedWithNoAnswer | RepeatRefusedFirstMayArrive | RepeatRefusedFirstStillRuns
 """Why the outcome of a write is unknown."""
 
 @final
 class LostReply[Y: _LostReplyRetry = _LostReplyRetry](_ReasonWithDetail):
-    """The reply of a write was lost after every repeat inside `give_up_after`; the write may have happened.
-    `retry` says the repair: `SAME_CALL_AGAIN` for a call with a key, `ONLY_AS_REPEAT` for a send, a start, a signal or
-    a rerun without one, `SAME_CALL_READS_THE_STATE` for a command, a schedule create and a schedule fire. `why` says
-    what is unknown: after a refused repeat it holds the refusal, and from when a repeat gives a final answer."""
+    """The outcome of a write is unknown after every repeat inside `give_up_after`: its reply was lost, or Perennial
+    ended its work on the call before it had the answer. The write may have happened. `retry` says the repair:
+    `SAME_CALL_AGAIN` for a call with a key, `ONLY_AS_REPEAT` for a send, a start, a signal or a rerun without one,
+    `SAME_CALL_READS_THE_STATE` for a command, a schedule create and a schedule fire. `why` says what is unknown: after
+    a refused repeat it holds the refusal, and from when a repeat gives a final answer."""
     @property
     def code(self) -> Literal[ReasonCode.LOST_REPLY]: ...
     @property
@@ -973,7 +998,7 @@ class GraphNotBuiltYet(_RetryAfterTargetStateChange):
     def code(self) -> Literal[ReasonCode.GRAPH_NOT_BUILT_YET]: ...
 
 @final
-class FeedGap(_RetryNever):
+class FeedGap(_RetryAfterCallChange):
     """`feed.acknowledge_and_read`: retention dropped unread events; resume from `lowest_position`."""
     @property
     def code(self) -> Literal[ReasonCode.FEED_GAP]: ...

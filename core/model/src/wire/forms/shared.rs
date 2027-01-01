@@ -9,7 +9,7 @@ use crate::refusal::defect::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect,
 };
 use crate::wire::read::{ReadFailure, ReadWire, Reader};
-use crate::wire::scalars::{Decimal, Text};
+use crate::wire::scalars::Decimal;
 use crate::wire::shape::{WireShape, WireType};
 use crate::wire::write::{WireOut, WriteWire};
 use crate::wire_catalog_choice;
@@ -52,8 +52,7 @@ impl ReadWire for FeedPositionText {
     /// The text form of a feed position. Errors: the code of the text form
     /// refusal (malformed, another kind, a newer format, too large).
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let text = Text::<TEXT_FORM_MAX_FEED_POSITION>::read(from)?;
-        FeedPositionText::parse(&text.0)
+        FeedPositionText::parse(from.text()?)
             .map_err(|error| from.refuse(error.invalid_call_code(), error.to_string()))
     }
 }

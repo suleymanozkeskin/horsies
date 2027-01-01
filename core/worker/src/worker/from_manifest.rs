@@ -191,7 +191,7 @@ use perennial_core_model::core::declarations::{AppCodec, AppDefinitions};
 pub use serve::log_settlement;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::worker) use serve::{
-    reconcile_claimed_wake_ups_at_the_stop, write_own_stop_past_lost_ends,
+    reconcile_claimed_wake_ups_at_the_stop, write_own_stop_past_lost_ends, ReleasesAtTheStop,
 };
 pub use services::{AppOutboxRelaysEnd, StartRelaysRefused};
 #[cfg(any(test, feature = "test-support"))]

@@ -29,7 +29,7 @@ use super::seats::{
     seat_threads_for_test, serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd,
 };
 use super::stuck_hold_tests::{begun_wake_up, until_reported, wake_up_context, wake_up_frame};
-use crate::worker::executor::protocol::{ChildFrame, ParentFrame, RunLease, RunRef};
+use crate::worker::executor::protocol::{BodyInProcess, ChildFrame, ParentFrame, RunLease, RunRef};
 use perennial_core_durable::host::running_body::wake_up_host::BodyHosting;
 use perennial_core_durable::host::{AppCode, AppCodeParts, WorkflowCode};
 use perennial_core_model::core::child_start::ChildStartHook;
@@ -52,13 +52,13 @@ const CLOSE_PANIC: &str = "the client cannot close its span";
 struct ReturnsAtOnce;
 
 impl AsyncTaskFn for ReturnsAtOnce {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async { returns_one() })
     }
 }
 
 impl BlockingTaskFn for ReturnsAtOnce {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         returns_one()
     }
 }
@@ -128,7 +128,11 @@ async fn assert_a_seat_panic_ends_the_child(seats: Seats) {
         .await
         .expect("a child whose seat panicked ends itself");
 
-    assert_eq!(end, TaskServeEnd::CoreStopped, "{seats:?}");
+    assert_eq!(
+        end,
+        TaskServeEnd::CoreStopped(BodyInProcess::OneBegan),
+        "{seats:?}"
+    );
     let line = format!(
         "The seat of task {task_id} panicked outside the body of the task ({CLOSE_PANIC}); the \
          child ends itself with exit code 80"

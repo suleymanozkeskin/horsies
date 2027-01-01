@@ -113,6 +113,17 @@ pub fn idle_seat_lost() -> Envelope<()> {
     })
 }
 
+/// JavaScript posts a run to a seat of this child: a body begins here. From now
+/// on a defect of Perennial ends this child with its own code, and a lone run of
+/// a fresh child is blamed; before it, with `DEFECT_BEFORE_ANY_BODY` (86).
+#[napi(ts_return_type = "NativeEnvelope<undefined>")]
+pub fn note_a_body_began() -> Envelope<()> {
+    sync_call("note_a_body_began", || {
+        perennial_core::frame_protocol::note_a_body_began();
+        Envelope::Value(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

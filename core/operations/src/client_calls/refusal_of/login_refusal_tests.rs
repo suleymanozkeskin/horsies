@@ -11,8 +11,12 @@ use perennial_core_model::core::call_site::{CallSite, LostReplyRepair, Statement
 use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use perennial_core_model::refusal::failure::Failure;
 use perennial_core_model::refusal::kind::RefusalKind;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use std::{io, thread};
 
@@ -190,4 +194,115 @@ async fn a_server_that_closes_during_the_login_is_a_transient_transport_failure(
         refusal_kind(&error),
         RefusalKind::Transient(TransientCode::DatabaseUnreachable)
     );
+}
+
+/// A file of `core/tests/fixtures/tls`.
+fn tls_fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../tests/fixtures/tls")
+        .join(name)
+}
+
+/// The TLS side of a server with the certificate for `pg.test`.
+fn tls_server() -> rustls::ServerConnection {
+    let chain = CertificateDer::pem_file_iter(tls_fixture("server.pem"))
+        .expect("the certificate file")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("the certificate");
+    let key = PrivateKeyDer::from_pem_file(tls_fixture("server.key")).expect("the key");
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("the protocol versions")
+        .with_no_client_auth()
+        .with_single_cert(chain, key)
+        .expect("the certificate and its key");
+    rustls::ServerConnection::new(Arc::new(config)).expect("a TLS session")
+}
+
+/// Takes one `SSLRequest`, makes the handshake, and closes the connection.
+fn serve_one_tls(mut stream: TcpStream) -> io::Result<()> {
+    stream.set_read_timeout(Some(SERVER_READ_BOUND))?;
+    let mut request = [0_u8; 8];
+    stream.read_exact(&mut request)?;
+    stream.write_all(b"S")?;
+    let mut session = tls_server();
+    // A client that refuses the certificate ends the handshake with an alert, which is an error here.
+    let _handshake = session.complete_io(&mut stream);
+    Ok(())
+}
+
+/// The failure of one connection with `sslmode` to the TLS server on
+/// `127.0.0.1`, when the client trusts the authority in `trusted`.
+async fn tls_failure_of(sslmode: &str, trusted: &str) -> ConnectError {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind the TLS server");
+    let port = listener.local_addr().expect("the address").port();
+    let server = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("the client connects");
+        serve_one_tls(stream)
+    });
+    let environment = ConnectionEnvironment::isolated();
+    let authority = tls_fixture(trusted);
+    let url = format!(
+        "postgresql://alice:s3cret@127.0.0.1:{port}/jobs?sslmode={sslmode}&sslrootcert={}",
+        authority.display()
+    );
+    let settings = parse_connection_url(&url, &environment).expect("a valid URL");
+    let plan = ConnectPlan::load(
+        &settings,
+        &environment,
+        &DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+    )
+    .expect("the plan loads");
+    let error = open_connection(&plan)
+        .await
+        .err()
+        .expect("the TLS server never opens a session");
+    server
+        .join()
+        .expect("the server thread")
+        .expect("the server reads and writes");
+    error
+}
+
+#[tokio::test]
+async fn a_certificate_for_another_host_name_is_a_refused_certificate() {
+    let error = tls_failure_of("verify-full", "authority.pem").await;
+
+    assert_refused_certificate(&error);
+}
+
+#[tokio::test]
+async fn a_certificate_of_an_unknown_authority_is_a_refused_certificate() {
+    let error = tls_failure_of("verify-ca", "other_authority.pem").await;
+
+    assert_refused_certificate(&error);
+}
+
+#[tokio::test]
+async fn a_server_with_an_accepted_certificate_that_closes_is_a_transient_transport_failure() {
+    let error = tls_failure_of("verify-ca", "authority.pem").await;
+
+    assert!(
+        matches!(error.cause, ConnectFailure::TransportFailed(_)),
+        "{error:?}"
+    );
+    assert_eq!(
+        refusal_kind(&error),
+        RefusalKind::Transient(TransientCode::DatabaseUnreachable)
+    );
+}
+
+fn assert_refused_certificate(error: &ConnectError) {
+    assert!(
+        matches!(error.cause, ConnectFailure::ServerCertificateRefused(_)),
+        "{error:?}"
+    );
+    assert_eq!(error.transience(), Transience::Permanent);
+    assert_eq!(
+        refusal_kind(error),
+        RefusalKind::Deploy(DeployCode::DatabaseServerCertificateRefused)
+    );
+    assert_names_the_url(error);
 }
