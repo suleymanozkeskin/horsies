@@ -92,6 +92,9 @@ class Call:
     languages: tuple[str, ...]
     source_file: str
     per_verb: bool = False
+    plain_answer: str | None = None
+    """The type that a call with no outcome returns (`CloseOutcome` of `app.close`): a program may leave it unread, so it
+    is no outcome of the model. `None`: such a call returns nothing."""
 
 
 @dataclass(frozen=True)
@@ -308,6 +311,7 @@ def load() -> Model:
                 languages=tuple(raw.get("languages", LANGUAGES)),
                 source_file=file_name,
                 per_verb=bool(raw.get("per_verb", False)),
+                plain_answer=raw.get("plain_answer"),
             ))
     remedy_table = catalog.get("remedy", {}).get("CheckProblemCode", {})
     model = Model(
