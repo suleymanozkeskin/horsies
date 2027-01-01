@@ -768,12 +768,14 @@ describe("the note that a body began in the child", () => {
   test("comes when the run is posted to its seat", async () => {
     let noted = 0;
     const played = playedPool();
+
     const runner = createSeatRunner(() => TARGET, {
       noteABodyBegan: () => {
         noted += 1;
       },
       startWorker: played.start,
     });
+
     const answering = runner.run(countedRun("work").inv);
     const worker = played.workers[0];
 
@@ -791,6 +793,7 @@ describe("the note that a body began in the child", () => {
     let noted = 0;
     const defects: string[] = [];
     const workers: RefusingWorker[] = [];
+
     const runner = createSeatRunner(() => TARGET, {
       endChildAtDefect: (message) => defects.push(message),
       noteABodyBegan: () => {
@@ -804,6 +807,7 @@ describe("the note that a body began in the child", () => {
         return worker.asHandle();
       },
     });
+
     const answering = runner.run(countedRun("work").inv);
     const worker = workers[0];
 

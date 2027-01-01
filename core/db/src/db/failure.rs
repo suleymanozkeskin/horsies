@@ -1504,21 +1504,22 @@ mod tests {
             ("42501", Transience::Permanent),
             ("40001", Transience::Transient),
         ] {
-            let raise = || {
-                database.client().batch_execute(&format!(
-                    "DO $$ BEGIN RAISE EXCEPTION 'refused' USING ERRCODE = '{code}'; END $$"
-                ))
-            };
-            let select = raise().await.expect_err("the server raises the SQLSTATE");
+            let raise =
+                format!("DO $$ BEGIN RAISE EXCEPTION 'refused' USING ERRCODE = '{code}'; END $$");
+            let select = database.client().batch_execute(&raise).await;
             let pooling = CheckoutFailure::PoolingCheckFailed {
                 role: PoolRole::Main,
-                cause: PoolingCheckFailure::SelectFailed(select),
+                cause: PoolingCheckFailure::SelectFailed(
+                    select.expect_err("the server raises the SQLSTATE"),
+                ),
             };
             assert_eq!(pooling.transience(), expected, "{code}: SELECT 1");
-            let notify = raise().await.expect_err("the server raises the SQLSTATE");
+            let notify = database.client().batch_execute(&raise).await;
             let session = CheckoutFailure::SessionCheckUnfinished {
                 role: PoolRole::Session,
-                cause: Arc::new(SessionCheckUnfinished::Notify(notify)),
+                cause: Arc::new(SessionCheckUnfinished::Notify(
+                    notify.expect_err("the server raises the SQLSTATE"),
+                )),
             };
             assert_eq!(session.transience(), expected, "{code}: NOTIFY");
         }
