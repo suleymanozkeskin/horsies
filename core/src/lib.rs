@@ -59,6 +59,9 @@ pub mod host {
     pub use perennial_core_worker::worker::executor::child_host::handlers::EventHandlerSet;
     pub use perennial_core_worker::worker::executor::child_host::handlers::HandlerChildApp;
     pub use perennial_core_worker::worker::executor::child_host::handlers::HandlerError;
+    pub use perennial_core_worker::worker::executor::child_host::holder_cell::HolderCell;
+    pub use perennial_core_worker::worker::executor::child_host::holder_cell::HolderCode;
+    pub use perennial_core_worker::worker::executor::child_host::holder_cell::HOLDER_VERSION_STEP;
     pub use perennial_core_worker::worker::executor::child_host::host::child_command;
     pub use perennial_core_worker::worker::executor::child_host::host::child_runtime_shape;
     pub use perennial_core_worker::worker::executor::child_host::host::default_child_runtime_shape;

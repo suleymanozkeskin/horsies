@@ -4402,15 +4402,6 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "an-early-time-bound-of-the-app-is-not-the-limit"
-file = "core/durable/src/durable/database_step.rs"
-find = "    if matches!(end, BodyEnd::StoppedByWakeUp) && budget_is_spent(call) {"
-replace = "    if matches!(end, BodyEnd::StoppedByWakeUp) {"
-command = 'cargo test -p perennial-core-durable --lib -- durable::step_pool_tests::a_database_step_that_its_own_lock_timeout_stops_is_not_the_phase_of_the_limit --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
 id = "a-broken-child-marker-ends-the-child-with-bad-arguments"
 file = "clients/typescript/perennial/src/tools/bin.ts"
 find = '''  if (childMode.mode === "BAD_ARGUMENTS") {'''
@@ -4545,6 +4536,37 @@ replace = '''
 command = 'cargo test -p perennial-core-worker --lib -- worker::run_end::tests::boot_causes_map_to_closed_exit_codes --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-cancel-of-a-database-step-is-not-the-limit"
+file = "core/durable/src/durable/database_step.rs"
+find = "    if matches!(end, BodyEnd::StoppedByWakeUp) && budget_is_spent(call) {"
+replace = "    if matches!(end, BodyEnd::StoppedByWakeUp) {"
+command = 'cargo test -p perennial-core-durable --lib -- durable::step_pool_tests::a_database_step_that_a_cancel_stops_is_not_the_phase_of_the_limit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-lock-timeout-of-the-app-is-the-error-of-its-step"
+file = "core/durable/src/durable/database_step.rs"
+find = "            false => Self::TimeLeft,"
+replace = "            false => Self::Spent,"
+command = 'cargo test -p perennial-core-durable --lib -- durable::step_pool_tests::a_lock_timeout_of_the_app_at_a_deferred_constraint_is_the_error_of_its_step --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-turn-of-the-loop-leaves-the-async-context-of-its-caller"
+file = "clients/typescript/perennial/src/engine/loop_turns.ts"
+find = '''  outsideEachRun(() => {
+    setNextTurn(turn);
+  });
+'''
+replace = '''  setNextTurn(turn);
+'''
+command = 'node --test --test-name-pattern "does not get the async context" clients/typescript/tests/unit/loop_turns.test.ts'
+expect = "fail"
+timeout_minutes = 15
 
 [[check]]
 id = "a-rejected-promise-of-an-app-function-is-handled"
