@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the tests of core/tests in one program: the scans of the source of the core, and the tests of its statement layer.
+# Runs the tests of core/tests that link the whole core: those of its statement layer and of its listener.
 #
 #   PERENNIAL_TEST_DATABASE_URL=postgresql://... scripts/core_integration_tests.sh [filter ...]
 #

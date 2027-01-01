@@ -55,5 +55,7 @@ test_features = ["metrics-endpoint"]
 # The other libraries below core/, each with the reason why no scan and no unit test run of the core reads it.
 [other_libraries]
 "core/check-rules" = "The rules of the static check. It has no code of the core, and its tests run with the workspace."
+"core/source-scans" = "The scans of the source text of the core. Its library is empty, and its tests are core/tests/source_scans.rs."
+"core/store-scans" = "The scans that need the store of the core. Its library is empty, and its tests are core/tests/store_scans.rs."
 "core/derive" = "The derive macros of the core. A crate of macros can hold nothing else."
 "core/fuzz" = "The fuzz targets. The workspace does not build it, and it has no unit test."
