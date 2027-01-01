@@ -3909,6 +3909,27 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "two-rows-of-a-one-row-statement-have-a-cause-of-their-own"
+file = "core/store/src/history/rerun/caller.rs"
+find = "            given => Ok(CallerResult::OneRowStatementGaveRows { given }),"
+replace = "            _ => Ok(CallerResult::OneRowStatementGaveNoRow),"
+command = 'cargo test -p perennial-core-store --lib -- history::rerun::caller::contract_tests::the_result_of_a_one_row_statement_reads_only_a_single_row --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-defect-of-a-caller-call-leaves-it-able-only-to-roll-back"
+file = "core/src/client/client_core.rs"
+find = '''                leave_rollback_only(call, caller).await;
+                // `resume_unwind` runs no panic hook: the hook ran at the panic.
+'''
+replace = '''                // `resume_unwind` runs no panic hook: the hook ran at the panic.
+'''
+command = 'cargo test -p perennial-engine --features tokio-postgres --test client_integration -- caller_transaction_e2e::a_defect_in_a_send_leaves_the_caller_transaction_able_only_to_roll_back --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "a-new-segment-of-self-names-the-type-of-the-impl"
 file = "clients/rust/macros/src/workflow.rs"
 find = "        let target = with_self_named(&segment.target, self_type);"

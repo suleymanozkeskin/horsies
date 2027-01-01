@@ -18,6 +18,7 @@ use perennial_core_model::own_frame::EntryFuture;
 use perennial_core_model::refusal::{PerennialDefect, Refusal};
 use perennial_core_model::wire::read::{ShapeCause, ShapeRefused, ValueArea};
 use perennial_core_model::wire::write::{WireOut, WriteWire};
+use perennial_core_operations::client_calls::connect_stage::output_or_panic;
 use perennial_core_operations::operations::call_list::{caller_operation_of, AppOperation};
 use perennial_core_operations::operations::caller::failure::lift_refusal;
 use perennial_core_operations::operations::wire::families::caller;
@@ -196,18 +197,23 @@ impl ClientCore {
             area: ValueArea::new(&call.values),
             form,
         };
-        let result = match caller_operation_of(op) {
-            Some(name) => caller::run(name, request, caller).await,
-            None => raise_shape(
+        let Some(name) = caller_operation_of(op) else {
+            // No statement ran: the metadata names no operation.
+            raise_shape(
                 None,
                 &ShapeRefused {
                     path: "meta.op".to_owned(),
                     cause: ShapeCause::VariantUnknown,
                 },
-            ),
+            )
         };
-        let result = result.map_err(lift_refusal);
-        self.close_failed_call(&result, caller).await;
+        let ended = output_or_panic(async {
+            caller::run(name, request, &mut *caller)
+                .await
+                .map_err(lift_refusal)
+        })
+        .await;
+        let result = self.end_caller_call(name.call(), ended, caller).await;
         #[cfg(test)]
         perennial_core_operations::operations_test_support::code_sets::refusal_must_be_in_the_model(
             op, &result,

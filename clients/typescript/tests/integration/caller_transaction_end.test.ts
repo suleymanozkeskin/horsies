@@ -134,6 +134,39 @@ describe("a call that the body of a caller transaction left running", () => {
   });
 });
 
+/** A connection whose answer to the clock statement of a call has a second row that reads as no row of it: a statement of
+ * one row that every call in the transaction runs. */
+function clockRowTwice(inner: Client): CallerConnection {
+  return {
+    async query(text: string, params?: readonly unknown[]): Promise<unknown> {
+      const result = await inner.query(text, params === undefined ? undefined : [...params]);
+
+      return text.includes("perennial_clock_timestamp") ? { ...result, rows: [...result.rows, {}] } : result;
+    },
+  };
+}
+
+describe("a call that ends with a defect", () => {
+  test("leaves the transaction able only to roll back, and the count of rows names the defect", async () => {
+    await withRuntime(async (rt, pg) => {
+      const ended = await rt.app.inTransaction(clockRowTwice(pg), async (tx) => {
+        await tx.connection.query("INSERT INTO app_orders (id) VALUES ('o-1')");
+        // A batch: a send of one item runs one statement of another shape.
+        await assert.rejects(
+          tx.now.sendBatch(work, [{ input: { label: "first" } }, { input: { label: "second" } }]),
+          (error: unknown) => error instanceof PerennialDefect && error.message.includes("OneRowStatementGaveRows"),
+        );
+        // The core made the transaction able only to roll back before it raised the defect.
+        await assert.rejects(tx.connection.query("SELECT 1"), { code: "25P02" });
+      });
+
+      assert.equal(ended.kind, "ROLLED_BACK");
+      assert.equal(await countOf(pg, "app_orders"), 0);
+      assert.equal(await countOf(pg, "perennial.perennial_task_runs"), 0);
+    });
+  });
+});
+
 describe("a call that the client refuses itself", () => {
   test("aborts the transaction, as a call that the core refuses", async () => {
     await withRuntime(async (rt, pg) => {

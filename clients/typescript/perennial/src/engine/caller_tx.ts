@@ -706,6 +706,15 @@ export function convertDriverResultToNative(
     throw new PerennialDefect("caller_tx", `driver fact missing: a result of shape ${resultKind} is no rows array and no result object`);
   }
 
+  if (resultKind === "ONE" && rawRows.length !== 1) {
+    // The core counts the rows of a statement of one row and reads none of a wrong count: each row goes as no cell, so
+    // a row that does not read cannot hide the count.
+    return {
+      ok: true,
+      rows: rawRows.map(() => []),
+    };
+  }
+
   const convertedRows: NativeCallerCell[][] = [];
 
   for (const row of rawRows) {

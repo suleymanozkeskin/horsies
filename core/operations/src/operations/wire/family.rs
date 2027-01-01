@@ -110,6 +110,13 @@ macro_rules! wire_caller_family {
                     .find(|(name, _)| *name == text)
                     .map(|(_, operation)| *operation)
             }
+
+            /// The call of the operation.
+            pub fn call(self) -> $crate::operations::CallName {
+                match self {
+                    $( Name::$op => <$op as $crate::operations::CallerOperation>::CALL ),*
+                }
+            }
         }
 
         /// The schema of every operation of this family.

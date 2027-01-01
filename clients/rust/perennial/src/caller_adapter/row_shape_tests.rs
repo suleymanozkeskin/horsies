@@ -1,8 +1,8 @@
 //! Row-shape contract tests of [`ConnectionAdapter`] and the driver adapters (`tokio-postgres` and `sqlx`).
 //!
-//! A statement of shape [`RowShape::One`] must return one row: zero rows, two rows, and more rows than the caller row
-//! bound (1,000) are refused as a row-shape contract error with no panic. A statement of shape [`RowShape::AtMost`]
-//! refuses more rows than its declared bound.
+//! A statement of shape [`RowShape::One`] must return one row: zero rows, and two rows or more (also more than the
+//! caller row bound, 1,000), are refused with no panic, each count with a cause of its own that names the statement
+//! and the count. A statement of shape [`RowShape::AtMost`] refuses more rows than its declared bound.
 
 use perennial_core::db::TypedStatement;
 use perennial_core::operations::caller::runner::{CallerRun, CallerTxError};
@@ -82,17 +82,29 @@ fn at_most_statement(statement: &TypedStatement, bound: usize) -> CallerStatemen
     .expect("bounded caller statement")
 }
 
-fn assert_wrong_shape_for_one(
+/// The count of rows that a one-row statement gave in place of one.
+enum WrongCount {
+    NoRow,
+    Rows(usize),
+}
+
+fn assert_refused_for_one(
     result: Result<perennial_core::operations::caller::CallerRow, CallerTxError>,
     statement_name: &str,
+    count: WrongCount,
 ) {
     let Err(CallerTxError::Row(refused)) = result else {
         panic!("statement `{statement_name}` must be refused as a row-shape error, got {result:?}");
     };
-    assert_eq!(
-        refused.to_string(),
-        format!("statement `{statement_name}` declares the shape One; the driver gave another"),
-    );
+    let expected = match count {
+        WrongCount::NoRow => {
+            format!("statement `{statement_name}` gives one row; the driver gave none")
+        }
+        WrongCount::Rows(given) => {
+            format!("statement `{statement_name}` gives one row; the driver gave {given}")
+        }
+    };
+    assert_eq!(refused.to_string(), expected);
 }
 
 fn assert_over_at_most_bound(
@@ -136,7 +148,11 @@ async fn one_row_statement_refuses_zero_rows() {
     let mut adapter = ConnectionAdapter(&mut stub);
     let mut runner = CallerRun::new(&mut adapter);
     let statement = one_row_statement(&READ_ZERO);
-    assert_wrong_shape_for_one(runner.one(&statement).await, READ_ZERO.name());
+    assert_refused_for_one(
+        runner.one(&statement).await,
+        READ_ZERO.name(),
+        WrongCount::NoRow,
+    );
 }
 
 #[tokio::test]
@@ -145,7 +161,11 @@ async fn one_row_statement_refuses_more_than_one_row() {
     let mut adapter = ConnectionAdapter(&mut stub);
     let mut runner = CallerRun::new(&mut adapter);
     let statement = one_row_statement(&READ_TWO);
-    assert_wrong_shape_for_one(runner.one(&statement).await, READ_TWO.name());
+    assert_refused_for_one(
+        runner.one(&statement).await,
+        READ_TWO.name(),
+        WrongCount::Rows(2),
+    );
 }
 
 #[tokio::test]
@@ -156,7 +176,11 @@ async fn one_row_statement_refuses_more_than_the_caller_row_maximum_without_pani
     let mut adapter = ConnectionAdapter(&mut stub);
     let mut runner = CallerRun::new(&mut adapter);
     let statement = one_row_statement(&READ_OVER_ROW_MAXIMUM);
-    assert_wrong_shape_for_one(runner.one(&statement).await, READ_OVER_ROW_MAXIMUM.name());
+    assert_refused_for_one(
+        runner.one(&statement).await,
+        READ_OVER_ROW_MAXIMUM.name(),
+        WrongCount::Rows(1_001),
+    );
 }
 
 #[tokio::test]
@@ -183,15 +207,16 @@ mod live_adapters {
         assert_eq!(row.values(), &[StatementValue::Int4(7)]);
 
         let zero = one_row_statement(&READ_ZERO);
-        assert_wrong_shape_for_one(runner.one(&zero).await, READ_ZERO.name());
+        assert_refused_for_one(runner.one(&zero).await, READ_ZERO.name(), WrongCount::NoRow);
 
         let two = one_row_statement(&READ_TWO);
-        assert_wrong_shape_for_one(runner.one(&two).await, READ_TWO.name());
+        assert_refused_for_one(runner.one(&two).await, READ_TWO.name(), WrongCount::Rows(2));
 
         let over_maximum = one_row_statement(&READ_OVER_ROW_MAXIMUM);
-        assert_wrong_shape_for_one(
+        assert_refused_for_one(
             runner.one(&over_maximum).await,
             READ_OVER_ROW_MAXIMUM.name(),
+            WrongCount::Rows(1_001),
         );
 
         let three = at_most_statement(&READ_THREE, 2);
