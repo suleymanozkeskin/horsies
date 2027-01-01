@@ -3095,6 +3095,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       const target = { workflowRunId: workflowRunIdToUuid(run.id), retention: PLACE_NOT_KNOWN };
       const expected = expectedWorkflowOf(run);
       const matchKey = matchKeyOnWire(sigDef, options?.matchKey);
+
       const dedup =
         options?.dedupKey !== undefined ? ({ kind: "by_key", key: options.dedupKey } as const) : ({ kind: "by_request_id" } as const);
 
