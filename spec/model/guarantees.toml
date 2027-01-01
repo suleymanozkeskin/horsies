@@ -956,12 +956,24 @@ python.not_covered = "A process of an earlier build that starts after a migratio
 id = "send-with-a-lost-reply"
 area = "Admission and Keys"
 promises = ["S23"]
-guarantee = "When the connection is reset after the commit of a send and before its reply, and the time for the repair inside the call is over, the send answers `MaybeSent`, or `MaybeKeyedSent` with a key. The same keyed send again, and `app.repeat` of a `MaybeSent`, keep one run."
+guarantee = "A send whose reply is lost once is repaired inside the call. When the reply is lost after the commit and the time for this repair is over, the send answers `MaybeSent`, or `MaybeKeyedSent` with a key. The same keyed send again, and `app.repeat` of a `MaybeSent`, keep one run."
 precondition = "The repair is the same keyed send or `app.repeat`. A new send without a key makes a second run."
 python.tests = [
+  "clients/python/tests/e2e/scenarios/test_flt_08_lost_replies.py::test_flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_one_run",
+  "clients/python/tests/e2e/scenarios/test_flt_08_lost_replies.py::test_flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_the_repair_keeps_the_run",
   "L9",
 ]
-python.not_covered = "A batch. A lost reply that the call repairs by itself: the row sets `give_up_after` to 0."
+python.not_covered = "A batch whose reply stays lost."
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_flt_08_lost_replies.test.ts::flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_one_run",
+  "clients/typescript/tests/e2e/scenarios/test_flt_08_lost_replies.test.ts::flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_the_repair_keeps_the_run",
+]
+typescript.not_covered = "A batch whose reply stays lost. A real reset of the connection: the tests lose the reply in the engine."
+rust.tests = [
+  "perennial-e2e --exact flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_one_run",
+  "perennial-e2e --exact flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_the_repair_keeps_the_run",
+]
+rust.not_covered = "A batch whose reply stays lost. A real reset of the connection: the tests lose the reply in the engine."
 
 [[claim]]
 id = "send-to-a-full-disk"
