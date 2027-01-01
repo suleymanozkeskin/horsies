@@ -1056,6 +1056,10 @@ marked **Breaking** below.
   a lost call that a newer Perennial wrote can be longer than the bound that this version knows.
   Its refusal was then `TEXT_FORM_MALFORMED` or `TEXT_SIZE_OUT_OF_RANGE`. It is now
   `TEXT_FROM_NEWER_FORMAT`: the process that reads the text is too old for it.
+- **TypeScript: a caller transaction rolls back when the client cannot read the answer of a
+  call.** The core ran the call before, so its rows can be written. The client threw a
+  `PerennialDefect`, but a body that caught it went on, and the transaction or the database
+  step committed these rows.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and

@@ -4337,3 +4337,12 @@ replace = '''        IF v_has_permits THEN
 command = 'cargo test -p perennial-core-worker --lib -- worker::claim_pass::kept_claim_tests::the_end_of_a_step_and_the_expiry_of_its_runs_wake_up_claim_do_not_wait_for_each_other --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "an-unreadable-answer-stops-the-commit-of-a-database-step"
+file = "clients/typescript/perennial/src/engine/caller_tx.ts"
+find = '''        await this.#runOnCore(callRefusedHere(call));'''
+replace = '''        await Promise.resolve(call);'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/caller_transaction_answers.test.ts -t "stops the commit of a database step"'''
+expect = "fail"
+timeout_minutes = 45
