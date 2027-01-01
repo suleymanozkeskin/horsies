@@ -33,6 +33,8 @@ The parameter `sslmode` of the URL says what a connection checks. The meaning is
 | `verify-ca` | Always TLS. | A trusted authority signed the certificate. The host name is not checked. |
 | `verify-full` | Always TLS. | A trusted authority signed the certificate, and it is a certificate for the host name of the URL. |
 
+Under `prefer`, a server certificate that the root certificate file does not sign makes the connection try again in plain text, as libpq does. `verify-full` refuses such a server.
+
 **Set `verify-full` for each server that is not on the same machine.** With every other mode, and without `channel_binding=require`, a machine in the network path can take the place of the server. It then reads the password, and it reads and changes the inputs and the results of your runs. `require` encrypts the connection. It does not check the host name, and it checks the certificate only when a root certificate file exists.
 
 The parameter `sslrootcert` names the trusted authorities:

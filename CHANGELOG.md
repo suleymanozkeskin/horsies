@@ -579,9 +579,34 @@ marked **Breaking** below.
   compile.
 
 ### Fixed
+- **Python: a database step parameter that a statement cannot hold is the documented refusal.**
+  An integer outside 64 bits, or a JSON value nested deeper than `json.dumps` can walk, gives
+  `DatabaseStatementFailed` with `StatementRefusedByEngine(PARAMETER_REFUSED)`. Before, the
+  body got an `OverflowError` of the native module or a `RecursionError`, which a handler of
+  `DatabaseStatementFailed` does not catch.
+- **Python: a dict that changes its size during its typed encode no longer panics.** The
+  encode of a dict with inline values runs Python code for some of them (the `utcoffset` of a
+  `tzinfo`), and that code, or another thread, can add or remove a key. The encode now takes
+  the pairs of the dict first and writes them. Before, the native module panicked, and the
+  caller got a `PanicException`, which `except Exception` does not catch.
 - **No write of an app runs after its `close` has returned.** A call that started at the
   moment of the close could still commit after it. Such a call now ends with the defect of a
   closed app, as a call after `close` does, and it writes nothing.
+- **Rust: a dropped `serve` ends its wait for the stop signal.** A program that dropped the
+  future of `serve`, for example in `tokio::select!` or at a timeout, kept a task until the
+  process ended.
+- **Rust: `#[perennial::task]` and `#[perennial::workflow]` read an impl with a `for<'a>`
+  bound.** An impl such as `impl<F: for<'a> Fn(&'a str)> Task for Render<F>` was refused with
+  a message that did not fit.
+- **Rust: a call in a workflow body can have type arguments.** `X::step_call::<>(..)` gave
+  code that is not Rust, and `X::<fn() -> u8>::step_call(..)` was not read as a call of `X`.
+- **A worker that gets the number of a lost registration is not declared dead too early.**
+  A failover to a standby that lacks the last registrations can give the number of one
+  of them to another worker, which starts at beat count 0 again. A worker that watched
+  the lost one counted the silence of the new one from the time when it first saw the
+  lost one, and could declare the new worker dead while it still ran its work. The watch
+  and the declaration of a death now name the registration (the number and its start
+  time), so the silence of a new registration counts from its own first reading.
 - **Python: a closed event loop leaves the memory also when a call on it had no answer.** The
   future of a call holds its loop. The close of the loop now drops the futures that have no
   answer, and a read ends with its future. Before, one call that nobody awaited kept the
@@ -784,6 +809,11 @@ marked **Breaking** below.
   and the standard library allows that only for an open descriptor. The child now asks
   the OS for the duplicate (`F_DUPFD_CLOEXEC`), which refuses a number with no
   descriptor.
+- **TypeScript: a body that blocks the event loop in the callback of a timer is named.** Its
+  attempt ends with `TASK_BLOCKED_EVENT_LOOP`, and the runs beside it in the child process
+  with `NEIGHBOUR_BLOCKED_LOOP`. Before, every run of that process ended with
+  `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, as after a crash with no known cause. This holds
+  for `setTimeout`, `setInterval` and `setImmediate`, on Node and on Bun.
 - **TypeScript: a child whose program fails before its child host tells the worker
   within 2 seconds, or not at all.** The report of the cause waited with no bound
   when the socket to the worker took no byte, so the process did not end. It now
@@ -798,6 +828,15 @@ marked **Breaking** below.
   PostgreSQL could end one of the two transactions (`40P01`). The registration now
   makes its new caps first, and locks the running attempts and wake-ups of all of them
   in the order of their ids. A cap that is stored already changes last, as before.
+- **The drop of old workflow runs and a read of such a run no longer end each other.** A
+  read, a signal or a wait on a workflow run took the locks of its tables in another order
+  than the drop of its retention range. When the two met, PostgreSQL could end one of them
+  with a deadlock (`40P01`). Both now take the locks in one order, and the read answers that
+  retention dropped the run.
+- **The purge of ended runs no longer blocks the live runs beside them.** In a retention range
+  that a long run keeps, the `VACUUM` after a purge gave empty pages back to the system. For
+  that it took an `ACCESS EXCLUSIVE` lock on a table that the long run writes. It now keeps
+  the pages, and autovacuum keeps them too. The drop of the table gives them back.
 - **A worker registers again when PostgreSQL rolled its registration back for a
   deadlock (`40P01`) or a serialization failure (`40001`).** Before, the start ended
   with the exit code 4. The repeats follow the waits of the database connect at a
@@ -1099,15 +1138,18 @@ marked **Breaking** below.
 - **TypeScript: a broken fact of the core is a `PerennialDefect` with its subject.** A time that is
   no safe integer gave the `RangeError` of `BigInt`. A `RUN_ALREADY_ENDED` reason with no `end` or
   `endedAt` threw only when a program read that member; now its decode throws.
-- **The drop of old workflow runs and a read of such a run no longer end each other.** A
-  read, a signal or a wait on a workflow run took the locks of its tables in another order
-  than the drop of its retention range. When the two met, PostgreSQL could end one of them
-  with a deadlock (`40P01`). Both now take the locks in one order, and the read answers that
-  retention dropped the run.
-- **The purge of ended runs no longer blocks the live runs beside them.** In a retention range
-  that a long run keeps, the `VACUUM` after a purge gave empty pages back to the system. For
-  that it took an `ACCESS EXCLUSIVE` lock on a table that the long run writes. It now keeps
-  the pages, and autovacuum keeps them too. The drop of the table gives them back.
+- **TypeScript: a caller transaction rolls back when the client cannot read the answer of a
+  call.** The core ran the call before, so its rows can be written. The client threw a
+  `PerennialDefect`, but a body that caught it went on, and the transaction or the database
+  step committed these rows.
+- **TypeScript: a batch with a hole is refused in a caller transaction.** An item that is
+  `undefined` was skipped, so the `runs` of the outcome and the `item` of a refusal did not fit
+  the places in your array. The batch now answers `BATCH_ITEM_REFUSED` with the index of the
+  hole, and writes nothing.
+- **TypeScript: a boolean that the driver gives as text is read by its value.** With a type parser
+  that keeps the text, a caller statement read `"f"` as `true`. It takes a boolean, or `t`,
+  `f`, `true` or `false`; another value is a `PerennialDefect`. The default parsers of `pg` and
+  postgres.js give a boolean.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and
