@@ -42,6 +42,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { getAddon, unwrapSync, type NativeHostWorkRegistration } from "./bridge.ts";
+import type { CallbackRunner } from "./loop_marks.ts";
 
 type TimerKind = "setTimeout" | "setInterval" | "setImmediate";
 
@@ -69,6 +70,8 @@ interface LeftTimer {
 
 interface RunLeftWork {
   readonly runToken: bigint;
+  /** Runs the callback of each timer of the run. */
+  readonly runCallback: CallbackRunner;
   bodyDone: boolean;
   readonly pending: Set<LeftTimer>;
   readonly pieces: Map<bigint, LeftTimer>;
@@ -428,7 +431,7 @@ function timeoutCallback(
     }
 
     try {
-      return storage.run(state, () => Reflect.apply(callback, this, callbackArgs));
+      return storage.run(state, () => state.runCallback(() => Reflect.apply(callback, this, callbackArgs)));
     } finally {
       if (timer !== undefined && !timer.startedAgain) {
         endTimer(timer);
@@ -505,7 +508,7 @@ function installTimers(): void {
     }
 
     const wrapped = function (this: unknown, ...callbackArgs: unknown[]): unknown {
-      return storage.run(state, () => Reflect.apply(callback, this, callbackArgs));
+      return storage.run(state, () => state.runCallback(() => Reflect.apply(callback, this, callbackArgs)));
     };
 
     const handle: unknown = Reflect.apply(timers.setInterval, globalThis, [wrapped, ...args.slice(1)]);
@@ -577,11 +580,12 @@ function ensureInstalled(): void {
  * Run one body in the context of the host-held work of its run. Timers created while the body runs are kept locally and
  * registered as host-held work when the body's promise settles; timers created after that settle register at creation.
  * `runToken` absent (a body that is no work of a run or of a wake-up, for example the stand-in of a queued task) runs
- * `body` with no tracking.
+ * `body` with no tracking. `runCallback` runs the callback of each timer that the body creates.
  */
 export async function withLeftWork<T>(
   runToken: bigint | null | undefined,
   body: () => Promise<T>,
+  runCallback: CallbackRunner,
 ): Promise<T> {
   if (runToken === null || runToken === undefined) {
     return body();
@@ -591,6 +595,7 @@ export async function withLeftWork<T>(
 
   const state: RunLeftWork = {
     runToken,
+    runCallback,
     bodyDone: false,
     pending: new Set(),
     pieces: new Map(),

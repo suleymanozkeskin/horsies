@@ -1142,7 +1142,7 @@ async fn signal_or_start_hitting_open_run_reuses_leaves_and_run_facts() {
     // locate_run_with_leaves_in_tx holds leaves once and passes them + facts
     // straight into apply_signal_with_target_in_tx.
     assert_eq!(
-        count_stmt("workflow_reads_hold_leaf"),
+        count_stmt("change_waiters_hold_leaves"),
         1,
         "signal_or_start on open run must hold leaves once (was 3)"
     );
@@ -1177,7 +1177,7 @@ async fn request_end_reuses_leaves_and_locked_run_facts() {
             .count()
     };
     assert_eq!(
-        count_stmt("workflow_reads_hold_leaf"),
+        count_stmt("change_waiters_hold_leaves"),
         1,
         "request_end must hold leaves once (was 2)"
     );

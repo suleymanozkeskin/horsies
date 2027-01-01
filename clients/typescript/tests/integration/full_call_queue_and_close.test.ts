@@ -161,4 +161,38 @@ describe("app.close", () => {
       }
     });
   });
+
+  test("the close of the app of a test runtime waits for a write while the runtime closes too", async () => {
+    await withTempDatabase("close_runtime", async (url) => {
+      const runtime = assertOk(await TestRuntime.create(DEFINITIONS, { url }));
+      const other = new Client({ connectionString: url });
+
+      await other.connect();
+
+      try {
+        ignore(assertKind(await runtime.app.send(Work, { n: 1 }), "SENT"));
+        await other.query("BEGIN");
+        await other.query("SET LOCAL idle_in_transaction_session_timeout = 0");
+        await other.query("LOCK TABLE perennial.perennial_task_runs IN ACCESS EXCLUSIVE MODE");
+
+        const write = Promise.allSettled([runtime.app.send(Work, { n: 2 })]);
+
+        await delay(300);
+
+        const ofTheRuntime = runtime.close();
+
+        await delay(300);
+
+        const ofTheApp = runtime.app.close();
+
+        await delay(300);
+        await other.query("ROLLBACK");
+        assert.deepEqual(await ofTheApp, { kind: "CLOSED" });
+        assert.equal((await write).length, 1);
+        await ofTheRuntime;
+      } finally {
+        await other.end();
+      }
+    });
+  });
 });

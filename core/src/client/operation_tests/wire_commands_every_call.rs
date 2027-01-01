@@ -15,11 +15,16 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
+use crate::client::operation_list::OPERATION_SCHEMAS;
 use crate::client::operation_tests::wire_commands_test_support::{invalid_call_of, REASON};
 use crate::client::operation_tests::wire_support::{refused, WireFixture};
 use crate::client::{refuse_app_call, ClientFamily};
+use perennial_core_model::refusal::RefusalCode;
 use perennial_core_operations::operations::wire::families::attempts::refuse_attempt_call;
-use perennial_core_operations::operations::wire::run::{AppCall, CallHolder, FullCallQueue};
+use perennial_core_operations::operations::wire::run::{
+    AppCall, CallHolder, FullCallQueue, OnFullQueue,
+};
+use perennial_core_operations::operations::wire::schema::WireEntry;
 use perennial_core_operations::operations::wire::WireCall;
 
 /// The input of the schedule definitions, in the first value slot.
@@ -203,7 +208,11 @@ fn a_call_on_a_full_queue_names_its_target_and_the_bound_and_reaches_no_database
         let call = call_of(op, &args, INPUT);
         let of_the_app = refuse_app_call(&AppCall::read(call.clone()), ClientFamily::Python, FULL);
         let of_an_attempt = refuse_attempt_call(&call, ClientFamily::Python, FULL);
-        assert_eq!(of_the_app, of_an_attempt, "{op}");
+        assert_eq!(
+            OnFullQueue::Refused(of_the_app.clone()),
+            of_an_attempt,
+            "{op}"
+        );
         let record = refused(of_the_app);
         assert_eq!(
             record["code"], "CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED",
@@ -242,4 +251,30 @@ fn an_operation_of_the_app_code_on_a_full_queue_is_refused_too() {
         record["code"], "CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED",
         "{record}"
     );
+}
+
+#[test]
+fn only_the_progress_writes_of_an_attempt_have_no_refusal_for_a_full_queue_and_they_start() {
+    let without: BTreeSet<&str> = OPERATION_SCHEMAS
+        .iter()
+        .filter(|schema| schema.entry == WireEntry::Client)
+        .filter(|schema| {
+            !schema
+                .refusals
+                .contains(&RefusalCode::ClientCallsInFlightLimitReached)
+        })
+        .map(|schema| schema.name)
+        .collect();
+    assert_eq!(
+        without,
+        BTreeSet::from(["publish_from_attempt", "write_output"])
+    );
+    for op in without {
+        let call = call_of(op, &json!({}), &[]);
+        assert_eq!(
+            refuse_attempt_call(&call, ClientFamily::Python, FULL),
+            OnFullQueue::Starts,
+            "{op}"
+        );
+    }
 }

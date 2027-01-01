@@ -22,10 +22,18 @@ mod production_sources;
 
 /// The crates of the core, for the scans that read their source.
 #[path = "common/core_crates.rs"]
+#[allow(
+    dead_code,
+    reason = "the programs of the scans share it, and each uses a part"
+)]
 mod core_crates;
 
 /// SQL texts in one form.
 #[path = "common/compact_sql.rs"]
+#[allow(
+    dead_code,
+    reason = "the programs of the scans share it, and each uses a part"
+)]
 mod compact_sql;
 
 /// A test file that no program compiles would run nowhere, and nothing would be red.

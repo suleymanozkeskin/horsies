@@ -16,7 +16,7 @@ The docs site is at https://suleymanozkeskin.github.io/perennial/. Run `perennia
 | `perennial worker <app>` | Runs the worker of an app until a stop. The scheduler of the app runs in the same process. |
 | `perennial check <app> [--live]` | Checks the definitions of an app. With `--live`, it also checks the database. |
 | `perennial installation reset <app> --current <uuid>` | Gives a restored copy of a database a new installation id. |
-| `perennial skills install --target <dir> [--force]` | Copies the packaged agent skill files to `<dir>/perennial/`. `--force` replaces a copy that differs. |
+| `perennial skills install --target <dir> [--force]` | Copies the packaged agent skill files to `<dir>/perennial/`. `--force` replaces a copy that differs. It does not replace a symbolic link at `<dir>/perennial`. |
 | `perennial get-docs [--output <dir>] [--ref main]` | Downloads the docs of the installed version to `<dir>` (default `.perennial-docs`). `--ref main` downloads the main branch. It writes into a new or empty folder, or replaces a copy that it made before. It refuses each other folder and changes nothing there. |
 
 `skills install` and `get-docs` exit with 0, or with 1 for every failure.
@@ -114,7 +114,7 @@ A child process of a worker exits with a code that the worker reads to name how 
 | 71 | The parent worker is gone. |
 | 72 | The parent sent a malformed frame, or a frame over the bounds. |
 | 73 | The child arguments cannot be used. |
-| 74 | After a stop frame, threads of the task loop still ran. The child left without waiting for them. |
+| 74 | After a stop frame, threads of the task loop still ran. The child left without waiting for them. No child of this version gives it. |
 | 75 | The child start failed, after a report that names the cause. |
 | 76 | A child that the preload process forked did not reparent to the worker. |
 | 78 | The worker speaks another protocol version. The worker and its children come from different builds. |
@@ -236,7 +236,7 @@ After an unknown outcome, read the stored id. An id other than `--current` means
 | `SIGTERM` | A graceful stop. The cause is `STOP_SIGNAL`. |
 | `SIGINT` | A graceful stop. The cause is `STOP_SIGNAL`. |
 
-`perennial check` and `perennial installation reset` run to the end.
+`perennial check` and `perennial installation reset` handle no signal: a signal ends them.
 
 ## Module Entry
 

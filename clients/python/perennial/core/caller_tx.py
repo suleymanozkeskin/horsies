@@ -17,6 +17,7 @@ from typing import Any, Final, Literal, Protocol, TypeIs, cast, final
 
 import perennial._core as _core
 from perennial._reasons import CallName, PerennialDefect, InvalidCall, InvalidCallCode, ReasonSubject
+from perennial.core.run_limit_key import INT64_MAXIMUM, INT64_MINIMUM
 from perennial.core.wire_fields import required_field
 
 _DOLLAR_PARAM_RE: Final[re.Pattern[str]] = re.compile(r'\$(\d+)')
@@ -779,6 +780,11 @@ def _encode_step_param(val: object) -> tuple[str, object]:
     if isinstance(val, bool):
         return ('BOOL', val)
     if isinstance(val, int):
+        if not INT64_MINIMUM <= val <= INT64_MAXIMUM:
+            raise _refused_statement(
+                f'an integer parameter has {val.bit_length()} bits; a parameter of a database step is a 64-bit integer',
+                StatementRefusalCode.PARAMETER_REFUSED,
+            )
         return ('INT64', val)
     if isinstance(val, float):
         return ('FLOAT64', val)
@@ -795,7 +801,8 @@ def _encode_step_param(val: object) -> tuple[str, object]:
     if isinstance(val, (dict, list)):
         try:
             return ('JSON', json.dumps(val, separators=(',', ':'), allow_nan=False))
-        except (TypeError, ValueError) as err:
+        # A value nested deeper than `json.dumps` can walk raises `RecursionError`: it is the same refusal.
+        except (TypeError, ValueError, RecursionError) as err:
             raise _refused_statement(f'the JSON parameter cannot be encoded: {err}', StatementRefusalCode.PARAMETER_REFUSED) from err
     raise _refused_statement(f'a parameter has the type {type(val).__name__}', StatementRefusalCode.PARAMETER_REFUSED)
 

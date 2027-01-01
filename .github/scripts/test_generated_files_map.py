@@ -49,17 +49,32 @@ class TheMap(unittest.TestCase):
     def test_a_change_of_the_core_starts_what_contains_it(self) -> None:
         whole_core = {
             'the catalogs of the Python client', 'the catalogs of the TypeScript client', 'the wire answers and the refusals',
-            'the contract of the web pages', 'the contract snapshot', 'the outcomes of the wire answers',
+            'the contract of the web pages', 'the contract snapshot', 'the outcomes of the wire answers', 'the public surface of the core',
+            'the Rust client: gen_mirror', 'the inventory of the numeric constants',
         }
         self.assertEqual(self.started_by(CORE_FILE), whole_core)
         # These two are tests of a crate low in the core.
-        self.assertEqual(self.started_by('core/model/src/lib.rs'), whole_core | {'the event fixtures', 'the snapshot of the metric catalog'})
-        # The lock file also names the crates of the notices.
-        self.assertEqual(self.started_by('Cargo.lock'), self.started_by('core/model/src/lib.rs') | {'the licences of third-party code'})
+        self.assertEqual(self.started_by('core/model/src/lib.rs'), whole_core | {'the event fixtures', 'the snapshot of the metric catalog', 'the code sets and the defaults of the model'})
+        # The lock file reaches what compiles, and it names the crates of the notices. No program reads it as a source.
+        only_read = {'the Rust client: gen_mirror', 'the inventory of the numeric constants'}
+        compiled = whole_core - only_read | {'the event fixtures', 'the snapshot of the metric catalog'}
+        self.assertEqual(self.started_by('Cargo.lock'), compiled | {'the licences of third-party code'})
 
-    def test_a_test_file_of_a_crate_and_a_digest_start_nothing(self) -> None:
-        self.assertEqual(self.started_by('core/durable/src/durable/step_pool_tests.rs'), set())
-        self.assertEqual(self.started_by('clients/python/perennial/_build_text.py', 'clients/python/bridge/src/build_text.rs'), set())
+    def test_a_test_file_of_a_crate_starts_only_what_reads_every_source(self) -> None:
+        self.assertEqual(
+            self.started_by('core/durable/src/durable/step_pool_tests.rs'),
+            {'the public surface of the core', 'the Rust client: gen_mirror', 'the inventory of the numeric constants'},
+        )
+
+    def test_a_digest_builds_no_native_module(self) -> None:
+        digests = ('clients/python/perennial/_build_text.py', 'clients/python/bridge/src/build_text.rs')
+        self.assertEqual(self.started_by(*digests), {'the inventory of the numeric constants'})
+
+    def test_a_part_that_always_runs_calls_no_cargo(self) -> None:
+        # A landing of texts or of a client runs these parts in a place where cargo cannot build.
+        lines = SCRIPT.read_text().splitlines()
+        for part in self.table.always:
+            self.assertEqual([line for line in lines if f'"{part}"' in line and 'cargo' in line], [], part)
 
     def test_a_file_with_no_owner_starts_every_part(self) -> None:
         self.assertEqual(self.started_by('a_new_folder/x'), set(self.reach.nodes))

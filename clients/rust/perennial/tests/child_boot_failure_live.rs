@@ -84,10 +84,12 @@ enum Program {
     DropsAClient,
     /// In each process, a first `create` is refused before the second one passes.
     CreatesAgain,
+    /// In each process, `cli::create_and_run` refuses the settings.
+    CommandRefusesTheSettings,
 }
 
 impl Program {
-    const ALL: [Program; 9] = [
+    const ALL: [Program; 10] = [
         Program::ChildReturns,
         Program::ChildExits,
         Program::ChildPanics,
@@ -97,6 +99,7 @@ impl Program {
         Program::SettingsHoldTheProcessId,
         Program::DropsAClient,
         Program::CreatesAgain,
+        Program::CommandRefusesTheSettings,
     ];
 
     /// The value of [`PROGRAM_VARIABLE`].
@@ -111,6 +114,7 @@ impl Program {
             Program::SettingsHoldTheProcessId => "settings_hold_the_process_id",
             Program::DropsAClient => "drops_a_client",
             Program::CreatesAgain => "creates_again",
+            Program::CommandRefusesTheSettings => "command_refuses_the_settings",
         }
     }
 
@@ -216,6 +220,10 @@ fn run_program(program: Program, url: &str) -> ExitCode {
             let client = create_from_process_id(url).expect("the settings are valid");
             return serve(&client);
         }
+        (Program::CommandRefusesTheSettings, _) => {
+            let refused = Config::new(Database::new("mysql://db.example/app"));
+            return perennial::cli::create_and_run(Definitions::new().task::<Answer>(), refused);
+        }
         (Program::DropsAClient, _) => drop(created(url)),
         (Program::CreatesAgain, _) => {
             let _refused = refused();
@@ -303,7 +311,40 @@ fn run_tests() {
     for (name, program) in serves {
         asked.run(name, || runtime().block_on(the_worker_serves(program)));
     }
+    asked.run(
+        "a_child_whose_arguments_are_refused_ends_with_the_code_of_the_core_for_them",
+        refused_child_arguments_end_with_the_code_of_the_core,
+    );
     asked.finish();
+}
+
+/// The exit code 73 is `BAD_ARGUMENTS` of the child protocol. The program ends in its `create`, so it needs no database.
+fn refused_child_arguments_end_with_the_code_of_the_core() -> Result<(), String> {
+    let binary = std::env::current_exe().expect("the path of the test program");
+    for program in [Program::ChildReturns, Program::CommandRefusesTheSettings] {
+        for arguments in [
+            &["--perennial-child"][..],
+            &["--perennial-child", "3"],
+            &["--perennial-child", "3", "no-pid"],
+        ] {
+            let ended = std::process::Command::new(&binary)
+                .args(arguments)
+                .env(PROGRAM_VARIABLE, program.name())
+                .env(URL_VARIABLE, "postgresql://nobody@127.0.0.1:1/none")
+                .output()
+                .map_err(|error| format!("the program does not start: {error}"))?;
+            let lines = String::from_utf8_lossy(&ended.stderr);
+            if ended.status.code() != Some(73)
+                || !lines.contains("the child arguments are refused: ")
+            {
+                return Err(format!(
+                    "{program:?} {arguments:?}: {}\n{lines}",
+                    ended.status
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The worker process of `program` on `database`; it ends with the value.

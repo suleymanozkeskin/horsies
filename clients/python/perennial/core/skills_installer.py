@@ -13,6 +13,7 @@ import shutil
 import tempfile
 import uuid
 from dataclasses import dataclass, replace
+from enum import Enum, auto
 from importlib import resources
 from importlib.resources.abc import Traversable
 from pathlib import Path
@@ -29,6 +30,8 @@ _PACKAGE_NAME: Final = 'perennial'
 _PACKAGED_SKILL_PARTS: Final = ('.agents', 'skills', SKILL_FOLDER_NAME)
 MAX_SKILL_DIRECTORY_DEPTH: Final = 4
 MAX_SKILL_FILE_COUNT: Final = 64
+# Engine tuning, the value of the TypeScript tools: it bounds the memory of one read, and a skill file is far smaller.
+MAX_SKILL_FILE_BYTES: Final = 1024 * 1024
 
 SkillFiles = dict[str, bytes]
 
@@ -78,6 +81,16 @@ class TargetNotDirectory:
     """
 
     path: Path
+
+
+@dataclass(frozen=True, slots=True)
+class DestinationIsLink:
+    """The skill path inside the target is a symbolic link, and what it names is not the packaged skill.
+
+    Nothing was written. ``overwrite_changed`` does not replace a link.
+    """
+
+    destination: Path
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,7 +159,7 @@ class SkillIoFailed:
 
 @dataclass(frozen=True, slots=True)
 class TreeBoundExceeded:
-    """A folder has more files or deeper nesting than the skill bounds allow.
+    """A folder passes a skill bound (files, nesting, bytes of a file), or holds an entry that the read does not take.
 
     ``path`` is the relative path where the walk stopped.
     """
@@ -156,7 +169,7 @@ class TreeBoundExceeded:
 
 
 SkillInstallError = (
-    PackagedSkillMissing | TargetNotDirectory | ChangedCopyExists | SkillIoFailed
+    PackagedSkillMissing | TargetNotDirectory | DestinationIsLink | ChangedCopyExists | SkillIoFailed
 )
 
 
@@ -167,6 +180,11 @@ def describe_install_error(error: SkillInstallError) -> str:
             return f'the installed package has no skill folder at {location}: {reason}'
         case TargetNotDirectory(path=path):
             return f'{path} exists and is not a directory'
+        case DestinationIsLink(destination=destination):
+            return (
+                f'{destination} is a symbolic link, and what it names differs from the packaged skill. '
+                'Nothing was changed. Remove the link, or update the folder that it names.'
+            )
         case ChangedCopyExists(destination=destination, differing_paths=paths):
             listed = ', '.join(paths)
             return (
@@ -222,13 +240,38 @@ def _packaged_skill_root() -> Traversable:
     return root
 
 
+class _Links(Enum):
+    """What the read of a folder does with a symbolic link inside it."""
+
+    # An installer can place the files of a package as links to its cache (``uv --link-mode symlink``).
+    FOLLOWED = auto()
+    REFUSED = auto()
+
+
+def _read_bounded(entry: Traversable, relative: str) -> Result[bytes, TreeBoundExceeded]:
+    """The bytes of the regular file ``entry``, at most ``MAX_SKILL_FILE_BYTES``.
+
+    Raises:
+        OSError: the file could not be read.
+    """
+    with entry.open('rb') as stream:
+        content = stream.read(MAX_SKILL_FILE_BYTES + 1)
+    if len(content) > MAX_SKILL_FILE_BYTES:
+        return Err(TreeBoundExceeded(path=relative, reason=f'file is larger than {MAX_SKILL_FILE_BYTES} bytes'))
+    return Ok(content)
+
+
 def _collect_files(
     directory: Traversable,
     prefix: str,
     depth: int,
+    links: _Links,
     collected: SkillFiles,
 ) -> Result[None, TreeBoundExceeded]:
-    """Add every file under ``directory`` to ``collected``, within the named bounds."""
+    """Add every file under ``directory`` to ``collected``, within the named bounds.
+
+    It opens regular files only: the open of a FIFO does not end before another process writes to it.
+    """
     if depth > MAX_SKILL_DIRECTORY_DEPTH:
         return Err(
             TreeBoundExceeded(
@@ -238,12 +281,16 @@ def _collect_files(
         )
     for entry in sorted(directory.iterdir(), key=lambda item: item.name):
         relative = f'{prefix}{entry.name}'
+        if links is _Links.REFUSED and isinstance(entry, Path) and entry.is_symlink():
+            return Err(TreeBoundExceeded(path=relative, reason='a symbolic link'))
         if entry.is_dir():
-            match _collect_files(entry, f'{relative}/', depth + 1, collected):
+            match _collect_files(entry, f'{relative}/', depth + 1, links, collected):
                 case Err(exceeded):
                     return Err(exceeded)
                 case Ok():
                     continue
+        if not entry.is_file():
+            return Err(TreeBoundExceeded(path=relative, reason='not a regular file'))
         if len(collected) >= MAX_SKILL_FILE_COUNT:
             return Err(
                 TreeBoundExceeded(
@@ -251,7 +298,11 @@ def _collect_files(
                     reason=f'more than {MAX_SKILL_FILE_COUNT} files',
                 ),
             )
-        collected[relative] = entry.read_bytes()
+        match _read_bounded(entry, relative):
+            case Err(exceeded):
+                return Err(exceeded)
+            case Ok(content):
+                collected[relative] = content
     return Ok(None)
 
 
@@ -259,7 +310,8 @@ def read_packaged_skill() -> Result[SkillFiles, PackagedSkillMissing]:
     """Read every file of the packaged skill folder into memory.
 
     Keys are relative POSIX paths. Fails when the folder is absent, has no
-    ``SKILL.md``, or exceeds the depth or file-count bound.
+    ``SKILL.md``, holds an entry that is no folder and no regular file, or
+    exceeds the depth, file-count or file-size bound.
     """
     root = _packaged_skill_root()
     location = '/'.join(_PACKAGED_SKILL_PARTS)
@@ -267,12 +319,12 @@ def read_packaged_skill() -> Result[SkillFiles, PackagedSkillMissing]:
         if not root.is_dir():
             return Err(PackagedSkillMissing(location=location, reason='folder not found'))
         files: SkillFiles = {}
-        walked = _collect_files(root, '', 0, files)
+        walked = _collect_files(root, '', 0, _Links.FOLLOWED, files)
     except OSError as exc:
         return Err(PackagedSkillMissing(location=location, reason=str(exc)))
     match walked:
         case Err(exceeded):
-            return Err(PackagedSkillMissing(location=location, reason=exceeded.reason))
+            return Err(PackagedSkillMissing(location=location, reason=f'{exceeded.path}: {exceeded.reason}'))
         case Ok():
             pass
     if 'SKILL.md' not in files:
@@ -281,9 +333,9 @@ def read_packaged_skill() -> Result[SkillFiles, PackagedSkillMissing]:
 
 
 def _read_installed_files(destination: Path) -> Result[SkillFiles, TreeBoundExceeded]:
-    """Read the installed copy with the bounds that the packaged read uses."""
+    """Read the installed copy with the bounds that the packaged read uses. A link inside it is no part of a copy."""
     installed: SkillFiles = {}
-    match _collect_files(destination, '', 0, installed):
+    match _collect_files(destination, '', 0, _Links.REFUSED, installed):
         case Err(exceeded):
             return Err(exceeded)
         case Ok():
@@ -457,6 +509,7 @@ def _install_checked(
         return Err(TargetNotDirectory(path=target))
     if destination.exists() and not destination.is_dir():
         return Err(TargetNotDirectory(path=destination))
+    is_link = destination.is_symlink()
     if destination.is_dir():
         match _read_installed_files(destination):
             case Ok(installed):
@@ -465,8 +518,11 @@ def _install_checked(
                 differing = (exceeded.path,)
         if not differing:
             return Ok(SkillAlreadyCurrent(destination=destination, file_count=len(packaged)))
-        if not overwrite_changed:
+        if not overwrite_changed and not is_link:
             return Err(ChangedCopyExists(destination=destination, differing_paths=differing))
+    # The swap moves the link aside and cannot remove it as a folder. What a link names is not ours to replace.
+    if is_link:
+        return Err(DestinationIsLink(destination=destination))
     target.mkdir(parents=True, exist_ok=True)
     match _write_swapped(destination, packaged):
         case Err(failure):

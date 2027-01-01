@@ -98,6 +98,21 @@ def test_a_module_behind_cfg_test_and_all_below_it_is_a_test_file(tmp_path: Path
     assert found == {'checks.rs', 'checks/deeper.rs', 'odd_name.rs'}
 
 
+@pytest.mark.parametrize(
+    ('path', 'asked'),
+    [
+        ('README.md', set()),
+        ('.github/scripts/test_run_scopes.py', set()),
+        ('CHANGELOG.md', set()),
+        ('website/src/content/docs/cli.md', {'the Python examples of the docs'}),
+        ('spec/model/catalog.toml', {'the Python surface against the model', 'the Rust surface against the model'}),
+        ('faults/tier1/harness/verdicts.py', {'the calls in the fault harness'}),
+    ],
+)
+def test_a_change_asks_for_the_checks_of_the_first_stage_that_read_it(path: str, asked: set[str]) -> None:
+    assert {GRAPH.targets[name]['first_stage'] for name in GRAPH.select([path]).targets if 'first_stage' in GRAPH.targets[name]} == asked
+
+
 # --- A change of made-up trees --------------------------------------------------------------------------------------------------
 
 RULES = '''every_package_uses = []

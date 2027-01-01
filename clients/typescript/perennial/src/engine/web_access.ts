@@ -93,7 +93,11 @@ async function levelOf(callers: Callers, request: WebAccessRequest): Promise<Ok<
       }
 
       if (given?.kind === "ERR") {
-        return err({ cause: String(given.error.cause) });
+        const failure: unknown = given.error;
+
+        if (failure !== null && typeof failure === "object" && "cause" in failure && typeof failure.cause === "string") {
+          return err({ cause: failure.cause });
+        }
       }
 
       throw new PerennialDefect(

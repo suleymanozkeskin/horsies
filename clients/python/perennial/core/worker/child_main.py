@@ -25,7 +25,8 @@ import sys
 import threading
 from types import FrameType
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Final, Literal, NoReturn, assert_never
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Final, Literal, NoReturn, assert_never, final
 
 import perennial._core as _core
 from perennial._reasons import PerennialDefect
@@ -112,15 +113,25 @@ def _boot_failure_cause(
     return (repeating, None)
 
 
-def _write_frame(socket_fd: int, frame: bytes) -> OSError | None:
-    """Writes `frame` to `socket_fd` until it is written or the write gives no byte. `None` when the loop ended;
-    the `OSError` of the write when it failed (the bytes written before it stay written). Nothing is retried."""
+@final
+@dataclass(frozen=True, slots=True)
+class ShortWrite:
+    """A write of a frame gave no byte before every byte was written."""
+
+    written: int
+    total: int
+
+
+def _write_frame(socket_fd: int, frame: bytes) -> OSError | ShortWrite | None:
+    """Writes `frame` to `socket_fd` until it is written or the write gives no byte. `None` when every byte is written;
+    `ShortWrite` when the write gave 0 or fewer bytes before the end; the `OSError` of the write when it failed (the
+    bytes written before it stay written). Nothing is retried."""
     view = memoryview(frame)
     try:
         while view:
             written = os.write(socket_fd, view)
             if written <= 0:
-                break
+                return ShortWrite(written=len(frame) - len(view), total=len(frame))
             view = view[written:]
     except OSError as error:
         return error
@@ -137,8 +148,15 @@ def report_boot_failure(socket_fd: int, error: BaseException, repeating: Repeati
     frame = _core.encode_boot_failed_frame(cause, shortage, type(error).__name__, detail)
     # The worker also learns the failure from the exit code below, so a failed write is reported on stderr and stops there.
     failure = _write_frame(socket_fd, frame)
-    if failure is not None:
-        sys.stderr.write(f'perennial child: cannot write the boot_failed frame: {failure}\n')
+    match failure:
+        case None:
+            pass
+        case OSError() as write_error:
+            sys.stderr.write(f'perennial child: cannot write the boot_failed frame: {write_error}\n')
+        case ShortWrite(written=written, total=total):
+            sys.stderr.write(f'perennial child: short write of the boot_failed frame: wrote {written} of {total} bytes\n')
+        case _ as unreachable:
+            assert_never(unreachable)
     end_child(_core.protocol_numbers().boot_failed_exit_code)
 
 

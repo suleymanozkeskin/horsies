@@ -14,6 +14,10 @@ mod production_sources;
 
 /// The crates of the core, for the scans that read their source.
 #[path = "common/core_crates.rs"]
+#[allow(
+    dead_code,
+    reason = "the programs of the scans share it, and each uses a part"
+)]
 mod core_crates;
 
 /// Every SQL text of that source.
@@ -22,6 +26,10 @@ mod sql_of_source;
 
 /// SQL texts in one form.
 #[path = "common/compact_sql.rs"]
+#[allow(
+    dead_code,
+    reason = "the programs of the scans share it, and each uses a part"
+)]
 mod compact_sql;
 
 use perennial_core_store::test_support::installed_database;

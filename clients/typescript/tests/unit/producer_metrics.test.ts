@@ -271,6 +271,20 @@ describe("producer metrics of the core catalog", () => {
     assert.equal(findMetric(metrics, WORKFLOW_START_DURATION_NAME)?.dataPoints.length ?? 0, 0);
   });
 
+  test("a batch with a hole is refused and counted", async () => {
+    const items = [{ input: 1 }];
+
+    items[2] = { input: 3 };
+
+    const refused = await createPerennialApp(fakeClient(sendBatchReplayedReply()), DEFS, {}).sendBatch(Charge, items);
+    const sent = findMetric((await reader.collect()).resourceMetrics, TASK_SENT_NAME);
+
+    assert.equal(refused.kind, "NOT_SENT");
+    assert.equal(sent?.dataPoints.length, 1);
+    assert.equal(sent.dataPoints[0]?.value, 1);
+    assert.equal(sent.dataPoints[0].attributes[QUEUE_ATTRIBUTE], "payments");
+  });
+
   test("send and start record counters and duration histograms with catalog labels and outcomes", async () => {
     const okApp = createPerennialApp(fakeClient(sendReplayedReply()), DEFS, {});
     const sent = await okApp.sendKeyed(Charge, 1, { key: Once.forever("k") });

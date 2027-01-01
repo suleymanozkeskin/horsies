@@ -38,6 +38,7 @@ use uuid::Uuid;
 
 use super::child_exit::{ChildExitReport, WakeUpSlotOccupant};
 use super::dispatch::NotRunCause;
+use super::first_bound::FirstBound;
 use super::isolated_wake_up::{linger_frame, WAKE_UP_REPORT_MARGIN};
 use super::shared::QueuedSeatWakeUp;
 use super::wake_up_end::{WakeUpAnswer, WakeUpEnd};
@@ -202,6 +203,10 @@ pub(super) struct WakeUpFrameNotSent {
 /// The wake-ups on the seats of one shared child.
 pub(super) struct SeatWakeUps {
     wake_ups: Vec<SeatWakeUp>,
+    /// How many of them are stuck.
+    stuck: usize,
+    /// What is known about the first report bound of a running wake-up.
+    first_bound: FirstBound,
     /// Rung when the worker routes a linger signal to a wake-up of the
     /// child.
     bell: CancelBell,
@@ -213,6 +218,8 @@ impl SeatWakeUps {
     pub fn new() -> Self {
         Self {
             wake_ups: Vec::new(),
+            stuck: 0,
+            first_bound: FirstBound::NotKnown,
             bell: CancelBell::default(),
             stop_sent: false,
         }
@@ -229,26 +236,33 @@ impl SeatWakeUps {
 
     /// How many wake-ups are stuck.
     pub(super) fn stuck_count(&self) -> usize {
-        self.wake_ups
-            .iter()
-            .filter(|wake_up| wake_up.on_seat.stuck().is_stuck())
-            .count()
+        self.stuck
     }
 
     /// Whether every wake-up of the child is stuck (true with none).
     pub(super) fn all_stuck(&self) -> bool {
-        self.wake_ups
-            .iter()
-            .all(|wake_up| wake_up.on_seat.stuck().is_stuck())
+        self.stuck == self.wake_ups.len()
     }
 
-    /// The earliest report bound of a wake-up that is not stuck.
-    pub(super) fn next_bound(&self) -> Option<Instant> {
-        self.wake_ups
+    /// The earliest report bound of a wake-up that is not stuck, or `until` when
+    /// that is earlier. `None`: no wake-up has a bound.
+    pub(super) fn next_bound(&mut self, until: Instant) -> Option<Instant> {
+        let bounds = self
+            .wake_ups
             .iter()
             .filter(|wake_up| wake_up.on_seat == OnSeat::Running)
-            .map(|wake_up| wake_up.report_by)
-            .min()
+            .map(|wake_up| wake_up.report_by);
+        self.first_bound.due_until(until, bounds)
+    }
+
+    /// Takes the wake-up at `at`, which ended, off its seat.
+    fn take(&mut self, at: usize) -> SeatWakeUp {
+        let wake_up = self.wake_ups.swap_remove(at);
+        self.stuck = self
+            .stuck
+            .checked_sub(usize::from(wake_up.on_seat.stuck().is_stuck()))
+            .expect("each stuck wake-up is in the count");
+        wake_up
     }
 
     /// Holds `queued` on the child `pid` in `live`, with `child` as its
@@ -281,13 +295,15 @@ impl SeatWakeUps {
         answer.child_took_it(pid);
         let sent_at = Instant::now();
         let run_lease = held.run_lease();
+        let report_by = sent_at + report_bound(&frame);
+        self.first_bound.note(report_by);
         self.wake_ups.push(SeatWakeUp {
             key,
             dispatch,
             answer,
             held: Some(held),
             time_limit_at: sent_at + Duration::from_micros(frame.wake_up_time_limit_micros),
-            report_by: sent_at + report_bound(&frame),
+            report_by,
             stop_window: stop_window(&frame),
             on_seat: OnSeat::Running,
         });
@@ -325,22 +341,18 @@ impl SeatWakeUps {
                     rss: ended.rss,
                     child: ended.child,
                 };
-                self.wake_ups
-                    .swap_remove(at)
-                    .finish(WakeUpEnd::Ended(ended));
+                self.take(at).finish(WakeUpEnd::Ended(ended));
                 Ok(step)
             }
             WakeUpReport::EndNotWritten(not_written) => {
-                self.wake_ups
-                    .swap_remove(at)
-                    .finish(WakeUpEnd::EndNotWritten(not_written));
+                self.take(at).finish(WakeUpEnd::EndNotWritten(not_written));
                 Ok(WakeUpStep::Ended {
                     rss: RssReading::Unreadable,
                     child: ChildAfterFrame::ServesOn,
                 })
             }
             WakeUpReport::CodeMissing(_) => {
-                self.wake_ups.swap_remove(at).finish(WakeUpEnd::CodeMissing);
+                self.take(at).finish(WakeUpEnd::CodeMissing);
                 Ok(WakeUpStep::Ended {
                     rss: RssReading::Unreadable,
                     child: ChildAfterFrame::ServesOn,
@@ -348,7 +360,9 @@ impl SeatWakeUps {
             }
             WakeUpReport::Stuck(reported) => {
                 let held_in = WakeUpStuck::reported_in(reported.phase);
-                self.wake_ups[at].on_seat = OnSeat::Stuck(held_in);
+                let wake_up = &mut self.wake_ups[at];
+                self.stuck += usize::from(!wake_up.on_seat.stuck().is_stuck());
+                wake_up.on_seat = OnSeat::Stuck(held_in);
                 Ok(WakeUpStep::Stuck { key })
             }
         }
@@ -360,20 +374,24 @@ impl SeatWakeUps {
     pub(super) fn after_stand_still(&mut self, now: Instant) {
         for wake_up in &mut self.wake_ups {
             wake_up.report_by = wake_up.report_by.max(now + wake_up.stop_window);
+            self.first_bound.note(wake_up.report_by);
         }
     }
 
     /// Marks stuck each running wake-up whose report bound passed at
     /// `now`, and gives them.
     pub(super) fn note_bounds(&mut self, now: Instant) -> Vec<WakeUpFenceKey> {
-        self.wake_ups
+        let past: Vec<WakeUpFenceKey> = self
+            .wake_ups
             .iter_mut()
             .filter(|wake_up| wake_up.on_seat == OnSeat::Running && wake_up.report_by <= now)
             .map(|wake_up| {
                 wake_up.on_seat = OnSeat::Stuck(WakeUpStuck::InCodeOfTheRun);
                 wake_up.key
             })
-            .collect()
+            .collect();
+        self.stuck += past.len();
+        past
     }
 
     /// Sends, to the child of `channel`, the linger signal that waits for
@@ -437,6 +455,7 @@ impl SeatWakeUps {
 
     /// Takes every wake-up, for the end of a lost child.
     pub fn drain(&mut self) -> Vec<SeatWakeUp> {
+        self.stuck = 0;
         std::mem::take(&mut self.wake_ups)
     }
 }
@@ -497,6 +516,11 @@ mod tests {
             child: Arc::new(NoChild),
             pid: ProcessId::new(42).expect("a pid"),
         }
+    }
+
+    /// The first report bound of `wake_ups`, at any time.
+    fn first_bound_of(wake_ups: &mut SeatWakeUps) -> Option<Instant> {
+        wake_ups.next_bound(Instant::now() + Duration::from_secs(365 * 24 * 60 * 60))
     }
 
     fn stuck_work() -> perennial_core_model::core::reported_work::StuckWork {
@@ -560,6 +584,55 @@ mod tests {
         assert!(wake_ups.all_stuck());
     }
 
+    /// The kept count of the stuck wake-ups is the one of a walk over them: after a
+    /// report, a second report of the same wake-up, the end of a stuck one, a bound
+    /// that passed, and the loss of the child.
+    #[tokio::test]
+    async fn the_count_of_the_stuck_wake_ups_follows_each_change() {
+        let live = LiveWakeUps::default();
+        let mut wake_ups = SeatWakeUps::new();
+        let _ends: Vec<_> = [(7, 4), (8, 5), (9, 6)]
+            .map(|(run, dispatch)| {
+                let (queued, end) = queued(run, dispatch);
+                assert!(wake_ups.hold(&live, seat(), queued).is_ok());
+                end
+            })
+            .into();
+        let stuck = || {
+            WakeUpReport::Stuck(WakeUpStuckFrame {
+                dispatch: DispatchNumber::new(4),
+                workflow_run_id: Uuid::from_u128(7),
+                claim_generation: 3,
+                phase: WakeUpPhase::ReplayOrUserCode,
+                work: stuck_work(),
+            })
+        };
+        let kept = |wake_ups: &SeatWakeUps| {
+            let is_stuck = |wake_up: &&SeatWakeUp| wake_up.on_seat.stuck().is_stuck();
+            let by_a_walk = wake_ups.wake_ups.iter().filter(is_stuck).count();
+            assert_eq!(wake_ups.stuck_count(), by_a_walk);
+            by_a_walk
+        };
+        assert_eq!(kept(&wake_ups), 0);
+        for _report in 0..2 {
+            assert!(wake_ups.on_report(stuck()).is_ok());
+            assert_eq!(kept(&wake_ups), 1);
+        }
+        let left = WakeUpReport::CodeMissing(WakeUpCodeMissingFrame {
+            dispatch: DispatchNumber::new(4),
+            workflow_run_id: Uuid::from_u128(7),
+            claim_generation: 3,
+        });
+        assert!(wake_ups.on_report(left).is_ok());
+        assert_eq!(kept(&wake_ups), 0);
+        let bound = first_bound_of(&mut wake_ups).expect("two running wake-ups");
+        let _past = wake_ups.note_bounds(bound + Duration::from_secs(1));
+        assert_eq!(kept(&wake_ups), 2);
+        assert!(wake_ups.all_stuck());
+        assert_eq!(wake_ups.drain().len(), 2);
+        assert_eq!(kept(&wake_ups), 0);
+    }
+
     /// A running wake-up whose report bound passed is stuck; one whose
     /// bound is ahead is not.
     #[test]
@@ -575,12 +648,12 @@ mod tests {
             assert!(wake_ups.hold(&live, seat(), first).is_ok());
             let now = Instant::now();
             assert!(wake_ups.note_bounds(now).is_empty());
-            let bound = wake_ups.next_bound().expect("a running wake-up");
+            let bound = first_bound_of(&mut wake_ups).expect("a running wake-up");
             assert_eq!(
                 wake_ups.note_bounds(bound),
                 vec![WakeUpFenceKey::new(Uuid::from_u128(7), 3)]
             );
-            assert_eq!(wake_ups.next_bound(), None);
+            assert_eq!(first_bound_of(&mut wake_ups), None);
         });
     }
 
@@ -599,14 +672,14 @@ mod tests {
             .expect("a runtime");
         runtime.block_on(async {
             assert!(wake_ups.hold(&live, seat(), first).is_ok());
-            let bound = wake_ups.next_bound().expect("a running wake-up");
+            let bound = first_bound_of(&mut wake_ups).expect("a running wake-up");
             let went_on = bound + Duration::from_secs(60);
 
             wake_ups.after_stand_still(went_on);
 
             assert!(wake_ups.note_bounds(went_on).is_empty());
             assert_eq!(
-                wake_ups.next_bound(),
+                first_bound_of(&mut wake_ups),
                 Some(went_on + grace + WAKE_UP_REPORT_MARGIN)
             );
         });

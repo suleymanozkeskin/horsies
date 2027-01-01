@@ -840,8 +840,9 @@ value = 1048576
 unit = "bytes"
 kind = "RESOURCE"
 status = "open"
-question = "The largest skill file that the read of an installed copy takes in the TypeScript tools. No reason for 1 MiB is written. Give a reason."
+question = "The largest skill file that a read takes in the Python and TypeScript tools. No reason for 1 MiB is written. Give a reason."
 uses = [
+  { language = "python", file = "clients/python/perennial/core/skills_installer.py", name = "MAX_SKILL_FILE_BYTES", expr = "1024 * 1024" },
   { language = "typescript", file = "clients/typescript/perennial/src/tools/skills.ts", name = "MAX_SKILL_FILE_BYTES", expr = "1024 * 1024" },
 ]
 
@@ -1185,7 +1186,7 @@ reason = "The smallest value of `h.int64()`: a signed 64-bit integer (the Postgr
 reason_source = "the docstring of `INT64_MINIMUM` in clients/typescript/perennial/src/engine/schema.ts"
 uses = [
   { language = "typescript", file = "clients/typescript/perennial/src/engine/schema.ts", name = "INT64_MINIMUM", expr = "-(2n ** 63n)" },
-  { language = "python", file = "clients/python/perennial/core/run_limit_key.py", name = "_KEY_INTEGER_MINIMUM", expr = "-2 ** 63" },
+  { language = "python", file = "clients/python/perennial/core/run_limit_key.py", name = "INT64_MINIMUM", expr = "-2 ** 63" },
 ]
 
 [[bound]]
@@ -1198,7 +1199,7 @@ reason = "The largest value of `h.int64()`: a signed 64-bit integer (the Postgre
 reason_source = "the docstring of `INT64_MINIMUM` in clients/typescript/perennial/src/engine/schema.ts"
 uses = [
   { language = "typescript", file = "clients/typescript/perennial/src/engine/schema.ts", name = "INT64_MAXIMUM", expr = "2n ** 63n - 1n" },
-  { language = "python", file = "clients/python/perennial/core/run_limit_key.py", name = "_KEY_INTEGER_MAXIMUM", expr = "2**63 - 1" },
+  { language = "python", file = "clients/python/perennial/core/run_limit_key.py", name = "INT64_MAXIMUM", expr = "2**63 - 1" },
 ]
 
 [[bound]]
@@ -1645,7 +1646,7 @@ language = "typescript"
 file = "clients/typescript/perennial/src/tools/bin.ts"
 scopes = ["run"]
 values = [2]
-reason = "The exit code 2 of the command line: refused."
+reason = "The arguments of a program start at position 2 of `process.argv`, after the runtime and the file."
 
 [[structural]]
 language = "typescript"
@@ -1975,6 +1976,34 @@ file = "clients/typescript/perennial/src/engine/ids.ts"
 scopes = ["encodedValueDefect"]
 values = [16, 2]
 reason = "The hexadecimal text of one byte in the defect message: radix 16, two digits."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/loop_holder.ts"
+scopes = ["valueOfDigit"]
+values = [6, 9, 15]
+reason = "The character code of a hexadecimal digit: its low four bits (15), the bit that only a letter has (6), and 9 for a letter, because the low bits of `a` are 1 and its value is 10."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/loop_holder.ts"
+scopes = ["fourDigits", "wordOf"]
+values = [4, 16]
+reason = "Four bits for a hexadecimal digit, four digits for half a word, and 16 bits for that half."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/loop_holder.ts"
+scopes = ["markedOccupant"]
+values = [4, 9, 14, 19, 24, 28, 32]
+reason = "The places of each four digits in the text of a UUID, which has hyphens at 8, 13, 18 and 23."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/loop_holder.ts"
+scopes = ["LoopHolder.#writeId"]
+values = [2, 3, 4]
+reason = "The places of the four words of the id in the cell: after the state (core `HolderCell`)."
 
 [[structural]]
 language = "python"

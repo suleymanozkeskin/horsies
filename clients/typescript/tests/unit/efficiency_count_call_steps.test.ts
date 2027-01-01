@@ -281,7 +281,7 @@ describe("Exact counts of the work for each call, step, attempt, continuation an
 
   test("withLeftWork avoids 4 Object.defineProperty calls per timer created inside a body", async () => {
     // Warm up one-time timer installation so the spy counts only per-timer defineProperty calls.
-    await withLeftWork(9000n, () => Promise.resolve());
+    await withLeftWork(9000n, () => Promise.resolve(), (callback) => callback());
 
     let definePropertyCalls = 0;
     const origDefine = Object.defineProperty;
@@ -295,7 +295,7 @@ describe("Exact counts of the work for each call, step, attempt, continuation an
         }) as typeof Object.defineProperty),
       ],
       async () => {
-        await withLeftWork(9001n, () => {
+        const startsTimers = (): Promise<void> => {
           for (let i = 0; i < 25; i += 1) {
             const handle = setTimeout(() => undefined, 60_000);
 
@@ -303,7 +303,9 @@ describe("Exact counts of the work for each call, step, attempt, continuation an
           }
 
           return Promise.resolve();
-        });
+        };
+
+        await withLeftWork(9001n, startsTimers, (callback) => callback());
       },
     );
 

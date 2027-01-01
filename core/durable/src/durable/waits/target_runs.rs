@@ -26,6 +26,7 @@ use crate::durable::recorded_calls::{LocatedWorkflowTarget, TaskRunTarget, Workf
 use crate::durable::waits::{
     ChangeOfMemberRequest, StoredMember, WaitMemberRequest, WaitPlan, WatchedFactRequest,
 };
+use perennial_core_db::db::retention_class_cache::RetentionClassMeta;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use perennial_core_model::core::declarations::{RetentionFamily, WorkflowForm};
@@ -37,6 +38,7 @@ use perennial_core_store::broker::history_reads::{
 };
 use perennial_core_store::broker::range_absence::{absence_in, range_absence_columns, RangeSeen};
 use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::names::FIRST_TABLE_OF_A_DROP;
 use perennial_core_store::history::partitions::range_of_id::range_of_id;
 use perennial_core_store::history::reads::TaskAbsenceReason;
 use perennial_core_store::workflow_engine::change_waiters::leaves::{
@@ -392,7 +394,7 @@ async fn read_named_runs_in<Definition: DefinitionOfRow>(
         }
     }
     let groups = groups_by_leaf(table.name(), candidates, &classes)?;
-    let leaves: Vec<String> = groups.iter().map(|group| group.leaf.clone()).collect();
+    let leaves = leaves_to_hold(table, &groups, &classes)?;
     let present = hold_leaves_in(tx, log, &leaves, deadline).await?;
     let mut found: HashMap<Uuid, FoundRun<Definition>> = HashMap::new();
     let mut without_leaf: HashSet<(Uuid, i16)> = HashSet::new();
@@ -414,6 +416,34 @@ async fn read_named_runs_in<Definition: DefinitionOfRow>(
     looked_in.retain(|id, _classes| !found.contains_key(id));
     let absent = absence_reasons_in(tx, log, table, &looked_in, &without_leaf, deadline).await?;
     Ok(NamedRuns { found, absent })
+}
+
+/// The leaves that a read of `groups`, groups of `table`, holds, in the order of the hold:
+/// for each group the leaf that the drop of its id range takes first, then its own leaf
+/// when that is another one. Pure.
+///
+/// Errors: an id that names no time, so no leaf.
+fn leaves_to_hold(
+    table: RunTable,
+    groups: &[LeafGroup],
+    classes: &HashMap<i16, RetentionClassMeta>,
+) -> Result<Vec<String>, BrokerError> {
+    let own = groups.iter().map(|group| group.leaf.clone());
+    match table {
+        RunTable::TaskRuns => Ok(own.collect()),
+        RunTable::WorkflowRuns => {
+            let runs = groups.iter().filter_map(|group| {
+                let id = group.ids.first()?;
+                Some((*id, group.retention_class_id))
+            });
+            let first = groups_by_leaf(FIRST_TABLE_OF_A_DROP, runs, classes)?;
+            Ok(first
+                .into_iter()
+                .map(|group| group.leaf)
+                .chain(own)
+                .collect())
+        }
+    }
 }
 
 /// The ids of `ids` whose run is in a class of `family`. Pure.
@@ -549,4 +579,77 @@ async fn absence_reasons_in(
         let _earlier: Option<TaskAbsenceReason> = reasons.insert(id, reason);
     }
     Ok(reasons)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::durable::waits::many_runs_tests::{harness, WAITER};
+    use perennial_core_db::db::{IsolationLevel, PooledConnection};
+    use perennial_core_db::db_test_support::errors::test_deadline;
+    use perennial_core_db::db_test_support::lock_waits::wait_for_a_lock_wait_on;
+    use perennial_core_store::broker::core_rows::checkout_batch;
+
+    static TEST_CHECKOUT: TypedStatement =
+        TypedStatement::new("target_runs_tests_checkout", "SELECT 1", &[]);
+
+    /// Reads the workflow run `run` and then a task run of its tree, as a wait does that
+    /// names both.
+    async fn read_both(conn: &mut PooledConnection, run: (Uuid, i16)) -> Result<(), BrokerError> {
+        let refs = RunRefs {
+            known: vec![run],
+            by_id: Vec::new(),
+        };
+        let deadline = test_deadline();
+        let mut tx = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .map_err(BrokerError::from)?;
+        let off = StatementLog::Off;
+        let runs = read_named_runs_in::<WorkflowOfRun>(&mut tx, off, &refs, deadline).await?;
+        assert!(runs.found.contains_key(&run.0), "the workflow run is there");
+        let _tasks = read_named_runs_in::<TaskOfRun>(&mut tx, off, &refs, deadline).await?;
+        tx.commit(deadline).await.map_err(BrokerError::from)
+    }
+
+    /// A drop that holds the first leaf of the range asks for the run leaf while the read
+    /// runs: the read waits for the first leaf and holds no later one.
+    #[tokio::test]
+    async fn a_read_of_a_workflow_run_and_a_task_run_of_one_range_does_not_deadlock_with_a_drop() {
+        let h = harness().await;
+        let run = h.start_graph(WAITER, 1, b"{}").await;
+        let class = h.workflow_class_id;
+        let later: String =
+            h.db.client()
+                .query_one(
+                    "SELECT c.relname::text FROM perennial.perennial_workflow_runs r \
+                 JOIN pg_class c ON c.oid = r.tableoid WHERE r.id = $1",
+                    &[&run],
+                )
+                .await
+                .expect("the leaf of the run")
+                .get(0);
+        let first = later.replace("perennial_workflow_runs", "perennial_task_runs");
+        let dropper = h.db.connect().await;
+        let watcher = h.db.connect().await;
+        let take = |leaf: &str| format!("LOCK TABLE perennial.{leaf} IN ACCESS EXCLUSIVE MODE");
+        dropper
+            .batch_execute(&format!("BEGIN; {}", take(&first)))
+            .await
+            .expect("the drop takes its first leaf");
+        let mut conn = checkout_batch(&h.pool, &TEST_CHECKOUT, test_deadline())
+            .await
+            .expect("a connection");
+
+        let (read, dropped) = tokio::join!(read_both(&mut conn, (run, class)), async {
+            wait_for_a_lock_wait_on(&watcher, &first).await;
+            dropper
+                .batch_execute(&format!("{}; COMMIT", take(&later)))
+                .await
+        });
+
+        dropped.expect("the drop takes its later leaf");
+        read.expect("the read goes on after the drop");
+        h.teardown().await;
+    }
 }

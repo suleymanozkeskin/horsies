@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The dependency graph of the repository: a change gives the test targets that it can turn red.
 
-    python3 -I scripts/repository_graph.py --base <ref> [--head <ref>] [--release]
+    python3 -I scripts/repository_graph.py --base <ref> [--head <ref>] [--release] [--left-out-of-the-first-stage]
 
 The graph is made new for each change, from the tree of the base and the tree of the head, and no list of files is kept:
 - a package owns what is below its folder, and a part of scripts/repository_graph.toml what its patterns match;
@@ -317,6 +317,7 @@ def main() -> int:
     parser.add_argument('--base', required=True)
     parser.add_argument('--head', default='HEAD')
     parser.add_argument('--release', action='store_true', help='without the rules by hand of a landing')
+    parser.add_argument('--left-out-of-the-first-stage', action='store_true', help='print the titles of the checks that the change does not ask for')
     given = parser.parse_args()
     found = subprocess.run(['git', 'merge-base', given.base, given.head], cwd=REPOSITORY, capture_output=True, text=True, check=False)
     if found.returncode != 0:
@@ -329,6 +330,11 @@ def main() -> int:
         return 2
     for path in chosen.start_everything:
         print(f'no rule owns it, so every target: {path}', file=sys.stderr)
+    if given.left_out_of_the_first_stage:
+        # The titles of the declared file here, which is the one of the head: landing-turn runs on a clean head.
+        declared = tomllib.loads(DECLARED.read_text(encoding='utf-8'))['targets']
+        print('\n'.join(facts['first_stage'] for name, facts in declared.items() if 'first_stage' in facts and name not in chosen.targets))
+        return 0
     for target, path in chosen.targets.items():
         print(f'{target}\t{path}')
     return 0

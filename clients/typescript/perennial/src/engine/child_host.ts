@@ -70,6 +70,8 @@ export function checkChildMode(argv?: readonly string[]): {
   readonly socketFd?: number;
   readonly workerPid?: number;
   readonly error?: string;
+  /** The exit code of a child that cannot use its arguments. The core gives it. */
+  readonly badArgumentsExitCode: number;
 } {
   const recorded = argv === undefined ? readChildProcessState() : undefined;
   const args = recorded !== undefined ? [process.argv[0] ?? "perennial", CHILD_MODE_FLAG, String(recorded.socketFd), String(recorded.workerPid)] : argv !== undefined ? [...argv] : [...process.argv];
@@ -92,6 +94,7 @@ export function checkChildMode(argv?: readonly string[]): {
 
   return {
     mode,
+    badArgumentsExitCode: raw.badArgumentsExitCode,
     ...(socketFd !== undefined ? { socketFd } : {}),
     ...(workerPid !== undefined ? { workerPid } : {}),
     ...(error !== undefined ? { error } : {}),

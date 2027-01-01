@@ -41,10 +41,8 @@ use crate::host::{
 use perennial_core_db::db::{CheckoutClass, CorePool, PooledConnection};
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::declarations::AppCodec;
-use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateOf};
 use perennial_core_model::core::TaskRegistry;
 use perennial_core_model::refusal::RegisteredName;
-use perennial_core_operations::operations::caller::runner::CallerTxError;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::pools::handle_for_test_url;
@@ -509,14 +507,18 @@ async fn a_call_that_waits_for_the_run_row_is_a_database_call() {
     assert!(ended.is_ok(), "{ended:?}");
 }
 
-/// The phase that a wake-up keeps as the one of its limit, after a database step whose body
-/// lets `passes` of [`WAKE_UP_LIMIT`] pass and then gives `end`. The tracker sees its limit
-/// a day later, so only the step can say that the limit stopped its SQL. The step says to
-/// its caller that the wake-up stopped it.
-async fn phase_of_the_limit_after_a_step(
-    passes: Duration,
-    end: fn() -> Result<Vec<u8>, DatabaseStepBodyError>,
-) -> WakeUpPhase {
+/// What stops the database step of [`phase_of_the_limit_after_a_step`].
+#[derive(Debug, Clone, Copy)]
+enum StopOfTheStep {
+    TheLimit,
+    /// The cancel of the wake-up, with nearly all of its time left.
+    ACancel,
+}
+
+/// The phase that a wake-up keeps as the one of its limit, after `stop` stopped its database
+/// step. The tracker sees its limit a day later, so only the step can say that the limit
+/// stopped its SQL.
+async fn phase_of_the_limit_after_a_step(stop: StopOfTheStep) -> WakeUpPhase {
     let fx = DurableFixture::new().await;
     create_ledger(&fx).await;
     let _run = fx.start_parent(b"{}").await;
@@ -524,8 +526,10 @@ async fn phase_of_the_limit_after_a_step(
     let a_day_later = tokio::time::Instant::now() + Duration::from_secs(86_400);
     let code = WakeUpPhase::ReplayOrUserCode;
     let phase = WakeUpPhaseTracker::with_limit(code, a_day_later.into_std());
+    let cancel = CancellationToken::new();
     let options = DurableRunOptions {
         wake_up_time_limit: WAKE_UP_LIMIT,
+        cancel: cancel.clone(),
         ..options_with(&fx, &phase)
     };
     let ended = turn_with(&fx, options, move |ctx| {
@@ -533,9 +537,13 @@ async fn phase_of_the_limit_after_a_step(
             let (input, config) = (b"{}".to_vec(), DatabaseStepConfig::default());
             let _step = ctx
                 .database_step(&target, "work.db", input, config, &[], |_db_tx| {
+                    let cancel = cancel.clone();
                     Box::pin(async move {
-                        pass_time(passes).await;
-                        end()
+                        match stop {
+                            StopOfTheStep::TheLimit => pass_time(WAKE_UP_LIMIT).await,
+                            StopOfTheStep::ACancel => cancel.cancel(),
+                        }
+                        Ok(b"\"late\"".to_vec())
                     })
                 })
                 .await?;
@@ -546,7 +554,7 @@ async fn phase_of_the_limit_after_a_step(
     .expect("the end of the wake-up is written");
     assert!(
         matches!(ended.outcome, DurableTurnOutcome::WakeUpTimeLimit { .. }),
-        "{ended:?}"
+        "{stop:?}: {ended:?}"
     );
     assert_eq!(phase.current(), code);
     phase.at_the_time_limit()
@@ -557,25 +565,87 @@ async fn phase_of_the_limit_after_a_step(
 /// wake-up at the limit.
 #[tokio::test]
 async fn a_database_step_that_the_limit_stops_early_is_the_phase_of_the_limit() {
-    let late = || Ok(b"\"late\"".to_vec());
-    let kept = phase_of_the_limit_after_a_step(WAKE_UP_LIMIT, late).await;
+    let kept = phase_of_the_limit_after_a_step(StopOfTheStep::TheLimit).await;
     assert_eq!(kept, WakeUpPhase::DatabaseStepUserSql);
 }
 
-/// The SQL of the app set a `lock_timeout` of its own, and the lock did not come. The step
-/// ends as stopped by its wake-up, and the wake-up has nearly all of its time left: the
-/// limit can still pass in any other phase.
+/// A cancel stops the step long before the limit, which can still pass in any other phase.
 #[tokio::test]
-async fn a_database_step_that_its_own_lock_timeout_stops_is_not_the_phase_of_the_limit() {
-    let refused = || {
-        let state = SqlStateCode::parse("55P03").expect("a SQLSTATE");
-        Err(DatabaseStepBodyError::CallerStatement(
-            CallerTxError::Driver {
-                sqlstate: SqlStateOf::Database(state),
-                message: "the lock did not come".to_owned(),
-            },
-        ))
-    };
-    let kept = phase_of_the_limit_after_a_step(Duration::ZERO, refused).await;
+async fn a_database_step_that_a_cancel_stops_is_not_the_phase_of_the_limit() {
+    let kept = phase_of_the_limit_after_a_step(StopOfTheStep::ACancel).await;
     assert_eq!(kept, WakeUpPhase::ReplayOrUserCode);
+}
+
+/// The body sets a `lock_timeout` of its own and writes a row with a deferred foreign key.
+/// Another session holds the row that the key names, so the check of the constraint after
+/// the body gets no lock. This is an error of the step, for its retry policy. It is not the
+/// limit of the wake-up, which would hold the seat until that limit, and not the timeout of
+/// the step.
+#[tokio::test]
+async fn a_lock_timeout_of_the_app_at_a_deferred_constraint_is_the_error_of_its_step() {
+    for step_timeout in [None, Some(Duration::from_secs(60))] {
+        let fx = DurableFixture::new().await;
+        fx.db
+            .client()
+            .batch_execute(
+                "CREATE TABLE app_orders (id integer PRIMARY KEY); \
+                 INSERT INTO app_orders VALUES (1); \
+                 CREATE TABLE app_lines (order_id integer NOT NULL \
+                     REFERENCES app_orders (id) DEFERRABLE INITIALLY DEFERRED)",
+            )
+            .await
+            .expect("create the tables of the app");
+        let holder = fx.db.connect().await;
+        holder
+            .batch_execute("BEGIN; SELECT 1 FROM app_orders WHERE id = 1 FOR UPDATE")
+            .await
+            .expect("hold the order");
+        let run = fx.start_parent(b"{}").await;
+        let target = database_target(&fx);
+        let phase = WakeUpPhaseTracker::new(WakeUpPhase::ReplayOrUserCode);
+        let ended = turn_with(&fx, options_with(&fx, &phase), move |ctx| {
+            Box::pin(async move {
+                let config = DatabaseStepConfig {
+                    step_timeout,
+                    ..DatabaseStepConfig::default()
+                };
+                let input = b"{}".to_vec();
+                let _step = ctx
+                    .database_step(&target, "work.db", input, config, &[], |mut db_tx| {
+                        Box::pin(async move {
+                            let wait = "SET LOCAL lock_timeout = '200ms'";
+                            db_tx.execute_sql("lock_timeout", wait, &[], &[]).await?;
+                            let insert = "INSERT INTO app_lines (order_id) VALUES (1)";
+                            db_tx.execute_sql("line", insert, &[], &[]).await?;
+                            Ok(b"\"written\"".to_vec())
+                        })
+                    })
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+            })
+        })
+        .await
+        .expect("the end of the wake-up is written");
+
+        assert!(
+            !matches!(ended.outcome, DurableTurnOutcome::WakeUpTimeLimit { .. }),
+            "{step_timeout:?}: {ended:?}"
+        );
+        let code: String = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT ec.code FROM perennial.perennial_task_runs r \
+                 JOIN perennial.perennial_task_run_ends e \
+                   ON e.task_run_id = r.id AND e.retention_class_id = r.retention_class_id \
+                 JOIN perennial.perennial_error_codes ec ON ec.error_code_id = e.error_code_id \
+                 WHERE r.workflow_run_id = $1 AND r.step_seq = 1",
+                &[&run],
+            )
+            .await
+            .expect("the failed end of the step")
+            .get(0);
+        assert_eq!(code, "UNHANDLED_EXCEPTION", "{step_timeout:?}");
+        holder.batch_execute("ROLLBACK").await.expect("release");
+    }
 }

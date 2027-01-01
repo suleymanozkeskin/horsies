@@ -275,6 +275,20 @@ export type NativeLoopOccupant =
   | { readonly kind: "taskRun"; readonly taskRunId: string }
   | { readonly kind: "wakeUp"; readonly workflowRunId: string };
 
+/** The mark of whose code the loop runs, as the package writes it (`loop_holder.ts`): the memory and the numbers of core
+ * `HolderCell`. */
+export interface NativeLoopHolderCell {
+  /** Words of 32 bits: the state, then the id of the run or the wake-up in four words. */
+  readonly memory: ArrayBuffer;
+  /** The codes of a state. */
+  readonly noRun: number;
+  readonly run: number;
+  readonly wakeUp: number;
+  readonly beingWritten: number;
+  /** What a state grows by for each new id. */
+  readonly versionStep: number;
+}
+
 /** The place of a body in its process. */
 export interface NativeBodyPlace {
   readonly occupant: NativeLoopOccupant;
@@ -609,6 +623,8 @@ export interface NativeChildMode {
   readonly socketFd?: number | null;
   readonly workerPid?: number | null;
   readonly error?: string | null;
+  /** The exit code of a child that cannot use its arguments. */
+  readonly badArgumentsExitCode: number;
 }
 
 /** What became of the report of a child that cannot serve (`reportBootFailure`). */
@@ -764,9 +780,8 @@ export interface BridgeAddon {
     hostname?: string | null,
   ): Promise<NativeEnvelope<number>>;
   loopTurned(): NativeEnvelope<undefined>;
-  loopHold(taskId: string): NativeEnvelope<undefined>;
-  loopHoldWakeUp(workflowRunId: string): NativeEnvelope<undefined>;
-  loopRelease(): NativeEnvelope<undefined>;
+  /** The memory of the mark of whose code the loop runs. `CLIENT_DEFECT` before the serve, which makes the loop. */
+  loopHolder(): NativeEnvelope<NativeLoopHolderCell>;
   setHostWorkStop(stop: (runToken: bigint, pieceId: bigint) => void): NativeEnvelope<undefined>;
   hostWorkBound(): NativeEnvelope<number>;
   hostWorkRegister(runToken: bigint, name: string): NativeEnvelope<NativeHostWorkRegistration>;

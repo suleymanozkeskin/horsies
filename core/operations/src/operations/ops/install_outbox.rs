@@ -190,6 +190,7 @@ const REFUSALS: &[RefusalCode] = &[
     RefusalCode::DatabaseObjectNotInPrerequisiteState,
     RefusalCode::DatabaseObjectInUse,
     RefusalCode::DatabaseStorageFailed,
+    RefusalCode::ClientCallsInFlightLimitReached,
     RefusalCode::AppDatabaseUnreachable,
     RefusalCode::DatabaseServerDiskFull,
     RefusalCode::DatabasePermissionDenied,

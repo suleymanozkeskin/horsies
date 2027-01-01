@@ -190,10 +190,21 @@ const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
       "rethrows what a child host raised while it ran: the frame of a boot failure is only for a child that does not serve yet.",
   },
   {
+    file: "tools/bin.ts",
+    function: "runLiveCheck",
+    reason: "rethrows the error of the live check after the close of the app, so that a close that also fails does not replace it.",
+  },
+  {
     file: "engine/caller_tx.ts",
     function: "constructor",
     reason:
       "rethrows what the core raised in the middle of a call, after it marked the transaction as one that can only roll back.",
+  },
+  {
+    file: "engine/caller_tx.ts",
+    function: "#answerRead",
+    reason:
+      "rethrows the defect of an answer that the client cannot read, after it marked the transaction as one that can only roll back.",
   },
   {
     file: "engine/caller_tx.ts",
