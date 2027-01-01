@@ -36,13 +36,14 @@ use perennial_core_durable::durable::operation_tests::sends_workflow_start_fixtu
 use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+use perennial_core_model::catalog::DeployCode;
 use perennial_core_model::caught_future::{caught, Panicked};
 use perennial_core_model::core::declarations::{
     RetentionClassDeclaration, RetentionFamily, RetentionKind, WorkflowForm,
 };
 use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::task::SendOnce;
-use perennial_core_model::refusal::{DeployCode, Failure, RefusalCode, RefusalKind, WhyUnknown};
+use perennial_core_model::refusal::{Failure, RefusalCode, RefusalKind, WhyUnknown};
 use perennial_core_operations::operations::commands::test_kit::{seam_of, LostReplyHooks};
 use perennial_core_operations::operations::sends::workflow_start::{
     StartWorkflow, StartWorkflowItemOutcome,
