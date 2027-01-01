@@ -380,6 +380,30 @@ uses = [
 # ---------------------------------------------------------------------------------------------------------------------
 
 [[bound]]
+name = "PYTHON_SQL_TEXTS_KEPT"
+value = 256
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "How many SQL texts of caller transactions keep their driver form (the psycopg placeholders, the sqlalchemy clause) in the Python client. A text past it is translated again for each call; the driver form depends only on the text, so the value changes only the work of a call; chosen, no constraint, change freely."
+reason_source = "the caches of _psycopg_sql and _sqlalchemy_text in clients/python/perennial/core/caller_tx.py (the value changes only the work of a call)"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/caller_tx.py", name = "_SQL_CACHE_LIMIT", expr = "256" },
+]
+
+[[bound]]
+name = "STORED_STEP_OPTIONS_KEPT"
+value = 256
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "How many (retry, timeout) pairs of inline and database steps keep their stored options text in the Python client. A step of a pair past it asks the core for the text again; the text depends only on the pair, so the value changes only the number of calls of the core; chosen, no constraint, change freely."
+reason_source = "the cache of stored_step_options_bytes in clients/python/perennial/core/retry_wire.py (the value changes only the calls of the core)"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/retry_wire.py", name = "_STORED_STEP_OPTIONS_KEPT", expr = "256" },
+]
+
+[[bound]]
 name = "SEAT_WORKER_DEFECT_EXIT_CODE"
 value = 4
 unit = "exit code"
@@ -1426,7 +1450,7 @@ reason = "The process exit codes of the worker, one number per code of the close
 [[structural]]
 language = "python"
 file = "clients/python/perennial/core/caller_tx.py"
-scopes = ["_decode_step_cell"]
+scopes = ["_is_json_step_cell"]
 values = [2]
 reason = "The length of the `('JSON', text)` pair that a step cell holds."
 
@@ -1959,6 +1983,13 @@ file = "clients/typescript/perennial/src/engine/json_text.ts"
 scopes = ["utf8Length"]
 values = [2, 127, 2047, 55296, 57343]
 reason = "UTF-8 (RFC 3629 section 3): a code point up to U+007F has 1 byte, up to U+07FF 2 bytes, and up to U+FFFF 3 bytes, so 2 more than its one UTF-16 unit; U+D800 to U+DFFF are the surrogates, and a pair has 4 bytes."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/codec.py"
+scopes = ["ValueCodecBridgeAdapter._build_context"]
+values = [16]
+reason = "The byte length of a UUID (RFC 9562): the codec root of the core comes as the 16 bytes of its id."
 
 [[structural]]
 language = "python"

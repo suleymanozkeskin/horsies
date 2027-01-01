@@ -17,16 +17,20 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::cancel_tests::{
-    async_task, async_work, begun_attempt, context_with, dispatch, returns_one, shared_run_frame,
+    async_task, async_work, begun_attempt, context_with, dispatch, shared_run_frame,
     LONG_TIMEOUT_MICROS,
 };
-use super::run::result_end;
+use super::run::{end_work_of, result_end};
 use super::run_work::test_run::{with_test_run_scope, TestRunFacts};
-use super::run_work::{entry_counts, in_end_path, RunCancelSignal, RunScope, Watched};
+use super::run_work::{
+    entry_counts, in_end_path, EndPathWork, RunCancelSignal, RunScope, Watched,
+    SHORT_END_PATH_BYTES,
+};
 use super::seats::{serve_shared_async, PollWatch, TaskServeEnd};
 use crate::worker::executor::protocol::{
     ChildFrame, LoopCulprit, ParentFrame, RunEnd, RunRef, SeatEnd,
 };
+use perennial_core_model::core::task::error::{OperationalCode, TaskError};
 use perennial_core_model::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt};
 use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, RawTaskResult};
 use perennial_core_model::core::task::ResultBlocks;
@@ -84,7 +88,7 @@ async fn the_poll_of_a_body_in_its_end_path_is_not_reported_as_blocked() {
     let (watch, _run, scope) = timed_run();
     let sampler = watch.clone();
     let body = scope.spawn_body("app.tasks.encode", async move {
-        in_end_path(|| {
+        in_end_path(EndPathWork::MayBeLong, || {
             std::thread::sleep(HOLD);
             sampler.blocked_reports_after(TEST_BLOCK_LIMIT).len()
         })
@@ -122,7 +126,7 @@ async fn the_poll_is_timed_again_after_the_end_path() {
     let (watch, run, scope) = timed_run();
     let sampler = watch.clone();
     let body = scope.spawn_body("app.tasks.spin_after", async move {
-        in_end_path(|| std::thread::sleep(LONG_END_PATH));
+        in_end_path(EndPathWork::MayBeLong, || std::thread::sleep(LONG_END_PATH));
         std::thread::sleep(HOLD);
         sampler.blocked_reports_after(TEST_BLOCK_LIMIT)
     });
@@ -154,7 +158,7 @@ async fn a_timer_of_another_task_fires_on_time_while_a_body_is_in_its_end_path()
         started.elapsed()
     });
     let end_path = tokio::spawn(async {
-        in_end_path(|| std::thread::sleep(END_PATH_HOLD));
+        in_end_path(EndPathWork::MayBeLong, || std::thread::sleep(END_PATH_HOLD));
     });
     let fired_at = timer.await.expect("the timer task ends");
     end_path.await.expect("the end path ends");
@@ -188,7 +192,7 @@ async fn the_timer_of_another_run_fires_during_the_end_of_a_64_mib_result() {
     result_json.push(b'"');
     let end_fired = Arc::clone(&fired);
     let end = tokio::spawn(async move {
-        in_end_path(|| {
+        in_end_path(EndPathWork::MayBeLong, || {
             let mut ends = 0_u32;
             while ends < MOST_ENDS && !end_fired.load(Ordering::Acquire) {
                 let end = result_end(
@@ -213,7 +217,7 @@ async fn the_timer_of_another_run_fires_during_the_end_of_a_64_mib_result() {
 /// runs in place and gives its value.
 #[tokio::test]
 async fn the_end_path_runs_in_place_on_a_current_thread_runtime() {
-    assert_eq!(in_end_path(|| 41 + 1), 42);
+    assert_eq!(in_end_path(EndPathWork::MayBeLong, || 41 + 1), 42);
 }
 
 /// The end path of a test run runs in place, also on a multi-thread
@@ -226,7 +230,9 @@ async fn the_end_path_of_a_test_run_runs_in_place_in_a_local_set() {
         AttemptNumber::SMALLEST,
         MaxRetries::SMALLEST,
     );
-    let body = with_test_run_scope(facts, async { in_end_path(|| 41 + 1) });
+    let body = with_test_run_scope(facts, async {
+        in_end_path(EndPathWork::MayBeLong, || 41 + 1)
+    });
     let value = tokio::task::LocalSet::new().run_until(body).await;
     assert_eq!(value, 42);
     assert_eq!(
@@ -239,26 +245,28 @@ async fn the_end_path_of_a_test_run_runs_in_place_in_a_local_set() {
 /// Outside any runtime the end path runs in place.
 #[test]
 fn the_end_path_runs_in_place_outside_a_runtime() {
-    assert_eq!(in_end_path(|| 41 + 1), 42);
+    assert_eq!(in_end_path(EndPathWork::MayBeLong, || 41 + 1), 42);
 }
 
-/// The seat of a shared async run ends the result of its body in the end
-/// path (`result_end` under `block_in_place`): the entry is counted once on
-/// the runtime of the test, and the result arrives.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_seat_of_a_shared_async_run_ends_the_returned_result_in_the_end_path() {
-    struct ReturnsOne;
-    impl AsyncTaskFn for ReturnsOne {
-        fn execute(
-            &self,
-            _args: Vec<u8>,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RawTaskResult> + Send + '_>>
-        {
-            Box::pin(async { returns_one() })
-        }
+/// A task that returns `text` as its output.
+struct ReturnsText {
+    text: Vec<u8>,
+}
+
+impl AsyncTaskFn for ReturnsText {
+    fn execute(
+        &self,
+        _args: Vec<u8>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RawTaskResult> + Send + '_>> {
+        Box::pin(async { RawTaskResult::Ok(ResultBlocks::from_vec(self.text.clone())) })
     }
+}
+
+/// Runs one attempt of a task that returns `text` on a shared async seat, up to the result that the
+/// seat reports. Gives how many threads of the runtime the seat handed over for it.
+async fn threads_handed_over_for(text: Vec<u8>) -> u64 {
     let (task_id, begun_at) = begun_attempt();
-    let (context, mut child) = context_with(async_task(ReturnsOne));
+    let (context, mut child) = context_with(async_task(ReturnsText { text }));
     let run = RunRef {
         dispatch: dispatch(1),
         task_id,
@@ -286,7 +294,6 @@ async fn the_seat_of_a_shared_async_run_ends_the_returned_result_in_the_end_path
         ended
     };
     let (end, ended) = tokio::join!(serve, script);
-    let entries = entry_counts::on(tokio::runtime::Handle::current().id());
 
     assert_eq!(end, TaskServeEnd::Stopped);
     match ended {
@@ -296,10 +303,75 @@ async fn the_seat_of_a_shared_async_run_ends_the_returned_result_in_the_end_path
         }
         other => panic!("expected the end of the run, got {other:?}"),
     }
+    entry_counts::on(tokio::runtime::Handle::current().id())
+}
+
+/// The JSON text of a string whose text is `bytes` long, with its quotes.
+fn string_text_of(bytes: usize) -> Vec<u8> {
+    let mut text = vec![b'a'; bytes];
+    text[0] = b'"';
+    text[bytes - 1] = b'"';
+    text
+}
+
+/// The seat of a shared async run ends a short result on its own thread: no thread of the runtime
+/// is handed over for it, up to the bound of a short end path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_async_seat_ends_a_short_result_on_its_own_thread() {
+    assert_eq!(threads_handed_over_for(b"1".to_vec()).await, 0);
     assert_eq!(
-        entries, 1,
-        "the seat did not end the result in the end path"
+        threads_handed_over_for(string_text_of(SHORT_END_PATH_BYTES)).await,
+        0
     );
+}
+
+/// The seat of a shared async run ends a result above the bound of a short end path under
+/// `block_in_place`, one time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_async_seat_hands_its_thread_over_for_a_long_result() {
+    assert_eq!(
+        threads_handed_over_for(string_text_of(SHORT_END_PATH_BYTES + 1)).await,
+        1
+    );
+}
+
+/// The kind of the end of each result. A text that its writer has judged is not read again, so its
+/// end is short for each length.
+#[test]
+fn the_end_of_a_result_is_short_when_it_reads_few_bytes() {
+    let above = SHORT_END_PATH_BYTES + 1;
+    let judged = perennial_core_model::core::codec::JsonText::parse(
+        std::str::from_utf8(&string_text_of(above)).expect("ASCII"),
+    )
+    .expect("a JSON string");
+    let error_with_data = |data| TaskError {
+        data: Some(data),
+        ..TaskError::built_in(OperationalCode::UnhandledException, "a cause")
+    };
+    let unread = |text| RawTaskResult::Ok(ResultBlocks::from_vec(text));
+
+    for (result, expected) in [
+        (unread(string_text_of(above - 1)), EndPathWork::Short),
+        (unread(string_text_of(above)), EndPathWork::MayBeLong),
+        (
+            RawTaskResult::Ok(ResultBlocks::of_text(judged.clone())),
+            EndPathWork::Short,
+        ),
+        (
+            RawTaskResult::Err(TaskError::built_in(
+                OperationalCode::UnhandledException,
+                "a cause",
+            )),
+            EndPathWork::Short,
+        ),
+        (
+            RawTaskResult::Err(error_with_data(judged)),
+            EndPathWork::MayBeLong,
+        ),
+        (RawTaskResult::StopRequested, EndPathWork::Short),
+    ] {
+        assert_eq!(end_work_of(&result), expected, "{result:?}");
+    }
 }
 
 /// An end path inside an end path does not time the poll again at the end
@@ -310,8 +382,8 @@ async fn a_nested_end_path_does_not_time_the_poll_while_the_outer_one_runs() {
     let (watch, _run, scope) = timed_run();
     let sampler = watch.clone();
     let body = scope.spawn_body("app.tasks.nested_end_path", async move {
-        in_end_path(|| {
-            in_end_path(|| ());
+        in_end_path(EndPathWork::MayBeLong, || {
+            in_end_path(EndPathWork::MayBeLong, || ());
             std::thread::sleep(HOLD);
             sampler.blocked_reports_after(TEST_BLOCK_LIMIT).len()
         })
@@ -328,7 +400,7 @@ fn a_body_that_panics_in_its_end_path_leaves_no_poll_in_progress() {
     let epoch = std::time::Instant::now();
     let started = Arc::new(AtomicU64::new(0));
     let mut watched = Box::pin(Watched::new(
-        async { in_end_path(|| panic!("the end path panics")) },
+        async { in_end_path(EndPathWork::MayBeLong, || panic!("the end path panics")) },
         Arc::clone(&started),
         epoch,
     ));

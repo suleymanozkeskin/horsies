@@ -19,7 +19,7 @@ use super::host::ChildHostFacts;
 use super::panic::{catch_body_panic, panic_error, CatchPanic};
 use super::result_blocks::StoredValueBlocks;
 use super::run_lease::HeldRuns;
-use super::run_work::{in_blocking_run, RunCancelSignal, SignalState};
+use super::run_work::{in_blocking_run, EndPathWork, RunCancelSignal, SignalState};
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
     ReportedError, ReportedResult, ReportedValue, RunEnd, RunWorkflow, StoredOptionsRefusal,
@@ -333,6 +333,18 @@ pub fn result_end(task_name: &str, result: RawTaskResult) -> RunEnd {
         RawTaskResult::OverBound(_over) => result_over_bound_end(task_name, &RefusedOutcome::Value),
         RawTaskResult::Err(error) => error_end(task_name, error),
         RawTaskResult::StopRequested => RunEnd::StoppedAtDrain,
+    }
+}
+
+/// How long [`result_end`] holds its thread for `result`: it reads the text of an
+/// ok value that nobody has read, and writes the envelope of an error. Only the
+/// parts of an error that a body or a program gives have no small bound of their
+/// own. Pure.
+pub(super) fn end_work_of(result: &RawTaskResult) -> EndPathWork {
+    match result {
+        RawTaskResult::Ok(blocks) => EndPathWork::on_bytes(blocks.unread_len()),
+        RawTaskResult::OverBound(_) | RawTaskResult::StopRequested => EndPathWork::Short,
+        RawTaskResult::Err(error) => EndPathWork::on_bytes(error.text_len()),
     }
 }
 

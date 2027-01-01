@@ -21,7 +21,7 @@
 use std::sync::Arc;
 
 use perennial_core::host::with_host_callback_mark;
-use perennial_core::values::{CodecContext, CodecRaised, ValueCodec};
+use perennial_core::values::{CodecContext, CodecRaised, CodecRoot, ValueCodec};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
@@ -47,7 +47,7 @@ impl ValueCodec for PyValueCodec {
                 let result = self
                     .codec
                     .bind(py)
-                    .call_method1("encode", (bytes_arg, context_dict))?;
+                    .call_method1(pyo3::intern!(py, "encode"), (bytes_arg, context_dict))?;
                 let out = result.cast::<PyBytes>()?;
                 Ok(out.as_bytes().to_vec())
             });
@@ -67,7 +67,10 @@ impl ValueCodec for PyValueCodec {
                 let result = self
                     .codec
                     .bind(py)
-                    .call_method1("decode", (bytes_arg, context_dict))?;
+                    .call_method1(pyo3::intern!(py, "decode"), (bytes_arg, context_dict))?;
+                if let Ok(out) = result.cast::<PyBytes>() {
+                    return Ok(Some(out.as_bytes().to_vec()));
+                }
                 if result.is_none() || is_value_erased(&result) {
                     return Ok(None);
                 }
@@ -90,7 +93,10 @@ fn is_value_erased(value: &Bound<'_, PyAny>) -> bool {
     if ty_name.to_string_lossy() != "ValueErased" {
         return false;
     }
-    let Ok(module_attr) = value.get_type().getattr("__module__") else {
+    let Ok(module_attr) = value
+        .get_type()
+        .getattr(pyo3::intern!(value.py(), "__module__"))
+    else {
         return false;
     };
     let Ok(module_str) = module_attr.extract::<String>() else {
@@ -101,8 +107,18 @@ fn is_value_erased(value: &Bound<'_, PyAny>) -> bool {
 
 fn build_context_dict<'py>(py: Python<'py>, ctx: &CodecContext) -> PyResult<Bound<'py, PyDict>> {
     let dict = PyDict::new(py);
-    dict.set_item("role", ctx.role.as_str())?;
-    dict.set_item("root", ctx.root.to_string())?;
+    dict.set_item(pyo3::intern!(py, "role"), ctx.role.as_str())?;
+    let root_kind = match ctx.root {
+        CodecRoot::TaskRun(_) => "TASK_RUN",
+        CodecRoot::WorkflowRun(_) => "WORKFLOW_RUN",
+        CodecRoot::Schedule(_) => "SCHEDULE",
+        CodecRoot::HeldCall(_) => "HELD_CALL",
+    };
+    dict.set_item(pyo3::intern!(py, "root_kind"), root_kind)?;
+    dict.set_item(
+        pyo3::intern!(py, "root_bytes"),
+        PyBytes::new(py, ctx.root.uuid().as_bytes()),
+    )?;
     Ok(dict)
 }
 
@@ -120,4 +136,28 @@ fn raised(error: &PyErr) -> ! {
         Some(Err(_)) | None => "an exception with no readable type".to_owned(),
     };
     std::panic::resume_unwind(Box::new(CodecRaised { error_type }))
+}
+
+#[cfg(test)]
+mod efficiency_tests {
+    use perennial_core::values::{CodecRole, CodecRoot};
+    use uuid::Uuid;
+
+    use super::*;
+
+    #[test]
+    fn build_context_dict_allocates_no_root_string() {
+        Python::initialize();
+        let ctx = CodecContext::new(CodecRole::Input, CodecRoot::Schedule(Uuid::from_u128(1)));
+        Python::attach(|py| {
+            let (dict, stats) =
+                crate::efficiency_counts::measure_allocs(|| build_context_dict(py, &ctx));
+            assert!(dict.is_ok());
+            assert_eq!(
+                stats.allocs, 0,
+                "build_context_dict made {} Rust heap alloc(s) ({} bytes) via ctx.root.to_string()",
+                stats.allocs, stats.bytes
+            );
+        });
+    }
 }
