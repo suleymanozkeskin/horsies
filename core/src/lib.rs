@@ -114,6 +114,7 @@ pub mod refusal {
     pub use perennial_core_model::refusal::*;
 }
 pub use perennial_core_model::scheduler_manifest;
+pub use perennial_core_model::thread_end;
 #[cfg(test)]
 mod sql_tests;
 #[cfg(test)]
