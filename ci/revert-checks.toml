@@ -102,12 +102,22 @@ env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_owedempty_" }
 [[check]]
 id = "the-close-of-a-client-waits-for-a-send"
 file = "core/operations/src/client_calls/calls/app_call.rs"
-find = '            let _until_the_answer = connected.register_write_call(call.is_write());'
-replace = '            let _until_the_answer = connected.register_write_call(false);'
+find = '            let _until_the_answer = match connected.register_write_call(call.is_write()) {'
+replace = '            let _until_the_answer = match connected.register_write_call(false) {'
 command = 'cargo test -p perennial-core --lib -- client::close_tests::the_close_of_a_client_waits_for_a_send_that_runs --exact'
 expect = "fail"
 timeout_minutes = 45
 env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_test_owedpoke_" }
+
+[[check]]
+id = "no-write-of-a-client-runs-after-its-close"
+file = "core/store/src/broker/pools.rs"
+find = '            HandleState::Closed(_) => CloseWaitsFor::ClosedBefore,'
+replace = '            HandleState::Closed(_) => CloseWaitsFor::NotThisCall,'
+command = 'cargo test -p perennial-core --lib -- client::client_core::tests::a_write_that_was_not_registered_at_the_close_does_not_run_after_it --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_lateclose_" }
 
 [[check]]
 id = "owed-notices-close-drains"

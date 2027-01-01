@@ -586,6 +586,9 @@ marked **Breaking** below.
   compile.
 
 ### Fixed
+- **No write of an app runs after its `close` has returned.** A call that started at the
+  moment of the close could still commit after it. Such a call now ends with the defect of a
+  closed app, as a call after `close` does, and it writes nothing.
 - **Python: a closed event loop leaves the memory also when a call on it had no answer.** The
   future of a call holds its loop. The close of the loop now drops the futures that have no
   answer, and a read ends with its future. Before, one call that nobody awaited kept the

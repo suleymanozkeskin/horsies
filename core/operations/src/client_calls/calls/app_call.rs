@@ -28,6 +28,7 @@ use super::ClientCalls;
 use crate::client_calls::call_form::CallForm;
 use crate::client_calls::connect_stage::{connected_stage_for, ConnectWait, NotConnected};
 use crate::client_calls::give_up::{CallGiveUp, GiveUpAfter};
+use crate::client_calls::guarded_call::raise_defect;
 use crate::operations::call_in_place::{AnswerOf, AppCall, CallFacts, CallOf, OnNeverInstalled};
 use crate::operations::dispatch::{new_build_asked_where_none_follows, Dispatched};
 use crate::operations::operation::EarlierCall;
@@ -35,8 +36,11 @@ use crate::operations::repair::{dispatch_call, BeforeFirstTry, CallBound};
 use crate::operations::wire::operation::DefaultsFrom;
 use crate::operations::{CallCopy, CallMode, CallOrigin, CoreOperation};
 use perennial_core_model::compiled_once::compiled_once;
-use perennial_core_model::refusal::{Refusal, RefusalSubject, SubjectTarget};
+use perennial_core_model::refusal::{
+    DefectCause, DefectSubject, Refusal, RefusalSubject, SubjectTarget,
+};
 use perennial_core_store::broker::connected::Connected;
+use perennial_core_store::broker::pools::CloseWaitsFor;
 
 /// What the caller of one call of the app chose.
 #[derive(Debug, Clone, Copy)]
@@ -203,7 +207,15 @@ impl ClientCalls {
             let connected = self
                 .ready_for_first_try((&mut *call, defaults), &subject, terms.wait, &within)
                 .await?;
-            let _until_the_answer = connected.register_write_call(call.is_write());
+            let _until_the_answer = match connected.register_write_call(call.is_write()) {
+                CloseWaitsFor::ClosedBefore => raise_defect(
+                    DefectSubject::Call(call.facts().call),
+                    DefectCause::ClientClosedDuringCall,
+                ),
+                registered @ (CloseWaitsFor::ThisWrite(_) | CloseWaitsFor::NotThisCall) => {
+                    registered
+                }
+            };
             match dispatch_call(&connected, call, mode, &self.faults, &within).await {
                 Dispatched::Ended(answered) => return answered,
                 Dispatched::BuildAgain => {}
