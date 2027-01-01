@@ -4784,7 +4784,7 @@ timeout_minutes = 45
 id = "a-rust-child-with-refused-arguments-ends-with-the-core-code"
 file = "clients/rust/perennial/src/child.rs"
 find = 'std::process::exit(ChildHostExit::BadArguments.exit_code())'
-replace = 'std::process::exit(CHILD_HOST_NOT_RUN_EXIT_CODE)'
+replace = 'std::process::exit(2)'
 command = 'cargo test -p perennial-engine --test child_boot_failure_live -- a_child_whose_arguments_are_refused_ends_with_the_code_of_the_core_for_them'
 expect = "fail"
 timeout_minutes = 45
@@ -4920,5 +4920,23 @@ replace = '''
     let _no_note = host_wait.is_some();
 '''
 command = 'cargo test -p perennial-typescript --lib -- call::callback::tests::the_take_of_the_call_of_a_body_notes_a_body_in_the_child --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-rust-child-with-no-host-thread-ends-with-boot-failed"
+file = "clients/rust/perennial/src/child.rs"
+find = 'Self::ThreadRefused | Self::ProcessEnds => ChildHostExit::BootFailed.exit_code(),'
+replace = 'Self::ThreadRefused | Self::ProcessEnds => 2,'
+command = 'cargo test -p perennial-engine --test child_boot_failure_live -- a_child_whose_host_thread_is_refused_ends_with_boot_failed'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-rust-child-whose-host-panics-ends-with-the-code-of-a-defect"
+file = "clients/rust/perennial/src/child.rs"
+find = 'Self::Panicked(body) => ChildHostExit::CoreStopped(body).exit_code(),'
+replace = 'Self::Panicked(_) => 2,'
+command = 'cargo test -p perennial-engine --test child_boot_failure_live -- a_child_whose_host_panics_before_any_body_ends_with_the_code_of_such_a_defect'
 expect = "fail"
 timeout_minutes = 45
