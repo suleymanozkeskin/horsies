@@ -90,6 +90,10 @@ export function convertDrainClock(drain: WireDrainClock): DrainClock {
 
 /** The instant of a time that the core gave, in whole microseconds since the epoch. */
 export function microsToInstant(us: number): Instant {
+  if (!Number.isSafeInteger(us)) {
+    throw new PerennialDefect("wire.timestamp", `core fact broken: expected whole microseconds in the safe integer range, got ${String(us)}`);
+  }
+
   return Instant.fromEpochMicroseconds(BigInt(us));
 }
 
