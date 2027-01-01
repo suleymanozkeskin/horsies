@@ -190,6 +190,10 @@ A worker starts each child process with the command of its own process, then the
 
 Every line of the module runs in each child process. Build the app in the module and start nothing else there.
 
+On Node, start the worker from built JavaScript in production, for example `perennial worker dist/app.js`. From `.ts` files, each child process also loads the code of Node that strips the types, which takes 12 MiB of memory or more in each one.
+
+An idle child process from built JavaScript has about 32 MiB of private memory. Under load it needs more, most of it for the garbage collector of V8: about 170 MiB at 10,000 short tasks or more in a second, and about 120 MiB at 100 bodies at a time that each keep 200 KB of JSON (Node 26, Linux on x86-64, one shared async child process with 100 seats). Set the memory limit of the worker for all its child processes under load.
+
 A worker refuses to start when its process cannot be started again: a process that runs inline code (`-e`, `-p`), reads its script from stdin, is a compiled executable, has an entry file that does not exist, or holds the `perennial-engine` package in its own bundle. A bundled worker keeps the package outside, for example with `bun build --external perennial-engine`. `serve` refuses it with the invalid-call code `WORKER_ENTRY_NOT_RERUNNABLE`, and the command exits with 1.
 
 ## Next Steps
