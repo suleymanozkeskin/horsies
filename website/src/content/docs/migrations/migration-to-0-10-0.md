@@ -158,6 +158,8 @@ In 0.9.0 a refused argument of `ctx.send`, `ctx.start` and `ctx.signal_or_start`
 
 0.9.0 raised `PerennialDefect` (in Rust, a panic) for both. A program that caught the defect to roll back now gets the refusal: the transaction can only roll back, and the retry is `AFTER_CALLER_TRANSACTION_RESTART`. The defect stays for one case: the driver also fails the statement that ends the transaction, with no answer of the server.
 
+A wrong count of rows stays a defect. When a statement of Perennial that gives one row gets no row or 2 or more rows from your driver, 0.9.0 raised `CALLER_DRIVER_FAILED` in Python and TypeScript. 0.10.0 raises `CONTRACT_BROKEN` with the cause `OneRowStatementGaveNoRow` or `OneRowStatementGaveRows`, whose text names the statement and the count, in the three clients. Before the defect goes on, the transaction can only roll back.
+
 ## Definitions That the Check Now Refuses
 
 `perennial check` and `create` run the same rules. Three rules of 0.10.0 refuse definitions that 0.9.0 took:
