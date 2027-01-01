@@ -14,10 +14,11 @@
 # perennial_fleet_workers at each read, 0 for a state with no live worker.
 #
 # The fleet series are aggregated with `max`, so two web processes give
-# one alert. The worker series are added up with `sum` over the workers. Two
-# worker gauges are not: every worker counts the same runs in
-# perennial_recovery_runs_waiting_for_partition and names the same tasks in
-# perennial_tasks_not_shared, so they take the `max`.
+# one alert. The worker series are added up with `sum` over the workers. Four
+# worker gauges are not: every worker reports the same runs, tasks, wait, or
+# pinned ranges in perennial_recovery_runs_waiting_for_partition,
+# perennial_tasks_not_shared, perennial_feed_sequencer_stalled_for_seconds,
+# and perennial_retention_pinned_ranges, so they take the `max`.
 #
 # The thresholds are starting points. Change them for your queues; see
 # README.md for a threshold per queue.

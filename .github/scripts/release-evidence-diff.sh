@@ -16,6 +16,8 @@ results=faults/evidence/results.json
 changelogs=(CHANGELOG.md website/src/content/docs/changelog.md)
 
 [ $# -eq 2 ] || { echo "usage: $0 <release commit> <commit to tag>" >&2; exit 2; }
+root=$(git rev-parse --show-toplevel) || { echo "not inside a git repository" >&2; exit 2; }
+cd "$root" || exit 2
 release=$(git rev-parse --verify --quiet "$1^{commit}") || { echo "not a commit: $1" >&2; exit 2; }
 tagged=$(git rev-parse --verify --quiet "$2^{commit}") || { echo "not a commit: $2" >&2; exit 2; }
 allowed=$(git show "$release:$list") || { echo "the release commit has no $list" >&2; exit 2; }

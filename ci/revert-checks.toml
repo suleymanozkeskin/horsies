@@ -102,12 +102,22 @@ env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_owedempty_" }
 [[check]]
 id = "the-close-of-a-client-waits-for-a-send"
 file = "core/operations/src/client_calls/calls/app_call.rs"
-find = '            let _until_the_answer = connected.register_write_call(call.is_write());'
-replace = '            let _until_the_answer = connected.register_write_call(false);'
+find = '            let _until_the_answer = match connected.register_write_call(call.is_write()) {'
+replace = '            let _until_the_answer = match connected.register_write_call(false) {'
 command = 'cargo test -p perennial-core --lib -- client::close_tests::the_close_of_a_client_waits_for_a_send_that_runs --exact'
 expect = "fail"
 timeout_minutes = 45
 env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_test_owedpoke_" }
+
+[[check]]
+id = "no-write-of-a-client-runs-after-its-close"
+file = "core/store/src/broker/pools.rs"
+find = '            HandleState::Closed(_) => CloseWaitsFor::ClosedBefore,'
+replace = '            HandleState::Closed(_) => CloseWaitsFor::NotThisCall,'
+command = 'cargo test -p perennial-core --lib -- client::client_core::tests::a_write_that_was_not_registered_at_the_close_does_not_run_after_it --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_lateclose_" }
 
 [[check]]
 id = "owed-notices-close-drains"
@@ -4402,15 +4412,6 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "an-early-time-bound-of-the-app-is-not-the-limit"
-file = "core/durable/src/durable/database_step.rs"
-find = "    if matches!(end, BodyEnd::StoppedByWakeUp) && budget_is_spent(call) {"
-replace = "    if matches!(end, BodyEnd::StoppedByWakeUp) {"
-command = 'cargo test -p perennial-core-durable --lib -- durable::step_pool_tests::a_database_step_that_its_own_lock_timeout_stops_is_not_the_phase_of_the_limit --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
 id = "a-broken-child-marker-ends-the-child-with-bad-arguments"
 file = "clients/typescript/perennial/src/tools/bin.ts"
 find = '''  if (childMode.mode === "BAD_ARGUMENTS") {'''
@@ -4545,3 +4546,63 @@ replace = '''
 command = 'cargo test -p perennial-core-worker --lib -- worker::run_end::tests::boot_causes_map_to_closed_exit_codes --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-cancel-of-a-database-step-is-not-the-limit"
+file = "core/durable/src/durable/database_step.rs"
+find = "    if matches!(end, BodyEnd::StoppedByWakeUp) && budget_is_spent(call) {"
+replace = "    if matches!(end, BodyEnd::StoppedByWakeUp) {"
+command = 'cargo test -p perennial-core-durable --lib -- durable::step_pool_tests::a_database_step_that_a_cancel_stops_is_not_the_phase_of_the_limit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-lock-timeout-of-the-app-is-the-error-of-its-step"
+file = "core/durable/src/durable/database_step.rs"
+find = "            false => Self::TimeLeft,"
+replace = "            false => Self::Spent,"
+command = 'cargo test -p perennial-core-durable --lib -- durable::step_pool_tests::a_lock_timeout_of_the_app_at_a_deferred_constraint_is_the_error_of_its_step --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-turn-of-the-loop-leaves-the-async-context-of-its-caller"
+file = "clients/typescript/perennial/src/engine/loop_turns.ts"
+find = '''  outsideEachRun(() => {
+    setNextTurn(turn);
+  });
+'''
+replace = '''  setNextTurn(turn);
+'''
+command = 'node --test --test-name-pattern "does not get the async context" clients/typescript/tests/unit/loop_turns.test.ts'
+expect = "fail"
+timeout_minutes = 15
+
+[[check]]
+id = "a-rejected-promise-of-an-app-function-is-handled"
+file = "clients/typescript/perennial/src/engine/created_app.ts"
+find = "    answer.catch(() => undefined);\n"
+replace = ""
+command = "cd clients/typescript && bun install --frozen-lockfile && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/module_exports.test.ts"
+expect = "fail"
+timeout_minutes = 10
+
+[[check]]
+id = "a-web-access-rule-that-fails-gives-a-text-as-its-cause"
+file = "clients/typescript/perennial/src/engine/web_access.ts"
+find = ' && typeof failure.cause === "string"'
+replace = ""
+command = "cargo build --locked -p perennial-typescript --features perennial-typescript/test-probes && cp \"${CARGO_TARGET_DIR:-target}/debug/libperennial_native.so\" /tmp/perennial_web_access.node && cd clients/typescript && bun install --frozen-lockfile && PERENNIAL_NATIVE_ADDON_PATH=/tmp/perennial_web_access.node bun test --tsconfig-override ./tests/tsconfig.json tests/unit/web_access.test.ts"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-callbacks-that-a-body-leaves-hold-its-run"
+file = "clients/typescript/perennial/src/engine/loop_marks.ts"
+find = '''      return occupantOfCode.run(mark, () => whileHeld(() => call(whileHeld)));
+'''
+replace = '''      return occupantOfCode.run(mark, () => whileHeld(() => call((callback) => callback())));
+'''
+command = 'node --test --test-name-pattern "holds the occupant while a callback that its code left runs" clients/typescript/tests/unit/loop_marks.test.ts'
+expect = "fail"
+timeout_minutes = 15
