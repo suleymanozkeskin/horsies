@@ -840,8 +840,9 @@ value = 1048576
 unit = "bytes"
 kind = "RESOURCE"
 status = "open"
-question = "The largest skill file that the read of an installed copy takes in the TypeScript tools. No reason for 1 MiB is written. Give a reason."
+question = "The largest skill file that a read takes in the Python and TypeScript tools. No reason for 1 MiB is written. Give a reason."
 uses = [
+  { language = "python", file = "clients/python/perennial/core/skills_installer.py", name = "MAX_SKILL_FILE_BYTES", expr = "1024 * 1024" },
   { language = "typescript", file = "clients/typescript/perennial/src/tools/skills.ts", name = "MAX_SKILL_FILE_BYTES", expr = "1024 * 1024" },
 ]
 
@@ -1185,7 +1186,7 @@ reason = "The smallest value of `h.int64()`: a signed 64-bit integer (the Postgr
 reason_source = "the docstring of `INT64_MINIMUM` in clients/typescript/perennial/src/engine/schema.ts"
 uses = [
   { language = "typescript", file = "clients/typescript/perennial/src/engine/schema.ts", name = "INT64_MINIMUM", expr = "-(2n ** 63n)" },
-  { language = "python", file = "clients/python/perennial/core/run_limit_key.py", name = "_KEY_INTEGER_MINIMUM", expr = "-2 ** 63" },
+  { language = "python", file = "clients/python/perennial/core/run_limit_key.py", name = "INT64_MINIMUM", expr = "-2 ** 63" },
 ]
 
 [[bound]]
@@ -1198,7 +1199,7 @@ reason = "The largest value of `h.int64()`: a signed 64-bit integer (the Postgre
 reason_source = "the docstring of `INT64_MINIMUM` in clients/typescript/perennial/src/engine/schema.ts"
 uses = [
   { language = "typescript", file = "clients/typescript/perennial/src/engine/schema.ts", name = "INT64_MAXIMUM", expr = "2n ** 63n - 1n" },
-  { language = "python", file = "clients/python/perennial/core/run_limit_key.py", name = "_KEY_INTEGER_MAXIMUM", expr = "2**63 - 1" },
+  { language = "python", file = "clients/python/perennial/core/run_limit_key.py", name = "INT64_MAXIMUM", expr = "2**63 - 1" },
 ]
 
 [[bound]]
@@ -1856,13 +1857,6 @@ file = "clients/typescript/perennial/src/tools/worker-exit.ts"
 scopes = ["WORKER_DEFECT_EXIT_STATUS"]
 values = [70]
 reason = "The process exit code of a worker that a defect ended (`EX_SOFTWARE` of sysexits.h)."
-
-[[structural]]
-language = "typescript"
-file = "clients/typescript/perennial/src/tools/bin.ts"
-scopes = ["CHILD_BAD_ARGUMENTS_EXIT_STATUS"]
-values = [73]
-reason = "The process exit code of a child that got arguments it cannot use (`BAD_ARGUMENTS_EXIT_CODE` of the child protocol)."
 
 [[structural]]
 language = "typescript"

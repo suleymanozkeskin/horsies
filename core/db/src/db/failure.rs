@@ -464,10 +464,7 @@ impl ConnectError {
             | ConnectFailure::AuthenticationFailedInClient(_)
             | ConnectFailure::SettingsRefusedByDriver(_) => Transience::Permanent,
             ConnectFailure::TransportFailed(_) => Transience::Transient,
-            ConnectFailure::SessionSetupFailed { error, .. } => match error.as_db_error() {
-                Some(server_error) => sqlstate_transience(server_error.code()),
-                None => Transience::Transient,
-            },
+            ConnectFailure::SessionSetupFailed { error, .. } => driver_error_transience(error),
             ConnectFailure::RuntimeUnavailable(refusal) => match refusal {
                 ProcessRuntimeRefusal::ForkedAfterStart { .. } => Transience::Permanent,
                 ProcessRuntimeRefusal::StartFailed { .. } => Transience::Transient,
@@ -606,8 +603,9 @@ impl CheckoutFailure {
 }
 
 /// The transience of a driver error: by its SQLSTATE when the server answered
-/// ([`sqlstate_transience`]), else transient (no answer came). Pure.
-fn driver_error_transience(error: &tokio_postgres::Error) -> Transience {
+/// ([`sqlstate_transience`]), else transient (no answer came). The one reading
+/// of a driver error for every error of this layer that holds one. Pure.
+pub(super) fn driver_error_transience(error: &tokio_postgres::Error) -> Transience {
     match error.as_db_error() {
         Some(server_error) => sqlstate_transience(server_error.code()),
         None => Transience::Transient,
@@ -906,10 +904,7 @@ impl NotSentCause {
         match self {
             NotSentCause::Checkout(failure) => failure.transience(),
             NotSentCause::ConnectionClosed => Transience::Transient,
-            NotSentCause::PrepareFailed(error) => match error.as_db_error() {
-                Some(server_error) => sqlstate_transience(server_error.code()),
-                None => Transience::Transient,
-            },
+            NotSentCause::PrepareFailed(error) => driver_error_transience(error),
             NotSentCause::ConnectionDiscarded | NotSentCause::StatementNameLost(_) => {
                 Transience::Transient
             }
@@ -1524,5 +1519,88 @@ mod tests {
             assert_eq!(session.transience(), expected, "{code}: NOTIFY");
         }
         database.drop().await;
+    }
+
+    /// The SQLSTATEs of the reading tests of a driver error: a deploy code that
+    /// does not clear (`42501`, permission denied) and a conflict that may
+    /// (`40001`).
+    const DRIVER_ERROR_CASES: [(&str, Transience); 2] = [
+        ("42501", Transience::Permanent),
+        ("40001", Transience::Transient),
+    ];
+
+    /// The driver error of a statement that the server refused with `code`, on
+    /// `database`.
+    async fn driver_error_refused_with(
+        database: &crate::db_test_support::databases::TestDatabase,
+        code: &str,
+    ) -> tokio_postgres::Error {
+        database
+            .client()
+            .batch_execute(&format!(
+                "DO $$ BEGIN RAISE EXCEPTION 'refused' USING ERRCODE = '{code}'; END $$"
+            ))
+            .await
+            .expect_err("the server raises the SQLSTATE")
+    }
+
+    /// Each error of this layer that holds a driver error reads it as
+    /// `driver_error_transience` does: `reading` gives the transience of the
+    /// error that holds `error`.
+    async fn reads_as_the_driver_error(
+        place: &str,
+        reading: impl Fn(tokio_postgres::Error) -> Transience,
+    ) {
+        let database = crate::db_test_support::databases::TestDatabase::create_empty().await;
+        for (code, expected) in DRIVER_ERROR_CASES {
+            let one = driver_error_refused_with(&database, code).await;
+            assert_eq!(driver_error_transience(&one), expected, "{code}: the table");
+            let held = driver_error_refused_with(&database, code).await;
+            assert_eq!(reading(held), expected, "{code}: {place}");
+        }
+        database.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_prepare_reads_its_driver_error_as_the_one_table_does() {
+        reads_as_the_driver_error("a failed prepare", |error| {
+            NotSentCause::PrepareFailed(error).transience()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_session_setup_reads_its_driver_error_as_the_one_table_does() {
+        reads_as_the_driver_error("a failed session setup", |error| {
+            ConnectError {
+                masked_url: MaskedUrl::for_tests("postgresql://u:***@h:5432/d"),
+                cause: ConnectFailure::SessionSetupFailed {
+                    statement: "SET",
+                    error,
+                },
+            }
+            .transience()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_listen_reads_its_driver_error_as_the_one_table_does() {
+        reads_as_the_driver_error("a failed LISTEN", |error| {
+            crate::db::listener::ListenerStartFailure::Listen(error).transience()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_session_lock_statement_reads_its_driver_error_as_the_one_table_does() {
+        reads_as_the_driver_error("a failed session lock statement", |error| {
+            crate::db::session_lock::SessionLockFailure::Statement {
+                statement: "lock",
+                error,
+            }
+            .transience()
+        })
+        .await;
     }
 }

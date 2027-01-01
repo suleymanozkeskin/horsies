@@ -204,6 +204,16 @@ function withHole<T>(first: T, last: T): readonly T[] {
   return items;
 }
 
+const keyedItem = (key: string) => ({ ...GOOD, key: Once(key, { keep: WINDOW }) });
+
+/** Each batch call with a hole at index 1, and the kind of its outcome. */
+const BATCHES_WITH_A_HOLE: Readonly<Record<string, readonly ["NOT_SENT" | "NOT_STARTED", (calls: BatchCalls) => Promise<unknown>]>> = {
+  sendBatch: ["NOT_SENT", (calls) => calls.sendBatch(work, withHole(GOOD, GOOD))],
+  sendBatchKeyed: ["NOT_SENT", (calls) => calls.sendBatchKeyed(work, withHole(keyedItem("a"), keyedItem("b")))],
+  startBatch: ["NOT_STARTED", (calls) => calls.startBatch(flow, withHole(GOOD, GOOD))],
+  startBatchKeyed: ["NOT_STARTED", (calls) => calls.startBatchKeyed(flow, withHole(keyedItem("a"), keyedItem("b")))],
+};
+
 /** How many runs the database holds, of tasks and of workflows. */
 async function runCount(pg: Client): Promise<number> {
   const counted = await pg.query(
@@ -280,22 +290,20 @@ describe("a batch with an item that fails a check", () => {
     });
   });
 
+  for (const [name, [kind, send]] of Object.entries(BATCHES_WITH_A_HOLE)) {
+    test(`names the index of a hole in app.${name}, and writes no run`, async () => {
+      await withRuntime(async ({ app }, url) => {
+        await assertItemRefused({ [name]: [() => send(app), kind, "INPUT_REFUSED", "input"] });
+        await withConnection(url, async (pg) => assert.equal(await runCount(pg), 0));
+      });
+    });
+  }
+
   test("names the index of a hole in a caller transaction, which then rolls back", async () => {
     await withRuntime(async ({ app }, url) => {
       await withConnection(url, async (pg) => {
-        const keyed = (key: string) => ({ ...GOOD, key: Once(key, { keep: WINDOW }) });
-
-        const batches: Readonly<Record<string, (calls: BatchCalls) => Promise<unknown>>> = {
-          NOT_SENT: (calls) => calls.sendBatch(work, withHole(GOOD, GOOD)),
-          "NOT_SENT keyed": (calls) => calls.sendBatchKeyed(work, withHole(keyed("a"), keyed("b"))),
-          NOT_STARTED: (calls) => calls.startBatch(flow, withHole(GOOD, GOOD)),
-          "NOT_STARTED keyed": (calls) => calls.startBatchKeyed(flow, withHole(keyed("a"), keyed("b"))),
-        };
-
-        for (const [name, send] of Object.entries(batches)) {
+        for (const [name, [kind, send]] of Object.entries(BATCHES_WITH_A_HOLE)) {
           const ended = await app.inTransaction(pg, async (tx) => {
-            const kind = name.startsWith("NOT_SENT") ? "NOT_SENT" : "NOT_STARTED";
-
             await assertItemRefused({ [name]: [() => send({ ...tx.now, ...tx.afterCommit }), kind, "INPUT_REFUSED", "input"] });
           });
 
