@@ -1,7 +1,7 @@
 ---
 title: Guarantees
 section: shared
-summary: The guarantees of Perennial 0.9.0 that a test proves, each with its precondition and the named test that proves it, and the intended behaviour that no test run proves yet.
+summary: The guarantees of Perennial that a test proves, each with its precondition and the named test that proves it, and the intended behaviour that no test run proves yet.
 related: [fencing-token, task-lifecycle, ../workers/heartbeats-recovery, ../operations/deployment-topology, ../operations/send-in-your-transaction, ../quick-start/first-durable-function, ../configuration/remote-postgres, ../benchmarks]
 tags: [guarantees, proof, tests, durable functions, replay, signals, caller transaction, outbox, fault harness, preconditions]
 ---

@@ -19,8 +19,8 @@ arbitrary-precision = ["serde_json/arbitrary_precision", "perennial-core-model/a
 test-support = ["perennial-core-model/test-support", "perennial-core-telemetry/test-support"]
 
 [dependencies]
-perennial-core-model = { version = "0.9.0", path = "../model" }
-perennial-core-telemetry = { version = "0.9.0", path = "../telemetry" }
+perennial-core-model = { version = "0.10.0", path = "../model" }
+perennial-core-telemetry = { version = "0.10.0", path = "../telemetry" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "signal", "macros", "net", "io-util"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 serde = { version = "1", features = ["derive"] }
@@ -46,7 +46,7 @@ workspace = true
 
 [dev-dependencies]
 toml = { version = "1", features = ["preserve_order"] }
-perennial-core-model = { version = "0.9.0", path = "../model", features = ["test-support"] }
+perennial-core-model = { version = "0.10.0", path = "../model", features = ["test-support"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util", "net", "io-util"] }
 futures = "0.3"
-perennial-core-telemetry = { version = "0.9.0", path = "../telemetry", features = ["test-support"] }
+perennial-core-telemetry = { version = "0.10.0", path = "../telemetry", features = ["test-support"] }

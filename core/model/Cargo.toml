@@ -19,7 +19,7 @@ arbitrary-precision = ["serde_json/arbitrary_precision"]
 test-support = []
 
 [dependencies]
-perennial-core-derive = { version = "0.9.0", path = "../derive" }
+perennial-core-derive = { version = "0.10.0", path = "../derive" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "signal", "macros", "net", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value", "unbounded_depth", "preserve_order", "float_roundtrip"] }

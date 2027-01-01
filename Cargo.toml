@@ -42,7 +42,7 @@ exclude = [
 # dependency between them is the same text; `clients/python/tests/unit/test_release_metadata.py` checks that every
 # version agrees.
 [workspace.package]
-version = "0.9.0"
+version = "0.10.0"
 
 # The builds that ship: the Python wheel and the addon of the npm packages. A program of a user that builds the Rust
 # client has the profile of its own workspace. The symbols stay in the file, so that a backtrace names its functions.
