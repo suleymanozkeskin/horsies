@@ -360,10 +360,11 @@ describe("the request of an input above the largest stored value", () => {
       newSegment: refuse,
     } as never;
 
-    const ctx = createWorkflowContext(fakeCore, { workflowName: "checkout" });
+    // A context for each call: the failure of the fake core ends the wake-up.
+    const context = (): WorkflowContextWithLedger => createWorkflowContext(fakeCore, { workflowName: "checkout" });
 
-    await assert.rejects(async () => ctx.runStep(takesTexts, tooLarge));
-    assert.throws(() => ctx.newSegment(continues, tooLarge));
+    await assert.rejects(async () => context().runStep(takesTexts, tooLarge));
+    assert.throws(() => context().newSegment(continues, tooLarge));
 
     const [step, segment] = requests;
 

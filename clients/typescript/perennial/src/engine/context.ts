@@ -137,7 +137,7 @@ import {
 } from "./ids.ts";
 import { startByFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
 import { PerennialDefect, makeInvalidCall, makeRunAlreadyEnded, requireKeyOfReplay } from "./results.ts";
-import { AMONG_KEYS, CANCEL_TASK_KEYS, CANCEL_WORKFLOW_KEYS, CHILD_KEYS, COMMAND_KEYS, FAIL_KEYS, INLINE_STEP_KEYS, KEYED_SEND_KEYS, KEYED_START_KEYS, MOVE_VERSION_KEYS, REQUEST_END_KEYS, SEND_KEYS, SIGNAL_KEYS, SIGNAL_OR_START_KEYS, START_CHILD_KEYS, START_KEYS, STEP_ITEM_KEYS, STEP_KEYS, UNBLOCK_KEYS, WAIT_ALL_KEYS, WAIT_MEMBER_KEYS, unknownOption } from "./option_keys.ts";
+import { AMONG_KEYS, CANCEL_TASK_KEYS, CANCEL_WORKFLOW_KEYS, CHILD_KEYS, COMMAND_KEYS, FAIL_KEYS, INLINE_STEP_KEYS, KEYED_SEND_KEYS, KEYED_START_KEYS, MOVE_VERSION_KEYS, REQUEST_END_KEYS, SEND_KEYS, SIGNAL_KEYS, SIGNAL_OR_START_KEYS, START_CHILD_KEYS, START_KEYS, STEP_ITEM_KEYS, STEP_KEYS, UNBLOCK_KEYS, WAIT_ALL_KEYS, WAIT_MEMBER_KEYS, requireKnownOptions, unknownOption } from "./option_keys.ts";
 import {
   decodeEncodedError,
   decodeEncodedValue,
@@ -2219,14 +2219,41 @@ export interface WorkflowContextWithLedger extends WorkflowContext {
   readonly ledger: DurableLedger;
 }
 
-/** Why the encoder of a request refused an argument. The caller names the call, so a defect of a shared encoder gives only
- * its cause when its subject is a call too. */
-function refusedArgumentText(thrown: unknown): string {
+/** The wire bytes of a value of a call that has no refusal outcome. A value that does not fit its schema is a defect. */
+function encodedOrDefect(encoded: SchemaResult<Uint8Array>, subject: string, what: string): Uint8Array {
+  if (encoded.ok) {
+    return encoded.value;
+  }
+
+  throw new PerennialDefect(subject, `${what} cannot be encoded: ${encoded.error.message}`);
+}
+
+/** The value of a step input or a carried input for its request. For a value above the largest stored value the core
+ * gives the refusal of the call. Every other value that does not encode is a defect. */
+function carriedOrDefect(encoded: SchemaResult<Uint8Array>, subject: string, what: string): CarriedValue {
+  if (!encoded.ok && encoded.error.kind === "VALUE_TOO_LARGE") {
+    return { kind: "above_stored_maximum" };
+  }
+
+  return { kind: "json", value: encodedOrDefect(encoded, subject, what) };
+}
+
+/** Why `thrown` refused a call. A defect whose subject is a call too gives only its cause, because the caller names the call. */
+function refusalText(thrown: unknown): string {
   if (thrown instanceof DurationNotWholeMicroseconds) {
     return `${thrown.code}: ${thrown.message}`;
   }
 
   return thrown instanceof PerennialDefect && thrown.subject.startsWith("ctx") ? thrown.cause : readThrown(thrown).message;
+}
+
+/** The defect of `call` that `thrown` ended. A shared part of a call names itself or another call, and an argument of another
+ * type throws an error of JavaScript: the defect names the call in each case. Pure. */
+function refusalOfCall(call: `ctx.${string}`, thrown: unknown): PerennialDefect {
+  // The subject of an item of a list goes on after the call: `ctx.startSteps, item 3`.
+  return thrown instanceof PerennialDefect && (thrown.subject === call || thrown.subject.startsWith(`${call},`))
+    ? thrown
+    : new PerennialDefect(call, refusalText(thrown));
 }
 
 class DurableWorkflowContext implements WorkflowContextWithLedger {
@@ -2266,69 +2293,19 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     }
   }
 
-  /** The defect of a call that this library refuses itself. It is the end of the wake-up, also when the body catches it. */
-  #refused(subject: string, cause: string): PerennialDefect {
-    const refused = new PerennialDefect(subject, cause);
+  /** Ends the call `ctx.<method>` that `thrown` broke off. A refusal of any part of the call is the end of the wake-up, also
+   * when the body catches it, and the defect names the call. A suspend, a record that did not read, and the end that an
+   * earlier call kept are thrown on as they are. Each method of this class has its body in a `try` whose `catch` is this. */
+  #endCall(call: `ctx.${string}`, thrown: unknown): never {
+    if (thrown === this.ledger.endedBy || thrown instanceof PerennialSuspendSignal || thrown instanceof UnreadableRecordSignal) {
+      throw thrown;
+    }
+
+    const refused = refusalOfCall(call, thrown);
 
     this.ledger.keepEnd(refused);
 
-    return refused;
-  }
-
-  /** The check of the options of a call that has no refusal outcome: an unknown key ends the wake-up. */
-  #requireKnownOptions(subject: string, options: object | undefined, known: Readonly<Record<string, true>>): void {
-    const unknown = unknownOption(options, known);
-
-    if (unknown !== undefined) {
-      throw this.#refused(subject, `${unknown.code}: ${unknown.message}`);
-    }
-  }
-
-  /** The request of a call that has no refusal outcome. An argument that `encode` refuses ends the wake-up, and the defect
-   * names the call `subject`. */
-  #request<T>(subject: string, encode: () => T): T {
-    try {
-      return encode();
-    } catch (thrown) {
-      // A part of the request ended the wake-up itself, with the name of the call.
-      if (thrown === this.ledger.endedBy) {
-        throw thrown;
-      }
-
-      throw this.#refused(subject, refusedArgumentText(thrown));
-    }
-  }
-
-  /** The wire bytes of a value of a call that has no refusal. A value that does not fit its schema ends the wake-up. */
-  #encodedOrEnd(encoded: SchemaResult<Uint8Array>, subject: string, what: string): Uint8Array {
-    if (encoded.ok) {
-      return encoded.value;
-    }
-
-    throw this.#refused(subject, `${what} cannot be encoded: ${encoded.error.message}`);
-  }
-
-  /** The value of a step input or a carried input for its request. For a value above the largest stored value the core
-   * gives the refusal of the call. Every other value that does not encode ends the wake-up. */
-  #carriedOrEnd(encoded: SchemaResult<Uint8Array>, subject: string, what: string): CarriedValue {
-    if (!encoded.ok && encoded.error.kind === "VALUE_TOO_LARGE") {
-      return { kind: "above_stored_maximum" };
-    }
-
-    return { kind: "json", value: this.#encodedOrEnd(encoded, subject, what) };
-  }
-
-  /** The run limit key of a step or a child run with `input`. An input with no key that fits ends the wake-up. */
-  #limitKeyOrEnd<I>(limit: RunLimitInternal | undefined, input: I, subject: string): Uint8Array | null {
-    try {
-      return stepLimitKey(limit, input, subject);
-    } catch (refused) {
-      if (refused instanceof PerennialDefect) {
-        this.ledger.keepEnd(refused);
-      }
-
-      throw refused;
-    }
+    throw refused;
   }
 
   /** Sends `call` to the core and gives its reply. */
@@ -2349,7 +2326,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     if (!reply.answered) {
       handleUnanswered(reply.meta, callName, false);
 
-      throw this.#refused(`ctx.${callName}`, "the core gave no answer");
+      throw new PerennialDefect(`ctx.${callName}`, "the core gave no answer");
     }
 
     return decode(reply.meta, reply.values);
@@ -2412,7 +2389,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     );
 
     if (typeof failure !== "object" || failure === null) {
-      throw this.#refused("ctx.startChild", `the refusal ${refused.errorCode} of a child start gives no outcome`);
+      throw new PerennialDefect("ctx.startChild", `the refusal ${refused.errorCode} of a child start gives no outcome`);
     }
 
     return failure;
@@ -2430,33 +2407,39 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options?: StepOptions<I, O, E> & CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<StepOutcome<O, E>> {
-    this.#requireKnownOptions("ctx.runStep", options, STEP_KEYS);
+    try {
+      this.#requireOpenWakeUp();
 
-    // SAFETY: public branded handle was constructed by this package with its internal metadata.
-    const def = task as TaskDefinitionInternal<I, O, E>;
-    const plainInput = this.#carriedOrEnd(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
+      requireKnownOptions("ctx.runStep", options, STEP_KEYS);
 
-    const call = this.#request("ctx.runStep", () => encodeCtxRunStep({
-      taskName: def.name,
-      plainInput,
-      queueOverride: null,
-      priorityOverride: options?.priority ?? null,
-      limitKey: this.#limitKeyOrEnd(def._runLimit, input, "ctx.runStep"),
-      endHooks: encodeEndHooks(options?.endHooks),
-      deadline: encodeStepDeadline(options?.startBy),
-      among: namesOf(options?.among),
-    }));
+      // SAFETY: public branded handle was constructed by this package with its internal metadata.
+      const def = task as TaskDefinitionInternal<I, O, E>;
+      const plainInput = carriedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
-    const ans = await this.#dispatch(call, decodeCtxRunStepAnswer, "SEND");
+      const call = encodeCtxRunStep({
+        taskName: def.name,
+        plainInput,
+        queueOverride: null,
+        priorityOverride: options?.priority ?? null,
+        limitKey: stepLimitKey(def._runLimit, input, "ctx.runStep"),
+        endHooks: encodeEndHooks(options?.endHooks),
+        deadline: encodeStepDeadline(options?.startBy),
+        among: namesOf(options?.among),
+      });
 
-    return decodeStepOutcome<O, E>(
-      ans,
-      def._signature.output,
-      def._signature.errors ?? [],
-      this.#valueCodec,
-      undefined,
-      this.ledger,
-    );
+      const ans = await this.#dispatch(call, decodeCtxRunStepAnswer, "SEND");
+
+      return decodeStepOutcome<O, E>(
+        ans,
+        def._signature.output,
+        def._signature.errors ?? [],
+        this.#valueCodec,
+        undefined,
+        this.ledger,
+      );
+    } catch (thrown) {
+      return this.#endCall("ctx.runStep", thrown);
+    }
   }
 
   async startStep<I, O, E>(
@@ -2464,31 +2447,37 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options?: StepOptions<I, O, E> & CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<Pending<StepOutcome<O, E>>> {
-    this.#requireKnownOptions("ctx.startStep", options, STEP_KEYS);
+    try {
+      this.#requireOpenWakeUp();
 
-    // SAFETY: public branded handle was constructed by this package with its internal metadata.
-    const def = task as TaskDefinitionInternal<I, O, E>;
-    const plainInput = this.#carriedOrEnd(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
+      requireKnownOptions("ctx.startStep", options, STEP_KEYS);
 
-    const call = this.#request("ctx.startStep", () => encodeCtxStartStep({
-      taskName: def.name,
-      plainInput,
-      queueOverride: null,
-      priorityOverride: options?.priority ?? null,
-      limitKey: this.#limitKeyOrEnd(def._runLimit, input, "ctx.startStep"),
-      endHooks: encodeEndHooks(options?.endHooks),
-      deadline: encodeStepDeadline(options?.startBy),
-      among: namesOf(options?.among),
-    }));
+      // SAFETY: public branded handle was constructed by this package with its internal metadata.
+      const def = task as TaskDefinitionInternal<I, O, E>;
+      const plainInput = carriedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
-    const ans = await this.#dispatch(call, decodeCtxStartStepAnswer, "SEND");
+      const call = encodeCtxStartStep({
+        taskName: def.name,
+        plainInput,
+        queueOverride: null,
+        priorityOverride: options?.priority ?? null,
+        limitKey: stepLimitKey(def._runLimit, input, "ctx.startStep"),
+        endHooks: encodeEndHooks(options?.endHooks),
+        deadline: encodeStepDeadline(options?.startBy),
+        among: namesOf(options?.among),
+      });
 
-    return this.#makePending<StepOutcome<O, E>>(
-      ans,
-      // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
-      def._signature.output as Schema<unknown>,
-      def._signature.errors ?? [],
-    );
+      const ans = await this.#dispatch(call, decodeCtxStartStepAnswer, "SEND");
+
+      return this.#makePending<StepOutcome<O, E>>(
+        ans,
+        // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
+        def._signature.output as Schema<unknown>,
+        def._signature.errors ?? [],
+      );
+    } catch (thrown) {
+      return this.#endCall("ctx.startStep", thrown);
+    }
   }
 
   async startSteps<I, O, E>(
@@ -2496,22 +2485,24 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     items: readonly StepItem<I, O, E>[],
     options?: CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<readonly Pending<StepOutcome<O, E>>[]> {
-    this.#requireKnownOptions("ctx.startSteps", options, AMONG_KEYS);
+    try {
+      this.#requireOpenWakeUp();
 
-    // Validate option keys before encoding so an unknown key on a later item still wins over encode errors.
-    for (let index = 0; index < items.length; index += 1) {
-      this.#requireKnownOptions("ctx.startSteps", items[index], STEP_ITEM_KEYS);
-    }
+      requireKnownOptions("ctx.startSteps", options, AMONG_KEYS);
 
-    // SAFETY: public branded handle was constructed by this package with its internal metadata.
-    const def = task as TaskDefinitionInternal<I, O, E>;
-    const inputSchema = def._signature.input;
-    const runLimit = def._runLimit;
+      // Validate option keys before encoding so an unknown key on a later item still wins over encode errors.
+      for (let index = 0; index < items.length; index += 1) {
+        requireKnownOptions("ctx.startSteps", items[index], STEP_ITEM_KEYS);
+      }
 
-    // Every item is encoded before the first call: one that does not encode is a defect that starts no step.
-    // A label of an item is built only when its item is refused.
-    const encoded = this.#request("ctx.startSteps", () => {
-      const all: Array<{
+      // SAFETY: public branded handle was constructed by this package with its internal metadata.
+      const def = task as TaskDefinitionInternal<I, O, E>;
+      const inputSchema = def._signature.input;
+      const runLimit = def._runLimit;
+
+      // Every item is encoded before the first call: one that does not encode is a defect that starts no step.
+      // A label of an item is built only when its item is refused.
+      const encoded: Array<{
         readonly plainInput: CarriedValue;
         readonly priorityOverride: number | null;
         readonly limitKey: Uint8Array | null;
@@ -2523,52 +2514,52 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         const item = items[index];
 
         if (item === undefined) {
-          throw this.#refused("ctx.startSteps", `item ${index} is undefined; each item is a step item`);
+          throw new PerennialDefect("ctx.startSteps", `item ${index} is undefined; each item is a step item`);
         }
 
         const encodedInput = encodeSchemaBytes(inputSchema, item.input);
 
-        all.push({
+        encoded.push({
           plainInput: encodedInput.ok
             ? { kind: "json", value: encodedInput.value }
-            : this.#carriedOrEnd(encodedInput, "ctx.startSteps", `the input of item ${index}`),
+            : carriedOrDefect(encodedInput, "ctx.startSteps", `the input of item ${index}`),
           priorityOverride: item.priority ?? null,
-          limitKey: runLimit === undefined ? null : this.#limitKeyOrEnd(runLimit, item.input, `ctx.startSteps, item ${index}`),
+          limitKey: runLimit === undefined ? null : stepLimitKey(runLimit, item.input, `ctx.startSteps, item ${index}`),
           endHooks: encodeEndHooks(item.endHooks),
           deadline: encodeStepDeadline(item.startBy),
         });
       }
 
-      return all;
-    });
+      const pending: Pending<StepOutcome<O, E>>[] = [];
+      const among = namesOf(options?.among);
+      // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
+      const outputSchema = def._signature.output as Schema<unknown>;
+      const errors = def._signature.errors ?? [];
+      let start = 0;
 
-    const pending: Pending<StepOutcome<O, E>>[] = [];
-    const among = namesOf(options?.among);
-    // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
-    const outputSchema = def._signature.output as Schema<unknown>;
-    const errors = def._signature.errors ?? [];
-    let start = 0;
+      // A list that the core refuses (empty, or too long) goes to it as it is.
+      do {
+        const end = start + BATCH_ITEM_MAXIMUM;
+        const chunk = start === 0 && encoded.length <= BATCH_ITEM_MAXIMUM ? encoded : encoded.slice(start, end);
 
-    // A list that the core refuses (empty, or too long) goes to it as it is.
-    do {
-      const end = start + BATCH_ITEM_MAXIMUM;
-      const chunk = start === 0 && encoded.length <= BATCH_ITEM_MAXIMUM ? encoded : encoded.slice(start, end);
+        const call = encodeCtxStartSteps({
+          taskName: def.name,
+          items: chunk,
+          itemsAfter: Math.max(0, encoded.length - end),
+          among,
+        });
 
-      const call = this.#request("ctx.startSteps", () => encodeCtxStartSteps({
-        taskName: def.name,
-        items: chunk,
-        itemsAfter: Math.max(0, encoded.length - end),
-        among,
-      }));
+        for (const ans of await this.#dispatch(call, decodeCtxStartStepsAnswer, "SEND")) {
+          pending.push(this.#makePending<StepOutcome<O, E>>(ans, outputSchema, errors));
+        }
 
-      for (const ans of await this.#dispatch(call, decodeCtxStartStepsAnswer, "SEND")) {
-        pending.push(this.#makePending<StepOutcome<O, E>>(ans, outputSchema, errors));
-      }
+        start = end;
+      } while (start < encoded.length);
 
-      start = end;
-    } while (start < encoded.length);
-
-    return pending;
+      return pending;
+    } catch (thrown) {
+      return this.#endCall("ctx.startSteps", thrown);
+    }
   }
 
   async runInlineStep<I, O, E>(
@@ -2576,33 +2567,39 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options?: { readonly endHooks?: StepOptions<I, O, E>["endHooks"] } & CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<StepOutcome<O, E>> {
-    this.#requireKnownOptions("ctx.runInlineStep", options, INLINE_STEP_KEYS);
+    try {
+      this.#requireOpenWakeUp();
 
-    // SAFETY: public branded handle was constructed by this package with its internal metadata.
-    const def = task as TaskDefinitionInternal<I, O, E>;
-    const plainInput = this.#carriedOrEnd(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
+      requireKnownOptions("ctx.runInlineStep", options, INLINE_STEP_KEYS);
 
-    const call = this.#request("ctx.runInlineStep", () => encodeCtxRunInlineStep({
-      taskName: def.name,
-      plainInput,
-      config: {
-        retry: stepRetryOfTask(def),
-        attemptTimeout: durationToMicros(def._timeout, "timeout"),
-      },
-      endHooks: encodeEndHooks(options?.endHooks),
-      among: namesOf(options?.among),
-    }));
+      // SAFETY: public branded handle was constructed by this package with its internal metadata.
+      const def = task as TaskDefinitionInternal<I, O, E>;
+      const plainInput = carriedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
-    const ans = await this.#dispatch(call, decodeCtxRunInlineStepAnswer, "SEND");
+      const call = encodeCtxRunInlineStep({
+        taskName: def.name,
+        plainInput,
+        config: {
+          retry: stepRetryOfTask(def),
+          attemptTimeout: durationToMicros(def._timeout, "timeout"),
+        },
+        endHooks: encodeEndHooks(options?.endHooks),
+        among: namesOf(options?.among),
+      });
 
-    return decodeStepOutcome<O, E>(
-      ans,
-      def._signature.output,
-      def._signature.errors ?? [],
-      this.#valueCodec,
-      undefined,
-      this.ledger,
-    );
+      const ans = await this.#dispatch(call, decodeCtxRunInlineStepAnswer, "SEND");
+
+      return decodeStepOutcome<O, E>(
+        ans,
+        def._signature.output,
+        def._signature.errors ?? [],
+        this.#valueCodec,
+        undefined,
+        this.ledger,
+      );
+    } catch (thrown) {
+      return this.#endCall("ctx.runInlineStep", thrown);
+    }
   }
 
   async runDatabaseStep<I, O, E>(
@@ -2610,33 +2607,39 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options?: { readonly endHooks?: StepOptions<I, O, E>["endHooks"] } & CandidateOptions<DatabaseStepTaskDefinition<I, O, E>>,
   ): Promise<StepOutcome<O, E>> {
-    this.#requireKnownOptions("ctx.runDatabaseStep", options, INLINE_STEP_KEYS);
+    try {
+      this.#requireOpenWakeUp();
 
-    // SAFETY: public branded handle was constructed by this package with its internal metadata.
-    const def = task as DatabaseStepTaskDefinitionInternal<I, O, E>;
-    const plainInput = this.#carriedOrEnd(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
+      requireKnownOptions("ctx.runDatabaseStep", options, INLINE_STEP_KEYS);
 
-    const call = this.#request("ctx.runDatabaseStep", () => encodeCtxRunDatabaseStep({
-      taskName: def.name,
-      plainInput,
-      config: {
-        retry: stepRetryOfTask(def),
-        stepTimeout: durationToMicros(def._timeout, "timeout"),
-      },
-      endHooks: encodeEndHooks(options?.endHooks),
-      among: namesOf(options?.among),
-    }));
+      // SAFETY: public branded handle was constructed by this package with its internal metadata.
+      const def = task as DatabaseStepTaskDefinitionInternal<I, O, E>;
+      const plainInput = carriedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
-    const ans = await this.#dispatch(call, decodeCtxRunDatabaseStepAnswer, "SEND");
+      const call = encodeCtxRunDatabaseStep({
+        taskName: def.name,
+        plainInput,
+        config: {
+          retry: stepRetryOfTask(def),
+          stepTimeout: durationToMicros(def._timeout, "timeout"),
+        },
+        endHooks: encodeEndHooks(options?.endHooks),
+        among: namesOf(options?.among),
+      });
 
-    return decodeStepOutcome<O, E>(
-      ans,
-      def._signature.output,
-      def._signature.errors ?? [],
-      this.#valueCodec,
-      undefined,
-      this.ledger,
-    );
+      const ans = await this.#dispatch(call, decodeCtxRunDatabaseStepAnswer, "SEND");
+
+      return decodeStepOutcome<O, E>(
+        ans,
+        def._signature.output,
+        def._signature.errors ?? [],
+        this.#valueCodec,
+        undefined,
+        this.ledger,
+      );
+    } catch (thrown) {
+      return this.#endCall("ctx.runDatabaseStep", thrown);
+    }
   }
 
   runChild<I, O, E>(
@@ -2658,38 +2661,44 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       readonly endHooks?: readonly EndHook<never>[] | undefined;
     } & CandidateOptions<AnyWorkflowDefinition>,
   ): Promise<unknown> {
-    this.#requireKnownOptions("ctx.runChild", options, CHILD_KEYS);
+    try {
+      this.#requireOpenWakeUp();
 
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    const def = workflow as unknown as AnyWorkflowDefInternal;
-    const plainInput = this.#carriedOrEnd(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
+      requireKnownOptions("ctx.runChild", options, CHILD_KEYS);
 
-    const call = this.#request("ctx.runChild", () => encodeCtxRunChild({
-      workflowName: def.name,
-      version: def.version,
-      plainInput,
-      priorityOverride: options?.priority ?? null,
-      whenParentEnds: "CANCEL",
-      limitKey: this.#limitKeyOrEnd(def._runLimit, input, "ctx.runChild"),
-      endHooks: encodeEndHooks(options?.endHooks),
-      deadline:
-        options?.deadline !== undefined
-          ? { kind: "after_due", duration: durationToMicros(options.deadline, "deadline") }
-          : { kind: "of_version" },
-      among: namesOf(options?.among),
-    }));
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
+      const def = workflow as unknown as AnyWorkflowDefInternal;
+      const plainInput = carriedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
-    const ans = await this.#dispatch(call, decodeCtxRunChildAnswer, "START");
+      const call = encodeCtxRunChild({
+        workflowName: def.name,
+        version: def.version,
+        plainInput,
+        priorityOverride: options?.priority ?? null,
+        whenParentEnds: "CANCEL",
+        limitKey: stepLimitKey(def._runLimit, input, "ctx.runChild"),
+        endHooks: encodeEndHooks(options?.endHooks),
+        deadline:
+          options?.deadline !== undefined
+            ? { kind: "after_due", duration: durationToMicros(options.deadline, "deadline") }
+            : { kind: "of_version" },
+        among: namesOf(options?.among),
+      });
 
-    return decodeStepOutcome<O, E>(
-      ans,
-      // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
-      def._signature.output as Schema<O>,
-      def._signature.errors ?? [],
-      this.#valueCodec,
-      undefined,
-      this.ledger,
-    );
+      const ans = await this.#dispatch(call, decodeCtxRunChildAnswer, "START");
+
+      return decodeStepOutcome<O, E>(
+        ans,
+        // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
+        def._signature.output as Schema<O>,
+        def._signature.errors ?? [],
+        this.#valueCodec,
+        undefined,
+        this.ledger,
+      );
+    } catch (thrown) {
+      return this.#endCall("ctx.runChild", thrown);
+    }
   }
 
   startChild<I, O, E>(
@@ -2713,48 +2722,54 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       readonly endHooks?: readonly EndHook<never>[] | undefined;
     } & CandidateOptions<AnyWorkflowDefinition>,
   ): Promise<ChildPending<unknown, unknown>> {
-    this.#requireKnownOptions("ctx.startChild", options, START_CHILD_KEYS);
+    try {
+      this.#requireOpenWakeUp();
 
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    const def = workflow as unknown as AnyWorkflowDefInternal;
-    const plainInput = this.#carriedOrEnd(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
+      requireKnownOptions("ctx.startChild", options, START_CHILD_KEYS);
 
-    const call = this.#request("ctx.startChild", () => encodeCtxStartChild({
-      workflowName: def.name,
-      version: def.version,
-      plainInput,
-      priorityOverride: options.priority ?? null,
-      whenParentEnds: options.whenParentEnds,
-      limitKey: this.#limitKeyOrEnd(def._runLimit, input, "ctx.startChild"),
-      endHooks: encodeEndHooks(options.endHooks),
-      deadline:
-        options.deadline !== undefined
-          ? { kind: "after_due", duration: durationToMicros(options.deadline, "deadline") }
-          : { kind: "of_version" },
-      among: namesOf(options.among),
-    }));
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
+      const def = workflow as unknown as AnyWorkflowDefInternal;
+      const plainInput = carriedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
-    const ans = await this.#dispatch(call, decodeCtxStartChildAnswer, "START");
-    const childId = ans.childWorkflowRunId;
+      const call = encodeCtxStartChild({
+        workflowName: def.name,
+        version: def.version,
+        plainInput,
+        priorityOverride: options.priority ?? null,
+        whenParentEnds: options.whenParentEnds,
+        limitKey: stepLimitKey(def._runLimit, input, "ctx.startChild"),
+        endHooks: encodeEndHooks(options.endHooks),
+        deadline:
+          options.deadline !== undefined
+            ? { kind: "after_due", duration: durationToMicros(options.deadline, "deadline") }
+            : { kind: "of_version" },
+        among: namesOf(options.among),
+      });
 
-    if (childId === null) {
-      throw this.#refused("ctx.startChild", "core fact missing: the child handle names no child workflow run id");
+      const ans = await this.#dispatch(call, decodeCtxStartChildAnswer, "START");
+      const childId = ans.childWorkflowRunId;
+
+      if (childId === null) {
+        throw new PerennialDefect("ctx.startChild", "core fact missing: the child handle names no child workflow run id");
+      }
+
+      const run = workflow.ref(makeWorkflowRunIdFromUuid(childId));
+
+      const pending: ChildPendingInternal<unknown, unknown> = {
+        ...this.#makePending<unknown>(
+          ans,
+          // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
+          def._signature.output as Schema<unknown>,
+          def._signature.errors ?? [],
+        ),
+        run,
+        _refusedStart: this.#refusedStart(ans.refused, def._signature.errors ?? []),
+      };
+
+      return Object.freeze(pending);
+    } catch (thrown) {
+      return this.#endCall("ctx.startChild", thrown);
     }
-
-    const run = workflow.ref(makeWorkflowRunIdFromUuid(childId));
-
-    const pending: ChildPendingInternal<unknown, unknown> = {
-      ...this.#makePending<unknown>(
-        ans,
-        // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
-        def._signature.output as Schema<unknown>,
-        def._signature.errors ?? [],
-      ),
-      run,
-      _refusedStart: this.#refusedStart(ans.refused, def._signature.errors ?? []),
-    };
-
-    return Object.freeze(pending);
   }
 
   // ---- Recorded writes: a recorded call answers no passing fault and no lost reply (a replay handles them) ----
@@ -2765,7 +2780,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     options?: SendOptions,
   ): Promise<RecordedSendOutcome<TaskRunRef<I, O, E>>> {
     // SAFETY: with no key the answer never lists `KEY_CONFLICT`.
-    return this.#send(task, input, options, SEND_KEYS) as Promise<RecordedSendOutcome<TaskRunRef<I, O, E>>>;
+    return this.#send("ctx.send", task, input, options, SEND_KEYS) as Promise<RecordedSendOutcome<TaskRunRef<I, O, E>>>;
   }
 
   sendKeyed<I, O, E>(
@@ -2773,99 +2788,105 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options: KeyedSendOptions,
   ): Promise<RecordedKeyedSendOutcome<TaskRunRef<I, O, E>>> {
-    return this.#send(task, input, options, KEYED_SEND_KEYS);
+    return this.#send("ctx.sendKeyed", task, input, options, KEYED_SEND_KEYS);
   }
 
   async #send<I, O, E>(
+    call: "ctx.send" | "ctx.sendKeyed",
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
     options: SendOptions | KeyedSendOptions | undefined,
     known: Readonly<Record<string, true>>,
   ): Promise<RecordedKeyedSendOutcome<TaskRunRef<I, O, E>>> {
-    const notUtf8 = firstTextNotUtf8({ key: onceKeyText(options !== undefined && "key" in options ? options.key : undefined) });
+    try {
+      this.#requireOpenWakeUp();
 
-    if (notUtf8 !== undefined) {
-      return this.#notSent(makeInvalidCall("TEXT_NOT_UTF8", "SEND", notUtf8.message, notUtf8.field));
-    }
+      const notUtf8 = firstTextNotUtf8({ key: onceKeyText(options !== undefined && "key" in options ? options.key : undefined) });
 
-    // SAFETY: public branded handle was constructed by this package with its internal metadata.
-    const def = task as TaskDefinitionInternal<I, O, E>;
-    const encodedPlainInput = encodeSchemaBytes(def._signature.input, input);
+      if (notUtf8 !== undefined) {
+        return this.#notSent(makeInvalidCall("TEXT_NOT_UTF8", "SEND", notUtf8.message, notUtf8.field));
+      }
 
-    if (!encodedPlainInput.ok) {
-      return this.#notSent(makeInvalidCall(encodeRefusalCode(encodedPlainInput.error, "INPUT_REFUSED"), "SEND", encodedPlainInput.error.message, "input"));
-    }
+      // SAFETY: public branded handle was constructed by this package with its internal metadata.
+      const def = task as TaskDefinitionInternal<I, O, E>;
+      const encodedPlainInput = encodeSchemaBytes(def._signature.input, input);
 
-    const optionRefusal = firstSendOptionRefusal(options, known);
+      if (!encodedPlainInput.ok) {
+        return this.#notSent(makeInvalidCall(encodeRefusalCode(encodedPlainInput.error, "INPUT_REFUSED"), "SEND", encodedPlainInput.error.message, "input"));
+      }
 
-    if (optionRefusal !== undefined) {
-      return this.#notSent(makeInvalidCall(optionRefusal.code, "SEND", optionRefusal.message, optionRefusal.field));
-    }
+      const optionRefusal = firstSendOptionRefusal(options, known);
 
-    const runLimit = runLimitOrRefusal(def._runLimit, input, "ctx.send");
+      if (optionRefusal !== undefined) {
+        return this.#notSent(makeInvalidCall(optionRefusal.code, "SEND", optionRefusal.message, optionRefusal.field));
+      }
 
-    if (!runLimit.ok) {
-      return this.#notSent(makeInvalidCall(encodeRefusalCode(runLimit.error, "INPUT_REFUSED"), "SEND", runLimit.error.message, "input"));
-    }
+      const runLimit = runLimitOrRefusal(def._runLimit, input, "ctx.send");
 
-    const plainInput = encodedPlainInput.value;
-    // SAFETY: `Queue` makes every queue, with its priority.
-    const queue = (options?.queue ?? def._execution._queue) as QueueInternal;
+      if (!runLimit.ok) {
+        return this.#notSent(makeInvalidCall(encodeRefusalCode(runLimit.error, "INPUT_REFUSED"), "SEND", runLimit.error.message, "input"));
+      }
 
-    const encoded = encodingDurations(() =>
-      encodeCtxSend({
-        taskRunId: null,
-        taskName: def.name,
-        queueOverride: options?.queue?.name ?? null,
-        priorityOverride: options?.priority ?? null,
-        // The priority of a send that names none: the one of the queue that it goes to, as in `app.send`.
-        queuePriority: queue._priority,
-        maxAttempts: def._maxAttempts,
-        retention: encodeOptCtxRetention(options?.retention),
-        plainInput,
-        due: encodeCtxDue(options?.delay),
-        deadline: encodeStepDeadline(options?.startBy),
-        once: encodeCtxOnce(options !== undefined && "key" in options ? options.key : undefined),
-        runLimit: runLimit.value,
-        trace: contextTrace(),
-        sentAt: null,
-      }),
-    );
+      const plainInput = encodedPlainInput.value;
+      // SAFETY: `Queue` makes every queue, with its priority.
+      const queue = (options?.queue ?? def._execution._queue) as QueueInternal;
 
-    if (encoded instanceof DurationNotWholeMicroseconds) {
-      return this.#notSent(makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SEND", encoded.message, encoded.field));
-    }
+      const encoded = encodingDurations(() =>
+        encodeCtxSend({
+          taskRunId: null,
+          taskName: def.name,
+          queueOverride: options?.queue?.name ?? null,
+          priorityOverride: options?.priority ?? null,
+          // The priority of a send that names none: the one of the queue that it goes to, as in `app.send`.
+          queuePriority: queue._priority,
+          maxAttempts: def._maxAttempts,
+          retention: encodeOptCtxRetention(options?.retention),
+          plainInput,
+          due: encodeCtxDue(options?.delay),
+          deadline: encodeStepDeadline(options?.startBy),
+          once: encodeCtxOnce(options !== undefined && "key" in options ? options.key : undefined),
+          runLimit: runLimit.value,
+          trace: contextTrace(),
+          sentAt: null,
+        }),
+      );
 
-    const call = encoded;
+      if (encoded instanceof DurationNotWholeMicroseconds) {
+        return this.#notSent(makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SEND", encoded.message, encoded.field));
+      }
 
+      const call = encoded;
 
-    const dispatched = await this.#dispatchChecked(call, decodeCtxSendAnswer, "SEND");
+      const dispatched = await this.#dispatchChecked(call, decodeCtxSendAnswer, "SEND");
 
-    if (!dispatched.answered) {
-      return this.#notSent(dispatched.invalid);
-    }
+      if (!dispatched.answered) {
+        return this.#notSent(dispatched.invalid);
+      }
 
-    const ans = dispatched.answer;
+      const ans = dispatched.answer;
 
-    switch (ans.kind) {
-      case "sent":
-        return this.#outcome("SENT", { run: task.ref(makeTaskRunIdFromUuid(ans.taskRunId)) }, "ctx.send");
-      case "key_replayed":
-        requireKeyOfReplay(options !== undefined && "key" in options, "ctx.send");
+      switch (ans.kind) {
+        case "sent":
+          return this.#outcome("SENT", { run: task.ref(makeTaskRunIdFromUuid(ans.taskRunId)) }, "ctx.send");
+        case "key_replayed":
+          requireKeyOfReplay(options !== undefined && "key" in options, "ctx.send");
 
-        return this.#outcome("ALREADY_SENT", { run: task.ref(makeTaskRunIdFromUuid(ans.taskRunId)) }, "ctx.send");
-      case "refused": {
-        const ref = ans.refusal;
+          return this.#outcome("ALREADY_SENT", { run: task.ref(makeTaskRunIdFromUuid(ans.taskRunId)) }, "ctx.send");
+        case "refused": {
+          const ref = ans.refusal;
 
-        switch (ref.kind) {
-          case "key_conflict":
-            return this.#outcome("KEY_CONFLICT", { run: task.ref(makeTaskRunIdFromUuid(ref.existingRunId)) }, "ctx.send");
-          case "run_limit_full":
-            return this.#notSent(runLimitFull("SEND", def._runLimit, ref.maxOpen));
-          case "invalid_call":
-            return this.#notSent(recordedInvalidCall("SEND", ref));
+          switch (ref.kind) {
+            case "key_conflict":
+              return this.#outcome("KEY_CONFLICT", { run: task.ref(makeTaskRunIdFromUuid(ref.existingRunId)) }, "ctx.send");
+            case "run_limit_full":
+              return this.#notSent(runLimitFull("SEND", def._runLimit, ref.maxOpen));
+            case "invalid_call":
+              return this.#notSent(recordedInvalidCall("SEND", ref));
+          }
         }
       }
+    } catch (thrown) {
+      return this.#endCall(call, thrown);
     }
   }
 
@@ -2889,7 +2910,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options?: StartOptions,
   ): Promise<unknown> {
-    return this.#start(workflow, input, options, START_KEYS);
+    return this.#start("ctx.start", workflow, input, options, START_KEYS);
   }
 
   startKeyed<I, O, E>(
@@ -2907,105 +2928,111 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options: KeyedStartOptions,
   ): Promise<unknown> {
-    return this.#start(workflow, input, options, KEYED_START_KEYS);
+    return this.#start("ctx.startKeyed", workflow, input, options, KEYED_START_KEYS);
   }
 
   async #start<I, O, E>(
+    call: "ctx.start" | "ctx.startKeyed",
     workflow: WorkflowDefinition<I, O, E>,
     input: NoInfer<I>,
     options: (StartOptions | KeyedStartOptions) | undefined,
     known: Readonly<Record<string, true>>,
   ): Promise<unknown> {
-    const notUtf8 = firstTextNotUtf8({ key: onceKeyText(options !== undefined && "key" in options ? options.key : undefined) });
+    try {
+      this.#requireOpenWakeUp();
 
-    if (notUtf8 !== undefined) {
-      return this.#notStarted(makeInvalidCall("TEXT_NOT_UTF8", "START", notUtf8.message, notUtf8.field));
-    }
+      const notUtf8 = firstTextNotUtf8({ key: onceKeyText(options !== undefined && "key" in options ? options.key : undefined) });
 
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    const def = workflow as unknown as AnyWorkflowDefInternal;
-    const encodedPlainInput = encodeSchemaBytes(def._signature.input, input);
+      if (notUtf8 !== undefined) {
+        return this.#notStarted(makeInvalidCall("TEXT_NOT_UTF8", "START", notUtf8.message, notUtf8.field));
+      }
 
-    if (!encodedPlainInput.ok) {
-      return this.#notStarted(makeInvalidCall(encodeRefusalCode(encodedPlainInput.error, "INPUT_REFUSED"), "START", encodedPlainInput.error.message, "input"));
-    }
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
+      const def = workflow as unknown as AnyWorkflowDefInternal;
+      const encodedPlainInput = encodeSchemaBytes(def._signature.input, input);
 
-    const optionRefusal = firstSendOptionRefusal(options, known);
+      if (!encodedPlainInput.ok) {
+        return this.#notStarted(makeInvalidCall(encodeRefusalCode(encodedPlainInput.error, "INPUT_REFUSED"), "START", encodedPlainInput.error.message, "input"));
+      }
 
-    if (optionRefusal !== undefined) {
-      return this.#notStarted(makeInvalidCall(optionRefusal.code, "START", optionRefusal.message, optionRefusal.field));
-    }
+      const optionRefusal = firstSendOptionRefusal(options, known);
 
-    const runLimit = runLimitOrRefusal(def._runLimit, input, "ctx.start");
+      if (optionRefusal !== undefined) {
+        return this.#notStarted(makeInvalidCall(optionRefusal.code, "START", optionRefusal.message, optionRefusal.field));
+      }
 
-    if (!runLimit.ok) {
-      return this.#notStarted(makeInvalidCall(encodeRefusalCode(runLimit.error, "INPUT_REFUSED"), "START", runLimit.error.message, "input"));
-    }
+      const runLimit = runLimitOrRefusal(def._runLimit, input, "ctx.start");
 
-    const plainInput = encodedPlainInput.value;
+      if (!runLimit.ok) {
+        return this.#notStarted(makeInvalidCall(encodeRefusalCode(runLimit.error, "INPUT_REFUSED"), "START", runLimit.error.message, "input"));
+      }
 
-    const encoded = encodingDurations(() =>
-      encodeCtxStart({
-        workflowRunId: null,
-        workflowName: def.name,
-        version: def.version,
-        priorityOverride: options?.priority ?? null,
-        retention: encodeOptCtxRetention(options?.retention),
-        plainInput,
-        due: encodeCtxDue(options?.delay),
-        deadline:
-          options?.deadline !== undefined
-            ? { kind: "after_due", duration: durationToMicros(options.deadline, "deadline") }
-            : { kind: "of_version" },
-        once: encodeCtxOnce(options?.key),
-        runLimit: runLimit.value,
-        trace: contextTrace(),
-        startedAt: null,
-      }),
-    );
+      const plainInput = encodedPlainInput.value;
 
-    if (encoded instanceof DurationNotWholeMicroseconds) {
-      return this.#notStarted(makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "START", encoded.message, encoded.field));
-    }
+      const encoded = encodingDurations(() =>
+        encodeCtxStart({
+          workflowRunId: null,
+          workflowName: def.name,
+          version: def.version,
+          priorityOverride: options?.priority ?? null,
+          retention: encodeOptCtxRetention(options?.retention),
+          plainInput,
+          due: encodeCtxDue(options?.delay),
+          deadline:
+            options?.deadline !== undefined
+              ? { kind: "after_due", duration: durationToMicros(options.deadline, "deadline") }
+              : { kind: "of_version" },
+          once: encodeCtxOnce(options?.key),
+          runLimit: runLimit.value,
+          trace: contextTrace(),
+          startedAt: null,
+        }),
+      );
 
-    const call = encoded;
+      if (encoded instanceof DurationNotWholeMicroseconds) {
+        return this.#notStarted(makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "START", encoded.message, encoded.field));
+      }
 
+      const call = encoded;
 
-    const dispatched = await this.#dispatchChecked(call, decodeCtxStartAnswer, "START");
+      const dispatched = await this.#dispatchChecked(call, decodeCtxStartAnswer, "START");
 
-    if (!dispatched.answered) {
-      return this.#notStarted(dispatched.invalid);
-    }
+      if (!dispatched.answered) {
+        return this.#notStarted(dispatched.invalid);
+      }
 
-    const ans = dispatched.answer;
+      const ans = dispatched.answer;
 
-    switch (ans.kind) {
-      case "started":
-        return this.#outcome("STARTED", { run: workflow.ref(makeWorkflowRunIdFromUuid(ans.workflowRunId)) }, "ctx.start");
-      case "key_replayed":
-        requireKeyOfReplay(options !== undefined && "key" in options, "ctx.start");
+      switch (ans.kind) {
+        case "started":
+          return this.#outcome("STARTED", { run: workflow.ref(makeWorkflowRunIdFromUuid(ans.workflowRunId)) }, "ctx.start");
+        case "key_replayed":
+          requireKeyOfReplay(options !== undefined && "key" in options, "ctx.start");
 
-        return this.#outcome(
-          "ALREADY_STARTED",
-          { run: workflow.ref(makeWorkflowRunIdFromUuid(ans.workflowRunId)) },
-          "ctx.start",
-        );
-      case "refused": {
-        const ref = ans.refusal;
+          return this.#outcome(
+            "ALREADY_STARTED",
+            { run: workflow.ref(makeWorkflowRunIdFromUuid(ans.workflowRunId)) },
+            "ctx.start",
+          );
+        case "refused": {
+          const ref = ans.refusal;
 
-        switch (ref.kind) {
-          case "key_conflict":
-            return this.#outcome(
-              "KEY_CONFLICT",
-              { run: workflow.ref(makeWorkflowRunIdFromUuid(ref.existingRunId)) },
-              "ctx.start",
-            );
-          case "run_limit_full":
-            return this.#notStarted(runLimitFull("START", def._runLimit, ref.maxOpen));
-          case "invalid_call":
-            return this.#notStarted(recordedInvalidCall("START", ref));
+          switch (ref.kind) {
+            case "key_conflict":
+              return this.#outcome(
+                "KEY_CONFLICT",
+                { run: workflow.ref(makeWorkflowRunIdFromUuid(ref.existingRunId)) },
+                "ctx.start",
+              );
+            case "run_limit_full":
+              return this.#notStarted(runLimitFull("START", def._runLimit, ref.maxOpen));
+            case "invalid_call":
+              return this.#notStarted(recordedInvalidCall("START", ref));
+          }
         }
       }
+    } catch (thrown) {
+      return this.#endCall(call, thrown);
     }
   }
 
@@ -3032,58 +3059,64 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     payload: unknown,
     options?: SignalOptions,
   ): Promise<unknown> {
-    const unknown = unknownOption(options, SIGNAL_KEYS);
+    try {
+      this.#requireOpenWakeUp();
 
-    if (unknown !== undefined) {
-      return this.#notSignaled(makeInvalidCall(unknown.code, "SIGNAL", unknown.message, unknown.field));
+      const unknown = unknownOption(options, SIGNAL_KEYS);
+
+      if (unknown !== undefined) {
+        return this.#notSignaled(makeInvalidCall(unknown.code, "SIGNAL", unknown.message, unknown.field));
+      }
+
+      const notUtf8 = firstTextNotUtf8({ matchKey: options?.matchKey, dedupKey: options?.dedupKey });
+
+      if (notUtf8 !== undefined) {
+        return this.#notSignaled(makeInvalidCall("TEXT_NOT_UTF8", "SIGNAL", notUtf8.message, notUtf8.field));
+      }
+
+      // SAFETY: public branded handle was constructed by this package with its internal metadata.
+      const sigDef = signal as SignalDefinitionInternal<string, unknown, unknown>;
+      const encodedPayloadBytes = encodeSchemaBytes(sigDef._payloadSchema, payload);
+
+      if (!encodedPayloadBytes.ok) {
+        return this.#notSignaled(makeInvalidCall(encodeRefusalCode(encodedPayloadBytes.error, "PAYLOAD_REFUSED"), "SIGNAL", encodedPayloadBytes.error.message, "payload"));
+      }
+
+      const payloadBytes = encodedPayloadBytes.value;
+      const requestId = await this.newId();
+
+      const call = encodeCtxSignal({
+        target: {
+          workflowRunId: workflowRunIdToUuid(run.id),
+          retention: PLACE_NOT_KNOWN,
+        },
+        expected: expectedWorkflowOf(run),
+        signalName: sigDef.name,
+        payload: payloadBytes,
+        matchKey: matchKeyOnWire(sigDef, options?.matchKey),
+        dedup:
+          options?.dedupKey !== undefined ? { kind: "by_key", key: options.dedupKey } : { kind: "by_request_id" },
+        requestId,
+      });
+
+      const dispatched = await this.#dispatchChecked(call, decodeCtxSignalAnswer, "SIGNAL");
+
+      if (!dispatched.answered) {
+        return this.#notSignaled(dispatched.invalid);
+      }
+
+      const typedAns = dispatched.answer;
+
+      if (typedAns.kind === "refused") {
+        return this.#notSignaled(decodeCtxSignalRefusal(typedAns.refusal, "SIGNAL"));
+      }
+
+      const sent = this.#signalSent(run.id, typedAns, sigDef._replySchema);
+
+      return this.#outcome("SIGNALED", { sent }, "ctx.signal");
+    } catch (thrown) {
+      return this.#endCall("ctx.signal", thrown);
     }
-
-    const notUtf8 = firstTextNotUtf8({ matchKey: options?.matchKey, dedupKey: options?.dedupKey });
-
-    if (notUtf8 !== undefined) {
-      return this.#notSignaled(makeInvalidCall("TEXT_NOT_UTF8", "SIGNAL", notUtf8.message, notUtf8.field));
-    }
-
-    // SAFETY: public branded handle was constructed by this package with its internal metadata.
-    const sigDef = signal as SignalDefinitionInternal<string, unknown, unknown>;
-    const encodedPayloadBytes = encodeSchemaBytes(sigDef._payloadSchema, payload);
-
-    if (!encodedPayloadBytes.ok) {
-      return this.#notSignaled(makeInvalidCall(encodeRefusalCode(encodedPayloadBytes.error, "PAYLOAD_REFUSED"), "SIGNAL", encodedPayloadBytes.error.message, "payload"));
-    }
-
-    const payloadBytes = encodedPayloadBytes.value;
-    const requestId = await this.newId();
-
-    const call = encodeCtxSignal({
-      target: {
-        workflowRunId: workflowRunIdToUuid(run.id),
-        retention: PLACE_NOT_KNOWN,
-      },
-      expected: expectedWorkflowOf(run),
-      signalName: sigDef.name,
-      payload: payloadBytes,
-      matchKey: matchKeyOnWire(sigDef, options?.matchKey),
-      dedup:
-        options?.dedupKey !== undefined ? { kind: "by_key", key: options.dedupKey } : { kind: "by_request_id" },
-      requestId,
-    });
-
-    const dispatched = await this.#dispatchChecked(call, decodeCtxSignalAnswer, "SIGNAL");
-
-    if (!dispatched.answered) {
-      return this.#notSignaled(dispatched.invalid);
-    }
-
-    const typedAns = dispatched.answer;
-
-    if (typedAns.kind === "refused") {
-      return this.#notSignaled(decodeCtxSignalRefusal(typedAns.refusal, "SIGNAL"));
-    }
-
-    const sent = this.#signalSent(run.id, typedAns, sigDef._replySchema);
-
-    return this.#outcome("SIGNALED", { sent }, "ctx.signal");
   }
 
   /** The `SignalSent` (or `SignalAwaitingReply`) of an accepted signal answer. */
@@ -3134,128 +3167,133 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     payload: unknown,
     options: SignalOrStartOptions,
   ): Promise<unknown> {
-    const notUtf8 = firstTextNotUtf8({ key: onceKeyText(options.key), matchKey: options.matchKey, dedupKey: options.dedupKey });
+    try {
+      this.#requireOpenWakeUp();
 
-    if (notUtf8 !== undefined) {
-      return this.#notSignaledOrStarted(makeInvalidCall("TEXT_NOT_UTF8", "SIGNAL_OR_START", notUtf8.message, notUtf8.field));
-    }
+      const notUtf8 = firstTextNotUtf8({ key: onceKeyText(options.key), matchKey: options.matchKey, dedupKey: options.dedupKey });
 
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    const def = workflow as unknown as AnyWorkflowDefInternal;
-    // SAFETY: public branded handle was constructed by this package with its internal metadata.
-    const sigDef = signal as SignalDefinitionInternal<string, unknown, unknown>;
-    const encodedInput = encodeSchemaBytes(def._signature.input, input);
+      if (notUtf8 !== undefined) {
+        return this.#notSignaledOrStarted(makeInvalidCall("TEXT_NOT_UTF8", "SIGNAL_OR_START", notUtf8.message, notUtf8.field));
+      }
 
-    if (!encodedInput.ok) {
-      return this.#notSignaledOrStarted(
-        makeInvalidCall(encodeRefusalCode(encodedInput.error, "INPUT_REFUSED"), "SIGNAL_OR_START", encodedInput.error.message, "input"),
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
+      const def = workflow as unknown as AnyWorkflowDefInternal;
+      // SAFETY: public branded handle was constructed by this package with its internal metadata.
+      const sigDef = signal as SignalDefinitionInternal<string, unknown, unknown>;
+      const encodedInput = encodeSchemaBytes(def._signature.input, input);
+
+      if (!encodedInput.ok) {
+        return this.#notSignaledOrStarted(
+          makeInvalidCall(encodeRefusalCode(encodedInput.error, "INPUT_REFUSED"), "SIGNAL_OR_START", encodedInput.error.message, "input"),
+        );
+      }
+
+      const optionRefusal = firstSendOptionRefusal(options, SIGNAL_OR_START_KEYS);
+
+      if (optionRefusal !== undefined) {
+        return this.#notSignaledOrStarted(
+          makeInvalidCall(optionRefusal.code, "SIGNAL_OR_START", optionRefusal.message, optionRefusal.field),
+        );
+      }
+
+      const runLimit = runLimitOrRefusal(def._runLimit, input, "ctx.signalOrStart");
+
+      if (!runLimit.ok) {
+        return this.#notSignaledOrStarted(makeInvalidCall(encodeRefusalCode(runLimit.error, "INPUT_REFUSED"), "SIGNAL_OR_START", runLimit.error.message, "input"));
+      }
+
+      const encodedPayload = encodeSchemaBytes(sigDef._payloadSchema, payload);
+
+      if (!encodedPayload.ok) {
+        return this.#notSignaledOrStarted(
+          makeInvalidCall(encodeRefusalCode(encodedPayload.error, "PAYLOAD_REFUSED"), "SIGNAL_OR_START", encodedPayload.error.message, "payload"),
+        );
+      }
+
+      const plainInput = encodedInput.value;
+      const payloadBytes = encodedPayload.value;
+
+      const encoded = encodingDurations(() =>
+        encodeCtxSignalOrStart({
+          start: {
+            workflowRunId: null,
+            workflowName: def.name,
+            version: def.version,
+            priorityOverride: options.priority ?? null,
+            retention: encodeOptCtxRetention(options.retention),
+            plainInput,
+            due: encodeCtxDue(options.delay),
+            deadline:
+              options.deadline !== undefined
+                ? { kind: "after_due", duration: durationToMicros(options.deadline, "deadline") }
+                : { kind: "of_version" },
+            once: encodeCtxOnce(options.key),
+            runLimit: runLimit.value,
+            trace: contextTrace(),
+            startedAt: null,
+          },
+          signalName: sigDef.name,
+          payload: payloadBytes,
+          matchKey: matchKeyOnWire(sigDef, options.matchKey),
+          dedup:
+            options.dedupKey !== undefined ? { kind: "by_key", key: options.dedupKey } : { kind: "by_request_id" },
+        }),
       );
-    }
 
-    const optionRefusal = firstSendOptionRefusal(options, SIGNAL_OR_START_KEYS);
+      if (encoded instanceof DurationNotWholeMicroseconds) {
+        return this.#notSignaledOrStarted(makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SIGNAL_OR_START", encoded.message, encoded.field));
+      }
 
-    if (optionRefusal !== undefined) {
-      return this.#notSignaledOrStarted(
-        makeInvalidCall(optionRefusal.code, "SIGNAL_OR_START", optionRefusal.message, optionRefusal.field),
-      );
-    }
+      const call = encoded;
 
-    const runLimit = runLimitOrRefusal(def._runLimit, input, "ctx.signalOrStart");
+      const dispatched = await this.#dispatchChecked(call, decodeCtxSignalOrStartAnswer, "SIGNAL_OR_START");
 
-    if (!runLimit.ok) {
-      return this.#notSignaledOrStarted(makeInvalidCall(encodeRefusalCode(runLimit.error, "INPUT_REFUSED"), "SIGNAL_OR_START", runLimit.error.message, "input"));
-    }
+      if (!dispatched.answered) {
+        return this.#notSignaledOrStarted(dispatched.invalid);
+      }
 
-    const encodedPayload = encodeSchemaBytes(sigDef._payloadSchema, payload);
+      const typedAns = dispatched.answer;
 
-    if (!encodedPayload.ok) {
-      return this.#notSignaledOrStarted(
-        makeInvalidCall(encodeRefusalCode(encodedPayload.error, "PAYLOAD_REFUSED"), "SIGNAL_OR_START", encodedPayload.error.message, "payload"),
-      );
-    }
+      if (typedAns.kind === "refused") {
+        const refusal = decodeCtxSignalOrStartRefusal(typedAns.refusal, def._runLimit);
 
-    const plainInput = encodedInput.value;
-    const payloadBytes = encodedPayload.value;
+        return this.#notSignaledOrStarted(refusal);
+      }
 
-    const encoded = encodingDurations(() =>
-      encodeCtxSignalOrStart({
-        start: {
-          workflowRunId: null,
-          workflowName: def.name,
-          version: def.version,
-          priorityOverride: options.priority ?? null,
-          retention: encodeOptCtxRetention(options.retention),
-          plainInput,
-          due: encodeCtxDue(options.delay),
-          deadline:
-            options.deadline !== undefined
-              ? { kind: "after_due", duration: durationToMicros(options.deadline, "deadline") }
-              : { kind: "of_version" },
-          once: encodeCtxOnce(options.key),
-          runLimit: runLimit.value,
-          trace: contextTrace(),
-          startedAt: null,
-        },
-        signalName: sigDef.name,
-        payload: payloadBytes,
-        matchKey: matchKeyOnWire(sigDef, options.matchKey),
-        dedup:
-          options.dedupKey !== undefined ? { kind: "by_key", key: options.dedupKey } : { kind: "by_request_id" },
-      }),
-    );
+      const wfId = makeWorkflowRunIdFromUuid(typedAns.workflowRunId);
 
-    if (encoded instanceof DurationNotWholeMicroseconds) {
-      return this.#notSignaledOrStarted(makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SIGNAL_OR_START", encoded.message, encoded.field));
-    }
+      if (typedAns.kind === "started_with_signal") {
+        const sent = makeSignalSentOrAwaiting(
+          wfId,
+          typedAns.delivery,
+          typedAns.buffered,
+          typedAns.signalSeq,
+          typedAns.sent,
+          sigDef._replySchema,
+        );
 
-    const call = encoded;
+        return this.#outcome("STARTED_WITH_SIGNAL", { run: workflow.ref(wfId), sent }, "ctx.signalOrStart");
+      }
 
+      const inner = typedAns.answer;
+      const delivery: SignalDelivery = inner.kind === "duplicate" ? "DUPLICATE" : inner.delivery;
 
-    const dispatched = await this.#dispatchChecked(call, decodeCtxSignalOrStartAnswer, "SIGNAL_OR_START");
+      const buffered: number | null =
+        inner.kind === "accepted" ? inner.buffered : inner.kind === "already_applied" ? inner.buffered : null;
 
-    if (!dispatched.answered) {
-      return this.#notSignaledOrStarted(dispatched.invalid);
-    }
-
-    const typedAns = dispatched.answer;
-
-    if (typedAns.kind === "refused") {
-      const refusal = decodeCtxSignalOrStartRefusal(typedAns.refusal, def._runLimit);
-
-      return this.#notSignaledOrStarted(refusal);
-    }
-
-    const wfId = makeWorkflowRunIdFromUuid(typedAns.workflowRunId);
-
-    if (typedAns.kind === "started_with_signal") {
       const sent = makeSignalSentOrAwaiting(
         wfId,
-        typedAns.delivery,
-        typedAns.buffered,
-        typedAns.signalSeq,
+        delivery,
+        buffered,
+        inner.signalSeq,
         typedAns.sent,
         sigDef._replySchema,
       );
 
-      return this.#outcome("STARTED_WITH_SIGNAL", { run: workflow.ref(wfId), sent }, "ctx.signalOrStart");
+      return this.#outcome("SIGNALED_OPEN_RUN", { run: workflow.ref(wfId), sent }, "ctx.signalOrStart");
+    } catch (thrown) {
+      return this.#endCall("ctx.signalOrStart", thrown);
     }
-
-    const inner = typedAns.answer;
-    const delivery: SignalDelivery = inner.kind === "duplicate" ? "DUPLICATE" : inner.delivery;
-
-    const buffered: number | null =
-      inner.kind === "accepted" ? inner.buffered : inner.kind === "already_applied" ? inner.buffered : null;
-
-    const sent = makeSignalSentOrAwaiting(
-      wfId,
-      delivery,
-      buffered,
-      inner.signalSeq,
-      typedAns.sent,
-      sigDef._replySchema,
-    );
-
-    return this.#outcome("SIGNALED_OPEN_RUN", { run: workflow.ref(wfId), sent }, "ctx.signalOrStart");
   }
 
   #notSignaledOrStarted<Why extends Reason>(reason: Reason): NotSignaledOrStarted<Why> {
@@ -3268,32 +3306,38 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   state(run: AnyTaskRunRef): Promise<Found<TaskRunFacts> | NotRead<RecordedStateReadReason>>;
   state(run: AnyWorkflowRunRef): Promise<Found<WorkflowRunFacts> | NotRead<RecordedStateReadReason>>;
   async state(run: AnyRunRef): Promise<unknown> {
-    const isWf = isWorkflowRunRef(run);
+    try {
+      this.#requireOpenWakeUp();
 
-    const call = encodeCtxReadOtherRun({
-      target: this.#readTarget(run),
-      what: { kind: "state" },
-    });
+      const isWf = isWorkflowRunRef(run);
 
-    const dispatched = await this.#dispatchChecked(call, decodeCtxReadOtherRunAnswer, "STATE");
+      const call = encodeCtxReadOtherRun({
+        target: this.#readTarget(run),
+        what: { kind: "state" },
+      });
 
-    if (!dispatched.answered) {
-      return this.#notRead(dispatched.invalid, "ctx.state");
-    }
+      const dispatched = await this.#dispatchChecked(call, decodeCtxReadOtherRunAnswer, "STATE");
 
-    const typedAns = dispatched.answer;
+      if (!dispatched.answered) {
+        return this.#notRead(dispatched.invalid, "ctx.state");
+      }
 
-    switch (typedAns.kind) {
-      case "refused":
-        return this.#notRead(this.#readRefusal(typedAns.refusal, "STATE", isWf), "ctx.state");
-      case "workflow_state":
-        return this.#outcome("FOUND", { value: decodeWorkflowRunFacts(typedAns.state, "STATE") }, "ctx.state");
-      case "task_state":
-        return this.#outcome("FOUND", { value: decodeTaskRunFacts(typedAns.state) }, "ctx.state");
-      case "not_published":
-      case "task_published":
-      case "workflow_published":
-        throw this.#refused("ctx.state", `unexpected state read answer kind ${typedAns.kind}`);
+      const typedAns = dispatched.answer;
+
+      switch (typedAns.kind) {
+        case "refused":
+          return this.#notRead(this.#readRefusal(typedAns.refusal, "STATE", isWf), "ctx.state");
+        case "workflow_state":
+          return this.#outcome("FOUND", { value: decodeWorkflowRunFacts(typedAns.state, "STATE") }, "ctx.state");
+        case "task_state":
+          return this.#outcome("FOUND", { value: decodeTaskRunFacts(typedAns.state) }, "ctx.state");
+        case "not_published":
+        case "task_published":
+        case "workflow_published":
+          throw new PerennialDefect("ctx.state", `unexpected state read answer kind ${typedAns.kind}`);
+      }
+    } catch (thrown) {
+      return this.#endCall("ctx.state", thrown);
     }
   }
 
@@ -3343,79 +3387,91 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   }
 
   async published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<RecordedPublishedReadOutcome<V>> {
-    const isWf = isWorkflowRunRef(run);
-    // SAFETY: public branded handle was constructed by this package with its internal metadata.
-    const pub = published as PublishedValueInternal<V>;
+    try {
+      this.#requireOpenWakeUp();
 
-    const call = encodeCtxReadOtherRun({
-      target: this.#readTarget(run),
-      what: { kind: "published_value", valueName: pub.name },
-    });
+      const isWf = isWorkflowRunRef(run);
+      // SAFETY: public branded handle was constructed by this package with its internal metadata.
+      const pub = published as PublishedValueInternal<V>;
 
-    const dispatched = await this.#dispatchChecked(call, decodeCtxReadOtherRunAnswer, "PUBLISHED");
+      const call = encodeCtxReadOtherRun({
+        target: this.#readTarget(run),
+        what: { kind: "published_value", valueName: pub.name },
+      });
 
-    if (!dispatched.answered) {
-      return this.#notRead(dispatched.invalid, "ctx.published");
-    }
+      const dispatched = await this.#dispatchChecked(call, decodeCtxReadOtherRunAnswer, "PUBLISHED");
 
-    const typedAns = dispatched.answer;
-
-    switch (typedAns.kind) {
-      case "workflow_published":
-      case "task_published": {
-        const role = typedAns.kind === "workflow_published" ? typedAns.codecRole : "PUBLISHED_VALUE";
-
-        const root =
-          typedAns.kind === "workflow_published"
-            ? makeWorkflowRunIdFromUuid(typedAns.codecRoot)
-            : codecRootOfTask(typedAns.codecRoot, "ctx.published");
-
-        const what = "the published value of a run";
-
-        const unwrapped = decodedOrUnreadable(
-          plainBytesOf(typedAns.storedValue, this.#valueCodec, role, root),
-          "RECORDED_CALL",
-          role,
-          what,
-          this.ledger,
-        );
-
-        if (!unwrapped.ok) {
-          return this.#notRead(makeValueErased("PUBLISHED", "published value erased by value codec"), "ctx.published");
-        }
-
-        const value = decodedOrUnreadable(
-          decodeSchemaBytes(pub._schema, unwrapped.bytes),
-          "RECORDED_CALL",
-          schemaTypeText(pub._schema),
-          what,
-          this.ledger,
-        );
-
-        return this.#outcome("PUBLISHED", { value }, "ctx.published");
+      if (!dispatched.answered) {
+        return this.#notRead(dispatched.invalid, "ctx.published");
       }
 
-      case "not_published":
-        return this.#outcome("NOT_PUBLISHED_YET", {}, "ctx.published");
-      case "refused":
-        return this.#notRead(this.#readRefusal(typedAns.refusal, "PUBLISHED", isWf), "ctx.published");
-      case "task_state":
-      case "workflow_state":
-        throw this.#refused("ctx.published", `unexpected published read answer kind ${typedAns.kind}`);
+      const typedAns = dispatched.answer;
+
+      switch (typedAns.kind) {
+        case "workflow_published":
+        case "task_published": {
+          const role = typedAns.kind === "workflow_published" ? typedAns.codecRole : "PUBLISHED_VALUE";
+
+          const root =
+            typedAns.kind === "workflow_published"
+              ? makeWorkflowRunIdFromUuid(typedAns.codecRoot)
+              : codecRootOfTask(typedAns.codecRoot, "ctx.published");
+
+          const what = "the published value of a run";
+
+          const unwrapped = decodedOrUnreadable(
+            plainBytesOf(typedAns.storedValue, this.#valueCodec, role, root),
+            "RECORDED_CALL",
+            role,
+            what,
+            this.ledger,
+          );
+
+          if (!unwrapped.ok) {
+            return this.#notRead(makeValueErased("PUBLISHED", "published value erased by value codec"), "ctx.published");
+          }
+
+          const value = decodedOrUnreadable(
+            decodeSchemaBytes(pub._schema, unwrapped.bytes),
+            "RECORDED_CALL",
+            schemaTypeText(pub._schema),
+            what,
+            this.ledger,
+          );
+
+          return this.#outcome("PUBLISHED", { value }, "ctx.published");
+        }
+
+        case "not_published":
+          return this.#outcome("NOT_PUBLISHED_YET", {}, "ctx.published");
+        case "refused":
+          return this.#notRead(this.#readRefusal(typedAns.refusal, "PUBLISHED", isWf), "ctx.published");
+        case "task_state":
+        case "workflow_state":
+          throw new PerennialDefect("ctx.published", `unexpected published read answer kind ${typedAns.kind}`);
+      }
+    } catch (thrown) {
+      return this.#endCall("ctx.published", thrown);
     }
   }
 
   // ---- Progress writes: no outcome ----
 
   async publish<V>(published: PublishedValue<V>, value: NoInfer<V>): Promise<void> {
-    // SAFETY: public branded handle was constructed by this package with its internal metadata.
-    const pub = published as PublishedValueInternal<V>;
-    const plainValue = this.#encodedOrEnd(encodeSchemaBytes(pub._schema, value), "ctx.publish", `the value of \`${pub.name}\``);
-    const call = encodeCtxPublish({ name: pub.name, plainValue });
-    const dispatched = await this.#dispatchChecked(call, decodeCtxPublishAnswer, "PUBLISH");
+    try {
+      this.#requireOpenWakeUp();
 
-    if (!dispatched.answered) {
-      throw this.#refused("ctx.publish", `${dispatched.invalid.code}: ${dispatched.invalid.detail}`);
+      // SAFETY: public branded handle was constructed by this package with its internal metadata.
+      const pub = published as PublishedValueInternal<V>;
+      const plainValue = encodedOrDefect(encodeSchemaBytes(pub._schema, value), "ctx.publish", `the value of \`${pub.name}\``);
+      const call = encodeCtxPublish({ name: pub.name, plainValue });
+      const dispatched = await this.#dispatchChecked(call, decodeCtxPublishAnswer, "PUBLISH");
+
+      if (!dispatched.answered) {
+        throw new PerennialDefect("ctx.publish", `${dispatched.invalid.code}: ${dispatched.invalid.detail}`);
+      }
+    } catch (thrown) {
+      return this.#endCall("ctx.publish", thrown);
     }
   }
 
@@ -3423,28 +3479,34 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     received: SignalReceived<string, unknown, R> & TakesReply<R>,
     value: NoInfer<R>,
   ): Promise<void> {
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    const rec = received as unknown as SignalReceivedInternal<string, unknown, R>;
+    try {
+      this.#requireOpenWakeUp();
 
-    if (rec._replySchema === undefined) {
-      throw this.#refused("ctx.reply", "signal does not declare a reply schema");
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
+      const rec = received as unknown as SignalReceivedInternal<string, unknown, R>;
+
+      if (rec._replySchema === undefined) {
+        throw new PerennialDefect("ctx.reply", "signal does not declare a reply schema");
+      }
+
+      const plainValue = encodedOrDefect(encodeSchemaBytes(rec._replySchema, value), "ctx.reply", "the reply value");
+
+      const call = encodeCtxReply({
+        received: {
+          signalSeq: rec._signalSeq,
+          payload: rec._rawPayload,
+          matchKey: rec.matchKey ?? null,
+          sentAt: timeToMicros(rec.sentAt),
+          dedupDigest: rec._dedupDigest,
+        },
+        plainValue,
+      });
+
+      // The core answers nothing: a second reply to one signal quarantines the run, which the core records.
+      await this.#dispatch(call, decodeCtxReplyAnswer, "REPLY");
+    } catch (thrown) {
+      return this.#endCall("ctx.reply", thrown);
     }
-
-    const plainValue = this.#encodedOrEnd(encodeSchemaBytes(rec._replySchema, value), "ctx.reply", "the reply value");
-
-    const call = this.#request("ctx.reply", () => encodeCtxReply({
-      received: {
-        signalSeq: rec._signalSeq,
-        payload: rec._rawPayload,
-        matchKey: rec.matchKey ?? null,
-        sentAt: timeToMicros(rec.sentAt),
-        dedupDigest: rec._dedupDigest,
-      },
-      plainValue,
-    }));
-
-    // The core answers nothing: a second reply to one signal quarantines the run, which the core records.
-    await this.#dispatch(call, decodeCtxReplyAnswer, "REPLY");
   }
 
   // ---- Waits ----
@@ -3453,28 +3515,34 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     member: WaitMember<A>,
     options: { readonly until: Duration | Date | Instant; readonly unfinished?: Unfinished | undefined },
   ): Promise<A | TimeReached> {
-    this.#requireKnownOptions("ctx.wait", options, WAIT_MEMBER_KEYS);
+    try {
+      this.#requireOpenWakeUp();
 
-    const members = [member];
-    const ans = await this.#waitFirstAt(members, options);
+      requireKnownOptions("ctx.wait", options, WAIT_MEMBER_KEYS);
 
-    if (ans.kind === "time_reached") {
-      return makeOutcome("TIME_REACHED", { reachedAt: microsToInstant(ans.reachedAt) }, undefined, "ctx.wait");
+      const members = [member];
+      const ans = await this.#waitFirstAt(members, options);
+
+      if (ans.kind === "time_reached") {
+        return makeOutcome("TIME_REACHED", { reachedAt: microsToInstant(ans.reachedAt) }, undefined, "ctx.wait");
+      }
+
+      // SAFETY: the answer decoded with the types of `member`.
+      return this.#firstAnswer(ans, members) as A;
+    } catch (thrown) {
+      return this.#endCall("ctx.wait", thrown);
     }
-
-    // SAFETY: the answer decoded with the types of `member`.
-    return this.#firstAnswer(ans, members) as A;
   }
 
   /** The answer of the core to a wait for the first of `members`, which the core knows by their positions. */
   async #waitFirstAt(members: readonly WaitMember<unknown>[], options: WaitFirstOptions): Promise<CtxWaitFirstAns> {
     const unfinished = options.unfinished ?? DEFAULT_UNFINISHED;
 
-    const call = this.#request("ctx.wait", () => encodeCtxWaitFirst({
+    const call = encodeCtxWaitFirst({
       members: members.map(encodeWaitFirstMember),
       until: { kind: "bound", target: encodeWaitUntil(options.until) },
       others: unfinished,
-    }));
+    });
 
     const ans = await this.#dispatch(call, decodeCtxWaitFirstAnswer, "WAIT");
 
@@ -3496,69 +3564,81 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     members: M & TwoOrMoreMembers<M>,
     options: WaitFirstOptions,
   ): Promise<FirstOf<M> | TimeReached> {
-    this.#requireKnownOptions("ctx.waitFirst", options, WAIT_MEMBER_KEYS);
+    try {
+      this.#requireOpenWakeUp();
 
-    // The order of the keys is the order of the positions that the engine records.
-    const names = Object.keys(members);
-    const listed: WaitMember<unknown>[] = Object.values(members);
+      requireKnownOptions("ctx.waitFirst", options, WAIT_MEMBER_KEYS);
 
-    // The type refuses one name; a program with no type check can give it, or none.
-    const prototype: unknown = Object.getPrototypeOf(members);
+      // The order of the keys is the order of the positions that the engine records.
+      const names = Object.keys(members);
+      const listed: WaitMember<unknown>[] = Object.values(members);
 
-    // `{ __proto__: member }` sets the prototype: the member is not among the keys.
-    if (prototype !== Object.prototype && prototype !== null) {
-      throw this.#refused("ctx.waitFirst", "the members of waitFirst are not a plain object; `__proto__` is no member name");
+      // The type refuses one name; a program with no type check can give it, or none.
+      const prototype: unknown = Object.getPrototypeOf(members);
+
+      // `{ __proto__: member }` sets the prototype: the member is not among the keys.
+      if (prototype !== Object.prototype && prototype !== null) {
+        throw new PerennialDefect("ctx.waitFirst", "the members of waitFirst are not a plain object; `__proto__` is no member name");
+      }
+
+      if (names.length < NAMED_MEMBER_MINIMUM || names.length > NAMED_MEMBER_MAXIMUM) {
+        throw new PerennialDefect("ctx.waitFirst", `waitFirst takes ${NAMED_MEMBER_MINIMUM} to ${NAMED_MEMBER_MAXIMUM} named members, not ${names.length}; one member is \`wait\`, a longer list is \`waitFirstList\``);
+      }
+
+      const misnamed = names.find((name) => !isMemberName(name));
+
+      if (misnamed !== undefined) {
+        throw new PerennialDefect("ctx.waitFirst", `${JSON.stringify(misnamed)} is no member name: a name is an identifier, not _ alone and not __proto__`);
+      }
+
+      const ans = await this.#waitFirstAt(listed, options);
+
+      if (ans.kind === "time_reached") {
+        return makeOutcome("TIME_REACHED", { reachedAt: microsToInstant(ans.reachedAt) }, undefined, "ctx.waitFirst");
+      }
+
+      const name = names[ans.member];
+
+      if (name === undefined) {
+        throw new PerennialDefect("ctx.waitFirst", `member index ${ans.member} out of bounds`);
+      }
+
+      const first = makeOutcome("FIRST", { member: name, answer: this.#firstAnswer(ans, listed) }, undefined, "ctx.waitFirst");
+
+      // SAFETY: `name` is the key of the member whose answer this is, so the two go together as `FirstOf` states.
+      return first as unknown as FirstOf<M>;
+    } catch (thrown) {
+      return this.#endCall("ctx.waitFirst", thrown);
     }
-
-    if (names.length < NAMED_MEMBER_MINIMUM || names.length > NAMED_MEMBER_MAXIMUM) {
-      throw this.#refused("ctx.waitFirst", `waitFirst takes ${NAMED_MEMBER_MINIMUM} to ${NAMED_MEMBER_MAXIMUM} named members, not ${names.length}; one member is \`wait\`, a longer list is \`waitFirstList\``);
-    }
-
-    const misnamed = names.find((name) => !isMemberName(name));
-
-    if (misnamed !== undefined) {
-      throw this.#refused("ctx.waitFirst", `${JSON.stringify(misnamed)} is no member name: a name is an identifier, not _ alone and not __proto__`);
-    }
-
-    const ans = await this.#waitFirstAt(listed, options);
-
-    if (ans.kind === "time_reached") {
-      return makeOutcome("TIME_REACHED", { reachedAt: microsToInstant(ans.reachedAt) }, undefined, "ctx.waitFirst");
-    }
-
-    const name = names[ans.member];
-
-    if (name === undefined) {
-      throw this.#refused("ctx.waitFirst", `member index ${ans.member} out of bounds`);
-    }
-
-    const first = makeOutcome("FIRST", { member: name, answer: this.#firstAnswer(ans, listed) }, undefined, "ctx.waitFirst");
-
-    // SAFETY: `name` is the key of the member whose answer this is, so the two go together as `FirstOf` states.
-    return first as unknown as FirstOf<M>;
   }
 
   async waitFirstList<A>(members: readonly WaitMember<A>[], options: WaitFirstOptions): Promise<FirstOfList<A> | TimeReached> {
-    this.#requireKnownOptions("ctx.waitFirstList", options, WAIT_MEMBER_KEYS);
+    try {
+      this.#requireOpenWakeUp();
 
-    if (members.length === 0) {
-      throw this.#refused("ctx.waitFirstList", "waitFirstList takes 1 to 10,000 members, and the list is empty");
+      requireKnownOptions("ctx.waitFirstList", options, WAIT_MEMBER_KEYS);
+
+      if (members.length === 0) {
+        throw new PerennialDefect("ctx.waitFirstList", "waitFirstList takes 1 to 10,000 members, and the list is empty");
+      }
+
+      const ans = await this.#waitFirstAt(members, options);
+
+      if (ans.kind === "time_reached") {
+        return makeOutcome("TIME_REACHED", { reachedAt: microsToInstant(ans.reachedAt) }, undefined, "ctx.waitFirstList");
+      }
+
+      if (members[ans.member] === undefined) {
+        throw new PerennialDefect("ctx.waitFirstList", `member index ${ans.member} out of bounds`);
+      }
+
+      // SAFETY: the answer decoded with the types of the member at `ans.member`, one of the `WaitMember<A>` of the list.
+      const answer = this.#firstAnswer(ans, members) as A;
+
+      return makeOutcome("FIRST_OF_LIST", { index: ans.member, answer }, undefined, "ctx.waitFirstList");
+    } catch (thrown) {
+      return this.#endCall("ctx.waitFirstList", thrown);
     }
-
-    const ans = await this.#waitFirstAt(members, options);
-
-    if (ans.kind === "time_reached") {
-      return makeOutcome("TIME_REACHED", { reachedAt: microsToInstant(ans.reachedAt) }, undefined, "ctx.waitFirstList");
-    }
-
-    if (members[ans.member] === undefined) {
-      throw this.#refused("ctx.waitFirstList", `member index ${ans.member} out of bounds`);
-    }
-
-    // SAFETY: the answer decoded with the types of the member at `ans.member`, one of the `WaitMember<A>` of the list.
-    const answer = this.#firstAnswer(ans, members) as A;
-
-    return makeOutcome("FIRST_OF_LIST", { index: ans.member, answer }, undefined, "ctx.waitFirstList");
   }
 
   /** The answer of the member that came first. */
@@ -3612,14 +3692,14 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   ): Promise<unknown> {
     const early = options?.onSignal ?? [];
 
-    const call = this.#request("ctx.waitAll", () => encodeCtxWaitAll({
+    const call = encodeCtxWaitAll({
       members: members.map(encodeWaitAllMember),
       early: early.map(encodeWaitAllEarly),
       until:
         options?.until !== undefined
           ? { kind: "bound", target: encodeWaitUntil(options.until) }
           : { kind: "no_time_bound" },
-    }));
+    });
 
     const ans: CtxWaitAllAns = await this.#dispatch(call, decodeCtxWaitAllAnswer, "WAIT");
 
@@ -3632,7 +3712,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         const arr = early[ans.member] as unknown as SignalArrivalInternal | undefined;
 
         if (arr === undefined) {
-          throw this.#refused("ctx.waitAll", `early signal index ${ans.member} out of bounds`);
+          throw new PerennialDefect("ctx.waitAll", `early signal index ${ans.member} out of bounds`);
         }
 
         return decodeSignalReceived(arr, ans.signal, this.ledger);
@@ -3653,7 +3733,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
           const member = members[i];
 
           if (item === undefined || member === undefined) {
-            throw this.#refused("ctx.waitAll", `waitAll member count mismatch at index ${i}`);
+            throw new PerennialDefect("ctx.waitAll", `waitAll member count mismatch at index ${i}`);
           }
 
           if (item.kind === "step") {
@@ -3702,10 +3782,16 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       readonly onSignal?: readonly WaitMember<unknown, "SignalArrival">[] | undefined;
     },
   ): Promise<never> {
-    this.#requireKnownOptions("ctx.waitAll", options, WAIT_ALL_KEYS);
+    try {
+      this.#requireOpenWakeUp();
 
-    // SAFETY: the overloads above give the answer type that the wait decoder builds.
-    return (await this.#runWaitAll(members, options)) as never;
+      requireKnownOptions("ctx.waitAll", options, WAIT_ALL_KEYS);
+
+      // SAFETY: the overloads above give the answer type that the wait decoder builds.
+      return (await this.#runWaitAll(members, options)) as never;
+    } catch (thrown) {
+      return this.#endCall("ctx.waitAll", thrown);
+    }
   }
 
   waitAllList<A>(pending: readonly Pending<A>[]): Promise<readonly A[]>;
@@ -3720,107 +3806,131 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       readonly onSignal?: readonly WaitMember<unknown, "SignalArrival">[] | undefined;
     },
   ): Promise<never> {
-    this.#requireKnownOptions("ctx.waitAllList", options, WAIT_ALL_KEYS);
+    try {
+      this.#requireOpenWakeUp();
 
-    // SAFETY: the overloads above give the answer type that the wait decoder builds.
-    return (await this.#runWaitAll(members, options)) as never;
+      requireKnownOptions("ctx.waitAllList", options, WAIT_ALL_KEYS);
+
+      // SAFETY: the overloads above give the answer type that the wait decoder builds.
+      return (await this.#runWaitAll(members, options)) as never;
+    } catch (thrown) {
+      return this.#endCall("ctx.waitAllList", thrown);
+    }
   }
 
   async stopSteps(pending: readonly Pending<unknown>[]): Promise<void> {
-    const handles = pending.map((p) => {
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      const internal = p as unknown as PendingInternal<unknown>;
+    try {
+      this.#requireOpenWakeUp();
 
-      return {
-        stepSeq: internal._stepSeq,
-        kind: internal._handleKind,
-        taskRunId: internal._taskRunId,
-        childWorkflowRunId: internal._childWorkflowRunId,
-      };
-    });
+      const handles = pending.map((p) => {
+        // SAFETY: runtime check and wire contract guarantee this narrowed type.
+        const internal = p as unknown as PendingInternal<unknown>;
 
-    const call = this.#request("ctx.stopSteps", () => encodeCtxStopSteps({ handles }));
-    await this.#dispatch(call, decodeCtxStopStepsAnswer, "CANCEL_RUN");
+        return {
+          stepSeq: internal._stepSeq,
+          kind: internal._handleKind,
+          taskRunId: internal._taskRunId,
+          childWorkflowRunId: internal._childWorkflowRunId,
+        };
+      });
 
-    for (const stopped of pending) {
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      this.#forgetRefusedStart(stopped as unknown as PendingInternal<unknown>);
+      const call = encodeCtxStopSteps({ handles });
+      await this.#dispatch(call, decodeCtxStopStepsAnswer, "CANCEL_RUN");
+
+      for (const stopped of pending) {
+        // SAFETY: runtime check and wire contract guarantee this narrowed type.
+        this.#forgetRefusedStart(stopped as unknown as PendingInternal<unknown>);
+      }
+    } catch (thrown) {
+      return this.#endCall("ctx.stopSteps", thrown);
     }
   }
 
   async sleep(until: Duration | Date | Instant): Promise<void> {
-    const call = this.#request("ctx.sleep", () => encodeCtxSleep({ target: encodeWaitUntil(until) }));
-    await this.#dispatch(call, decodeCtxSleepAnswer, "WAIT");
+    try {
+      this.#requireOpenWakeUp();
+
+      const call = encodeCtxSleep({ target: encodeWaitUntil(until) });
+      await this.#dispatch(call, decodeCtxSleepAnswer, "WAIT");
+    } catch (thrown) {
+      return this.#endCall("ctx.sleep", thrown);
+    }
   }
 
   // ---- Records, ids, time ----
 
   async record<V>(value: Schema<V>, compute: () => V): Promise<Ok<V> | Err<InvalidCall<RecordedValueInvalid>>> {
-    const beginCall = encodeCtxRecordBegin({});
-    const begin = await this.#dispatchChecked(beginCall, decodeCtxRecordBeginAnswer, "START");
-
-    if (!begin.answered) {
-      return this.#recordRefused(begin.invalid);
-    }
-
-    const typedBegin = begin.answer;
-
-    if (typedBegin.kind === "recorded") {
-      return this.#recordedValue(value, typedBegin.outcome);
-    }
-
-    let computedVal: V;
-
     try {
-      computedVal = compute();
-    } catch (err) {
-      const thrown = readThrown(err);
+      this.#requireOpenWakeUp();
+
+      const beginCall = encodeCtxRecordBegin({});
+      const begin = await this.#dispatchChecked(beginCall, decodeCtxRecordBeginAnswer, "START");
+
+      if (!begin.answered) {
+        return this.#recordRefused(begin.invalid);
+      }
+
+      const typedBegin = begin.answer;
+
+      if (typedBegin.kind === "recorded") {
+        return this.#recordedValue(value, typedBegin.outcome);
+      }
+
+      let computedVal: V;
+
+      try {
+        computedVal = compute();
+      } catch (err) {
+        const thrown = readThrown(err);
+
+        const finishCall = encodeCtxRecordFinish({
+          slot: typedBegin.slot,
+          computed: { kind: "raised", errorType: thrown.kind === "ERROR" ? thrown.name : typeof err, message: thrown.message },
+        });
+
+        void (await this.#dispatchChecked(finishCall, decodeCtxRecordFinishAnswer, "START"));
+        throw err;
+      }
+
+      const encodedEncodedBytes = encodeSchemaBytes(value, computedVal);
+
+      // Such a value is not sent: the core records the failure that it records for any value over the bound of a recorded
+      // value, and the slot of the record is closed.
+      if (!encodedEncodedBytes.ok && encodedEncodedBytes.error.kind === "VALUE_TOO_LARGE") {
+        const finishCall = encodeCtxRecordFinish({ slot: typedBegin.slot, computed: { kind: "above_stored_maximum" } });
+        const finished = await this.#dispatchChecked(finishCall, decodeCtxRecordFinishAnswer, "START");
+
+        return finished.answered ? this.#recordedValue(value, finished.answer) : this.#recordRefused(finished.invalid);
+      }
+
+      if (!encodedEncodedBytes.ok) {
+        const finishCall = encodeCtxRecordFinish({
+          slot: typedBegin.slot,
+          computed: { kind: "raised", errorType: "EncodeFailure", message: encodedEncodedBytes.error.message },
+        });
+
+        void (await this.#dispatchChecked(finishCall, decodeCtxRecordFinishAnswer, "START"));
+
+        throw new PerennialDefect("ctx.record", `the computed value cannot be encoded: ${encodedEncodedBytes.error.message}`);
+      }
+
+      const encodedBytes = encodedEncodedBytes.value;
 
       const finishCall = encodeCtxRecordFinish({
         slot: typedBegin.slot,
-        computed: { kind: "raised", errorType: thrown.kind === "ERROR" ? thrown.name : typeof err, message: thrown.message },
+        computed: { kind: "value", value: encodedBytes },
       });
 
-      void (await this.#dispatchChecked(finishCall, decodeCtxRecordFinishAnswer, "START"));
-      throw err;
-    }
-
-    const encodedEncodedBytes = encodeSchemaBytes(value, computedVal);
-
-    // Such a value is not sent: the core records the failure that it records for any value over the bound of a recorded
-    // value, and the slot of the record is closed.
-    if (!encodedEncodedBytes.ok && encodedEncodedBytes.error.kind === "VALUE_TOO_LARGE") {
-      const finishCall = encodeCtxRecordFinish({ slot: typedBegin.slot, computed: { kind: "above_stored_maximum" } });
       const finished = await this.#dispatchChecked(finishCall, decodeCtxRecordFinishAnswer, "START");
 
-      return finished.answered ? this.#recordedValue(value, finished.answer) : this.#recordRefused(finished.invalid);
+      if (!finished.answered) {
+        return this.#recordRefused(finished.invalid);
+      }
+
+      return this.#recordedValue(value, finished.answer);
+    } catch (thrown) {
+      return this.#endCall("ctx.record", thrown);
     }
-
-    if (!encodedEncodedBytes.ok) {
-      const finishCall = encodeCtxRecordFinish({
-        slot: typedBegin.slot,
-        computed: { kind: "raised", errorType: "EncodeFailure", message: encodedEncodedBytes.error.message },
-      });
-
-      void (await this.#dispatchChecked(finishCall, decodeCtxRecordFinishAnswer, "START"));
-
-      throw this.#refused("ctx.record", `the computed value cannot be encoded: ${encodedEncodedBytes.error.message}`);
-    }
-
-    const encodedBytes = encodedEncodedBytes.value;
-
-    const finishCall = encodeCtxRecordFinish({
-      slot: typedBegin.slot,
-      computed: { kind: "value", value: encodedBytes },
-    });
-
-    const finished = await this.#dispatchChecked(finishCall, decodeCtxRecordFinishAnswer, "START");
-
-    if (!finished.answered) {
-      return this.#recordRefused(finished.invalid);
-    }
-
-    return this.#recordedValue(value, finished.answer);
   }
 
   /** The value of a finished record slot, or the refusal that the slot recorded. */
@@ -3844,7 +3954,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       return this.#recordRefused(makeInvalidCall("VALUE_TOO_LARGE", "START", out.errorMessage ?? "recorded value too large", "compute"));
     }
 
-    throw this.#refused("ctx.record", `recorded step ended unexpectedly: ${out.kind}`);
+    throw new PerennialDefect("ctx.record", `recorded step ended unexpectedly: ${out.kind}`);
   }
 
   #recordRefused(reason: InvalidCall): Err<InvalidCall<RecordedValueInvalid>> {
@@ -3853,77 +3963,103 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   }
 
   async now(): Promise<InstantType> {
-    const call = encodeCtxNow({});
-    const micros = await this.#dispatch(call, decodeCtxNowAnswer, "DATABASE_TIME");
+    try {
+      this.#requireOpenWakeUp();
 
-    // The core records the time of the database in whole microseconds; the `Instant` keeps them (a `Date` would drop
-    // the microseconds).
-    return Instant.fromEpochMicroseconds(BigInt(micros));
+      const call = encodeCtxNow({});
+      const micros = await this.#dispatch(call, decodeCtxNowAnswer, "DATABASE_TIME");
+
+      // The core records the time of the database in whole microseconds; the `Instant` keeps them (a `Date` would drop
+      // the microseconds).
+      return Instant.fromEpochMicroseconds(BigInt(micros));
+    } catch (thrown) {
+      return this.#endCall("ctx.now", thrown);
+    }
   }
 
   async newId(): Promise<string> {
-    const call = encodeCtxNewId({});
+    try {
+      this.#requireOpenWakeUp();
 
-    return this.#dispatch(call, decodeCtxNewIdAnswer, "START");
+      const call = encodeCtxNewId({});
+
+      return await this.#dispatch(call, decodeCtxNewIdAnswer, "START");
+    } catch (thrown) {
+      return this.#endCall("ctx.newId", thrown);
+    }
   }
 
   async patchApplies(patch: Patch): Promise<boolean> {
-    const call = encodeCtxPatchApplies({ patchId: patch.name });
+    try {
+      this.#requireOpenWakeUp();
 
-    return this.#dispatch(call, decodeCtxPatchAppliesAnswer, "START");
+      const call = encodeCtxPatchApplies({ patchId: patch.name });
+
+      return await this.#dispatch(call, decodeCtxPatchAppliesAnswer, "START");
+    } catch (thrown) {
+      return this.#endCall("ctx.patchApplies", thrown);
+    }
   }
 
   segmentStepsLeft(): number {
-    this.#requireOpenWakeUp();
+    try {
+      this.#requireOpenWakeUp();
 
-    const reply = unwrapSync("CoreDurableContext.segmentStepsLeft", () => this.#native.segmentStepsLeft());
+      const reply = unwrapSync("CoreDurableContext.segmentStepsLeft", () => this.#native.segmentStepsLeft());
 
-    if (!reply.answered) {
-      void handleUnanswered(reply.meta, "START", false);
+      if (!reply.answered) {
+        void handleUnanswered(reply.meta, "START", false);
+      }
+
+      return decodeCtxSegmentStepsLeftAnswer(reply.meta, reply.values);
+    } catch (thrown) {
+      return this.#endCall("ctx.segmentStepsLeft", thrown);
     }
-
-    return decodeCtxSegmentStepsLeftAnswer(reply.meta, reply.values);
   }
 
   newSegment<I>(
     workflow: DurableFunctionDefinition<I, unknown, unknown>,
     input: NoInfer<I>,
   ): Ok<NewSegment> | Err<NewSegmentWithOpenSteps> | Err<InvalidCall<RecordedValueInvalid>> {
-    // SAFETY: public branded handle was constructed by this package with its internal metadata.
-    const def = workflow as DurableFunctionDefinitionInternal<I, unknown, unknown>;
+    try {
+      this.#requireOpenWakeUp();
 
-    this.#requireOpenWakeUp();
+      // SAFETY: public branded handle was constructed by this package with its internal metadata.
+      const def = workflow as DurableFunctionDefinitionInternal<I, unknown, unknown>;
 
-    if (def.name !== this.#workflowName) {
-      throw this.#refused(
-        "ctx.newSegment",
-        `newSegment names the workflow \`${def.name}\`; a segment continues the workflow \`${this.#workflowName}\` only`,
+      if (def.name !== this.#workflowName) {
+        throw new PerennialDefect(
+          "ctx.newSegment",
+          `newSegment names the workflow \`${def.name}\`; a segment continues the workflow \`${this.#workflowName}\` only`,
+        );
+      }
+
+      const carry = carriedOrDefect(encodeSegmentInput(def._signature.input, input), "ctx.newSegment", "the carried input");
+      const call = encodeCtxNewSegment({ carry, targetWorkflow: def.name, targetVersion: def.version });
+
+      const reply = unwrapSync("CoreDurableContext.newSegment", () =>
+        this.#native.newSegment(call.meta, call.values),
       );
+
+      if (!reply.answered) {
+        const refusal = handleUnanswered(reply.meta, "START", false, true);
+
+        return refusal.kind === "NEW_SEGMENT_WITH_OPEN_STEPS"
+          ? makeErr(refusal, this.ledger, "ctx.newSegment")
+          : // SAFETY: with `allowNewSegmentRefusal` the one other refusal is an input over the limit (`VALUE_TOO_LARGE`).
+            makeErr(refusal as InvalidCall<RecordedValueInvalid>, this.ledger, "ctx.newSegment");
+      }
+
+      const ans = decodeCtxNewSegmentAnswer(reply.meta, reply.values);
+
+      if (ans.kind !== "new_segment") {
+        throw new PerennialDefect("ctx.newSegment", `the core answered with \`${ans.kind}\`, which the call does not take`);
+      }
+
+      return makeOk(makeNewSegment(ans.carry, ans.targetVersion ?? def.version));
+    } catch (thrown) {
+      return this.#endCall("ctx.newSegment", thrown);
     }
-
-    const carry = this.#carriedOrEnd(encodeSegmentInput(def._signature.input, input), "ctx.newSegment", "the carried input");
-    const call = encodeCtxNewSegment({ carry, targetWorkflow: def.name, targetVersion: def.version });
-
-    const reply = unwrapSync("CoreDurableContext.newSegment", () =>
-      this.#native.newSegment(call.meta, call.values),
-    );
-
-    if (!reply.answered) {
-      const refusal = handleUnanswered(reply.meta, "START", false, true);
-
-      return refusal.kind === "NEW_SEGMENT_WITH_OPEN_STEPS"
-        ? makeErr(refusal, this.ledger, "ctx.newSegment")
-        : // SAFETY: with `allowNewSegmentRefusal` the one other refusal is an input over the limit (`VALUE_TOO_LARGE`).
-          makeErr(refusal as InvalidCall<RecordedValueInvalid>, this.ledger, "ctx.newSegment");
-    }
-
-    const ans = decodeCtxNewSegmentAnswer(reply.meta, reply.values);
-
-    if (ans.kind !== "new_segment") {
-      throw this.#refused("ctx.newSegment", `the core answered with \`${ans.kind}\`, which the call does not take`);
-    }
-
-    return makeOk(makeNewSegment(ans.carry, ans.targetVersion ?? def.version));
   }
 
   origin(): Origin {
@@ -3983,7 +4119,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       case "already_in_target_state":
         return this.#outcome("ALREADY_IN_TARGET_STATE", {}, subject);
       case "version_move_recorded":
-        throw this.#refused(subject, "core contract broken: a command that moves no version answered a version move");
+        throw new PerennialDefect(subject, "core contract broken: a command that moves no version answered a version move");
     }
   }
 
@@ -4045,323 +4181,365 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     run: AnyRunRef,
     options: CommandOptions & { readonly scope?: CancelScope | undefined; readonly runningSteps?: RunningSteps | undefined },
   ): Promise<unknown> {
-    if (isWorkflowRunRef(run)) {
-      if (options.runningSteps === undefined) {
-        throw this.#refused("ctx.cancel", "the cancel of a workflow run must name its runningSteps");
+    try {
+      this.#requireOpenWakeUp();
+
+      if (isWorkflowRunRef(run)) {
+        if (options.runningSteps === undefined) {
+          throw new PerennialDefect("ctx.cancel", "the cancel of a workflow run must name its runningSteps");
+        }
+
+        const unknownOfRun = this.#refusedOption(options, CANCEL_WORKFLOW_KEYS, "CANCEL_RUN", "ctx.cancel");
+
+        if (unknownOfRun !== undefined) {
+          return unknownOfRun;
+        }
+
+        return await this.#commandWorkflow(
+          run,
+          { kind: "cancel", runningSteps: mapRunningStepsToWire(options.runningSteps) },
+          options.reason,
+          "CANCEL_RUN",
+        );
       }
 
-      const unknownOfRun = this.#refusedOption(options, CANCEL_WORKFLOW_KEYS, "CANCEL_RUN", "ctx.cancel");
-
-      if (unknownOfRun !== undefined) {
-        return unknownOfRun;
+      if (options.scope === undefined) {
+        throw new PerennialDefect("ctx.cancel", "the cancel of a task run must name its scope");
       }
 
-      return this.#commandWorkflow(
-        run,
-        { kind: "cancel", runningSteps: mapRunningStepsToWire(options.runningSteps) },
-        options.reason,
-        "CANCEL_RUN",
-      );
-    }
+      const unknown = this.#refusedOption(options, CANCEL_TASK_KEYS, "CANCEL_RUN", "ctx.cancel");
 
-    if (options.scope === undefined) {
-      throw this.#refused("ctx.cancel", "the cancel of a task run must name its scope");
-    }
+      if (unknown !== undefined) {
+        return unknown;
+      }
 
-    const unknown = this.#refusedOption(options, CANCEL_TASK_KEYS, "CANCEL_RUN", "ctx.cancel");
+      const refused = this.#refusedArgument(options, "CANCEL_RUN", "ctx.cancel");
 
-    if (unknown !== undefined) {
-      return unknown;
-    }
+      if (refused !== undefined) {
+        return refused;
+      }
 
-    const refused = this.#refusedArgument(options, "CANCEL_RUN", "ctx.cancel");
+      const call = encodeCtxCancelTaskRun({
+        target: {
+          taskRunId: taskRunIdToUuid(run.id),
+          retention: PLACE_NOT_KNOWN,
+        },
+        expected: refDefinitionOf(knownTaskName(run)),
+        scope: options.scope,
+        reason: options.reason,
+      });
 
-    if (refused !== undefined) {
-      return refused;
-    }
+      const dispatched = await this.#dispatchChecked(call, decodeCtxCancelTaskRunAnswer, "CANCEL_RUN");
 
-    const call = encodeCtxCancelTaskRun({
-      target: {
-        taskRunId: taskRunIdToUuid(run.id),
-        retention: PLACE_NOT_KNOWN,
-      },
-      expected: refDefinitionOf(knownTaskName(run)),
-      scope: options.scope,
-      reason: options.reason,
-    });
+      if (!dispatched.answered) {
+        return this.#notApplied(dispatched.invalid, "ctx.cancel");
+      }
 
-    const dispatched = await this.#dispatchChecked(call, decodeCtxCancelTaskRunAnswer, "CANCEL_RUN");
+      const typedAns = dispatched.answer;
+      const subject = makeSubject("CANCEL_RUN");
 
-    if (!dispatched.answered) {
-      return this.#notApplied(dispatched.invalid, "ctx.cancel");
-    }
-
-    const typedAns = dispatched.answer;
-    const subject = makeSubject("CANCEL_RUN");
-
-    switch (typedAns.kind) {
-      case "applied":
-        return this.#outcome("APPLIED", { appliedAt: microsToInstant(typedAns.appliedAt) }, "ctx.cancel");
-      case "already_cancelling":
-        return this.#outcome("ALREADY_IN_TARGET_STATE", {}, "ctx.cancel");
-      case "already_ended":
-        return this.#notApplied(
-          {
-            kind: "RUN_ALREADY_ENDED",
-            code: "RUN_ALREADY_ENDED",
-            retry: "NEVER",
-            subject,
-            detail: "task run already ended",
-            end: typedAns.outcome,
-            endedAt: microsToInstant(typedAns.endedAt),
-          } satisfies RunAlreadyEnded,
-          "ctx.cancel",
-        );
-      case "refused_task_running":
-        return this.#notApplied(
-          {
-            kind: "CANCEL_REFUSED_TASK_RUNNING",
-            code: "CANCEL_REFUSED_TASK_RUNNING",
-            retry: "AFTER_TARGET_STATE_CHANGE",
-            subject,
-            detail: "task is running",
-          } satisfies CancelRefusedTaskRunning,
-          "ctx.cancel",
-        );
-      case "task_run_is_step_of_workflow_run":
-        return this.#notApplied(
-          {
-            kind: "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN",
-            code: "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN",
-            retry: "AFTER_CALL_CHANGE",
-            subject,
-            detail: "task run is a step of a workflow run",
-            workflowRun: makeWorkflowRunIdFromUuid(typedAns.workflowRunId),
-          } satisfies TaskRunIsStepOfWorkflowRun,
-          "ctx.cancel",
-        );
-      case "run_of_another_definition":
-        return this.#notApplied(
-          makeRunOfAnotherDefinition("CANCEL_RUN", "RUN_OF_ANOTHER_DEFINITION", false, typedAns.found),
-          "ctx.cancel",
-        );
-      case "absent":
-        return this.#notApplied(makeAbsentRefusal(typedAns.reason, "CANCEL_RUN"), "ctx.cancel");
+      switch (typedAns.kind) {
+        case "applied":
+          return this.#outcome("APPLIED", { appliedAt: microsToInstant(typedAns.appliedAt) }, "ctx.cancel");
+        case "already_cancelling":
+          return this.#outcome("ALREADY_IN_TARGET_STATE", {}, "ctx.cancel");
+        case "already_ended":
+          return this.#notApplied(
+            {
+              kind: "RUN_ALREADY_ENDED",
+              code: "RUN_ALREADY_ENDED",
+              retry: "NEVER",
+              subject,
+              detail: "task run already ended",
+              end: typedAns.outcome,
+              endedAt: microsToInstant(typedAns.endedAt),
+            } satisfies RunAlreadyEnded,
+            "ctx.cancel",
+          );
+        case "refused_task_running":
+          return this.#notApplied(
+            {
+              kind: "CANCEL_REFUSED_TASK_RUNNING",
+              code: "CANCEL_REFUSED_TASK_RUNNING",
+              retry: "AFTER_TARGET_STATE_CHANGE",
+              subject,
+              detail: "task is running",
+            } satisfies CancelRefusedTaskRunning,
+            "ctx.cancel",
+          );
+        case "task_run_is_step_of_workflow_run":
+          return this.#notApplied(
+            {
+              kind: "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN",
+              code: "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN",
+              retry: "AFTER_CALL_CHANGE",
+              subject,
+              detail: "task run is a step of a workflow run",
+              workflowRun: makeWorkflowRunIdFromUuid(typedAns.workflowRunId),
+            } satisfies TaskRunIsStepOfWorkflowRun,
+            "ctx.cancel",
+          );
+        case "run_of_another_definition":
+          return this.#notApplied(
+            makeRunOfAnotherDefinition("CANCEL_RUN", "RUN_OF_ANOTHER_DEFINITION", false, typedAns.found),
+            "ctx.cancel",
+          );
+        case "absent":
+          return this.#notApplied(makeAbsentRefusal(typedAns.reason, "CANCEL_RUN"), "ctx.cancel");
+      }
+    } catch (thrown) {
+      return this.#endCall("ctx.cancel", thrown);
     }
   }
 
-  pause(run: AnyWorkflowRunRef, options: CommandOptions): ReturnType<RunCommands<"RECORDED">["pause"]> {
-    const unknown = this.#refusedOption(options, COMMAND_KEYS, "PAUSE_WORKFLOW_RUN", "ctx.pause");
+  async pause(run: AnyWorkflowRunRef, options: CommandOptions): ReturnType<RunCommands<"RECORDED">["pause"]> {
+    try {
+      this.#requireOpenWakeUp();
 
-    if (unknown !== undefined) {
-      // SAFETY: the refused outcome is one of the outcomes of the declared call.
-      return Promise.resolve(unknown) as ReturnType<RunCommands<"RECORDED">["pause"]>;
+      const unknown = this.#refusedOption(options, COMMAND_KEYS, "PAUSE_WORKFLOW_RUN", "ctx.pause");
+
+      if (unknown !== undefined) {
+        // SAFETY: the refused outcome is one of the outcomes of the declared call.
+        return unknown as Awaited<ReturnType<RunCommands<"RECORDED">["pause"]>>;
+      }
+
+      // SAFETY: `#commandWorkflow` gives the outcomes of the declared call.
+      return (await this.#commandWorkflow(run, { kind: "pause" }, options.reason, "PAUSE_WORKFLOW_RUN")) as Awaited<ReturnType<RunCommands<"RECORDED">["pause"]>>;
+    } catch (thrown) {
+      return this.#endCall("ctx.pause", thrown);
     }
-
-    // SAFETY: `#commandWorkflow` gives the outcomes of the declared call.
-    return this.#commandWorkflow(run, { kind: "pause" }, options.reason, "PAUSE_WORKFLOW_RUN") as ReturnType<RunCommands<"RECORDED">["pause"]>;
   }
 
-  resume(run: AnyWorkflowRunRef, options: CommandOptions): ReturnType<RunCommands<"RECORDED">["resume"]> {
-    const unknown = this.#refusedOption(options, COMMAND_KEYS, "RESUME_WORKFLOW_RUN", "ctx.resume");
+  async resume(run: AnyWorkflowRunRef, options: CommandOptions): ReturnType<RunCommands<"RECORDED">["resume"]> {
+    try {
+      this.#requireOpenWakeUp();
 
-    if (unknown !== undefined) {
-      // SAFETY: the refused outcome is one of the outcomes of the declared call.
-      return Promise.resolve(unknown) as ReturnType<RunCommands<"RECORDED">["resume"]>;
+      const unknown = this.#refusedOption(options, COMMAND_KEYS, "RESUME_WORKFLOW_RUN", "ctx.resume");
+
+      if (unknown !== undefined) {
+        // SAFETY: the refused outcome is one of the outcomes of the declared call.
+        return unknown as Awaited<ReturnType<RunCommands<"RECORDED">["resume"]>>;
+      }
+
+      // SAFETY: `#commandWorkflow` gives the outcomes of the declared call.
+      return (await this.#commandWorkflow(run, { kind: "resume" }, options.reason, "RESUME_WORKFLOW_RUN")) as Awaited<ReturnType<RunCommands<"RECORDED">["resume"]>>;
+    } catch (thrown) {
+      return this.#endCall("ctx.resume", thrown);
     }
-
-    // SAFETY: `#commandWorkflow` gives the outcomes of the declared call.
-    return this.#commandWorkflow(run, { kind: "resume" }, options.reason, "RESUME_WORKFLOW_RUN") as ReturnType<RunCommands<"RECORDED">["resume"]>;
   }
 
   async unblock(
     run: AnyWorkflowRunRef,
     options: CommandOptions & { readonly quarantine: QuarantineId },
   ): ReturnType<RunCommands<"RECORDED">["unblock"]> {
-    const unknown = this.#refusedOption(options, UNBLOCK_KEYS, "UNBLOCK_WORKFLOW_RUN", "ctx.unblock");
+    try {
+      this.#requireOpenWakeUp();
 
-    if (unknown !== undefined) {
-      // SAFETY: the refused outcome is one of the outcomes of the declared call.
-      return unknown as Awaited<ReturnType<RunCommands<"RECORDED">["unblock"]>>;
-    }
+      const unknown = this.#refusedOption(options, UNBLOCK_KEYS, "UNBLOCK_WORKFLOW_RUN", "ctx.unblock");
 
-    const parsed = unwrapSync("parseQuarantineId", () => getAddon().parseQuarantineId(options.quarantine.toText()));
+      if (unknown !== undefined) {
+        // SAFETY: the refused outcome is one of the outcomes of the declared call.
+        return unknown as Awaited<ReturnType<RunCommands<"RECORDED">["unblock"]>>;
+      }
 
-    if (!parsed.ok || parsed.eventSeq === null || parsed.eventSeq === undefined) {
-      const refused = makeInvalidCall(
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        requiredRefFact(parsed.code ?? undefined, "the parse answer of a quarantine id", "code") as InvalidCallCode,
+      const parsed = unwrapSync("parseQuarantineId", () => getAddon().parseQuarantineId(options.quarantine.toText()));
+
+      if (!parsed.ok || parsed.eventSeq === null || parsed.eventSeq === undefined) {
+        const refused = makeInvalidCall(
+          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
+          requiredRefFact(parsed.code ?? undefined, "the parse answer of a quarantine id", "code") as InvalidCallCode,
+          "UNBLOCK_WORKFLOW_RUN",
+          requiredRefFact(parsed.detail ?? undefined, "the parse answer of a quarantine id", "detail"),
+          "quarantine",
+        );
+
+        // SAFETY: the boundary refusal is one of the reasons of the declared call.
+        return this.#notApplied(refused, "ctx.unblock") as Awaited<ReturnType<RunCommands<"RECORDED">["unblock"]>>;
+      }
+
+      // SAFETY: `#commandWorkflow` gives the outcomes of the declared call.
+      return (await this.#commandWorkflow(
+        run,
+        { kind: "unblock", quarantine: parsed.eventSeq },
+        options.reason,
         "UNBLOCK_WORKFLOW_RUN",
-        requiredRefFact(parsed.detail ?? undefined, "the parse answer of a quarantine id", "detail"),
-        "quarantine",
-      );
-
-      // SAFETY: the boundary refusal is one of the reasons of the declared call.
-      return this.#notApplied(refused, "ctx.unblock") as Awaited<ReturnType<RunCommands<"RECORDED">["unblock"]>>;
+      )) as Awaited<ReturnType<RunCommands<"RECORDED">["unblock"]>>;
+    } catch (thrown) {
+      return this.#endCall("ctx.unblock", thrown);
     }
-
-    // SAFETY: `#commandWorkflow` gives the outcomes of the declared call.
-    return (await this.#commandWorkflow(
-      run,
-      { kind: "unblock", quarantine: parsed.eventSeq },
-      options.reason,
-      "UNBLOCK_WORKFLOW_RUN",
-    )) as Awaited<ReturnType<RunCommands<"RECORDED">["unblock"]>>;
   }
 
-  fail(
+  async fail(
     run: AnyWorkflowRunRef,
     options: CommandOptions & { readonly runningSteps: RunningSteps },
   ): ReturnType<RunCommands<"RECORDED">["fail"]> {
-    const unknown = this.#refusedOption(options, FAIL_KEYS, "FAIL_WORKFLOW_RUN", "ctx.fail");
+    try {
+      this.#requireOpenWakeUp();
 
-    if (unknown !== undefined) {
-      // SAFETY: the refused outcome is one of the outcomes of the declared call.
-      return Promise.resolve(unknown) as ReturnType<RunCommands<"RECORDED">["fail"]>;
+      const unknown = this.#refusedOption(options, FAIL_KEYS, "FAIL_WORKFLOW_RUN", "ctx.fail");
+
+      if (unknown !== undefined) {
+        // SAFETY: the refused outcome is one of the outcomes of the declared call.
+        return unknown as Awaited<ReturnType<RunCommands<"RECORDED">["fail"]>>;
+      }
+
+      // SAFETY: `#commandWorkflow` gives the outcomes of the declared call.
+      return (await this.#commandWorkflow(
+        run,
+        { kind: "fail", runningSteps: mapRunningStepsToWire(options.runningSteps) },
+        options.reason,
+        "FAIL_WORKFLOW_RUN",
+      )) as Awaited<ReturnType<RunCommands<"RECORDED">["fail"]>>;
+    } catch (thrown) {
+      return this.#endCall("ctx.fail", thrown);
     }
-
-    // SAFETY: `#commandWorkflow` gives the outcomes of the declared call.
-    return this.#commandWorkflow(
-      run,
-      { kind: "fail", runningSteps: mapRunningStepsToWire(options.runningSteps) },
-      options.reason,
-      "FAIL_WORKFLOW_RUN",
-    ) as ReturnType<RunCommands<"RECORDED">["fail"]>;
   }
 
   async requestEnd(
     run: AnyDurableRunRef,
     options: CommandOptions & { readonly window: Duration },
   ): ReturnType<RunCommands<"RECORDED">["requestEnd"]> {
-    const unknown = this.#refusedOption(options, REQUEST_END_KEYS, "REQUEST_WORKFLOW_END", "ctx.requestEnd");
+    try {
+      this.#requireOpenWakeUp();
 
-    if (unknown !== undefined) {
-      // SAFETY: the refused outcome is one of the outcomes of the declared call.
-      return unknown as Awaited<ReturnType<RunCommands<"RECORDED">["requestEnd"]>>;
-    }
+      const unknown = this.#refusedOption(options, REQUEST_END_KEYS, "REQUEST_WORKFLOW_END", "ctx.requestEnd");
 
-    const window = wholeMicrosOrRefusal(options.window, "window");
-
-    if (window instanceof DurationNotWholeMicroseconds) {
-      // SAFETY: the refused outcome is one of the outcomes of the declared call.
-      return this.#notApplied(
-        makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "REQUEST_WORKFLOW_END", window.message, window.field),
-        "ctx.requestEnd",
-      ) as Awaited<ReturnType<RunCommands<"RECORDED">["requestEnd"]>>;
-    }
-
-    const refused = this.#refusedArgument(options, "REQUEST_WORKFLOW_END", "ctx.requestEnd");
-
-    if (refused !== undefined) {
-      // SAFETY: the refused outcome is one of the outcomes of the declared call.
-      return refused as Awaited<ReturnType<RunCommands<"RECORDED">["requestEnd"]>>;
-    }
-
-    const call = encodeCtxRequestEnd({
-      target: {
-        workflowRunId: workflowRunIdToUuid(run.id),
-        retention: PLACE_NOT_KNOWN,
-      },
-      expected: expectedWorkflowOf(run),
-      window,
-      reason: options.reason,
-    });
-
-    const dispatched = await this.#dispatchChecked(call, decodeCtxRequestEndAnswer, "REQUEST_WORKFLOW_END");
-    const subject = "ctx.requestEnd";
-
-    // SAFETY: each outcome below is one of the outcomes of the declared call.
-    const notApplied = (reason: Reason): Awaited<ReturnType<RunCommands<"RECORDED">["requestEnd"]>> =>
-      this.#notApplied(reason, subject) as Awaited<ReturnType<RunCommands<"RECORDED">["requestEnd"]>>;
-
-    if (!dispatched.answered) {
-      return notApplied(dispatched.invalid);
-    }
-
-    const typedAns = dispatched.answer;
-    const reasonSubject = makeSubject("REQUEST_WORKFLOW_END");
-
-    switch (typedAns.kind) {
-      case "answered": {
-        const windowEndsAt = microsToInstant(typedAns.answer.windowEndsAt);
-
-        switch (typedAns.answer.kind) {
-          case "recorded":
-          case "already_applied": // the row that this same command wrote before
-            return this.#outcome("END_REQUEST_RECORDED", { windowEndsAt }, subject);
-          case "already_requested":
-            return this.#outcome("EARLIER_END_REQUEST_KEPT", { windowEndsAt }, subject);
-        }
+      if (unknown !== undefined) {
+        // SAFETY: the refused outcome is one of the outcomes of the declared call.
+        return unknown as Awaited<ReturnType<RunCommands<"RECORDED">["requestEnd"]>>;
       }
 
-      case "absent":
-        return notApplied(makeAbsentRefusal(typedAns.reason, "REQUEST_WORKFLOW_END"));
-      case "refused": {
-        const ref = typedAns.refusal;
+      const window = wholeMicrosOrRefusal(options.window, "window");
 
-        switch (ref.kind) {
-          case "run_of_another_definition":
-            return notApplied(
-              makeRunOfAnotherDefinition("REQUEST_WORKFLOW_END", "RUN_OF_ANOTHER_DEFINITION", true, ref.found),
-            );
-          case "not_allowed_in_state":
-            return notApplied({
-              kind: "COMMAND_NOT_ALLOWED_IN_STATE",
-              code: "COMMAND_NOT_ALLOWED_IN_STATE",
-              retry: "AFTER_TARGET_STATE_CHANGE",
-              subject: reasonSubject,
-              detail: `not allowed in ${ref.state}`,
-              state: mapWfWireStateCode(ref.state, subject),
-            } satisfies CommandNotAllowedInState);
-          case "run_already_ended":
-            return notApplied({
-              kind: "RUN_ALREADY_ENDED",
-              code: "RUN_ALREADY_ENDED",
-              retry: "NEVER",
-              subject: reasonSubject,
-              detail: "workflow run already ended",
-              end: mapWfWireStateToEndKind(ref.state, subject),
-              endedAt: microsToInstant(ref.endedAt),
-            } satisfies RunAlreadyEnded);
-          case "command_on_own_run":
-            return notApplied({
-              kind: "COMMAND_ON_OWN_RUN",
-              code: "COMMAND_ON_OWN_RUN",
-              retry: "AFTER_CALL_CHANGE",
-              subject: reasonSubject,
-              detail: "command on own run",
-            } satisfies CommandOnOwnRun);
-          case "request_record_lost_to_retention":
-            return notApplied({
-              kind: "RUN_DROPPED_BY_RETENTION",
-              code: "RUN_DROPPED_BY_RETENTION",
-              retry: "NEVER",
-              subject: reasonSubject,
-              detail: "request record lost to retention",
-            } satisfies RunDroppedByRetention);
+      if (window instanceof DurationNotWholeMicroseconds) {
+        // SAFETY: the refused outcome is one of the outcomes of the declared call.
+        return this.#notApplied(
+          makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "REQUEST_WORKFLOW_END", window.message, window.field),
+          "ctx.requestEnd",
+        ) as Awaited<ReturnType<RunCommands<"RECORDED">["requestEnd"]>>;
+      }
+
+      const refused = this.#refusedArgument(options, "REQUEST_WORKFLOW_END", "ctx.requestEnd");
+
+      if (refused !== undefined) {
+        // SAFETY: the refused outcome is one of the outcomes of the declared call.
+        return refused as Awaited<ReturnType<RunCommands<"RECORDED">["requestEnd"]>>;
+      }
+
+      const call = encodeCtxRequestEnd({
+        target: {
+          workflowRunId: workflowRunIdToUuid(run.id),
+          retention: PLACE_NOT_KNOWN,
+        },
+        expected: expectedWorkflowOf(run),
+        window,
+        reason: options.reason,
+      });
+
+      const dispatched = await this.#dispatchChecked(call, decodeCtxRequestEndAnswer, "REQUEST_WORKFLOW_END");
+      const subject = "ctx.requestEnd";
+
+      // SAFETY: each outcome below is one of the outcomes of the declared call.
+      const notApplied = (reason: Reason): Awaited<ReturnType<RunCommands<"RECORDED">["requestEnd"]>> =>
+        this.#notApplied(reason, subject) as Awaited<ReturnType<RunCommands<"RECORDED">["requestEnd"]>>;
+
+      if (!dispatched.answered) {
+        return notApplied(dispatched.invalid);
+      }
+
+      const typedAns = dispatched.answer;
+      const reasonSubject = makeSubject("REQUEST_WORKFLOW_END");
+
+      switch (typedAns.kind) {
+        case "answered": {
+          const windowEndsAt = microsToInstant(typedAns.answer.windowEndsAt);
+
+          switch (typedAns.answer.kind) {
+            case "recorded":
+            case "already_applied": // the row that this same command wrote before
+              return this.#outcome("END_REQUEST_RECORDED", { windowEndsAt }, subject);
+            case "already_requested":
+              return this.#outcome("EARLIER_END_REQUEST_KEPT", { windowEndsAt }, subject);
+          }
+        }
+
+        case "absent":
+          return notApplied(makeAbsentRefusal(typedAns.reason, "REQUEST_WORKFLOW_END"));
+        case "refused": {
+          const ref = typedAns.refusal;
+
+          switch (ref.kind) {
+            case "run_of_another_definition":
+              return notApplied(
+                makeRunOfAnotherDefinition("REQUEST_WORKFLOW_END", "RUN_OF_ANOTHER_DEFINITION", true, ref.found),
+              );
+            case "not_allowed_in_state":
+              return notApplied({
+                kind: "COMMAND_NOT_ALLOWED_IN_STATE",
+                code: "COMMAND_NOT_ALLOWED_IN_STATE",
+                retry: "AFTER_TARGET_STATE_CHANGE",
+                subject: reasonSubject,
+                detail: `not allowed in ${ref.state}`,
+                state: mapWfWireStateCode(ref.state, subject),
+              } satisfies CommandNotAllowedInState);
+            case "run_already_ended":
+              return notApplied({
+                kind: "RUN_ALREADY_ENDED",
+                code: "RUN_ALREADY_ENDED",
+                retry: "NEVER",
+                subject: reasonSubject,
+                detail: "workflow run already ended",
+                end: mapWfWireStateToEndKind(ref.state, subject),
+                endedAt: microsToInstant(ref.endedAt),
+              } satisfies RunAlreadyEnded);
+            case "command_on_own_run":
+              return notApplied({
+                kind: "COMMAND_ON_OWN_RUN",
+                code: "COMMAND_ON_OWN_RUN",
+                retry: "AFTER_CALL_CHANGE",
+                subject: reasonSubject,
+                detail: "command on own run",
+              } satisfies CommandOnOwnRun);
+            case "request_record_lost_to_retention":
+              return notApplied({
+                kind: "RUN_DROPPED_BY_RETENTION",
+                code: "RUN_DROPPED_BY_RETENTION",
+                retry: "NEVER",
+                subject: reasonSubject,
+                detail: "request record lost to retention",
+              } satisfies RunDroppedByRetention);
+          }
         }
       }
+    } catch (thrown) {
+      return this.#endCall("ctx.requestEnd", thrown);
     }
   }
 
-  moveToVersion(
+  async moveToVersion(
     run: AnyDurableRunRef,
     options: CommandOptions & { readonly version: number },
   ): ReturnType<RunCommands<"RECORDED">["moveToVersion"]> {
-    const unknown = this.#refusedOption(options, MOVE_VERSION_KEYS, "MOVE_WORKFLOW_TO_VERSION", "ctx.moveToVersion");
+    try {
+      this.#requireOpenWakeUp();
 
-    if (unknown !== undefined) {
-      // SAFETY: the refused outcome is one of the outcomes of the declared call.
-      return Promise.resolve(unknown) as ReturnType<RunCommands<"RECORDED">["moveToVersion"]>;
+      const unknown = this.#refusedOption(options, MOVE_VERSION_KEYS, "MOVE_WORKFLOW_TO_VERSION", "ctx.moveToVersion");
+
+      if (unknown !== undefined) {
+        // SAFETY: the refused outcome is one of the outcomes of the declared call.
+        return unknown as Awaited<ReturnType<RunCommands<"RECORDED">["moveToVersion"]>>;
+      }
+
+      // SAFETY: `#commandWorkflow` gives the outcomes of the declared call.
+      return (await this.#commandWorkflow(
+        run,
+        { kind: "move_to_version", version: options.version },
+        options.reason,
+        "MOVE_WORKFLOW_TO_VERSION",
+      )) as Awaited<ReturnType<RunCommands<"RECORDED">["moveToVersion"]>>;
+    } catch (thrown) {
+      return this.#endCall("ctx.moveToVersion", thrown);
     }
-
-    // SAFETY: `#commandWorkflow` gives the outcomes of the declared call.
-    return this.#commandWorkflow(
-      run,
-      { kind: "move_to_version", version: options.version },
-      options.reason,
-      "MOVE_WORKFLOW_TO_VERSION",
-    ) as ReturnType<RunCommands<"RECORDED">["moveToVersion"]>;
   }
 }
 

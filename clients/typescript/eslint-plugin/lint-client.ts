@@ -287,14 +287,9 @@ const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
   },
   {
     file: "engine/context.ts",
-    function: "#limitKeyOrEnd",
-    reason: "throws again what the read of the run limit key threw, after it kept a defect as the end of the wake-up",
-  },
-  {
-    file: "engine/context.ts",
-    function: "#request",
+    function: "#endCall",
     reason:
-      "throws the kept `UnreadableRecordSignal` or defect again, when a part of the request has already ended the wake-up.",
+      "throws a `PerennialSuspendSignal`, an `UnreadableRecordSignal` or the end that an earlier call kept as they are, and otherwise the defect of the refused call after it kept that defect as the end of the wake-up.",
   },
   {
     file: "engine/context.ts",
