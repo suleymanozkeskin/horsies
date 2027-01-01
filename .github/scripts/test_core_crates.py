@@ -230,8 +230,9 @@ def faults_of(command: str, crates: tuple[CoreCrate, ...]) -> list[str]:
     named = [words[index + 1] for index, word in enumerate(words) if word == '-p']
     chosen = [crate for crate in crates if crate.package in named]
     other = [package for package in named if package.startswith('perennial-core') and package not in {crate.package for crate in crates}]
-    # The tests of a crate of macros have no place in the list.
-    faults = [f'{package} is not in {core_crates.CRATE_LIST}' for package in other if package != 'perennial-core-derive']
+    # The tests of these crates have no place in the list: a crate of macros, and the scans of core/tests/.
+    unlisted = {'perennial-core-derive', 'perennial-core-source-scans', 'perennial-core-store-scans'}
+    faults = [f'{package} is not in {core_crates.CRATE_LIST}' for package in other if package not in unlisted]
     features = [name for index, word in enumerate(words) if word == '--features' for name in words[index + 1].split(',')]
     known = {name for crate in chosen for name in manifest_of(crate.folder).get('features', {})}
     known |= {f'{crate.package}/{name}' for crate in chosen for name in manifest_of(crate.folder).get('features', {})}

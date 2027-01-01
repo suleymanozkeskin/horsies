@@ -36,7 +36,7 @@ const MAX_TREE_DEPTH: usize = 64;
 
 /// The file of the `web` module `name` (`mod.rs` or `<module>.rs`).
 fn web_file(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    crate::core_crates::core_folder()
         .join("src")
         .join("web")
         .join(name)
