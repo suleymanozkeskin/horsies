@@ -17,6 +17,8 @@
 #   in_a_landing       with `why`: a rule by hand, where the two above are too wide: only these nodes start it in a landing. A target
 #                      with no such rule keeps the whole reach, so a missing rule costs time and no test. The release run uses no rule.
 #   not_in_a_landing   with `why`: a rule by hand that only takes these nodes away.
+#   files_in_a_landing with `why`, for a target that needs a few files of a large node: in a landing only these files start it. The
+#                      patterns are those of a part. The release run starts it for every file of its nodes. Not for a generator.
 #   inner_changes_of   with `why`, for a generator: a Rust file in which nothing changed that another crate can see starts it only in
 #                      these nodes. The release run starts it for every change.
 #   check              the check of .github/scripts/landing_plan.py that it belongs to.
@@ -242,6 +244,14 @@ server = true
 [targets."the contract of the schema: the notice channels, the functions and the stored forms"]
 reads = ["schema", "contract", "perennial-contract-check", "perennial-contract-check:tests"]
 command = ["cargo", "test", "--offline", "-p", "perennial-contract-check", "--lib"]
+# A crate of an app can turn on the feature arbitrary_precision of serde_json for its whole build. serde_json then keeps the text of a
+# number, and gives another answer for some of them.
+[targets."the codec and the config of the core with and without arbitrary_precision"]
+runs = ["perennial-core-model:tests"]
+reads = ["scripts"]
+files_in_a_landing = ["core/model/src/core/codec/", "core/model/src/core/config/", "scripts/codec_tests_in_both_forms.sh"]
+why = "It runs the tests of these two modules only, and the rest of the crate seldom changes how they read a number."
+command = ["scripts/codec_tests_in_both_forms.sh"]
 
 # --- The generators that compile something, or take seconds --------------------------------------------------------------------------------------
 # Every other part of scripts/write_generated_files.sh ends in seconds and always runs (scripts/generated_files.toml).

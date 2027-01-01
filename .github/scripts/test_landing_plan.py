@@ -501,6 +501,10 @@ def test_the_plan_names_each_filter_that_the_source_does_not_decide(tmp_path: Pa
     ('path', 'words'),
     [
         ('core/model/src/events/feed_codes.rs', ['metric labels', 'scans of the source of the core', 'installed schema', 'statement layer']),
+        (
+            'core/model/src/core/codec/borrowed_json.rs',
+            ['metric labels', 'scans of the source of the core', 'installed schema', 'statement layer', 'with and without arbitrary_precision'],
+        ),
         ('core/telemetry/src/telemetry/catalog_snapshot.txt', ['metric labels', 'alerts', 'installed schema']),
         ('deploy/prometheus/perennial-alerts.yaml', ['alerts']),
         ('clients/python/perennial/core/docs_fetcher.py', ['may raise', 'types of the Python client']),

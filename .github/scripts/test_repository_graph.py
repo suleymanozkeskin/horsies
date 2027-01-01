@@ -41,6 +41,8 @@ def test_a_file_with_no_owner_starts_every_target() -> None:
         ({'targets': {'a test': {'reads': ['a part that is gone']}}}, 'a part that is gone'),
         ({'targets': {'a test': {}}}, 'a test'),
         ({'targets': {'a test': {'reads': ['texts'], 'in_a_landing': ['texts']}}}, 'a rule by hand without why'),
+        ({'targets': {'a test': {'reads': ['texts'], 'files_in_a_landing': ['README.md']}}}, 'a rule by hand without why'),
+        ({'targets': {'a test': {'reads': ['texts'], 'files_in_a_landing': ['README.md'], 'why': 'a cause', 'generator': True}}}, 'a generator with files_in_a_landing .*a test'),
         ({'packages': {'a-package-that-is-gone': {'uses': ['build']}}}, 'a-package-that-is-gone'),
     ],
 )
@@ -63,6 +65,31 @@ def test_a_rule_by_hand_counts_in_a_landing_and_not_in_the_release_run() -> None
         if 'in_a_landing' in facts:
             outer = GRAPH.nodes_of(target, repository_graph.Run.RELEASE)
             assert GRAPH.nodes_of(target, repository_graph.Run.LANDING) <= outer | {'rust-scripts', 'perennial-engine:tests', 'perennial-core-derive'}, target
+
+
+CODEC_IN_BOTH_FORMS = 'the codec and the config of the core with and without arbitrary_precision'
+
+
+@pytest.mark.parametrize(
+    ('path', 'in_a_landing'),
+    [
+        ('core/model/src/core/codec/borrowed_json.rs', True),
+        ('core/model/src/core/codec/strict/tests.rs', True),
+        ('core/model/src/core/config/schedule.rs', True),
+        ('scripts/codec_tests_in_both_forms.sh', True),
+        ('core/model/src/events/feed_codes.rs', False),
+        ('scripts/repository_graph.py', False),
+    ],
+)
+def test_a_change_of_the_codec_or_the_config_runs_their_tests_in_both_forms(path: str, in_a_landing: bool) -> None:
+    assert (CODEC_IN_BOTH_FORMS in GRAPH.select([path]).targets) is in_a_landing
+    assert CODEC_IN_BOTH_FORMS in GRAPH.select([path], repository_graph.Run.RELEASE).targets
+
+
+def test_a_landing_and_the_full_run_take_the_same_tests_with_arbitrary_precision() -> None:
+    (command,) = GRAPH.targets[CODEC_IN_BOTH_FORMS]['command']
+    for file in (command, '.github/workflows/tests-full.yml'):
+        assert '-- core::codec core::config' in (ROOT / file).read_text(encoding='utf-8'), file
 
 
 @pytest.mark.parametrize(
@@ -202,6 +229,34 @@ def test_a_removed_folder_with_a_rule_leaves_a_stale_rule_that_is_named(trees: T
     assert 'the pages' in chosen_between(trees, BASE, after).targets
     faults = repository_graph.read_graph(trees.folder).faults(trees.git('ls-files').splitlines())
     assert faults == ['[parts.pages] pages/: no file matches it any more. Take it away']
+
+
+ONE_PAGE = '[targets."one page"]\nreads = ["pages"]\nfiles_in_a_landing = ["pages/one.md"]\nwhy = "It reads one page."\n'
+
+
+def test_only_the_named_files_start_a_target_in_a_landing_and_all_of_its_nodes_in_the_release_run(trees: Trees) -> None:
+    before = {**BASE, 'pages/two.md': 'two', 'scripts/repository_graph.toml': RULES + ONE_PAGE}
+    first, other, both = trees.commit(before), trees.commit({**before, 'pages/two.md': 'x'}), trees.commit({**before, 'pages/one.md': 'x'})
+    assert set(repository_graph.select_change(trees.folder, first, other).targets) == {'the pages'}
+    assert set(repository_graph.select_change(trees.folder, first, both).targets) == {'the pages', 'one page'}
+    assert set(repository_graph.select_change(trees.folder, first, other, repository_graph.Run.RELEASE).targets) == {'the pages', 'one page'}
+
+
+def test_a_file_whose_only_target_names_other_files_starts_everything_and_is_named(trees: Trees) -> None:
+    rules = RULES.replace('[targets."the pages"]\nreads = ["pages"]\n', '') + ONE_PAGE
+    before = {**BASE, 'pages/two.md': 'two', 'scripts/repository_graph.toml': rules}
+    chosen = chosen_between(trees, before, {**before, 'pages/two.md': 'x'})
+    assert set(chosen.start_everything) == {'pages/two.md'}
+    assert 'one page' in chosen.targets
+    faults = repository_graph.read_graph(trees.folder).faults(trees.git('ls-files').splitlines())
+    assert faults == ['pages/two.md: pages reaches no target. Name it in a target of repository_graph.toml']
+
+
+@pytest.mark.parametrize('pattern', ['pages/gone.md', 'lower/src/'])
+def test_a_named_file_that_is_gone_or_in_no_node_of_the_target_is_named(trees: Trees, pattern: str) -> None:
+    trees.commit({**BASE, 'scripts/repository_graph.toml': RULES + ONE_PAGE.replace('["pages/one.md"]', f'["pages/one.md", "{pattern}"]')})
+    faults = repository_graph.read_graph(trees.folder).faults(trees.git('ls-files').splitlines())
+    assert faults == [f'[targets."one page"] {pattern}: no file of its nodes matches it any more. Take it away']
 
 
 def test_an_added_crate_needs_no_rule(trees: Trees) -> None:

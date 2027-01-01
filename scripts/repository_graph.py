@@ -43,6 +43,8 @@ READ_FROM_A_TREE: Final[Mapping[str, re.Pattern[str]]] = {
     ':(glob)**/*.rs': re.compile(r'.*\.rs'), ':(glob)**/Cargo.toml': re.compile(r'(?:.*/)?Cargo\.toml'), 'Cargo.lock': re.compile(r'Cargo\.lock'),
     'rust-toolchain.toml': re.compile(r'rust-toolchain\.toml'), '.cargo': re.compile(r'\.cargo/.*'), 'scripts/repository_graph.toml': re.compile(r'scripts/repository_graph\.toml'),
 }
+# The rules by hand of a target. Each says in `why` what it leaves to the release run.
+RULES_BY_HAND: Final[tuple[str, ...]] = ('in_a_landing', 'not_in_a_landing', 'files_in_a_landing', 'inner_changes_of')
 MODULE: Final[re.Pattern[str]] = re.compile(r'(?:\bpub(?:\([^)]*\))?\s+)?\bmod\s+(?P<name>\w+)\s*;')
 # The attributes that end where a module begins. The search starts at the module and goes back, so a file costs one pass.
 ATTRIBUTES_BEFORE: Final[re.Pattern[str]] = re.compile(r'(?:#\[[^\]]*\]\s*)+\Z')
@@ -145,9 +147,14 @@ class Graph:
         named += [name for package in self.declared_uses.values() for names in package.values() for name in names]
         unknown = {name for name in named if name not in self.nodes and name not in (CORE, WORKSPACE)} | (self.declared_uses.keys() - self.packages.keys())
         empty = [name for name, target in self.targets.items() if not target.get('runs') and not target.get('reads')]
-        unexplained = [name for name, target in self.targets.items() if any(key in target for key in ('in_a_landing', 'not_in_a_landing', 'inner_changes_of')) != ('why' in target)]
-        if unknown or empty or unexplained:
-            raise GraphRefused(f'{DECLARED.name}: unknown names {sorted(unknown)}; targets that nothing reaches {empty}; a rule by hand without why {unexplained}')
+        unexplained = [name for name, target in self.targets.items() if any(key in target for key in RULES_BY_HAND) != ('why' in target)]
+        # scripts/generated_files_map.py starts a generator by its nodes alone, so it would not see the rule.
+        unseen = [name for name, target in self.targets.items() if target.get('generator') and 'files_in_a_landing' in target]
+        if unknown or empty or unexplained or unseen:
+            raise GraphRefused(
+                f'{DECLARED.name}: unknown names {sorted(unknown)}; targets that nothing reaches {empty}; a rule by hand without why {unexplained}; '
+                f'a generator with files_in_a_landing {unseen}'
+            )
 
     @cached_property
     def places(self) -> list[tuple[str, str]]:
@@ -219,6 +226,13 @@ class Graph:
         whole = self.with_all_uses(self.spelled_out(facts.get('runs', []))) | self.spelled_out(facts.get('reads', []))
         return whole - self.spelled_out(facts.get('not_in_a_landing', [])) if run is Run.LANDING else whole
 
+    def starts(self, target: str, path: str, owner: str, run: Run) -> bool:
+        """Whether a change of `path` starts `target`, when its `owner` is one of the nodes that do. Only files_in_a_landing says no."""
+        files = self.targets[target].get('files_in_a_landing')
+        if files is None or run is Run.RELEASE or 'starts_everything' in self.parts.get(owner, {}):
+            return True
+        return any(covers(pattern, path) for pattern in files)
+
     def targets_of_nodes(self, run: Run) -> dict[str, frozenset[str]]:
         found: dict[str, set[str]] = {}
         for target in self.targets:
@@ -236,7 +250,7 @@ class Graph:
         everything: list[str] = []
         for path in changed:
             owner = self.owner_of(path)
-            targets = reached.get(owner, frozenset()) if owner is not None else frozenset()
+            targets = [] if owner is None else [target for target in reached.get(owner, ()) if self.starts(target, path, owner, run)]
             if not targets and not (owner in self.parts and 'reaches_no_target' in self.parts[owner]):
                 everything.append(path)
             for target in targets:
@@ -256,12 +270,17 @@ class Graph:
             owner = self.owner_of(path)
             if owner is None:
                 found.append(f'{path}: no rule owns it. Add its folder to a part of {DECLARED.name}')
-            elif owner not in reached and 'reaches_no_target' not in self.parts.get(owner, {}):
+            elif 'reaches_no_target' not in self.parts.get(owner, {}) and not any(self.starts(target, path, owner, Run.LANDING) for target in reached.get(owner, ())):
                 found.append(f'{path}: {owner} reaches no target. Name it in a target of {DECLARED.name}')
         for name, part in self.parts.items():
             for pattern in part['files']:
                 if not any(covers(pattern, path) for path in files):
                     found.append(f'[parts.{name}] {pattern}: no file matches it any more. Take it away')
+        for name, target in self.targets.items():
+            nodes = self.nodes_of(name, Run.LANDING) if 'files_in_a_landing' in target else frozenset[str]()
+            for pattern in target.get('files_in_a_landing', []):
+                if not any(covers(pattern, path) and self.owner_of(path) in nodes for path in files):
+                    found.append(f'[targets."{name}"] {pattern}: no file of its nodes matches it any more. Take it away')
         declared = {name for name, target in self.targets.items() if target.get('generator')}
         found += [f'{name}: a generator with no target. Add [targets."{name}"] with generator = true' for name in generators if name not in declared]
         return found
