@@ -40,7 +40,7 @@ describe("checkChildMode argv classification", () => {
   it("returns WORKER when --perennial-child flag is absent", () => {
     const res = checkChildMode(["node", "app.ts", "--port", "8080"]);
 
-    assert.deepEqual(res, { mode: "WORKER" });
+    assert.deepEqual(res, { mode: "WORKER", badArgumentsExitCode: BAD_ARGUMENTS_EXIT_CODE });
   });
 
   it("returns CHILD with socketFd and workerPid for valid --perennial-child argv", () => {

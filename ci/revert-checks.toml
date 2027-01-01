@@ -4779,3 +4779,12 @@ replace = "    is_link = False"
 command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && .venv/bin/pytest -q -p no:cacheprovider tests/unit/test_cli_skills_docs_version.py' '''
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-rust-child-with-refused-arguments-ends-with-the-core-code"
+file = "clients/rust/perennial/src/child.rs"
+find = 'std::process::exit(ChildHostExit::BadArguments.exit_code())'
+replace = 'std::process::exit(CHILD_HOST_NOT_RUN_EXIT_CODE)'
+command = 'cargo test -p perennial-engine --test child_boot_failure_live -- a_child_whose_arguments_are_refused_ends_with_the_code_of_the_core_for_them'
+expect = "fail"
+timeout_minutes = 45

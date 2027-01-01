@@ -623,6 +623,8 @@ export interface NativeChildMode {
   readonly socketFd?: number | null;
   readonly workerPid?: number | null;
   readonly error?: string | null;
+  /** The exit code of a child that cannot use its arguments. */
+  readonly badArgumentsExitCode: number;
 }
 
 /** What became of the report of a child that cannot serve (`reportBootFailure`). */

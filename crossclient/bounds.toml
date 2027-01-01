@@ -1861,13 +1861,6 @@ reason = "The process exit code of a worker that a defect ended (`EX_SOFTWARE` o
 [[structural]]
 language = "typescript"
 file = "clients/typescript/perennial/src/tools/bin.ts"
-scopes = ["CHILD_BAD_ARGUMENTS_EXIT_STATUS"]
-values = [73]
-reason = "The process exit code of a child that got arguments it cannot use (`BAD_ARGUMENTS_EXIT_CODE` of the child protocol)."
-
-[[structural]]
-language = "typescript"
-file = "clients/typescript/perennial/src/tools/bin.ts"
 scopes = ["<module>"]
 values = [2]
 reason = "The command stands at position 2 of `process.argv`, after the runtime and the file."
