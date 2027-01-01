@@ -252,8 +252,8 @@ struct AsyncBodyOf<D> {
 }
 
 impl<D: Task> AsyncTaskFn for AsyncBodyOf<D> {
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-        let input = value_of_json::<D::Input>(args);
+    fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        let input = value_of_json::<D::Input>(&args);
         let specs = Arc::clone(&self.specs);
         Box::pin(async move {
             let input = match input {
@@ -282,8 +282,8 @@ struct BlockingBodyOf<D> {
 }
 
 impl<D: BlockingTask> BlockingTaskFn for BlockingBodyOf<D> {
-    fn execute(&self, args: &[u8]) -> RawTaskResult {
-        let input = match value_of_json::<D::Input>(args) {
+    fn execute(&self, args: Vec<u8>) -> RawTaskResult {
+        let input = match value_of_json::<D::Input>(&args) {
             Ok(input) => input,
             Err(cause) => return unreadable_input(&cause),
         };

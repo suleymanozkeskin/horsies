@@ -256,7 +256,7 @@ struct ReturnsText {
 impl AsyncTaskFn for ReturnsText {
     fn execute(
         &self,
-        _args: &[u8],
+        _args: Vec<u8>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async { RawTaskResult::Ok(ResultBlocks::from_vec(self.text.clone())) })
     }

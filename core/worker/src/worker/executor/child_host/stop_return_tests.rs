@@ -64,7 +64,7 @@ impl Started {
 struct ReturnsStopRequestedAtAStop(Started);
 
 impl AsyncTaskFn for ReturnsStopRequestedAtAStop {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             self.0.mark();
             for _ in 0..STOP_POLLS {
@@ -84,7 +84,7 @@ impl AsyncTaskFn for ReturnsStopRequestedAtAStop {
 struct BlockingReturnsStopRequestedAtAStop(Started);
 
 impl BlockingTaskFn for BlockingReturnsStopRequestedAtAStop {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+    fn execute(&self, _args: Vec<u8>) -> RawTaskResult {
         self.0.mark();
         for _ in 0..STOP_POLLS {
             match run_cancel_state() {
@@ -102,7 +102,7 @@ impl BlockingTaskFn for BlockingReturnsStopRequestedAtAStop {
 struct ReturnsStopRequestedAtOnce;
 
 impl AsyncTaskFn for ReturnsStopRequestedAtOnce {
-    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+    fn execute(&self, _args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move { RawTaskResult::StopRequested })
     }
 }

@@ -390,7 +390,7 @@ pub(super) fn checked_stop_return(
 /// of the child.
 pub(super) fn run_blocking_body(
     task: &Arc<dyn perennial_core_model::core::task::fn_trait::BlockingTaskFn>,
-    input: &[u8],
+    input: Vec<u8>,
     task_name: &str,
     module: TaskModule,
     span: &tracing::Span,
@@ -419,8 +419,8 @@ pub(super) fn run_blocking_body(
 /// the body future is there. A body that begins later, on an event loop, opens a wait
 /// of its own at its first poll.
 ///
-/// Drops `input` immediately after `task.execute(&input)` builds the body
-/// future so the plain input buffer is not retained across `.await` points.
+/// The body owns `input`: it moves into `task.execute`, with no copy, and the
+/// runner keeps no second buffer of it across `.await` points.
 pub(super) fn async_body_in(
     task: Arc<dyn perennial_core_model::core::task::fn_trait::AsyncTaskFn>,
     input: Vec<u8>,
@@ -430,8 +430,7 @@ pub(super) fn async_body_in(
 ) -> CatchPanic<Instrumented<impl Future<Output = RawTaskResult> + Send>> {
     CatchPanic::new(
         with_async_attempt(calls, async move {
-            let fut = task.execute(&input);
-            drop(input);
+            let fut = task.execute(input);
             drop(not_begun);
             fut.await
         })
@@ -479,7 +478,10 @@ mod async_body_in_tests {
     }
 
     impl AsyncTaskFn for PendingTask {
-        fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        fn execute(
+            &self,
+            args: Vec<u8>,
+        ) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
             self.seen_len.store(args.len(), Ordering::SeqCst);
             Box::pin(std::future::pending())
         }
@@ -494,7 +496,7 @@ mod async_body_in_tests {
     impl AsyncTaskFn for HeldTask {
         fn execute(
             &self,
-            _args: &[u8],
+            _args: Vec<u8>,
         ) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
             std::thread::sleep(self.held);
             Box::pin(std::future::pending())
