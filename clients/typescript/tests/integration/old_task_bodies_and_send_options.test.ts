@@ -46,6 +46,7 @@ const WrongOutput = defineTask({ name: "old_wrong_output", ...TASK_OPTIONS });
 const ReturnsAStop = defineTask({ name: "old_returns_a_stop", ...TASK_OPTIONS });
 const DeclaredFailure = defineTask({ name: "old_declared_failure", ...TASK_OPTIONS });
 const UndeclaredFailure = defineTask({ name: "old_undeclared_failure", ...TASK_OPTIONS });
+const ObjectOutput = defineTask({ name: "old_object_output", ...TASK_OPTIONS, output: h.object({ number: h.int() }) });
 
 const Attempts = defineTask({
   name: "old_attempts",
@@ -114,6 +115,7 @@ const BODIES = [
   implement(ReturnsAStop, async () => stopOfNoRequest()),
   implement(DeclaredFailure, async (_attempt, input) => err(Again({ n: input }))),
   implement(UndeclaredFailure, async () => err({ kind: "NOT_DECLARED" }) as never),
+  implement(ObjectOutput, async (_attempt, input) => ok({ number: input })),
   implement(Attempts, async (attempt) => {
     SEEN_ATTEMPTS.push(`${attempt.number}|${attempt.fencingToken}|${String(attempt.runId)}`);
 
@@ -224,6 +226,24 @@ describe("the end of a task body", () => {
       };
 
       assert.deepEqual([registered, standIn], [failed, failed]);
+    });
+  });
+
+  // Before, the stand-in ended UNHANDLED_EXCEPTION: the bridge did not read the raised encode of a stand-in.
+  test("a stand-in whose returned value throws in its encode ends RESULT_ENCODE_RAISED, as a registered body does", async () => {
+    await withRuntime("oldbody8", async (runtime) => {
+      runtime.withBody(ObjectOutput, async () =>
+        ok({
+          get number(): number {
+            throw new Error("a getter of the app");
+          },
+        }),
+      );
+
+      const end = reasonOf(await endOf(runtime, ObjectOutput, 1));
+
+      assert.equal(end.code, "RESULT_ENCODE_RAISED");
+      assert.match(end.detail, /the encode of the returned value threw Error: a getter of the app/u);
     });
   });
 

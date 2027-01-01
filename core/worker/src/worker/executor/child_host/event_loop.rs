@@ -6,8 +6,9 @@
 //! of that loop calls [`HostLoop::turned`] every [`HOST_LOOP_TURN_TICK`],
 //! and the host marks the run, or the wake-up, whose code the loop runs now
 //! ([`HostLoop::hold`], [`HostLoop::hold_wake_up`], [`HostLoop::release`]).
-//! The core knows no host language: a host loop is a loop with turns and a
-//! holder mark.
+//! A host whose own code can write memory of this process writes the mark
+//! with no call ([`HostLoop::holder_cell`]). The core knows no host language:
+//! a host loop is a loop with turns and a holder mark.
 //!
 //! The watch thread of the child reads the loop at each pass. When the loop
 //! has not turned for `LOOP_BLOCK_LIMIT`, the child sends one `loop_blocked`
@@ -15,7 +16,8 @@
 //! frame for the loop. The culprit is the held run or wake-up only when every
 //! sample of the block saw it: a sample counts once the loop has not turned
 //! for [`CULPRIT_SAMPLE_AFTER`], and the read at the report is a sample too.
-//! Samples that saw two holders, or none, give an unknown culprit.
+//! Samples that saw two holders, or none, or a mark that changed during the
+//! read, give an unknown culprit.
 //!
 //! The encode of a returned value counts toward the block: it runs code of
 //! the program (a getter, the serializer of a model), and it holds the loop
@@ -68,6 +70,7 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
+use super::holder_cell::{HolderCell, LoopHolder};
 use super::run_work::millis_since;
 use crate::worker::executor::protocol::{LOOP_BLOCK_LIMIT, STOOD_STILL_AFTER};
 
@@ -97,16 +100,6 @@ pub enum EventLoopWatch {
     RuntimeOnly,
     /// Also the host program's own event loop.
     Host(Arc<HostLoop>),
-}
-
-/// The run or the wake-up whose code a host loop runs now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LoopHolder {
-    NoRun,
-    /// The run of this task.
-    Run(Uuid),
-    /// The wake-up of this workflow run.
-    WakeUp(Uuid),
 }
 
 /// The most spans that a host loop holds open at once. A user callback
@@ -278,15 +271,14 @@ impl SpanRecord {
     }
 }
 
-/// What a host loop holds under one lock: the last turn, the holder mark and
-/// the spans of the turn. One lock gives the watch thread a read of all
-/// three that the loop thread cannot split.
+/// What a host loop holds under one lock: the last turn and the spans of the
+/// turn. One lock gives the watch thread a read of both that the loop thread
+/// cannot split.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct LoopRecord {
     /// Milliseconds from the creation of the loop to the last turn. The
     /// creation of the loop counts as its first turn.
     last_turn_ms: u64,
-    holder: LoopHolder,
     spans: SpanRecord,
 }
 
@@ -361,6 +353,7 @@ enum LoopProgram {
 pub struct HostLoop {
     clock: LoopClock,
     record: Mutex<LoopRecord>,
+    holder: HolderCell,
     program: LoopProgram,
 }
 
@@ -419,9 +412,9 @@ impl HostLoop {
             clock,
             record: Mutex::new(LoopRecord {
                 last_turn_ms: 0,
-                holder: LoopHolder::NoRun,
                 spans: SpanRecord::default(),
             }),
+            holder: HolderCell::default(),
         }
     }
 
@@ -445,7 +438,8 @@ impl HostLoop {
     /// The loop runs code of the run of task `task_id` now: for example the
     /// first synchronous part of its body, or of work that it started.
     pub fn hold(&self, task_id: Uuid) {
-        self.lock_record().holder = LoopHolder::Run(task_id);
+        let _one_writer = self.lock_record();
+        self.holder.hold_run(task_id);
     }
 
     /// The loop runs code of the wake-up of the workflow run
@@ -453,12 +447,22 @@ impl HostLoop {
     /// step that runs inside the wake-up, or work that one of them started.
     /// A block then names the wake-up, while it is in flight on a seat.
     pub fn hold_wake_up(&self, workflow_run_id: Uuid) {
-        self.lock_record().holder = LoopHolder::WakeUp(workflow_run_id);
+        let _one_writer = self.lock_record();
+        self.holder.hold_wake_up(workflow_run_id);
     }
 
     /// The loop runs code of no run and of no wake-up now.
     pub fn release(&self) {
-        self.lock_record().holder = LoopHolder::NoRun;
+        let _one_writer = self.lock_record();
+        self.holder.release();
+    }
+
+    /// The memory of the holder mark, for a host whose own code writes it: a
+    /// mark then costs no call. Such a host is the one writer of the mark, so
+    /// it does not call [`Self::hold`], [`Self::hold_wake_up`] or
+    /// [`Self::release`].
+    pub const fn holder_cell(&self) -> &HolderCell {
+        &self.holder
     }
 
     /// The host starts the end path of a returned result: until the matching
@@ -503,20 +507,29 @@ impl HostLoop {
         self.clock.now_ms()
     }
 
-    /// One read of the loop by the watch: its last turn, the time of the
-    /// read, the excluded time, and the holder mark, all under one lock: a
-    /// turn or a span call comes before the read or after it, never inside
-    /// it. Pure read.
+    /// One read of the loop by the watch. Its last turn, the time of the read
+    /// and the excluded time are read under one lock: a turn or a span call
+    /// comes before the read or after it, never inside it. The holder mark is
+    /// read around them: it was the same before them and after them, or it is
+    /// [`LoopHolder::Changed`]. So a holder is never counted for a block that
+    /// began after its code ended. Pure read.
     fn read(&self) -> LoopRead {
-        let record = self.lock_record();
-        let now_ms = self.clock.now_ms();
-        let (excluded_ms, excluded_span) = record.spans.excluded_at(now_ms);
+        let (holder, (last_turn_ms, now_ms, excluded)) = self.holder.read_around(|| {
+            let record = self.lock_record();
+            let now_ms = self.clock.now_ms();
+            (
+                record.last_turn_ms,
+                now_ms,
+                record.spans.excluded_at(now_ms),
+            )
+        });
+        let (excluded_ms, excluded_span) = excluded;
         LoopRead {
-            last_turn_ms: record.last_turn_ms,
+            last_turn_ms,
             now_ms,
             excluded_ms,
             excluded_span,
-            holder: record.holder,
+            holder,
         }
     }
 }
@@ -557,14 +570,15 @@ enum BlockSamples {
     OneRun(Uuid),
     /// Every sample saw the wake-up of this workflow run.
     OneWakeUp(Uuid),
-    /// Two samples saw different holders, or one saw none.
+    /// Two samples saw different holders, or one saw none, or the mark
+    /// changed during one.
     NotOneHolder,
 }
 
 /// `samples` with one more sample, `holder`. Pure.
 fn with_sample(samples: BlockSamples, holder: LoopHolder) -> BlockSamples {
     let alone = match holder {
-        LoopHolder::NoRun => BlockSamples::NotOneHolder,
+        LoopHolder::NoRun | LoopHolder::Changed => BlockSamples::NotOneHolder,
         LoopHolder::Run(task_id) => BlockSamples::OneRun(task_id),
         LoopHolder::WakeUp(workflow_run_id) => BlockSamples::OneWakeUp(workflow_run_id),
     };
@@ -1226,6 +1240,28 @@ mod tests {
         assert_eq!(host.read().holder, LoopHolder::WakeUp(run(4)));
         host.release();
         assert_eq!(host.read().holder, LoopHolder::NoRun);
+    }
+
+    /// The code of a host writes its mark with no lock. Here it holds run 2 while
+    /// the watch reads the last turn: the first read saw run 1 before and run 2
+    /// after, so it names nobody. Then the mark stays, and the next read names it.
+    #[test]
+    fn a_mark_that_changes_beside_the_read_of_the_last_turn_names_nobody() {
+        let marked: Arc<std::sync::OnceLock<Arc<HostLoop>>> = Arc::default();
+        let of_the_clock = Arc::clone(&marked);
+        let host = Arc::new(HostLoop::with_clock(LoopClock::Probed {
+            now_ms: Arc::default(),
+            at_read: Arc::new(move || {
+                if let Some(host) = of_the_clock.get() {
+                    host.holder_cell().hold_run(run(2));
+                }
+            }),
+        }));
+        host.hold(run(1));
+        assert_eq!(host.read().holder, LoopHolder::Run(run(1)));
+        assert!(marked.set(Arc::clone(&host)).is_ok());
+        assert_eq!(host.read().holder, LoopHolder::Changed);
+        assert_eq!(host.read().holder, LoopHolder::Run(run(2)));
     }
 
     /// A host loop on a clock that the test sets, and that clock.

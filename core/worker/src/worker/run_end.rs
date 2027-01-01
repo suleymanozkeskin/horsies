@@ -14,6 +14,7 @@
 
 use crate::worker::error::WorkerError;
 use crate::worker::liveness::SELF_STOPPED_BY_LIVENESS_EXIT_CODE;
+use perennial_core_store::broker::registries::RegistrationError;
 use perennial_core_store::broker::{BrokerError, SessionCheckFailure};
 
 /// Closed process exit codes for the worker process.
@@ -265,17 +266,19 @@ fn boot_cause(error: &WorkerError) -> WorkerBootCause {
         WorkerError::Broker(BrokerError::ClientFamilyMismatch { .. }) => {
             WorkerBootCause::ClientFamilyRefused
         }
+        // A statement of the registration that failed is a fault of the database, as a
+        // statement of the other groups is: it is unavailable when it may clear, else refused.
         WorkerError::Broker(_)
         | WorkerError::History(_)
         | WorkerError::Beat(_)
-        | WorkerError::WorkerState(_) => match error.is_retryable() {
-            true => WorkerBootCause::DatabaseUnavailable,
-            false => WorkerBootCause::DatabaseRefused,
-        },
-        WorkerError::Registration(_) => match error.is_retryable() {
-            true => WorkerBootCause::DatabaseUnavailable,
-            false => WorkerBootCause::RegistrationRefused,
-        },
+        | WorkerError::WorkerState(_)
+        | WorkerError::Registration(RegistrationError::Statement(_)) => {
+            match error.is_retryable() {
+                true => WorkerBootCause::DatabaseUnavailable,
+                false => WorkerBootCause::DatabaseRefused,
+            }
+        }
+        WorkerError::Registration(_) => WorkerBootCause::RegistrationRefused,
         WorkerError::Config(_) | WorkerError::LivenessTiming(_) => WorkerBootCause::ConfigRefused,
         WorkerError::StartTimedOut { .. } => WorkerBootCause::StartTimedOut,
         WorkerError::CoverageGateBusy { .. } => WorkerBootCause::DatabaseUnavailable,
@@ -306,7 +309,6 @@ fn boot_cause(error: &WorkerError) -> WorkerBootCause {
 mod tests {
     use super::*;
     use perennial_core_model::core::worker_liveness::LivenessTimingError;
-    use perennial_core_store::broker::registries::RegistrationError;
 
     #[test]
     fn worker_exit_codes_match_public_contract() {
@@ -398,6 +400,22 @@ mod tests {
                 )),
                 WorkerBootCause::DatabaseUnavailable,
                 WorkerExitCode::TransientError,
+            ),
+            // A statement of the registration whose failure does not clear: before, every
+            // statement failure of the registration was retryable, and this ended with exit 4.
+            (
+                WorkerError::Registration(RegistrationError::Statement(
+                    perennial_core_db::db::StatementFailure::NotSent {
+                        statement: "registry transaction",
+                        cause: perennial_core_db::db::NotSentCause::Checkout(
+                            perennial_core_db::db::CheckoutFailure::PoolClosed {
+                                role: perennial_core_db::db::PoolRole::Main,
+                            },
+                        ),
+                    },
+                )),
+                WorkerBootCause::DatabaseRefused,
+                WorkerExitCode::DeploymentProblem,
             ),
             (
                 WorkerError::ChildHookFailed,

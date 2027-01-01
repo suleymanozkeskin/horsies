@@ -41,6 +41,7 @@ use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::step_call::StepCall;
 use crate::operations::operation::EarlierCall;
 use crate::operations::prepare::refusal_at_prepare;
+use crate::operations::repair::beside_earlier_call;
 use crate::operations::wire::families::caller::database::resolve_database;
 use crate::operations::wire::operation::{
     BuildContext, BuildFailure, DefaultsFrom, ReachedFrom, WireAnswer, WireCallKind,
@@ -255,6 +256,15 @@ impl FullCallQueue {
     }
 }
 
+/// What becomes of a call that meets a full queue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OnFullQueue {
+    /// The call does not start; this is its refusal.
+    Refused(WireReply),
+    /// The call starts past the bound: it has no refusal for a full queue.
+    Starts,
+}
+
 /// Why a call is refused with no run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnsentCause {
@@ -266,6 +276,10 @@ pub enum UnsentCause {
 
 /// The refusal of a call of the operation `O` that does not run because of
 /// `cause`. Reads no database.
+///
+/// A call whose request names a lost call did not look for it, so a full queue
+/// says nothing about that call: the refusal is `OutcomeUnknown` with the text of
+/// the lost call, as for a database that does not answer.
 ///
 /// A shape failure raises the defect.
 pub(crate) fn refuse_without_run<O: WireOperation>(
@@ -283,7 +297,8 @@ pub(crate) fn refuse_without_run<O: WireOperation>(
                 Err(refusal) => refusal,
                 Ok(request) => {
                     let target = O::target_of(&request);
-                    refusal_at_prepare(O::CALL, target, full.failure(), O::REFUSALS)
+                    let refusal = refusal_at_prepare(O::CALL, target, full.failure(), O::REFUSALS);
+                    beside_earlier_call(refusal, &O::earlier_call_of(&request))
                 }
             }
         }

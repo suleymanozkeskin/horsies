@@ -37,7 +37,26 @@ async def _task(attempt: perennial.AsyncAttempt, number: int) -> perennial.TaskR
     return perennial.Ok(number)
 
 
-_DEFINITIONS = perennial.Definitions(tasks=(_task,))
+_PROGRESS = perennial.PublishedValue('fq_progress', int)
+
+
+@perennial.task(
+    'fq_progress_task',
+    execution=perennial.Execution.SHARED,
+    queue=_QUEUE,
+    cancel_grace=timedelta(seconds=1),
+    timeout=timedelta(seconds=60),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(7),
+    published=(_PROGRESS,),
+)
+async def _progress_task(attempt: perennial.AsyncAttempt, number: int) -> perennial.TaskResult[int]:
+    await attempt.output.write(b'a chunk')
+    await attempt.publish(_PROGRESS, number)
+    return perennial.Ok(number)
+
+
+_DEFINITIONS = perennial.Definitions(tasks=(_task, _progress_task))
 
 
 def _app(url: str, *, give_up_after: timedelta = timedelta(seconds=30)) -> perennial.AsyncPerennial:
@@ -90,6 +109,57 @@ async def test_a_call_past_the_bound_of_the_loop_is_refused_and_a_call_in_a_call
         later = await rt.app.send(_task, 2)
         assert isinstance(later, perennial.Sent), 'a call after the queue has room again is sent'
         _ = await waiting.close()
+
+
+@contextlib.asynccontextmanager
+async def _full_queue() -> AsyncGenerator[None]:
+    """The queue of the running loop is full inside the block."""
+    async with _server_that_never_answers() as silent:
+        waiting = _app(silent)
+        reads = [asyncio.ensure_future(waiting.queues.state(_QUEUE.name)) for _ in range(_MOST_CALLS_IN_FLIGHT)]
+        await asyncio.sleep(0)
+        try:
+            yield
+        finally:
+            for read in reads:
+                read.cancel()
+            await asyncio.gather(*reads, return_exceptions=True)
+            _ = await waiting.close()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_on_a_full_queue_a_repeat_keeps_its_lost_call_an_outbox_install_is_refused_and_a_body_writes_its_progress(db_url: str) -> None:
+    created = await perennial.TestRuntime.create(_DEFINITIONS, url=db_url)
+    assert isinstance(created, perennial.Ok), created
+    async with created.value as rt:
+        rt.lose_next_reply(perennial.CallName.SEND)
+        lost = await rt.app.with_give_up_after(timedelta(0)).send(_task, 1)
+        assert isinstance(lost, perennial.MaybeSent), lost
+        sent = await rt.app.send(_progress_task, 7)
+        assert isinstance(sent, perennial.Sent), sent
+
+        async with _full_queue():
+            repeated = await rt.app.repeat(lost)
+            assert isinstance(repeated, perennial.MaybeSent), 'the lost send can have made its run'
+            assert repeated.run.id == lost.run.id
+
+            installed = await rt.app.ops.install_outbox('billing')
+            assert isinstance(installed, perennial.OutboxNotInstalled), installed
+            assert isinstance(installed.reason, perennial.TransientError), installed
+            assert installed.reason.code is perennial.TransientCode.CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED
+
+            idle = await rt.run_until_idle(max_items=200)
+            assert isinstance(idle, perennial.Ok), idle
+
+        ended = await rt.app.wait(sent.run, max_wait=timedelta(seconds=30))
+        assert isinstance(ended, perennial.Completed), ended
+        output = await rt.app.wait_output(sent.run, max_wait=timedelta(seconds=5))
+        assert isinstance(output, perennial.OutputRead), output
+        assert [chunk.data for chunk in output.chunks] == [b'a chunk']
+        progress = await rt.app.wait_published(sent.run, _PROGRESS, max_wait=timedelta(seconds=5))
+        assert isinstance(progress, perennial.Seen), progress
+        assert progress.value == 7
 
 
 @pytest.mark.integration

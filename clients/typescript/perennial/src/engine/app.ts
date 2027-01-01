@@ -146,7 +146,7 @@ import { bodyOutcomeEndAnswer, judgeBodyEnd, returnedOutcomeAnswer, thrownEndTex
 import { LOOP_MARKS_OFF } from "./loop_marks.ts";
 import { WalkWork, atOnce, inLaterTurns, inTurns } from "./pieces.ts";
 import type { Pieces } from "./pieces.ts";
-import type { LoopMarks } from "./loop_marks.ts";
+import type { CallbackRunner, LoopMarks } from "./loop_marks.ts";
 import { createAttempt, registerNoWaitAppFactory } from "./attempt.ts";
 import { getAddon, laterLoopTurn, LARGEST_BRIDGE_COUNT, unwrapAsync, unwrapAsyncAtOnce, unwrapSync, wrapBodyCallback, wrapNativeCallback } from "./bridge.ts";
 import type {
@@ -1267,6 +1267,9 @@ export async function durableBodyAnswer(
 /** Calls a body in its place, and gives what the body gives. */
 export type BodyCaller = <T>(body: () => Promise<T>) => Promise<T>;
 
+/** The runner of the callbacks of a body in a process with no watched loop. */
+const runAsItIs: CallbackRunner = (callback) => callback();
+
 /**
  * The caller of a body at `place` on the event loop of this process:
  * - the timers that the body leaves are work of its run or its wake-up;
@@ -1276,13 +1279,11 @@ export type BodyCaller = <T>(body: () => Promise<T>) => Promise<T>;
  */
 function bodyCallerAt({ occupant, runWorkToken }: NativeBodyPlace, loopMarks: LoopMarks, sharedAsync: boolean): BodyCaller {
   return <T>(body: () => Promise<T>): Promise<T> => {
-    const call = (): Promise<T> => withLeftWork(runWorkToken, body);
-
     switch (loopMarks.kind) {
       case "OFF":
-        return call();
+        return withLeftWork(runWorkToken, body, runAsItIs);
       case "ON":
-        return loopMarks.heldCall(occupant, sharedAsync, call);
+        return loopMarks.heldCall(occupant, sharedAsync, (runCallback) => withLeftWork(runWorkToken, body, runCallback));
     }
   };
 }
