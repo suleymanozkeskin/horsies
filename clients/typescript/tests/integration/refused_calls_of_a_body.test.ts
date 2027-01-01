@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { defineDurableFunction, definePublishedValue, Definitions, defineSignal, defineTask, Duration, h, implement, ok, TestRuntime, type WorkflowContext, RunDeadline } from "../../perennial/src/index.ts";
+import { defineDurableFunction, definePublishedValue, Definitions, defineSignal, defineTask, Duration, h, ignore, implement, ok, TestRuntime, type WorkflowContext, RunDeadline } from "../../perennial/src/index.ts";
 import { assertDone, assertOk, requireQuarantine } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -133,9 +133,11 @@ const DEFINITIONS = Definitions({
     }),
     implement(catchesItsOwnError, async (ctx) => {
       try {
-        await ctx.record(h.int(), () => {
-          throw new Error("no price");
-        });
+        ignore(
+          await ctx.record(h.int(), () => {
+            throw new Error("no price");
+          }),
+        );
       } catch {
         return ok("the body goes on");
       }
