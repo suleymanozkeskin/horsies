@@ -85,8 +85,11 @@ export function reportThrownAtBoot(child: ChildProcessState, error: ThrownValue)
   return report(child, { errorName: name, detail: message, errno: errnoOf(error) }, `the program threw before app.serve(): ${errorText(error, short)}`);
 }
 
-/** The exit code of a child whose host ended with a defect after it started: the worker reads the exit of a running child. */
-const HOST_DEFECT_EXIT_CODE = 1;
+/** The exit code of a child that cannot serve, when `report` had nothing to report: its failure was reported before, or its
+ * program failed beside the running child host. */
+export function bootFailedExitCode(): number {
+  return unwrapSync("childExitCodes", () => getAddon().childExitCodes()).bootFailed;
+}
 
 /** Ends the process of `child`, whose child host ended with the defect `error`. The handler for detached failures would take
  * the error, and the process would end with 0, as a child whose program ended by itself. The cause goes to stderr, and to
@@ -97,11 +100,12 @@ export function endAtHostDefect(child: ChildProcessState, error: ThrownValue): n
   const text = `the host of this child ended with a defect: ${errorText(error, short)}`;
   const exitCode = report(child, { errorName: name, detail: message, errno: errnoOf(error) }, text);
 
-  if (exitCode === undefined) {
-    writeLastWords(text);
+  if (exitCode !== undefined) {
+    process.exit(exitCode);
   }
 
-  process.exit(exitCode ?? HOST_DEFECT_EXIT_CODE);
+  writeLastWords(text);
+  process.exit(unwrapSync("childExitCodes", () => getAddon().childExitCodes()).hostDefect);
 }
 
 /** Why the module of a child has no app to serve. `InvalidConfig`: its function gave the refusal of `Perennial.create`. */

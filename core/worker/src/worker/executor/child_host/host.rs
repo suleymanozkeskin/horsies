@@ -6,6 +6,7 @@ use std::io;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::os::fd::{FromRawFd, RawFd};
 use std::os::unix::net::UnixStream;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,11 +31,11 @@ use super::stop_signals::keep_running_at_stop_signals;
 use super::wake_up_seat::{open_wake_up_database, StepConnections, WakeUpDatabase};
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
-    decode_parent_frame, BodyInProcess, BootDetail, BootErrorName, BootFailedFrame,
-    ChildConnection, ChildExitCode, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram,
-    DefectExit, FrameReader, InitFrame, IsolatedChild, ParentFrame, ParentFrameRefusal, ProcessId,
-    ReadyFrame, ReportedBootCause, ServerSessions, SharedAsyncChild, SharedThreadChild,
-    StartHookLimit,
+    body_in_process, decode_parent_frame, BodyInProcess, BootDetail, BootErrorName,
+    BootFailedFrame, ChildConnection, ChildExitCode, ChildFrame, ChildKind, ChildLogLevel,
+    ChildPool, ChildProgram, DefectExit, FrameReader, InitFrame, IsolatedChild, ParentFrame,
+    ParentFrameRefusal, ProcessId, ReadyFrame, ReportedBootCause, ServerSessions, SharedAsyncChild,
+    SharedThreadChild, StartHookLimit,
 };
 use crate::worker::executor::supervisor::MailboxBound;
 use crate::worker::otlp::OtlpTraceError;
@@ -247,6 +248,10 @@ pub fn child_command() -> io::Result<ChildCommand> {
 /// handlers (`handler_host`). From here on the process does not end at a stop
 /// signal (`stop_signals`): its worker decides when it ends.
 ///
+/// A panic of the host is a defect and no panic of the caller: the host gives
+/// [`ChildHostExit::CoreStopped`] then, so each client ends its child with the
+/// same code. The panic hook wrote the panic before.
+///
 /// # Safety
 ///
 /// The descriptor of `args` ([`ChildArgs::socket_fd`]) is the socket that
@@ -257,6 +262,21 @@ pub fn child_command() -> io::Result<ChildCommand> {
 /// process is closed under the code that owns it.
 pub unsafe fn run_child_host(app: ChildApp, args: ChildArgs) -> ChildHostExit {
     install_panic_hook();
+    // Unwind safety: the host owns what it works on, and nothing reads it after a panic.
+    // SAFETY: the contract of this function is the one of `host_to_its_end`.
+    let host = AssertUnwindSafe(|| unsafe { host_to_its_end(app, args) });
+    match catch_unwind(host) {
+        Ok(exit) => exit,
+        Err(_panicked) => ChildHostExit::CoreStopped(body_in_process()),
+    }
+}
+
+/// [`run_child_host`] without the catch of its panics.
+///
+/// # Safety
+///
+/// As [`run_child_host`].
+unsafe fn host_to_its_end(app: ChildApp, args: ChildArgs) -> ChildHostExit {
     if let Err(error) = keep_running_at_stop_signals() {
         tracing::warn!(
             %error,

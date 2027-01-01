@@ -635,6 +635,14 @@ export interface NativeBootFailureReport {
   readonly notSent?: string | null;
 }
 
+/** The codes with which the package ends a child itself (`childExitCodes`). */
+export interface NativeChildExitCodes {
+  /** A child that cannot serve: its boot failed. */
+  readonly bootFailed: number;
+  /** A defect of Perennial beside the child host. It depends on whether a body of a run began in this child. */
+  readonly hostDefect: number;
+}
+
 /** What a run answered to the registration of one piece of host-held work. */
 export type NativeHostWorkRegistration =
   /** The run waits for the piece until `hostWorkEnd`. */
@@ -762,6 +770,7 @@ export interface BridgeAddon {
   childMode(argv: ReadonlyArray<string>): NativeEnvelope<NativeChildMode>;
   markChildProcess(): NativeEnvelope<undefined>;
   childHostStarted(): NativeEnvelope<boolean>;
+  childExitCodes(): NativeEnvelope<NativeChildExitCodes>;
   reportBootFailure(socketFd: number, errno: string | null, errorName: string, detail: string): NativeEnvelope<NativeBootFailureReport>;
   setLogFormat(format: NativeLogFormat): NativeEnvelope<undefined>;
   setLogLevels(levels: NativeLogLevels): NativeEnvelope<undefined>;

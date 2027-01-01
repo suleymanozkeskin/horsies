@@ -75,7 +75,7 @@ fn init_of(child_kind: ChildKind, endpoint: &str) -> InitFrame {
 
 /// An app with no task and no handler, whose children take the span setting
 /// of the worker, as every client does.
-fn app() -> ChildApp {
+pub(super) fn app() -> ChildApp {
     ChildApp {
         code: AppCode::of_tasks(TaskRegistry::new()),
         host: ChildHostFacts {
