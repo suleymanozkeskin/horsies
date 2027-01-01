@@ -1291,7 +1291,7 @@ runner = "harness-row"
 id = "L22"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "An ACCESS EXCLUSIVE lock on perennial_workers, and docker pause postgres, each longer than one beat interval and shorter than the outage that a worker lives through (45 s of 120 s on default-bounds, 6 s of 24 s on fast). The worker does not stop itself, its blocked beats are cancelled within their bound and go on after the fault, with 0 restarts and one attempt for each task."
+note = "An ACCESS EXCLUSIVE lock on perennial_workers, and docker pause postgres, each longer than one beat interval and shorter than the outage that a worker lives through (45 s of 120 s on default-bounds, 6 s of 24 s on fast). The worker does not stop itself, a beat that the lock blocks waits past its answer deadline with no cancel, the worker counts it as failed, and the beats go on after the fault, with 0 restarts and one attempt for each task."
 
 [[entry]]
 cell = "L5/exit-codes"

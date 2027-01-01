@@ -5697,31 +5697,19 @@ def test_count_live_tasks_passes_task_status_enums() -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_analyze_cancelled_beat_waiters() -> None:
-    from faults.tier1.harness.verdicts import (
-        CancelledBeatWaiter,
-        analyze_cancelled_beat_waiters,
-    )
+def test_a_blocked_beat_waits_up_to_the_last_look_that_saw_it() -> None:
+    from faults.tier1.harness.verdicts import BlockedBeat
 
-    empty = analyze_cancelled_beat_waiters([], beat_interval_s=1.0)
-    assert empty.count == 0
-    assert empty.min_lifetime_s is None
-    assert empty.max_cancel_to_reply_s is None
+    assert BlockedBeat(pid=101, query_start_epoch=1000.0, last_seen_epoch=1042.1234).wait_s == 42.123
+    assert BlockedBeat(pid=101, query_start_epoch=1000.0, last_seen_epoch=999.9).wait_s == 0.0
 
-    stats = analyze_cancelled_beat_waiters(
-        [
-            CancelledBeatWaiter(pid=101, query_start_epoch=1000.0, gone_epoch=1001.045),
-            CancelledBeatWaiter(pid=102, query_start_epoch=1001.5, gone_epoch=1002.620),
-        ],
-        beat_interval_s=1.0,
-    )
-    assert stats.count == 2
-    assert stats.lifetimes_s == (1.045, 1.12)
-    assert stats.cancel_to_reply_samples_s == (0.045, 0.12)
-    assert stats.min_lifetime_s == 1.045
-    assert stats.max_lifetime_s == 1.12
-    assert stats.min_cancel_to_reply_s == 0.045
-    assert stats.max_cancel_to_reply_s == 0.12
+
+def test_parse_beats_failed_total() -> None:
+    from faults.tier1.harness.metrics import parse_beats_failed_total
+
+    assert parse_beats_failed_total('') == 0
+    assert parse_beats_failed_total('perennial_worker_beats_failed_total 3\n') == 3
+    assert parse_beats_failed_total('perennial_worker_beats_failed_total{worker="1"} 3\n') == 3
 
 
 def test_l22_align_before_next_beat_if_needed_helper(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -5806,6 +5794,8 @@ def test_l22_l23_constants_pinned_to_core() -> None:
     )
     liveness_rs = (repo_root / 'core/worker/src/worker/liveness.rs').read_text(encoding='utf-8')
     assert l22_l23_mod.RUNNER_BEAT_SQL_FRAGMENT in liveness_rs
+    catalog_rs = (repo_root / 'core/telemetry/src/telemetry/catalog.rs').read_text(encoding='utf-8')
+    assert 'name: "perennial.worker.beats.failed"' in catalog_rs
 
     # The fault app keeps the profile outage tolerance without an obsolete env override.
     fast_cfg = cfg.build_app_config(profile_name='fast')
@@ -5836,13 +5826,10 @@ def _sample_l22_base() -> tuple[Any, Any]:
         beats_during_lock_count=0,
         post_unlock_beats_count=2,
         min_post_unlock_beats=1,
-        cancelled_beats_count=2,
-        min_cancelled_beats=1,
-        min_cancelled_lifetime_s=30.01,
-        max_cancelled_lifetime_s=30.06,
-        cancelled_lifetime_lower_bound_s=29.75,
-        cancelled_lifetime_upper_bound_s=40.0,
-        max_cancel_to_reply_s=0.06,
+        missed_beats_count=1,
+        min_missed_beats=1,
+        longest_beat_wait_s=42.1,
+        beats_gone_in_lock=0,
         first_beat_after_unlock_s=0.45,
         beat_resume_upper_bound_s=8.0,
         worker_running_throughout=True,
@@ -5949,9 +5936,17 @@ def _sample_l22_base() -> tuple[Any, Any]:
         ('pause_red_beats_lock_setup_failed', None, {'worker_running_throughout': False, 'worker_exit_code': 77}, Verdict.RED),
         ('lock_red_fail_closed', {'worker_running_throughout': False, 'worker_exit_code': 77}, {}, Verdict.RED),
         ('lock_red_restarted', {'worker_restart_count': 1}, {}, Verdict.RED),
-        ('lock_red_too_few_cancels', {'cancelled_beats_count': 0}, {}, Verdict.RED),
-        ('lock_red_cancel_too_early', {'min_cancelled_lifetime_s': 20.0}, {}, Verdict.RED),
-        ('lock_red_cancel_past_deadline_plus_e', {'max_cancelled_lifetime_s': 42.5}, {}, Verdict.RED),
+        ('lock_red_missed_beat_not_counted', {'missed_beats_count': 0}, {}, Verdict.RED),
+        ('lock_red_beat_cancelled', {'beats_gone_in_lock': 1}, {}, Verdict.RED),
+        ('lock_red_beat_cancelled_and_none_waits', {'beats_gone_in_lock': 1, 'longest_beat_wait_s': None}, {}, Verdict.RED),
+        ('lock_beat_deadline_not_reached', {'longest_beat_wait_s': 29.9}, {}, Verdict.INCONCLUSIVE),
+        ('lock_no_beat_waits_at_the_end', {'longest_beat_wait_s': None}, {}, Verdict.INCONCLUSIVE),
+        (
+            'lock_red_fail_closed_before_the_deadline_of_a_beat',
+            {'longest_beat_wait_s': None, 'worker_running_throughout': False, 'worker_exit_code': 5},
+            {},
+            Verdict.RED,
+        ),
         ('lock_red_resume_too_slow', {'first_beat_after_unlock_s': 9.5}, {}, Verdict.RED),
         ('lock_red_task_failed', {'task_status': 'FAILED'}, {}, Verdict.RED),
         ('lock_red_result_mismatch', {'task_result_matched': False}, {}, Verdict.RED),

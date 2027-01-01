@@ -7,9 +7,9 @@ L23 is retired in 0.9.0 (its online migration chain does not exist).
   1. ``lock_below_tolerance``: holds ``LOCK TABLE perennial.perennial_workers IN ACCESS EXCLUSIVE MODE``
      (with bounded ``SET LOCAL lock_timeout`` on the harness locker); proves from
      ``pg_locks JOIN pg_stat_activity`` (filtered to ``UPDATE perennial.perennial_workers`` on
-     ``fault_worker``) that runner beats block, cancel within ``[I - 0.25s, I + E]``, and discard
-     their connections, recording ``cancel_to_reply = max(0, (gone_epoch - query_start_epoch) - I)``
-     (50ms poll step; includes poll lag and assumes statement deadline equals ``I``); proves zero
+     ``fault_worker``) that a worker beat blocks and still waits past its answer deadline ``I``: a beat is
+     a write with no transaction around it, which the worker never cancels, so no beat may leave the wait
+     in the lock. The worker counts such a beat as failed (``perennial.worker.beats.failed``); proves zero
      beats landed during the lock (same ``beat_count`` on the locked worker row) and beats resume
      promptly after unlock; proves zero fail-closed stop, zero restarts, and single-attempt exact
      task completion.
@@ -20,11 +20,10 @@ L23 is retired in 0.9.0 (its online migration chain does not exist).
      with clock inset absorbing ``docker pause`` latency), zero fail-closed stop, zero restarts,
      and single-attempt exact task completion.
   The window is ``beat_interval < fault < self_stop_after - beat_interval``: a beat is due in the fault, and the
-  worker may not stop itself yet. ``default-bounds`` runs ``45s`` (30s to 120s), ``fast`` runs ``6s`` (1s to 24s,
-  and longer than ``CANCEL_REQUEST_BOUND``).
+  worker may not stop itself yet. ``default-bounds`` runs ``45s`` (30s to 120s), ``fast`` runs ``6s`` (1s to 24s).
 
 Clock model:
-- All lock-waiter lifetimes, cancel-to-reply durations and beat windows use PostgreSQL server UTC
+- All lock-waiter times and beat windows use PostgreSQL server UTC
   timestamps (``clock_timestamp()``, ``pg_stat_activity.query_start``,
   ``pg_stat_activity.xact_start``, and ``perennial.perennial_workers.alive_at``) on one clock.
 - Fault hold durations use runner ``time.monotonic()``.
@@ -72,6 +71,7 @@ from faults.tier1.harness.db import (
     wait_postgres,
 )
 from faults.tier1.harness.invariants import ExitExpectation
+from faults.tier1.harness.metrics import WorkerMetricsClient, parse_beats_failed_total
 from faults.tier1.harness.public_api import (
     MIN_WAIT_SLICE_MS,
     TERMINAL_TASK_STATUSES,
@@ -80,12 +80,11 @@ from faults.tier1.harness.public_api import (
 )
 from faults.tier1.harness.report import RowRecord
 from faults.tier1.harness.verdicts import (
-    CancelledBeatWaiter,
+    BlockedBeat,
     L22LockSubcaseObservation,
     L22Observation,
     L22PauseSubcaseObservation,
     TaskExecutionKind,
-    analyze_cancelled_beat_waiters,
     decide_l22_verdict,
     evaluate_l22_lock_subcase,
     evaluate_l22_pause_subcase,
@@ -120,7 +119,7 @@ ZERO_SECONDS_S: Final = 0.0
 MIN_BEAT_COUNT_FLOOR: Final = 1
 
 # L22 named constants.
-# Fast runs 6s (> CANCEL_REQUEST_BOUND=5s, < T=8s); because fast has T=8s <= O=17s, tolerance
+# Fast runs 6s (< T=8s); because fast has T=8s <= O=17s, tolerance
 # separation (O < fault < T < RB) is impossible on fast -> passing runs report INCONCLUSIVE while
 # real defects still report RED. Default-bounds runs 45s (O=35s < 45s < T=60s < RB=95s) -> GREEN.
 L22_FAULT_FAST_S: Final = 6.0
@@ -133,7 +132,6 @@ L22_LOCKER_ACQUIRE_TIMEOUT_MS: Final = 10_000
 L22_LOCK_POLL_S: Final = 0.05
 L22_PAUSE_POLL_S: Final = 0.25
 L22_BEAT_POLL_S: Final = 0.15
-L22_CANCEL_LOWER_SLACK_S: Final = 0.25
 L22_PRE_BEAT_LEAD_S: Final = 3.0
 L22_PRE_BEAT_LEAD_MIN_MULTIPLIER: Final = 2.0
 L22_LOCK_RESUME_MARGIN_FAST_S: Final = 2.0
@@ -150,8 +148,12 @@ L22_PRE_FAULT_BEATS_FAST: Final = 2
 L22_PRE_FAULT_BEATS_DEFAULT: Final = 1
 L22_POST_FAULT_BEATS_FAST: Final = 2
 L22_POST_FAULT_BEATS_DEFAULT: Final = 1
-L22_MIN_CANCELLED_BEATS_FAST: Final = 2
-L22_MIN_CANCELLED_BEATS_DEFAULT: Final = 1
+# The worker has one connection for its beats, and a beat with no answer keeps it. So on fast the next beats get no
+# connection within their deadline of 1s, and the worker counts each of them too.
+L22_MIN_MISSED_BEATS_FAST: Final = 2
+L22_MIN_MISSED_BEATS_DEFAULT: Final = 1
+# The worker writes the count of failed beats to its metrics once in each interval of its state snapshot.
+L22_MISSED_BEATS_READ_MARGIN_S: Final = 10.0
 L22_PRE_BEAT_WAIT_EXTRA_S: Final = 20.0
 L22_POST_BEAT_WAIT_EXTRA_S: Final = 10.0
 L22_HOLD_TIMEOUT_BEAT_MULTIPLIER: Final = 3.0
@@ -245,6 +247,22 @@ async def _wait_worker_beats_observed_after(
         await asyncio.sleep(L22_BEAT_POLL_S)
 
 
+async def _wait_missed_beats(
+    metrics: WorkerMetricsClient,
+    *,
+    before: int,
+    min_count: int,
+    timeout_s: float,
+) -> int:
+    """The beats that the worker counted as failed since ``before``: at once when ``min_count`` is reached, else at the end."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        missed = parse_beats_failed_total(await asyncio.to_thread(metrics.get_metrics_text)) - before
+        if missed >= min_count or time.monotonic() >= deadline:
+            return missed
+        await asyncio.sleep(L22_BEAT_POLL_S)
+
+
 async def _align_before_next_beat_if_needed(
     db_url: str,
     *,
@@ -256,7 +274,7 @@ async def _align_before_next_beat_if_needed(
     On ``default-bounds`` (``I = 30s``, fault ``45s``), locking immediately after a landed beat
     would let the next beat start at ``+30s`` and reach its ``30s`` deadline at ``+60s``, after
     the ``45s`` lock already released. Aligning ``3s`` before the next beat guarantees the beat
-    blocks at ``+3s`` and cancels at ``+33s`` inside the ``45s`` window.
+    blocks at ``+3s`` and misses its answer at ``+33s`` inside the ``45s`` window.
     """
     if runner_heartbeat_s <= L22_PRE_BEAT_LEAD_S * L22_PRE_BEAT_LEAD_MIN_MULTIPLIER:
         return
@@ -362,13 +380,11 @@ async def _run_l22_lock_subcase(
     lock_target_s = L22_FAULT_DEFAULT_S if is_default else L22_FAULT_FAST_S
     min_pre_beats = L22_PRE_FAULT_BEATS_DEFAULT if is_default else L22_PRE_FAULT_BEATS_FAST
     min_post_beats = L22_POST_FAULT_BEATS_DEFAULT if is_default else L22_POST_FAULT_BEATS_FAST
-    min_cancelled = L22_MIN_CANCELLED_BEATS_DEFAULT if is_default else L22_MIN_CANCELLED_BEATS_FAST
+    min_missed = L22_MIN_MISSED_BEATS_DEFAULT if is_default else L22_MIN_MISSED_BEATS_FAST
     resume_margin_s = (
         L22_LOCK_RESUME_MARGIN_DEFAULT_S if is_default else L22_LOCK_RESUME_MARGIN_FAST_S
     )
     beat_resume_upper_s = min(BEAT_RETRY_MAX_DELAY_S, timing.runner_heartbeat_s) + resume_margin_s
-    cancel_lower_s = max(ZERO_SECONDS_S, timing.runner_heartbeat_s - L22_CANCEL_LOWER_SLACK_S)
-    cancel_upper_s = timing.runner_heartbeat_s + WORST_END_AFTER_DEADLINE_S
     hold_timeout_s = (
         lock_target_s
         + timing.runner_heartbeat_s * L22_HOLD_TIMEOUT_BEAT_MULTIPLIER
@@ -434,13 +450,15 @@ async def _run_l22_lock_subcase(
         runner_heartbeat_s=timing.runner_heartbeat_s,
     )
 
+    metrics_client = WorkerMetricsClient(fault_env.worker_metrics_url)
+    failed_beats_before = parse_beats_failed_total(await asyncio.to_thread(metrics_client.get_metrics_text))
     locker_url = _with_app_name(fault_env.direct_db_url, 'fault_l22_locker')
     lock_conn = psycopg.connect(locker_url, autocommit=False)
     lock_granted_proven = False
     worker_blocked_on_lock = False
     worker_running_throughout = True
-    cancelled_waiters: list[CancelledBeatWaiter] = []
-    active_waiters: dict[tuple[int, float], float] = {}
+    beats_gone_in_lock = 0
+    waiting_beats: dict[tuple[int, float], BlockedBeat] = {}
     pre_lock_beat_count = 0
     pre_unlock_beat_count = 0
     pg_lock_acquired_epoch: float | None = None
@@ -488,26 +506,18 @@ async def _run_l22_lock_subcase(
                 application_name=WORKER_APP_NAME,
                 query_contains=RUNNER_BEAT_SQL_FRAGMENT,
             )
-            current_keys: set[tuple[int, float]] = set()
+            seen: dict[tuple[int, float], BlockedBeat] = {}
             for w in waiters:
                 worker_blocked_on_lock = True
                 if w.query_start_epoch is not None:
-                    key = (w.pid, w.query_start_epoch)
-                    current_keys.add(key)
-                    if key not in active_waiters:
-                        active_waiters[key] = now_epoch
-
-            # Any waiter that disappeared while the lock is still held was cancelled by its deadline.
-            disappeared = [k for k in active_waiters if k not in current_keys]
-            for key in disappeared:
-                del active_waiters[key]
-                cancelled_waiters.append(
-                    CancelledBeatWaiter(
-                        pid=key[0],
-                        query_start_epoch=key[1],
-                        gone_epoch=now_epoch,
-                    ),
-                )
+                    seen[(w.pid, w.query_start_epoch)] = BlockedBeat(
+                        pid=w.pid,
+                        query_start_epoch=w.query_start_epoch,
+                        last_seen_epoch=now_epoch,
+                    )
+            # No beat gets the lock here, so a beat that left the wait was cancelled, or its session ended.
+            beats_gone_in_lock += len(waiting_beats.keys() - seen.keys())
+            waiting_beats = seen
 
             if not fault_env.docker.inspect('worker').running:
                 worker_running_throughout = False
@@ -551,6 +561,13 @@ async def _run_l22_lock_subcase(
         round(max(ZERO_SECONDS_S, post_beats[0] - pg_pre_unlock_epoch), 3) if post_beats else None
     )
 
+    missed_beats = await _wait_missed_beats(
+        metrics_client,
+        before=failed_beats_before,
+        min_count=min_missed,
+        timeout_s=timing.worker_state_snapshot_interval_ms / 1_000.0 + L22_MISSED_BEATS_READ_MARGIN_S,
+    )
+
     # Release task gate and verify clean single-attempt completion.
     fault_env.write_gate(run_id, f'{case_id}_go')
     terminal_wait_s = max(TERMINAL_WAIT_MIN_S, timing.check_interval_s + TERMINAL_WAIT_MARGIN_S)
@@ -567,10 +584,7 @@ async def _run_l22_lock_subcase(
     beats_during_lock_count = max(0, pre_unlock_beat_count - pre_lock_beat_count)
     post_unlock_beats_count = len(post_beats)
 
-    stats = analyze_cancelled_beat_waiters(
-        cancelled_waiters,
-        beat_interval_s=timing.runner_heartbeat_s,
-    )
+    longest_beat_wait_s = max((beat.wait_s for beat in waiting_beats.values()), default=None)
     expected_payload = f'l22_ok:{case_id}'
     task_status = 'TIMEOUT' if (timed_out or detail is None) else detail.task_row.status
     task_attempts = len(detail.attempts) if detail is not None else 0
@@ -596,13 +610,10 @@ async def _run_l22_lock_subcase(
         beats_during_lock_count=beats_during_lock_count,
         post_unlock_beats_count=post_unlock_beats_count,
         min_post_unlock_beats=min_post_beats,
-        cancelled_beats_count=stats.count,
-        min_cancelled_beats=min_cancelled,
-        min_cancelled_lifetime_s=stats.min_lifetime_s,
-        max_cancelled_lifetime_s=stats.max_lifetime_s,
-        cancelled_lifetime_lower_bound_s=cancel_lower_s,
-        cancelled_lifetime_upper_bound_s=cancel_upper_s,
-        max_cancel_to_reply_s=stats.max_cancel_to_reply_s,
+        missed_beats_count=missed_beats,
+        min_missed_beats=min_missed,
+        longest_beat_wait_s=longest_beat_wait_s,
+        beats_gone_in_lock=beats_gone_in_lock,
         first_beat_after_unlock_s=first_beat_after_unlock_s,
         beat_resume_upper_bound_s=beat_resume_upper_s,
         worker_running_throughout=worker_running_throughout,
@@ -626,11 +637,9 @@ async def _run_l22_lock_subcase(
         'pre_fault_beats_count': pre_fault_beats_count,
         'beats_during_lock_count': beats_during_lock_count,
         'post_unlock_beats_count': post_unlock_beats_count,
-        'cancelled_beats_count': stats.count,
-        'cancelled_lifetimes_s': list(stats.lifetimes_s),
-        'cancel_to_reply_samples_s': list(stats.cancel_to_reply_samples_s),
-        'min_cancel_to_reply_s': stats.min_cancel_to_reply_s,
-        'max_cancel_to_reply_s': stats.max_cancel_to_reply_s,
+        'missed_beats_count': missed_beats,
+        'longest_beat_wait_s': longest_beat_wait_s,
+        'beats_gone_in_lock': beats_gone_in_lock,
         'first_beat_after_unlock_s': first_beat_after_unlock_s,
         'beat_resume_upper_bound_s': beat_resume_upper_s,
         'worker_running_throughout': worker_running_throughout,
@@ -901,9 +910,9 @@ async def test_l22_below_tolerance(fault_env: FaultEnv) -> None:
         f'(beat_interval={timing.runner_heartbeat_s:g}s, survivable_outage={timing.survivable_outage_s:g}s)'
     )
     invariant_label = (
-        'No fail-closed stop when beat_interval < fault < survivable_outage; blocked beats cancel within [I-0.25s, I+E] '
-        'with cancel-to-reply recorded and resume after lock/pause ends; 0 restarts, 1 attempt per '
-        'task'
+        'No fail-closed stop when beat_interval < fault < survivable_outage; a blocked beat waits past its answer deadline I '
+        'with no cancel, the worker counts it as failed, and beats resume after lock/pause ends; 0 restarts, 1 attempt '
+        'per task'
     )
     precondition_label = (
         f'Linux Docker Compose stack; profile={timing.name} '
@@ -1004,8 +1013,8 @@ async def test_l22_below_tolerance(fault_env: FaultEnv) -> None:
     summary_parts: list[str] = []
     if lock_obs is not None and lock_metrics is not None:
         summary_parts.append(
-            f"lock({lock_metrics['actual_lock_s']}s): cancelled={lock_metrics['cancelled_beats_count']}, "
-            f"c2r_max={lock_metrics['max_cancel_to_reply_s']}s, "
+            f"lock({lock_metrics['actual_lock_s']}s): missed_beats={lock_metrics['missed_beats_count']}, "
+            f"longest_wait={lock_metrics['longest_beat_wait_s']}s, gone_in_lock={lock_metrics['beats_gone_in_lock']}, "
             f"resume={lock_metrics['first_beat_after_unlock_s']}s, "
             f"alive={lock_metrics['worker_running_throughout']}, "
             f"status={lock_metrics['task_status']}",

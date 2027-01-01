@@ -3346,64 +3346,16 @@ def decide_l15_fault_subcase_verdict(obs: L15FaultSubcaseObservation) -> Verdict
 
 
 @dataclass(frozen=True, slots=True)
-class CancelledBeatWaiter:
-    """One runner-heartbeat waiter observed entering and leaving ``pg_locks`` during a lock."""
+class BlockedBeat:
+    """One worker beat that waited in ``pg_locks`` during a lock, up to the last look that saw it."""
 
     pid: int
     query_start_epoch: float
-    gone_epoch: float
+    last_seen_epoch: float
 
     @property
-    def lifetime_s(self) -> float:
-        return round(max(0.0, self.gone_epoch - self.query_start_epoch), 3)
-
-
-@dataclass(frozen=True, slots=True)
-class CancelledBeatStats:
-    """Summary of cancelled runner-beat waiters during a table lock."""
-
-    count: int
-    lifetimes_s: tuple[float, ...]
-    cancel_to_reply_samples_s: tuple[float, ...]
-    min_lifetime_s: float | None
-    max_lifetime_s: float | None
-    min_cancel_to_reply_s: float | None
-    max_cancel_to_reply_s: float | None
-
-
-def analyze_cancelled_beat_waiters(
-    waiters: Sequence[CancelledBeatWaiter],
-    *,
-    beat_interval_s: float,
-) -> CancelledBeatStats:
-    """Compute statement lifetimes and cancel-to-reply durations from ``pg_locks`` waiter samples. Pure.
-
-    ``cancel_to_reply`` is defined as ``max(0, (gone_epoch - query_start_epoch) - I)``, where
-    ``gone_epoch`` is the first ``pg_locks`` poll without the waiter (50 ms poll step); it
-    therefore includes up to one poll interval of detection lag and assumes the beat statement
-    deadline equals ``I``.
-    """
-    if not waiters:
-        return CancelledBeatStats(
-            count=0,
-            lifetimes_s=(),
-            cancel_to_reply_samples_s=(),
-            min_lifetime_s=None,
-            max_lifetime_s=None,
-            min_cancel_to_reply_s=None,
-            max_cancel_to_reply_s=None,
-        )
-    lifetimes = tuple(w.lifetime_s for w in waiters)
-    c2r = tuple(round(max(0.0, lt - beat_interval_s), 3) for lt in lifetimes)
-    return CancelledBeatStats(
-        count=len(waiters),
-        lifetimes_s=lifetimes,
-        cancel_to_reply_samples_s=c2r,
-        min_lifetime_s=min(lifetimes),
-        max_lifetime_s=max(lifetimes),
-        min_cancel_to_reply_s=min(c2r),
-        max_cancel_to_reply_s=max(c2r),
-    )
+    def wait_s(self) -> float:
+        return round(max(0.0, self.last_seen_epoch - self.query_start_epoch), 3)
 
 
 class L22VerdictReason(str, Enum):
@@ -3417,6 +3369,7 @@ class L22VerdictReason(str, Enum):
     REAPER_NOT_RUNNING = 'reaper_not_running'
     PRODUCT_DEFECT = 'product_defect'
     FAULT_NOT_LONGER_THAN_A_BEAT_INTERVAL = 'fault_not_longer_than_a_beat_interval'
+    BEAT_DEADLINE_NOT_REACHED = 'beat_deadline_not_reached'
     SUBCASE_PASSED = 'subcase_passed'
     ALL_SUBCASES_PASSED = 'all_subcases_passed'
 
@@ -3454,13 +3407,13 @@ class L22LockSubcaseObservation:
     beats_during_lock_count: int
     post_unlock_beats_count: int
     min_post_unlock_beats: int
-    cancelled_beats_count: int
-    min_cancelled_beats: int
-    min_cancelled_lifetime_s: float | None
-    max_cancelled_lifetime_s: float | None
-    cancelled_lifetime_lower_bound_s: float
-    cancelled_lifetime_upper_bound_s: float
-    max_cancel_to_reply_s: float | None
+    missed_beats_count: int
+    """Beats that the worker itself counted as failed to commit (``perennial.worker.beats.failed``) in the lock."""
+    min_missed_beats: int
+    longest_beat_wait_s: float | None
+    """The longest wait of a beat that still waited at the last look before the unlock. ``None``: no beat waited then."""
+    beats_gone_in_lock: int
+    """Beats that left the wait while the lock was held: the worker never cancels a write with no transaction around it."""
     first_beat_after_unlock_s: float | None
     beat_resume_upper_bound_s: float
     worker_running_throughout: bool
@@ -3572,6 +3525,10 @@ def evaluate_l22_lock_subcase(obs: L22LockSubcaseObservation) -> L22SubcaseDecis
 
     A passing run requires ``beat_interval < actual_lock_s < survivable_outage``: a beat was due in the
     lock, and the worker is not allowed to stop itself yet.
+
+    The proof of a blocked beat: its statement still waits for the lock when its answer deadline (one beat
+    interval) has passed, and the worker counted the beat as failed. A beat is a write with no transaction around
+    it, so the worker never cancels it: a beat that left the wait in the lock is RED.
     """
     if obs.setup_failed:
         return L22SubcaseDecision(Verdict.SETUP_FAILED, L22VerdictReason.SETUP_FAILED, None)
@@ -3600,27 +3557,27 @@ def evaluate_l22_lock_subcase(obs: L22LockSubcaseObservation) -> L22SubcaseDecis
             return L22SubcaseDecision(Verdict.INCONCLUSIVE, unproven, None)
         case L22FaultWindowProven():
             pass
+    if (
+        obs.worker_running_throughout
+        and obs.beats_gone_in_lock == 0
+        and (obs.longest_beat_wait_s is None or obs.longest_beat_wait_s < obs.beat_interval_s)
+    ):
+        return L22SubcaseDecision(Verdict.INCONCLUSIVE, L22VerdictReason.BEAT_DEADLINE_NOT_REACHED, None)
 
     frag = (
         f'db_lock({obs.actual_lock_s}s,beat_interval={obs.beat_interval_s:g}s,'
         f'survivable={obs.survivable_outage_s:g}s,'
         f'pre_beats={obs.pre_fault_beats_count},during_beats={obs.beats_during_lock_count},'
-        f'cancelled={obs.cancelled_beats_count},'
-        f'lifetime=[{obs.min_cancelled_lifetime_s},{obs.max_cancelled_lifetime_s}]s,'
-        f'c2r_max={obs.max_cancel_to_reply_s}s,'
+        f'missed_beats={obs.missed_beats_count},'
+        f'longest_wait={obs.longest_beat_wait_s}s>={obs.beat_interval_s:g}s,'
+        f'gone_in_lock={obs.beats_gone_in_lock},'
         f'resume={obs.first_beat_after_unlock_s}s<={obs.beat_resume_upper_bound_s:g}s,'
         f'post_beats={obs.post_unlock_beats_count},'
         f'worker_alive={obs.worker_running_throughout},restarts={obs.worker_restart_count},'
         f'status={obs.task_status},att={obs.task_attempts})'
     )
 
-    cancels_ok = (
-        obs.cancelled_beats_count >= obs.min_cancelled_beats
-        and obs.min_cancelled_lifetime_s is not None
-        and obs.max_cancelled_lifetime_s is not None
-        and obs.min_cancelled_lifetime_s >= obs.cancelled_lifetime_lower_bound_s
-        and obs.max_cancelled_lifetime_s <= obs.cancelled_lifetime_upper_bound_s
-    )
+    missed_ok = obs.missed_beats_count >= obs.min_missed_beats and obs.beats_gone_in_lock == 0
     resume_ok = (
         obs.post_unlock_beats_count >= obs.min_post_unlock_beats
         and obs.first_beat_after_unlock_s is not None
@@ -3629,7 +3586,7 @@ def evaluate_l22_lock_subcase(obs: L22LockSubcaseObservation) -> L22SubcaseDecis
     ok = (
         obs.worker_running_throughout
         and obs.worker_restart_count == 0
-        and cancels_ok
+        and missed_ok
         and resume_ok
         and obs.task_status == 'COMPLETED'
         and obs.task_result_matched
