@@ -512,6 +512,19 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "an-async-task-starts-with-no-gil-on-a-thread-of-the-core"
+file = "clients/python/bridge/src/app_code.rs"
+find = '''            let callable = Arc::clone(&self.callable);
+            run_body_on_loop(
+'''
+replace = '''            let callable = attach(|_py| Arc::clone(&self.callable)).expect("the interpreter runs");
+            run_body_on_loop(
+'''
+command = 'cargo test -p perennial-python --lib -- app_code::tests::no_async_body_takes_the_interpreter_on_a_thread_of_the_core --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "python-log-bridge-writes-id-fields-in-the-api-text-form"
 file = "clients/python/bridge/src/logging/subscriber.rs"
 find = '''
