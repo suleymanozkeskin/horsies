@@ -241,7 +241,7 @@ impl CoreClient {
         meta: &[u8],
         values: &[u8],
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.loop_slot.capture_running(py);
+        self.loop_slot.capture_running(py)?;
         let core = core_for_call(py).map_err(refusal_error)?;
         let client = self.client();
         let give_up = self.give_up;
@@ -310,7 +310,7 @@ impl CoreClient {
         values: &[u8],
         driver_runner: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.loop_slot.capture_running(py);
+        self.loop_slot.capture_running(py)?;
         let event_loop = py.import("asyncio")?.call_method0("get_running_loop")?;
         let core = core_for_call(py).map_err(refusal_error)?;
         let client = self.client();
@@ -428,7 +428,7 @@ impl CoreClient {
 
     /// The line that `check --live` prints about the oldest open transaction of the server.
     fn oldest_transaction_line_async<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.loop_slot.capture_running(py);
+        self.loop_slot.capture_running(py)?;
         let core = core_for_call(py).map_err(refusal_error)?;
         let client = self.client();
         call_async(
@@ -479,7 +479,7 @@ impl CoreClient {
         py: Python<'py>,
         stop_signal: &Bound<'py, CoreStopSignal>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.loop_slot.capture_running(py);
+        self.loop_slot.capture_running(py)?;
         let core = core_for_call(py).map_err(refusal_error)?;
         set_record_output(RecordOutput::of_format(self.client.log_format()));
         let token = stop_signal.get().token.clone();

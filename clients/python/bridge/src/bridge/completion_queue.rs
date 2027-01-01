@@ -14,19 +14,22 @@
 //!   its outcome is discarded with a DEBUG record. A cancelled service run
 //!   ([`call_service_async`]) is asked to stop and runs on to its boundary;
 //!   its outcome is discarded the same way.
+//! - The queue also brings other work of a core thread to the loop, such as the
+//!   start of a body ([`LoopArrivals`]). The loop drops its reader callback when it
+//!   closes. That closes the queue: work that waits, and later work, is refused, and
+//!   the futures with no answer go.
 //!
 //! The queues live in a `weakref.WeakKeyDictionary` keyed by the loop. A
-//! queue, its wake socket pair and its pending futures go when the loop is
-//! collected.
+//! queue and its wake socket pair go when the loop is collected. A pending future
+//! holds its loop, so a loop with one is collected only after it closed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -92,20 +95,94 @@ struct Finished {
     completion: Completion,
 }
 
+/// Work that a thread of the core brings to a loop. One of the two calls comes.
+pub(crate) trait LoopArrival: Send {
+    /// On the thread of `event_loop`. An error goes to the exception handler of the
+    /// loop.
+    fn arrive(self: Box<Self>, event_loop: &Bound<'_, PyAny>) -> PyResult<()>;
+
+    /// The loop is closed.
+    fn refused(self: Box<Self>);
+}
+
+/// What waits in a queue for the thread of the loop.
+enum Arrival {
+    Finished(Finished),
+    Work(Box<dyn LoopArrival>),
+}
+
+/// The arrivals of a loop, in their order.
+enum Inbox {
+    Open(VecDeque<Arrival>),
+    /// The loop dropped its reader callback, so nobody reads any more.
+    Closed,
+}
+
 /// The side of a queue that core tasks hold.
 struct WakeChannel {
-    sender: Sender<Finished>,
+    inbox: Mutex<Inbox>,
     wake_pending: AtomicBool,
     wake_writer: UnixStream,
     in_flight: AtomicUsize,
 }
 
 impl WakeChannel {
-    /// Queue an outcome and wake the loop. After the loop is gone nobody
-    /// waits, so a send to a closed queue discards the outcome.
-    fn push(&self, finished: Finished) {
-        let _receiver_gone = self.sender.send(finished);
+    /// An empty queue that wakes its loop through `wake_writer`.
+    fn with(wake_writer: UnixStream) -> Self {
+        Self {
+            inbox: Mutex::new(Inbox::Open(VecDeque::new())),
+            wake_pending: AtomicBool::new(false),
+            wake_writer,
+            in_flight: AtomicUsize::new(0),
+        }
+    }
+
+    /// Queue `arrival` and wake the loop. A closed queue gives it back.
+    fn push(&self, arrival: Arrival) -> Result<(), Arrival> {
+        match &mut *self.lock_inbox() {
+            Inbox::Open(waiting) => waiting.push_back(arrival),
+            Inbox::Closed => return Err(arrival),
+        }
         self.wake();
+        Ok(())
+    }
+
+    /// Queue the outcome of a call. After the loop is gone nobody waits for it.
+    fn push_finished(&self, finished: Finished) {
+        let _nobody_waits = self.push(Arrival::Finished(finished));
+    }
+
+    fn lock_inbox(&self) -> MutexGuard<'_, Inbox> {
+        // Each change is one step, so a panic under the lock left a valid inbox.
+        self.inbox.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The first arrivals, at most [`MAX_DRAIN_BATCH`].
+    fn take_batch(&self) -> Vec<Arrival> {
+        match &mut *self.lock_inbox() {
+            Inbox::Open(waiting) => {
+                let taken = waiting.len().min(MAX_DRAIN_BATCH);
+                waiting.drain(..taken).collect()
+            }
+            Inbox::Closed => Vec::new(),
+        }
+    }
+
+    /// From now on the queue takes nothing. What waits is refused, after the lock is
+    /// free: a refusal can wake a thread of the core that brings more.
+    fn close(&self) {
+        let left = std::mem::replace(&mut *self.lock_inbox(), Inbox::Closed);
+        match left {
+            Inbox::Closed => {}
+            Inbox::Open(waiting) => {
+                for arrival in waiting {
+                    match arrival {
+                        Arrival::Work(work) => work.refused(),
+                        Arrival::Finished(_nobody_waits) => {}
+                    }
+                }
+            }
+        }
     }
 
     /// Write one wake byte unless a wake is pending.
@@ -113,13 +190,7 @@ impl WakeChannel {
         if self.wake_pending.swap(true, Ordering::AcqRel) {
             return;
         }
-        match (&self.wake_writer).write(&[1]) {
-            Ok(_written) => {}
-            // A full socket already holds unread wake bytes.
-            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-            // The read end is closed: the loop is gone.
-            Err(_closed) => {}
-        }
+        write_wake_byte(&self.wake_writer);
     }
 
     /// Count one more call in flight, also past the bound.
@@ -147,6 +218,19 @@ impl WakeChannel {
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 count.checked_sub(1)
             });
+    }
+}
+
+/// Writes the byte that wakes the loop. A signal can interrupt the write, and the
+/// flag of the wake is set already, so no later arrival would write a byte:
+/// `write_all` writes again after each interrupt.
+fn write_wake_byte(mut wake_writer: impl Write) {
+    match wake_writer.write_all(&[1]) {
+        Ok(()) => {}
+        // A full socket already holds unread wake bytes.
+        Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+        // The read end is closed: the loop is gone.
+        Err(_closed) => {}
     }
 }
 
@@ -188,7 +272,6 @@ struct PendingCall {
 /// submitting threads, both attached, touch the pending map.
 struct LoopQueue {
     channel: Arc<WakeChannel>,
-    finished: Mutex<Receiver<Finished>>,
     wake_reader: UnixStream,
     pending: Mutex<HashMap<CallId, PendingCall>>,
     next_id: AtomicU64,
@@ -226,15 +309,8 @@ impl LoopQueue {
         let (wake_reader, wake_writer) = UnixStream::pair()?;
         wake_reader.set_nonblocking(true)?;
         wake_writer.set_nonblocking(true)?;
-        let (sender, receiver) = std::sync::mpsc::channel();
         let queue = Arc::new(Self {
-            channel: Arc::new(WakeChannel {
-                sender,
-                wake_pending: AtomicBool::new(false),
-                wake_writer,
-                in_flight: AtomicUsize::new(0),
-            }),
-            finished: Mutex::new(receiver),
+            channel: Arc::new(WakeChannel::with(wake_writer)),
             wake_reader,
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
@@ -261,75 +337,87 @@ impl LoopQueue {
         pending.remove(&id)
     }
 
-    /// Clear the wake, then take up to [`MAX_DRAIN_BATCH`] outcomes.
-    fn take_finished(&self) -> Vec<Finished> {
-        self.take_finished_with(|| {})
+    /// Drops the future of each call that has no answer. The loop is closed, so nobody
+    /// awaits them, and each one holds the loop: the loop, this queue and its two
+    /// sockets would stay in the memory. A read ends with its future, and every other
+    /// operation runs on, as after a cancel of a write.
+    fn drop_pending(&self) {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let left = std::mem::take(&mut *pending);
+        // The drop of a future can run Python code.
+        drop(pending);
+        drop(left);
     }
 
-    /// [`Self::take_finished`], with `between_steps` called after step 1 and
+    /// Clear the wake, then take up to [`MAX_DRAIN_BATCH`] arrivals.
+    fn take_arrivals(&self) -> Vec<Arrival> {
+        self.take_arrivals_with(|| {})
+    }
+
+    /// [`Self::take_arrivals`], with `between_steps` called after step 1 and
     /// after step 2, where a push of a core thread can land:
     ///
     /// 1. Read the wake bytes.
-    /// 2. Clear the wake flag. The swap acquires, so the outcome of every
+    /// 2. Clear the wake flag. The swap acquires, so the arrival of every
     ///    push that set the flag before the clear is visible to step 3.
-    /// 3. Take the outcomes.
+    /// 3. Take the arrivals.
     ///
     /// A push between 1 and 2 finds the flag set and writes no byte; step 3
-    /// takes its outcome. A push after 2 finds the flag clear and writes a
+    /// takes its arrival. A push after 2 finds the flag clear and writes a
     /// byte that step 1 did not read, so the loop wakes again. With the clear
     /// before the read, a push between them writes a byte that the read
     /// takes: the flag stays set with no byte in the socket, no later push
     /// writes one, and the loop never drains again.
-    fn take_finished_with(&self, mut between_steps: impl FnMut()) -> Vec<Finished> {
+    fn take_arrivals_with(&self, mut between_steps: impl FnMut()) -> Vec<Arrival> {
         let mut bytes = [0_u8; WAKE_READ_BYTES];
         // Nothing to read is not a failure: no wake byte is left.
         let _wake_bytes_cleared = (&self.wake_reader).read(&mut bytes);
         between_steps();
         let _wake_was_pending = self.channel.wake_pending.swap(false, Ordering::AcqRel);
         between_steps();
-        let receiver = self.finished.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut batch = Vec::new();
-        while batch.len() < MAX_DRAIN_BATCH {
-            match receiver.try_recv() {
-                Ok(finished) => batch.push(finished),
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-            }
-        }
-        batch
+        self.channel.take_batch()
     }
 
     /// Set every finished future of this loop, or give each its turn
-    /// ([`AnswerTurn`]). Runs on the loop thread. A failure to set one future
-    /// does not stop the others; the first one is raised into the loop's
-    /// exception handler.
+    /// ([`AnswerTurn`]), and do the other work that arrived. Runs on the loop
+    /// thread. A failure of one arrival does not stop the others; the first one is
+    /// raised into the loop's exception handler.
+    ///
+    /// Errors: that first failure, or no loop runs on this thread; then each arrival
+    /// and the wake byte stay for the next call.
     fn drain(self: &Arc<Self>, py: Python<'_>) -> PyResult<()> {
-        let batch = self.take_finished();
+        let event_loop = running_loop(py)?;
+        let batch = self.take_arrivals();
         if batch.len() == MAX_DRAIN_BATCH {
             self.channel.wake();
         }
-        let turns = match &self.turns {
-            None => None,
-            Some(turns) => Some((turns, running_loop(py)?)),
-        };
         let mut first_failure: Option<PyErr> = None;
-        for finished in batch {
-            let given = match (&turns, finished.turn) {
-                (Some((turns, event_loop)), AnswerTurn::OneEach) => turns.add(
-                    event_loop,
-                    Box::new(AnswerStep {
-                        queue: Arc::clone(self),
-                        finished: Mutex::new(Some(finished)),
-                    }),
-                ),
-                (Some(_), AnswerTurn::AtOnce) | (None, _) => {
-                    self.hand_over(py, finished).map(|_used| ())
-                }
+        for arrival in batch {
+            let given = match arrival {
+                Arrival::Finished(finished) => self.give(&event_loop, finished),
+                Arrival::Work(work) => work.arrive(&event_loop),
             };
             first_failure = first_failure.or(given.err());
         }
         match first_failure {
             Some(failure) => Err(failure),
             None => Ok(()),
+        }
+    }
+
+    /// Set the future of one finished call, or give it its turn.
+    fn give(self: &Arc<Self>, event_loop: &Bound<'_, PyAny>, finished: Finished) -> PyResult<()> {
+        match (&self.turns, finished.turn) {
+            (Some(turns), AnswerTurn::OneEach) => turns.add(
+                event_loop,
+                Box::new(AnswerStep {
+                    queue: Arc::clone(self),
+                    finished: Mutex::new(Some(finished)),
+                }),
+            ),
+            (Some(_), AnswerTurn::AtOnce) | (None, _) => {
+                self.hand_over(event_loop.py(), finished).map(|_used| ())
+            }
         }
     }
 
@@ -400,6 +488,14 @@ impl LoopWake {
     }
 }
 
+/// The loop holds its reader callback until it closes.
+impl Drop for LoopWake {
+    fn drop(&mut self) {
+        self.queue.channel.close();
+        self.queue.drop_pending();
+    }
+}
+
 /// The done callback of one call's future: on a cancel, it removes the
 /// future and, for a read, drops the operation.
 #[pyclass(module = "perennial._core", name = "_CallDone", frozen)]
@@ -453,6 +549,16 @@ fn running_loop(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
 /// when no loop runs, as `asyncio.get_running_loop` does.
 fn running_loop_queue(py: Python<'_>) -> PyResult<(Bound<'_, PyAny>, Arc<LoopQueue>)> {
     let event_loop = running_loop(py)?;
+    let queue = queue_of(&event_loop)?;
+    Ok((event_loop, queue))
+}
+
+/// The queue of `event_loop`, which it gets at the first call. On the thread of
+/// `event_loop`, or before it runs.
+///
+/// Errors: the system has no socket pair to give, or the loop takes no reader.
+fn queue_of(event_loop: &Bound<'_, PyAny>) -> PyResult<Arc<LoopQueue>> {
+    let py = event_loop.py();
     let queues = LOOP_QUEUES
         .get_or_try_init(py, || -> PyResult<Py<PyAny>> {
             Ok(py
@@ -462,22 +568,54 @@ fn running_loop_queue(py: Python<'_>) -> PyResult<(Bound<'_, PyAny>, Arc<LoopQue
                 .unbind())
         })?
         .bind(py);
-    let found = queues.call_method1("get", (&event_loop,))?;
+    let found = queues.call_method1("get", (event_loop,))?;
     match found.is_none() {
         false => {
             let handle = found.cast::<LoopQueueHandle>()?;
-            let queue = Arc::clone(&handle.get().queue);
-            Ok((event_loop, queue))
+            Ok(Arc::clone(&handle.get().queue))
         }
         true => {
-            let queue = LoopQueue::open(py, &event_loop)?;
+            let queue = LoopQueue::open(py, event_loop)?;
             queues.set_item(
-                &event_loop,
+                event_loop,
                 LoopQueueHandle {
                     queue: Arc::clone(&queue),
                 },
             )?;
-            Ok((event_loop, queue))
+            Ok(queue)
+        }
+    }
+}
+
+/// The way of a thread of the core to one loop. It needs no interpreter.
+#[derive(Clone)]
+pub(crate) struct LoopArrivals {
+    channel: Arc<WakeChannel>,
+    /// The address of the loop. It names that loop while the queue is open: the loop
+    /// holds the reader callback, whose drop closes the queue.
+    loop_address: usize,
+}
+
+impl LoopArrivals {
+    /// Errors: as [`queue_of`]. On the thread of `event_loop`, or before it runs.
+    pub(crate) fn of(event_loop: &Bound<'_, PyAny>) -> PyResult<Self> {
+        Ok(Self {
+            channel: Arc::clone(&queue_of(event_loop)?.channel),
+            loop_address: event_loop.as_ptr() as usize,
+        })
+    }
+
+    /// Whether this is the way to `event_loop`. Pure read.
+    pub(crate) fn lead_to(&self, event_loop: &Bound<'_, PyAny>) -> bool {
+        self.loop_address == event_loop.as_ptr() as usize
+            && matches!(*self.channel.lock_inbox(), Inbox::Open(_))
+    }
+
+    /// Brings `work` to the thread of the loop. A closed loop refuses it.
+    pub(crate) fn bring(&self, work: Box<dyn LoopArrival>) {
+        match self.channel.push(Arrival::Work(work)) {
+            Ok(()) | Err(Arrival::Finished(_)) => {}
+            Err(Arrival::Work(work)) => work.refused(),
         }
     }
 }
@@ -684,7 +822,7 @@ where
             },
         };
         match outcome {
-            Some(outcome) => channel.push(Finished {
+            Some(outcome) => channel.push_finished(Finished {
                 id,
                 turn,
                 subject,
@@ -712,15 +850,8 @@ mod tests {
         wake_writer
             .set_nonblocking(true)
             .expect("the write end turns nonblocking");
-        let (sender, receiver) = std::sync::mpsc::channel();
         LoopQueue {
-            channel: Arc::new(WakeChannel {
-                sender,
-                wake_pending: AtomicBool::new(false),
-                wake_writer,
-                in_flight: AtomicUsize::new(0),
-            }),
-            finished: Mutex::new(receiver),
+            channel: Arc::new(WakeChannel::with(wake_writer)),
             wake_reader,
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
@@ -738,8 +869,12 @@ mod tests {
         }
     }
 
-    fn ids(batch: &[Finished]) -> Vec<CallId> {
-        batch.iter().map(|finished| finished.id).collect()
+    fn ids(batch: &[Arrival]) -> Vec<CallId> {
+        let id = |arrival: &Arrival| match arrival {
+            Arrival::Finished(finished) => finished.id,
+            Arrival::Work(_) => panic!("these tests bring no work"),
+        };
+        batch.iter().map(id).collect()
     }
 
     /// Whether the wake socket holds a byte, as the loop's reader sees it.
@@ -753,11 +888,11 @@ mod tests {
     /// `gap` (0: after the first step, 1: after the second). The ids that
     /// the drain took.
     fn drain_with_a_push_after_step(queue: &LoopQueue, gap: usize) -> Vec<CallId> {
-        queue.channel.push(finished(1));
+        queue.channel.push_finished(finished(1));
         let mut step = 0;
-        let batch = queue.take_finished_with(|| {
+        let batch = queue.take_arrivals_with(|| {
             if step == gap {
-                queue.channel.push(finished(2));
+                queue.channel.push_finished(finished(2));
             }
             step += 1;
         });
@@ -773,28 +908,133 @@ mod tests {
                 vec![1, 2],
                 "after step {gap}: the drain takes both outcomes"
             );
-            queue.channel.push(finished(3));
+            queue.channel.push_finished(finished(3));
             assert!(
                 loop_is_woken(&queue),
                 "after step {gap}: the push after the drain left no wake byte"
             );
-            assert_eq!(ids(&queue.take_finished()), vec![3], "after step {gap}");
+            assert_eq!(ids(&queue.take_arrivals()), vec![3], "after step {gap}");
         }
+    }
+
+    /// This thread runs no loop, so nothing could do the work of an arrival. It
+    /// stays, and its wake byte too.
+    #[test]
+    fn a_drain_with_no_running_loop_leaves_each_arrival() {
+        Python::initialize();
+        let queue = Arc::new(queue_without_loop());
+        queue.channel.push_finished(finished(1));
+        let drained = Python::attach(|py| queue.drain(py).map_err(|error| error.to_string()));
+        assert!(
+            matches!(&drained, Err(text) if text.contains("no running event loop")),
+            "{drained:?}"
+        );
+        assert!(loop_is_woken(&queue));
+        assert_eq!(ids(&queue.take_arrivals()), [1]);
     }
 
     #[test]
     fn pushes_before_a_drain_write_one_wake_byte() {
         let queue = queue_without_loop();
-        queue.channel.push(finished(1));
-        queue.channel.push(finished(2));
+        queue.channel.push_finished(finished(1));
+        queue.channel.push_finished(finished(2));
         assert!(loop_is_woken(&queue));
         assert!(
             !loop_is_woken(&queue),
             "the second push found the wake pending"
         );
-        assert_eq!(ids(&queue.take_finished()), vec![1, 2]);
-        queue.channel.push(finished(3));
+        assert_eq!(ids(&queue.take_arrivals()), vec![1, 2]);
+        queue.channel.push_finished(finished(3));
         assert!(loop_is_woken(&queue), "the drain cleared the wake");
+    }
+
+    /// A socket whose first write a signal interrupts.
+    #[derive(Default)]
+    struct InterruptedOnce {
+        interrupts: usize,
+        written: Vec<u8>,
+    }
+
+    impl Write for InterruptedOnce {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.interrupts == 0 {
+                self.interrupts += 1;
+                return Err(ErrorKind::Interrupted.into());
+            }
+            self.written.write(bytes)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_signal_that_interrupts_the_wake_loses_no_wake_byte() {
+        let mut wake_writer = InterruptedOnce::default();
+        write_wake_byte(&mut wake_writer);
+        assert_eq!(wake_writer.written, [1]);
+    }
+
+    /// A read whose operation goes on, with a future that nobody awaits. `signal` tells
+    /// the operation that its future ended.
+    #[pyclass(frozen)]
+    struct ReadInFlight {
+        signal: Mutex<Option<oneshot::Sender<()>>>,
+    }
+
+    #[pymethods]
+    impl ReadInFlight {
+        /// Begins the read on the running loop.
+        fn begin(&self, py: Python<'_>) -> PyResult<()> {
+            let (event_loop, queue) = running_loop_queue(py)?;
+            let (id, future) = registered_future(&event_loop, &queue)?;
+            let signal = self.signal.lock().expect("no panic under the lock").take();
+            queue.insert_pending(
+                id,
+                PendingCall {
+                    future: future.unbind(),
+                    cancel: CancelRoute::DropOperation(signal.expect("it begins one time")),
+                },
+            );
+            Ok(())
+        }
+    }
+
+    /// The future of a call in flight holds the loop, and the queue of the loop holds
+    /// the future.
+    #[test]
+    fn a_closed_loop_with_a_call_in_flight_leaves_the_memory() {
+        Python::initialize();
+        let (signal, mut future_ended) = oneshot::channel();
+        let read = ReadInFlight {
+            signal: Mutex::new(Some(signal)),
+        };
+        let is_gone = Python::attach(|py| -> PyResult<bool> {
+            let names = pyo3::types::PyDict::new(py);
+            names.set_item("read", Py::new(py, read)?)?;
+            py.run(
+                c"
+import asyncio, gc, weakref
+
+async def main():
+    read.begin()
+
+loop = asyncio.new_event_loop()
+loop.run_until_complete(main())
+seen = weakref.ref(loop)
+loop.close()
+del loop
+gc.collect()
+",
+                Some(&names),
+                None,
+            )?;
+            py.eval(c"seen() is None", Some(&names), None)?.extract()
+        });
+        assert!(matches!(is_gone, Ok(true)), "{is_gone:?}");
+        let end = future_ended.try_recv();
+        assert_eq!(end, Err(oneshot::error::TryRecvError::Closed));
     }
 
     /// The calls of a test on the queue of the running loop. Each one is answered
@@ -822,7 +1062,7 @@ mod tests {
                 true => AnswerTurn::AtOnce,
                 false => AnswerTurn::OneEach,
             };
-            queue.channel.push(Finished {
+            queue.channel.push_finished(Finished {
                 turn,
                 ..finished(id)
             });

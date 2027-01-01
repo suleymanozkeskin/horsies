@@ -3915,6 +3915,7 @@ $perennial$;
 --   - a registered fact that is not the one that the sender remembers;
 --   - a route that has no row for the priority;
 --   - a value over the limit of the cluster, and a deadline that is not after the due time;
+--   - a due time or a deadline after p_latest_time;
 --   - an id that is too old or too far ahead, a closed id range, and a call lock that a repeat holds.
 -- It takes the lock of the id range only when no other check stops the send. The transaction of the caller holds that
 -- lock up to its end, and the close of the range comes later then.
@@ -3935,6 +3936,7 @@ $perennial$;
 --   p_sent_by_step_seq: its step (7).
 -- p_claim_worker_id, p_claim_generation, p_claim_attempt: the claim of the attempt of p_sent_by_run_id that makes the
 --   call (8). The function holds it up to the end of the transaction, as its last step. NULL: no claim.
+-- p_latest_time: the latest time that every client reads.
 --
 -- Raises 22H03 and 22H04 as perennial_hold_claim_of_attempt does: the transaction must roll back.
 CREATE FUNCTION perennial_send_one_task_run(
@@ -3969,7 +3971,8 @@ CREATE FUNCTION perennial_send_one_task_run(
     p_claim_worker_id integer,
     p_claim_generation bigint,
     p_claim_attempt smallint,
-    p_doorbell_payload text
+    p_doorbell_payload text,
+    p_latest_time timestamptz
 ) RETURNS TABLE (
     sent_run_id uuid,
     sent_due_at timestamptz,
@@ -4003,6 +4006,7 @@ BEGIN
             AND t.retention_class_id = coalesce(p_task_retention_class_id, t.retention_class_id)
             AND (s.stored_value_limit_kind = 2 OR p_stored_bytes <= s.stored_value_limit)
             AND (d.deadline IS NULL OR d.deadline > d.due_at)
+            AND greatest(d.due_at, d.deadline) <= p_latest_time
             AND held.at IS NOT NULL
             AND (p_id_time IS NULL
                 OR (held.at - p_id_time <= p_clock_skew_micros::float8 * interval '1 microsecond'
