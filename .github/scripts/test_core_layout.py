@@ -167,6 +167,9 @@ _COUNTS_FOR_ONE_MODULE = 'It counts for the tests of claim_count_tests only, and
 PARTS_WITH_A_REASON = {
     'core/worker/src/worker/from_manifest/serve.rs: super::claim_count_tests::claim_sent(modes);': _COUNTS_FOR_ONE_MODULE,
     'core/worker/src/worker/from_manifest/serve.rs: super::claim_count_tests::step_begins(&woke);': _COUNTS_FOR_ONE_MODULE,
+    'core/worker/src/worker/executor/slots/seat_runs.rs: let runs = runs.inspect(|_run| reads_of_runs::one_more());': (
+        'It counts for one test of end_path_slot_tests only, and that module is closed to the other crates.'
+    ),
 }
 
 

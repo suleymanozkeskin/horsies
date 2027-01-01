@@ -24,8 +24,8 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::{
-    lose_child, run_backstops, serve_step, Backstop, Beats, BodyClock, ChildLost, Flow, Generation,
-    GenerationExit, GenerationRole, HoldRecord, KillReason, KillSent, RunHold, RunRef,
+    lose_child, run_backstops, serve_step, Backstop, Beats, BodyClock, ChildLost, FirstBound, Flow,
+    Generation, GenerationExit, GenerationRole, HoldRecord, KillReason, KillSent, RunHold, RunRef,
     RunStopReport, RunWork, SeatRun, SeatRuns,
 };
 use crate::worker::cancel_router::{
@@ -46,7 +46,7 @@ use crate::worker::executor::slots::reception_hold::{
 use crate::worker::executor::slots::scripted::{
     fill_socket, layout, loop_blocked, shared_async_init, shared_config, shell,
 };
-use crate::worker::executor::slots::seat_runs::SHARED_BACKSTOP_MARGIN;
+use crate::worker::executor::slots::seat_runs::{reads_of_runs, SHARED_BACKSTOP_MARGIN};
 use crate::worker::executor::slots::shared::SharedPoolShared;
 use crate::worker::executor::supervisor::{
     ChildChannel, ChildSource, LossCause, MailboxBound, ReceptionState, Spawner, SpawnerStopReport,
@@ -168,6 +168,7 @@ impl Slot {
             channel,
             cancel_bell: CancelBell::default(),
             runs: SeatRuns::new(pool.seats),
+            first_backstop: FirstBound::NotKnown,
             wake_ups: super::SeatWakeUps::new(),
             service: super::ChildService::Open,
             child_after: ChildAfterFrame::ServesOn,
@@ -190,7 +191,7 @@ impl Slot {
     fn add_run(&mut self, dispatch: u64, sent_after: Duration) -> oneshot::Receiver<AttemptEnd> {
         let (sender, receiver) = oneshot::channel();
         let sent_at = Instant::now() + sent_after;
-        self.generation.runs.add(SeatRun {
+        self.generation.add_run(SeatRun {
             run: run_ref(dispatch),
             work: async_work(),
             clock: BodyClock::From(sent_at),
@@ -224,7 +225,7 @@ impl Slot {
             .expect("the registry is open");
         let (sender, receiver) = oneshot::channel();
         let sent_at = Instant::now();
-        self.generation.runs.add(SeatRun {
+        self.generation.add_run(SeatRun {
             run,
             work: async_work(),
             clock: BodyClock::From(sent_at),
@@ -494,6 +495,47 @@ async fn a_blocked_loop_report_that_is_read_after_a_backstop_kill_names_the_culp
     assert_eq!(
         own_seat_end(&late.try_recv().unwrap()),
         SeatEndCode::KilledAsNeighbourOfBlockedLoop
+    );
+}
+
+/// A frame of one run costs the slot no look at the runs beside it. The first
+/// step looks at each backstop, and each later one at one of them.
+#[tokio::test]
+async fn a_frame_of_one_run_reads_one_run_of_a_child_of_any_size() {
+    for seats in [10, 1_000] {
+        let mut slot = Slot::start(seats).await;
+        let _answers: Vec<_> = (1..=seats)
+            .map(|dispatch| slot.add_run(dispatch, Duration::ZERO))
+            .collect();
+        slot.send_frames(&[progress(1, 1)]).await;
+        slot.step_on().await;
+        for work in 2..5 {
+            slot.send_frames(&[progress(1, work)]).await;
+            let before = reads_of_runs::so_far();
+            slot.step_on().await;
+            assert_eq!(reads_of_runs::so_far() - before, 1, "{seats} seats");
+        }
+    }
+}
+
+/// The slot looked at the backstops, and then a run came that is due before each
+/// of them. The wait for a frame ends at the time of that run.
+#[tokio::test]
+async fn a_wait_ends_at_the_backstop_of_a_run_that_came_after_the_last_look() {
+    let mut slot = Slot::start(2).await;
+    let _first = slot.add_run(1, FAR_LATER);
+    slot.send_frames(&[progress(1, 1)]).await;
+    slot.step_on().await;
+    let _second = slot.add_run(2, Duration::ZERO);
+    let due = slot.due_of(2);
+    assert!(due < slot.due_of(1));
+    tokio::time::pause();
+    advance_to(due - Duration::from_millis(100)).await;
+    let _flow = slot.step().await;
+    let late = Instant::now().saturating_duration_since(due);
+    assert!(
+        late < Duration::from_millis(10),
+        "the wait ended {late:?} late"
     );
 }
 
