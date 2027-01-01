@@ -4257,3 +4257,16 @@ replace = '''
 command = 'cargo test -p perennial-engine --lib -- bodies::task_body_tests::a_panic_of_the_encode_of_a_returned_value_ends_the_attempt_as_a_raised_encode --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "the-sqlstate-comes-before-the-text-of-the-driver"
+file = "core/operations/src/operations/caller/failure.rs"
+find = '''
+        Some(code) => refused(cause, &format!("SQLSTATE {code}: {detail}")),
+'''
+replace = '''
+        Some(code) => refused(cause, &format!("{detail} (SQLSTATE {code})")),
+'''
+command = 'cargo test -p perennial-core-operations --lib -- operations::caller::failure::tests::the_sqlstate_stays_in_a_detail_whose_driver_text_passes_the_bound --exact'
+expect = "fail"
+timeout_minutes = 45
