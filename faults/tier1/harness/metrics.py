@@ -212,6 +212,11 @@ def parse_finalize_span_ended_total(text: str) -> int:
     return int(round(parse_prometheus_counter_sum(text, 'perennial_end_path_span_ended_total')))
 
 
+def parse_beats_failed_total(text: str) -> int:
+    """Parse ``perennial_worker_beats_failed_total`` counter value from worker ``/metrics``. Pure."""
+    return int(round(parse_prometheus_counter_sum(text, 'perennial_worker_beats_failed_total')))
+
+
 def parse_task_run_duration_count(text: str, *, task_name: str) -> int:
     """Parse ``perennial_task_run_duration_seconds_count`` for one ``task`` label from worker ``/metrics``. Pure."""
     return int(

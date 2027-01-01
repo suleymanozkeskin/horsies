@@ -22,9 +22,6 @@ actually committed pre-RST; otherwise records ``INCONCLUSIVE``):
 
 from __future__ import annotations
 
-import asyncio
-import socket
-import struct
 import time
 import urllib.parse
 import uuid
@@ -44,157 +41,13 @@ from faults.tier1.harness.public_api import (
     wait_tasks_detail,
 )
 from faults.tier1.harness.report import RowRecord
+from faults.tier1.harness.statement_reply_reset import StatementReplyResetProxy
 from faults.tier1.harness.verdicts import L9Observation, decide_l09_verdict
 from faults.tier1.tests.conftest import FaultEnv
 
 TASK_TERMINAL_TIMEOUT_S: Final = 30.0
 KEY_KEEP: Final = timedelta(hours=1)
 _WRITE_MARKER: Final = b'INSERT INTO perennial.perennial_task_runs'
-
-
-class _PostCommitRstProxy:
-    """Forwards PostgreSQL wire traffic and sends TCP RST after a write commits."""
-
-    def __init__(self, upstream_host: str, upstream_port: int) -> None:
-        self._upstream_host = upstream_host
-        self._upstream_port = upstream_port
-        self._server: asyncio.AbstractServer | None = None
-        self.port = 0
-        self._armed = False
-        self.rst_count = 0
-        self._tasks: set[asyncio.Task[None]] = set()
-
-    async def start(self) -> None:
-        self._server = await asyncio.start_server(self._handle, '127.0.0.1', 0)
-        sock = self._server.sockets[0]
-        self.port = int(sock.getsockname()[1])
-
-    async def close(self) -> None:
-        if self._server is not None:
-            self._server.close()
-            await self._server.wait_closed()
-        for task in list(self._tasks):
-            task.cancel()
-        if self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
-
-    def arm_next_write_rst(self) -> None:
-        self._armed = True
-
-    def disarm(self) -> None:
-        self._armed = False
-
-    def _send_rst(self, writer: asyncio.StreamWriter) -> None:
-        sock = writer.get_extra_info('socket')
-        if sock is not None:
-            try:
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
-            except OSError:
-                pass
-        writer.close()
-
-    async def _handle(
-        self,
-        cli_reader: asyncio.StreamReader,
-        cli_writer: asyncio.StreamWriter,
-    ) -> None:
-        try:
-            srv_reader, srv_writer = await asyncio.open_connection(
-                self._upstream_host, self._upstream_port,
-            )
-        except OSError:
-            cli_writer.close()
-            return
-
-        state: dict[str, object] = {
-            'stmts': set(),
-            'saw_write': False,
-            'drop_on_idle': False,
-        }
-        rst_event = asyncio.Event()
-
-        async def _c2s() -> None:
-            # Handle startup / SSLRequest packets first.
-            while True:
-                hdr = await cli_reader.readexactly(8)
-                length, code = struct.unpack('!II', hdr)
-                if code == 80877103:  # SSLRequest
-                    srv_writer.write(hdr)
-                    await srv_writer.drain()
-                    # Wait for 'N'/'S' from server? Just forward in _s2c.
-                    continue
-                body = await cli_reader.readexactly(length - 8)
-                srv_writer.write(hdr + body)
-                await srv_writer.drain()
-                break
-
-            stmts: set[bytes] = state['stmts']  # type: ignore[assignment]
-            while not rst_event.is_set():
-                msg_type = await cli_reader.readexactly(1)
-                hdr_len = await cli_reader.readexactly(4)
-                (length,) = struct.unpack('!I', hdr_len)
-                body = await cli_reader.readexactly(length - 4)
-                if msg_type == b'P':  # Parse: stmt_name\0 query\0 ...
-                    parts = body.split(b'\x00', 2)
-                    if len(parts) >= 2 and _WRITE_MARKER in parts[1]:
-                        stmts.add(parts[0])
-                elif msg_type == b'B' and self._armed:  # Bind: portal\0 stmt_name\0 ...
-                    parts = body.split(b'\x00', 2)
-                    if len(parts) >= 2 and parts[1] in stmts:
-                        state['saw_write'] = True
-                elif msg_type == b'Q' and self._armed:  # Simple query
-                    if _WRITE_MARKER in body:
-                        state['drop_on_idle'] = True
-                elif msg_type == b'S' and state['saw_write'] and self._armed:
-                    state['drop_on_idle'] = True
-                srv_writer.write(msg_type + hdr_len + body)
-                await srv_writer.drain()
-
-        async def _s2c() -> None:
-            # Pass initial single-byte SSLResponse if any before framed messages.
-            first = await srv_reader.readexactly(1)
-            if first in (b'N', b'S'):
-                cli_writer.write(first)
-                await cli_writer.drain()
-                first = await srv_reader.readexactly(1)
-            msg_type = first
-            while True:
-                hdr_len = await srv_reader.readexactly(4)
-                (length,) = struct.unpack('!I', hdr_len)
-                body = await srv_reader.readexactly(length - 4)
-                if (
-                    msg_type == b'Z'
-                    and body == b'I'
-                    and state['drop_on_idle']
-                    and self._armed
-                ):
-                    self._armed = False
-                    state['saw_write'] = False
-                    state['drop_on_idle'] = False
-                    self.rst_count += 1
-                    rst_event.set()
-                    self._send_rst(cli_writer)
-                    srv_writer.close()
-                    return
-                cli_writer.write(msg_type + hdr_len + body)
-                await cli_writer.drain()
-                msg_type = await srv_reader.readexactly(1)
-
-        c2s_task = asyncio.create_task(_c2s())
-        s2c_task = asyncio.create_task(_s2c())
-        self._tasks.add(c2s_task)
-        self._tasks.add(s2c_task)
-        try:
-            await asyncio.wait({c2s_task, s2c_task}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            for t in (c2s_task, s2c_task):
-                t.cancel()
-                self._tasks.discard(t)
-            await asyncio.gather(c2s_task, s2c_task, return_exceptions=True)
-            if not cli_writer.is_closing():
-                cli_writer.close()
-            if not srv_writer.is_closing():
-                srv_writer.close()
 
 
 def _proxy_db_url(base_db_url: str, port: int) -> str:
@@ -214,11 +67,12 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
     await fault_env.start_worker_ready()
 
     direct_parsed = urllib.parse.urlsplit(fault_env.direct_db_url)
-    proxy = _PostCommitRstProxy(
+    proxy = StatementReplyResetProxy(
         direct_parsed.hostname or 'postgres',
         direct_parsed.port or 5432,
+        marker=_WRITE_MARKER,
     )
-    await proxy.start()
+    proxy.start()
 
     created = perennial.AsyncPerennial.create(
         instance.definitions,
@@ -235,8 +89,8 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
 
     def _assert_cuts(case: str, cuts: int) -> None:
         """Fails when the proxy did not cut the reply of the write of `case`: `cuts` is the count with that one."""
-        assert proxy.rst_count == cuts, (
-            f'{case}: the proxy cut {proxy.rst_count} replies of a write, not {cuts}. '
+        assert proxy.reset_count == cuts, (
+            f'{case}: the proxy cut {proxy.reset_count} replies of a write, not {cuts}. '
             f'It knows the write of a send by {_WRITE_MARKER!r}'
         )
 
@@ -260,7 +114,7 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         key_9a = f'idem_{uuid.uuid4().hex[:12]}'
         once_9a = perennial.Once(key_9a, keep=KEY_KEEP)
         before_9a = set(await list_task_ids_by_name(instance.app, task_name='fault_l9_echo_9a'))
-        proxy.arm_next_write_rst()
+        proxy.arm()
         fault_env.mark_fault_injected('L9 9A post-commit downstream RST on send_keyed()')
         res_9a_1 = await l9_app.send_keyed(
             instance.fault_l9_echo_9a,
@@ -322,7 +176,7 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         await _warmup('9b')
         label_9b = f'l9b_{uuid.uuid4().hex[:8]}'
         before_9b = set(await list_task_ids_by_name(instance.app, task_name='fault_l9_echo_9b'))
-        proxy.arm_next_write_rst()
+        proxy.arm()
         fault_env.mark_fault_injected('L9 9B post-commit downstream RST on unkeyed send()')
         res_9b_1 = await l9_app.send(instance.fault_l9_echo_9b, {'label': label_9b})
         proxy.disarm()
@@ -350,7 +204,7 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         await _warmup('9c')
         label_9c = f'l9c_{uuid.uuid4().hex[:8]}'
         before_9c = set(await list_task_ids_by_name(instance.app, task_name='fault_l9_echo_9c'))
-        proxy.arm_next_write_rst()
+        proxy.arm()
         fault_env.mark_fault_injected('L9 9C post-commit downstream RST negative control')
         res_9c_1 = await l9_app.send(instance.fault_l9_echo_9c, {'label': label_9c})
         proxy.disarm()
@@ -377,7 +231,7 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
     finally:
         proxy.disarm()
         await l9_app.close()
-        await proxy.close()
+        proxy.close()
 
     decision = decide_l09_verdict(
         L9Observation(
@@ -395,7 +249,7 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         f'keyed+repeat={len(ids_9a_after)} task (same_id={same_id_9a}, pre_rst={committed_before_rst_9a}); '
         f'unkeyed+repeat={len(ids_9b_after)} task (pre_rst={committed_before_rst_9b}); '
         f'negative-control unkeyed+fresh_send={len(ids_9c_after)} tasks (pre_rst={committed_before_rst_9c}); '
-        f'rst_count={proxy.rst_count}'
+        f'rst_count={proxy.reset_count}'
     )
     record = RowRecord(
         row='L9',
@@ -414,7 +268,7 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
             'all_committed_before_rst': (
                 committed_before_rst_9a and committed_before_rst_9b and committed_before_rst_9c
             ),
-            'rst_count': proxy.rst_count,
+            'rst_count': proxy.reset_count,
             'keyed_task_count': len(ids_9a_after),
             'keyed_same_id': same_id_9a,
             'keyed_committed_before_rst': committed_before_rst_9a,

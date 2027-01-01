@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -53,6 +55,8 @@ def _clean_observation() -> PartitionDaysObservation:
         deferred_cleared_after_fire=True,
         closed_class_range_closed=True,
         closed_class_range_dropped=True,
+        closed_class_range_kept_after_step=True,
+        counted_steps=51,
         closed_class_rows_absent=True,
         open_class_close_eligible=True,
         open_work_ranges_open=True,
@@ -113,6 +117,11 @@ _PARTITION_DAYS_CASES: tuple[tuple[Verdict, PartitionDaysReason, Mutate], ...] =
     ),
     (
         Verdict.RED,
+        PartitionDaysReason.CLOSED_RANGE_DROPPED_BY_A_CLOCK_STEP,
+        lambda obs: replace(obs, closed_class_range_kept_after_step=False),
+    ),
+    (
+        Verdict.RED,
         PartitionDaysReason.CLOSED_RANGE_NOT_DROPPED,
         lambda obs: replace(obs, closed_class_range_dropped=False),
     ),
@@ -161,3 +170,14 @@ def test_partition_days_reason_catalog_is_covered() -> None:
     covered = {reason for _, reason, _ in _PARTITION_DAYS_CASES}
     covered.add(PartitionDaysReason.ALL_CHECKS_PASSED)
     assert covered == set(PartitionDaysReason)
+
+
+def test_a_counted_step_and_the_time_between_two_passes_stay_below_the_trusted_time_of_the_core() -> None:
+    from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING
+    from faults.tier2.tests.test_partition_lifetimes import COUNTED_STEP_S
+
+    defaults_rs = (Path(__file__).resolve().parents[3] / 'core/model/src/core/defaults.rs').read_text(encoding='utf-8')
+    trusted = re.search(r'RETENTION_CLOCK_TRUSTED_SECS: u64 = ([0-9_]+);', defaults_rs)
+    assert trusted is not None
+    # The gap holds the step, the time since the pass before it, and the time up to the pass after it.
+    assert COUNTED_STEP_S + 2 * DEFAULT_BOUNDS_TIMING.runner_heartbeat_s < int(trusted[1].replace('_', ''))

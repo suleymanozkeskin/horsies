@@ -86,12 +86,14 @@ ASYNC_MAX_ACK_WAIT_RATIO: Final = 0.48
 
 # Default-bounds reference constants retained for direct unit tests and documentation.
 
-# Named offsets for L24-deadline-below-rtt (D strictly above the profile's end-write deadline):
-# +2500 ms keeps D > end_write_deadline on every profile while staying below fast claim_lease (4 s);
-# observing for end_write_deadline + 1.1 s allows WorkDeadline cancel + 0.5 s replay backoff +
-# replay execution while still leaving > 1.3 s headroom to SIGKILL primary before WAL arrives.
-DEADLINE_BELOW_RTT_EXTRA_MS: Final = 2_500
-DEADLINE_BELOW_RTT_OBSERVE_EXTRA_S: Final = 1.1
+# Named offsets for L24-deadline-below-rtt (D above the time in which the worker gives up the commit of an end).
+# The commit of an end also returns its run permits. The server ends that return at the deadline, so the core waits for the
+# answer up to CANCEL_GRACE longer (core/db/src/db/statement.rs). Then the worker counts the failed send and sends the end
+# again: 1 s more covers the wait before that send (0.5 s) and the send. The kill comes 0.5 s before the WAL can arrive at the latest.
+END_COMMIT_ANSWER_GRACE_S: Final = 5.0
+DEADLINE_BELOW_RTT_EXTRA_MS: Final = 8_000
+DEADLINE_BELOW_RTT_RESEND_OBSERVE_S: Final = 1.0
+DEADLINE_BELOW_RTT_KILL_RESERVE_S: Final = 0.5
 
 # Named harness parameters and margins for L27 (standby stopped at commit -> ReplicationWaitCancelled).
 # Core constants (end_send_wait_s, END_SEND_LONGEST_WAIT_MS, WORST_END_AFTER_DEADLINE_MS,
@@ -222,7 +224,8 @@ class L24DeadlineBelowRttBounds:
     end_write_deadline_s: float
     repl_latency_ms: int
     repl_latency_s: float
-    observe_after_syncrep_s: float
+    latest_kill_s: float
+    """The latest kill of the primary, counted from the last look that saw no held end: the write began after that look."""
 
 
 def derive_sync_repl_latency_bounds(timing: ProfileTiming) -> SyncReplLatencyBounds:
@@ -250,18 +253,18 @@ def derive_l24_deadline_below_rtt_bounds(timing: ProfileTiming) -> L24DeadlineBe
     end_write_deadline_s = end_write_deadline_ms / 1_000.0
     repl_latency_ms = end_write_deadline_ms + DEADLINE_BELOW_RTT_EXTRA_MS
     repl_latency_s = repl_latency_ms / 1_000.0
-    observe_after_syncrep_s = round(end_write_deadline_s + DEADLINE_BELOW_RTT_OBSERVE_EXTRA_S, 3)
-    if observe_after_syncrep_s >= repl_latency_s:
+    latest_kill_s = round(repl_latency_s - DEADLINE_BELOW_RTT_KILL_RESERVE_S, 3)
+    if latest_kill_s < end_write_deadline_s + END_COMMIT_ANSWER_GRACE_S + DEADLINE_BELOW_RTT_RESEND_OBSERVE_S:
         raise ValueError(
-            f'observe_after_syncrep_s={observe_after_syncrep_s} must stay strictly below '
-            f'repl_latency_s={repl_latency_s}',
+            f'latest_kill_s={latest_kill_s} leaves no time for a send after the '
+            f'end_write_deadline_s={end_write_deadline_s}',
         )
     return L24DeadlineBelowRttBounds(
         end_write_deadline_ms=end_write_deadline_ms,
         end_write_deadline_s=end_write_deadline_s,
         repl_latency_ms=repl_latency_ms,
         repl_latency_s=repl_latency_s,
-        observe_after_syncrep_s=observe_after_syncrep_s,
+        latest_kill_s=latest_kill_s,
     )
 
 
@@ -1214,7 +1217,8 @@ class L24DeadlineBelowRttObservation:
     repl_latency_ms: int
     repl_latency_toxic_verified: bool
     syncrep_wait_observed: bool
-    elapsed_syncrep_to_kill_s: float | None
+    elapsed_end_write_to_kill_s: float | None
+    """From the last look that saw no held end to the kill: at least as long as the write of the end ran."""
     metrics_scraped_pre_kill: bool
     finalize_retries_delta: int
     held_ends_pre_kill: int
@@ -1283,7 +1287,7 @@ def decide_l24_deadline_below_rtt_verdict(
     proof = (
         f'primary_fenced=True, timeline={obs.pre_primary_timeline}->{obs.post_standby_timeline}, '
         f'deadline={obs.end_write_deadline_ms}ms<repl_D={obs.repl_latency_ms}ms, '
-        f'syncrep_to_kill={obs.elapsed_syncrep_to_kill_s}s, '
+        f'end_write_to_kill={obs.elapsed_end_write_to_kill_s}s, '
         f'retries_delta={obs.finalize_retries_delta}, held_pre_kill={obs.held_ends_pre_kill}, '
         f'ack_before_kill={obs.ack_before_kill}, pre_repoint_completed={obs.pre_repoint_completed}, '
         f'final_completed={obs.final_completed}(att={obs.final_attempt_count},'
@@ -1309,8 +1313,8 @@ def decide_l24_deadline_below_rtt_verdict(
         )
 
     if (
-        obs.elapsed_syncrep_to_kill_s is None
-        or not (0.0 < obs.elapsed_syncrep_to_kill_s < repl_latency_s)
+        obs.elapsed_end_write_to_kill_s is None
+        or not (0.0 < obs.elapsed_end_write_to_kill_s < repl_latency_s)
     ):
         return Tier2VerdictDecision(
             Verdict.INCONCLUSIVE,
@@ -5144,6 +5148,7 @@ class PartitionDaysReason(str, Enum):
     RANGE_CLOSED_UNDER_OPEN_RUN = 'range_closed_under_open_run'
     OPEN_RUN_ROWS_DROPPED = 'open_run_rows_dropped'
     CLOSED_RANGE_NOT_DROPPED = 'closed_range_not_dropped'
+    CLOSED_RANGE_DROPPED_BY_A_CLOCK_STEP = 'closed_range_dropped_by_a_clock_step'
     OPEN_RUN_DID_NOT_SURVIVE = 'open_run_did_not_survive'
     WORKER_STALLED = 'worker_stalled'
     ALL_CHECKS_PASSED = 'all_checks_passed'
@@ -5187,6 +5192,9 @@ class PartitionDaysObservation:
     deferred_cleared_after_fire: bool
     closed_class_range_closed: bool
     closed_class_range_dropped: bool
+    closed_class_range_kept_after_step: bool
+    """The closed range still stood after one step of the clock past its retention, which no worker saw go by."""
+    counted_steps: int
     closed_class_rows_absent: bool
     open_class_close_eligible: bool
     open_work_ranges_open: bool
@@ -5219,7 +5227,8 @@ def decide_partition_days_verdict(obs: PartitionDaysObservation) -> Tier2Verdict
         f'fired={obs.deferred_fire_count},deterministic={obs.deferred_fire_deterministic_id},'
         f'refused={obs.deferred_fire_refused},cleared={obs.deferred_cleared_after_fire}), '
         f'closed_class=closed:{obs.closed_class_range_closed},dropped:{obs.closed_class_range_dropped},'
-        f'rows_absent:{obs.closed_class_rows_absent}, '
+        f'rows_absent:{obs.closed_class_rows_absent},kept_after_step:{obs.closed_class_range_kept_after_step},'
+        f'counted_steps:{obs.counted_steps}, '
         f'open_class=eligible:{obs.open_class_close_eligible},ranges_open:{obs.open_work_ranges_open},'
         f'not_dropped:{obs.open_work_ranges_not_dropped},held_open_at_drop:{obs.held_run_open_at_drop}, '
         f'completed_once={obs.held_run_completed_once}, workers_alive={obs.workers_alive_zero_restarts}'
@@ -5282,6 +5291,12 @@ def decide_partition_days_verdict(obs: PartitionDaysObservation) -> Tier2Verdict
         return Tier2VerdictDecision(
             Verdict.RED,
             PartitionDaysReason.DEFERRED_FIRE_REFUSED.value,
+            fault_proof=proof,
+        )
+    if obs.closed_class_range_closed and not obs.closed_class_range_kept_after_step:
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            PartitionDaysReason.CLOSED_RANGE_DROPPED_BY_A_CLOCK_STEP.value,
             fault_proof=proof,
         )
     if not obs.closed_class_range_closed or not obs.closed_class_range_dropped:

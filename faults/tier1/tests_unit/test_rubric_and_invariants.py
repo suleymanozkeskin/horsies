@@ -871,8 +871,8 @@ def test_decide_l03_verdict_all_outcomes() -> None:
         total_tasks=20,
         completed_tasks=20,
         worker_running=True,
-        reset_toxic_proven=True,
-        dropped_backend_count=2,
+        resets_asked=2,
+        resets_done=2,
         lost_begin_answers=2,
         multi_claim_completed_count=2,
         extra_claims_on_completed_tasks=2,
@@ -882,15 +882,10 @@ def test_decide_l03_verdict_all_outcomes() -> None:
     )
     assert decide_l3_start_reply_verdict(replace(base_start, setup_failed=True)).verdict is Verdict.SETUP_FAILED
     assert decide_l3_start_reply_verdict(replace(base_start, total_tasks=0, completed_tasks=0)).verdict is Verdict.NOT_EXERCISED
-    assert decide_l3_start_reply_verdict(replace(base_start, reset_toxic_proven=False)).verdict is Verdict.NOT_EXERCISED
-    assert decide_l3_start_reply_verdict(
-        replace(base_start, dropped_backend_count=0, completed_tasks=18, unstarted_crashed_count=2),
-    ).verdict is Verdict.INCONCLUSIVE
-    assert decide_l3_start_reply_verdict(
-        replace(base_start, dropped_backend_count=0),
-    ).verdict is Verdict.INCONCLUSIVE
-    # A dropped connection and a complete run do not say that a begin lost its answer.
-    assert decide_l3_start_reply_verdict(replace(base_start, lost_begin_answers=0)).verdict is Verdict.INCONCLUSIVE
+    assert decide_l3_start_reply_verdict(replace(base_start, resets_asked=0)).verdict is Verdict.NOT_EXERCISED
+    # A row with a reset that did not fire, or with an answer that was not lost, proves nothing.
+    assert decide_l3_start_reply_verdict(replace(base_start, resets_done=1)).verdict is Verdict.INCONCLUSIVE
+    assert decide_l3_start_reply_verdict(replace(base_start, lost_begin_answers=1)).verdict is Verdict.INCONCLUSIVE
     # A task lost before its body is RED also with no proven lost answer.
     red_start = decide_l3_start_reply_verdict(
         replace(
@@ -905,7 +900,7 @@ def test_decide_l03_verdict_all_outcomes() -> None:
     green_start = decide_l3_start_reply_verdict(base_start)
     assert green_start.verdict is Verdict.GREEN
     assert green_start.fault_proof is not None
-    assert 'dropped_backends=2' in green_start.fault_proof
+    assert 'resets_at_a_begin=2/2' in green_start.fault_proof
     assert 'completed=20/20' in green_start.fault_proof
     assert 'single_attempt_completed=20/20' in green_start.fault_proof
     # Extra attempt charged -> RED.
@@ -933,16 +928,12 @@ def test_decide_l03_verdict_all_outcomes() -> None:
     ).verdict is Verdict.RED
 
 
-def test_a_lost_begin_answer_leaves_a_retry_wait_between_the_begin_and_the_body() -> None:
-    from faults.tier1.app.config import CLAIM_RETRY_INITIAL_MS
-    from faults.tier1.harness.verdicts import LOST_BEGIN_MIN_GAP_S, count_lost_begin_answers
+def test_the_begins_of_attempts_have_the_marker_of_the_proxy() -> None:
+    from faults.tier1.harness.statement_reply_reset import BEGIN_OF_ATTEMPTS_MARKER
 
-    backoff_rs = (Path(__file__).resolve().parents[3] / 'core/worker/src/worker/backoff.rs').read_text(encoding='utf-8')
-    assert 'START_RETRY_JITTER_SHARE: f64 = 0.25;' in backoff_rs
-    assert LOST_BEGIN_MIN_GAP_S == CLAIM_RETRY_INITIAL_MS * 0.75 / 1_000.0 == 0.375
-    assert count_lost_begin_answers([]) == 0
-    assert count_lost_begin_answers([(100.0, 100.02), (100.0, 100.3)]) == 0
-    assert count_lost_begin_answers([(100.0, 100.02), (100.0, 100.6), (101.0, 103.0)]) == 2
+    claims_rs = (Path(__file__).resolve().parents[3] / 'core/store/src/broker/claims.rs').read_text(encoding='utf-8')
+    begins = re.sub(r'\\\n\s*', '', claims_rs).encode()
+    assert begins.count(BEGIN_OF_ATTEMPTS_MARKER) == 2, 'the begin of tasks and the begin of steps'
 
 
 def test_decide_l04_verdict_all_outcomes() -> None:
@@ -5697,31 +5688,19 @@ def test_count_live_tasks_passes_task_status_enums() -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_analyze_cancelled_beat_waiters() -> None:
-    from faults.tier1.harness.verdicts import (
-        CancelledBeatWaiter,
-        analyze_cancelled_beat_waiters,
-    )
+def test_a_blocked_beat_waits_up_to_the_last_look_that_saw_it() -> None:
+    from faults.tier1.harness.verdicts import BlockedBeat
 
-    empty = analyze_cancelled_beat_waiters([], beat_interval_s=1.0)
-    assert empty.count == 0
-    assert empty.min_lifetime_s is None
-    assert empty.max_cancel_to_reply_s is None
+    assert BlockedBeat(pid=101, query_start_epoch=1000.0, last_seen_epoch=1042.1234).wait_s == 42.123
+    assert BlockedBeat(pid=101, query_start_epoch=1000.0, last_seen_epoch=999.9).wait_s == 0.0
 
-    stats = analyze_cancelled_beat_waiters(
-        [
-            CancelledBeatWaiter(pid=101, query_start_epoch=1000.0, gone_epoch=1001.045),
-            CancelledBeatWaiter(pid=102, query_start_epoch=1001.5, gone_epoch=1002.620),
-        ],
-        beat_interval_s=1.0,
-    )
-    assert stats.count == 2
-    assert stats.lifetimes_s == (1.045, 1.12)
-    assert stats.cancel_to_reply_samples_s == (0.045, 0.12)
-    assert stats.min_lifetime_s == 1.045
-    assert stats.max_lifetime_s == 1.12
-    assert stats.min_cancel_to_reply_s == 0.045
-    assert stats.max_cancel_to_reply_s == 0.12
+
+def test_parse_beats_failed_total() -> None:
+    from faults.tier1.harness.metrics import parse_beats_failed_total
+
+    assert parse_beats_failed_total('') == 0
+    assert parse_beats_failed_total('perennial_worker_beats_failed_total 3\n') == 3
+    assert parse_beats_failed_total('perennial_worker_beats_failed_total{worker="1"} 3\n') == 3
 
 
 def test_l22_align_before_next_beat_if_needed_helper(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -5806,6 +5785,12 @@ def test_l22_l23_constants_pinned_to_core() -> None:
     )
     liveness_rs = (repo_root / 'core/worker/src/worker/liveness.rs').read_text(encoding='utf-8')
     assert l22_l23_mod.RUNNER_BEAT_SQL_FRAGMENT in liveness_rs
+    catalog_rs = (repo_root / 'core/telemetry/src/telemetry/catalog.rs').read_text(encoding='utf-8')
+    assert 'name: "perennial.worker.beats.failed"' in catalog_rs
+    recovery_rs = (repo_root / 'core/model/src/core/config/recovery.rs').read_text(encoding='utf-8')
+    interval = re.search(r'fn default_worker_state_snapshot_interval_micros\(\) -> u64 \{\s*([0-9_]+)\s*\}', recovery_rs)
+    assert interval is not None
+    assert int(interval[1].replace('_', '')) / 1_000_000 == l22_l23_mod.STATE_SNAPSHOT_INTERVAL_S
 
     # The fault app keeps the profile outage tolerance without an obsolete env override.
     fast_cfg = cfg.build_app_config(profile_name='fast')
@@ -5836,13 +5821,10 @@ def _sample_l22_base() -> tuple[Any, Any]:
         beats_during_lock_count=0,
         post_unlock_beats_count=2,
         min_post_unlock_beats=1,
-        cancelled_beats_count=2,
-        min_cancelled_beats=1,
-        min_cancelled_lifetime_s=30.01,
-        max_cancelled_lifetime_s=30.06,
-        cancelled_lifetime_lower_bound_s=29.75,
-        cancelled_lifetime_upper_bound_s=40.0,
-        max_cancel_to_reply_s=0.06,
+        missed_beats_count=1,
+        min_missed_beats=1,
+        longest_beat_wait_s=42.1,
+        beats_gone_in_lock=0,
         first_beat_after_unlock_s=0.45,
         beat_resume_upper_bound_s=8.0,
         worker_running_throughout=True,
@@ -5949,9 +5931,17 @@ def _sample_l22_base() -> tuple[Any, Any]:
         ('pause_red_beats_lock_setup_failed', None, {'worker_running_throughout': False, 'worker_exit_code': 77}, Verdict.RED),
         ('lock_red_fail_closed', {'worker_running_throughout': False, 'worker_exit_code': 77}, {}, Verdict.RED),
         ('lock_red_restarted', {'worker_restart_count': 1}, {}, Verdict.RED),
-        ('lock_red_too_few_cancels', {'cancelled_beats_count': 0}, {}, Verdict.RED),
-        ('lock_red_cancel_too_early', {'min_cancelled_lifetime_s': 20.0}, {}, Verdict.RED),
-        ('lock_red_cancel_past_deadline_plus_e', {'max_cancelled_lifetime_s': 42.5}, {}, Verdict.RED),
+        ('lock_red_missed_beat_not_counted', {'missed_beats_count': 0}, {}, Verdict.RED),
+        ('lock_red_beat_cancelled', {'beats_gone_in_lock': 1}, {}, Verdict.RED),
+        ('lock_red_beat_cancelled_and_none_waits', {'beats_gone_in_lock': 1, 'longest_beat_wait_s': None}, {}, Verdict.RED),
+        ('lock_beat_deadline_not_reached', {'longest_beat_wait_s': 29.9}, {}, Verdict.INCONCLUSIVE),
+        ('lock_no_beat_waits_at_the_end', {'longest_beat_wait_s': None}, {}, Verdict.INCONCLUSIVE),
+        (
+            'lock_red_fail_closed_before_the_deadline_of_a_beat',
+            {'longest_beat_wait_s': None, 'worker_running_throughout': False, 'worker_exit_code': 5},
+            {},
+            Verdict.RED,
+        ),
         ('lock_red_resume_too_slow', {'first_beat_after_unlock_s': 9.5}, {}, Verdict.RED),
         ('lock_red_task_failed', {'task_status': 'FAILED'}, {}, Verdict.RED),
         ('lock_red_result_mismatch', {'task_result_matched': False}, {}, Verdict.RED),
