@@ -5394,7 +5394,7 @@ def test_stop_bounds_and_liveness_constants_pinned_to_core() -> None:
     assert 'POOL_STOP_AFTER_DRAIN_DEADLINE: Duration = AFTER_DRAIN_KILL_WAIT.saturating_mul(2);' in pool_rs
     assert 'AFTER_DRAIN_KILL_WAIT: Duration = CHILD_KILL_WAIT;' in pool_rs
     assert cfg.FAST_TIMING.worker_stop_bound_s == 119.0
-    assert cfg.DEFAULT_BOUNDS_TIMING.worker_stop_bound_s == 562.0
+    assert cfg.DEFAULT_BOUNDS_TIMING.worker_stop_bound_s == 287.0
 
 
 def _sample_l20_base() -> Any:

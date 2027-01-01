@@ -121,7 +121,7 @@ Select with `FAULT_PROFILE`:
   `connect_timeout=1`, `drain_timeout=10s`.
   `self_stop_after` is 25 s, the death span 32 s, and a worker lives through an outage of 24 s.
 - `default-bounds`: the default times of a worker (`core/model/src/client_settings/defaults.rs`):
-  `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 300 s,
+  `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 25 s,
   and the default `claim_lease` and `connect_timeout`.
   The death span is 185 s, and a worker lives through an outage of 90 s.
   Measurements below that name `self_stop_after` 150 s or a death span of 195 s ran with the earlier

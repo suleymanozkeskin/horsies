@@ -69,7 +69,7 @@ mod tests {
     fn the_stop_grace_of_a_worker_with_the_default_times_is_the_one_of_the_docs() {
         let grace = stop_grace(&WorkerLivenessTiming::default(), DEFAULT_DRAIN_TIMEOUT);
 
-        assert_eq!(grace, Duration::from_secs(562));
+        assert_eq!(grace, Duration::from_secs(287));
     }
 
     /// A longer drain time gives the same time more to the grace.

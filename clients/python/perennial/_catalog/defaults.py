@@ -70,7 +70,7 @@ WORKER_CLAIM_LEASE: Final[timedelta] = timedelta(seconds=60)
 WORKER_BEAT_INTERVAL: Final[timedelta] = timedelta(seconds=30)
 WORKER_SELF_STOP_AFTER: Final[timedelta] = timedelta(seconds=120)
 WORKER_LIVENESS_MARGIN: Final[timedelta] = timedelta(seconds=30)
-WORKER_SHUTDOWN_WAIT_LIMIT: Final[timedelta] = timedelta(seconds=300)
+WORKER_SHUTDOWN_WAIT_LIMIT: Final[timedelta] = timedelta(seconds=25)
 SCHEDULER_CHECK_INTERVAL: Final[timedelta] = timedelta(seconds=1)
 WORKFLOW_MAX_STEPS_PER_SEGMENT: Final[int] = 1000
 QUEUE_DEFAULT_PRIORITY: Final[int] = 50

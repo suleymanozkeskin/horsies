@@ -46,7 +46,7 @@ const DAY: Duration = Duration::from_secs(86_400);
 /// days; `batches_at_once` 4; `lock_entries_for_other_apps` 1,000.
 /// `WorkflowPolicy`: `wake_up_time_limit` 60 s; `wake_up_time_slice` 10 s;
 /// `linger` 2 s. `Worker`: `claim_lease` 60 s; `beat_interval` 30 s;
-/// `self_stop_after` 120 s; `liveness_margin` 30 s; `shutdown_wait_limit` 300
+/// `self_stop_after` 120 s; `liveness_margin` 30 s; `shutdown_wait_limit` 25
 /// s. `Scheduler`: `check_interval` 1 s. A workflow: `max_steps_per_segment`
 /// 1,000.
 #[test]
@@ -88,7 +88,7 @@ fn the_defaults_table_equals_the_defaults_that_the_specification_states() {
             beat_interval: 30 * SECOND,
             self_stop_after: 120 * SECOND,
             liveness_margin: 30 * SECOND,
-            shutdown_wait_limit: 300 * SECOND,
+            shutdown_wait_limit: 25 * SECOND,
         }
     );
     assert_eq!(

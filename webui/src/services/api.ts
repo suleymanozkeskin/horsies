@@ -1,6 +1,6 @@
 // One function per read route of the web handler.
 
-import { apiGet, type QueryParams } from '@/lib/http';
+import { apiGet, apiGetWith, type QueryParams } from '@/lib/http';
 import type {
   ChildExits,
   BusiestKeys,
@@ -83,7 +83,10 @@ export const getWorkerHistory = (workerId: number, window: LoadWindow): Promise<
 export const getWorkerConfiguration = (workerId: number): Promise<WorkerConfiguration> =>
   apiGet<WorkerConfiguration>(`/workers/${workerId}/configuration`);
 
-export const getHealth = (): Promise<Health> => apiGet<Health>('/health');
+/** The health read. It has the status 503 when a check fails, and its checks are in the body then too. A 503 with no checks
+ * is a failure of the read, for example a database that does not answer. */
+export const getHealth = (): Promise<Health> =>
+  apiGetWith<Health>('/health', (status, body) => status === 503 && body !== null && typeof body === 'object' && 'checks' in body);
 
 export const listRuns = (params: QueryParams): Promise<RunPage> =>
   apiGet<RunPage>('/runs', params);

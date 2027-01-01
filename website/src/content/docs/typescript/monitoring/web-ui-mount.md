@@ -366,6 +366,8 @@ run: NOT_COMPLETED
 | `GET /api/tasks`, `/api/tasks/{id}`, `/api/workflows`, `/api/workflows/{id}`, `/api/quarantines`, `/api/run-limits`, `/api/run-limits/{name}/runs`, `/api/schedules`, `/api/queues`, `/api/workers`, `/api/workers/{id}/history`, `/api/health`, `/api/runs`, `/api/events`, and each other GET path under `/api/` | View. |
 | `POST /api/tasks/{id}/cancel`, `/api/workflows/{id}/commands/{name}`, `/api/queues/{name}/{command}`, `/api/schedules/{name}/{command}`, `/api/workers/{id}/drain` | Act, with the intent header. |
 
+`GET /api/health` answers 200 when each check passes and 503 when one fails (`"status": "FAILING"`), so an uptime checker can read the status alone. Both have the checks in the body. A 503 with a `code` and no `checks` is a read that failed, for example with no database.
+
 A query parameter such as `state`, `sort` or `owner` takes one of a closed set of values. Another value is refused with status 400 and the code `QUERY_VALUE_NOT_ACCEPTED`. The body names the parameter, the refused value and every accepted value:
 
 ```json

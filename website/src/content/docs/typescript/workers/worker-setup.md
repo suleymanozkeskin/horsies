@@ -158,7 +158,7 @@ FROM A WORKFLOW
 | `beatInterval` | How often the worker sends a heartbeat (1 second to 2 minutes, default 30 seconds). |
 | `selfStopAfter` | How long after the send of the last confirmed heartbeat the worker stops itself (2 seconds to 1 hour, default 120 seconds). It must be longer than `beatInterval`. |
 | `livenessMargin` | A part of the time that other workers wait before they declare this worker dead: `selfStopAfter + beatInterval + 5 seconds + livenessMargin` (1 second to 10 minutes, default 30 seconds). |
-| `shutdownWaitLimit` | The longest wait for running work at a stop or a drain (1 second to 1 hour, default 300 seconds). |
+| `shutdownWaitLimit` | The longest wait for running work at a stop or a drain (1 second to 1 hour, default 25 seconds). |
 | `parentCpu` | `"SHARED"` (default) or `"OWN_CORE"`. `"OWN_CORE"` gives the parent process a CPU core of its own on Linux. |
 
 The cluster settings are not part of `Worker`. Give them in `Definitions({ cluster })`. See [App Config](/perennial/typescript/configuration/app-config/#cluster-settings).

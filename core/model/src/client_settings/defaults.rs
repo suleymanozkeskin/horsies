@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use crate::core::config::broker::{BROKER_POOL_SIZE_DEFAULT, POOL_IDLE_CLOSE_DEFAULT_SECONDS};
 use crate::core::config::queue::DEFAULT_QUEUE_PRIORITY;
+use crate::core::defaults::DEFAULT_SHUTDOWN_WAIT_LIMIT_MICROS;
 use crate::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES;
 
 /// One day, in seconds.
@@ -130,7 +131,7 @@ pub const CLIENT_DEFAULTS: ClientDefaults = ClientDefaults {
         beat_interval: Duration::from_secs(30),
         self_stop_after: Duration::from_secs(120),
         liveness_margin: Duration::from_secs(30),
-        shutdown_wait_limit: Duration::from_secs(300),
+        shutdown_wait_limit: Duration::from_micros(DEFAULT_SHUTDOWN_WAIT_LIMIT_MICROS),
     },
     scheduler: SchedulerDefaults {
         check_interval: Duration::from_secs(1),

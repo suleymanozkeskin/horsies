@@ -4985,7 +4985,7 @@ export interface ChildProcessStart {
  * - `beatInterval`: worker heartbeat cadence (1 s to 2 min; default 30 s).
  * - `selfStopAfter`: max time without a confirmed heartbeat before the worker self-stops (2 s to 1 h; default 120 s).
  * - `livenessMargin`: grace window beyond `selfStopAfter` before other workers declare this worker dead (1 s to 10 min; default 30 s).
- * - `shutdownWaitLimit`: max graceful wait for running work during shutdown/drain (default 300 s).
+ * - `shutdownWaitLimit`: max graceful wait for running work during shutdown/drain (default 25 s).
  * - `workflows`: required when the definitions list a workflow (`WORKFLOW_POLICY_MISSING`).
  * - `parentCpu`: `"SHARED"` (default) or `"OWN_CORE"` (see `ParentCpu`). */
 export interface Worker {
