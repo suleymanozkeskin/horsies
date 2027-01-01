@@ -4191,3 +4191,12 @@ replace = "           AND ({is_claimed} OR true) \\"
 command = 'cargo test -p perennial-core-store --lib -- broker::registries::permit_pools::tests::an_added_cap_does_not_count_a_claim_that_was_given_back_during_its_wait --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-time-limit-has-the-phase-of-its-moment"
+file = "core/durable/src/host/running_body/wake_up_host/turn.rs"
+find = "                let fired_in = self.phase.at_the_time_limit();"
+replace = "                let fired_in = self.phase.current();"
+command = 'cargo test -p perennial-core-durable --lib -- host::running_body::wake_up_host::tests::a_time_limit_has_the_cause_of_its_moment_when_the_host_wakes_later --exact'
+expect = "fail"
+timeout_minutes = 45
