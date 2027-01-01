@@ -14,6 +14,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
@@ -515,9 +516,22 @@ enum StopOfTheStep {
     ACancel,
 }
 
+/// Moves the clock of the timers by [`WAKE_UP_LIMIT`], and gives no other task a turn. So the
+/// body ends before its watchdog sees that the limit passed, as it can on a busy machine.
+async fn pass_time_with_no_turn_for_others() {
+    let mut passing = Box::pin(pass_time(WAKE_UP_LIMIT));
+    // The first poll moves the clock, and its rest would only wait for the other tasks.
+    std::future::poll_fn(|context| {
+        let _the_clock_moved = passing.as_mut().poll(context);
+        std::task::Poll::Ready(())
+    })
+    .await;
+}
+
 /// The phase that a wake-up keeps as the one of its limit, after `stop` stopped its database
 /// step. The tracker sees its limit a day later, so only the step can say that the limit
-/// stopped its SQL.
+/// stopped its SQL. The body ends with an error, after which the step sends no statement that
+/// gives its watchdog a turn: the stop comes before whatever the body gave.
 async fn phase_of_the_limit_after_a_step(stop: StopOfTheStep) -> WakeUpPhase {
     let fx = DurableFixture::new().await;
     create_ledger(&fx).await;
@@ -540,10 +554,10 @@ async fn phase_of_the_limit_after_a_step(stop: StopOfTheStep) -> WakeUpPhase {
                     let cancel = cancel.clone();
                     Box::pin(async move {
                         match stop {
-                            StopOfTheStep::TheLimit => pass_time(WAKE_UP_LIMIT).await,
+                            StopOfTheStep::TheLimit => pass_time_with_no_turn_for_others().await,
                             StopOfTheStep::ACancel => cancel.cancel(),
                         }
-                        Ok(b"\"late\"".to_vec())
+                        Err(DatabaseStepBodyError::Unhandled("late".to_owned()))
                     })
                 })
                 .await?;
