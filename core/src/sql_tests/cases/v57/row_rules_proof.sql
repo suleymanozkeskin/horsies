@@ -33,10 +33,11 @@
 -- 8. RULESHORT: a row that passes a short test of a function breaks no rule of its table, so the function may pass it
 -- without the test of all rules. Each test inside a short test is one of four forms, else it is counted as unknown: a
 -- rule of the table as it is written (a kept rule), `column = number`, `column IS NOT NULL`, and one num_nonnulls of
--- columns that is 0. The last three fix columns. A kept rule holds, because the short test asks it. Every other rule is
--- left out of the short test: it must read fixed columns only, and it is tested on every combination of the values that
--- the short test lets pass (the number, NULL, or every value class that is not NULL). A left-out rule is unproven when it
--- reads another column or when no row tested it, and broken rows are the rows for which it is false.
+-- columns that is 0. The last three fix columns. A column that no such test names is open: it may have any value or none.
+-- A kept rule holds, because the short test asks it. Every other rule is left out of the short test, and it is tested on
+-- every combination of the values that the short test lets pass: the number, NULL, every value class that is not NULL,
+-- and for an open column every value class and NULL. A left-out rule is unproven when no row tested it, and broken rows
+-- are the rows for which it is false.
 \set ON_ERROR_STOP on
 CREATE SCHEMA rrp;
 SET search_path = rrp;
@@ -525,7 +526,7 @@ WHERE NOT EXISTS (SELECT 1 FROM rrp.witness_verdicts w
 ORDER BY r.tbl, r.conname COLLATE "C";
 
 -- 8. RULESHORT
--- the tests of each short test, one on a line of the function: the first one, which stands alone, and the rest
+-- the tests of each short test: those that stand alone in one line of the function, and the rest, one on a line
 CREATE TABLE rrp.short_tests AS
 SELECT s.tbl, s.short_test, s.test,
        CASE WHEN EXISTS (SELECT 1 FROM rrp.function_rules f
@@ -538,9 +539,10 @@ FROM (SELECT t.tbl, m.n AS short_test, x.test
       FROM rrp.tables t
       CROSS JOIN LATERAL regexp_matches(
           t.source,
-          '    -- Short test: [^\n]*?\n    IF ([^\n]*) THEN\n        IF (.*?)\n        THEN\n            RETURN true;\n        END IF;\n    END IF;\n',
+          '    -- Short test: [^\n]*?\n    (?:IF|ELSIF) ([^\n]*) THEN\n        IF (.*?)\n        THEN\n            RETURN true;\n        END IF;\n',
           'g') WITH ORDINALITY AS m(found, n)
-      CROSS JOIN LATERAL unnest(m.found[1] || regexp_split_to_array(m.found[2], '\n           AND ')) AS x(test)) s;
+      CROSS JOIN LATERAL unnest(string_to_array(m.found[1], ' AND ')
+                                || regexp_split_to_array(m.found[2], '\n           AND ')) AS x(test)) s;
 
 -- the columns that a short test fixes, each with every value that the short test lets pass
 CREATE TABLE rrp.short_columns (
@@ -561,20 +563,26 @@ WHERE s.form IN ('number', 'value', 'null')
                                 ELSE ARRAY[split_part(s.test, ' ', 1)] END);
 
 -- The rows for the rule p_expr, which reads the columns p_columns: every combination of the values that the short test
--- lets pass, and the rows for which the rule is false. No row when the short test leaves one of the columns free.
+-- lets pass, and the rows for which the rule is false. A column that the short test does not fix takes every value class
+-- and NULL. No row when one of the columns is no argument of the function.
 CREATE FUNCTION rrp.left_out_rule(p_tbl text, p_short_test bigint, p_columns text[], p_expr text)
     RETURNS TABLE (row_count bigint, broken bigint) LANGUAGE plpgsql STABLE AS $$
 DECLARE
-    v_fixed integer;
+    v_columns integer;
     v_rows text;
 BEGIN
     SELECT count(*),
            'SELECT ' || string_agg(format('u%s.v::%s AS %I', c.n, c.typ, c.col), ', ' ORDER BY c.n)
            || ' FROM ' || string_agg(format('unnest(%L::text[]) AS u%s(v)', c.passing, c.n), ' CROSS JOIN ' ORDER BY c.n)
-        INTO v_fixed, v_rows
-    FROM (SELECT f.col, f.typ, f.passing, row_number() OVER (ORDER BY f.col) AS n FROM rrp.short_columns f
-          WHERE f.tbl = p_tbl AND f.short_test = p_short_test AND f.col = ANY (p_columns)) c;
-    IF v_fixed <> cardinality(p_columns) THEN
+        INTO v_columns, v_rows
+    FROM (SELECT a.name AS col, a.typ, coalesce(f.passing, rrp.classes(a.typ, e.all_rules)) AS passing,
+                 row_number() OVER (ORDER BY a.name) AS n
+          FROM rrp.tables t
+          CROSS JOIN LATERAL unnest(t.args, t.types) AS a(name, typ)
+          CROSS JOIN LATERAL (SELECT string_agg(r.expr, ' ') AS all_rules FROM rrp.rules r WHERE r.tbl = t.tbl) e
+          LEFT JOIN rrp.short_columns f ON f.tbl = t.tbl AND f.short_test = p_short_test AND f.col = a.name
+          WHERE t.tbl = p_tbl AND a.name = ANY (p_columns)) c;
+    IF v_columns <> cardinality(p_columns) THEN
         RETURN QUERY SELECT 0::bigint, 0::bigint;
         RETURN;
     END IF;

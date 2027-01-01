@@ -29,6 +29,7 @@ from perennial._runs import CancelScope, RunningSteps, StopCause, TaskRunId, Tas
 from perennial.core.codec_failures import AboveStoredMaximum
 from perennial.core.declared_members import encode_as_declared
 from perennial.core.durable import (
+    refused_call,
     LENGTH_MICROSECONDS_MAXIMUM,
     DurableContextEngine,
     decode_publish_answer,
@@ -530,41 +531,49 @@ class AsyncWorkflowContext:
 
                 `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
                 the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
-        meta, values = self._eng.encode_run_step(task, input, start_by, priority, end_hooks, among)
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: cast(
-                'StepOutcome[T, E]',
-                decode_step_outcome_fields(
-                    wc.decode_ctx_run_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+        self._eng.require_open_wake_up()
+        try:
+            meta, values = self._eng.encode_run_step(task, input, start_by, priority, end_hooks, among)
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: cast(
+                    'StepOutcome[T, E]',
+                    decode_step_outcome_fields(
+                        wc.decode_ctx_run_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+                    ),
                 ),
-            ),
-            call=CallName.SEND,
-            named_as='ctx.run_step',
-        )
+                call=CallName.SEND,
+                named_as='ctx.run_step',
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.run_step', raised)
 
     async def start_step[In, T, E](self, task: Task[In, T, E], input: In, *, start_by: StartBy | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Task[In, T, E]] | None=None) -> Pending[StepOutcome[T, E]]:
         """Starts a queued task step with no wait (`end_hooks` 0 to 8).
 
                 `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
                 the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
-        from perennial._context import Pending
+        self._eng.require_open_wake_up()
+        try:
+            from perennial._context import Pending
 
-        meta, values = self._eng.encode_start_step(task, input, start_by, priority, end_hooks, among)
+            meta, values = self._eng.encode_start_step(task, input, start_by, priority, end_hooks, among)
 
-        def decode(m: bytes, v: bytes) -> Pending[StepOutcome[T, E]]:
-            ans = wc.decode_ctx_start_step_answer(m, v)
-            return Pending(
-                step_seq=ans.step_seq,
-                kind=ans.kind,
-                task_run_id=ans.task_run_id,
-                child_workflow_run_id=ans.child_workflow_run_id,
-                ok_type=task._ok_type,
-                error_map=task._error_map,
-            )
+            def decode(m: bytes, v: bytes) -> Pending[StepOutcome[T, E]]:
+                ans = wc.decode_ctx_start_step_answer(m, v)
+                return Pending(
+                    step_seq=ans.step_seq,
+                    kind=ans.kind,
+                    task_run_id=ans.task_run_id,
+                    child_workflow_run_id=ans.child_workflow_run_id,
+                    ok_type=task._ok_type,
+                    error_map=task._error_map,
+                )
 
-        return await self._eng._call_async(meta, values, decode, call=CallName.SEND)
+            return await self._eng._call_async(meta, values, decode, call=CallName.SEND)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.start_step', raised)
 
     async def start_steps[In, T, E](self, task: Task[In, T, E], items: Sequence[StepItem[In]], *, among: Sequence[Task[In, T, E]] | None=None) -> tuple[Pending[StepOutcome[T, E]], ...]:
         """Starts one queued step of `task` for each item (1 to 10,000) with no wait, and gives their `Pending` in item
@@ -573,63 +582,75 @@ class AsyncWorkflowContext:
 
                 `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
                 the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
-        from perennial._context import Pending
+        self._eng.require_open_wake_up()
+        try:
+            from perennial._context import Pending
 
-        def decode(m: bytes, v: bytes) -> tuple[Pending[StepOutcome[T, E]], ...]:
-            return tuple(
-                Pending(
-                    step_seq=ans.step_seq,
-                    kind=ans.kind,
-                    task_run_id=ans.task_run_id,
-                    child_workflow_run_id=ans.child_workflow_run_id,
-                    ok_type=task._ok_type,
-                    error_map=task._error_map,
+            def decode(m: bytes, v: bytes) -> tuple[Pending[StepOutcome[T, E]], ...]:
+                return tuple(
+                    Pending(
+                        step_seq=ans.step_seq,
+                        kind=ans.kind,
+                        task_run_id=ans.task_run_id,
+                        child_workflow_run_id=ans.child_workflow_run_id,
+                        ok_type=task._ok_type,
+                        error_map=task._error_map,
+                    )
+                    for ans in wc.decode_ctx_start_steps_answer(m, v)
                 )
-                for ans in wc.decode_ctx_start_steps_answer(m, v)
-            )
 
-        pending: list[Pending[StepOutcome[T, E]]] = []
-        for meta, values in self._eng.encode_start_steps(task, items, among):
-            pending.extend(await self._eng._call_async(meta, values, decode, call=CallName.SEND))
-        return tuple(pending)
+            pending: list[Pending[StepOutcome[T, E]]] = []
+            for meta, values in self._eng.encode_start_steps(task, items, among):
+                pending.extend(await self._eng._call_async(meta, values, decode, call=CallName.SEND))
+            return tuple(pending)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.start_steps', raised)
 
     async def run_inline_step[In, T, E](self, task: Task[In, T, E], input: In, *, end_hooks: Sequence[EndHook]=(), among: Sequence[Task[In, T, E]] | None=None) -> StepOutcome[T, E]:
         """Runs a short task in the seat of the wake-up, with no queue (so no deadline and no priority).
 
                 `among`: the tasks that this call can run, for a `task` that the code picks at run time. A pick outside
                 the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
-        meta, values = self._eng.encode_run_inline_step(task, input, end_hooks, among)
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: cast(
-                'StepOutcome[T, E]',
-                decode_step_outcome_fields(
-                    wc.decode_ctx_run_inline_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+        self._eng.require_open_wake_up()
+        try:
+            meta, values = self._eng.encode_run_inline_step(task, input, end_hooks, among)
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: cast(
+                    'StepOutcome[T, E]',
+                    decode_step_outcome_fields(
+                        wc.decode_ctx_run_inline_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+                    ),
                 ),
-            ),
-            call=CallName.SEND,
-            named_as='ctx.run_inline_step',
-        )
+                call=CallName.SEND,
+                named_as='ctx.run_inline_step',
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.run_inline_step', raised)
 
     async def run_database_step[In, T, E](self, task: DatabaseStepTask[In, T, E], input: In, *, end_hooks: Sequence[EndHook]=(), among: Sequence[DatabaseStepTask[In, T, E]] | None=None) -> StepOutcome[T, E]:
         """Runs a database step task inside the step transaction of the wake-up: once, with the record of the step.
 
                 `among`: the tasks that this call can run, for a `task` that the code picks at run time. A pick outside
                 the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
-        meta, values = self._eng.encode_run_database_step(task, input, end_hooks, among)
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: cast(
-                'StepOutcome[T, E]',
-                decode_step_outcome_fields(
-                    wc.decode_ctx_run_database_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+        self._eng.require_open_wake_up()
+        try:
+            meta, values = self._eng.encode_run_database_step(task, input, end_hooks, among)
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: cast(
+                    'StepOutcome[T, E]',
+                    decode_step_outcome_fields(
+                        wc.decode_ctx_run_database_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+                    ),
                 ),
-            ),
-            call=CallName.SEND,
-            named_as='ctx.run_database_step',
-        )
+                call=CallName.SEND,
+                named_as='ctx.run_database_step',
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.run_database_step', raised)
 
     @overload
     async def run_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta=..., priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildOutcome[T, E]:
@@ -657,16 +678,20 @@ class AsyncWorkflowContext:
         `among`: the workflows that this call can start, for a `workflow` that the code picks at run time. A pick outside
         the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`.
         """
-        meta, values = self._eng.encode_run_child(workflow, input, start_deadline('ctx.run_child', deadline), priority, end_hooks, among)
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: decode_step_outcome_fields(
-                wc.decode_ctx_run_child_answer(m, v), ok_type=workflow._ok_type, error_map=workflow._error_map
-            ),
-            call=CallName.START,
-            named_as='ctx.run_child',
-        )
+        self._eng.require_open_wake_up()
+        try:
+            meta, values = self._eng.encode_run_child(workflow, input, start_deadline('ctx.run_child', deadline), priority, end_hooks, among)
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: decode_step_outcome_fields(
+                    wc.decode_ctx_run_child_answer(m, v), ok_type=workflow._ok_type, error_map=workflow._error_map
+                ),
+                call=CallName.START,
+                named_as='ctx.run_child',
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.run_child', raised)
 
     @overload
     async def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta=..., priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
@@ -685,62 +710,74 @@ class AsyncWorkflowContext:
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
     ) -> Any:
-        from perennial._context import ChildPending
+        self._eng.require_open_wake_up()
+        try:
+            from perennial._context import ChildPending
 
-        meta, values = self._eng.encode_start_child(
-            workflow, input, when_parent_ends, start_deadline('ctx.start_child', deadline), priority, end_hooks, among
-        )
-
-        def decode(m: bytes, v: bytes) -> ChildPending[Any, Any]:
-            ans = wc.decode_ctx_start_child_answer(m, v)
-            child_id = ans.child_workflow_run_id
-            if child_id is None:
-                raise PerennialDefect('ctx.start_child', 'core fact missing: the child handle names no child workflow run id')
-            return ChildPending(
-                run=workflow.ref(WorkflowRunId._from_uuid(child_id)),
-                step_seq=ans.step_seq,
-                kind=ans.kind,
-                task_run_id=ans.task_run_id,
-                child_workflow_run_id=child_id,
-                ok_type=workflow._ok_type,
-                error_map=workflow._error_map,
-                refused_start=list_refused_start(ans.refused, workflow._error_map),
+            meta, values = self._eng.encode_start_child(
+                workflow, input, when_parent_ends, start_deadline('ctx.start_child', deadline), priority, end_hooks, among
             )
 
-        return await self._eng._call_async(meta, values, decode, call=CallName.START)
+            def decode(m: bytes, v: bytes) -> ChildPending[Any, Any]:
+                ans = wc.decode_ctx_start_child_answer(m, v)
+                child_id = ans.child_workflow_run_id
+                if child_id is None:
+                    raise PerennialDefect('ctx.start_child', 'core fact missing: the child handle names no child workflow run id')
+                return ChildPending(
+                    run=workflow.ref(WorkflowRunId._from_uuid(child_id)),
+                    step_seq=ans.step_seq,
+                    kind=ans.kind,
+                    task_run_id=ans.task_run_id,
+                    child_workflow_run_id=child_id,
+                    ok_type=workflow._ok_type,
+                    error_map=workflow._error_map,
+                    refused_start=list_refused_start(ans.refused, workflow._error_map),
+                )
+
+            return await self._eng._call_async(meta, values, decode, call=CallName.START)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.start_child', raised)
 
     async def send[In, T, E](self, task: Task[In, T, E], input: In, *, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> RecordedSendOutcome[TaskRunRef[In, T, E]]:
         """Sends a task run that this run does not wait for."""
-        encoded = self._eng.encode_send(task, input, None, start_by, delay, priority, retention, queue)
-        if isinstance(encoded, InvalidCall):
-            # SAFETY: the encoded InvalidCall is the refused invalid-call outcome of this send.
-            return cast('RecordedSendOutcome[TaskRunRef[In, T, E]]', track_if_failed(NotSent(encoded), CallName.SEND.value))
-        meta, values = encoded
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_send_answer(
-                wc.decode_ctx_send_answer(m, v), task, keyed=False
-            ),
-            call=CallName.SEND,
-            invalid_as=NotSent,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            encoded = self._eng.encode_send(task, input, None, start_by, delay, priority, retention, queue)
+            if isinstance(encoded, InvalidCall):
+                # SAFETY: the encoded InvalidCall is the refused invalid-call outcome of this send.
+                return cast('RecordedSendOutcome[TaskRunRef[In, T, E]]', track_if_failed(NotSent(encoded), CallName.SEND.value))
+            meta, values = encoded
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_send_answer(
+                    wc.decode_ctx_send_answer(m, v), task, keyed=False
+                ),
+                call=CallName.SEND,
+                invalid_as=NotSent,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.send', raised)
 
     async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> RecordedKeyedSendOutcome[TaskRunRef[In, T, E]]:
-        encoded = self._eng.encode_send(task, input, key, start_by, delay, priority, retention, queue)
-        if isinstance(encoded, InvalidCall):
-            # SAFETY: the encoded InvalidCall is the refused invalid-call outcome of this send.
-            return cast('RecordedKeyedSendOutcome[TaskRunRef[In, T, E]]', track_if_failed(NotSent(encoded), CallName.SEND.value))
-        meta, values = encoded
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_send_answer(
-                wc.decode_ctx_send_answer(m, v), task, keyed=True
-            ),
-            call=CallName.SEND,
-            invalid_as=NotSent,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            encoded = self._eng.encode_send(task, input, key, start_by, delay, priority, retention, queue)
+            if isinstance(encoded, InvalidCall):
+                # SAFETY: the encoded InvalidCall is the refused invalid-call outcome of this send.
+                return cast('RecordedKeyedSendOutcome[TaskRunRef[In, T, E]]', track_if_failed(NotSent(encoded), CallName.SEND.value))
+            meta, values = encoded
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_send_answer(
+                    wc.decode_ctx_send_answer(m, v), task, keyed=True
+                ),
+                call=CallName.SEND,
+                invalid_as=NotSent,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.send_keyed', raised)
 
     @overload
     async def start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedStartOutcome[DurableRunRef[In, T, E]]: ...
@@ -758,17 +795,21 @@ class AsyncWorkflowContext:
         priority: int | None = None,
         retention: Retention | None = None,
     ) -> Any:
-        encoded = self._eng.encode_start(workflow, input, None, start_deadline('ctx.start', deadline), delay, priority, retention)
-        if isinstance(encoded, InvalidCall):
-            return track_if_failed(NotStarted(encoded), CallName.START.value)
-        meta, values = encoded
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow, keyed=False),
-            call=CallName.START,
-            invalid_as=NotStarted,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            encoded = self._eng.encode_start(workflow, input, None, start_deadline('ctx.start', deadline), delay, priority, retention)
+            if isinstance(encoded, InvalidCall):
+                return track_if_failed(NotStarted(encoded), CallName.START.value)
+            meta, values = encoded
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow, keyed=False),
+                call=CallName.START,
+                invalid_as=NotStarted,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.start', raised)
 
     @overload
     async def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
@@ -786,17 +827,21 @@ class AsyncWorkflowContext:
         priority: int | None = None,
         retention: Retention | None = None,
     ) -> Any:
-        encoded = self._eng.encode_start(workflow, input, key, start_deadline('ctx.start', deadline), delay, priority, retention)
-        if isinstance(encoded, InvalidCall):
-            return track_if_failed(NotStarted(encoded), CallName.START.value)
-        meta, values = encoded
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow, keyed=True),
-            call=CallName.START,
-            invalid_as=NotStarted,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            encoded = self._eng.encode_start(workflow, input, key, start_deadline('ctx.start', deadline), delay, priority, retention)
+            if isinstance(encoded, InvalidCall):
+                return track_if_failed(NotStarted(encoded), CallName.START.value)
+            meta, values = encoded
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow, keyed=True),
+                call=CallName.START,
+                invalid_as=NotStarted,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.start_keyed', raised)
 
     @overload
     async def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
@@ -812,17 +857,21 @@ class AsyncWorkflowContext:
         match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> Any:
-        prepared = self._eng.prepare_signal(run, payload, match_key, dedup_key)
-        if isinstance(prepared, InvalidCall):
-            return track_if_failed(NotSignaled(prepared), CallName.SIGNAL.value)
-        meta, values = prepared.encode(await self.new_id())
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_signal_answer(wc.decode_ctx_signal_answer(m, v), run, payload),
-            call=CallName.SIGNAL,
-            invalid_as=NotSignaled,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            prepared = self._eng.prepare_signal(run, payload, match_key, dedup_key)
+            if isinstance(prepared, InvalidCall):
+                return track_if_failed(NotSignaled(prepared), CallName.SIGNAL.value)
+            meta, values = prepared.encode(await self.new_id())
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_signal_answer(wc.decode_ctx_signal_answer(m, v), run, payload),
+                call=CallName.SIGNAL,
+                invalid_as=NotSignaled,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.signal', raised)
 
     @overload
     async def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
@@ -851,19 +900,23 @@ class AsyncWorkflowContext:
         step. Recorded. `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second
         signal.
         """
-        encoded = self._eng.encode_signal_or_start(workflow, input, payload, key, match_key, dedup_key)
-        if isinstance(encoded, InvalidCall):
-            return track_if_failed(NotSignaledOrStarted(encoded), CallName.SIGNAL_OR_START.value)
-        meta, values = encoded
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_signal_or_start_answer(
-                wc.decode_ctx_signal_or_start_answer(m, v), workflow, payload
-            ),
-            call=CallName.SIGNAL_OR_START,
-            invalid_as=NotSignaledOrStarted,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            encoded = self._eng.encode_signal_or_start(workflow, input, payload, key, match_key, dedup_key)
+            if isinstance(encoded, InvalidCall):
+                return track_if_failed(NotSignaledOrStarted(encoded), CallName.SIGNAL_OR_START.value)
+            meta, values = encoded
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_signal_or_start_answer(
+                    wc.decode_ctx_signal_or_start_answer(m, v), workflow, payload
+                ),
+                call=CallName.SIGNAL_OR_START,
+                invalid_as=NotSignaledOrStarted,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.signal_or_start', raised)
 
     @overload
     async def state(self, run: AnyTaskRunRef) -> RecordedStateReadOutcome[TaskRunFacts]: ...
@@ -872,70 +925,90 @@ class AsyncWorkflowContext:
     async def state(self, run: AnyWorkflowRunRef) -> RecordedStateReadOutcome[WorkflowRunFacts]: ...
 
     async def state(self, run: AnyTaskRunRef | AnyWorkflowRunRef) -> Any:
-        meta, values = _encode_read_other_target(run, wc.CtxReadOtherRunReqWhatState())
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_read_state_answer(wc.decode_ctx_read_other_run_answer(m, v), run),
-            call=CallName.STATE,
-            invalid_as=NotRead,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            meta, values = _encode_read_other_target(run, wc.CtxReadOtherRunReqWhatState())
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_read_state_answer(wc.decode_ctx_read_other_run_answer(m, v), run),
+                call=CallName.STATE,
+                invalid_as=NotRead,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.state', raised)
 
     async def published[V](self, run: AnyRunRef, published: PublishedValue[V]) -> RecordedPublishedReadOutcome[V]:
-        meta, values = _encode_read_other_target(run, wc.CtxReadOtherRunReqWhatPublishedValue(value_name=published.name))
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_read_published_answer(wc.decode_ctx_read_other_run_answer(m, v), published, run),
-            call=CallName.PUBLISHED,
-            invalid_as=NotRead,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            meta, values = _encode_read_other_target(run, wc.CtxReadOtherRunReqWhatPublishedValue(value_name=published.name))
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_read_published_answer(wc.decode_ctx_read_other_run_answer(m, v), published, run),
+                call=CallName.PUBLISHED,
+                invalid_as=NotRead,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.published', raised)
 
     async def publish[V](self, published: PublishedValue[V], value: V) -> None:
         """No outcome: Perennial records a failure, and the run goes on. A value over the protocol maximum is a defect;
                 over the registered limit it quarantines the run."""
-        raw = self._eng.published_value(published, value)
-        meta, values = wc.encode_ctx_publish(wc.CtxPublishReq(name=published.name, plain_value=raw))
-        await self._eng._call_async(meta, values, decode_publish_answer, call=CallName.PUBLISH)
+        self._eng.require_open_wake_up()
+        try:
+            raw = self._eng.published_value(published, value)
+            meta, values = wc.encode_ctx_publish(wc.CtxPublishReq(name=published.name, plain_value=raw))
+            await self._eng._call_async(meta, values, decode_publish_answer, call=CallName.PUBLISH)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.publish', raised)
 
     async def reply[R](self, received: SignalReceived[Signal[R]], value: R) -> None:
         """Replies to a received signal. A second reply to one signal is a defect (`PerennialDefect`)."""
-        raw = self._eng.reply_value(received, value)
-        meta, values = wc.encode_ctx_reply(
-            wc.CtxReplyReq(
-                received=wc.CtxReplyReqReceived(
-                    signal_seq=received._signal_seq,
-                    payload=received._raw_payload,
-                    match_key=received.match_key,
-                    sent_at=received.sent_at,
-                    dedup_digest=_dedup_digest_of_received(received),
-                ),
-                plain_value=raw,
+        self._eng.require_open_wake_up()
+        try:
+            raw = self._eng.reply_value(received, value)
+            meta, values = wc.encode_ctx_reply(
+                wc.CtxReplyReq(
+                    received=wc.CtxReplyReqReceived(
+                        signal_seq=received._signal_seq,
+                        payload=received._raw_payload,
+                        match_key=received.match_key,
+                        sent_at=received.sent_at,
+                        dedup_digest=_dedup_digest_of_received(received),
+                    ),
+                    plain_value=raw,
+                )
             )
-        )
-        await self._eng._call_async(meta, values, decode_reply_answer, call=CallName.REPLY)
+            await self._eng._call_async(meta, values, decode_reply_answer, call=CallName.REPLY)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.reply', raised)
 
     async def wait[A](self, member: WaitMember[A], /, *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> A | TimeReached:
         """Waits for one member, or `until` (> 0, no maximum), and gives the answer of the member itself. `unfinished` says
                 what happens to a step or a child that has not ended at `until`. For more than one member: `wait_first` or
                 `wait_all`."""
-        meta, values = wc.encode_ctx_wait_first(
-            wc.CtxWaitFirstReq(
-                members=[encode_wait_first_member(member)],
-                until=_encode_until_first(until),
-                others=_encode_unfinished(unfinished),
+        self._eng.require_open_wake_up()
+        try:
+            meta, values = wc.encode_ctx_wait_first(
+                wc.CtxWaitFirstReq(
+                    members=[encode_wait_first_member(member)],
+                    until=_encode_until_first(until),
+                    others=_encode_unfinished(unfinished),
+                )
             )
-        )
-        answer = await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_wait_answer(wc.decode_ctx_wait_first_answer(m, v), member),
-            call=CallName.WAIT,
-        )
-        if unfinished is Unfinished.STOP:
-            forget_refused_starts((member,))
-        # SAFETY: the answer decoded with the types of `member`.
-        return cast('A | TimeReached', answer)
+            answer = await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_wait_answer(wc.decode_ctx_wait_first_answer(m, v), member),
+                call=CallName.WAIT,
+            )
+            if unfinished is Unfinished.STOP:
+                forget_refused_starts((member,))
+            # SAFETY: the answer decoded with the types of `member`.
+            return cast('A | TimeReached', answer)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.wait', raised)
 
     @overload
     async def wait_first[KA: LiteralString, A, KB: LiteralString, B](self, a: Named[KA, A], b: Named[KB, B], /, *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> First[KA, A] | First[KB, B] | TimeReached:
@@ -974,40 +1047,48 @@ class AsyncWorkflowContext:
         `unfinished` says what happens to the members that have not finished: they go on, or they are stopped before the
         answer.
         """
-        checked = checked_named_members(members)
-        wire_members = [encode_wait_first_member(m._member) for m in checked]
-        meta, values = wc.encode_ctx_wait_first(
-            wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_unfinished(unfinished))
-        )
-        answer = await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_wait_first_answer(wc.decode_ctx_wait_first_answer(m, v), checked),
-            call=CallName.WAIT,
-        )
-        if unfinished is Unfinished.STOP:
-            forget_refused_starts([m._member for m in checked])
-        return answer
+        self._eng.require_open_wake_up()
+        try:
+            checked = checked_named_members(members)
+            wire_members = [encode_wait_first_member(m._member) for m in checked]
+            meta, values = wc.encode_ctx_wait_first(
+                wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_unfinished(unfinished))
+            )
+            answer = await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_wait_first_answer(wc.decode_ctx_wait_first_answer(m, v), checked),
+                call=CallName.WAIT,
+            )
+            if unfinished is Unfinished.STOP:
+                forget_refused_starts([m._member for m in checked])
+            return answer
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.wait_first', raised)
 
     async def wait_first_list[A](self, members: Sequence[WaitMember[A]], *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> FirstOfList[A] | TimeReached:
         """Waits for the first member of one list (1 to 10,000), or `until` (> 0, no maximum): the list form of
                 `wait_first`, for members that the run makes. The answer is `FirstOfList(index, answer)` with the index in
                 `members`. `unfinished`: as in `wait_first`."""
-        listed = tuple(members)
-        wire_members = [encode_wait_first_member(member) for member in listed]
-        meta, values = wc.encode_ctx_wait_first(
-            wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_unfinished(unfinished))
-        )
-        answer = await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_wait_first_list_answer(wc.decode_ctx_wait_first_answer(m, v), listed),
-            call=CallName.WAIT,
-        )
-        if unfinished is Unfinished.STOP:
-            forget_refused_starts(listed)
-        # SAFETY: the answer decoded with the types of the member that came first; the members have one answer type.
-        return cast('FirstOfList[A] | TimeReached', answer)
+        self._eng.require_open_wake_up()
+        try:
+            listed = tuple(members)
+            wire_members = [encode_wait_first_member(member) for member in listed]
+            meta, values = wc.encode_ctx_wait_first(
+                wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_unfinished(unfinished))
+            )
+            answer = await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_wait_first_list_answer(wc.decode_ctx_wait_first_answer(m, v), listed),
+                call=CallName.WAIT,
+            )
+            if unfinished is Unfinished.STOP:
+                forget_refused_starts(listed)
+            # SAFETY: the answer decoded with the types of the member that came first; the members have one answer type.
+            return cast('FirstOfList[A] | TimeReached', answer)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.wait_first_list', raised)
 
     @overload
     async def wait_all[A](self, a: Pending[A], /) -> tuple[A]:
@@ -1071,7 +1152,11 @@ class AsyncWorkflowContext:
         `until` gives the tuple of the results. `on_signal` and a `ChangeOf` member need `until`. Only a call
         with `until` can give `TimeReached` or a signal.
         """
-        return await self._wait_all(members, on_signal, until)
+        self._eng.require_open_wake_up()
+        try:
+            return await self._wait_all(members, on_signal, until)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.wait_all', raised)
 
     @overload
     async def wait_all_list[A](self, pending: Sequence[Pending[A]], *, until: None=None) -> tuple[A, ...]:
@@ -1092,121 +1177,157 @@ class AsyncWorkflowContext:
         """Waits for every member of one list (1 to 10,000). `on_signal`, which wakes the wait early, and a `ChangeOf`
         member need `until`.
         """
-        return await self._wait_all(tuple(pending), on_signal, until)
+        self._eng.require_open_wake_up()
+        try:
+            return await self._wait_all(tuple(pending), on_signal, until)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.wait_all_list', raised)
 
     async def stop_steps(self, *pending: Pending[object]) -> None:
         """Asks 1 to 1,000 open steps (`STOPPED_BY_WORKFLOW_CODE`) and children (`CANCELLED_BY_PARENT`) to stop; an
                 ended one keeps its outcome."""
-        handles = [
-            wc.CtxStopStepsReqHandlesItem(
-                step_seq=p._step_seq,
-                kind=cast('Any', p._kind),
-                task_run_id=p._task_run_id,
-                child_workflow_run_id=p._child_workflow_run_id,
-            )
-            for p in pending
-        ]
-        meta, values = wc.encode_ctx_stop_steps(wc.CtxStopStepsReq(handles=handles))
-        await self._eng._call_async(meta, values, wc.decode_ctx_stop_steps_answer, call=CallName.CANCEL_RUN)
-        for stopped in pending:
-            forget_refused_start(stopped)
+        self._eng.require_open_wake_up()
+        try:
+            handles = [
+                wc.CtxStopStepsReqHandlesItem(
+                    step_seq=p._step_seq,
+                    kind=cast('Any', p._kind),
+                    task_run_id=p._task_run_id,
+                    child_workflow_run_id=p._child_workflow_run_id,
+                )
+                for p in pending
+            ]
+            meta, values = wc.encode_ctx_stop_steps(wc.CtxStopStepsReq(handles=handles))
+            await self._eng._call_async(meta, values, wc.decode_ctx_stop_steps_answer, call=CallName.CANCEL_RUN)
+            for stopped in pending:
+                forget_refused_start(stopped)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.stop_steps', raised)
 
     async def sleep(self, until: timedelta | datetime) -> None:
         """Suspends with no worker seat until `until` (> 0, no maximum; `SLEEP_LONGER_THAN_DEADLINE`)."""
-        meta, values = wc.encode_ctx_sleep(wc.CtxSleepReq(target=_encode_sleep_target(until)))
-        await self._eng._call_async(meta, values, wc.decode_ctx_sleep_answer, call=CallName.WAIT)
+        self._eng.require_open_wake_up()
+        try:
+            meta, values = wc.encode_ctx_sleep(wc.CtxSleepReq(target=_encode_sleep_target(until)))
+            await self._eng._call_async(meta, values, wc.decode_ctx_sleep_answer, call=CallName.WAIT)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.sleep', raised)
 
     async def record[V](self, compute: Callable[[], V]) -> Ok[V] | Err[InvalidCall[RecordedValueInvalid]]:
         """Runs `compute` once and records its value; a replay gives the recorded value. `compute` does no I/O and
                 calls no Perennial (`RECORD_FUNCTION_*`)."""
-        ret_tp = _record_return_type(compute)
-        b_meta, b_values = wc.encode_ctx_record_begin(wc.CtxRecordBeginReq())
-        begin_ans = cast(
-            'wc.CtxRecordBeginAns | Err[InvalidCall[RecordedValueInvalid]]',
-            await self._eng._call_async(
-                b_meta, b_values, wc.decode_ctx_record_begin_answer, call=CallName.START, invalid_as=Err
-            ),
-        )
-        if isinstance(begin_ans, Err):
-            return begin_ans
-        match begin_ans:
-            case wc.CtxRecordBeginAnsRecorded(outcome=recorded):
-                # SAFETY: the recorded value decoded with the return type of `compute`.
-                return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(recorded, ret_tp)))
-            case wc.CtxRecordBeginAnsComputeNow(slot=slot):
-                pass
-            case _:
-                assert_never(begin_ans)
+        self._eng.require_open_wake_up()
         try:
-            val = compute()
-        except (Exception, KeyboardInterrupt, SystemExit) as exc:
+            ret_tp = _record_return_type(compute)
+            b_meta, b_values = wc.encode_ctx_record_begin(wc.CtxRecordBeginReq())
+            begin_ans = cast(
+                'wc.CtxRecordBeginAns | Err[InvalidCall[RecordedValueInvalid]]',
+                await self._eng._call_async(
+                    b_meta, b_values, wc.decode_ctx_record_begin_answer, call=CallName.START, invalid_as=Err
+                ),
+            )
+            if isinstance(begin_ans, Err):
+                return begin_ans
+            match begin_ans:
+                case wc.CtxRecordBeginAnsRecorded(outcome=recorded):
+                    # SAFETY: the recorded value decoded with the return type of `compute`.
+                    return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(recorded, ret_tp)))
+                case wc.CtxRecordBeginAnsComputeNow(slot=slot):
+                    pass
+                case _:
+                    assert_never(begin_ans)
+            try:
+                val = compute()
+            except (Exception, KeyboardInterrupt, SystemExit) as exc:
+                f_meta, f_values = wc.encode_ctx_record_finish(
+                    wc.CtxRecordFinishReq(
+                        slot=slot,
+                        computed=wc.CtxRecordFinishReqComputedRaised(error_type=type(exc).__name__, message=exception_message(exc)),
+                    )
+                )
+                await self._eng._call_async(
+                    f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
+                )
+                raise
+            encoded = encode_as_declared(val, ret_tp)
+            if isinstance(encoded, Err) and not isinstance(encoded.error, AboveStoredMaximum):
+                f_meta, f_values = wc.encode_ctx_record_finish(
+                    wc.CtxRecordFinishReq(
+                        slot=slot,
+                        computed=wc.CtxRecordFinishReqComputedRaised(error_type='EncodeFailure', message=encoded.error.message),
+                    )
+                )
+                await self._eng._call_async(
+                    f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
+                )
+                raise PerennialDefect('ctx.record', f'the computed value cannot be encoded: {encoded.error.message}')
             f_meta, f_values = wc.encode_ctx_record_finish(
                 wc.CtxRecordFinishReq(
                     slot=slot,
-                    computed=wc.CtxRecordFinishReqComputedRaised(error_type=type(exc).__name__, message=exception_message(exc)),
+                    computed=wc.CtxRecordFinishReqComputedAboveStoredMaximum()
+                    if isinstance(encoded, Err)
+                    else wc.CtxRecordFinishReqComputedValue(value=encoded.value),
                 )
             )
-            await self._eng._call_async(
-                f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
+            fin = cast(
+                'wc.CtxRecordFinishAns | Err[InvalidCall[RecordedValueInvalid]]',
+                await self._eng._call_async(
+                    f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
+                ),
             )
-            raise
-        encoded = encode_as_declared(val, ret_tp)
-        if isinstance(encoded, Err) and not isinstance(encoded.error, AboveStoredMaximum):
-            f_meta, f_values = wc.encode_ctx_record_finish(
-                wc.CtxRecordFinishReq(
-                    slot=slot,
-                    computed=wc.CtxRecordFinishReqComputedRaised(error_type='EncodeFailure', message=encoded.error.message),
-                )
-            )
-            await self._eng._call_async(
-                f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
-            )
-            raise PerennialDefect('ctx.record', f'the computed value cannot be encoded: {encoded.error.message}')
-        f_meta, f_values = wc.encode_ctx_record_finish(
-            wc.CtxRecordFinishReq(
-                slot=slot,
-                computed=wc.CtxRecordFinishReqComputedAboveStoredMaximum()
-                if isinstance(encoded, Err)
-                else wc.CtxRecordFinishReqComputedValue(value=encoded.value),
-            )
-        )
-        fin = cast(
-            'wc.CtxRecordFinishAns | Err[InvalidCall[RecordedValueInvalid]]',
-            await self._eng._call_async(
-                f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
-            ),
-        )
-        if isinstance(fin, Err):
-            return fin
-        # SAFETY: the recorded value decoded with the return type of `compute`.
-        return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(fin, ret_tp)))
+            if isinstance(fin, Err):
+                return fin
+            # SAFETY: the recorded value decoded with the return type of `compute`.
+            return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(fin, ret_tp)))
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.record', raised)
 
     async def now(self) -> datetime:
         """The recorded UTC time of this point of the run."""
-        meta, values = wc.encode_ctx_now(wc.CtxNowReq())
-        return await self._eng._call_async(meta, values, wc.decode_ctx_now_answer, call=CallName.DATABASE_TIME)
+        self._eng.require_open_wake_up()
+        try:
+            meta, values = wc.encode_ctx_now(wc.CtxNowReq())
+            return await self._eng._call_async(meta, values, wc.decode_ctx_now_answer, call=CallName.DATABASE_TIME)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.now', raised)
 
     async def new_id(self) -> UUID:
         """A recorded UUID."""
-        meta, values = wc.encode_ctx_new_id(wc.CtxNewIdReq())
-        return await self._eng._call_async(meta, values, wc.decode_ctx_new_id_answer, call=CallName.START)
+        self._eng.require_open_wake_up()
+        try:
+            meta, values = wc.encode_ctx_new_id(wc.CtxNewIdReq())
+            return await self._eng._call_async(meta, values, wc.decode_ctx_new_id_answer, call=CallName.START)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.new_id', raised)
 
     async def patch_applies(self, patch: Patch) -> bool:
         """Recorded: true in a run that first asks for `patch` after the deploy that adds it, false in a run that passed that
                 first call before the deploy. The first call decides: each later call gives the same answer, until a new segment."""
-        meta, values = wc.encode_ctx_patch_applies(wc.CtxPatchAppliesReq(patch_id=patch._name))
-        return await self._eng._call_async(meta, values, wc.decode_ctx_patch_applies_answer, call=CallName.START)
+        self._eng.require_open_wake_up()
+        try:
+            meta, values = wc.encode_ctx_patch_applies(wc.CtxPatchAppliesReq(patch_id=patch._name))
+            return await self._eng._call_async(meta, values, wc.decode_ctx_patch_applies_answer, call=CallName.START)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.patch_applies', raised)
 
     def segment_steps_left(self) -> int:
         """The steps left in this segment before `SEGMENT_FULL`."""
-        return self._eng.segment_steps_left()
+        self._eng.require_open_wake_up()
+        try:
+            return self._eng.segment_steps_left()
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.segment_steps_left', raised)
 
     def new_segment[In](self, workflow: DurableFunction[In, object, object], input: In) -> Ok[NewSegment] | Err[NewSegmentWithOpenSteps] | Err[InvalidCall[RecordedValueInvalid]]:
         """A `NewSegment` to return: the run goes on with a fresh record and the same run id (`workflow` of the same
                 name, this or another registered version). An input over the stored value limit gives `VALUE_TOO_LARGE`; return the
                 segment right after this call: with another `ctx` call between them, such an input holds the run
                 (`WORKFLOW_CODE_RAISED`)."""
-        return self._eng.new_segment(workflow, input)
+        self._eng.require_open_wake_up()
+        try:
+            return self._eng.new_segment(workflow, input)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.new_segment', raised)
 
     def origin(self) -> Origin:
         """What made this workflow run."""
@@ -1230,138 +1351,166 @@ class AsyncWorkflowContext:
         running_steps: RunningSteps | None = None,
         reason: str,
     ) -> Any:
-        refused = text_refusal(CallName.CANCEL_RUN, 'reason', reason)
-        if refused is not None:
-            return track_if_failed(NotApplied(refused), CallName.CANCEL_RUN.value)
-        if isinstance(run, TaskRunRef):
-            if scope is None:
-                raise PerennialDefect('ctx.cancel', 'a task run is cancelled with `scope=`')
-            wire_scope = cancel_scope_text(scope, 'ctx.cancel')
-            meta, values = wc.encode_ctx_cancel_task_run(
-                wc.CtxCancelTaskRunReq(
-                    target=wc.CtxCancelTaskRunReqTarget(
-                        task_run_id=run.id._uuid,
-                        retention=wc.CtxCancelTaskRunReqTargetRetentionNotKnown(),
-                    ),
-                    expected=(
-                        wc.CtxCancelTaskRunReqExpectedNotKnown()
-                        if run._task_name is None
-                        else wc.CtxCancelTaskRunReqExpectedNamed(name=run._task_name)
-                    ),
-                    scope=wire_scope,
-                    reason=reason,
+        self._eng.require_open_wake_up()
+        try:
+            refused = text_refusal(CallName.CANCEL_RUN, 'reason', reason)
+            if refused is not None:
+                return track_if_failed(NotApplied(refused), CallName.CANCEL_RUN.value)
+            if isinstance(run, TaskRunRef):
+                if scope is None:
+                    raise PerennialDefect('ctx.cancel', 'a task run is cancelled with `scope=`')
+                wire_scope = cancel_scope_text(scope, 'ctx.cancel')
+                meta, values = wc.encode_ctx_cancel_task_run(
+                    wc.CtxCancelTaskRunReq(
+                        target=wc.CtxCancelTaskRunReqTarget(
+                            task_run_id=run.id._uuid,
+                            retention=wc.CtxCancelTaskRunReqTargetRetentionNotKnown(),
+                        ),
+                        expected=(
+                            wc.CtxCancelTaskRunReqExpectedNotKnown()
+                            if run._task_name is None
+                            else wc.CtxCancelTaskRunReqExpectedNamed(name=run._task_name)
+                        ),
+                        scope=wire_scope,
+                        reason=reason,
+                    )
                 )
+                return await self._eng._call_async(
+                    meta,
+                    values,
+                    lambda m, v: self._eng.decode_cancel_task_answer(wc.decode_ctx_cancel_task_run_answer(m, v)),
+                    call=CallName.CANCEL_RUN,
+                    invalid_as=NotApplied,
+                )
+            if running_steps is None:
+                raise PerennialDefect('ctx.cancel', 'a workflow run is cancelled with `running_steps=`')
+            meta, values = _encode_cmd_wf(
+                run, wc.CtxCommandWorkflowRunReqActionCancel(running_steps=_running_steps_ctx(running_steps, 'ctx.cancel')), reason
             )
             return await self._eng._call_async(
                 meta,
                 values,
-                lambda m, v: self._eng.decode_cancel_task_answer(wc.decode_ctx_cancel_task_run_answer(m, v)),
+                lambda m, v: self._eng.decode_command_wf_answer(
+                    wc.decode_ctx_command_workflow_run_answer(m, v), CallName.CANCEL_RUN
+                ),
                 call=CallName.CANCEL_RUN,
                 invalid_as=NotApplied,
             )
-        if running_steps is None:
-            raise PerennialDefect('ctx.cancel', 'a workflow run is cancelled with `running_steps=`')
-        meta, values = _encode_cmd_wf(
-            run, wc.CtxCommandWorkflowRunReqActionCancel(running_steps=_running_steps_ctx(running_steps, 'ctx.cancel')), reason
-        )
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_command_wf_answer(
-                wc.decode_ctx_command_workflow_run_answer(m, v), CallName.CANCEL_RUN
-            ),
-            call=CallName.CANCEL_RUN,
-            invalid_as=NotApplied,
-        )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.cancel', raised)
 
     async def pause(self, run: AnyWorkflowRunRef, *, reason: str) -> RecordedWorkflowCommandOutcome:
-        refused = text_refusal(CallName.PAUSE_WORKFLOW_RUN, 'reason', reason)
-        if refused is not None:
-            return track_if_failed(NotApplied(cast('Any', refused)), CallName.PAUSE_WORKFLOW_RUN.value)
-        meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionPause(), reason)
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_command_wf_answer(
-                wc.decode_ctx_command_workflow_run_answer(m, v), CallName.PAUSE_WORKFLOW_RUN
-            ),
-            call=CallName.PAUSE_WORKFLOW_RUN,
-            invalid_as=NotApplied,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            refused = text_refusal(CallName.PAUSE_WORKFLOW_RUN, 'reason', reason)
+            if refused is not None:
+                return track_if_failed(NotApplied(cast('Any', refused)), CallName.PAUSE_WORKFLOW_RUN.value)
+            meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionPause(), reason)
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_command_wf_answer(
+                    wc.decode_ctx_command_workflow_run_answer(m, v), CallName.PAUSE_WORKFLOW_RUN
+                ),
+                call=CallName.PAUSE_WORKFLOW_RUN,
+                invalid_as=NotApplied,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.pause', raised)
 
     async def resume(self, run: AnyWorkflowRunRef, *, reason: str) -> RecordedWorkflowCommandOutcome:
-        refused = text_refusal(CallName.RESUME_WORKFLOW_RUN, 'reason', reason)
-        if refused is not None:
-            return track_if_failed(NotApplied(cast('Any', refused)), CallName.RESUME_WORKFLOW_RUN.value)
-        meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionResume(), reason)
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_command_wf_answer(
-                wc.decode_ctx_command_workflow_run_answer(m, v), CallName.RESUME_WORKFLOW_RUN
-            ),
-            call=CallName.RESUME_WORKFLOW_RUN,
-            invalid_as=NotApplied,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            refused = text_refusal(CallName.RESUME_WORKFLOW_RUN, 'reason', reason)
+            if refused is not None:
+                return track_if_failed(NotApplied(cast('Any', refused)), CallName.RESUME_WORKFLOW_RUN.value)
+            meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionResume(), reason)
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_command_wf_answer(
+                    wc.decode_ctx_command_workflow_run_answer(m, v), CallName.RESUME_WORKFLOW_RUN
+                ),
+                call=CallName.RESUME_WORKFLOW_RUN,
+                invalid_as=NotApplied,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.resume', raised)
 
     async def unblock(self, run: AnyWorkflowRunRef, *, quarantine: QuarantineId, reason: str) -> RecordedUnblockOutcome:
-        refused = text_refusal(CallName.UNBLOCK_WORKFLOW_RUN, 'reason', reason)
-        if refused is not None:
-            return track_if_failed(NotApplied(cast('Any', refused)), CallName.UNBLOCK_WORKFLOW_RUN.value)
-        meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionUnblock(quarantine=quarantine._event_seq), reason)
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_command_wf_answer(
-                wc.decode_ctx_command_workflow_run_answer(m, v), CallName.UNBLOCK_WORKFLOW_RUN, target_run=run.id
-            ),
-            call=CallName.UNBLOCK_WORKFLOW_RUN,
-            invalid_as=NotApplied,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            refused = text_refusal(CallName.UNBLOCK_WORKFLOW_RUN, 'reason', reason)
+            if refused is not None:
+                return track_if_failed(NotApplied(cast('Any', refused)), CallName.UNBLOCK_WORKFLOW_RUN.value)
+            meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionUnblock(quarantine=quarantine._event_seq), reason)
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_command_wf_answer(
+                    wc.decode_ctx_command_workflow_run_answer(m, v), CallName.UNBLOCK_WORKFLOW_RUN, target_run=run.id
+                ),
+                call=CallName.UNBLOCK_WORKFLOW_RUN,
+                invalid_as=NotApplied,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.unblock', raised)
 
     async def fail(self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str) -> RecordedWorkflowCommandOutcome:
         """Ends the target run as failed (`FAILED_BY_RUN`)."""
-        refused = text_refusal(CallName.FAIL_WORKFLOW_RUN, 'reason', reason)
-        if refused is not None:
-            return track_if_failed(NotApplied(cast('Any', refused)), CallName.FAIL_WORKFLOW_RUN.value)
-        meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionFail(running_steps=_running_steps_ctx(running_steps, 'ctx.fail')), reason)
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_command_wf_answer(
-                wc.decode_ctx_command_workflow_run_answer(m, v), CallName.FAIL_WORKFLOW_RUN
-            ),
-            call=CallName.FAIL_WORKFLOW_RUN,
-            invalid_as=NotApplied,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            refused = text_refusal(CallName.FAIL_WORKFLOW_RUN, 'reason', reason)
+            if refused is not None:
+                return track_if_failed(NotApplied(cast('Any', refused)), CallName.FAIL_WORKFLOW_RUN.value)
+            meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionFail(running_steps=_running_steps_ctx(running_steps, 'ctx.fail')), reason)
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_command_wf_answer(
+                    wc.decode_ctx_command_workflow_run_answer(m, v), CallName.FAIL_WORKFLOW_RUN
+                ),
+                call=CallName.FAIL_WORKFLOW_RUN,
+                invalid_as=NotApplied,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.fail', raised)
 
     async def request_end(self, run: AnyDurableRunRef, *, window: timedelta, reason: str) -> RecordedRequestEndOutcome:
-        refused = text_refusal(CallName.REQUEST_WORKFLOW_END, 'reason', reason)
-        if refused is not None:
-            return track_if_failed(NotApplied(cast('Any', refused)), CallName.REQUEST_WORKFLOW_END.value)
-        meta, values = _encode_request_end(run, window, reason)
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_request_end_answer(wc.decode_ctx_request_end_answer(m, v)),
-            call=CallName.REQUEST_WORKFLOW_END,
-            invalid_as=NotApplied,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            refused = text_refusal(CallName.REQUEST_WORKFLOW_END, 'reason', reason)
+            if refused is not None:
+                return track_if_failed(NotApplied(cast('Any', refused)), CallName.REQUEST_WORKFLOW_END.value)
+            meta, values = _encode_request_end(run, window, reason)
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_request_end_answer(wc.decode_ctx_request_end_answer(m, v)),
+                call=CallName.REQUEST_WORKFLOW_END,
+                invalid_as=NotApplied,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.request_end', raised)
 
     async def move_to_version(self, run: AnyDurableRunRef, *, version: int, reason: str) -> RecordedVersionMoveOutcome:
-        refused = text_refusal(CallName.MOVE_WORKFLOW_TO_VERSION, 'reason', reason)
-        if refused is not None:
-            return track_if_failed(NotApplied(cast('Any', refused)), CallName.MOVE_WORKFLOW_TO_VERSION.value)
-        meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionMoveToVersion(version=version), reason)
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_move_to_version_answer(
-                wc.decode_ctx_command_workflow_run_answer(m, v), version
-            ),
-            call=CallName.MOVE_WORKFLOW_TO_VERSION,
-            invalid_as=NotApplied,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            refused = text_refusal(CallName.MOVE_WORKFLOW_TO_VERSION, 'reason', reason)
+            if refused is not None:
+                return track_if_failed(NotApplied(cast('Any', refused)), CallName.MOVE_WORKFLOW_TO_VERSION.value)
+            meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionMoveToVersion(version=version), reason)
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_move_to_version_answer(
+                    wc.decode_ctx_command_workflow_run_answer(m, v), version
+                ),
+                call=CallName.MOVE_WORKFLOW_TO_VERSION,
+                invalid_as=NotApplied,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.move_to_version', raised)
 
 
 @final
@@ -1539,41 +1688,49 @@ class WorkflowContext:
 
                 `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
                 the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
-        meta, values = self._eng.encode_run_step(task, input, start_by, priority, end_hooks, among)
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: cast(
-                'StepOutcome[T, E]',
-                decode_step_outcome_fields(
-                    wc.decode_ctx_run_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+        self._eng.require_open_wake_up()
+        try:
+            meta, values = self._eng.encode_run_step(task, input, start_by, priority, end_hooks, among)
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: cast(
+                    'StepOutcome[T, E]',
+                    decode_step_outcome_fields(
+                        wc.decode_ctx_run_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+                    ),
                 ),
-            ),
-            call=CallName.SEND,
-            named_as='ctx.run_step',
-        )
+                call=CallName.SEND,
+                named_as='ctx.run_step',
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.run_step', raised)
 
     def start_step[In, T, E](self, task: Task[In, T, E], input: In, *, start_by: StartBy | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Task[In, T, E]] | None=None) -> Pending[StepOutcome[T, E]]:
         """Starts a queued task step with no wait (`end_hooks` 0 to 8).
 
                 `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
                 the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
-        from perennial._context import Pending
+        self._eng.require_open_wake_up()
+        try:
+            from perennial._context import Pending
 
-        meta, values = self._eng.encode_start_step(task, input, start_by, priority, end_hooks, among)
+            meta, values = self._eng.encode_start_step(task, input, start_by, priority, end_hooks, among)
 
-        def decode(m: bytes, v: bytes) -> Pending[StepOutcome[T, E]]:
-            ans = wc.decode_ctx_start_step_answer(m, v)
-            return Pending(
-                step_seq=ans.step_seq,
-                kind=ans.kind,
-                task_run_id=ans.task_run_id,
-                child_workflow_run_id=ans.child_workflow_run_id,
-                ok_type=task._ok_type,
-                error_map=task._error_map,
-            )
+            def decode(m: bytes, v: bytes) -> Pending[StepOutcome[T, E]]:
+                ans = wc.decode_ctx_start_step_answer(m, v)
+                return Pending(
+                    step_seq=ans.step_seq,
+                    kind=ans.kind,
+                    task_run_id=ans.task_run_id,
+                    child_workflow_run_id=ans.child_workflow_run_id,
+                    ok_type=task._ok_type,
+                    error_map=task._error_map,
+                )
 
-        return self._eng._call_blocking(meta, values, decode, call=CallName.SEND)
+            return self._eng._call_blocking(meta, values, decode, call=CallName.SEND)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.start_step', raised)
 
     def start_steps[In, T, E](self, task: Task[In, T, E], items: Sequence[StepItem[In]], *, among: Sequence[Task[In, T, E]] | None=None) -> tuple[Pending[StepOutcome[T, E]], ...]:
         """Starts one queued step of `task` for each item (1 to 10,000) with no wait, and gives their `Pending` in item
@@ -1582,63 +1739,75 @@ class WorkflowContext:
 
                 `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
                 the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
-        from perennial._context import Pending
+        self._eng.require_open_wake_up()
+        try:
+            from perennial._context import Pending
 
-        def decode(m: bytes, v: bytes) -> tuple[Pending[StepOutcome[T, E]], ...]:
-            return tuple(
-                Pending(
-                    step_seq=ans.step_seq,
-                    kind=ans.kind,
-                    task_run_id=ans.task_run_id,
-                    child_workflow_run_id=ans.child_workflow_run_id,
-                    ok_type=task._ok_type,
-                    error_map=task._error_map,
+            def decode(m: bytes, v: bytes) -> tuple[Pending[StepOutcome[T, E]], ...]:
+                return tuple(
+                    Pending(
+                        step_seq=ans.step_seq,
+                        kind=ans.kind,
+                        task_run_id=ans.task_run_id,
+                        child_workflow_run_id=ans.child_workflow_run_id,
+                        ok_type=task._ok_type,
+                        error_map=task._error_map,
+                    )
+                    for ans in wc.decode_ctx_start_steps_answer(m, v)
                 )
-                for ans in wc.decode_ctx_start_steps_answer(m, v)
-            )
 
-        pending: list[Pending[StepOutcome[T, E]]] = []
-        for meta, values in self._eng.encode_start_steps(task, items, among):
-            pending.extend(self._eng._call_blocking(meta, values, decode, call=CallName.SEND))
-        return tuple(pending)
+            pending: list[Pending[StepOutcome[T, E]]] = []
+            for meta, values in self._eng.encode_start_steps(task, items, among):
+                pending.extend(self._eng._call_blocking(meta, values, decode, call=CallName.SEND))
+            return tuple(pending)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.start_steps', raised)
 
     def run_inline_step[In, T, E](self, task: Task[In, T, E], input: In, *, end_hooks: Sequence[EndHook]=(), among: Sequence[Task[In, T, E]] | None=None) -> StepOutcome[T, E]:
         """Runs a short task in the seat of the wake-up, with no queue (so no deadline and no priority).
 
                 `among`: the tasks that this call can run, for a `task` that the code picks at run time. A pick outside
                 the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
-        meta, values = self._eng.encode_run_inline_step(task, input, end_hooks, among)
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: cast(
-                'StepOutcome[T, E]',
-                decode_step_outcome_fields(
-                    wc.decode_ctx_run_inline_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+        self._eng.require_open_wake_up()
+        try:
+            meta, values = self._eng.encode_run_inline_step(task, input, end_hooks, among)
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: cast(
+                    'StepOutcome[T, E]',
+                    decode_step_outcome_fields(
+                        wc.decode_ctx_run_inline_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+                    ),
                 ),
-            ),
-            call=CallName.SEND,
-            named_as='ctx.run_inline_step',
-        )
+                call=CallName.SEND,
+                named_as='ctx.run_inline_step',
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.run_inline_step', raised)
 
     def run_database_step[In, T, E](self, task: DatabaseStepTask[In, T, E], input: In, *, end_hooks: Sequence[EndHook]=(), among: Sequence[DatabaseStepTask[In, T, E]] | None=None) -> StepOutcome[T, E]:
         """Runs a database step task inside the step transaction of the wake-up: once, with the record of the step.
 
                 `among`: the tasks that this call can run, for a `task` that the code picks at run time. A pick outside
                 the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
-        meta, values = self._eng.encode_run_database_step(task, input, end_hooks, among)
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: cast(
-                'StepOutcome[T, E]',
-                decode_step_outcome_fields(
-                    wc.decode_ctx_run_database_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+        self._eng.require_open_wake_up()
+        try:
+            meta, values = self._eng.encode_run_database_step(task, input, end_hooks, among)
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: cast(
+                    'StepOutcome[T, E]',
+                    decode_step_outcome_fields(
+                        wc.decode_ctx_run_database_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
+                    ),
                 ),
-            ),
-            call=CallName.SEND,
-            named_as='ctx.run_database_step',
-        )
+                call=CallName.SEND,
+                named_as='ctx.run_database_step',
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.run_database_step', raised)
 
     @overload
     def run_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta=..., priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildOutcome[T, E]:
@@ -1666,16 +1835,20 @@ class WorkflowContext:
         `among`: the workflows that this call can start, for a `workflow` that the code picks at run time. A pick outside
         the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`.
         """
-        meta, values = self._eng.encode_run_child(workflow, input, start_deadline('ctx.run_child', deadline), priority, end_hooks, among)
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: decode_step_outcome_fields(
-                wc.decode_ctx_run_child_answer(m, v), ok_type=workflow._ok_type, error_map=workflow._error_map
-            ),
-            call=CallName.START,
-            named_as='ctx.run_child',
-        )
+        self._eng.require_open_wake_up()
+        try:
+            meta, values = self._eng.encode_run_child(workflow, input, start_deadline('ctx.run_child', deadline), priority, end_hooks, among)
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: decode_step_outcome_fields(
+                    wc.decode_ctx_run_child_answer(m, v), ok_type=workflow._ok_type, error_map=workflow._error_map
+                ),
+                call=CallName.START,
+                named_as='ctx.run_child',
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.run_child', raised)
 
     @overload
     def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta=..., priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
@@ -1694,62 +1867,74 @@ class WorkflowContext:
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
     ) -> Any:
-        from perennial._context import ChildPending
+        self._eng.require_open_wake_up()
+        try:
+            from perennial._context import ChildPending
 
-        meta, values = self._eng.encode_start_child(
-            workflow, input, when_parent_ends, start_deadline('ctx.start_child', deadline), priority, end_hooks, among
-        )
-
-        def decode(m: bytes, v: bytes) -> ChildPending[Any, Any]:
-            ans = wc.decode_ctx_start_child_answer(m, v)
-            child_id = ans.child_workflow_run_id
-            if child_id is None:
-                raise PerennialDefect('ctx.start_child', 'core fact missing: the child handle names no child workflow run id')
-            return ChildPending(
-                run=workflow.ref(WorkflowRunId._from_uuid(child_id)),
-                step_seq=ans.step_seq,
-                kind=ans.kind,
-                task_run_id=ans.task_run_id,
-                child_workflow_run_id=child_id,
-                ok_type=workflow._ok_type,
-                error_map=workflow._error_map,
-                refused_start=list_refused_start(ans.refused, workflow._error_map),
+            meta, values = self._eng.encode_start_child(
+                workflow, input, when_parent_ends, start_deadline('ctx.start_child', deadline), priority, end_hooks, among
             )
 
-        return self._eng._call_blocking(meta, values, decode, call=CallName.START)
+            def decode(m: bytes, v: bytes) -> ChildPending[Any, Any]:
+                ans = wc.decode_ctx_start_child_answer(m, v)
+                child_id = ans.child_workflow_run_id
+                if child_id is None:
+                    raise PerennialDefect('ctx.start_child', 'core fact missing: the child handle names no child workflow run id')
+                return ChildPending(
+                    run=workflow.ref(WorkflowRunId._from_uuid(child_id)),
+                    step_seq=ans.step_seq,
+                    kind=ans.kind,
+                    task_run_id=ans.task_run_id,
+                    child_workflow_run_id=child_id,
+                    ok_type=workflow._ok_type,
+                    error_map=workflow._error_map,
+                    refused_start=list_refused_start(ans.refused, workflow._error_map),
+                )
+
+            return self._eng._call_blocking(meta, values, decode, call=CallName.START)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.start_child', raised)
 
     def send[In, T, E](self, task: Task[In, T, E], input: In, *, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> RecordedSendOutcome[TaskRunRef[In, T, E]]:
         """Sends a task run that this run does not wait for."""
-        encoded = self._eng.encode_send(task, input, None, start_by, delay, priority, retention, queue)
-        if isinstance(encoded, InvalidCall):
-            # SAFETY: the encoded InvalidCall is the refused invalid-call outcome of this send.
-            return cast('RecordedSendOutcome[TaskRunRef[In, T, E]]', track_if_failed(NotSent(encoded), CallName.SEND.value))
-        meta, values = encoded
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_send_answer(
-                wc.decode_ctx_send_answer(m, v), task, keyed=False
-            ),
-            call=CallName.SEND,
-            invalid_as=NotSent,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            encoded = self._eng.encode_send(task, input, None, start_by, delay, priority, retention, queue)
+            if isinstance(encoded, InvalidCall):
+                # SAFETY: the encoded InvalidCall is the refused invalid-call outcome of this send.
+                return cast('RecordedSendOutcome[TaskRunRef[In, T, E]]', track_if_failed(NotSent(encoded), CallName.SEND.value))
+            meta, values = encoded
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_send_answer(
+                    wc.decode_ctx_send_answer(m, v), task, keyed=False
+                ),
+                call=CallName.SEND,
+                invalid_as=NotSent,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.send', raised)
 
     def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> RecordedKeyedSendOutcome[TaskRunRef[In, T, E]]:
-        encoded = self._eng.encode_send(task, input, key, start_by, delay, priority, retention, queue)
-        if isinstance(encoded, InvalidCall):
-            # SAFETY: the encoded InvalidCall is the refused invalid-call outcome of this send.
-            return cast('RecordedKeyedSendOutcome[TaskRunRef[In, T, E]]', track_if_failed(NotSent(encoded), CallName.SEND.value))
-        meta, values = encoded
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_send_answer(
-                wc.decode_ctx_send_answer(m, v), task, keyed=True
-            ),
-            call=CallName.SEND,
-            invalid_as=NotSent,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            encoded = self._eng.encode_send(task, input, key, start_by, delay, priority, retention, queue)
+            if isinstance(encoded, InvalidCall):
+                # SAFETY: the encoded InvalidCall is the refused invalid-call outcome of this send.
+                return cast('RecordedKeyedSendOutcome[TaskRunRef[In, T, E]]', track_if_failed(NotSent(encoded), CallName.SEND.value))
+            meta, values = encoded
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_send_answer(
+                    wc.decode_ctx_send_answer(m, v), task, keyed=True
+                ),
+                call=CallName.SEND,
+                invalid_as=NotSent,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.send_keyed', raised)
 
     @overload
     def start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedStartOutcome[DurableRunRef[In, T, E]]: ...
@@ -1767,17 +1952,21 @@ class WorkflowContext:
         priority: int | None = None,
         retention: Retention | None = None,
     ) -> Any:
-        encoded = self._eng.encode_start(workflow, input, None, start_deadline('ctx.start', deadline), delay, priority, retention)
-        if isinstance(encoded, InvalidCall):
-            return track_if_failed(NotStarted(encoded), CallName.START.value)
-        meta, values = encoded
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow, keyed=False),
-            call=CallName.START,
-            invalid_as=NotStarted,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            encoded = self._eng.encode_start(workflow, input, None, start_deadline('ctx.start', deadline), delay, priority, retention)
+            if isinstance(encoded, InvalidCall):
+                return track_if_failed(NotStarted(encoded), CallName.START.value)
+            meta, values = encoded
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow, keyed=False),
+                call=CallName.START,
+                invalid_as=NotStarted,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.start', raised)
 
     @overload
     def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta=..., delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
@@ -1795,17 +1984,21 @@ class WorkflowContext:
         priority: int | None = None,
         retention: Retention | None = None,
     ) -> Any:
-        encoded = self._eng.encode_start(workflow, input, key, start_deadline('ctx.start', deadline), delay, priority, retention)
-        if isinstance(encoded, InvalidCall):
-            return track_if_failed(NotStarted(encoded), CallName.START.value)
-        meta, values = encoded
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow, keyed=True),
-            call=CallName.START,
-            invalid_as=NotStarted,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            encoded = self._eng.encode_start(workflow, input, key, start_deadline('ctx.start', deadline), delay, priority, retention)
+            if isinstance(encoded, InvalidCall):
+                return track_if_failed(NotStarted(encoded), CallName.START.value)
+            meta, values = encoded
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow, keyed=True),
+                call=CallName.START,
+                invalid_as=NotStarted,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.start_keyed', raised)
 
     @overload
     def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
@@ -1821,17 +2014,21 @@ class WorkflowContext:
         match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> Any:
-        prepared = self._eng.prepare_signal(run, payload, match_key, dedup_key)
-        if isinstance(prepared, InvalidCall):
-            return track_if_failed(NotSignaled(prepared), CallName.SIGNAL.value)
-        meta, values = prepared.encode(self.new_id())
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_signal_answer(wc.decode_ctx_signal_answer(m, v), run, payload),
-            call=CallName.SIGNAL,
-            invalid_as=NotSignaled,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            prepared = self._eng.prepare_signal(run, payload, match_key, dedup_key)
+            if isinstance(prepared, InvalidCall):
+                return track_if_failed(NotSignaled(prepared), CallName.SIGNAL.value)
+            meta, values = prepared.encode(self.new_id())
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_signal_answer(wc.decode_ctx_signal_answer(m, v), run, payload),
+                call=CallName.SIGNAL,
+                invalid_as=NotSignaled,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.signal', raised)
 
     @overload
     def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
@@ -1860,19 +2057,23 @@ class WorkflowContext:
         step. Recorded. `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second
         signal.
         """
-        encoded = self._eng.encode_signal_or_start(workflow, input, payload, key, match_key, dedup_key)
-        if isinstance(encoded, InvalidCall):
-            return track_if_failed(NotSignaledOrStarted(encoded), CallName.SIGNAL_OR_START.value)
-        meta, values = encoded
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_signal_or_start_answer(
-                wc.decode_ctx_signal_or_start_answer(m, v), workflow, payload
-            ),
-            call=CallName.SIGNAL_OR_START,
-            invalid_as=NotSignaledOrStarted,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            encoded = self._eng.encode_signal_or_start(workflow, input, payload, key, match_key, dedup_key)
+            if isinstance(encoded, InvalidCall):
+                return track_if_failed(NotSignaledOrStarted(encoded), CallName.SIGNAL_OR_START.value)
+            meta, values = encoded
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_signal_or_start_answer(
+                    wc.decode_ctx_signal_or_start_answer(m, v), workflow, payload
+                ),
+                call=CallName.SIGNAL_OR_START,
+                invalid_as=NotSignaledOrStarted,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.signal_or_start', raised)
 
     @overload
     def state(self, run: AnyTaskRunRef) -> RecordedStateReadOutcome[TaskRunFacts]: ...
@@ -1881,70 +2082,90 @@ class WorkflowContext:
     def state(self, run: AnyWorkflowRunRef) -> RecordedStateReadOutcome[WorkflowRunFacts]: ...
 
     def state(self, run: AnyTaskRunRef | AnyWorkflowRunRef) -> Any:
-        meta, values = _encode_read_other_target(run, wc.CtxReadOtherRunReqWhatState())
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_read_state_answer(wc.decode_ctx_read_other_run_answer(m, v), run),
-            call=CallName.STATE,
-            invalid_as=NotRead,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            meta, values = _encode_read_other_target(run, wc.CtxReadOtherRunReqWhatState())
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_read_state_answer(wc.decode_ctx_read_other_run_answer(m, v), run),
+                call=CallName.STATE,
+                invalid_as=NotRead,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.state', raised)
 
     def published[V](self, run: AnyRunRef, published: PublishedValue[V]) -> RecordedPublishedReadOutcome[V]:
-        meta, values = _encode_read_other_target(run, wc.CtxReadOtherRunReqWhatPublishedValue(value_name=published.name))
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_read_published_answer(wc.decode_ctx_read_other_run_answer(m, v), published, run),
-            call=CallName.PUBLISHED,
-            invalid_as=NotRead,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            meta, values = _encode_read_other_target(run, wc.CtxReadOtherRunReqWhatPublishedValue(value_name=published.name))
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_read_published_answer(wc.decode_ctx_read_other_run_answer(m, v), published, run),
+                call=CallName.PUBLISHED,
+                invalid_as=NotRead,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.published', raised)
 
     def publish[V](self, published: PublishedValue[V], value: V) -> None:
         """No outcome: Perennial records a failure, and the run goes on. A value over the protocol maximum is a defect;
                 over the registered limit it quarantines the run."""
-        raw = self._eng.published_value(published, value)
-        meta, values = wc.encode_ctx_publish(wc.CtxPublishReq(name=published.name, plain_value=raw))
-        self._eng._call_blocking(meta, values, decode_publish_answer, call=CallName.PUBLISH)
+        self._eng.require_open_wake_up()
+        try:
+            raw = self._eng.published_value(published, value)
+            meta, values = wc.encode_ctx_publish(wc.CtxPublishReq(name=published.name, plain_value=raw))
+            self._eng._call_blocking(meta, values, decode_publish_answer, call=CallName.PUBLISH)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.publish', raised)
 
     def reply[R](self, received: SignalReceived[Signal[R]], value: R) -> None:
         """Replies to a received signal. A second reply to one signal is a defect (`PerennialDefect`)."""
-        raw = self._eng.reply_value(received, value)
-        meta, values = wc.encode_ctx_reply(
-            wc.CtxReplyReq(
-                received=wc.CtxReplyReqReceived(
-                    signal_seq=received._signal_seq,
-                    payload=received._raw_payload,
-                    match_key=received.match_key,
-                    sent_at=received.sent_at,
-                    dedup_digest=_dedup_digest_of_received(received),
-                ),
-                plain_value=raw,
+        self._eng.require_open_wake_up()
+        try:
+            raw = self._eng.reply_value(received, value)
+            meta, values = wc.encode_ctx_reply(
+                wc.CtxReplyReq(
+                    received=wc.CtxReplyReqReceived(
+                        signal_seq=received._signal_seq,
+                        payload=received._raw_payload,
+                        match_key=received.match_key,
+                        sent_at=received.sent_at,
+                        dedup_digest=_dedup_digest_of_received(received),
+                    ),
+                    plain_value=raw,
+                )
             )
-        )
-        self._eng._call_blocking(meta, values, decode_reply_answer, call=CallName.REPLY)
+            self._eng._call_blocking(meta, values, decode_reply_answer, call=CallName.REPLY)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.reply', raised)
 
     def wait[A](self, member: WaitMember[A], /, *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> A | TimeReached:
         """Waits for one member, or `until` (> 0, no maximum), and gives the answer of the member itself. `unfinished` says
                 what happens to a step or a child that has not ended at `until`. For more than one member: `wait_first` or
                 `wait_all`."""
-        meta, values = wc.encode_ctx_wait_first(
-            wc.CtxWaitFirstReq(
-                members=[encode_wait_first_member(member)],
-                until=_encode_until_first(until),
-                others=_encode_unfinished(unfinished),
+        self._eng.require_open_wake_up()
+        try:
+            meta, values = wc.encode_ctx_wait_first(
+                wc.CtxWaitFirstReq(
+                    members=[encode_wait_first_member(member)],
+                    until=_encode_until_first(until),
+                    others=_encode_unfinished(unfinished),
+                )
             )
-        )
-        answer = self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_wait_answer(wc.decode_ctx_wait_first_answer(m, v), member),
-            call=CallName.WAIT,
-        )
-        if unfinished is Unfinished.STOP:
-            forget_refused_starts((member,))
-        # SAFETY: the answer decoded with the types of `member`.
-        return cast('A | TimeReached', answer)
+            answer = self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_wait_answer(wc.decode_ctx_wait_first_answer(m, v), member),
+                call=CallName.WAIT,
+            )
+            if unfinished is Unfinished.STOP:
+                forget_refused_starts((member,))
+            # SAFETY: the answer decoded with the types of `member`.
+            return cast('A | TimeReached', answer)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.wait', raised)
 
     @overload
     def wait_first[KA: LiteralString, A, KB: LiteralString, B](self, a: Named[KA, A], b: Named[KB, B], /, *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> First[KA, A] | First[KB, B] | TimeReached:
@@ -1983,40 +2204,48 @@ class WorkflowContext:
         `unfinished` says what happens to the members that have not finished: they go on, or they are stopped before the
         answer.
         """
-        checked = checked_named_members(members)
-        wire_members = [encode_wait_first_member(m._member) for m in checked]
-        meta, values = wc.encode_ctx_wait_first(
-            wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_unfinished(unfinished))
-        )
-        answer = self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_wait_first_answer(wc.decode_ctx_wait_first_answer(m, v), checked),
-            call=CallName.WAIT,
-        )
-        if unfinished is Unfinished.STOP:
-            forget_refused_starts([m._member for m in checked])
-        return answer
+        self._eng.require_open_wake_up()
+        try:
+            checked = checked_named_members(members)
+            wire_members = [encode_wait_first_member(m._member) for m in checked]
+            meta, values = wc.encode_ctx_wait_first(
+                wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_unfinished(unfinished))
+            )
+            answer = self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_wait_first_answer(wc.decode_ctx_wait_first_answer(m, v), checked),
+                call=CallName.WAIT,
+            )
+            if unfinished is Unfinished.STOP:
+                forget_refused_starts([m._member for m in checked])
+            return answer
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.wait_first', raised)
 
     def wait_first_list[A](self, members: Sequence[WaitMember[A]], *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> FirstOfList[A] | TimeReached:
         """Waits for the first member of one list (1 to 10,000), or `until` (> 0, no maximum): the list form of
                 `wait_first`, for members that the run makes. The answer is `FirstOfList(index, answer)` with the index in
                 `members`. `unfinished`: as in `wait_first`."""
-        listed = tuple(members)
-        wire_members = [encode_wait_first_member(member) for member in listed]
-        meta, values = wc.encode_ctx_wait_first(
-            wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_unfinished(unfinished))
-        )
-        answer = self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_wait_first_list_answer(wc.decode_ctx_wait_first_answer(m, v), listed),
-            call=CallName.WAIT,
-        )
-        if unfinished is Unfinished.STOP:
-            forget_refused_starts(listed)
-        # SAFETY: the answer decoded with the types of the member that came first; the members have one answer type.
-        return cast('FirstOfList[A] | TimeReached', answer)
+        self._eng.require_open_wake_up()
+        try:
+            listed = tuple(members)
+            wire_members = [encode_wait_first_member(member) for member in listed]
+            meta, values = wc.encode_ctx_wait_first(
+                wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_unfinished(unfinished))
+            )
+            answer = self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_wait_first_list_answer(wc.decode_ctx_wait_first_answer(m, v), listed),
+                call=CallName.WAIT,
+            )
+            if unfinished is Unfinished.STOP:
+                forget_refused_starts(listed)
+            # SAFETY: the answer decoded with the types of the member that came first; the members have one answer type.
+            return cast('FirstOfList[A] | TimeReached', answer)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.wait_first_list', raised)
 
     @overload
     def wait_all[A](self, a: Pending[A], /) -> tuple[A]:
@@ -2080,7 +2309,11 @@ class WorkflowContext:
         `until` gives the tuple of the results. `on_signal` and a `ChangeOf` member need `until`. Only a call
         with `until` can give `TimeReached` or a signal.
         """
-        return self._wait_all(members, on_signal, until)
+        self._eng.require_open_wake_up()
+        try:
+            return self._wait_all(members, on_signal, until)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.wait_all', raised)
 
     @overload
     def wait_all_list[A](self, pending: Sequence[Pending[A]], *, until: None=None) -> tuple[A, ...]:
@@ -2101,121 +2334,157 @@ class WorkflowContext:
         """Waits for every member of one list (1 to 10,000). `on_signal`, which wakes the wait early, and a `ChangeOf`
         member need `until`.
         """
-        return self._wait_all(tuple(pending), on_signal, until)
+        self._eng.require_open_wake_up()
+        try:
+            return self._wait_all(tuple(pending), on_signal, until)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.wait_all_list', raised)
 
     def stop_steps(self, *pending: Pending[object]) -> None:
         """Asks 1 to 1,000 open steps (`STOPPED_BY_WORKFLOW_CODE`) and children (`CANCELLED_BY_PARENT`) to stop; an
                 ended one keeps its outcome."""
-        handles = [
-            wc.CtxStopStepsReqHandlesItem(
-                step_seq=p._step_seq,
-                kind=cast('Any', p._kind),
-                task_run_id=p._task_run_id,
-                child_workflow_run_id=p._child_workflow_run_id,
-            )
-            for p in pending
-        ]
-        meta, values = wc.encode_ctx_stop_steps(wc.CtxStopStepsReq(handles=handles))
-        self._eng._call_blocking(meta, values, wc.decode_ctx_stop_steps_answer, call=CallName.CANCEL_RUN)
-        for stopped in pending:
-            forget_refused_start(stopped)
+        self._eng.require_open_wake_up()
+        try:
+            handles = [
+                wc.CtxStopStepsReqHandlesItem(
+                    step_seq=p._step_seq,
+                    kind=cast('Any', p._kind),
+                    task_run_id=p._task_run_id,
+                    child_workflow_run_id=p._child_workflow_run_id,
+                )
+                for p in pending
+            ]
+            meta, values = wc.encode_ctx_stop_steps(wc.CtxStopStepsReq(handles=handles))
+            self._eng._call_blocking(meta, values, wc.decode_ctx_stop_steps_answer, call=CallName.CANCEL_RUN)
+            for stopped in pending:
+                forget_refused_start(stopped)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.stop_steps', raised)
 
     def sleep(self, until: timedelta | datetime) -> None:
         """Suspends with no worker seat until `until` (> 0, no maximum; `SLEEP_LONGER_THAN_DEADLINE`)."""
-        meta, values = wc.encode_ctx_sleep(wc.CtxSleepReq(target=_encode_sleep_target(until)))
-        self._eng._call_blocking(meta, values, wc.decode_ctx_sleep_answer, call=CallName.WAIT)
+        self._eng.require_open_wake_up()
+        try:
+            meta, values = wc.encode_ctx_sleep(wc.CtxSleepReq(target=_encode_sleep_target(until)))
+            self._eng._call_blocking(meta, values, wc.decode_ctx_sleep_answer, call=CallName.WAIT)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.sleep', raised)
 
     def record[V](self, compute: Callable[[], V]) -> Ok[V] | Err[InvalidCall[RecordedValueInvalid]]:
         """Runs `compute` once and records its value; a replay gives the recorded value. `compute` does no I/O and
                 calls no Perennial (`RECORD_FUNCTION_*`)."""
-        ret_tp = _record_return_type(compute)
-        b_meta, b_values = wc.encode_ctx_record_begin(wc.CtxRecordBeginReq())
-        begin_ans = cast(
-            'wc.CtxRecordBeginAns | Err[InvalidCall[RecordedValueInvalid]]',
-            self._eng._call_blocking(
-                b_meta, b_values, wc.decode_ctx_record_begin_answer, call=CallName.START, invalid_as=Err
-            ),
-        )
-        if isinstance(begin_ans, Err):
-            return begin_ans
-        match begin_ans:
-            case wc.CtxRecordBeginAnsRecorded(outcome=recorded):
-                # SAFETY: the recorded value decoded with the return type of `compute`.
-                return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(recorded, ret_tp)))
-            case wc.CtxRecordBeginAnsComputeNow(slot=slot):
-                pass
-            case _:
-                assert_never(begin_ans)
+        self._eng.require_open_wake_up()
         try:
-            val = compute()
-        except (Exception, KeyboardInterrupt, SystemExit) as exc:
+            ret_tp = _record_return_type(compute)
+            b_meta, b_values = wc.encode_ctx_record_begin(wc.CtxRecordBeginReq())
+            begin_ans = cast(
+                'wc.CtxRecordBeginAns | Err[InvalidCall[RecordedValueInvalid]]',
+                self._eng._call_blocking(
+                    b_meta, b_values, wc.decode_ctx_record_begin_answer, call=CallName.START, invalid_as=Err
+                ),
+            )
+            if isinstance(begin_ans, Err):
+                return begin_ans
+            match begin_ans:
+                case wc.CtxRecordBeginAnsRecorded(outcome=recorded):
+                    # SAFETY: the recorded value decoded with the return type of `compute`.
+                    return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(recorded, ret_tp)))
+                case wc.CtxRecordBeginAnsComputeNow(slot=slot):
+                    pass
+                case _:
+                    assert_never(begin_ans)
+            try:
+                val = compute()
+            except (Exception, KeyboardInterrupt, SystemExit) as exc:
+                f_meta, f_values = wc.encode_ctx_record_finish(
+                    wc.CtxRecordFinishReq(
+                        slot=slot,
+                        computed=wc.CtxRecordFinishReqComputedRaised(error_type=type(exc).__name__, message=exception_message(exc)),
+                    )
+                )
+                self._eng._call_blocking(
+                    f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
+                )
+                raise
+            encoded = encode_as_declared(val, ret_tp)
+            if isinstance(encoded, Err) and not isinstance(encoded.error, AboveStoredMaximum):
+                f_meta, f_values = wc.encode_ctx_record_finish(
+                    wc.CtxRecordFinishReq(
+                        slot=slot,
+                        computed=wc.CtxRecordFinishReqComputedRaised(error_type='EncodeFailure', message=encoded.error.message),
+                    )
+                )
+                self._eng._call_blocking(
+                    f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
+                )
+                raise PerennialDefect('ctx.record', f'the computed value cannot be encoded: {encoded.error.message}')
             f_meta, f_values = wc.encode_ctx_record_finish(
                 wc.CtxRecordFinishReq(
                     slot=slot,
-                    computed=wc.CtxRecordFinishReqComputedRaised(error_type=type(exc).__name__, message=exception_message(exc)),
+                    computed=wc.CtxRecordFinishReqComputedAboveStoredMaximum()
+                    if isinstance(encoded, Err)
+                    else wc.CtxRecordFinishReqComputedValue(value=encoded.value),
                 )
             )
-            self._eng._call_blocking(
-                f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
+            fin = cast(
+                'wc.CtxRecordFinishAns | Err[InvalidCall[RecordedValueInvalid]]',
+                self._eng._call_blocking(
+                    f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
+                ),
             )
-            raise
-        encoded = encode_as_declared(val, ret_tp)
-        if isinstance(encoded, Err) and not isinstance(encoded.error, AboveStoredMaximum):
-            f_meta, f_values = wc.encode_ctx_record_finish(
-                wc.CtxRecordFinishReq(
-                    slot=slot,
-                    computed=wc.CtxRecordFinishReqComputedRaised(error_type='EncodeFailure', message=encoded.error.message),
-                )
-            )
-            self._eng._call_blocking(
-                f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
-            )
-            raise PerennialDefect('ctx.record', f'the computed value cannot be encoded: {encoded.error.message}')
-        f_meta, f_values = wc.encode_ctx_record_finish(
-            wc.CtxRecordFinishReq(
-                slot=slot,
-                computed=wc.CtxRecordFinishReqComputedAboveStoredMaximum()
-                if isinstance(encoded, Err)
-                else wc.CtxRecordFinishReqComputedValue(value=encoded.value),
-            )
-        )
-        fin = cast(
-            'wc.CtxRecordFinishAns | Err[InvalidCall[RecordedValueInvalid]]',
-            self._eng._call_blocking(
-                f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
-            ),
-        )
-        if isinstance(fin, Err):
-            return fin
-        # SAFETY: the recorded value decoded with the return type of `compute`.
-        return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(fin, ret_tp)))
+            if isinstance(fin, Err):
+                return fin
+            # SAFETY: the recorded value decoded with the return type of `compute`.
+            return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(fin, ret_tp)))
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.record', raised)
 
     def now(self) -> datetime:
         """The recorded UTC time of this point of the run."""
-        meta, values = wc.encode_ctx_now(wc.CtxNowReq())
-        return self._eng._call_blocking(meta, values, wc.decode_ctx_now_answer, call=CallName.DATABASE_TIME)
+        self._eng.require_open_wake_up()
+        try:
+            meta, values = wc.encode_ctx_now(wc.CtxNowReq())
+            return self._eng._call_blocking(meta, values, wc.decode_ctx_now_answer, call=CallName.DATABASE_TIME)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.now', raised)
 
     def new_id(self) -> UUID:
         """A recorded UUID."""
-        meta, values = wc.encode_ctx_new_id(wc.CtxNewIdReq())
-        return self._eng._call_blocking(meta, values, wc.decode_ctx_new_id_answer, call=CallName.START)
+        self._eng.require_open_wake_up()
+        try:
+            meta, values = wc.encode_ctx_new_id(wc.CtxNewIdReq())
+            return self._eng._call_blocking(meta, values, wc.decode_ctx_new_id_answer, call=CallName.START)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.new_id', raised)
 
     def patch_applies(self, patch: Patch) -> bool:
         """Recorded: true in a run that first asks for `patch` after the deploy that adds it, false in a run that passed that
                 first call before the deploy. The first call decides: each later call gives the same answer, until a new segment."""
-        meta, values = wc.encode_ctx_patch_applies(wc.CtxPatchAppliesReq(patch_id=patch._name))
-        return self._eng._call_blocking(meta, values, wc.decode_ctx_patch_applies_answer, call=CallName.START)
+        self._eng.require_open_wake_up()
+        try:
+            meta, values = wc.encode_ctx_patch_applies(wc.CtxPatchAppliesReq(patch_id=patch._name))
+            return self._eng._call_blocking(meta, values, wc.decode_ctx_patch_applies_answer, call=CallName.START)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.patch_applies', raised)
 
     def segment_steps_left(self) -> int:
         """The steps left in this segment before `SEGMENT_FULL`."""
-        return self._eng.segment_steps_left()
+        self._eng.require_open_wake_up()
+        try:
+            return self._eng.segment_steps_left()
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.segment_steps_left', raised)
 
     def new_segment[In](self, workflow: DurableFunction[In, object, object], input: In) -> Ok[NewSegment] | Err[NewSegmentWithOpenSteps] | Err[InvalidCall[RecordedValueInvalid]]:
         """A `NewSegment` to return: the run goes on with a fresh record and the same run id (`workflow` of the same
                 name, this or another registered version). An input over the stored value limit gives `VALUE_TOO_LARGE`; return the
                 segment right after this call: with another `ctx` call between them, such an input holds the run
                 (`WORKFLOW_CODE_RAISED`)."""
-        return self._eng.new_segment(workflow, input)
+        self._eng.require_open_wake_up()
+        try:
+            return self._eng.new_segment(workflow, input)
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.new_segment', raised)
 
     def origin(self) -> Origin:
         """What made this workflow run."""
@@ -2239,135 +2508,163 @@ class WorkflowContext:
         running_steps: RunningSteps | None = None,
         reason: str,
     ) -> Any:
-        refused = text_refusal(CallName.CANCEL_RUN, 'reason', reason)
-        if refused is not None:
-            return track_if_failed(NotApplied(refused), CallName.CANCEL_RUN.value)
-        if isinstance(run, TaskRunRef):
-            if scope is None:
-                raise PerennialDefect('ctx.cancel', 'a task run is cancelled with `scope=`')
-            wire_scope = cancel_scope_text(scope, 'ctx.cancel')
-            meta, values = wc.encode_ctx_cancel_task_run(
-                wc.CtxCancelTaskRunReq(
-                    target=wc.CtxCancelTaskRunReqTarget(
-                        task_run_id=run.id._uuid,
-                        retention=wc.CtxCancelTaskRunReqTargetRetentionNotKnown(),
-                    ),
-                    expected=(
-                        wc.CtxCancelTaskRunReqExpectedNotKnown()
-                        if run._task_name is None
-                        else wc.CtxCancelTaskRunReqExpectedNamed(name=run._task_name)
-                    ),
-                    scope=wire_scope,
-                    reason=reason,
+        self._eng.require_open_wake_up()
+        try:
+            refused = text_refusal(CallName.CANCEL_RUN, 'reason', reason)
+            if refused is not None:
+                return track_if_failed(NotApplied(refused), CallName.CANCEL_RUN.value)
+            if isinstance(run, TaskRunRef):
+                if scope is None:
+                    raise PerennialDefect('ctx.cancel', 'a task run is cancelled with `scope=`')
+                wire_scope = cancel_scope_text(scope, 'ctx.cancel')
+                meta, values = wc.encode_ctx_cancel_task_run(
+                    wc.CtxCancelTaskRunReq(
+                        target=wc.CtxCancelTaskRunReqTarget(
+                            task_run_id=run.id._uuid,
+                            retention=wc.CtxCancelTaskRunReqTargetRetentionNotKnown(),
+                        ),
+                        expected=(
+                            wc.CtxCancelTaskRunReqExpectedNotKnown()
+                            if run._task_name is None
+                            else wc.CtxCancelTaskRunReqExpectedNamed(name=run._task_name)
+                        ),
+                        scope=wire_scope,
+                        reason=reason,
+                    )
                 )
+                return self._eng._call_blocking(
+                    meta,
+                    values,
+                    lambda m, v: self._eng.decode_cancel_task_answer(wc.decode_ctx_cancel_task_run_answer(m, v)),
+                    call=CallName.CANCEL_RUN,
+                    invalid_as=NotApplied,
+                )
+            if running_steps is None:
+                raise PerennialDefect('ctx.cancel', 'a workflow run is cancelled with `running_steps=`')
+            meta, values = _encode_cmd_wf(
+                run, wc.CtxCommandWorkflowRunReqActionCancel(running_steps=_running_steps_ctx(running_steps, 'ctx.cancel')), reason
             )
             return self._eng._call_blocking(
                 meta,
                 values,
-                lambda m, v: self._eng.decode_cancel_task_answer(wc.decode_ctx_cancel_task_run_answer(m, v)),
+                lambda m, v: self._eng.decode_command_wf_answer(
+                    wc.decode_ctx_command_workflow_run_answer(m, v), CallName.CANCEL_RUN
+                ),
                 call=CallName.CANCEL_RUN,
                 invalid_as=NotApplied,
             )
-        if running_steps is None:
-            raise PerennialDefect('ctx.cancel', 'a workflow run is cancelled with `running_steps=`')
-        meta, values = _encode_cmd_wf(
-            run, wc.CtxCommandWorkflowRunReqActionCancel(running_steps=_running_steps_ctx(running_steps, 'ctx.cancel')), reason
-        )
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_command_wf_answer(
-                wc.decode_ctx_command_workflow_run_answer(m, v), CallName.CANCEL_RUN
-            ),
-            call=CallName.CANCEL_RUN,
-            invalid_as=NotApplied,
-        )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.cancel', raised)
 
     def pause(self, run: AnyWorkflowRunRef, *, reason: str) -> RecordedWorkflowCommandOutcome:
-        refused = text_refusal(CallName.PAUSE_WORKFLOW_RUN, 'reason', reason)
-        if refused is not None:
-            return track_if_failed(NotApplied(cast('Any', refused)), CallName.PAUSE_WORKFLOW_RUN.value)
-        meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionPause(), reason)
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_command_wf_answer(
-                wc.decode_ctx_command_workflow_run_answer(m, v), CallName.PAUSE_WORKFLOW_RUN
-            ),
-            call=CallName.PAUSE_WORKFLOW_RUN,
-            invalid_as=NotApplied,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            refused = text_refusal(CallName.PAUSE_WORKFLOW_RUN, 'reason', reason)
+            if refused is not None:
+                return track_if_failed(NotApplied(cast('Any', refused)), CallName.PAUSE_WORKFLOW_RUN.value)
+            meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionPause(), reason)
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_command_wf_answer(
+                    wc.decode_ctx_command_workflow_run_answer(m, v), CallName.PAUSE_WORKFLOW_RUN
+                ),
+                call=CallName.PAUSE_WORKFLOW_RUN,
+                invalid_as=NotApplied,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.pause', raised)
 
     def resume(self, run: AnyWorkflowRunRef, *, reason: str) -> RecordedWorkflowCommandOutcome:
-        refused = text_refusal(CallName.RESUME_WORKFLOW_RUN, 'reason', reason)
-        if refused is not None:
-            return track_if_failed(NotApplied(cast('Any', refused)), CallName.RESUME_WORKFLOW_RUN.value)
-        meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionResume(), reason)
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_command_wf_answer(
-                wc.decode_ctx_command_workflow_run_answer(m, v), CallName.RESUME_WORKFLOW_RUN
-            ),
-            call=CallName.RESUME_WORKFLOW_RUN,
-            invalid_as=NotApplied,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            refused = text_refusal(CallName.RESUME_WORKFLOW_RUN, 'reason', reason)
+            if refused is not None:
+                return track_if_failed(NotApplied(cast('Any', refused)), CallName.RESUME_WORKFLOW_RUN.value)
+            meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionResume(), reason)
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_command_wf_answer(
+                    wc.decode_ctx_command_workflow_run_answer(m, v), CallName.RESUME_WORKFLOW_RUN
+                ),
+                call=CallName.RESUME_WORKFLOW_RUN,
+                invalid_as=NotApplied,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.resume', raised)
 
     def unblock(self, run: AnyWorkflowRunRef, *, quarantine: QuarantineId, reason: str) -> RecordedUnblockOutcome:
-        refused = text_refusal(CallName.UNBLOCK_WORKFLOW_RUN, 'reason', reason)
-        if refused is not None:
-            return track_if_failed(NotApplied(cast('Any', refused)), CallName.UNBLOCK_WORKFLOW_RUN.value)
-        meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionUnblock(quarantine=quarantine._event_seq), reason)
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_command_wf_answer(
-                wc.decode_ctx_command_workflow_run_answer(m, v), CallName.UNBLOCK_WORKFLOW_RUN, target_run=run.id
-            ),
-            call=CallName.UNBLOCK_WORKFLOW_RUN,
-            invalid_as=NotApplied,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            refused = text_refusal(CallName.UNBLOCK_WORKFLOW_RUN, 'reason', reason)
+            if refused is not None:
+                return track_if_failed(NotApplied(cast('Any', refused)), CallName.UNBLOCK_WORKFLOW_RUN.value)
+            meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionUnblock(quarantine=quarantine._event_seq), reason)
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_command_wf_answer(
+                    wc.decode_ctx_command_workflow_run_answer(m, v), CallName.UNBLOCK_WORKFLOW_RUN, target_run=run.id
+                ),
+                call=CallName.UNBLOCK_WORKFLOW_RUN,
+                invalid_as=NotApplied,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.unblock', raised)
 
     def fail(self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str) -> RecordedWorkflowCommandOutcome:
         """Ends the target run as failed (`FAILED_BY_RUN`)."""
-        refused = text_refusal(CallName.FAIL_WORKFLOW_RUN, 'reason', reason)
-        if refused is not None:
-            return track_if_failed(NotApplied(cast('Any', refused)), CallName.FAIL_WORKFLOW_RUN.value)
-        meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionFail(running_steps=_running_steps_ctx(running_steps, 'ctx.fail')), reason)
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_command_wf_answer(
-                wc.decode_ctx_command_workflow_run_answer(m, v), CallName.FAIL_WORKFLOW_RUN
-            ),
-            call=CallName.FAIL_WORKFLOW_RUN,
-            invalid_as=NotApplied,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            refused = text_refusal(CallName.FAIL_WORKFLOW_RUN, 'reason', reason)
+            if refused is not None:
+                return track_if_failed(NotApplied(cast('Any', refused)), CallName.FAIL_WORKFLOW_RUN.value)
+            meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionFail(running_steps=_running_steps_ctx(running_steps, 'ctx.fail')), reason)
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_command_wf_answer(
+                    wc.decode_ctx_command_workflow_run_answer(m, v), CallName.FAIL_WORKFLOW_RUN
+                ),
+                call=CallName.FAIL_WORKFLOW_RUN,
+                invalid_as=NotApplied,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.fail', raised)
 
     def request_end(self, run: AnyDurableRunRef, *, window: timedelta, reason: str) -> RecordedRequestEndOutcome:
-        refused = text_refusal(CallName.REQUEST_WORKFLOW_END, 'reason', reason)
-        if refused is not None:
-            return track_if_failed(NotApplied(cast('Any', refused)), CallName.REQUEST_WORKFLOW_END.value)
-        meta, values = _encode_request_end(run, window, reason)
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_request_end_answer(wc.decode_ctx_request_end_answer(m, v)),
-            call=CallName.REQUEST_WORKFLOW_END,
-            invalid_as=NotApplied,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            refused = text_refusal(CallName.REQUEST_WORKFLOW_END, 'reason', reason)
+            if refused is not None:
+                return track_if_failed(NotApplied(cast('Any', refused)), CallName.REQUEST_WORKFLOW_END.value)
+            meta, values = _encode_request_end(run, window, reason)
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_request_end_answer(wc.decode_ctx_request_end_answer(m, v)),
+                call=CallName.REQUEST_WORKFLOW_END,
+                invalid_as=NotApplied,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.request_end', raised)
 
     def move_to_version(self, run: AnyDurableRunRef, *, version: int, reason: str) -> RecordedVersionMoveOutcome:
-        refused = text_refusal(CallName.MOVE_WORKFLOW_TO_VERSION, 'reason', reason)
-        if refused is not None:
-            return track_if_failed(NotApplied(cast('Any', refused)), CallName.MOVE_WORKFLOW_TO_VERSION.value)
-        meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionMoveToVersion(version=version), reason)
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_move_to_version_answer(
-                wc.decode_ctx_command_workflow_run_answer(m, v), version
-            ),
-            call=CallName.MOVE_WORKFLOW_TO_VERSION,
-            invalid_as=NotApplied,
-        )
+        self._eng.require_open_wake_up()
+        try:
+            refused = text_refusal(CallName.MOVE_WORKFLOW_TO_VERSION, 'reason', reason)
+            if refused is not None:
+                return track_if_failed(NotApplied(cast('Any', refused)), CallName.MOVE_WORKFLOW_TO_VERSION.value)
+            meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionMoveToVersion(version=version), reason)
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_move_to_version_answer(
+                    wc.decode_ctx_command_workflow_run_answer(m, v), version
+                ),
+                call=CallName.MOVE_WORKFLOW_TO_VERSION,
+                invalid_as=NotApplied,
+            )
+        except Exception as raised:
+            raise refused_call(self._eng, 'ctx.move_to_version', raised)

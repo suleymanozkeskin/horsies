@@ -18,3 +18,8 @@ libc = "0.2"
 [lints.rust]
 unused_must_use = "deny"
 unused_variables = "deny"
+
+[lints.clippy]
+# The rule of the root workspace: this crate is outside it. Every `unsafe` block and `unsafe impl`
+# states why it is sound in a `// SAFETY:` comment.
+undocumented_unsafe_blocks = "deny"

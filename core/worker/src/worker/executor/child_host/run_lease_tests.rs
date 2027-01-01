@@ -535,8 +535,7 @@ fn child_host_probe(fast_return: bool) {
         .expect("the socket descriptor is set")
         .parse()
         .expect("a descriptor number");
-    // SAFETY: getppid takes no argument.
-    let parent_pid = u32::try_from(unsafe { libc::getppid() }).expect("a parent pid");
+    let parent_pid = std::os::unix::process::parent_id();
     let mut registry = TaskRegistry::new();
     let task = if fast_return {
         async_task(ReturnsAsync)
@@ -753,11 +752,10 @@ fn fill_stderr_pipe() {
     set_nonblocking(libc::STDERR_FILENO, true);
     let mut refused = false;
     for _ in 0..STDERR_FILL_MAX_CHUNKS {
-        // SAFETY: `chunk` is valid for `chunk.len()` bytes for the call.
-        let written =
-            unsafe { libc::write(libc::STDERR_FILENO, chunk.as_ptr().cast(), chunk.len()) };
-        if written == -1 {
-            match std::io::Error::last_os_error().kind() {
+        // `Stderr` is not buffered: each call is one write of the descriptor.
+        let written = std::io::Write::write(&mut std::io::stderr(), &chunk);
+        if let Err(error) = written {
+            match error.kind() {
                 std::io::ErrorKind::WouldBlock => {
                     refused = true;
                     break;
