@@ -11,6 +11,7 @@ use perennial_core_model::core::declarations::{
     RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkflowForm, WorkflowRunDeadline,
 };
 use perennial_core_model::core::SendOnce;
+use perennial_core_model::wire::scalars::latest_readable_time;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::NoticeDrain;
 use perennial_core_store::broker::pools::{
@@ -789,6 +790,130 @@ async fn a_start_that_the_server_does_not_write_leaves_no_run_and_the_transactio
         ),
         "{deadline:?}"
     );
+    started.h.teardown().await;
+}
+
+/// The starts of a run with one time that not every client reads, each with who gives it: the
+/// due time, and then the deadline.
+fn starts_with_a_time_after_the_latest_one(
+    class: i16,
+) -> (
+    [(&'static str, WorkflowStartItem); 2],
+    [(&'static str, WorkflowStartItem); 4],
+) {
+    let latest = latest_readable_time();
+    let minute = chrono::Duration::minutes(1);
+    let years = |count: u64| Duration::from_secs(count * 365 * 86_400);
+    let start = |workflow: &str, due, deadline| WorkflowStartItem {
+        due,
+        deadline,
+        ..WorkflowStartItem::new(workflow, Some(1), class, b"{}".to_vec())
+    };
+    let (now, late) = (
+        WorkflowStartDue::Immediate,
+        WorkflowStartDue::At(latest - minute),
+    );
+    let no_deadline = WorkflowStartDeadline::NoDeadline;
+    let due_times = [
+        (
+            "a delay",
+            start(GRAPH, WorkflowStartDue::AfterDelay(years(240)), no_deadline),
+        ),
+        (
+            "a named due time",
+            start(GRAPH, WorkflowStartDue::At(latest + minute), no_deadline),
+        ),
+    ];
+    let deadlines = [
+        (
+            "a length after a delay",
+            start(
+                GRAPH,
+                WorkflowStartDue::AfterDelay(years(200)),
+                WorkflowStartDeadline::AfterDue(years(200)),
+            ),
+        ),
+        (
+            "a length after a named due time",
+            start(
+                GRAPH,
+                late,
+                WorkflowStartDeadline::AfterDue(VERSION_DEADLINE),
+            ),
+        ),
+        (
+            "a named deadline",
+            start(GRAPH, now, WorkflowStartDeadline::At(latest + minute)),
+        ),
+        (
+            "the run deadline of the version",
+            start(TIMED, late, WorkflowStartDeadline::OfVersion),
+        ),
+    ];
+    (due_times, deadlines)
+}
+
+/// The latest time that every client reads is in the year 2255. The statement writes no run with
+/// a later time, whoever gives that time, and the transaction names the refusal. So the start of
+/// a process that took the statement and one that took the transaction have one answer.
+#[tokio::test]
+async fn a_start_with_a_time_that_not_every_client_reads_is_refused_on_both_ways() {
+    let started = started().await;
+    let pool = &started.h.pool;
+    let (due_times, deadlines) =
+        starts_with_a_time_after_the_latest_one(started.h.workflow_class_id);
+    let mut written = Vec::new();
+    for (who, item) in due_times.iter().chain(&deadlines) {
+        match by_statement(pool, &prepared(item), StartLineage::Caller).await {
+            OneStatementStart::NotWritten(NotWritten::AtTheServer) => {}
+            other => written.push((*who, other)),
+        }
+    }
+    assert!(
+        written.is_empty(),
+        "starts that the statement did not leave to the transaction: {written:#?}"
+    );
+    for (who, item) in &due_times {
+        let refused = by_transaction(pool, &prepared(item)).await;
+        assert!(
+            matches!(refused, Err(StartWorkflowError::DueTimeOverMaximum { .. })),
+            "{who}: {refused:?}"
+        );
+    }
+    for (who, item) in &deadlines {
+        let refused = by_transaction(pool, &prepared(item)).await;
+        assert!(
+            matches!(refused, Err(StartWorkflowError::DeadlineOverMaximum { .. })),
+            "{who}: {refused:?}"
+        );
+    }
+    started.h.teardown().await;
+}
+
+/// The bound of the statement is that time itself: a run that is due then is written, and so is
+/// one whose version gives it a deadline of that time.
+#[tokio::test]
+async fn a_start_with_the_latest_time_that_every_client_reads_is_written() {
+    let started = started().await;
+    let latest = latest_readable_time();
+    for (workflow, due) in [(GRAPH, latest), (TIMED, latest - VERSION_DEADLINE)] {
+        let item = WorkflowStartItem {
+            due: WorkflowStartDue::At(due),
+            ..WorkflowStartItem::new(
+                workflow,
+                Some(1),
+                started.h.workflow_class_id,
+                b"{}".to_vec(),
+            )
+        };
+
+        let answer = by_statement(&started.h.pool, &prepared(&item), StartLineage::Caller).await;
+
+        assert!(
+            matches!(answer, OneStatementStart::Started(_)),
+            "{workflow}: {answer:?}"
+        );
+    }
     started.h.teardown().await;
 }
 
