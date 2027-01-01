@@ -231,7 +231,7 @@ A problem with no place in the code prints `--> no source:` and its cause, for e
 | 64 | `USAGE_INVALID` | The command line is wrong. |
 | 70 | `WORKER_DEFECT` | A defect ended the worker, for example a service loop that died. Start it again. When it ends the same way again, a restart does not repair it: read the log. |
 
-Let the supervisor start the worker again after 4, 5 and 70. After 1, 2, 3, 6 and 64, first change the configuration, the code or the deployment.
+Let the supervisor start the worker again after 4, 5, 9 and 70. After 1, 2, 3, 6 and 64, first change the configuration, the code or the deployment.
 
 `perennial worker ./setup.ts:buildApp` and `app.serve()` in a program both start child processes that run the same command again.
 `serve()` refuses an entry that no child can run again (`WORKER_ENTRY_NOT_RERUNNABLE`).
@@ -287,7 +287,7 @@ export async function runCheckExample(_url: string): Promise<void> {
 `TestRuntime` runs the engine in the process on a real PostgreSQL test database. It has a clock that the test moves and fault switches.
 A task body has the timeout, the stop request and the cancel grace that a worker gives it. These times pass in real time, not on the test clock.
 Use a database that holds nothing else: `create` makes a fresh schema, refuses a production schema (`TEST_DATABASE_IS_PRODUCTION`)
-and a database that another live runtime holds (`TEST_DATABASE_IN_USE`). `await runtime.close()` drops the schema (`await using` does it at the end of a block).
+and a database that another live runtime holds (`TEST_DATABASE_IN_USE`, a `TRANSIENT_ERROR`: wait until that runtime ends, or use another database). `await runtime.close()` drops the schema (`await using` does it at the end of a block).
 
 | Call | Meaning |
 |---|---|
