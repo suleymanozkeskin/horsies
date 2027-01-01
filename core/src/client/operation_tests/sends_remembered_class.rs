@@ -36,13 +36,14 @@ use perennial_core_durable::durable::operation_tests::sends_workflow_start_fixtu
 use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+use perennial_core_model::catalog::DeployCode;
 use perennial_core_model::caught_future::{caught, Panicked};
 use perennial_core_model::core::declarations::{
     RetentionClassDeclaration, RetentionFamily, RetentionKind, WorkflowForm,
 };
 use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::task::SendOnce;
-use perennial_core_model::refusal::{RefusalCode, RefusalKind, WhyUnknown};
+use perennial_core_model::refusal::{Failure, RefusalCode, RefusalKind, WhyUnknown};
 use perennial_core_operations::operations::commands::test_kit::{seam_of, LostReplyHooks};
 use perennial_core_operations::operations::sends::workflow_start::{
     StartWorkflow, StartWorkflowItemOutcome,
@@ -245,7 +246,7 @@ async fn the_second_try_of_a_start_finds_its_run_after_a_deploy_between_the_trie
 }
 
 /// The first copy of a start with a remembered class committed, and its reply was lost.
-/// After that the class of the version does not read: a read of it is a defect. The repeat
+/// After that the class of the version does not read: the statement fails. The repeat
 /// answers with the run of the first copy. So it looks for the first copy before it reads
 /// the registry, and it reads the registry only when it must write.
 #[tokio::test]
@@ -262,21 +263,22 @@ async fn the_repeat_of_a_lost_start_finds_its_first_copy_before_it_reads_the_reg
     h.db.client()
         .batch_execute(
             "ALTER TABLE perennial.perennial_workflow_versions \
-             ALTER COLUMN retention_class_id DROP NOT NULL",
+             RENAME COLUMN retention_class_id TO gone",
         )
         .await
-        .expect("a version may have no class");
-    let unreadable =
-        h.db.client()
-            .execute(
-                "UPDATE perennial.perennial_workflow_versions SET retention_class_id = NULL",
-                &[],
-            )
-            .await
-            .expect("the versions lose their class");
-    assert!(unreadable >= 1, "a version lost its class");
+        .expect("the versions lose the column of their class");
     let read = workflow_default_retention_class_id(&on, StartWorkflow::CALL, GRAPH, 1).await;
-    assert!(read.is_err(), "a read of the class of the version fails");
+    assert!(
+        !matches!(
+            &read,
+            Ok(_)
+                | Err(Failure::Refused {
+                    kind: RefusalKind::Deploy(DeployCode::WorkflowVersionNotRegistered),
+                    ..
+                })
+        ),
+        "the read of the class fails, and not because no version is registered: {read:?}"
+    );
 
     let answer = repeated_by_its_text(&client, &text).await;
 
