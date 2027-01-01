@@ -4,6 +4,7 @@ from . import sets as sets
 
 from ._app import (
     AccessRuleFailed as AccessRuleFailed,
+    AlreadyClosed as AlreadyClosed,
     AppDatabase as AppDatabase,
     AsgiApp as AsgiApp,
     AsyncCallerTransaction as AsyncCallerTransaction,
@@ -27,6 +28,8 @@ from ._app import (
     ChildPreload as ChildPreload,
     ChildProcessStart as ChildProcessStart,
     ChildRuns as ChildRuns,
+    Closed as Closed,
+    ClosedWithWritesUnfinished as ClosedWithWritesUnfinished,
     CodecContext as CodecContext,
     CodecHeldCallRoot as CodecHeldCallRoot,
     CodecRole as CodecRole,
@@ -45,6 +48,7 @@ from ._app import (
     LogFormat as LogFormat,
     MetricsEndpoint as MetricsEndpoint,
     NOT_COMPLETED_ENDS as NOT_COMPLETED_ENDS,
+    NeverConnected as NeverConnected,
     NoSourceCause as NoSourceCause,
     NoSourceLocation as NoSourceLocation,
     NoStepReached as NoStepReached,

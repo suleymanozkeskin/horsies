@@ -514,6 +514,7 @@ export type {
   TokenPublishedWaitInvalid,
   TokenPublishedWaitReason,
   TokenPublishedWaitTransient,
+  CloseOutcome,
   TransactionOutcome,
   TxBatchSendCallerCause,
   TxBatchSendDeploy,

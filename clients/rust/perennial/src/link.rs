@@ -74,6 +74,20 @@ pub(crate) fn invalid_call_code_of_core(
     crate::mirror::invalid_call_code_of_core(code)
 }
 
+/// The code of the client for a core `TransientCode`. The one code that the client does not list, of a full queue of
+/// calls, has no producer here: no queue of the client holds a call. So the core that answers with it is a defect.
+pub(crate) fn transient_code_of_core(
+    code: perennial_core::catalog::TransientCode,
+) -> crate::reasons::TransientCode {
+    match crate::mirror::transient_code_of_core(code) {
+        Some(listed) => listed,
+        None => defect(
+            "refusal of the core".to_owned(),
+            format!("the core gave the code {code:?}, which no call of the Rust client can give"),
+        ),
+    }
+}
+
 /// The call name of the client for a core call name.
 pub(crate) fn call_name_of_core(call: perennial_core::operations::CallName) -> CallName {
     crate::mirror::call_name_of_core(call)
