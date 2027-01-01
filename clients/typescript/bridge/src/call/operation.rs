@@ -117,13 +117,14 @@ where
 /// [`spawn_operation`] for a call that a program can start in any number.
 /// `read` gives the kind of the call and its input on the JavaScript thread; a
 /// panic of it (the defect `CallShapeRefused`) resolves the Promise with
-/// `CORE_PANIC`. When the process has the most calls in flight, nothing starts:
-/// the Promise resolves with the answer that `refuse` makes from the input.
+/// `CORE_PANIC`. When the process has the most calls in flight, the Promise
+/// resolves with the answer that `refuse` makes from the input, and nothing
+/// starts. A call for which `refuse` has no answer starts past the bound.
 pub fn spawn_operation_unless_full<'env, T, Input, Operation>(
     env: &'env Env,
     subject: &'static str,
     read: impl FnOnce() -> (CallKind, Input),
-    refuse: impl FnOnce(&Input, FullCallQueue) -> T,
+    refuse: impl FnOnce(&Input, FullCallQueue) -> Option<T>,
     run: impl FnOnce(Input) -> Operation,
 ) -> napi::Result<Object<'env>>
 where
@@ -132,13 +133,17 @@ where
 {
     spawn_operation_prepared(env, subject, move || {
         let (kind, input) = read();
-        match reserve_slot() {
-            Ok(slot) => Prepared::Runs {
-                kind,
-                slot,
-                build: move |_core| run(input),
+        let slot = match reserve_slot() {
+            Ok(slot) => slot,
+            Err(full) => match refuse(&input, full) {
+                Some(answer) => return Prepared::Answered(answer),
+                None => take_slot(),
             },
-            Err(full) => Prepared::Answered(refuse(&input, full)),
+        };
+        Prepared::Runs {
+            kind,
+            slot,
+            build: move |_core| run(input),
         }
     })
 }

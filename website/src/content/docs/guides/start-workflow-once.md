@@ -8,7 +8,7 @@ tags: [guides, workflows, keys, idempotency, start_keyed, signal_or_start]
 
 # Start a Workflow Once
 
-`app.start_keyed(workflow, input, key=Once(...))` starts a run once for one key. A second start with the same key, the same input and the same options (`priority`, `delay`, `deadline`, `retention`) makes no second run. It gives the first run. Another input or another option is refused with `KeyConflict`. Give `delay` and `deadline` as a `timedelta`: a `datetime` from the clock differs in each call.
+`app.start_keyed(workflow, input, key=Once(...))` starts a run once for one key. A second start with the same key, the same input and the same options (`priority`, `delay`, `deadline`, `retention`) makes no second run. It gives the first run. Another input or another option is refused with `KeyConflict`. Give `delay` as a `timedelta`: a `datetime` from the clock differs in each call.
 
 ## When to Use It
 

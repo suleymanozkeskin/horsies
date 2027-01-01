@@ -1,6 +1,7 @@
 // The turns of one event loop: one start of a body, or one answer, for each turn, in the order in which they come.
 
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { describe, test } from "node:test";
 
 import { LoopTurns, type TurnUse } from "../../perennial/src/engine/loop_turns.ts";
@@ -138,6 +139,35 @@ describe("the turns of a loop", () => {
 
     await timer;
     assert.ok(startedAtTheTimer < 100, `the timer waited for all of the ${String(startedAtTheTimer)} bodies`);
+  });
+
+  test("code of another run does not get the async context of the code that took the turn", async () => {
+    const turns = new LoopTurns();
+    const keptByARun = new AsyncLocalStorage<string>();
+    const seen: (string | undefined)[] = [];
+
+    const startOfAnotherRun = (): TurnUse => {
+      seen.push(keptByARun.getStore());
+
+      return "TAKEN";
+    };
+
+    keptByARun.run("of one run", () => turns.take());
+    turns.add(startOfAnotherRun);
+    await nextTurn();
+    await nextTurn();
+    assert.deepEqual(seen, [undefined]);
+
+    const piece = keptByARun.run("of one run", async () => {
+      await turns.later();
+
+      return keptByARun.getStore();
+    });
+
+    turns.add(startOfAnotherRun);
+    assert.equal(await piece, "of one run", "the code that took the turn keeps its own context");
+    await nextTurn();
+    assert.deepEqual(seen, [undefined, undefined]);
   });
 
   test("code that takes a turn alone goes on at once", async () => {

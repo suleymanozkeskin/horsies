@@ -147,3 +147,15 @@ def test_the_evidence_is_of_a_commit_between_the_two(released: tuple[Path, str, 
 def test_a_wrong_call_is_no_answer(released: tuple[Path, str, str]) -> None:
     repo, release, before = released
     assert [check(repo, *call).returncode for call in ((release, 'nothing'), (before, release))] == [2, 2]
+
+
+def test_checks_still_refuse_workflow_and_changelog_changes_from_a_subdirectory(released: tuple[Path, str, str]) -> None:
+    repo, release, _ = released
+    subdir = repo / 'engine'
+    write(repo, WORKFLOW, 'one\n')
+    write(repo, CHANGELOGS[0], CHANGES.replace('- A bullet.', '- Another bullet.'))
+    tagged = commit(repo)
+    answer = subprocess.run([str(CHECK), release, tagged], cwd=subdir, capture_output=True, text=True, check=False)
+    assert answer.returncode == 1, answer.stdout + answer.stderr
+    assert 'may only gain lines' in answer.stdout, answer.stdout
+    assert f'{CHANGELOGS[0]} differs in more than the date' in answer.stdout, answer.stdout

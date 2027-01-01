@@ -1,8 +1,8 @@
 // Regression test of the TypeScript defect that MOD-02 and MIX-01 to -03 found: the client marks the task run that holds
 // the host event loop, so a shared async task that blocks the loop ends TASK_BLOCKED_EVENT_LOOP. The blocker blocks
-// after an await, so the worker runs on Node, whose Promise hooks mark the run at each continuation (Bun has none:
-// perennial/src/engine/loop_marks.ts). A body that blocks before its first await is named on Bun too: the client holds the
-// run for the synchronous part of each body call.
+// after an await, so the worker runs on Node, which announces each continuation (Bun does not:
+// perennial/src/engine/loop_marks.ts), in each of its two modes (perennial/src/engine/continuation_hooks.ts). A body that
+// blocks before its first await is named on Bun too: the client holds the run for the synchronous part of each body call.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,11 +22,15 @@ import { program } from "./programs/claims.ts";
 
 const LOCATOR = "mix_claims:shared_async";
 
+/** The flags of Node for each way to keep the async context. A worker starts its child processes with its own flags. */
+const CONTEXT_IN_V8: readonly string[] = [];
+const CONTEXT_ON_ASYNC_RESOURCES: readonly string[] = ["--no-async-context-frame"];
+
 describe("a blocked shared event loop names its culprit", () => {
-  test("a shared async task that blocks the event loop after an await ends with TASK_BLOCKED_EVENT_LOOP (Node worker)", async () => {
+  const namesTheBlocker = (interpreterOptions: readonly string[]) => async (): Promise<void> => {
     await harness.withScenario("ts_bug_blocked_loop", async ({ url, workers }) => {
       const prog = program();
-      const worker = workers.start(LOCATOR, { name: "w1", runtime: "NODE" });
+      const worker = workers.start(LOCATOR, { name: "w1", runtime: "NODE", interpreterOptions });
 
       await harness.openApp(prog.definitions, url, async (app) => {
         await helpersH.liveWorkerId(app, worker.pid);
@@ -48,7 +52,10 @@ describe("a blocked shared event loop names its culprit", () => {
         }
       });
     });
-  }, 120_000);
+  };
+
+  test("a shared async task that blocks the event loop after an await ends with TASK_BLOCKED_EVENT_LOOP (Node worker)", namesTheBlocker(CONTEXT_IN_V8), 120_000);
+  test("the same with --no-async-context-frame (Node worker)", namesTheBlocker(CONTEXT_ON_ASYNC_RESOURCES), 120_000);
 });
 
 /** A body that blocks the loop in the synchronous part of its call (no await before the block). */
