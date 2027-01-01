@@ -6,13 +6,13 @@
 //!
 //! - It leaves out a send that it cannot write and writes the others
 //!   ([`WriteMode::EachOnItsOwn`]): a send whose deadline has passed, one with a time that not
-//!   every client reads, one with a value over the limit, and one whose registry rows differ
-//!   from what it remembers. The statement for one item has the same rules, so such a send has
+//!   every client reads, one with a value over the limit, and one whose ids come from another
+//!   registry. The statement for one item has the same rules, so such a send has
 //!   its answer, as it gets it alone.
 //! - The statement takes the call lock of every id. A repeat of one send asks for the lock of
 //!   that send, so it knows that the group still runs ([`crate::broker::repeat::first_copy`]).
-//! - A target is a task and a queue with the facts that a send compares: two sends of one task
-//!   can remember different facts.
+//! - A target is a task and a queue with the digest of the registry that gave its ids: two sends
+//!   of one task can have read two registries.
 //! - The commit owes no notice. A second statement rings each route once after the commit, in
 //!   the round trip of the group, as for a send of one item.
 //!
@@ -44,7 +44,7 @@ use crate::broker::enqueue_task::{SendItemOutcome, SEND_DOORBELL_PAYLOAD};
 use crate::broker::error::BrokerError;
 use crate::broker::waiting_sends::SendOfOneItem;
 use crate::history::enqueue::PreparedTaskSend;
-use perennial_core_db::db::send_defaults_cache::ComparedFacts;
+use perennial_core_db::db::send_defaults_cache::RegisteredTarget;
 use perennial_core_db::db::{
     CheckoutFailure, CorePool, Followed, FollowerEnd, NotSentCause, ParameterType,
     PooledConnection, Row, StatementFailure, TypedStatement, UnknownOutcomeCause, WorkDeadline,
@@ -89,7 +89,7 @@ pub(crate) struct GroupMember {
     item: Arc<PreparedTaskSend>,
     times: ItemTimes,
     has_range: bool,
-    compared: Option<ComparedFacts>,
+    target: RegisteredTarget,
     id_time: DateTime<Utc>,
     stored_bytes: i64,
 }
@@ -128,14 +128,15 @@ impl GroupMember {
             .retention_class_cache()
             .class_has_ranges(RetentionFamily::Task, item.retention_class_id)
             .ok_or(NoGroupFor::NotAsked(NotAsked::ClassNotRead))?;
-        let queue = item.queue_override.as_deref();
+        let target = send
+            .made_with
+            .target(&item.task_name, item.queue_override.as_deref())
+            .map_err(|why| NoGroupFor::NotAsked(NotAsked::NoTarget(why)))?;
         Ok(Self {
             item: Arc::clone(item),
             times: times_of(item).map_err(NoGroupFor::NotAsked)?,
             has_range,
-            compared: send
-                .made_with
-                .map(|made_with| made_with.compared_facts(queue)),
+            target,
             id_time,
             stored_bytes,
         })
@@ -152,7 +153,7 @@ pub(crate) enum EndOfMember {
     Written(SendItemOutcome),
     /// The send is written, and its row does not decode.
     Unreadable(BrokerError),
-    /// A rule refuses the send, or its registry rows differ. Nothing of it is written, and no
+    /// A rule refuses the send, or the registry changed. Nothing of it is written, and no
     /// copy of it can write later.
     LeftOut,
 }
@@ -195,17 +196,13 @@ pub(crate) fn no_answer_of_the_group() -> StatementFailure {
 
 /// The values of the statement for the sends `members`. Pure.
 fn values_of(members: &[GroupMember]) -> ListValues<'_> {
-    let targets = members.iter().map(|member| {
-        let item = &member.item;
-        let queue = item.queue_override.as_deref();
-        (item.task_name.as_str(), queue, member.compared)
-    });
-    let DistinctTargets { targets, of_item } = distinct_targets(targets);
+    let DistinctTargets { targets, of_item } =
+        distinct_targets(members.iter().map(|member| member.target));
     ListValues {
         items: ItemColumns::of(members.iter().map(|member| member.item.as_ref())),
         times: TimeColumns::of(members.iter().map(|member| &member.times)),
         has_range: members.iter().map(|member| member.has_range).collect(),
-        targets: TargetColumns::of_targets(of_item, targets.into_iter()),
+        targets: TargetColumns::of_targets(of_item, &targets),
         mode: WriteMode::EachOnItsOwn.parameters(),
         oldest_id: members.iter().map(|member| member.id_time).min(),
         newest_id: members.iter().map(|member| member.id_time).max(),

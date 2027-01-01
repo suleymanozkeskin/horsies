@@ -306,7 +306,7 @@ These events end the running attempts of a task with no retry by default:
 These codes are not in the set, and a policy must name them itself:
 
 - `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`: the attempt was alone in a fresh child process, and the child died. It can be the cause, for example with too much memory, and then the next attempt dies too. The body ran, so a retry runs its effects again. A policy that names it must also name `PROCESS_LOSS_CODES`.
-- `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`: the attempt was alone in a fresh child process, and the child went above `recycle_above_memory_bytes` and ended itself. The body ran. The next attempt runs alone in an isolated child. A policy that names it must also name `PROCESS_LOSS_CODES`.
+- `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`: No client of 0.10.0 gives this code. A child above `recycle_above_memory_bytes` takes no new run and is replaced after its runs end. A policy that names it must also name `PROCESS_LOSS_CODES`.
 - `ATTEMPT_LOST_AFTER_BODY_RETURNED`: the body returned, and the runtime of the client process stopped before its result went out. A retry runs a body again that had returned.
 - `ATTEMPT_LOST_NOT_HELD_BY_WORKER`: a failover of the database lost the record of the end. The body has normally run to its end. See [After a Failover to an Asynchronous Standby](/perennial/operations/deployment-topology/#after-a-failover-to-an-asynchronous-standby).
 - `TASK_TIMEOUT`, `TASK_STUCK` and `TASK_BLOCKED_EVENT_LOOP`: the attempt itself ran too long or blocked its child process.

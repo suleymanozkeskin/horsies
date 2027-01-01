@@ -10,7 +10,8 @@
 --   3. State-7 delayed/transactional run-limit arrival helper.
 --   4. Attempt lease helpers (release, renew, lease-expiry pass).
 --   5. The claim of a call that an attempt makes (`perennial_hold_claim_of_attempt`).
---   6. The send of one task run in one call (`perennial_send_one_task_run`).
+--   6. The digest of the registry (`perennial_registry_digest`).
+--   7. The send of one task run in one call (`perennial_send_one_task_run`).
 --
 -- Rules enforced throughout:
 --   - Every clock read goes through `perennial_now()` or `perennial_clock_timestamp()`.
@@ -3900,6 +3901,40 @@ END;
 $perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
+-- The digest of the registry
+------------------------------------------------------------------------------------------------------------------------
+
+-- The digest of each row and column from which a send takes an id or an option: every queued task with its stored
+-- options, its queue, mode, retention class and run limit; every queue with its priority; every attempt route. Two equal
+-- digests mean equal rows. So a send may write the ids that its process read with a digest while
+-- perennial_cluster_settings holds that digest, also after a failover that lost a registration and gave the ids to other
+-- names.
+--
+-- The last step of each write of these rows stores it, under the registry order lock. Before that step the same transaction
+-- gives the route of every queued task the priority of its queue (perennial_route_priorities): the digest tells a send
+-- that this row is there, and the send does not look for it. A database step task is not in the digest, because no call
+-- sends one. The limit of a stored value is not in it: a send reads that limit in the row that holds the digest.
+CREATE FUNCTION perennial_registry_digest() RETURNS uuid
+LANGUAGE sql STABLE
+SET search_path = perennial, pg_temp
+AS $perennial$
+    SELECT encode(substr(sha256(convert_to(jsonb_build_array(
+        (SELECT jsonb_agg(
+                    jsonb_build_array(t.task_name_id, t.name, t.options_id, o.options_digest, t.queue_id, t.execution_mode,
+                        t.retention_class_id, t.run_limit_id)
+                    ORDER BY t.task_name_id)
+         FROM perennial_task_names t
+         JOIN perennial_task_options o ON o.options_id = t.options_id
+         WHERE t.kind = 1),
+        (SELECT jsonb_agg(jsonb_build_array(q.queue_id, q.name, q.priority) ORDER BY q.queue_id)
+         FROM perennial_queues q),
+        (SELECT jsonb_agg(jsonb_build_array(r.route_id, r.queue_id, r.execution_mode) ORDER BY r.route_id)
+         FROM perennial_claim_routes r
+         WHERE r.kind = 1)
+    )::text, 'UTF8')), 1, 16), 'hex')::uuid;
+$perennial$;
+
+------------------------------------------------------------------------------------------------------------------------
 -- The send of one task run in one call
 ------------------------------------------------------------------------------------------------------------------------
 
@@ -3911,8 +3946,7 @@ $perennial$;
 -- then sends with the statements of the send transaction, which name each refusal and write a missing route priority.
 -- That is the answer for:
 --   - a transaction that is not at READ COMMITTED, and another installation than p_installation_id;
---   - a task, a queue or a route that is not registered, and a task with a run limit;
---   - a registered fact that is not the one that the sender remembers;
+--   - a registry with another digest than p_registry_digest;
 --   - a route that has no row for the priority;
 --   - a value over the limit of the cluster, and a deadline that is not after the due time;
 --   - a due time or a deadline after p_latest_time;
@@ -3925,8 +3959,11 @@ $perennial$;
 -- p_due_at or p_due_after_micros, p_deadline or p_deadline_after_micros: an instant, or a time after the call.
 -- p_has_id_ranges: whether the retention class of the run has id ranges, so that its range must be open. NULL: the
 --   sender does not know; then a class with no id ranges gives no row, because its partitions may not exist yet.
--- p_options_id, p_queue_priority, p_task_retention_class_id: what the sender remembers of the registry; NULL: not
---   compared.
+-- p_registry_digest: the digest of the registry (perennial_registry_digest) that gave the sender the next three ids.
+-- p_task_name_id, p_options_id, p_route_id: a queued task with no run limit, its stored options, and its attempt route on
+--   the queue of the run.
+-- p_route_has_priority: whether p_priority is the priority of the queue of the task, which the registration gave the
+--   route. false: the function looks for the row.
 -- p_installation_id: the installation that the sender is connected to; NULL: not compared.
 -- p_call_lock: the class of the advisory lock on p_id, for a call that commits by itself: a repeat asks for that lock
 --   to know whether the call still runs. NULL in the transaction of an application, which has no such repeat and
@@ -3956,11 +3993,11 @@ CREATE FUNCTION perennial_send_one_task_run(
     p_input bytea,
     p_trace_carrier text,
     p_stored_bytes bigint,
-    p_task_name text,
-    p_queue_name text,
+    p_registry_digest uuid,
+    p_task_name_id integer,
     p_options_id integer,
-    p_queue_priority smallint,
-    p_task_retention_class_id smallint,
+    p_route_id integer,
+    p_route_has_priority boolean,
     p_installation_id uuid,
     p_call_lock integer,
     p_id_time timestamptz,
@@ -3989,22 +4026,15 @@ BEGIN
             WHEN p_call_lock IS NULL OR pg_try_advisory_xact_lock(p_call_lock, hashtext(p_id::text))
             THEN perennial_clock_timestamp() END AS at
     ), checked AS MATERIALIZED (
-        SELECT t.task_name_id, t.options_id, r.route_id, d.due_at, d.deadline
+        SELECT d.due_at, d.deadline
         FROM (SELECT perennial_now() AS db_now, perennial_clock_timestamp() AS called_at) c
         CROSS JOIN LATERAL (
             SELECT coalesce(p_due_at, greatest(c.called_at, c.db_now) + p_due_after_micros::float8 * interval '1 microsecond') AS due_at,
                 coalesce(p_deadline, greatest(c.called_at, c.db_now) + p_deadline_after_micros::float8 * interval '1 microsecond') AS deadline
         ) d
         CROSS JOIN held
-        CROSS JOIN perennial_cluster_settings s
-        JOIN perennial_task_names t ON t.name = p_task_name AND t.kind = 1 AND t.run_limit_id IS NULL
-        JOIN perennial_queues q ON q.queue_id = CASE WHEN p_queue_name IS NULL THEN t.queue_id
-            ELSE (SELECT n.queue_id FROM perennial_queues n WHERE n.name = p_queue_name) END
-        JOIN perennial_claim_routes r ON r.kind = 1 AND r.queue_id = q.queue_id AND r.execution_mode = t.execution_mode
-        WHERE t.options_id = coalesce(p_options_id, t.options_id)
-            AND q.priority = coalesce(p_queue_priority, q.priority)
-            AND t.retention_class_id = coalesce(p_task_retention_class_id, t.retention_class_id)
-            AND (s.stored_value_limit_kind = 2 OR p_stored_bytes <= s.stored_value_limit)
+        JOIN perennial_cluster_settings s ON s.registry_digest = p_registry_digest
+        WHERE (s.stored_value_limit_kind = 2 OR p_stored_bytes <= s.stored_value_limit)
             AND (d.deadline IS NULL OR d.deadline > d.due_at)
             AND greatest(d.due_at, d.deadline) <= p_latest_time
             AND held.at IS NOT NULL
@@ -4014,9 +4044,9 @@ BEGIN
             AND CASE WHEN current_setting('transaction_isolation') <> 'read committed' THEN false
                 WHEN p_installation_id IS NOT NULL AND NOT EXISTS (
                     SELECT 1 FROM perennial_installation i WHERE i.installation_id = p_installation_id) THEN false
-                WHEN NOT EXISTS (
+                WHEN NOT p_route_has_priority AND NOT EXISTS (
                     SELECT 1 FROM perennial_route_priorities pair
-                    WHERE pair.route_id = r.route_id AND pair.priority = p_priority) THEN false
+                    WHERE pair.route_id = p_route_id AND pair.priority = p_priority) THEN false
                 WHEN p_has_id_ranges IS NULL AND NOT EXISTS (
                     SELECT 1 FROM perennial_retention_classes k
                     WHERE k.retention_class_id = p_retention_class_id AND k.family = 1 AND k.kind = 1) THEN false
@@ -4024,7 +4054,7 @@ BEGIN
     ), go AS MATERIALIZED (
         -- The admission of the id range takes a lock up to the end of the transaction. The step before is materialized,
         -- so no plan takes the lock for a send that another check stops.
-        SELECT c.task_name_id, c.options_id, c.route_id, c.due_at, c.deadline
+        SELECT c.due_at, c.deadline
         FROM checked c
         WHERE CASE WHEN p_has_id_ranges IS NOT FALSE THEN perennial_id_range_admit_one((
                     SELECT p.range_id
@@ -4043,7 +4073,7 @@ BEGIN
             invocation, input, trace_carrier, key_text)
         SELECT p_id, NULL, p_sent_by_run_id, NULL, p_request_digest, NULL,
             NULL, NULL, NULL, p_trace_id, p_sent_at, go.due_at, go.deadline,
-            go.task_name_id, go.route_id, go.options_id, NULL, p_sent_by_step_seq, NULL, NULL,
+            p_task_name_id, p_route_id, p_options_id, NULL, p_sent_by_step_seq, NULL, NULL,
             NULL, NULL, p_priority, p_max_attempts, p_retention_class_id, p_origin, NULL, NULL,
             p_deadline_scope, go.due_at, 1::smallint, NULL, NULL,
             1::smallint, p_input, p_trace_carrier, NULL

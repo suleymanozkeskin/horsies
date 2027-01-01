@@ -25,11 +25,12 @@ use perennial_core_store::broker::pools::transaction_mode_core_pool_for_test_url
 use perennial_core_store::broker::round_trip_ceilings::{
     RoundTrips, FIRST_SEND_OF_A_CLIENT, FIRST_SEND_OF_A_ROUTE_PRIORITY, FIRST_START_OF_A_CLIENT,
     SEND_AFTER_A_DEPLOY, SEND_IN_A_CALLER_TRANSACTION, SEND_OF_AN_ATTEMPT, SEND_OF_A_WARM_CLIENT,
-    SEND_WHOSE_KEY_EXISTS, START_AFTER_A_DEPLOY, START_OF_A_WARM_CLIENT,
+    SEND_WHOSE_KEY_EXISTS, SEND_WITH_ITS_PRIORITY, START_AFTER_A_DEPLOY, START_OF_A_WARM_CLIENT,
     START_OF_ONE_RUN_STATEMENTS, WORKFLOW_START_ONE_RUN,
 };
 use perennial_core_store::history::enqueue::TaskSendItem;
 use perennial_core_store::history::rerun::{CallerResult, CallerStatement, CallerTransaction};
+use perennial_core_store::test_support::registry_reads::end_the_deploy;
 use perennial_core_store::test_support::round_trip_ceilings::{counted, counted_named, LOG};
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_store::workflow_engine::start::{
@@ -64,7 +65,8 @@ async fn a_send_of_one_item_starts_a_drain_only_when_its_commit_owes() {
     perennial_core_store::test_support::owed_notices::pump_until_idle(pools.pump()).await;
 
     let before = pools.pump().counts();
-    let _rung = send_one_with_the_statement(pools.main(), NoticeDrain::Pump(&pools), &item).await;
+    let _rung =
+        send_one_with_the_statement(pools.main(), NoticeDrain::Pump(&pools), (&fx, &item)).await;
     let after_the_pair = pools.pump().counts();
     assert_eq!(
         (after_the_pair.pokes, after_the_pair.runs),
@@ -72,7 +74,7 @@ async fn a_send_of_one_item_starts_a_drain_only_when_its_commit_owes() {
         "a send that rings its doorbell starts no drain"
     );
 
-    let _owed = send_one_with_the_statement(&pooled, NoticeDrain::Pump(&pools), &item).await;
+    let _owed = send_one_with_the_statement(&pooled, NoticeDrain::Pump(&pools), (&fx, &item)).await;
     assert_eq!(pools.pump().counts().pokes, before.pokes + 1);
     perennial_core_store::test_support::owed_notices::pump_until_idle(pools.pump()).await;
     let after_the_drain = pools.pump().counts();
@@ -164,21 +166,6 @@ async fn send_with_priority(client: &crate::client::ClientCore, priority: i16) {
     }
 }
 
-/// The priority of the queue of `plain_task` in the registry.
-async fn queue_priority_of_the_plain_task(fx: &TaskSendFixture) -> i16 {
-    let reader = perennial_core_store::test_support::connect(fx.pool.url()).await;
-    reader
-        .query_one(
-            "SELECT q.priority FROM perennial.perennial_task_names t \
-             JOIN perennial.perennial_queues q ON q.queue_id = t.queue_id \
-             WHERE t.name = 'plain_task'",
-            &[],
-        )
-        .await
-        .expect("the queue of the task")
-        .get(0)
-}
-
 /// A new client on `url` that made one call, the read of the state of a queue. So it is connected,
 /// and it has read neither the options of a task nor a retention class: the next send or start
 /// is its first one.
@@ -240,9 +227,9 @@ async fn the_first_send_that_names_its_retention_reads_the_class_and_takes_no_tr
     assert_eq!(first, expected);
 }
 
-/// The first send of a route with a new priority takes the statement, which writes nothing,
-/// one read of the registry and the transaction, which writes the row of the route and the
-/// priority. The next send with that priority takes one statement.
+/// The first send of a route with a new priority takes the statement that looks for the priority,
+/// which writes nothing, one read of the registry and the transaction, which writes the row of
+/// the route and the priority. The next send with that priority takes the same one statement.
 #[tokio::test]
 async fn the_first_send_of_a_route_priority_takes_the_transaction_once() {
     let fx = TaskSendFixture::new().await;
@@ -258,7 +245,7 @@ async fn the_first_send_of_a_route_priority_takes_the_transaction_once() {
     let (next, ()) = statements_of_a_send("next send", pools.main(), send()).await;
 
     assert_eq!(first, BTreeMap::from(FIRST_SEND_OF_A_ROUTE_PRIORITY));
-    assert_eq!(next, BTreeMap::from(SEND_OF_A_WARM_CLIENT));
+    assert_eq!(next, BTreeMap::from(SEND_WITH_ITS_PRIORITY));
 }
 
 /// The statement that drains the owed notices of a pool, by its name. The drain of a
@@ -294,9 +281,6 @@ async fn the_first_send_of_a_client_after_a_deploy_builds_again_and_the_next_tak
     for _warm in 0..2 {
         send_with_left_out_options(&client).await;
     }
-    // The route has sent with the priority of the deploy before, so the statement finds its row.
-    let deployed_priority = queue_priority_of_the_plain_task(&fx).await + 1;
-    send_with_priority(&client, deployed_priority).await;
     let deployed = perennial_core_store::test_support::sql::query(
         "UPDATE perennial.perennial_queues SET priority = priority + 1",
     )
@@ -304,6 +288,7 @@ async fn the_first_send_of_a_client_after_a_deploy_builds_again_and_the_next_tak
     .await
     .expect("the deploy of the priority");
     assert!(deployed.rows_affected() >= 1, "the deploy changed a queue");
+    end_the_deploy(&fx.pool).await;
     let on = client.connected_in_test();
     let pools = on.open_pools().expect("the pools of the client");
     let send = || send_with_left_out_options(&client);
@@ -333,8 +318,8 @@ const OTHER_STORED_OPTIONS_OF_THE_PLAIN_TASK: &str = "\
     FROM copy WHERE t.name = 'plain_task'";
 
 /// The first send of a client after a deploy gave the task other stored options, with the
-/// same attempts, priority and class. The statement compares the id of the stored options
-/// and writes nothing. The read shows another id, so the call builds its send again and
+/// same attempts, priority and class. The registry has another digest, so the statement
+/// writes nothing. The read shows that digest, so the call builds its send again and
 /// one statement writes it: the statements of [`SEND_AFTER_A_DEPLOY`], and no transaction.
 /// The next send takes one statement.
 #[tokio::test]
@@ -354,6 +339,7 @@ async fn the_first_send_after_a_deploy_of_other_stored_options_builds_again_with
         1,
         "the deploy gave the task other stored options"
     );
+    end_the_deploy(&fx.pool).await;
     let on = client.connected_in_test();
     let pools = on.open_pools().expect("the pools of the client");
     let send = || send_with_left_out_options(&client);

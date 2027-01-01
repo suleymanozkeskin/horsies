@@ -370,6 +370,18 @@ marked **Breaking** below.
   write the send it writes nothing, and the statements of 0.9.0 answer it, so each
   refusal keeps its code. A batch, a keyed send and a send of a task with a run
   limit take the statements of 0.9.0.
+- **A send reads one row of the registry in place of four.** A registration stores a
+  digest of the rows that a send takes an id or an option from, in the new column
+  `perennial_cluster_settings.registry_digest`. A client reads the ids of a task with that
+  digest, and each send writes them while the registry still has it. Before, each send
+  looked for its task, its queue and its route again. A send with the priority of its queue
+  does not look for the priority of its route either: each registration gives it to the
+  route of every registered task. After a deploy that changed a task or a queue, the first
+  send of each task of a client process reads the registry again, also of a task that did
+  not change. An unchanged deploy or a restart stores the same digest, and no client reads
+  again. An id cannot mean another task after a failover that lost a registration: the
+  digest is another one then. Only a registration may change the rows of the registry. After
+  a change by hand, the clients send with the ids and the options of before.
 - **The server compares the times of a send with the latest time that every client
   reads**, in the year 2255. Before, the client sent a delay of more than 100 years with
   the statements of a transaction. Such a send takes one statement now, as every other
@@ -732,14 +744,16 @@ marked **Breaking** below.
 - **Breaking: the end of a child process that ends itself is read by its exit code.** A
   run alone in a fresh child ended `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, blamed, for every
   death of the child. Now:
-  - a child above its memory limit (exit 81) ends the run with the new built-in code
-    `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`, a new member of `BuiltInCode` in the Python,
-    TypeScript and Rust clients. The run is blamed, and its task runs alone with the new
-    cause `PASSED_MEMORY_LIMIT_ALONE`, a new member of `RunsAloneCause` and of the cause of
-    `TaskPlacementChangedEvent` (Python `PassedMemoryLimitAlone`, Rust
-    `RunsAloneCause::PassedMemoryLimitAlone` and `TaskPlacementCause::PassedMemoryLimitAlone`).
-    A wake-up gets the new wake-up end code `MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS`
-    (`ended_how` 32), a new member of `WakeUpEndCode`. `PROCESS_LOSS_CODES` does not hold
+  - a child that ends itself above its memory limit (exit 81) has codes of its own, but no
+    client of 0.10.0 ends a child for this reason. The worker reads the memory of a child
+    after a run ends, gives that child no new run and replaces it; a running body is never
+    ended at the limit. A match over every member needs the new names all the same: the
+    built-in code `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`, in the Python, TypeScript and Rust
+    clients; the cause `PASSED_MEMORY_LIMIT_ALONE`, a new member of `RunsAloneCause` and of
+    the cause of `TaskPlacementChangedEvent` (Python `PassedMemoryLimitAlone`, Rust
+    `RunsAloneCause::PassedMemoryLimitAlone` and `TaskPlacementCause::PassedMemoryLimitAlone`);
+    and the wake-up end code `MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS` (`ended_how` 32), a
+    new member of `WakeUpEndCode`. `PROCESS_LOSS_CODES` does not hold
     the code, and `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` refuses a policy that names it
     without them;
   - a child that ends at a defect of Perennial before any body of a run began in it ends
@@ -1182,6 +1196,10 @@ marked **Breaking** below.
 - **Rust and TypeScript: a child process with arguments that it cannot use ends with exit code 73
   (`BAD_ARGUMENTS`), as in Python.** It ended with 2, in TypeScript also with 64. These are no
   codes of a child process, so the exit code in the log of the worker did not show the cause.
+- **Rust: a child process whose child host gives no exit ends with a code of a child process.** It
+  ended with 2. A host thread that the system refuses is a failed boot now (75). A panic of the host
+  before any body of a run began is a defect of Perennial (86), for which the worker blames no run;
+  after a body began it is 80.
 - **TypeScript: a broken fact of the core is a `PerennialDefect` with its subject.** A time that is
   no safe integer gave the `RangeError` of `BigInt`. A `RUN_ALREADY_ENDED` reason with no `end` or
   `endedAt` threw only when a program read that member; now its decode throws.

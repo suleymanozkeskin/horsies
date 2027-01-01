@@ -70,12 +70,14 @@ A number has one meaning, whichever command gives it. A supervisor or a CI job c
 | 4 | A transient cause stopped the command (`TransientError`), for example an unreachable database, a deadlock or a serialization conflict. The code in the printed line tells which. The same command again can succeed. | `worker`, `check --live` |
 | 5 | The worker stopped itself by its liveness watchdog. | `worker` |
 | 7 | The check listed findings only. | `check` |
-| 8 | The check listed at least one problem. | `check` |
+| 8 | The check listed at least one problem, or `create_and_run` got a refused `Client::create`. | `check` |
 | 9 | The deployment refused the command for a cause that can pass with no change of the deployment (`DeploymentProblemMayClear`): `CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and `DATABASE_SERVER_DISK_FULL`. The same command again can succeed. | `worker`, `check --live` |
 | 64 | The command line is wrong. | all |
 | 70 | A panic stopped the check (`CHECK_CRASHED: <cause>` on stderr). | `check` |
 
 A Rust program has no module to import, so it never gives 6, the number of the other clients for a failed import.
+
+A defect of the worker is a panic in a Rust program. `worker` does not turn it into the exit code 70 of the other clients: a panic that leaves `main` ends the process with 101, the exit code of Rust for it. A build whose panics abort ends with the signal `SIGABRT`. Start the worker again after 101, as after 4, 5 and 9. In systemd, `Restart=on-failure` does this.
 
 When `Client::create` refuses the definitions or the config, `create_and_run` prints each problem on standard error:
 `check` exits 8, and `worker` exits 1 (`WorkerExitCode::ConfigInvalid`). `WorkerExitCode::number()` gives the number of each code, and `WorkerExitCode::of_serve_reason` maps a

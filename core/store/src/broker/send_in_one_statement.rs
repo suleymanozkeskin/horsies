@@ -46,6 +46,8 @@ pub(crate) mod by_function;
 pub(crate) mod group;
 mod one_item;
 
+use one_item::OneItem;
+
 use crate::broker::cluster_value_limit::{value_limit_columns, within_value_limit};
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -65,7 +67,7 @@ use crate::history::enqueue::{PreparedTaskSend, TaskSendDeadline, TaskSendDue};
 use crate::history::identity::uuid7::uuid7_birth_at;
 use crate::history::partitions::range_of_id::range_of_id;
 use perennial_core_db::db::claim_of_call::ClaimOfCall;
-use perennial_core_db::db::send_defaults_cache::{ComparedFacts, TaskSendDefaults};
+use perennial_core_db::db::send_defaults_cache::{NoTarget, RegisteredTarget, TaskSendDefaults};
 use perennial_core_db::db::{
     runs_at_read_committed, AutocommitWrite, BoundStatement, CorePool, ParameterType,
     PooledConnection, Row, StatementFailure, StatementProtocol, TypedStatement, WorkDeadline,
@@ -111,8 +113,8 @@ pub enum OneStatementSend {
 pub enum NotWritten {
     /// The client saw it before the statement: no round trip was used.
     NotAsked(NotAsked),
-    /// The server saw it: a registry row that differs, a key that exists, a closed id
-    /// range, a value over the limit, a time that the rules refuse, a statement that
+    /// The server saw it: a registry that changed after the client read it, a key that exists,
+    /// a closed id range, a value over the limit, a time that the rules refuse, a statement that
     /// does not run at READ COMMITTED, or for one item a route that no send with its
     /// priority has used.
     AtTheServer,
@@ -127,12 +129,15 @@ pub enum NotAsked {
     CommitHasADuty,
     /// A run made the send, or it is a rerun or a fire of a schedule.
     OtherOrigin,
-    /// An item names a run limit.
+    /// An item names a run limit. A task can have one that its item does not name:
+    /// [`NotAsked::NoTarget`].
     RunLimit,
     /// More than one item has a key: a conflict of one must undo the others.
     SeveralKeys,
     /// The pool has not read the retention class of an item yet, or not found it open.
     ClassNotRead,
+    /// The registry gives no target for an item.
+    NoTarget(NoTarget),
     /// A time or a size outside the exact range of the statement.
     OutOfRange,
 }
@@ -178,44 +183,35 @@ impl WriteMode {
     }
 }
 
-/// Parameters: the items `$1` to `$19`, the targets (a task with a queue) `$20` to `$24`,
-/// and the facts of the call `$25` to `$34`. The call locks come first, and the age of the ids
-/// is read after them, as in [`one_item`]. An expected fact of a target that is NULL is not
-/// compared. A due time or a deadline after `$34` is refused.
+/// Parameters: the items `$1` to `$19`, the targets (a task with a queue) `$20` to `$23`,
+/// and the facts of the call `$24` to `$33`. The call locks come first, and the age of the ids
+/// is read after them, as in [`one_item`]. A target is the ids that the client read and the
+/// digest of the registry that gave them ([`RegisteredTarget`]): it is no row of `target` when
+/// the registry has another digest. A due time or a deadline after `$33` is refused.
 ///
-/// `$25` and `$32` say the [`WriteMode`]. An item whose target is not found is no row of
+/// `$24` and `$31` say the [`WriteMode`]. An item whose target is not found is no row of
 /// `item`, and when each item is on its own, neither is one that a rule refuses: so nothing
 /// after that step sees it. A batch stops in `fits` for such an item.
 static SEND_ITEMS: TypedStatement = TypedStatement::new(
     "enqueue_send_in_one_statement",
     concat!("WITH held AS MATERIALIZED ( \
          SELECT CASE WHEN NOT (", runs_at_read_committed!(), ") THEN NULL \
-                     WHEN (SELECT pg_catalog.bool_and(pg_try_advisory_xact_lock($31::integer, hashtext(k.id::text))) \
+                     WHEN (SELECT pg_catalog.bool_and(pg_try_advisory_xact_lock($30::integer, hashtext(k.id::text))) \
                            FROM pg_catalog.unnest( \
-                               CASE WHEN $32::boolean THEN $1::uuid[] ELSE ($1::uuid[])[1:1] END \
+                               CASE WHEN $31::boolean THEN $1::uuid[] ELSE ($1::uuid[])[1:1] END \
                            ) AS k(id)) \
                      THEN perennial.perennial_clock_timestamp() END AS at \
      ), call AS MATERIALIZED ( \
          SELECT c.db_now, c.called_at, greatest(c.called_at, c.db_now) AS counts_from, \
-                ", value_limit_columns!("s"), " \
+                s.registry_digest, ", value_limit_columns!("s"), " \
          FROM (SELECT perennial.perennial_now() AS db_now, \
                       perennial.perennial_clock_timestamp() AS called_at) c \
          CROSS JOIN perennial.perennial_cluster_settings s \
      ), target AS MATERIALIZED ( \
-         SELECT w.target, t.task_name_id, t.options_id, r.route_id \
-         FROM unnest($20::text[], $21::text[], $22::integer[], $23::smallint[], $24::smallint[]) \
-              WITH ORDINALITY \
-              AS w(task_name, queue_name, options_id, queue_priority, class_id, target) \
-         JOIN perennial.perennial_task_names t \
-           ON t.name = w.task_name AND t.kind = 1 AND t.run_limit_id IS NULL \
-         LEFT JOIN perennial.perennial_queues named ON named.name = w.queue_name \
-         JOIN perennial.perennial_queues q \
-           ON q.queue_id = CASE WHEN w.queue_name IS NULL THEN t.queue_id ELSE named.queue_id END \
-         JOIN perennial.perennial_claim_routes r \
-           ON r.kind = 1 AND r.queue_id = q.queue_id AND r.execution_mode = t.execution_mode \
-         WHERE t.options_id = coalesce(w.options_id, t.options_id) \
-           AND q.priority = coalesce(w.queue_priority, q.priority) \
-           AND t.retention_class_id = coalesce(w.class_id, t.retention_class_id) \
+         SELECT w.target, w.task_name_id, w.options_id, w.route_id \
+         FROM unnest($20::integer[], $21::integer[], $22::integer[], $23::uuid[]) \
+              WITH ORDINALITY AS w(task_name_id, options_id, route_id, registry_digest, target) \
+         JOIN call c ON c.registry_digest = w.registry_digest \
      ), item AS MATERIALIZED ( \
          SELECT u.*, d.due_at, d.deadline, t.task_name_id, t.options_id, t.route_id \
          FROM unnest( \
@@ -239,9 +235,9 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
                     coalesce(u.deadline_at, c.counts_from + u.deadline_after::float8 * interval '1 microsecond') \
                         AS deadline \
          ) d \
-         WHERE NOT $32::boolean \
+         WHERE NOT $31::boolean \
             OR ((d.deadline <= d.due_at) IS NOT TRUE \
-                AND greatest(d.due_at, d.deadline) <= $34::timestamptz \
+                AND greatest(d.due_at, d.deadline) <= $33::timestamptz \
                 AND ", within_value_limit!("octet_length(u.input)", "c"), ") \
      ), id_range AS MATERIALIZED ( \
          SELECT DISTINCT p.range_id \
@@ -253,15 +249,15 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
          FROM call c \
          CROSS JOIN held \
          WHERE ", runs_at_read_committed!(), " \
-           AND ($32::boolean OR ", within_value_limit!("$25::bigint", "c"), ") \
+           AND ($31::boolean OR ", within_value_limit!("$24::bigint", "c"), ") \
            AND held.at IS NOT NULL \
-           AND ($26::timestamptz IS NULL \
-                OR (held.at - $26::timestamptz <= $28::bigint::float8 * interval '1 microsecond' \
-                    AND $27::timestamptz - c.called_at <= $28::bigint::float8 * interval '1 microsecond')) \
-           AND ($32::boolean OR (SELECT count(*) FROM target) = pg_catalog.cardinality($20::text[])) \
+           AND ($25::timestamptz IS NULL \
+                OR (held.at - $25::timestamptz <= $27::bigint::float8 * interval '1 microsecond' \
+                    AND $26::timestamptz - c.called_at <= $27::bigint::float8 * interval '1 microsecond')) \
+           AND ($31::boolean OR (SELECT count(*) FROM target) = pg_catalog.cardinality($20::integer[])) \
            AND NOT EXISTS ( \
                SELECT 1 FROM item i \
-               WHERE i.deadline <= i.due_at OR greatest(i.due_at, i.deadline) > $34::timestamptz) \
+               WHERE i.deadline <= i.due_at OR greatest(i.due_at, i.deadline) > $33::timestamptz) \
            AND NOT EXISTS (SELECT 1 FROM id_range g WHERE g.range_id IS NULL) \
      ), admitted AS MATERIALIZED ( \
          SELECT perennial.perennial_id_range_admit(ARRAY(SELECT g.range_id FROM id_range g)) AS not_open \
@@ -330,8 +326,8 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
          ORDER BY i.id \
          RETURNING 1 \
      ), notice AS MATERIALIZED ( \
-         SELECT CASE WHEN $33::boolean \
-             THEN perennial.perennial_owe_notice($29::text || o.route_id::text, $30::text) END AS owed \
+         SELECT CASE WHEN $32::boolean \
+             THEN perennial.perennial_owe_notice($28::text || o.route_id::text, $29::text) END AS owed \
          FROM (SELECT DISTINCT t.route_id FROM target t ORDER BY t.route_id) o \
          WHERE (SELECT count(*) FROM entry) > 0 \
      ) \
@@ -359,31 +355,30 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
         ParameterType::ByteaArray,       // $17 key_text
         ParameterType::Int8Array,        // $18 keep_micros
         ParameterType::BoolArray,        // $19 whether the class has id ranges
-        ParameterType::TextArray,        // $20 task name of a target
-        ParameterType::TextArray,        // $21 queue name of a target
-        ParameterType::Int4Array,        // $22 expected options_id
-        ParameterType::Int2Array,        // $23 expected queue priority
-        ParameterType::Int2Array,        // $24 expected retention class of the task
-        ParameterType::Int8,             // $25 the bytes of a batch, NULL: each item is on its own
-        ParameterType::Timestamptz,      // $26 the oldest id time, NULL: not compared
-        ParameterType::Timestamptz,      // $27 the newest id time
-        ParameterType::Int8,             // $28 the clock skew in microseconds
-        ParameterType::Text,             // $29 the prefix of a route doorbell
-        ParameterType::Text,             // $30 the payload of the doorbell
-        ParameterType::Int4,             // $31 the class id of the call lock
-        ParameterType::Bool,             // $32 whether each item is on its own
-        ParameterType::Bool, // $33 whether the commit owes the notices of the routes in the outbox
-        ParameterType::Timestamptz, // $34 the latest time that every client reads
+        ParameterType::Int4Array,        // $20 task_name_id of a target
+        ParameterType::Int4Array,        // $21 its options_id
+        ParameterType::Int4Array,        // $22 its route_id
+        ParameterType::UuidArray,        // $23 the digest of the registry that gave its ids
+        ParameterType::Int8,             // $24 the bytes of a batch, NULL: each item is on its own
+        ParameterType::Timestamptz,      // $25 the oldest id time, NULL: not compared
+        ParameterType::Timestamptz,      // $26 the newest id time
+        ParameterType::Int8,             // $27 the clock skew in microseconds
+        ParameterType::Text,             // $28 the prefix of a route doorbell
+        ParameterType::Text,             // $29 the payload of the doorbell
+        ParameterType::Int4,             // $30 the class id of the call lock
+        ParameterType::Bool,             // $31 whether each item is on its own
+        ParameterType::Bool, // $32 whether the commit owes the notices of the routes in the outbox
+        ParameterType::Timestamptz, // $33 the latest time that every client reads
     ],
 );
 
 /// A send that the statement may write.
 pub struct OneStatementRequest<'a> {
-    /// 1 to 1,000 items.
+    /// 1 to 1,000 items of one task.
     pub items: &'a [PreparedTaskSend],
-    /// The remembered defaults that the items were made with; `None` for items whose
-    /// maker gave every fact itself.
-    pub made_with: Option<&'a TaskSendDefaults>,
+    /// What a read of the registry gave for the task of the items: the statement writes its ids
+    /// while the registry still has its digest.
+    pub made_with: &'a TaskSendDefaults,
     pub lineage: Option<SendTaskLineage>,
     pub mode: SendMode,
     pub form: StatementForm,
@@ -513,6 +508,54 @@ fn range_flags(pool: &CorePool, items: &[PreparedTaskSend]) -> Result<Vec<bool>,
         .ok_or(NotAsked::ClassNotRead)
 }
 
+/// What the client knows of `item`, the one item of `request`, whose retention class has id
+/// ranges when `has_range` says so. Pure.
+///
+/// Errors: the first reason of [`NotAsked`] that the item gives.
+fn known_of_one_item<'a>(
+    request: &OneStatementRequest<'a>,
+    item: &'a PreparedTaskSend,
+    has_range: bool,
+) -> Result<OneItem<'a>, NotAsked> {
+    let queue = item.queue_override.as_deref();
+    Ok(OneItem {
+        item,
+        times: times_of(item)?,
+        has_range,
+        target: request
+            .made_with
+            .target(&item.task_name, queue)
+            .map_err(NotAsked::NoTarget)?,
+        priority: request.made_with.priority_on_route(queue, item.priority),
+    })
+}
+
+/// What the client knows of the items of a list before its statement: one value for each item,
+/// and their targets.
+struct KnownOfItems {
+    /// Whether the retention class of each item has id ranges.
+    has_range: Vec<bool>,
+    times: Vec<ItemTimes>,
+    targets: TargetColumns,
+}
+
+impl KnownOfItems {
+    /// What the client knows of the items of `request`, from the classes that `pool` has read.
+    ///
+    /// Errors: the first reason of [`NotAsked`] that an item gives.
+    fn of(pool: &CorePool, request: &OneStatementRequest<'_>) -> Result<Self, NotAsked> {
+        Ok(Self {
+            has_range: range_flags(pool, request.items)?,
+            times: request
+                .items
+                .iter()
+                .map(times_of)
+                .collect::<Result<_, _>>()?,
+            targets: TargetColumns::of_call(request)?,
+        })
+    }
+}
+
 /// The distinct targets of a list whose items have the targets `of_items`, in their order.
 /// Pure.
 fn distinct_targets<T: Copy + Eq + Hash>(
@@ -590,26 +633,21 @@ pub(crate) async fn send_in_one_statement_on(
             else {
                 return not_asked(NotAsked::ClassNotRead);
             };
-            let times = match times_of(item) {
-                Ok(times) => times,
+            let known = match known_of_one_item(&request, item, has_range) {
+                Ok(known) => known,
                 Err(why) => return not_asked(why),
             };
             let doorbells = Doorbells::of_one_item(pool.protocol());
-            let (facts, way) = ((&facts, has_range, times), (doorbells, deadline));
-            let sent = one_item::send_one_item(connection, log, (&request, item), facts, way);
+            let (send, way) = ((known, &facts), (doorbells, deadline));
+            let sent = one_item::send_one_item(connection, log, send, way);
             (sent.await?, doorbells)
         }
         None => {
-            let has_range = match range_flags(pool, request.items) {
-                Ok(flags) => flags,
+            let known = match KnownOfItems::of(pool, &request) {
+                Ok(known) => known,
                 Err(why) => return not_asked(why),
             };
-            let times: Vec<ItemTimes> = match request.items.iter().map(times_of).collect() {
-                Ok(times) => times,
-                Err(why) => return not_asked(why),
-            };
-            let facts = (&facts, has_range, times.as_slice());
-            let sent = send_list(connection, log, &request, facts, deadline);
+            let sent = send_list(connection, log, request.items, (&facts, known), deadline);
             (sent.await?, Doorbells::OwedInTheOutbox)
         }
     };
@@ -655,7 +693,7 @@ async fn send_under_a_duty(
         has_id_ranges: pool
             .retention_class_cache()
             .class_has_ranges(RetentionFamily::Task, item.retention_class_id),
-        remembered: request.made_with,
+        read: request.made_with,
     };
     let send = (item, known);
     let sent = by_function::send_for_attempt(connection, log, send, fence, deadline).await?;
@@ -834,57 +872,48 @@ impl TimeColumns {
     }
 }
 
-/// The columns of the targets, with the facts that the statement compares.
-struct TargetColumns<'a> {
+/// The columns of the targets: the ids that the statement writes, and the digest of the registry
+/// that gave them.
+struct TargetColumns {
     of_item: Vec<i64>,
-    names: Vec<&'a str>,
-    queues: Vec<Option<&'a str>>,
-    options: Vec<Option<i32>>,
-    priorities: Vec<Option<i16>>,
-    classes: Vec<Option<i16>>,
+    task_name_ids: Vec<i32>,
+    options_ids: Vec<i32>,
+    route_ids: Vec<i32>,
+    registries: Vec<Uuid>,
 }
 
-impl<'a> TargetColumns<'a> {
-    /// The targets of `items`, which were made with `made_with`. Pure.
-    fn of(items: &'a [PreparedTaskSend], made_with: Option<&TaskSendDefaults>) -> Self {
-        let named = items
+impl TargetColumns {
+    /// The targets of the items of `request`, which are one call of one task: one for each
+    /// queue. Pure.
+    ///
+    /// Errors: the first reason of [`NotAsked`] that an item gives.
+    fn of_call(request: &OneStatementRequest<'_>) -> Result<Self, NotAsked> {
+        let named = request
+            .items
             .iter()
             .map(|item| (item.task_name.as_str(), item.queue_override.as_deref()));
         let DistinctTargets { targets, of_item } = distinct_targets(named);
-        let compared = targets.into_iter().map(|(name, queue)| {
-            let facts = made_with.map(|made_with| made_with.compared_facts(queue));
-            (name, queue, facts)
-        });
-        Self::of_targets(of_item, compared)
+        let targets: Vec<RegisteredTarget> = targets
+            .into_iter()
+            .map(|(task, queue)| request.made_with.target(task, queue))
+            .collect::<Result<_, _>>()
+            .map_err(NotAsked::NoTarget)?;
+        Ok(Self::of_targets(of_item, &targets))
     }
 
-    /// The columns of `targets`, the task, the queue and the compared facts of each one in
-    /// their order. `of_item` names the target of each item, counted from 1. Pure.
-    fn of_targets(
-        of_item: Vec<i64>,
-        targets: impl ExactSizeIterator<Item = (&'a str, Option<&'a str>, Option<ComparedFacts>)>,
-    ) -> Self {
-        let count = targets.len();
-        let mut columns = Self {
+    /// The columns of `targets` in their order. `of_item` names the target of each item, counted
+    /// from 1. Pure.
+    fn of_targets(of_item: Vec<i64>, targets: &[RegisteredTarget]) -> Self {
+        Self {
             of_item,
-            names: Vec::with_capacity(count),
-            queues: Vec::with_capacity(count),
-            options: Vec::with_capacity(count),
-            priorities: Vec::with_capacity(count),
-            classes: Vec::with_capacity(count),
-        };
-        for (name, queue, compared) in targets {
-            columns.names.push(name);
-            columns.queues.push(queue);
-            columns.options.push(compared.map(|facts| facts.options_id));
-            columns
-                .priorities
-                .push(compared.map(|facts| facts.queue_priority));
-            columns
-                .classes
-                .push(compared.and_then(|facts| facts.retention_class_id));
+            task_name_ids: targets.iter().map(|target| target.task_name_id).collect(),
+            options_ids: targets.iter().map(|target| target.options_id).collect(),
+            route_ids: targets.iter().map(|target| target.route_id).collect(),
+            registries: targets
+                .iter()
+                .map(|target| target.registry.stored())
+                .collect(),
         }
-        columns
     }
 }
 
@@ -893,7 +922,7 @@ struct ListValues<'a> {
     items: ItemColumns<'a>,
     times: TimeColumns,
     has_range: Vec<bool>,
-    targets: TargetColumns<'a>,
+    targets: TargetColumns,
     mode: ModeParameters,
     /// The oldest and the newest time of the ids; the ages are not compared without them.
     oldest_id: Option<DateTime<Utc>>,
@@ -927,11 +956,10 @@ impl ListValues<'_> {
             .value(&self.items.key_texts)
             .value(&self.items.keeps)
             .value(&self.has_range)
-            .value(&self.targets.names)
-            .value(&self.targets.queues)
-            .value(&self.targets.options)
-            .value(&self.targets.priorities)
-            .value(&self.targets.classes)
+            .value(&self.targets.task_name_ids)
+            .value(&self.targets.options_ids)
+            .value(&self.targets.route_ids)
+            .value(&self.targets.registries)
             .value(&self.mode.bytes_of_the_batch)
             .value(&self.oldest_id)
             .value(&self.newest_id)
@@ -946,21 +974,21 @@ impl ListValues<'_> {
     }
 }
 
-/// Sends the items of `request`, which are one call, with the form for a list, or writes no
-/// task run: then no row comes back.
+/// Sends `items`, which are one call, with the form for a list, or writes no task run: then no
+/// row comes back.
 async fn send_list(
     connection: ConnectionOfSend<'_>,
     log: StatementLog,
-    request: &OneStatementRequest<'_>,
-    (facts, has_range, times): (&CallFacts, Vec<bool>, &[ItemTimes]),
+    items: &[PreparedTaskSend],
+    (facts, known): (&CallFacts, KnownOfItems),
     deadline: WorkDeadline,
 ) -> Result<StatementRows, SendTaskError> {
     let (oldest_id, newest_id) = facts.id_times.unzip();
     let values = ListValues {
-        items: ItemColumns::of(request.items.iter()),
-        times: TimeColumns::of(times.iter()),
-        has_range,
-        targets: TargetColumns::of(request.items, request.made_with),
+        items: ItemColumns::of(items.iter()),
+        times: TimeColumns::of(known.times.iter()),
+        has_range: known.has_range,
+        targets: known.targets,
         mode: WriteMode::AllOrNothing {
             total_bytes: facts.total_bytes,
         }
@@ -975,7 +1003,7 @@ async fn send_list(
     query_on(&mut connection, log, &bound, deadline)
         .await
         .map(|rows| (&SEND_ITEMS, rows))
-        .map_err(|failure| send_failure(failure, request.items))
+        .map_err(|failure| send_failure(failure, items))
 }
 
 #[cfg(test)]

@@ -13,7 +13,6 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::HashMap;
 use std::time::Duration;
 
 use uuid::Uuid;
@@ -24,7 +23,7 @@ use crate::operations::caller::test_adapter::{TestCallerTransaction, TestDriverE
 use crate::operations::sends::task_send::made_with::MadeWith;
 use crate::operations::sends::task_send::SendTask;
 use crate::operations::{dispatch, dispatch_caller, CallMode};
-use perennial_core_db::db::send_defaults_cache::TaskSendDefaults;
+use perennial_core_db::db::send_defaults_cache::{QueueOfTask, RouteOnQueue, TaskSendDefaults};
 use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::sql_state::SqlStateOf;
 use perennial_core_model::core::task::DeadlineScope;
@@ -40,6 +39,7 @@ use perennial_core_store::history::enqueue::{
     TaskSendTrace,
 };
 use perennial_core_store::history::rerun::{CallerResult, CallerStatement, CallerTransaction};
+use perennial_core_store::test_support::registry_reads::{defaults_of, of_an_older_registry};
 use perennial_core_store::test_support::sent_rows::{left_for_the_run, owed_doorbells};
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
@@ -94,9 +94,15 @@ impl CallerTransaction for Named {
     }
 }
 
-/// The send of `item` from `origin`, prepared, and the id of its run.
-fn send_of(item: &TaskSendItem, origin: HeldCallOrigin) -> (Uuid, SendTaskInCaller) {
-    let send = SendTask::prepare(item, &config()).expect("prepares");
+/// The send of `item` from `origin`, prepared with a read of the registry of `fixture`, and the
+/// id of its run.
+async fn send_of(
+    fixture: &TaskSendFixture,
+    item: &TaskSendItem,
+    origin: HeldCallOrigin,
+) -> (Uuid, SendTaskInCaller) {
+    let read = defaults_of(&fixture.pool, &item.task_name).await;
+    let send = SendTask::prepare_read(item, &config(), read).expect("prepares");
     let id = send.task_run_id().uuid();
     (id, SendTaskInCaller::new(send, name()).with_origin(origin))
 }
@@ -149,7 +155,7 @@ async fn sent(
 ) -> (Sent, Vec<&'static str>) {
     let reader = perennial_core_store::test_support::connect(fixture.pool.url()).await;
     let mut caller = Named::begin(fixture.pool.url(), level).await;
-    let (id, send) = send_of(item, origin);
+    let (id, send) = send_of(fixture, item, origin).await;
     let owed_before = owed_doorbells(&reader).await;
     let answer = run(on, send, &mut caller).await;
     assert!(answer.is_ok(), "{level:?}: {answer:?}");
@@ -240,7 +246,8 @@ async fn a_send_by_one_call_leaves_what_the_statements_leave() {
 async fn a_send_by_one_call_rolls_back_with_the_caller() {
     let fixture = TaskSendFixture::new().await;
     let on = client_of(&fixture).await;
-    let (id, send) = send_of(&item(&fixture, "plain_task", b"1"), HeldCallOrigin::Caller);
+    let plain = item(&fixture, "plain_task", b"1");
+    let (id, send) = send_of(&fixture, &plain, HeldCallOrigin::Caller).await;
     let mut caller = Named::begin(fixture.pool.url(), Level::ReadCommitted).await;
 
     let answer = run(&on, send, &mut caller).await;
@@ -292,7 +299,7 @@ async fn a_send_with_a_key_or_a_run_limit_does_not_call_the_function() {
     };
     for sent in [keyed, limited] {
         let mut caller = Named::begin(fixture.pool.url(), Level::ReadCommitted).await;
-        let (_id, send) = send_of(&sent, HeldCallOrigin::Caller);
+        let (_id, send) = send_of(&fixture, &sent, HeldCallOrigin::Caller).await;
         let _answer = run(&on, send, &mut caller).await;
         assert!(!caller.names.contains(&ONE_CALL), "{:?}", caller.names);
         caller.inner.rollback().await;
@@ -339,7 +346,7 @@ async fn the_function_writes_no_run_with_a_time_that_not_every_client_reads() {
     };
     for (late, sent) in [("the due time", due_then), ("the deadline", ends_then)] {
         let mut caller = Named::begin(fixture.pool.url(), Level::ReadCommitted).await;
-        let (id, send) = send_of(&sent, HeldCallOrigin::Caller);
+        let (id, send) = send_of(&fixture, &sent, HeldCallOrigin::Caller).await;
 
         let answer = run(&on, send, &mut caller).await;
         caller.inner.commit().await;
@@ -359,14 +366,21 @@ async fn the_function_writes_no_run_with_a_time_that_not_every_client_reads() {
     }
 }
 
-/// Options of a task that the registry of `fixture` does not give.
+/// What a process remembers of `plain_task` from a registry before that of `fixture`: other ids
+/// and options.
 fn old_defaults(fixture: &TaskSendFixture) -> TaskSendDefaults {
     TaskSendDefaults {
+        task_name_id: 1_000_000,
         options_id: 1_000_000,
         max_attempts: 7,
-        task_queue_priority: 77,
-        named_queues: HashMap::new(),
         retention_class_id: Some(fixture.period_30d_class),
+        own_queue: QueueOfTask {
+            priority: 77,
+            route: RouteOnQueue::Registered {
+                route_id: 1_000_000,
+            },
+        },
+        ..of_an_older_registry(&fixture.plain_task)
     }
 }
 
@@ -377,7 +391,7 @@ fn remembered_send(
     remembered: TaskSendDefaults,
 ) -> SendTask {
     let left_out = TaskSendItem {
-        priority: remembered.task_queue_priority,
+        priority: remembered.own_queue.priority,
         priority_source: OptionSource::Definition,
         max_attempts: remembered.max_attempts,
         retention_class_id: fixture.period_30d_class,
@@ -389,7 +403,8 @@ fn remembered_send(
 }
 
 /// The registry changed after the process remembered the options of the task. The function
-/// compares them and writes nothing. The send then takes the options that the registry gives now.
+/// compares its digest and writes nothing. The send then takes the options that the registry gives
+/// now.
 #[tokio::test]
 async fn a_send_with_old_remembered_options_takes_the_options_of_the_registry() {
     let fixture = TaskSendFixture::new().await;
@@ -427,8 +442,11 @@ async fn a_task_that_the_registry_refuses_is_not_remembered_any_more() {
     let on = client_of(&fixture).await;
     let pools = on.open_pools().expect("the pools of the client");
     let memory = pools.main().send_defaults();
-    let remembered = old_defaults(&fixture);
-    memory.remember("removed_task", &remembered);
+    let remembered = TaskSendDefaults {
+        task_name: "removed_task".into(),
+        ..old_defaults(&fixture)
+    };
+    memory.remember(&remembered);
     let send = remembered_send(&fixture, "removed_task", remembered);
     let mut caller = Named::begin(fixture.pool.url(), Level::ReadCommitted).await;
 

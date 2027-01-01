@@ -38,7 +38,7 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE` | The end of an inline step was not written, because its wake-up ended first: a database call failed, the database refused a statement, a stored record could not be read, or the value codec refused the result. A retry helps after the first cause. The others stay until you repair them. |
 | `STEP_TRANSACTION_ABORTED` | The body of a database step went on after a refused call or a failed statement of its transaction, so its writes could only roll back. |
 | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | The attempt was alone in a fresh child process, and the child died for a cause that its body can have caused: a signal, such as a native crash or an out-of-memory kill, an exit code of the body, a frame that breaks the protocol, or a defect of Perennial after a body began in the child (exit 80, 84 or 72; the end keeps the exit). The body ran, and it can have had its effects, so a retry can repeat them. The attempt is blamed. With `suspectedTasks: "TEST_ALONE"` (the default), each later attempt of a shared task runs alone in an isolated child until 100 attempts in a row end without a crash, or until `app.tasks.shareAgain`. |
-| `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT` | The attempt was alone in a fresh child process, and the child went above its memory limit (`recycleAboveMemoryBytes`) and ended itself. The body ran. The attempt is blamed, so its next attempt runs alone in an isolated child. The task runs alone as for a crash, with the cause `PASSED_MEMORY_LIMIT_ALONE`. A policy retries it only when it names this code. |
+| `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT` | No client of 0.10.0 gives this code. The worker reads the memory of a child after a run ends (`recycleAboveMemoryBytes`), gives that child no new run and replaces it. A running body is never ended at the limit. The code is for a child that ends itself above its limit, and a match over every code needs it. A policy retries it only when it names this code. |
 | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` | A shared child process died with several runs in it. No run is blamed. A run runs again, alone in an isolated child, only if its retry policy lists this code. Otherwise the run ends failed. Each shared task with a run in the child is on test: its next attempts, of new runs too, run alone. |
 | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | A reused child process died with this one run in it. The run is not blamed. |
 | `ATTEMPT_LOST_WITH_WORKER` | The worker process was lost. |
@@ -198,17 +198,17 @@ Every `NOT_...` outcome and `NOT_READ` carries a reason with the facts `code`, `
 | `StepNotInGraph` | `STEP_NOT_IN_GRAPH` | `NEVER` | The built graph of the run has no node with this id. |
 | `StepNotRecordedYet` | `STEP_NOT_RECORDED_YET` | `AFTER_TARGET_STATE_CHANGE` | The durable function has not recorded a step with this number yet. |
 | `GraphNotBuiltYet` | `GRAPH_NOT_BUILT_YET` | `AFTER_TARGET_STATE_CHANGE` | The graph waits for its first wake-up to build its nodes. |
-| `FeedGap` | `FEED_GAP` | `NEVER` | feed.acknowledgeAndRead: retention dropped unread events; resume from lowestPosition. |
+| `FeedGap` | `FEED_GAP` | `AFTER_CALL_CHANGE` | feed.acknowledgeAndRead: retention dropped unread events; resume from lowestPosition. |
 | `FeedReaderNotRegistered` | `FEED_READER_NOT_REGISTERED` | `AFTER_TARGET_STATE_CHANGE` | No feed reader has this name. |
 | `FeedPositionAheadOfReader` | `FEED_POSITION_AHEAD_OF_READER` | `AFTER_CALL_CHANGE` | feed.acknowledgeAndRead: acknowledgeTo is a position that the feed does not have: past its last event, or past the last event of its group (a position of another database, or one saved before a restore). |
 | `WorkerNotFound` | `WORKER_NOT_FOUND` | `NEVER` | No worker has this id. |
 | `WorkerAlreadyDeclaredDead` | `WORKER_ALREADY_DECLARED_DEAD` | `NEVER` | The worker was declared dead; recovery took over its work. |
-| `ItemLimitReached` | `ITEM_LIMIT_REACHED` | `AFTER_CALL_CHANGE` | Test runtime: run_until_idle ran max_items items and work is still due. |
+| `ItemLimitReached` | `ITEM_LIMIT_REACHED` | `AFTER_CALL_CHANGE` | Test runtime: runUntilIdle ran maxItems items and work is still due. |
 | `BuiltInFailure` | from a call catalog | `NEVER` | The run failed with a Perennial cause. |
 | `Cancelled` | from a call catalog | `NEVER` | The run ended cancelled. Work done before stays done. |
 | `DeadlinePassed` | from a call catalog | `NEVER` | The deadline of the run passed before it ended. |
 | `EndJoinNotMet` | `END_JOIN_NOT_MET` | `NEVER` | Graph run: every node ended and completesWhen did not hold. |
-| `NodeSkipped` | `NODE_SKIPPED` | `NEVER` | Graph node: the node never ran because its waits_for join could no longer hold. |
+| `NodeSkipped` | `NODE_SKIPPED` | `NEVER` | Graph node: the node never ran because its waitsFor join could no longer hold. |
 | `ChildStepKeptRunning` | `CHILD_STEP_KEPT_RUNNING` | `NEVER` | Child workflow step: the parent run ended and left the child run (`"KEEP_RUNNING"`), which keeps running. |
 
 ### Reading a Reason

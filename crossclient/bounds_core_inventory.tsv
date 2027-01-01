@@ -48,7 +48,6 @@ clients/rust/macros/src/wait_first.rs	MEMBERS_MAXIMUM	usize	8	yes
 clients/rust/macros/src/wait_first.rs	MEMBERS_MINIMUM	usize	2	yes
 clients/rust/macros/src/workflow.rs	NESTING_BOUND	usize	128	yes
 clients/rust/perennial/src/caller_adapter.rs	HEX	&[u8; 16]	b"0123456789abcdef"	no
-clients/rust/perennial/src/child.rs	CHILD_HOST_NOT_RUN_EXIT_CODE	i32	2	no
 clients/rust/perennial/src/client.rs	DAY	Duration	Duration::from_secs(24 * 60 * 60)	no
 clients/rust/perennial/src/compile.rs	DAY_FRACTION_DIGITS	u32	14	no
 clients/rust/perennial/src/compile.rs	NANOS_PER_DAY	u128	86_400 * 1_000_000_000	no
@@ -939,7 +938,7 @@ core/store/src/broker/send_in_one_statement/by_function.rs	ORIGIN_SENT_BY_DURABL
 core/store/src/broker/send_in_one_statement/by_function.rs	ORIGIN_SENT_BY_TASK_RUN	i16	8	no
 core/store/src/broker/send_in_one_statement/group.rs	GROUP_BYTES_MAXIMUM	u64	PAYLOAD_LIMIT.size_bytes() / 2	no
 core/store/src/broker/send_in_one_statement/group.rs	GROUP_SENDS_MAXIMUM	usize	32	no
-core/store/src/broker/send_in_one_statement/one_item.rs	ONE_ITEM_PARAMETERS	&[ParameterType]	KEYED_ITEM_PARAMETERS.split_at(28).0	no
+core/store/src/broker/send_in_one_statement/one_item.rs	ONE_ITEM_PARAMETERS	&[ParameterType]	KEYED_ITEM_PARAMETERS.split_at(27).0	no
 core/store/src/broker/step_value_home.rs	STEP_VALUE_SIZE_COLUMNS	&str	"coalesce(octet_length(s.envelope), 0) \	no
 core/store/src/broker/task_waits.rs	DEFAULT_TASK_WAIT_REPOLL_SLICE	Duration	Duration::from_secs(1)	no
 core/store/src/broker/task_waits.rs	MIN_TASK_WAIT_REPOLL_SLICE	Duration	Duration::from_millis(10)	no
