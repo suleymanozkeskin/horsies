@@ -30,32 +30,13 @@ permissions: {}
 env:
   UV_PROJECT: ${{ github.workspace }}/clients/python
 
+# DIAGNOSTIC BRANCH, never landed: one Python scenario, ten times on the commit under test and ten times on fd104e075b.
 jobs:
-  plan:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.commit }}
-          persist-credentials: false
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
-
-      - name: Plan one job for each group of proofs
-        id: plan
-        env:
-          PROOFS: ${{ inputs.proofs }}
-        run: python .github/scripts/evidence_plan.py matrix --proofs "$PROOFS" >> "$GITHUB_OUTPUT"
-
-  # What users get: the wheel and the addon of the release profile. ubuntu-24.04 has the C library of the fault images.
   build:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [{name: now, ref: 0faa8a1b111a524abf35456874c62efd5846f16e}, {name: before, ref: fd104e075b}]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -63,213 +44,64 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.commit }}
+          ref: ${{ matrix.side.ref }}
+          fetch-depth: 0
           persist-credentials: false
-
-      - name: Install the Rust toolchain
-        run: |
-          df -h /
-          rustup toolchain install
-          rustc --version
-
+      - run: rustup toolchain install
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: ${{ inputs.uv_version }}
-          enable-cache: true
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - run: uv build clients/python --wheel --python 3.13 --out-dir dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          node-version: ${{ inputs.typescript_node_version }}
-          package-manager-cache: false
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: ${{ inputs.typescript_bun_version }}
-
-      - name: Build the release wheel
-        run: uv build clients/python --wheel --python 3.13 --out-dir dist
-
-      - name: Build the release addon
-        run: |
-          (cd clients/typescript && bun install --frozen-lockfile)
-          cd clients/typescript/bridge
-          bun x napi build --platform --esm --release --output-dir "$GITHUB_WORKSPACE/dist"
-
-      - name: Upload the release builds
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: evidence-builds
-          path: |
-            dist/perennial_engine-*.whl
-            dist/perennial.linux-x64-gnu.node
+          name: wheel-${{ matrix.side.name }}
+          path: dist/perennial_engine-*.whl
           if-no-files-found: error
-          retention-days: 14
-
-  proofs:
-    name: proofs (${{ matrix.group }})
-    needs: [plan, build]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    permissions:
-      contents: read
+  repeat:
+    name: repeat (${{ matrix.side.name }}, ${{ matrix.number }})
+    needs: build
     strategy:
       fail-fast: false
-      # The account runs 20 jobs at once. This leaves room for the other runs of a release.
-      max-parallel: 12
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    env:
-      # Debug information as line tables only: the compile of the core with its tests then needs less memory
-      # (.github/scripts/add-swap.sh).
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      max-parallel: 8
+      matrix:
+        side: [{name: now, ref: 0faa8a1b111a524abf35456874c62efd5846f16e}, {name: before, ref: fd104e075b}]
+        number: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.commit }}
+          ref: ${{ matrix.side.ref }}
+          fetch-depth: 0
           persist-credentials: false
-
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: ${{ inputs.uv_version }}
-          enable-cache: true
-
-      - name: Download the release builds
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: evidence-builds
+          name: wheel-${{ matrix.side.name }}
           path: dist
-
-      # `faults/run` and the Python tests import the client from the source tree with the native module of the wheel.
-      - name: Install the dependencies and the release wheel
-        run: |
-          df -h /
-          uv sync --dev --no-install-project
-          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
-          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
-
-      - name: Write the manifest of the group
-        env:
-          GROUP: ${{ matrix.group }}
-          PROOFS: ${{ inputs.proofs }}
-        run: uv run --no-sync python .github/scripts/evidence_plan.py group --proofs "$PROOFS" --name "$GROUP" --out "$RUNNER_TEMP/group"
-
-      - name: Give the release wheel to the fault images
-        if: ${{ matrix.kind == 'row' }}
-        run: |
-          mkdir -p faults/tier1/dist
-          cp dist/perennial_engine-*.whl faults/tier1/dist/
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        if: ${{ matrix.kind == 'typescript' }}
-        with:
-          bun-version: ${{ inputs.typescript_bun_version }}
-
-      - name: Install the TypeScript workspace from bun.lock
-        if: ${{ matrix.kind == 'typescript' }}
-        working-directory: clients/typescript
-        run: bun install --frozen-lockfile
-
-      - name: Compile the Rust tests of the group
-        if: ${{ matrix.kind == 'rust' }}
-        run: |
-          .github/scripts/add-swap.sh
-          rustup toolchain install
-          bash "$RUNNER_TEMP/group/compile.sh"
-
-      # PostgreSQL 18, and PgBouncer in transaction mode before it. `faults/run` refuses a server with a database that is
-      # not its own, so the empty one of the fixture goes.
-      - name: Start PostgreSQL and PgBouncer
-        if: ${{ matrix.kind != 'row' }}
+      - name: Install and start the servers as the evidence run does
         env:
           COMPOSE_FILE: clients/python/tests/fixtures/pgbouncer/compose.yaml
         run: |
+          uv sync --dev --no-install-project
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
           docker compose up -d --wait postgres pgbouncer-transaction
-          container="$(docker compose ps -q postgres)"
-          .github/scripts/prepare-test-server.sh "$container"
-          docker exec "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE perennial WITH (FORCE)'
-
-      - name: Run the proofs
+          .github/scripts/prepare-test-server.sh "$(docker compose ps -q postgres)"
+      - name: Run the scenario with its whole output
+        working-directory: clients/python
         env:
-          KIND: ${{ matrix.kind }}
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:15432/postgres
         run: |
-          if [ "$KIND" != row ]; then
-            export PERENNIAL_TEST_DATABASE_URL=postgresql://postgres:testpassword@127.0.0.1:15432/postgres
-            export PERENNIAL_TEST_DATABASE_URL_TRANSACTION=postgresql://postgres:testpassword@127.0.0.1:16432/postgres
-            export PERENNIAL_NATIVE_ADDON_PATH="$GITHUB_WORKSPACE/dist/perennial.linux-x64-gnu.node"
-          fi
-          uv run --no-sync python faults/run --manifest "$RUNNER_TEMP/group/manifest.toml" --all --profile default-bounds \
-            --ts-runtime bun --out-dir "$RUNNER_TEMP/report" --i-understand-this-drops-databases
-
-      - name: Ask for a passed result of each proof
-        if: always()
-        run: uv run --no-sync python .github/scripts/evidence_plan.py judge --manifest "$RUNNER_TEMP/group/manifest.toml" --report "$RUNNER_TEMP/report/report.json"
-
-      - name: Show the report and the disk
-        if: always()
-        run: |
-          df -h /
-          [ ! -f "$RUNNER_TEMP/report/report.md" ] || cat "$RUNNER_TEMP/report/report.md" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload the report
-        if: always()
+          mkdir -p "$RUNNER_TEMP/out"
+          (while sleep 1; do echo "$(date -u +%T.%N) $(cat /proc/loadavg) $(grep -h some /proc/pressure/cpu /proc/pressure/io | tr '\n' ' ')"; done) > "$RUNNER_TEMP/out/load.txt" &
+          uv run --no-sync python -m pytest tests/e2e/scenarios/test_flt_10_fleet_churn.py -v --tb=long --basetemp "$RUNNER_TEMP/out/tmp" 2>&1 | tee "$RUNNER_TEMP/out/pytest.txt"
+      - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: evidence-report-${{ matrix.group }}
-          path: ${{ runner.temp }}/report
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload the logs of the fault rows
-        if: ${{ always() && matrix.kind == 'row' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: evidence-logs-${{ matrix.group }}
-          path: |
-            faults/tier1/out/**
-            faults/tier2/out/**
-          if-no-files-found: warn
-          retention-days: 14
-
-  # Joins the reports and writes the page. It refuses a claim with no passed result, so a lost report is red here. A trial
-  # proves only a part of the claims: it joins its reports and writes no page.
-  page:
-    needs: [plan, proofs]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.commit }}
-          persist-credentials: false
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
-
-      - name: Download the reports
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: evidence-report-*
-          path: ${{ runner.temp }}/reports
-
-      - name: Join the reports
-        run: |
-          mkdir "$RUNNER_TEMP/page"
-          mapfile -t reports < <(find "$RUNNER_TEMP/reports" -name report.json | sort)
-          python faults/evidence_page collect "${reports[@]}" --results "$RUNNER_TEMP/page/results.json"
-
-      - name: Write the page
-        if: ${{ inputs.proofs == 'all' }}
-        run: python faults/evidence_page write --results "$RUNNER_TEMP/page/results.json" --out "$RUNNER_TEMP/page/guarantees.md"
-
-      - name: Upload the results and the page
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: evidence-page
-          path: ${{ runner.temp }}/page
-          if-no-files-found: error
-          retention-days: 30
+          name: churn-${{ matrix.side.name }}-${{ matrix.number }}
+          path: ${{ runner.temp }}/out
