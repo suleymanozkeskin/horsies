@@ -278,6 +278,8 @@ async fn drive_claim_three(app: &Client, mode: Mode, cooperative: bool, url: &st
     ledger::open_gate(url, &program::gate_name("assess", "C3"))
         .await
         .expect("open assess C3 gate");
+    // The effect of the body and the end of its step are two writes: a cancel between them leaves the effect of a cancelled step.
+    wait_step(app, &run, StepKind::Task, true, "C3: the assess step ended").await;
     wait_step(
         app,
         &run,

@@ -247,6 +247,8 @@ export async function driveClaimThree(
   const run = await startClaim(app, prog, url, "C3", SHORT_SLEEP_SECONDS);
 
   await ledger.openGate(url, gateName("assess", "C3"));
+  // The effect of the body and the end of its step are two writes: a cancel between them leaves the effect of a cancelled step.
+  await waitStep(app, run, "TASK", true, "C3: the assess step ended");
   await waitStep(app, run, "WAIT_FOR_FIRST", false, "C3: the Evidence wait open");
   await pauseRun(app, run, "C3");
 
