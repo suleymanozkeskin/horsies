@@ -74,7 +74,7 @@ use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_model::core::defaults::{
     LOCK_NS_CALL, MAX_CLIENT_CLOCK_SKEW_SECS, STORED_VALUE_MAXIMUM,
 };
-use perennial_core_model::wire::scalars::every_client_reads;
+use perennial_core_model::wire::scalars::latest_readable_time;
 
 /// The largest whole number up to which the server multiplies an interval exactly: it
 /// takes the factor as a double. A longer time goes to the transaction.
@@ -179,9 +179,9 @@ impl WriteMode {
 }
 
 /// Parameters: the items `$1` to `$19`, the targets (a task with a queue) `$20` to `$24`,
-/// and the facts of the call `$25` to `$33`. The call locks come first, and the age of the ids
+/// and the facts of the call `$25` to `$34`. The call locks come first, and the age of the ids
 /// is read after them, as in [`one_item`]. An expected fact of a target that is NULL is not
-/// compared.
+/// compared. A due time or a deadline after `$34` is refused.
 ///
 /// `$25` and `$32` say the [`WriteMode`]. An item whose target is not found is no row of
 /// `item`, and when each item is on its own, neither is one that a rule refuses: so nothing
@@ -241,6 +241,7 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
          ) d \
          WHERE NOT $32::boolean \
             OR ((d.deadline <= d.due_at) IS NOT TRUE \
+                AND greatest(d.due_at, d.deadline) <= $34::timestamptz \
                 AND ", within_value_limit!("octet_length(u.input)", "c"), ") \
      ), id_range AS MATERIALIZED ( \
          SELECT DISTINCT p.range_id \
@@ -258,7 +259,9 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
                 OR (held.at - $26::timestamptz <= $28::bigint::float8 * interval '1 microsecond' \
                     AND $27::timestamptz - c.called_at <= $28::bigint::float8 * interval '1 microsecond')) \
            AND ($32::boolean OR (SELECT count(*) FROM target) = pg_catalog.cardinality($20::text[])) \
-           AND NOT EXISTS (SELECT 1 FROM item i WHERE i.deadline <= i.due_at) \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM item i \
+               WHERE i.deadline <= i.due_at OR greatest(i.due_at, i.deadline) > $34::timestamptz) \
            AND NOT EXISTS (SELECT 1 FROM id_range g WHERE g.range_id IS NULL) \
      ), admitted AS MATERIALIZED ( \
          SELECT perennial.perennial_id_range_admit(ARRAY(SELECT g.range_id FROM id_range g)) AS not_open \
@@ -370,6 +373,7 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
         ParameterType::Int4,             // $31 the class id of the call lock
         ParameterType::Bool,             // $32 whether each item is on its own
         ParameterType::Bool, // $33 whether the commit owes the notices of the routes in the outbox
+        ParameterType::Timestamptz, // $34 the latest time that every client reads
     ],
 );
 
@@ -408,14 +412,6 @@ struct DistinctTargets<T> {
     of_item: Vec<i64>,
 }
 
-/// The longest delay, and the longest time from the call to a deadline, that
-/// this statement takes: 100 years. Engine tuning: the
-/// statement adds the delay to the clock of the database and does not compare
-/// the time with the latest one that every client reads
-/// (`operations::wire::scalars::every_client_reads`, the year 2255). A longer
-/// delay goes to the send transaction, which compares it.
-const DELAY_WITHOUT_A_CHECK: Duration = Duration::from_secs(100 * 365 * 86_400);
-
 /// `length` in whole microseconds, or [`NotAsked::OutOfRange`]. Pure.
 fn exact_micros(length: Duration) -> Result<i64, NotAsked> {
     i64::try_from(length.as_micros())
@@ -424,7 +420,8 @@ fn exact_micros(length: Duration) -> Result<i64, NotAsked> {
         .ok_or(NotAsked::OutOfRange)
 }
 
-/// The times of `item`. Pure.
+/// The times of `item`. They can be later than the latest time that every client reads: the
+/// server compares them, because only it knows the time of the call. Pure.
 ///
 /// Errors: [`NotAsked::OutOfRange`].
 fn times_of(item: &PreparedTaskSend) -> Result<ItemTimes, NotAsked> {
@@ -438,27 +435,20 @@ fn times_of(item: &PreparedTaskSend) -> Result<ItemTimes, NotAsked> {
         }
     };
     if let Some(delay) = after_call {
-        if delay > DELAY_WITHOUT_A_CHECK {
-            return Err(NotAsked::OutOfRange);
-        }
         times.due_after = Some(exact_micros(delay)?);
     }
     match (item.deadline, item.due, after_call) {
         (None, _, _) => {}
         (Some(TaskSendDeadline::At { instant, .. }), _, _) => times.deadline_at = Some(instant),
         (Some(TaskSendDeadline::AfterDue { duration, .. }), _, Some(delay)) => {
-            let length = delay
-                .checked_add(duration)
-                .filter(|length| *length <= DELAY_WITHOUT_A_CHECK)
-                .ok_or(NotAsked::OutOfRange)?;
+            let length = delay.checked_add(duration).ok_or(NotAsked::OutOfRange)?;
             times.deadline_after = Some(exact_micros(length)?);
         }
         (Some(TaskSendDeadline::AfterDue { duration, .. }), TaskSendDue::At(due), None) => {
             let instant = ChronoDuration::from_std(duration)
                 .ok()
                 .and_then(|length| due.checked_add_signed(length));
-            let readable = instant.filter(|instant| every_client_reads(*instant));
-            times.deadline_at = Some(readable.ok_or(NotAsked::OutOfRange)?);
+            times.deadline_at = Some(instant.ok_or(NotAsked::OutOfRange)?);
         }
         (
             Some(TaskSendDeadline::AfterDue { .. }),
@@ -910,6 +900,7 @@ struct ListValues<'a> {
     newest_id: Option<DateTime<Utc>>,
     /// Whether the commit owes the notices of the routes in the outbox.
     owes: bool,
+    latest_time: DateTime<Utc>,
 }
 
 impl ListValues<'_> {
@@ -950,6 +941,7 @@ impl ListValues<'_> {
             .value(&LOCK_NS_CALL)
             .value(&self.mode.each_on_its_own)
             .value(&self.owes)
+            .value(&self.latest_time)
             .finish()
     }
 }
@@ -976,6 +968,7 @@ async fn send_list(
         oldest_id,
         newest_id,
         owes: true,
+        latest_time: latest_readable_time(),
     };
     let bound = values.bind();
     let mut connection = connection.checked_out(&SEND_ITEMS, deadline).await?;

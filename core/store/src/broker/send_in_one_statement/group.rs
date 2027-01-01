@@ -5,9 +5,10 @@
 //! of its sends is a call of its own, with an answer of its own:
 //!
 //! - It leaves out a send that it cannot write and writes the others
-//!   ([`WriteMode::EachOnItsOwn`]): a send whose deadline has passed, one with a value over the
-//!   limit, and one whose registry rows differ from what it remembers. The statement for one
-//!   item has the same rules, so such a send has its answer, as it gets it alone.
+//!   ([`WriteMode::EachOnItsOwn`]): a send whose deadline has passed, one with a time that not
+//!   every client reads, one with a value over the limit, and one whose registry rows differ
+//!   from what it remembers. The statement for one item has the same rules, so such a send has
+//!   its answer, as it gets it alone.
 //! - The statement takes the call lock of every id. A repeat of one send asks for the lock of
 //!   that send, so it knows that the group still runs ([`crate::broker::repeat::first_copy`]).
 //! - A target is a task and a queue with the facts that a send compares: two sends of one task
@@ -50,6 +51,7 @@ use perennial_core_db::db::{
 };
 use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_model::core::defaults::PAYLOAD_LIMIT;
+use perennial_core_model::wire::scalars::latest_readable_time;
 
 /// The most sends of one group. The statement holds the call lock of each one up to its
 /// commit, and a server has 64 entries in its shared lock table for each connection that it
@@ -208,6 +210,7 @@ fn values_of(members: &[GroupMember]) -> ListValues<'_> {
         oldest_id: members.iter().map(|member| member.id_time).min(),
         newest_id: members.iter().map(|member| member.id_time).max(),
         owes: false,
+        latest_time: latest_readable_time(),
     }
 }
 

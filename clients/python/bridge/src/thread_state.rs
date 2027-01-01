@@ -78,11 +78,10 @@ pub(crate) fn attach_once<T>(work: impl for<'py> FnOnce(Python<'py>) -> T) -> Op
 ///
 /// `None`: the interpreter ends, and `work` did not run.
 pub(crate) fn attach<T>(work: impl for<'py> FnOnce(Python<'py>) -> T) -> Option<T> {
-    // SAFETY: the call reads a value of this thread. It needs no attached thread
-    // and no interpreter.
-    let has_state = !unsafe { ffi::PyGILState_GetThisThreadState() }.is_null();
+    let is_new_to_python = !keeps_its_state()
+        && RunningInterpreter::now().is_some_and(|python| !python.has_a_state_of_this_thread());
     attach_once(|py| {
-        if !has_state {
+        if is_new_to_python {
             // A thread that ends has no thread-local any more, and keeps nothing.
             let _thread_ends = KEPT.try_with(|kept| {
                 let _state = kept.get_or_init(|| KeptState::of_this_thread(py));
@@ -90,6 +89,29 @@ pub(crate) fn attach<T>(work: impl for<'py> FnOnce(Python<'py>) -> T) -> Option<
         }
         work(py)
     })
+}
+
+/// The interpreter ran at the call of [`Self::now`]. Only through this value a thread
+/// asks for its state: at its end Python takes back the key of the thread states, and
+/// the threads of the core live on.
+struct RunningInterpreter(());
+
+impl RunningInterpreter {
+    /// `None`: the interpreter did not start, or it ends.
+    fn now() -> Option<Self> {
+        // SAFETY: Python answers this at any time.
+        match unsafe { ffi::Py_IsInitialized() } {
+            0 => None,
+            _ => Some(Self(())),
+        }
+    }
+
+    /// Whether Python has a state for this thread.
+    fn has_a_state_of_this_thread(&self) -> bool {
+        // SAFETY: the interpreter runs, so the key of the thread states is there. The
+        // call reads a value of this thread, and it needs no attached thread.
+        !unsafe { ffi::PyGILState_GetThisThreadState() }.is_null()
+    }
 }
 
 /// Whether this thread is one of the core that keeps its state.
@@ -158,6 +180,28 @@ mod tests {
 
     fn on_a_thread_of_the_core<T: Send>(work: impl FnOnce() -> T + Send) -> T {
         std::thread::scope(|scope| scope.spawn(work).join().expect("the thread ends"))
+    }
+
+    #[test]
+    fn only_an_attach_that_keeps_its_state_leaves_one_on_a_thread_of_the_core() {
+        Python::initialize();
+        let has_a_state = || {
+            let python = RunningInterpreter::now().expect("the interpreter runs");
+            python.has_a_state_of_this_thread()
+        };
+        let seen = on_a_thread_of_the_core(|| {
+            let before = has_a_state();
+            let inside = attach_once(|_py| has_a_state());
+            let after_one_call = has_a_state();
+            let _ran = attach(|_py| ());
+            [
+                Some(before),
+                inside,
+                Some(after_one_call),
+                Some(has_a_state()),
+            ]
+        });
+        assert_eq!(seen, [false, true, false, true].map(Some));
     }
 
     #[test]
