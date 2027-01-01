@@ -185,16 +185,9 @@ async fn a_stop_steps_owes_one_stop_notice_for_the_running_step_that_it_stops() 
 }
 
 /// Makes the step that waits an attempt that was sent alone, so its end locks the name of its
-/// task. Then runs `stop` while another writer holds the entry of `running`, and checks that
-/// the stop waits for this entry before it holds the name: a registration that adds a cap
-/// locks the entries that run, and then the names.
-async fn the_stop_waits_for_the_entry_before_the_name<T>(
-    h: &GraphTestHarness,
-    running: &RunningTestAttempt,
-    stop: impl Future<Output = T>,
-) -> T {
-    let mut holder = h.db.connect().await;
-    let marked = holder
+/// task.
+async fn mark_the_waiting_step_as_sent_alone(client: &tokio_postgres::Client) {
+    let marked = client
         .execute(
             "UPDATE perennial.perennial_attempt_queue SET sent_alone = 1 WHERE state = 1",
             &[],
@@ -202,7 +195,7 @@ async fn the_stop_waits_for_the_entry_before_the_name<T>(
         .await
         .expect("mark the step that waits");
     assert_eq!(marked, 1);
-    let on_test = holder
+    let on_test = client
         .execute(
             "UPDATE perennial.perennial_task_names \
              SET placement = 2, incident_streak = 1, tests_open = 1, \
@@ -213,6 +206,53 @@ async fn the_stop_waits_for_the_entry_before_the_name<T>(
         .await
         .expect("put the task on test");
     assert_eq!(on_test, 1);
+}
+
+/// Runs `stop` while another writer holds the name of the task, so the stop has its entries and
+/// waits. The body of `running` makes a call meanwhile: the call holds its claim as its last
+/// statement, with the function that every call of an attempt uses, and it is not refused.
+async fn a_call_of_the_body_goes_on_beside<T>(
+    h: &GraphTestHarness,
+    running: &RunningTestAttempt,
+    stop: impl Future<Output = T>,
+) -> T {
+    let mut holder = h.db.connect().await;
+    mark_the_waiting_step_as_sent_alone(&holder).await;
+    let holder = holder.transaction().await.expect("a transaction");
+    let _held = holder
+        .execute(
+            "SELECT 1 FROM perennial.perennial_task_names WHERE name = $1 FOR NO KEY UPDATE",
+            &[&STEP],
+        )
+        .await
+        .expect("the name of the task");
+    let observer = h.db.connect().await;
+    let (stopped, ()) = tokio::join!(stop, async {
+        until_a_session_waits_for_a_lock(&observer).await;
+        let call = observer
+            .query_one(
+                "SELECT perennial.perennial_hold_claim_of_attempt( \
+                     q.task_run_id, q.worker_id, q.claim_generation, q.attempt, false)::text \
+                 FROM perennial.perennial_attempt_queue q WHERE q.task_run_id = $1",
+                &[&running.claimed.task_run_id],
+            )
+            .await;
+        holder.commit().await.expect("the release of the name");
+        let _claim_is_held = call.expect("the stop refuses no call of the body");
+    });
+    stopped
+}
+
+/// Runs `stop` while another writer holds the entry of `running`, and checks that the stop
+/// waits for this entry before it holds the name of the task of the step that waits: a
+/// registration that adds a cap locks the entries that run, and then the names.
+async fn the_stop_waits_for_the_entry_before_the_name<T>(
+    h: &GraphTestHarness,
+    running: &RunningTestAttempt,
+    stop: impl Future<Output = T>,
+) -> T {
+    let mut holder = h.db.connect().await;
+    mark_the_waiting_step_as_sent_alone(&holder).await;
     let holder = holder.transaction().await.expect("a transaction");
     let _held = holder
         .execute(
@@ -269,8 +309,8 @@ async fn an_ending_durable_run_locks_the_entries_of_its_steps_before_a_task_name
     h.teardown().await;
 }
 
-#[tokio::test]
-async fn an_ending_graph_locks_the_entries_of_its_steps_before_a_task_name() {
+/// The harness with a graph of two task steps in place of the one of a single step.
+async fn harness_of_two_nodes() -> GraphTestHarness {
     let mut h = harness().await;
     h.register_builder(GRAPH, 1, |_| {
         let step =
@@ -280,12 +320,50 @@ async fn an_ending_graph_locks_the_entries_of_its_steps_before_a_task_name() {
             end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)]),
         })
     });
+    h
+}
+
+#[tokio::test]
+async fn an_ending_graph_locks_the_entries_of_its_steps_before_a_task_name() {
+    let h = harness_of_two_nodes().await;
     let run = h.start_graph(GRAPH, 1, b"{}").await;
     let _built = h.pump_one_wake_up(None).await.expect("the build");
     let step = begin_the_step(&h).await;
     h.command_applies(run, CANCEL).await;
     let ending = h.pump_one_wake_up(None);
     let _drained = the_stop_waits_for_the_entry_before_the_name(&h, &step, Box::pin(ending))
+        .await
+        .expect("the ending");
+
+    let expected = vec![notice_of(&step, AttemptEndedBy::WorkflowRunEnding)];
+    assert_eq!(stop_notices(&h).await, expected);
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn an_ending_durable_run_lets_a_call_of_a_running_step_go_on() {
+    let h = harness().await;
+    let run = h.start_graph(DURABLE, 1, b"{}").await;
+    let _started = h.durable_turn_of(DURABLE, awaits_its_two_steps).await;
+    let step = begin_the_step(&h).await;
+    h.command_applies(run, CANCEL).await;
+    let ending = h.durable_turn_of(DURABLE, awaits_its_two_steps);
+    let _drained = a_call_of_the_body_goes_on_beside(&h, &step, Box::pin(ending)).await;
+
+    let expected = vec![notice_of(&step, AttemptEndedBy::WorkflowRunEnding)];
+    assert_eq!(stop_notices(&h).await, expected);
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn an_ending_graph_lets_a_call_of_a_running_step_go_on() {
+    let h = harness_of_two_nodes().await;
+    let run = h.start_graph(GRAPH, 1, b"{}").await;
+    let _built = h.pump_one_wake_up(None).await.expect("the build");
+    let step = begin_the_step(&h).await;
+    h.command_applies(run, CANCEL).await;
+    let ending = h.pump_one_wake_up(None);
+    let _drained = a_call_of_the_body_goes_on_beside(&h, &step, Box::pin(ending))
         .await
         .expect("the ending");
 
