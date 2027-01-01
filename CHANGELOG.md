@@ -1157,6 +1157,15 @@ marked **Breaking** below.
 - **Rust and TypeScript: a child process with arguments that it cannot use ends with exit code 73
   (`BAD_ARGUMENTS`), as in Python.** It ended with 2, in TypeScript also with 64. These are no
   codes of a child process, so the exit code in the log of the worker did not show the cause.
+- **Python and TypeScript: a child process that cannot run its child host ends with a code of a
+  child process, and the worker gets the cause of a failed boot.**
+  - Python: a host thread that the system refuses is a failed boot (75) with its cause. A child of
+    `perennial worker` ended with 1, and no child sent the cause.
+  - Python: a panic of the host is a defect of Perennial: 86 before any body of a run began, 80
+    after one. It was 75. In TypeScript such a child gave no code of its own.
+  - Python: a child of the preload process that fails before its program runs is a failed boot (75).
+    It ended with 1.
+  - TypeScript: a defect after the host started ended the child with 1. It is 86 or 80 now.
 - **TypeScript: a broken fact of the core is a `PerennialDefect` with its subject.** A time that is
   no safe integer gave the `RangeError` of `BigInt`. A `RUN_ALREADY_ENDED` reason with no `end` or
   `endedAt` threw only when a program read that member; now its decode throws.

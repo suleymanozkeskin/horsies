@@ -18,9 +18,9 @@ use std::sync::{Mutex, PoisonError};
 
 use perennial_core::frame_protocol::{
     decode_parent_frame, encode_child_frame, encode_preload_frame, BootDetail, BootErrorName,
-    BootFailedFrame, ChildFrame, ChildLogLevel, ChildProgram, EncodedFrame, FrameReader,
-    ParentFrame, PreloadFrame, PreloadReason, ProcessId, ReportedBootCause, ShortageErrno,
-    BAD_ARGUMENTS_EXIT_CODE, BAD_PARENT_FRAME_EXIT_CODE, BOOT_FAILED_EXIT_CODE,
+    BootFailedFrame, ChildFrame, ChildLogLevel, ChildProgram, DefectExit, EncodedFrame,
+    FrameReader, ParentFrame, PreloadFrame, PreloadReason, ProcessId, ReportedBootCause,
+    ShortageErrno, BAD_ARGUMENTS_EXIT_CODE, BAD_PARENT_FRAME_EXIT_CODE, BOOT_FAILED_EXIT_CODE,
     CHILD_HOOK_FAILED_EXIT_CODE, CORE_STOPPED_EXIT_CODE, MAX_BODY_BYTES, MAX_META_BYTES,
     PARENT_GONE_EXIT_CODE, PROTOCOL_MISMATCH_EXIT_CODE, PROTOCOL_VERSION,
     REPARENT_FAILED_EXIT_CODE, RUN_LEASE_ENDED_EXIT_CODE, SPAWN_REQUEST_BYTE,
@@ -67,6 +67,13 @@ fn protocol_numbers() -> ProtocolNumbers {
         run_lease_ended_exit_code: RUN_LEASE_ENDED_EXIT_CODE,
         child_hook_failed_exit_code: CHILD_HOOK_FAILED_EXIT_CODE,
     }
+}
+
+/// The exit code of this child when it ends now at a defect beside its core host: whether a body of a run began in
+/// it decides the code. Pure read.
+#[pyfunction]
+fn host_defect_exit_code() -> i32 {
+    DefectExit::CoreStopped.exit_code_here()
 }
 
 /// Incremental frame reader for the preload parent's initial handshake.
@@ -290,6 +297,7 @@ pub fn add_frames(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<ProtocolNumbers>()?;
     module.add_class::<PreloadFrameReader>()?;
     module.add_function(wrap_pyfunction!(protocol_numbers, module)?)?;
+    module.add_function(wrap_pyfunction!(host_defect_exit_code, module)?)?;
     module.add_function(wrap_pyfunction!(encode_preload_ready, module)?)?;
     module.add_function(wrap_pyfunction!(encode_preload_refused, module)?)?;
     module.add_function(wrap_pyfunction!(encode_child_forked, module)?)?;
