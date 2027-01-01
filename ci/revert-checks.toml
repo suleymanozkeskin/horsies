@@ -4427,3 +4427,12 @@ replace = "            && segments[segments.len() - 1 - wanted.len()..segments.l
 command = 'cargo test -p perennial-derive --lib -- workflow::tests::a_wildcard_entry_matches_only_at_the_start_of_a_path --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "the-for-of-an-impl-stands-outside-its-angle-brackets"
+file = "clients/rust/macros/src/workflow.rs"
+find = "        } else if depth == 0 && ident_text(head.get(at)).is_some_and(|text| text == \"for\") {"
+replace = "        } else if ident_text(head.get(at)).is_some_and(|text| text == \"for\") {"
+command = 'cargo test -p perennial-derive --lib -- workflow::tests::a_higher_ranked_bound_in_impl_generics_does_not_shadow_the_impl_for --exact'
+expect = "fail"
+timeout_minutes = 45
