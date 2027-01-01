@@ -136,7 +136,7 @@ async def drain_feed(app: AsyncPerennial, position: FeedPosition | None) -> Feed
 
 - `app.queues.state('name')` gives `QueueState(state, waiting, claimed)`. `app.queues.pause('name', reason=)` stops new claims; running attempts go on. `resume` reverses it.
   A run that waits in a paused queue can pass its deadline (`DEADLINE_PASSED_WHILE_QUEUE_PAUSED`).
-- A task that crashes shared child processes is found by its name. After a crash, the next attempt of each suspected task runs alone; a task that crashes there runs alone until 100 attempts in a row end without a crash. So does a task that crashes a new child process alone, blocks the event loop of its child process, or does not stop.
+- A task that crashes shared child processes is found by its name. After a crash, the next attempt of each suspected task runs alone; a task that crashes there runs alone until 100 attempts in a row end without a crash. So does a task that crashes a new child process alone, passes its memory limit there, blocks the event loop of its child process, or does not stop.
   `app.tasks.state('name')` gives `Found` of `SharesProcess()`, `OnTest(runs_left, since)` or `RunsAlone(cause, since, runs_without_crash)`.
   After a repair call `app.tasks.share_again('name', reason=)`. `app.tasks.run_alone('name', reason=)` lets each new attempt run alone until then.
   The live check names such a task as `TASK_RUNS_ALONE`. A worker without `IsolatedProcesses` runs one such attempt at a time.

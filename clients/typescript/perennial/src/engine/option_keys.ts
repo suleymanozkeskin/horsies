@@ -225,6 +225,6 @@ export function requireKnownOptions(call: string, options: object | undefined, k
   const unknown = unknownOption(options, known);
 
   if (unknown !== undefined) {
-    throw new PerennialDefect(call, unknown.message);
+    throw new PerennialDefect(call, `${unknown.code}: ${unknown.message}`);
   }
 }

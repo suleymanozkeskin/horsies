@@ -179,7 +179,7 @@ async function drainFeed(app: Perennial, saved: FeedPosition | undefined): Promi
 
 - `app.queues.state("name")` gives `FOUND` with `{ state, waiting, claimed }`. `app.queues.pause("name", { reason })` stops new claims; running attempts go on. `resume` reverses it.
   A run that waits in a paused queue can pass its deadline (`DEADLINE_PASSED_WHILE_QUEUE_PAUSED`).
-- A task that crashes shared child processes is found by its name. After a crash, the next attempt of each suspected task runs alone; a task that crashes there, blocks its event loop or does not stop runs alone until 100 attempts in a row end without a crash.
+- A task that crashes shared child processes is found by its name. After a crash, the next attempt of each suspected task runs alone; a task that crashes or passes its memory limit there, blocks its event loop or does not stop runs alone until 100 attempts in a row end without a crash.
   `app.tasks.state("name")` gives `FOUND` with `SHARES_PROCESS`, `ON_TEST` (`runsLeft`, `since`) or `RUNS_ALONE` (`cause`, `since`, `runsWithoutCrash`).
   After a repair call `app.tasks.shareAgain("name", { reason })`. `app.tasks.runAlone("name", { reason })` lets each new attempt run alone until then.
   The live check names such a task as `TASK_RUNS_ALONE`. A worker without isolated processes runs one such attempt at a time.

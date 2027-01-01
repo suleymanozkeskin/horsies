@@ -109,20 +109,11 @@ async fn run(
     dispatch_caller(on, send, caller, &FaultSeam::Production).await
 }
 
-/// A client of a database whose route of the plain task has its priority: the first send of the
-/// task made it. The function finds no priority for that send and writes nothing.
-///
-/// The client sends no notice that a commit owes, so a test can count them.
+/// A client that sends no notice that a commit owes, so a test can count them.
 async fn client_of(fixture: &TaskSendFixture) -> Connected {
     let on = connected(fixture).await;
     let pools = on.open_pools().expect("the pools of the client");
     pools.hold_the_pump_for_test();
-    let mut caller = Named::begin(fixture.pool.url(), Level::ReadCommitted).await;
-    let first = item(fixture, "plain_task", b"0");
-    let (_id, send) = send_of(&first, HeldCallOrigin::Caller);
-    let _sent = run(&on, send, &mut caller).await.expect("the first send");
-    assert_eq!(caller.names[..2], [ONE_CALL, FIRST_OF_THE_STATEMENTS]);
-    caller.inner.commit().await;
     on
 }
 

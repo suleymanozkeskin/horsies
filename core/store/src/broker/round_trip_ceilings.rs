@@ -84,6 +84,19 @@ pub(crate) const TASK_DEFAULTS_READ: &str = "wire_task_send_defaults";
 pub const SEND_OF_A_WARM_CLIENT: [(&str, RoundTrips); 2] =
     [(SEND_ONE_ITEM_STATEMENT, 1), (RING_DOORBELL_STATEMENT, 1)];
 
+/// The statements of the first send of one item by a new client process, each with its count:
+/// the read of the options of the task, and then those of each later send
+/// ([`SEND_OF_A_WARM_CLIENT`]).
+///
+/// That read also says what kind of retention class the task has, so the pool knows whether the
+/// class has id ranges. And the registration gave the route of the task the priority of its
+/// queue. Without either of them the transaction would write this send: 13 statements in all.
+pub const FIRST_SEND_OF_A_CLIENT: [(&str, RoundTrips); 3] = [
+    (TASK_DEFAULTS_READ, 1),
+    (SEND_ONE_ITEM_STATEMENT, 1),
+    (RING_DOORBELL_STATEMENT, 1),
+];
+
 /// The statement that sends one item by the function of the schema, by its name
 /// (`send_in_one_statement::by_function`).
 pub const SEND_ONE_ITEM_BY_FUNCTION_STATEMENT: &str = "enqueue_send_one_item_by_function";
@@ -144,7 +157,8 @@ pub const SEND_WHOSE_KEY_EXISTS: [(&str, RoundTrips); 14] = [
 
 /// The statements of the first send of one item to a route with a priority that no send to
 /// that route had, by a client with remembered options, each with its count; 14 in all. That
-/// happens once in the life of a database for a route and a priority.
+/// happens once in the life of a database for a route and a priority. It does not happen for the
+/// priority of the queue of a task: the registration gives that one to the route of the task.
 ///
 /// The two statements of the send go once: the send reads the row of the route and the
 /// priority, finds none and writes nothing. The read of the defaults of the task shows that
@@ -351,15 +365,24 @@ pub const START_OF_A_WARM_CLIENT: [(&str, RoundTrips); 2] = [
     (RING_DOORBELL_OF_A_START_STATEMENT, 1),
 ];
 
+/// The statements of the first start of one run by a new client process, each with its count:
+/// the read of the retention class of the version, and then those of each later start
+/// ([`START_OF_A_WARM_CLIENT`]). That read also says what kind of class it is. Without it the
+/// transaction would write this start: 12 statements in all.
+pub const FIRST_START_OF_A_CLIENT: [(&str, RoundTrips); 3] = [
+    (CLASS_OF_VERSION_READ, 1),
+    (START_ONE_RUN_STATEMENT, 1),
+    (RING_DOORBELL_OF_A_START_STATEMENT, 1),
+];
+
 /// The statements of the first start of a client after a deploy changed the retention
 /// class of the version that its pool remembers, each with its count. The statement of
 /// the start goes twice: the first one compares the remembered class and writes nothing,
 /// and the second one writes the start that the call builds again. The statement that rings
 /// the doorbell goes with each of them. The read of the class
 /// goes twice: the first one shows that the registry gives another class, and the second
-/// one is the read of the new build. These counts hold only when the pool has read the new
-/// class before: else the statement is not asked for the start of the new build, and the
-/// transaction writes it. The starts after it are [`START_OF_A_WARM_CLIENT`] again.
+/// one is the read of the new build, which also says what kind of class it is. The starts
+/// after it are [`START_OF_A_WARM_CLIENT`] again.
 pub const START_AFTER_A_DEPLOY: [(&str, RoundTrips); 3] = [
     (START_ONE_RUN_STATEMENT, 2),
     (RING_DOORBELL_OF_A_START_STATEMENT, 2),

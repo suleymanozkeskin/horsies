@@ -13,12 +13,13 @@
 //!   filters do not apply to them. The effective level of each `perennial.*`
 //!   logger still decides which records are written.
 
-use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use chrono::{DateTime, Datelike as _, Timelike as _, Utc};
+use chrono::{DateTime, Utc};
 use perennial_core::client::LogFormat;
-use perennial_core::telemetry::logs::{Correlated, Correlation, FieldForm};
+use perennial_core::telemetry::logs::{
+    render_json, Correlation, FieldForm, LineRecord, CORRELATION_FIELDS,
+};
 
 use super::{CoreLogRecord, RecordLevel, MAX_RECORD_FIELDS};
 
@@ -67,70 +68,18 @@ pub fn record_output() -> RecordOutput {
     }
 }
 
-fn is_correlation_field(name: &str) -> bool {
-    matches!(
-        name,
-        "workflow_run_id"
-            | "step_seq"
-            | "wake_up_generation"
-            | "task_run_id"
-            | "attempt"
-            | "worker_id"
-            | "trace_id"
-            | "span_id"
-    )
-}
-
-fn push_json_string(out: &mut String, text: &str) {
-    out.push('"');
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\x08' => out.push_str("\\b"),
-            '\x0c' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
-fn push_correlated_i64(out: &mut String, field: &Correlated<i64>) {
-    match field {
-        Correlated::Absent => out.push_str("null"),
-        Correlated::Present(value) => {
-            let _ = write!(out, "{value}");
-        }
-        Correlated::Unreadable(text) => push_json_string(out, text),
-    }
-}
-
-fn push_correlated_str(out: &mut String, field: &Correlated<String>) {
-    match field {
-        Correlated::Absent => out.push_str("null"),
-        Correlated::Present(value) => push_json_string(out, value),
-        Correlated::Unreadable(text) => push_json_string(out, text),
-    }
-}
-
 /// The JSON line of `record`, written by the process `process`, with no
 /// newline: the line of the core ([`render_json`]), with the name of the
 /// Python logger of the record as `logger`. An id field holds the text form
-/// of the API of its id. It writes the line itself, with no core
-/// `LogRecord` to build; the tests compare its bytes with those of
-/// `render_json`. Pure.
+/// of the API of its id. Only the fields that the line reads
+/// ([`CORRELATION_FIELDS`]) get a form, and the logger name and the message
+/// are borrowed, with no copy. Pure.
 pub fn json_line(record: &CoreLogRecord, process: u32) -> String {
     let mut forms: [Option<(&'static str, FieldForm)>; MAX_RECORD_FIELDS] =
         [const { None }; MAX_RECORD_FIELDS];
     let mut form_count = 0usize;
     for field in &record.fields {
-        if is_correlation_field(field.name) && form_count < MAX_RECORD_FIELDS {
+        if CORRELATION_FIELDS.contains(&field.name) && form_count < MAX_RECORD_FIELDS {
             forms[form_count] = Some((field.name, field.value.form()));
             form_count += 1;
         }
@@ -140,69 +89,16 @@ pub fn json_line(record: &CoreLogRecord, process: u32) -> String {
             .iter()
             .filter_map(|slot| slot.as_ref().map(|(name, form)| (*name, form))),
     );
-    let mut line = String::with_capacity(512);
-    line.push_str("{\"ts\":\"");
-    let at = DateTime::<Utc>::from(record.created);
-    let _ = write!(
-        line,
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:06}+00:00",
-        at.year(),
-        at.month(),
-        at.day(),
-        at.hour(),
-        at.minute(),
-        at.second(),
-        at.timestamp_subsec_micros(),
-    );
-    line.push_str("\",\"level\":");
-    push_json_string(&mut line, record.level.line_level().text());
-    line.push_str(",\"logger\":");
-    push_json_string(&mut line, record.logger.python_name());
-    line.push_str(",\"message\":");
-    push_json_string(&mut line, &record.message);
-    line.push_str(",\"process\":");
-    let _ = write!(line, "{process}");
-    line.push_str(",\"workflow_run_id\":");
-    match &correlation.workflow_run_id {
-        Correlated::Absent => line.push_str("null"),
-        Correlated::Present(id) => match id.to_text() {
-            Ok(text) => push_json_string(&mut line, &text),
-            Err(_) => push_json_string(&mut line, &id.0.to_string()),
+    render_json(
+        LineRecord {
+            at: DateTime::<Utc>::from(record.created),
+            level: record.level.line_level(),
+            logger: record.logger.python_name(),
+            message: &record.message,
+            correlation: &correlation,
         },
-        Correlated::Unreadable(text) => push_json_string(&mut line, text),
-    }
-    line.push_str(",\"step_seq\":");
-    push_correlated_i64(&mut line, &correlation.step_seq);
-    line.push_str(",\"wake_up_generation\":");
-    push_correlated_i64(&mut line, &correlation.wake_up_generation);
-    line.push_str(",\"task_run_id\":");
-    match &correlation.task_run_id {
-        Correlated::Absent => line.push_str("null"),
-        Correlated::Present(id) => match id.to_text() {
-            Ok(text) => push_json_string(&mut line, &text),
-            Err(_) => push_json_string(&mut line, &id.0.to_string()),
-        },
-        Correlated::Unreadable(text) => push_json_string(&mut line, text),
-    }
-    line.push_str(",\"attempt\":");
-    push_correlated_i64(&mut line, &correlation.attempt);
-    line.push_str(",\"worker_id\":");
-    match &correlation.worker_id {
-        Correlated::Absent => line.push_str("null"),
-        Correlated::Present(id) => match id.to_text() {
-            Ok(text) => push_json_string(&mut line, &text),
-            Err(_) => {
-                let _ = write!(line, "\"{}\"", id.0);
-            }
-        },
-        Correlated::Unreadable(text) => push_json_string(&mut line, text),
-    }
-    line.push_str(",\"trace_id\":");
-    push_correlated_str(&mut line, &correlation.trace_id);
-    line.push_str(",\"span_id\":");
-    push_correlated_str(&mut line, &correlation.span_id);
-    line.push_str(",\"exc\":null}");
-    line
+        process,
+    )
 }
 
 /// The stderr line of a record that does not reach its output in the
@@ -242,7 +138,7 @@ pub fn spill_text(output: RecordOutput, record: &CoreLogRecord, counts: String) 
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
-    use perennial_core::telemetry::logs::{render_json, LogRecord, JSON_KEYS};
+    use perennial_core::telemetry::logs::{LogRecord, JSON_KEYS};
     use perennial_core::text_forms::{TaskRunIdText, WorkerIdText};
     use uuid::Uuid;
 
@@ -396,9 +292,10 @@ mod tests {
     /// from a field of it.
     const KEYS_OF_THE_RECORD: [&str; 6] = ["ts", "level", "logger", "message", "process", "exc"];
 
-    /// The line of the core for `record`: `render_json` of the core
-    /// `LogRecord` with every field of the record, as `json_line` wrote it
-    /// before it wrote the line itself. `json_line` writes the same bytes.
+    /// The line of the core for `record`: `render_json` of a core
+    /// `LogRecord` with a form of every field of the record. `json_line`
+    /// gives a form only to the fields that the line reads, and writes the
+    /// same bytes.
     fn line_of_the_core(record: &CoreLogRecord, process: u32) -> String {
         let forms: Vec<(&'static str, FieldForm)> = record
             .fields
@@ -412,7 +309,7 @@ mod tests {
             message: record.message.clone(),
             correlation: Correlation::of_fields(forms.iter().map(|(name, form)| (*name, form))),
         };
-        render_json(&core_record, process)
+        render_json(core_record.line(), process)
     }
 
     /// A value of the field `name` that the line of the core reads: an id for

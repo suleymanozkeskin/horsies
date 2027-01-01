@@ -1382,6 +1382,71 @@ async fn limit_wait_cycle_rules_for_direct_indirect_creating_run_and_sent_defini
     assert_eq!(edge_count, 0);
 }
 
+/// The priorities of the attempt route `(queue, mode)` of `registered`, in ascending order.
+async fn priorities_of(
+    client: &tokio_postgres::Client,
+    registered: &RegisteredIds,
+    (queue, mode): (&str, ExecutionMode),
+) -> Vec<i16> {
+    let route = registered.attempt_routes[&(registered.queues[queue], mode)];
+    client
+        .query(
+            "SELECT priority FROM perennial.perennial_route_priorities WHERE route_id = $1 \
+             ORDER BY priority",
+            &[&route],
+        )
+        .await
+        .expect("read the priorities of the route")
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+/// A registration gives the route of each task the priority of its queue, so the first send of
+/// the task needs no transaction. The route for the time that a task runs alone gets none,
+/// because each claim looks at every priority of a route. A later build that gives the queue
+/// another priority writes that one too.
+#[tokio::test]
+async fn a_registration_gives_the_route_of_each_task_the_priority_of_its_queue() {
+    let db = crate::test_support::installed_database().await;
+    let mut client = db.connect().await;
+    let mut build = empty_request("first-build");
+    build.queues.push(uncapped_queue("default", 50));
+    build.queues.push(uncapped_queue("reports", 20));
+    build.tasks = vec![
+        queued_task("task.shared", "default", ExecutionMode::SharedAsync),
+        queued_task("task.also_shared", "default", ExecutionMode::SharedAsync),
+        queued_task("task.report", "reports", ExecutionMode::Isolated),
+    ];
+
+    let first = register_worker(&mut client, &build)
+        .await
+        .expect("the first build registers");
+
+    let shared = ("default", ExecutionMode::SharedAsync);
+    let alone = ("default", ExecutionMode::Isolated);
+    let report = ("reports", ExecutionMode::Isolated);
+    assert_eq!(priorities_of(&client, &first, shared).await, [50]);
+    assert_eq!(
+        priorities_of(&client, &first, alone).await,
+        Vec::<i16>::new()
+    );
+    assert_eq!(priorities_of(&client, &first, report).await, [20]);
+
+    build.worker = default_worker("later-build");
+    build.queues = vec![uncapped_queue("default", 60), uncapped_queue("reports", 20)];
+    let later = register_worker(&mut client, &build)
+        .await
+        .expect("the later build registers");
+
+    assert_eq!(priorities_of(&client, &later, shared).await, [50, 60]);
+    assert_eq!(
+        priorities_of(&client, &later, alone).await,
+        Vec::<i16>::new()
+    );
+    assert_eq!(priorities_of(&client, &later, report).await, [20]);
+}
+
 /// A later build changes the mode of `task.moved` on the queue `kept`, and it no
 /// longer declares the queue `dropped`. Its worker gets the route of the old
 /// mode, and no route of the queue that it does not serve.

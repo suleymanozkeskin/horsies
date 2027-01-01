@@ -444,6 +444,33 @@ pub struct LogRecord {
     pub correlation: Correlation,
 }
 
+impl LogRecord {
+    /// The record as the JSON line reads it. Pure.
+    pub fn line(&self) -> LineRecord<'_> {
+        LineRecord {
+            at: self.at,
+            level: self.level,
+            logger: &self.logger,
+            message: &self.message,
+            correlation: &self.correlation,
+        }
+    }
+}
+
+/// The parts of one record that its JSON line holds, all borrowed: a writer
+/// with its own record type (a client bridge, the lease end of a child)
+/// gives them with no copy.
+#[derive(Debug, Clone, Copy)]
+pub struct LineRecord<'a> {
+    pub at: DateTime<Utc>,
+    pub level: LogLevel,
+    /// The module path of the call, its named target, or the name of the
+    /// logger of a client.
+    pub logger: &'a str,
+    pub message: &'a str,
+    pub correlation: &'a Correlation,
+}
+
 /// The level of a record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
@@ -544,18 +571,20 @@ fn push_json_i64(out: &mut String, value: &i64) {
 }
 
 /// The JSON line of `record` written by the process `process`, with no
-/// newline. An id field holds the text form of the API of its id. Pure.
-pub fn render_json(record: &LogRecord, process: u32) -> String {
-    let correlation = &record.correlation;
+/// newline. An id field holds the text form of the API of its id. It is the
+/// one writer of the line: the core, the worker and the client bridges call
+/// it. Pure.
+pub fn render_json(record: LineRecord<'_>, process: u32) -> String {
+    let correlation = record.correlation;
     let mut line = String::with_capacity(256);
     line.push_str("{\"ts\":\"");
     push_rfc3339_micros(&mut line, record.at);
     line.push_str("\",\"level\":\"");
     line.push_str(record.level.text());
     line.push_str("\",\"logger\":");
-    push_json_str(&mut line, &record.logger);
+    push_json_str(&mut line, record.logger);
     line.push_str(",\"message\":");
-    push_json_str(&mut line, &record.message);
+    push_json_str(&mut line, record.message);
     let _written = write!(line, ",\"process\":{process}");
     push_json_correlated(
         &mut line,
@@ -686,7 +715,7 @@ pub fn render_text(record: &LogRecord) -> String {
 pub fn render(format: LogFormat, record: &LogRecord) -> String {
     match format {
         LogFormat::Text => render_text(record),
-        LogFormat::Json => render_json(record, std::process::id()),
+        LogFormat::Json => render_json(record.line(), std::process::id()),
     }
 }
 
@@ -900,7 +929,7 @@ mod allocation_tests {
 
         let before =
             perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread();
-        let line = render_json(&record, 12345);
+        let line = render_json(record.line(), 12345);
         let after =
             perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread();
         assert!(
