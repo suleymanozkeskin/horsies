@@ -125,3 +125,36 @@ async def test_close_counts_the_writes_that_did_not_end_and_logs_them(db_url: st
             await other.rollback()
         assert found == perennial.ClosedWithWritesUnfinished(unfinished=1)
         _ = await asyncio.gather(send, return_exceptions=True)
+
+
+async def _until_a_write_waits_for(holder: psycopg.AsyncConnection[tuple[object, ...]], db_url: str) -> None:
+    """Returns when a statement of another connection waits for a lock of `holder`."""
+    async with await psycopg.AsyncConnection.connect(db_url, autocommit=True) as watch, asyncio.timeout(10):
+        while True:
+            waits = await watch.execute(
+                'SELECT count(*) FROM pg_stat_activity WHERE %s = ANY (pg_blocking_pids(pid))', (holder.info.backend_pid,)
+            )
+            if await waits.fetchone() != (0,):
+                return
+            await asyncio.sleep(0.01)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize('closed_one', ['the app', 'the app of with_give_up_after'])
+async def test_close_counts_the_write_of_the_app_that_shares_its_connections(db_url: str, closed_one: str) -> None:
+    created = await perennial.TestRuntime.create(_DEFINITIONS, url=db_url)
+    assert isinstance(created, perennial.Ok), created
+    async with created.value:
+        app = _app(db_url)
+        quick = app.with_give_up_after(timedelta(0))
+        closing, writing = (app, quick) if closed_one == 'the app' else (quick, app)
+        assert isinstance(await writing.send(_task, 1), perennial.Sent)
+        async with await psycopg.AsyncConnection.connect(db_url) as other:
+            await other.execute('LOCK TABLE perennial.perennial_task_runs IN ACCESS EXCLUSIVE MODE')
+            send = asyncio.ensure_future(writing.send(_task, 2))
+            await _until_a_write_waits_for(other, db_url)
+            assert await closing.close() == perennial.ClosedWithWritesUnfinished(unfinished=1)
+            assert await writing.close() == perennial.AlreadyClosed()
+            await other.rollback()
+        _ = await asyncio.gather(send, return_exceptions=True)
