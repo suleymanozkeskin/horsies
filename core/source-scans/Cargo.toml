@@ -1,0 +1,21 @@
+[package]
+name = "perennial-core-source-scans"
+version.workspace = true
+# Tests only. No crate depends on it, and it is not published.
+publish = false
+edition = "2021"
+description = "The scans of the source text of the core, with no crate of the core"
+license = "MIT"
+repository = "https://github.com/suleymanozkeskin/perennial"
+
+[[test]]
+name = "source_scans"
+path = "../tests/source_scans.rs"
+
+[dev-dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+syn = { version = "2", default-features = false }
+toml = { version = "1", features = ["preserve_order"] }
+
+[lints]
+workspace = true

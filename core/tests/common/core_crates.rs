@@ -23,9 +23,42 @@ impl CoreCrate {
     }
 }
 
+/// The folder `core/`. The test programs of this folder belong to several packages, in `core/` or one folder below it.
+pub fn core_folder() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .find(|folder| folder.join("tests/fixtures/crates.toml").is_file())
+        .expect("the package is in the folder of the core")
+        .to_path_buf()
+}
+
+/// The file name and the text of each SQL file of the baseline, in the order of their names, which is the one of their use.
+pub fn baseline_sql_files() -> Vec<(String, String)> {
+    let folder = core_folder().join("store/baseline");
+    let mut files: Vec<(String, String)> = fs::read_dir(&folder)
+        .expect("read core/store/baseline")
+        .map(|entry| entry.expect("an entry of core/store/baseline").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "sql"))
+        .map(|path| {
+            let name = path
+                .file_name()
+                .expect("a file has a name")
+                .to_string_lossy()
+                .into_owned();
+            (
+                name,
+                fs::read_to_string(&path).expect("read a file of the baseline"),
+            )
+        })
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "no SQL file in {}", folder.display());
+    files
+}
+
 /// The root of the repository.
 pub fn repository() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    core_folder()
         .parent()
         .expect("the core is a folder of the repository")
         .to_path_buf()
@@ -35,7 +68,7 @@ pub fn repository() -> PathBuf {
 ///
 /// Panics: a list that does not read or names no crate (the test cannot run).
 pub fn core_crates() -> Vec<CoreCrate> {
-    let list = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/crates.toml");
+    let list = core_folder().join("tests/fixtures/crates.toml");
     let text = fs::read_to_string(&list)
         .unwrap_or_else(|error| panic!("read {}: {error}", list.display()));
     let document: toml::Table = text.parse().expect("the list of the crates is TOML");
