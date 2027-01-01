@@ -47,7 +47,7 @@ use super::rss::read_rss;
 use super::seats::ServeEnd;
 use crate::worker::executor::child_host::frame_writer::{Flushed, FrameWriter};
 use crate::worker::executor::protocol::{
-    ChildFrame, FrameReader, HandlerStatsFrame, ParentFrame, ProcessId, ReadyFrame,
+    BodyInProcess, ChildFrame, FrameReader, HandlerStatsFrame, ParentFrame, ProcessId, ReadyFrame,
     ReportedBootCause,
 };
 use crate::worker::otlp::OtlpTraceError;
@@ -174,7 +174,8 @@ pub(super) fn boot_and_serve_handlers_on(
     // code, so a handler that still runs does not hold the exit.
     match end {
         ServeEnd::Stopped => ChildHostExit::Stopped,
-        ServeEnd::BadParentFrame => ChildHostExit::BadParentFrame,
+        // A handler child runs no body of a run.
+        ServeEnd::BadParentFrame => ChildHostExit::BadParentFrame(BodyInProcess::NoneBegan),
         ServeEnd::ParentGone => ChildHostExit::ParentGone,
     }
 }

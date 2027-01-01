@@ -143,6 +143,12 @@ marked **Breaking** below.
   as a warning, also at the end of `async with`, `with` and `await using`. A close that comes
   while another one runs waits for it and gives the same answer; before, it returned at once.
   The union has its name in `perennial.sets` and `perennial-engine/sets`.
+- **Python: a graph builds faster when its nodes have inputs with fields.** The static
+  fields of a node input are encoded once. Before, each field was encoded, read back and
+  encoded again with the others. A graph of 10 nodes, each with an input of 50 rows, built
+  in 573 to 595 µs in place of 935 to 943 µs (our measurement: the least of 7 runs, before and
+  after in one job). The blueprint has the same bytes, and a field that cannot cross the wire
+  is named in its defect as before.
 - **Python: a typed read of a value takes less time.** A record of a dataclass or a
   `TypedDict` makes no Rust allocation of its own, and a `datetime`, a `UUID` and a
   `Decimal` are made with fewer calls into Python. A decode of 100 KB took 18 to

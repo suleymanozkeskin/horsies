@@ -65,6 +65,18 @@ def _native_or_defect(value: object, field: str) -> object:
     return parsed.value
 
 
+# SAFETY: the static fields of a node input hold user values of any type; `encode_value` accepts any value and returns an error for one that cannot cross the wire.
+def _static_fields_json(fields: BridgeDict) -> str:
+    """The wire JSON of the static fields of a node input, in one encode of their values. A field that cannot cross the
+    wire is a graph builder mistake that names the field: only after a failed encode are the fields read one by one."""
+    encoded = encode_value(fields)
+    if not isinstance(encoded, Err):
+        return encoded.value.decode('utf-8')
+    for name, value in fields.items():
+        _ = _native_or_defect(value, name)
+    raise PerennialDefect('GraphBuilder', f'the input of a node cannot be encoded: {encoded.error.message}')
+
+
 # SAFETY: `value` is the input of a node, a user value of any type; `encode_value` accepts any value and returns an error for one that cannot cross the wire.
 def _encoded_or_defect(value: object, what: str) -> bytes:
     """The wire bytes of the input of a node. A value that cannot cross the wire is a graph builder mistake."""
@@ -288,19 +300,17 @@ class GraphBuildState:
         bindings: list[BridgeDict] = []
         bound_field_names: set[str] = set()
         if fields is not None:
-            static_dict: BridgeDict = {}
+            static_fields: BridgeDict = {}
             for name, val in fields.items():
                 if isinstance(val, NodeBindingPlaceholder):
                     if val.kind in ('VALUES_OF', 'OUTCOMES_OF') and not val.node_ids:
-                        static_dict[name] = []
+                        static_fields[name] = []
                     else:
                         bindings.append(self._compile_placeholder(name, val))
                         bound_field_names.add(name)
                 else:
-                    static_dict[name] = _native_or_defect(val, name)
-            static_json: str | None = (
-                None if (not static_dict and bindings) else _encoded_or_defect(static_dict, 'the input').decode('utf-8')
-            )
+                    static_fields[name] = val
+            static_json: str | None = None if (not static_fields and bindings) else _static_fields_json(static_fields)
         else:
             if isinstance(input_val, NodeBindingPlaceholder):
                 if input_val.kind != 'NODE_VALUE':
