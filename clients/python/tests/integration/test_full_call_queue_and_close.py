@@ -118,7 +118,10 @@ async def test_close_counts_the_writes_that_did_not_end_and_logs_them(db_url: st
             await asyncio.sleep(0.5)
             with caplog.at_level(logging.WARNING, logger='perennial'):
                 found = await app.close()
+                # The core hands its records to Python on a thread of its own, so the record can come after the answer.
+                async with asyncio.timeout(10):
+                    while not any('their outcome is unknown' in record.getMessage() for record in caplog.records):
+                        await asyncio.sleep(0.01)
             await other.rollback()
         assert found == perennial.ClosedWithWritesUnfinished(unfinished=1)
-        assert any('their outcome is unknown' in record.getMessage() for record in caplog.records), caplog.text
         _ = await asyncio.gather(send, return_exceptions=True)
