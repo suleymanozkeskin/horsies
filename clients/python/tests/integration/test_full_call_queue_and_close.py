@@ -152,7 +152,7 @@ async def test_on_a_full_queue_a_repeat_keeps_its_lost_call_an_outbox_install_is
             idle = await rt.run_until_idle(max_items=200)
             assert isinstance(idle, perennial.Ok), idle
 
-        ended = await rt.app.wait(sent.run, until=timedelta(seconds=30))
+        ended = await rt.app.wait(sent.run, max_wait=timedelta(seconds=30))
         assert isinstance(ended, perennial.Completed), ended
         assert ended.value == 7, 'the body wrote its output and its value'
 
