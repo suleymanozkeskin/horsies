@@ -4295,7 +4295,7 @@ runner = "harness-row"
 id = "B6"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "libfaketime steps PostgreSQL across UTC leaf boundaries, close skew and retention drop horizons with daily and two-day classes (test_partition_lifetimes.py): proves schedule fires across a boundary are unique, deterministic and never lost or doubled, a due fire in a range held closed defers then fires once after coverage opens the range, a range with an open graph run and open child is not closed or dropped while a closed class range drops and its rows disappear, and the held run completes once with workers alive"
+note = "libfaketime steps PostgreSQL across UTC leaf boundaries, close skew and retention drop horizons with daily and two-day classes (test_partition_lifetimes.py): proves schedule fires across a boundary are unique, deterministic and never lost or doubled, a due fire in a range held closed defers then fires once after coverage opens the range, a range with an open graph run and open child is not closed or dropped one step of the clock past the retention of a closed class range drops nothing, because no worker saw that time go by, and after that time in steps that a worker sees the range drops and its rows disappear, and the held run completes once with workers alive"
 
 [[entry]]
 cell = "S9/key-after-history"

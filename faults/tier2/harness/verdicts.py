@@ -5147,6 +5147,7 @@ class PartitionDaysReason(str, Enum):
     RANGE_CLOSED_UNDER_OPEN_RUN = 'range_closed_under_open_run'
     OPEN_RUN_ROWS_DROPPED = 'open_run_rows_dropped'
     CLOSED_RANGE_NOT_DROPPED = 'closed_range_not_dropped'
+    CLOSED_RANGE_DROPPED_BY_A_CLOCK_STEP = 'closed_range_dropped_by_a_clock_step'
     OPEN_RUN_DID_NOT_SURVIVE = 'open_run_did_not_survive'
     WORKER_STALLED = 'worker_stalled'
     ALL_CHECKS_PASSED = 'all_checks_passed'
@@ -5190,6 +5191,9 @@ class PartitionDaysObservation:
     deferred_cleared_after_fire: bool
     closed_class_range_closed: bool
     closed_class_range_dropped: bool
+    closed_class_range_kept_after_step: bool
+    """The closed range still stood after one step of the clock past its retention, which no worker saw go by."""
+    counted_steps: int
     closed_class_rows_absent: bool
     open_class_close_eligible: bool
     open_work_ranges_open: bool
@@ -5222,7 +5226,8 @@ def decide_partition_days_verdict(obs: PartitionDaysObservation) -> Tier2Verdict
         f'fired={obs.deferred_fire_count},deterministic={obs.deferred_fire_deterministic_id},'
         f'refused={obs.deferred_fire_refused},cleared={obs.deferred_cleared_after_fire}), '
         f'closed_class=closed:{obs.closed_class_range_closed},dropped:{obs.closed_class_range_dropped},'
-        f'rows_absent:{obs.closed_class_rows_absent}, '
+        f'rows_absent:{obs.closed_class_rows_absent},kept_after_step:{obs.closed_class_range_kept_after_step},'
+        f'counted_steps:{obs.counted_steps}, '
         f'open_class=eligible:{obs.open_class_close_eligible},ranges_open:{obs.open_work_ranges_open},'
         f'not_dropped:{obs.open_work_ranges_not_dropped},held_open_at_drop:{obs.held_run_open_at_drop}, '
         f'completed_once={obs.held_run_completed_once}, workers_alive={obs.workers_alive_zero_restarts}'
@@ -5285,6 +5290,12 @@ def decide_partition_days_verdict(obs: PartitionDaysObservation) -> Tier2Verdict
         return Tier2VerdictDecision(
             Verdict.RED,
             PartitionDaysReason.DEFERRED_FIRE_REFUSED.value,
+            fault_proof=proof,
+        )
+    if obs.closed_class_range_closed and not obs.closed_class_range_kept_after_step:
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            PartitionDaysReason.CLOSED_RANGE_DROPPED_BY_A_CLOCK_STEP.value,
             fault_proof=proof,
         )
     if not obs.closed_class_range_closed or not obs.closed_class_range_dropped:
