@@ -20,6 +20,7 @@
 )]
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::dispatch::new_build_asked_where_none_follows;
@@ -29,7 +30,8 @@ use crate::operations::sends::made_ids::MadeIds;
 use crate::operations::sends::task_send::convert::repeated_answer;
 use crate::operations::sends::task_send::made_with::{
     first_copy_statement, repeated, repeated_one, tried_of_repeat_in_call,
-    with_the_options_of_the_registry, AfterFirstStatement, MadeWith, OptionsOfSend,
+    with_the_options_of_the_registry, AfterFirstStatement, ItemsOfFirstCopy, MadeWith,
+    OptionsOfSend,
 };
 use crate::operations::sends::task_send::refusals::{SEND_BATCH_REFUSALS, SEND_REFUSALS};
 use crate::operations::{
@@ -120,7 +122,9 @@ pub(crate) fn lost_call_record(
 /// One task send (v9 `send` and `send_keyed`, call `SEND`).
 #[derive(Debug, Clone)]
 pub struct SendTask {
-    prepared: PreparedTaskSend,
+    /// Shared with the group in which the item goes, when it waits for a connection beside
+    /// the sends of other calls.
+    prepared: Arc<PreparedTaskSend>,
     /// Where the options come from that the call left out. The lost call record
     /// says the same ([`OptionsOfSend::in_the_record`]).
     options: OptionsOfSend,
@@ -228,7 +232,7 @@ impl SendTask {
         )
         .map_err(|failure| refusal_at_prepare(CallName::Send, target, failure, SEND_REFUSALS))?;
         Ok(Self {
-            prepared,
+            prepared: Arc::new(prepared),
             options,
             lost,
             ids,
@@ -391,7 +395,7 @@ impl SendTask {
         origin: CallOrigin,
     ) -> Result<Tried<SendTaskAnswer>, Failure> {
         let site = self.site();
-        let items = std::slice::from_ref(&self.prepared);
+        let items = ItemsOfFirstCopy::One(&self.prepared);
         let Some(first_copy) = self.options.of_the_first_copy() else {
             repeat_by_text_ran_as_first_copy()
         };
@@ -714,7 +718,7 @@ impl SendTaskBatch {
         origin: CallOrigin,
     ) -> Result<Tried<SendTaskBatchAnswer>, Failure> {
         let site = self.site();
-        let items = self.prepared.items.as_slice();
+        let items = ItemsOfFirstCopy::Batch(&self.prepared.items);
         let Some(first_copy) = self.options.of_the_first_copy() else {
             repeat_by_text_ran_as_first_copy()
         };

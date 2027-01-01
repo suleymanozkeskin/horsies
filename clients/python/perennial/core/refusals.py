@@ -95,6 +95,7 @@ from perennial._reasons import (
     VersionMoveDropsBufferedSignal,
     WaitTargetRunsInsideWakeUp,
     WhyUnknown,
+    WorkEndedWithNoAnswer,
     WorkerAlreadyDeclaredDead,
     WorkerNotFound,
 )
@@ -554,6 +555,8 @@ def decode_why_unknown(raw: object) -> WhyUnknown:
     match kind:
         case 'REPLY_LOST':
             return ReplyLost()
+        case 'WORK_ENDED_WITH_NO_ANSWER':
+            return WorkEndedWithNoAnswer()
         case 'REPEAT_REFUSED_FIRST_MAY_ARRIVE':
             return RepeatRefusedFirstMayArrive(
                 refusal=_refusal_code(_req_str(d.get('refusal'))), final_from=_parse_micros_dt(d.get('final_from'))

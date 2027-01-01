@@ -1,22 +1,30 @@
 //! Each way of a send leaves the same rows: the one statement in its form for one item and in its form for a list ([`super::send_in_one_statement`]), and the transaction ([`super::enqueue_task`]).
 
 use chrono::{DateTime, TimeZone, Utc};
+use futures::future::join_all;
 use perennial_core_db::db::send_defaults_cache::TaskSendDefaults;
-use perennial_core_db::db::CorePool;
+use perennial_core_db::db::{CheckoutClass, CorePool};
 use perennial_core_model::core::task::DeadlineScope;
 use perennial_core_model::core::SendOnce;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::{
     send_task_batch_with_lineage, NoticeDrain, SendItemOutcome, SendMode, SendTaskLineage,
 };
-use perennial_core_store::broker::pools::transaction_mode_core_pool_for_test_url;
+use perennial_core_store::broker::pools::{
+    open_pools_of_one_for_test_url, transaction_mode_core_pool_for_test_url,
+};
+use perennial_core_store::broker::round_trip_ceilings::{
+    SEND_OF_A_GROUP_STATEMENTS, SEND_OF_ONE_ITEM_STATEMENTS,
+};
 use perennial_core_store::broker::send_in_one_statement::{
     send_in_one_statement, NotAsked, NotWritten, OneStatementRequest, OneStatementSend,
     StatementForm,
 };
+use perennial_core_store::broker::waiting_sends::{send_one_item, SendOfOneItem};
 use perennial_core_store::history::enqueue::{
-    prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig, PreparedTaskSendBatch,
-    TaskSendBatch, TaskSendDeadline, TaskSendDue, TaskSendItem, TaskSendTrace,
+    prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig, PreparedTaskSend,
+    PreparedTaskSendBatch, TaskSendBatch, TaskSendDeadline, TaskSendDue, TaskSendItem,
+    TaskSendTrace,
 };
 use perennial_core_store::test_support::owed_notices::send_every_owed_notice;
 use perennial_core_store::test_support::route_doorbells::RouteDoorbells;
@@ -24,6 +32,7 @@ use perennial_core_store::test_support::schema_rules::short_test_of;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_store::test_support::ReceivedNotice;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -848,4 +857,91 @@ async fn a_send_of_one_item_on_a_pool_for_a_transaction_pooler_owes_its_notice()
     assert_eq!(owed[0].1, "send");
     assert_eq!(rung(&fx, &mut doorbells).await, owed);
     pool.close();
+}
+
+/// The sends of the cases with one item and no key, each a call of its own.
+fn sends_of_one_item(fx: &TaskSendFixture) -> (Vec<&'static str>, Vec<Arc<PreparedTaskSend>>) {
+    cases(fx, "one")
+        .into_iter()
+        .filter(|(_name, items)| matches!(items.as_slice(), [item] if item.once.is_none()))
+        .flat_map(|(name, items)| {
+            prepared(items)
+                .items
+                .into_iter()
+                .map(move |item| (name, item))
+        })
+        .map(|(name, item)| (name, Arc::new(item)))
+        .unzip()
+}
+
+/// Sends that wait for the one connection of a client go in one group: a send of each case
+/// with one item and no key. Each of them leaves the rows and has the answer that the
+/// transaction gives the same send, and the group writes one event for each.
+#[tokio::test]
+async fn each_send_of_a_group_leaves_the_rows_that_it_leaves_alone() {
+    let fx = TaskSendFixture::new().await;
+    let pools = open_pools_of_one_for_test_url(fx.pool.url());
+    warm(&fx).await;
+    for class in [fx.period_14d_class, fx.forever_class] {
+        let item = TaskSendItem::new("plain_task", class, b"0".to_vec());
+        let known = prepared(vec![item]);
+        let _knows_the_class =
+            send_task_batch_with_lineage(pools.main(), LOG, DRAIN, &known, None, SendMode::Fresh)
+                .await
+                .expect("the transaction sends");
+    }
+    let (names, alone) = sends_of_one_item(&fx);
+    assert!(names.len() >= 7, "{names:?}");
+    let mut shapes_alone = Vec::new();
+    for item in &alone {
+        let batch = PreparedTaskSendBatch {
+            total_stored_bytes: item.stored_bytes(),
+            items: vec![item.as_ref().clone()],
+        };
+        // The transaction writes a route priority that is missing.
+        shapes_alone.extend(
+            send(&fx, Way::Transaction, &batch)
+                .await
+                .iter()
+                .map(shape_of),
+        );
+    }
+    let (_names, together) = sends_of_one_item(&fx);
+    let (_groups, events_before, owed_before) = events_and_notices(&fx).await;
+    let sent_before = pools.main().sent_by_name().so_far();
+
+    let held = pools.main().checkout(CheckoutClass::Batch).await;
+    let mut calls = Box::pin(join_all(together.iter().map(|item| {
+        let send = SendOfOneItem {
+            item,
+            made_with: None,
+            lineage: None,
+        };
+        send_one_item(&pools, LOG, send)
+    })));
+    let first_poll = futures::poll!(tokio::task::unconstrained(calls.as_mut()));
+    assert!(first_poll.is_pending(), "every send waits");
+    drop(held);
+    let answers = calls.await;
+
+    let statements = pools.main().sent_by_name().since(&sent_before);
+    assert_eq!(statements.get(SEND_OF_A_GROUP_STATEMENTS[0]), Some(&1));
+    assert_eq!(statements.get(SEND_OF_ONE_ITEM_STATEMENTS[0]), None);
+    for (((name, alone), together), (shape, answer)) in names
+        .iter()
+        .zip(&alone)
+        .zip(&together)
+        .zip(shapes_alone.iter().zip(answers))
+    {
+        let outcome = sent(answer.expect("the group is written")).remove(0);
+        assert_eq!(&shape_of(&outcome), shape, "{name}");
+        assert_eq!(
+            rows_of(&fx, &[together.task_run_id]).await,
+            rows_of(&fx, &[alone.task_run_id]).await,
+            "{name}"
+        );
+    }
+    let (_groups, events, owed) = events_and_notices(&fx).await;
+    assert_eq!(events - events_before, together.len() as i64);
+    assert_eq!(owed.len(), owed_before.len(), "a group owes no notice");
 }

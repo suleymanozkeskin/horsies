@@ -6,6 +6,9 @@
 //! transaction ([`super::enqueue_task`]). So each refusal of a send comes from the
 //! transaction, and this module names none.
 //!
+//! Sends of one item that wait for a connection together can go in one list too: a group
+//! ([`group`]).
+//!
 //! A send that cannot take the statement, because its commit holds the claim of an attempt or
 //! because its caller owns the transaction, calls a function of the schema ([`by_function`]).
 //!
@@ -40,10 +43,12 @@
 )]
 
 pub(crate) mod by_function;
+pub(crate) mod group;
 mod one_item;
 
 use crate::broker::cluster_value_limit::{value_limit_columns, within_value_limit};
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -60,10 +65,10 @@ use crate::history::enqueue::{PreparedTaskSend, TaskSendDeadline, TaskSendDue};
 use crate::history::identity::uuid7::uuid7_birth_at;
 use crate::history::partitions::range_of_id::range_of_id;
 use perennial_core_db::db::claim_of_call::ClaimOfCall;
-use perennial_core_db::db::send_defaults_cache::TaskSendDefaults;
+use perennial_core_db::db::send_defaults_cache::{ComparedFacts, TaskSendDefaults};
 use perennial_core_db::db::{
-    runs_at_read_committed, AutocommitWrite, CorePool, ParameterType, Row, StatementFailure,
-    StatementProtocol, TypedStatement, WorkDeadline,
+    runs_at_read_committed, AutocommitWrite, BoundStatement, CorePool, ParameterType,
+    PooledConnection, Row, StatementFailure, StatementProtocol, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_model::core::defaults::{
@@ -133,14 +138,19 @@ pub enum NotAsked {
 }
 
 /// Parameters: the items `$1` to `$19`, the targets (a task with a queue) `$20` to `$24`,
-/// and the facts of the call `$25` to `$31`. The call lock on the first item comes first, and
-/// the age of the ids is read after it, as in [`one_item`]. An expected fact of a target that is NULL is
-/// not compared.
+/// and the facts of the call `$25` to `$33`. The call locks come first, and the age of the ids
+/// is read after them, as in [`one_item`]. An expected fact of a target that is NULL is not
+/// compared.
+///
+/// `$32` names the ids whose call lock the statement takes. A batch is one call, and a repeat
+/// of it asks for the lock of its first id. In a group each item is a call of its own, so the
+/// group takes the lock of every id. When one lock is not free, nothing is written.
 static SEND_ITEMS: TypedStatement = TypedStatement::new(
     "enqueue_send_in_one_statement",
     concat!("WITH held AS MATERIALIZED ( \
          SELECT CASE WHEN NOT (", runs_at_read_committed!(), ") THEN NULL \
-                     WHEN pg_try_advisory_xact_lock($31::integer, hashtext(($1::uuid[])[1]::text)) \
+                     WHEN (SELECT pg_catalog.bool_and(pg_try_advisory_xact_lock($31::integer, hashtext(k.id::text))) \
+                           FROM pg_catalog.unnest($32::uuid[]) AS k(id)) \
                      THEN perennial.perennial_clock_timestamp() END AS at \
      ), call AS MATERIALIZED ( \
          SELECT c.db_now, c.called_at, greatest(c.called_at, c.db_now) AS counts_from, \
@@ -270,7 +280,8 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
          ORDER BY i.id \
          RETURNING 1 \
      ), notice AS MATERIALIZED ( \
-         SELECT perennial.perennial_owe_notice($29::text || o.route_id::text, $30::text) \
+         SELECT CASE WHEN $33::boolean \
+             THEN perennial.perennial_owe_notice($29::text || o.route_id::text, $30::text) END AS owed \
          FROM (SELECT DISTINCT t.route_id FROM target t ORDER BY t.route_id) o \
          WHERE (SELECT count(*) FROM entry) > 0 \
      ) \
@@ -303,13 +314,15 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
         ParameterType::Int4Array,        // $22 expected options_id
         ParameterType::Int2Array,        // $23 expected queue priority
         ParameterType::Int2Array,        // $24 expected retention class of the task
-        ParameterType::Int8,             // $25 stored bytes of every item
+        ParameterType::Int8,             // $25 the bytes that the value limit is compared with
         ParameterType::Timestamptz,      // $26 the oldest id time, NULL: not compared
         ParameterType::Timestamptz,      // $27 the newest id time
         ParameterType::Int8,             // $28 the clock skew in microseconds
         ParameterType::Text,             // $29 the prefix of a route doorbell
         ParameterType::Text,             // $30 the payload of the doorbell
         ParameterType::Int4,             // $31 the class id of the call lock
+        ParameterType::UuidArray,        // $32 the ids whose call lock is taken
+        ParameterType::Bool, // $33 whether the commit owes the notices of the routes in the outbox
     ],
 );
 
@@ -341,9 +354,10 @@ struct CallFacts {
     id_times: Option<(DateTime<Utc>, DateTime<Utc>)>,
 }
 
-/// The targets of the items, with the target of each item, counted from 1.
-struct Targets<'a> {
-    names: Vec<(&'a str, Option<&'a str>)>,
+/// The distinct targets of a list, in the order of their first item, and the target of each
+/// item, counted from 1.
+struct DistinctTargets<T> {
+    targets: Vec<T>,
     of_item: Vec<i64>,
 }
 
@@ -462,21 +476,23 @@ fn range_flags(pool: &CorePool, items: &[PreparedTaskSend]) -> Result<Vec<bool>,
         .ok_or(NotAsked::ClassNotRead)
 }
 
-/// The targets of `items`, in the order of their first item. Pure.
-fn targets_of(items: &[PreparedTaskSend]) -> Targets<'_> {
-    let mut places: HashMap<(&str, Option<&str>), i64> = HashMap::new();
-    let mut names = Vec::new();
-    let mut of_item = Vec::with_capacity(items.len());
-    for item in items {
-        let target = (item.task_name.as_str(), item.queue_override.as_deref());
-        let next = names.len() as i64 + 1;
+/// The distinct targets of a list whose items have the targets `of_items`, in their order.
+/// Pure.
+fn distinct_targets<T: Copy + Eq + Hash>(
+    of_items: impl ExactSizeIterator<Item = T>,
+) -> DistinctTargets<T> {
+    let mut places: HashMap<T, i64> = HashMap::new();
+    let mut targets = Vec::new();
+    let mut of_item = Vec::with_capacity(of_items.len());
+    for target in of_items {
+        let next = targets.len() as i64 + 1;
         let place = *places.entry(target).or_insert_with(|| {
-            names.push(target);
+            targets.push(target);
             next
         });
         of_item.push(place);
     }
-    Targets { names, of_item }
+    DistinctTargets { targets, of_item }
 }
 
 /// Sends the items of `request` in one statement in autocommit, or writes no task run.
@@ -498,15 +514,31 @@ pub async fn send_in_one_statement(
     drain: NoticeDrain<'_>,
     request: OneStatementRequest<'_>,
 ) -> Result<OneStatementSend, SendTaskError> {
+    let connection = ConnectionOfSend::FromPool(pool);
+    let way = (connection, pool.caller_work_deadline());
+    send_in_one_statement_on(pool, log, drain, request, way).await
+}
+
+/// [`send_in_one_statement`] on `connection`, a connection of `pool`, within `deadline`. The
+/// connection is back in the pool when the answer comes.
+///
+/// Errors: as [`send_in_one_statement`].
+pub(crate) async fn send_in_one_statement_on(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    request: OneStatementRequest<'_>,
+    (connection, deadline): (ConnectionOfSend<'_>, WorkDeadline),
+) -> Result<OneStatementSend, SendTaskError> {
     let not_asked = |why| Ok(OneStatementSend::NotWritten(NotWritten::NotAsked(why)));
     if pool.commit_has_a_duty() {
-        return send_under_a_duty(pool, log, drain, &request).await;
+        let way = (connection, deadline);
+        return send_under_a_duty(pool, log, drain, &request, way).await;
     }
     let facts = match call_facts(&request) {
         Ok(facts) => facts,
         Err(why) => return not_asked(why),
     };
-    let deadline = pool.caller_work_deadline();
     let single = match (request.form, request.items) {
         (StatementForm::ByCount, [item]) => Some(item),
         (StatementForm::ByCount, _) => None,
@@ -527,7 +559,7 @@ pub async fn send_in_one_statement(
             };
             let doorbells = Doorbells::of_one_item(pool.protocol());
             let (facts, way) = ((&facts, has_range, times), (doorbells, deadline));
-            let sent = one_item::send_one_item(pool, log, (&request, item), facts, way);
+            let sent = one_item::send_one_item(connection, log, (&request, item), facts, way);
             (sent.await?, doorbells)
         }
         None => {
@@ -539,7 +571,8 @@ pub async fn send_in_one_statement(
                 Ok(times) => times,
                 Err(why) => return not_asked(why),
             };
-            let sent = send_list(pool, log, &request, (&facts, &has_range, &times), deadline);
+            let facts = (&facts, has_range, times.as_slice());
+            let sent = send_list(connection, log, &request, facts, deadline);
             (sent.await?, Doorbells::OwedInTheOutbox)
         }
     };
@@ -567,6 +600,7 @@ async fn send_under_a_duty(
     log: StatementLog,
     drain: NoticeDrain<'_>,
     request: &OneStatementRequest<'_>,
+    (connection, deadline): (ConnectionOfSend<'_>, WorkDeadline),
 ) -> Result<OneStatementSend, SendTaskError> {
     let not_asked = OneStatementSend::NotWritten(NotWritten::NotAsked(NotAsked::CommitHasADuty));
     let fence = match (pool.autocommit_write(), request.lineage, request.mode) {
@@ -586,8 +620,8 @@ async fn send_under_a_duty(
             .class_has_ranges(RetentionFamily::Task, item.retention_class_id),
         remembered: request.made_with,
     };
-    let (send, deadline) = ((item, known), pool.caller_work_deadline());
-    let sent = by_function::send_for_attempt(pool, log, send, fence, deadline).await?;
+    let send = (item, known);
+    let sent = by_function::send_for_attempt(connection, log, send, fence, deadline).await?;
     let Some(item) = sent else {
         return Ok(OneStatementSend::NotWritten(NotWritten::AtTheServer));
     };
@@ -595,6 +629,32 @@ async fn send_under_a_duty(
     Ok(OneStatementSend::Sent(SendTaskBatchAnswer {
         items: vec![item],
     }))
+}
+
+/// Where the statement of a send gets its connection.
+pub(crate) enum ConnectionOfSend<'a> {
+    /// The send checks one out of this pool.
+    FromPool(&'a CorePool),
+    /// The send has this one: it waited for it before ([`crate::broker::waiting_sends`]). It
+    /// is on the heap, so a send that checks one out carries no room for it.
+    Held(Box<PooledConnection>),
+}
+
+impl ConnectionOfSend<'_> {
+    /// The connection, for a send whose first statement is `first` and whose deadline is
+    /// `deadline`.
+    ///
+    /// Errors: the failed checkout as the `NotSent` of `first`.
+    async fn checked_out(
+        self,
+        first: &TypedStatement,
+        deadline: WorkDeadline,
+    ) -> Result<PooledConnection, BrokerError> {
+        match self {
+            Self::FromPool(pool) => checkout_batch(pool, first, deadline).await,
+            Self::Held(connection) => Ok(*connection),
+        }
+    }
 }
 
 /// How the doorbells of the routes of a committed send, or of a committed start of a
@@ -686,16 +746,16 @@ struct ItemColumns<'a> {
 
 impl<'a> ItemColumns<'a> {
     /// The columns of `items`, in their order. Pure.
-    fn of(items: &'a [PreparedTaskSend]) -> Self {
-        let once = || items.iter().map(|item| item.once.as_ref());
-        let trace = || items.iter().map(|item| item.trace.as_ref());
+    fn of(items: impl Iterator<Item = &'a PreparedTaskSend> + Clone) -> Self {
+        let once = || items.clone().map(|item| item.once.as_ref());
+        let trace = || items.clone().map(|item| item.trace.as_ref());
         let scope_of = |item: &PreparedTaskSend| {
             let deadline = item.deadline?;
             Some(deadline.scope().to_db_code())
         };
         Self {
-            ids: items.iter().map(|item| item.task_run_id).collect(),
-            digests: items.iter().map(|item| item.request_digest).collect(),
+            ids: items.clone().map(|item| item.task_run_id).collect(),
+            digests: items.clone().map(|item| item.request_digest).collect(),
             keys: once().map(|key| key.map(|key| key.key_digest)).collect(),
             key_texts: once()
                 .map(|key| key.map(|key| key.encoded_key_text.as_slice()))
@@ -707,15 +767,32 @@ impl<'a> ItemColumns<'a> {
             carriers: trace()
                 .map(|t| t.map(|t| t.trace_carrier.as_str()))
                 .collect(),
-            sent_ats: items.iter().map(|item| item.sent_at).collect(),
-            scopes: items.iter().map(scope_of).collect(),
-            priorities: items.iter().map(|item| item.priority).collect(),
-            max_attempts: items.iter().map(|item| item.max_attempts).collect(),
-            classes: items.iter().map(|item| item.retention_class_id).collect(),
-            inputs: items
-                .iter()
-                .map(|item| item.encoded_input.as_slice())
-                .collect(),
+            sent_ats: items.clone().map(|item| item.sent_at).collect(),
+            scopes: items.clone().map(scope_of).collect(),
+            priorities: items.clone().map(|item| item.priority).collect(),
+            max_attempts: items.clone().map(|item| item.max_attempts).collect(),
+            classes: items.clone().map(|item| item.retention_class_id).collect(),
+            inputs: items.map(|item| item.encoded_input.as_slice()).collect(),
+        }
+    }
+}
+
+/// The columns of the times of the items, one value for each item.
+struct TimeColumns {
+    due_named: Vec<Option<DateTime<Utc>>>,
+    due_after: Vec<Option<i64>>,
+    deadline_at: Vec<Option<DateTime<Utc>>>,
+    deadline_after: Vec<Option<i64>>,
+}
+
+impl TimeColumns {
+    /// The columns of `times`, in their order. Pure.
+    fn of<'t>(times: impl Iterator<Item = &'t ItemTimes> + Clone) -> Self {
+        Self {
+            due_named: times.clone().map(|times| times.due_named).collect(),
+            due_after: times.clone().map(|times| times.due_after).collect(),
+            deadline_at: times.clone().map(|times| times.deadline_at).collect(),
+            deadline_after: times.map(|times| times.deadline_after).collect(),
         }
     }
 }
@@ -733,82 +810,129 @@ struct TargetColumns<'a> {
 impl<'a> TargetColumns<'a> {
     /// The targets of `items`, which were made with `made_with`. Pure.
     fn of(items: &'a [PreparedTaskSend], made_with: Option<&TaskSendDefaults>) -> Self {
-        let Targets { names, of_item } = targets_of(items);
-        let compared: Vec<_> = names
+        let named = items
             .iter()
-            .map(|(_, queue)| made_with.map(|made_with| made_with.compared_facts(*queue)))
-            .collect();
-        Self {
+            .map(|item| (item.task_name.as_str(), item.queue_override.as_deref()));
+        let DistinctTargets { targets, of_item } = distinct_targets(named);
+        let compared = targets.into_iter().map(|(name, queue)| {
+            let facts = made_with.map(|made_with| made_with.compared_facts(queue));
+            (name, queue, facts)
+        });
+        Self::of_targets(of_item, compared)
+    }
+
+    /// The columns of `targets`, the task, the queue and the compared facts of each one in
+    /// their order. `of_item` names the target of each item, counted from 1. Pure.
+    fn of_targets(
+        of_item: Vec<i64>,
+        targets: impl ExactSizeIterator<Item = (&'a str, Option<&'a str>, Option<ComparedFacts>)>,
+    ) -> Self {
+        let count = targets.len();
+        let mut columns = Self {
             of_item,
-            queues: names.iter().map(|(_, queue)| *queue).collect(),
-            options: compared
-                .iter()
-                .map(|facts| facts.map(|facts| facts.options_id))
-                .collect(),
-            priorities: compared
-                .iter()
-                .map(|facts| facts.map(|facts| facts.queue_priority))
-                .collect(),
-            classes: compared
-                .iter()
-                .map(|facts| facts.and_then(|facts| facts.retention_class_id))
-                .collect(),
-            names: names.iter().map(|(name, _)| *name).collect(),
+            names: Vec::with_capacity(count),
+            queues: Vec::with_capacity(count),
+            options: Vec::with_capacity(count),
+            priorities: Vec::with_capacity(count),
+            classes: Vec::with_capacity(count),
+        };
+        for (name, queue, compared) in targets {
+            columns.names.push(name);
+            columns.queues.push(queue);
+            columns.options.push(compared.map(|facts| facts.options_id));
+            columns
+                .priorities
+                .push(compared.map(|facts| facts.queue_priority));
+            columns
+                .classes
+                .push(compared.and_then(|facts| facts.retention_class_id));
         }
+        columns
+    }
+}
+
+/// The values of [`SEND_ITEMS`] for one list: the statement borrows them.
+struct ListValues<'a> {
+    items: ItemColumns<'a>,
+    times: TimeColumns,
+    has_range: Vec<bool>,
+    targets: TargetColumns<'a>,
+    /// What the value limit is compared with: the bytes of a whole batch, or the largest item
+    /// of a group.
+    limited_bytes: i64,
+    /// The oldest and the newest time of the ids; the ages are not compared without them.
+    oldest_id: Option<DateTime<Utc>>,
+    newest_id: Option<DateTime<Utc>>,
+    /// Whether the commit owes the notices of the routes in the outbox.
+    owes: bool,
+}
+
+impl ListValues<'_> {
+    /// [`SEND_ITEMS`] with these values. It takes the call lock of each id of `locked`.
+    fn bind<'b>(&'b self, locked: &'b &'b [Uuid]) -> BoundStatement<'b> {
+        SEND_ITEMS
+            .bind()
+            .value(&self.items.ids)
+            .value(&self.targets.of_item)
+            .value(&self.items.digests)
+            .value(&self.items.keys)
+            .value(&self.items.trace_ids)
+            .value(&self.items.sent_ats)
+            .value(&self.times.due_named)
+            .value(&self.times.due_after)
+            .value(&self.times.deadline_at)
+            .value(&self.times.deadline_after)
+            .value(&self.items.scopes)
+            .value(&self.items.priorities)
+            .value(&self.items.max_attempts)
+            .value(&self.items.classes)
+            .value(&self.items.inputs)
+            .value(&self.items.carriers)
+            .value(&self.items.key_texts)
+            .value(&self.items.keeps)
+            .value(&self.has_range)
+            .value(&self.targets.names)
+            .value(&self.targets.queues)
+            .value(&self.targets.options)
+            .value(&self.targets.priorities)
+            .value(&self.targets.classes)
+            .value(&self.limited_bytes)
+            .value(&self.oldest_id)
+            .value(&self.newest_id)
+            .value(&CLOCK_SKEW_MICROS)
+            .value(&ROUTE_DOORBELL_PREFIX)
+            .value(&SEND_DOORBELL_PAYLOAD)
+            .value(&LOCK_NS_CALL)
+            .value(locked)
+            .value(&self.owes)
+            .finish()
     }
 }
 
 /// Sends the items of `request` with the form for a list, or writes no task run: then no
-/// row comes back.
+/// row comes back. The items are one call: the statement takes the call lock of the first id,
+/// and the value limit holds for all of them together.
 async fn send_list(
-    pool: &CorePool,
+    connection: ConnectionOfSend<'_>,
     log: StatementLog,
     request: &OneStatementRequest<'_>,
-    (facts, has_range, times): (&CallFacts, &Vec<bool>, &[ItemTimes]),
+    (facts, has_range, times): (&CallFacts, Vec<bool>, &[ItemTimes]),
     deadline: WorkDeadline,
 ) -> Result<StatementRows, SendTaskError> {
-    let item = ItemColumns::of(request.items);
-    let target = TargetColumns::of(request.items, request.made_with);
-    let dues: Vec<Option<DateTime<Utc>>> = times.iter().map(|t| t.due_named).collect();
-    let due_afters: Vec<Option<i64>> = times.iter().map(|t| t.due_after).collect();
-    let deadlines: Vec<Option<DateTime<Utc>>> = times.iter().map(|t| t.deadline_at).collect();
-    let deadline_afters: Vec<Option<i64>> = times.iter().map(|t| t.deadline_after).collect();
-    let (oldest, newest) = facts.id_times.unzip();
-    let bound = SEND_ITEMS
-        .bind()
-        .value(&item.ids)
-        .value(&target.of_item)
-        .value(&item.digests)
-        .value(&item.keys)
-        .value(&item.trace_ids)
-        .value(&item.sent_ats)
-        .value(&dues)
-        .value(&due_afters)
-        .value(&deadlines)
-        .value(&deadline_afters)
-        .value(&item.scopes)
-        .value(&item.priorities)
-        .value(&item.max_attempts)
-        .value(&item.classes)
-        .value(&item.inputs)
-        .value(&item.carriers)
-        .value(&item.key_texts)
-        .value(&item.keeps)
-        .value(has_range)
-        .value(&target.names)
-        .value(&target.queues)
-        .value(&target.options)
-        .value(&target.priorities)
-        .value(&target.classes)
-        .value(&facts.total_bytes)
-        .value(&oldest)
-        .value(&newest)
-        .value(&CLOCK_SKEW_MICROS)
-        .value(&ROUTE_DOORBELL_PREFIX)
-        .value(&SEND_DOORBELL_PAYLOAD)
-        .value(&LOCK_NS_CALL)
-        .finish();
-    let mut connection = checkout_batch(pool, &SEND_ITEMS, deadline).await?;
+    let (oldest_id, newest_id) = facts.id_times.unzip();
+    let values = ListValues {
+        items: ItemColumns::of(request.items.iter()),
+        times: TimeColumns::of(times.iter()),
+        has_range,
+        targets: TargetColumns::of(request.items, request.made_with),
+        limited_bytes: facts.total_bytes,
+        oldest_id,
+        newest_id,
+        owes: true,
+    };
+    let first_id = values.items.ids.get(..1).unwrap_or_default();
+    let bound = values.bind(&first_id);
+    let mut connection = connection.checked_out(&SEND_ITEMS, deadline).await?;
     query_on(&mut connection, log, &bound, deadline)
         .await
         .map(|rows| (&SEND_ITEMS, rows))

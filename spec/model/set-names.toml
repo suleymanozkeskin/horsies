@@ -46,6 +46,7 @@ Repeated = "Repeat"
 # `in_root`: the classes and codes that end with one of these words and are no set: a program matches or reads them.
 in_root = [
   "FailedOutcome", "PauseReason", "QuarantineReason", "Reason", "ReplayCouldNotTestReason", "StatementAnswer",
+  "WorkEndedWithNoAnswer",
 ]
 # The sets with another last word.
 also = ["HeldAnswerPending"]
@@ -113,7 +114,7 @@ names = [
   "Reason", "NotSentReason", "NotStartedReason", "NotSignaledReason", "NotRerunReason", "NotAppliedReason",
   "MaybeReason", "MaybeKeyedReason", "QuarantineReason", "ReplayCouldNotTestReason", "EndRequestReason", "HeldCallReason",
   "SignalTargetReason", "SignalOrStartTargetReason", "WaitReadReason",
-  "RerunTaskTargetReason", "RerunWorkflowTargetReason", "RunCommandTargetReason",
+  "RerunTaskTargetReason", "RerunWorkflowTargetReason", "RunCommandTargetReason", "WorkEndedWithNoAnswer",
 ]
 code_sets = []
 

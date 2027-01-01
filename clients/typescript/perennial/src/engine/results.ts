@@ -436,6 +436,8 @@ function whyUnknownOf(why: WireJsonObject): WhyUnknown {
   switch (kind) {
     case "REPLY_LOST":
       return REPLY_LOST;
+    case "WORK_ENDED_WITH_NO_ANSWER":
+      return { kind };
     case "REPEAT_REFUSED_FIRST_MAY_ARRIVE":
       return { kind, refusal: refusedRepeatCode(why), finalFrom: recordInstant(why, "final_from") };
     case "REPEAT_REFUSED_FIRST_STILL_RUNS":
