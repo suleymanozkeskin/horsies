@@ -1106,6 +1106,15 @@ marked **Breaking** below.
 - **TypeScript: a broken fact of the core is a `PerennialDefect` with its subject.** A time that is
   no safe integer gave the `RangeError` of `BigInt`. A `RUN_ALREADY_ENDED` reason with no `end` or
   `endedAt` threw only when a program read that member; now its decode throws.
+- **The drop of old workflow runs and a read of such a run no longer end each other.** A
+  read, a signal or a wait on a workflow run took the locks of its tables in another order
+  than the drop of its retention range. When the two met, PostgreSQL could end one of them
+  with a deadlock (`40P01`). Both now take the locks in one order, and the read answers that
+  retention dropped the run.
+- **The purge of ended runs no longer blocks the live runs beside them.** In a retention range
+  that a long run keeps, the `VACUUM` after a purge gave empty pages back to the system. For
+  that it took an `ACCESS EXCLUSIVE` lock on a table that the long run writes. It now keeps
+  the pages, and autovacuum keeps them too. The drop of the table gives them back.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and
