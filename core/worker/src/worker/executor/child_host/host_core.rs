@@ -191,7 +191,6 @@ pub(super) async fn end_after_core_stop(writer: &FrameWriter, end: &CoreStopCaus
 
 #[cfg(test)]
 mod tests {
-    use super::super::ChildHostExit;
     use super::*;
 
     fn stop() -> HostCoreStop {
@@ -252,25 +251,6 @@ mod tests {
     fn a_host_core_watch_gives_the_host_read() {
         let watch = HostCoreWatch::Host(Arc::new(|| HostCoreState::Stopped(stop())));
         assert_eq!(watch.read(), HostCoreState::Stopped(stop()));
-    }
-
-    #[test]
-    fn a_child_whose_engine_panicked_exits_with_84_not_the_core_stopped_code() {
-        assert_eq!(ChildHostExit::EnginePanicked.exit_code(), 84);
-        assert_eq!(
-            ChildHostExit::EnginePanicked.exit_code(),
-            ENGINE_PANICKED_EXIT_CODE
-        );
-        assert_ne!(ENGINE_PANICKED_EXIT_CODE, CORE_STOPPED_EXIT_CODE);
-    }
-
-    #[test]
-    fn a_child_whose_host_core_stopped_exits_with_80() {
-        assert_eq!(ChildHostExit::CoreStopped.exit_code(), 80);
-        assert_eq!(
-            ChildHostExit::CoreStopped.exit_code(),
-            CORE_STOPPED_EXIT_CODE
-        );
     }
 
     /// The end of a child whose host core stopped after a body: the frame of

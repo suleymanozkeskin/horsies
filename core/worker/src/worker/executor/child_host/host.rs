@@ -2214,10 +2214,7 @@ mod tests {
 
     use std::io::{Read, Write};
 
-    use crate::worker::executor::protocol::{
-        decode_child_frame, BAD_PARENT_FRAME_EXIT_CODE, HEADER_BYTES, PROTOCOL_MISMATCH_EXIT_CODE,
-        PROTOCOL_VERSION,
-    };
+    use crate::worker::executor::protocol::{decode_child_frame, HEADER_BYTES, PROTOCOL_VERSION};
     use perennial_core_operations::operations::wire::frame_bounds::MAX_META_BYTES;
     use perennial_core_store::test_support::LogCapture;
 
@@ -2277,9 +2274,11 @@ mod tests {
         assert!(capture.events().is_empty(), "{:?}", capture.events());
     }
 
-    /// The exit code that [`read_init`] gives for `bytes` as the first
-    /// bytes of the parent, and the error lines it logged.
-    fn init_read_of(bytes: &[u8]) -> (Option<i32>, Vec<String>) {
+    /// The end that [`read_init`] gives for `bytes` as the first bytes of the
+    /// parent, and the error lines it logged. The end and not its exit code:
+    /// that code also depends on whether another test of this process began a
+    /// body.
+    fn init_read_of(bytes: &[u8]) -> (Option<ChildHostExit>, Vec<String>) {
         let (ours, mut theirs) = UnixStream::pair().expect("a socket pair");
         theirs.write_all(bytes).expect("the parent side writes");
         let capture = LogCapture::new();
@@ -2291,18 +2290,17 @@ mod tests {
             .filter(|event| event.level == tracing::Level::ERROR)
             .map(|event| event.message)
             .collect();
-        (read.err().map(|exit| exit.exit_code()), lines)
+        (read.err(), lines)
     }
 
     #[test]
-    fn a_header_over_the_bounds_ends_the_child_with_the_bad_frame_code_and_the_log_names_both_sizes(
-    ) {
+    fn a_header_over_the_bounds_ends_the_child_at_a_bad_frame_and_the_log_names_both_sizes() {
         let mut header = Vec::new();
         header.extend_from_slice(&(MAX_META_BYTES + 1).to_be_bytes());
         header.extend_from_slice(&7_u64.to_be_bytes());
         assert_eq!(header.len(), HEADER_BYTES);
         let (exit, lines) = init_read_of(&header);
-        assert_eq!(exit, Some(BAD_PARENT_FRAME_EXIT_CODE));
+        assert_eq!(exit, Some(ChildHostExit::BadParentFrame));
         let named = format!(
             "declares {} bytes of metadata and 7 bytes of body",
             MAX_META_BYTES + 1
@@ -2317,7 +2315,7 @@ mod tests {
     }
 
     #[test]
-    fn a_run_frame_without_its_begin_time_ends_the_child_with_the_bad_frame_code_and_the_log_names_the_field(
+    fn a_run_frame_without_its_begin_time_ends_the_child_at_a_bad_frame_and_the_log_names_the_field(
     ) {
         let meta = concat!(
             r#"{"kind":"run","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
@@ -2325,7 +2323,7 @@ mod tests {
             r#""worker_id":1,"claim_generation":7}"#,
         );
         let (exit, lines) = init_read_of(&frame_bytes(meta, b"{}"));
-        assert_eq!(exit, Some(BAD_PARENT_FRAME_EXIT_CODE));
+        assert_eq!(exit, Some(ChildHostExit::BadParentFrame));
         assert!(
             lines
                 .iter()
@@ -2335,11 +2333,15 @@ mod tests {
     }
 
     #[test]
-    fn an_init_frame_of_another_protocol_version_ends_the_child_with_the_mismatch_code() {
+    fn an_init_frame_of_another_protocol_version_ends_the_child_at_a_mismatch() {
         for version in [1, 3, PROTOCOL_VERSION + 1] {
             let meta = format!(r#"{{"kind":"init","protocol":{version}}}"#);
             let (exit, lines) = init_read_of(&frame_bytes(&meta, b""));
-            assert_eq!(exit, Some(PROTOCOL_MISMATCH_EXIT_CODE), "version {version}");
+            assert_eq!(
+                exit,
+                Some(ChildHostExit::ProtocolMismatch),
+                "version {version}"
+            );
             assert!(
                 lines
                     .iter()
@@ -2350,22 +2352,22 @@ mod tests {
     }
 
     #[test]
-    fn an_init_frame_that_names_no_protocol_ends_the_child_with_the_mismatch_code() {
+    fn an_init_frame_that_names_no_protocol_ends_the_child_at_a_mismatch() {
         let (exit, _lines) = init_read_of(&frame_bytes(r#"{"kind":"init"}"#, b""));
-        assert_eq!(exit, Some(PROTOCOL_MISMATCH_EXIT_CODE));
+        assert_eq!(exit, Some(ChildHostExit::ProtocolMismatch));
     }
 
     #[test]
-    fn a_frame_of_an_unknown_kind_ends_the_child_with_the_bad_frame_code() {
+    fn a_frame_of_an_unknown_kind_ends_the_child_at_a_bad_frame() {
         let (exit, lines) = init_read_of(&frame_bytes(r#"{"kind":"dance"}"#, b""));
-        assert_eq!(exit, Some(BAD_PARENT_FRAME_EXIT_CODE));
+        assert_eq!(exit, Some(ChildHostExit::BadParentFrame));
         assert!(lines.iter().any(|line| line.contains("dance")), "{lines:?}");
     }
 
     #[test]
-    fn a_stop_frame_before_the_init_frame_ends_the_child_with_the_bad_frame_code() {
+    fn a_stop_frame_before_the_init_frame_ends_the_child_at_a_bad_frame() {
         let (exit, lines) = init_read_of(&frame_bytes(r#"{"kind":"stop"}"#, b""));
-        assert_eq!(exit, Some(BAD_PARENT_FRAME_EXIT_CODE));
+        assert_eq!(exit, Some(ChildHostExit::BadParentFrame));
         assert!(
             lines
                 .iter()
