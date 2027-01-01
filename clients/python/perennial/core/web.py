@@ -67,6 +67,10 @@ def _served_hosts(access: WebAccess) -> list[str] | None:
             assert_never(callers)
 
 
+# What a route asks of its caller: the values that `RouteAccess.need` of the core gives.
+type _AccessNeed = Literal['PUBLIC', 'VIEW', 'VIEW_REPORT_ACT', 'VIEW_AND_ACT']
+
+
 def _view_verdict(level: WebAccessLevel) -> Literal['ALLOWED', 'REFUSED']:
     match level:
         case WebAccessLevel.NO_ACCESS:
@@ -233,13 +237,17 @@ class AsgiWebUi:
         await send({'type': 'http.response.body', 'body': resp.body, 'more_body': False})
 
     async def _grant(
-        self, need: str, method: str, path: str, headers: Mapping[str, str]
+        self, need: _AccessNeed, method: str, path: str, headers: Mapping[str, str]
     ) -> _core.AccessGrant | AccessRuleFailed:
         """The verdicts for a request of a route that needs `need`, or the failure of the rule. The rule is not asked for
         a public route."""
-        if need == 'PUBLIC':
-            return _core.AccessGrant(view='NOT_ASKED', act='NOT_ASKED')
-        level = await self._level_of(WebAccessRequest(method=method, path=path, headers=headers))
+        match need:
+            case 'PUBLIC':
+                return _core.AccessGrant(view='NOT_ASKED', act='NOT_ASKED')
+            case 'VIEW' | 'VIEW_REPORT_ACT' | 'VIEW_AND_ACT':
+                level = await self._level_of(WebAccessRequest(method=method, path=path, headers=headers))
+            case _:
+                assert_never(need)
         if isinstance(level, AccessRuleFailed):
             return level
         view = _view_verdict(level)
