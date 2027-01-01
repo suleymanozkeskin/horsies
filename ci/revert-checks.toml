@@ -3918,7 +3918,7 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "a-defect-of-a-caller-call-leaves-the-transaction-able-only-to-roll-back"
+id = "a-defect-of-a-caller-call-leaves-it-able-only-to-roll-back"
 file = "core/src/client/client_core.rs"
 find = '''                leave_rollback_only(call, caller).await;
                 // `resume_unwind` runs no panic hook: the hook ran at the panic.
