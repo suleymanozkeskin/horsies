@@ -152,6 +152,14 @@ GUARDS_OF_FILES: Final[tuple[GuardOfFiles, ...]] = (
         ('node', 'clients/typescript/eslint-plugin/lint-client.ts'), False,
     ),
     GuardOfFiles(
+        'Oxlint on the TypeScript client, its tests and its examples', ('clients/typescript/',),
+        ('bun', 'run', '--cwd', 'clients/typescript', 'lint'), False,
+    ),
+    GuardOfFiles(
+        'the types of the TypeScript client, its tests and its examples', ('clients/typescript/',),
+        ('bun', '--cwd', 'clients/typescript', 'check'), False,
+    ),
+    GuardOfFiles(
         'the schema cases and the row rules', ('core/store/baseline/', 'core/src/sql_tests/'),
         (
             'cargo', 'test', '--offline', '-p', 'perennial-core', '--features', 'web,metrics-endpoint', '--lib', '--',
