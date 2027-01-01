@@ -54,18 +54,29 @@ fn record_size(size: usize) {
     });
 }
 
+// SAFETY: each method passes its arguments unchanged to `System`, which meets the
+// `GlobalAlloc` contract; the pointers that it gives and takes are those of
+// `System`. Besides, a method only updates `COUNTER_STATE`: a const-initialized
+// thread-local `Cell` of a `Copy` value with no destructor, whose use allocates
+// nothing and so does not enter the allocator again.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         record_size(layout.size());
+        // SAFETY: the caller keeps the contract of `GlobalAlloc::alloc` for
+        // `layout`; `System.alloc` has the same contract.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: `ptr` came from this allocator with `layout`, so from `System`
+        // with `layout`, as `System.dealloc` requires.
         unsafe { System.dealloc(ptr, layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         record_size(new_size);
+        // SAFETY: `ptr` came from this allocator with `layout`, so from `System`;
+        // the caller keeps the contract of `GlobalAlloc::realloc` for `new_size`.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
