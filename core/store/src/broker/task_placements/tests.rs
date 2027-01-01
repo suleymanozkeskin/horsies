@@ -1141,8 +1141,8 @@ async fn a_begin_in_one_transaction_locks_its_entries_in_the_order_of_their_ids(
 }
 
 /// As the test above, for the begin in autocommit on a session with no planner settings of the
-/// core, as behind PgBouncer. The table has the higher entry first, and the server uses no
-/// index scan: an update alone would lock in the order of the table.
+/// core, as behind PgBouncer. The table has the higher entry first, and the server reads it as
+/// a whole: an update alone would lock in the order of the table.
 #[tokio::test]
 async fn a_begin_behind_a_pooler_locks_its_entries_in_the_order_of_their_ids() {
     let shared = Shared::new().await;
@@ -1157,6 +1157,7 @@ async fn a_begin_behind_a_pooler_locks_its_entries_in_the_order_of_their_ids() {
         .execute(
             "DO $$ BEGIN \
                  EXECUTE format('ALTER DATABASE %I SET enable_indexscan = off', current_database()); \
+                 EXECUTE format('ALTER DATABASE %I SET enable_bitmapscan = off', current_database()); \
              END $$",
         )
         .await;
