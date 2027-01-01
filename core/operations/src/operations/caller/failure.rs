@@ -16,7 +16,7 @@
 
 use crate::client_calls::refusal_of::database::{defect, transaction_already_aborted};
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::operations::caller::runner::CallerTxError;
+use crate::operations::caller::runner::{CallerTxError, DRIVER_FAILED_TEXT};
 use crate::operations::CallSite;
 use perennial_core_db::db::{
     classify_transient_or_deploy, SqlStateClassification, IN_FAILED_SQL_TRANSACTION,
@@ -25,31 +25,34 @@ use perennial_core_model::catalog::{DeployCode, TransientCode};
 use perennial_core_model::core::sql_state::SqlStateOf;
 use perennial_core_model::refusal::{
     CallerStatementCause, ContractDefect, CoreComponent, DefectCause, Failure, Refusal,
-    RefusalKind, StoredWhat,
+    RefusalDetail, RefusalKind, StoredWhat,
 };
 
-/// The failure of a statement that the caller's driver failed with `sqlstate`. `detail`
-/// has the text of the driver. Every failure is a refusal of the call: the server or the
+/// The failure of a statement that the caller's driver failed with `sqlstate`. `message`
+/// is the driver's own text. Every failure is a refusal of the call: the server or the
 /// driver made it, and no caller can rule it out.
 ///
-/// A SQLSTATE comes before the text of the driver (`SQLSTATE XX000: ...`). The text has no
-/// bound: the server adds the whole SQL of a schema function as its CONTEXT, and the bound
-/// of the detail cuts the end of a long text, so a code after it would be lost.
-fn driver_failure(sqlstate: &SqlStateOf, detail: &str) -> Failure {
-    let refused = |cause: CallerStatementCause, detail: &str| {
-        Failure::refused(RefusalKind::CallerTransactionFailed { cause }, detail)
+/// The detail is the text of [`CallerTxError::Driver`], after `SQLSTATE XX000: ` when the
+/// driver gave a code. The code comes first: `message` has no bound (the server adds the
+/// whole SQL of a schema function as its CONTEXT), and the bound of the detail cuts the end
+/// of a long text. The detail is written into one buffer of at most the bound, so a long
+/// `message` is not copied whole.
+fn driver_failure(sqlstate: &SqlStateOf, message: &str) -> Failure {
+    let refused = |cause: CallerStatementCause, detail: RefusalDetail| {
+        Failure::refused_with_detail(RefusalKind::CallerTransactionFailed { cause }, detail)
     };
+    let driver_text = || RefusalDetail::of_parts(&[DRIVER_FAILED_TEXT, message]);
     let code = match sqlstate {
         SqlStateOf::Database(code) => Some(code.as_str()),
         SqlStateOf::ConnectionLost => None,
         SqlStateOf::DatabaseCodeAbsent
         | SqlStateOf::DatabaseCodeMalformed
         | SqlStateOf::NotADatabaseError => {
-            return refused(CallerStatementCause::CallerDriverFailed, detail)
+            return refused(CallerStatementCause::CallerDriverFailed, driver_text())
         }
     };
     if code == Some(IN_FAILED_SQL_TRANSACTION) {
-        return transaction_already_aborted(detail);
+        return transaction_already_aborted(driver_text());
     }
     let cause = match classify_transient_or_deploy(code, true) {
         SqlStateClassification::Transient(code) => CallerStatementCause::Transient(code),
@@ -60,8 +63,11 @@ fn driver_failure(sqlstate: &SqlStateOf, detail: &str) -> Failure {
         SqlStateClassification::Unrecognized => CallerStatementCause::SqlstateNotClassified,
     };
     match code {
-        Some(code) => refused(cause, &format!("SQLSTATE {code}: {detail}")),
-        None => refused(cause, detail),
+        Some(code) => refused(
+            cause,
+            RefusalDetail::of_parts(&["SQLSTATE ", code, ": ", DRIVER_FAILED_TEXT, message]),
+        ),
+        None => refused(cause, driver_text()),
     }
 }
 
@@ -201,9 +207,8 @@ pub fn lift_refusal(refusal: Refusal) -> Refusal {
 
 impl RefusalOf for CallerTxError {
     fn failure(self, site: &CallSite) -> Failure {
-        let detail = self.to_string();
         match self {
-            CallerTxError::Driver { sqlstate, .. } => driver_failure(&sqlstate, &detail),
+            CallerTxError::Driver { sqlstate, message } => driver_failure(&sqlstate, &message),
             CallerTxError::StatementBuild(_) | CallerTxError::RowBound(_) => defect(
                 DefectCause::ContractBroken {
                     what: ContractDefect::CallerStatementRefusedByTheCore,
@@ -222,9 +227,9 @@ impl RefusalOf for CallerTxError {
                 },
                 CoreComponent::Conversion,
             ),
-            CallerTxError::OtherInstallation { .. } => Failure::refused(
+            other @ CallerTxError::OtherInstallation { .. } => Failure::refused(
                 RefusalKind::Deploy(DeployCode::CallerConnectionOtherDatabase),
-                &detail,
+                &other.to_string(),
             ),
             CallerTxError::InstallationNotRead(error) => error.failure(site),
         }
@@ -234,6 +239,7 @@ impl RefusalOf for CallerTxError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::operations::{CallName, LostReplyRepair, StatementAccess};
     use perennial_core_model::core::sql_state::SqlStateCode;
     use perennial_core_model::refusal::{REFUSAL_DETAIL_MAXIMUM_BYTES, TRUNCATION_MARK};
 
@@ -282,7 +288,7 @@ mod tests {
     fn a_sqlstate_that_perennial_does_not_classify_is_a_refusal_with_the_sqlstate() {
         for code in ["26000", "42P05", "0A000", "54001"] {
             let sqlstate = SqlStateOf::Database(SqlStateCode::parse(code).expect("a code"));
-            let detail = format!("SQLSTATE {code}: the text of the driver");
+            let detail = format!("SQLSTATE {code}: {DRIVER_FAILED_TEXT}the text of the driver");
             let expected = (CallerStatementCause::SqlstateNotClassified, detail);
             assert_eq!(refused_for(sqlstate), expected);
         }
@@ -301,7 +307,7 @@ mod tests {
             };
             let detail = detail.as_str();
             assert!(
-                detail.starts_with(&format!("SQLSTATE {code}: cc")),
+                detail.starts_with(&format!("SQLSTATE {code}: {DRIVER_FAILED_TEXT}cc")),
                 "{code}: {}",
                 &detail[..40]
             );
@@ -313,6 +319,71 @@ mod tests {
         }
     }
 
+    /// The detail is the text of the driver error, after its SQLSTATE when it names one
+    /// that is not `25P02`.
+    #[test]
+    fn the_detail_is_the_text_of_the_driver_error_after_its_sqlstate() {
+        let code = |text: &str| SqlStateOf::Database(SqlStateCode::parse(text).expect("a code"));
+        let cases = [
+            (code("XX000"), "SQLSTATE XX000: "),
+            (code("26000"), "SQLSTATE 26000: "),
+            (code(IN_FAILED_SQL_TRANSACTION), ""),
+            (SqlStateOf::ConnectionLost, ""),
+            (SqlStateOf::NotADatabaseError, ""),
+        ];
+        for (sqlstate, before) in cases {
+            let Failure::Refused { detail, .. } = driver_failure(&sqlstate, "the text") else {
+                panic!("a driver failure is a refusal");
+            };
+            let error = CallerTxError::Driver {
+                sqlstate,
+                message: "the text".to_owned(),
+            };
+            assert_eq!(detail.as_str(), format!("{before}{error}"), "{sqlstate:?}");
+        }
+    }
+
+    /// The driver text is 100 times the bound: the detail is one allocation, and the
+    /// call holds at most the bound more than before it, at each moment.
+    #[test]
+    fn a_driver_text_far_over_the_bound_costs_one_allocation_of_at_most_the_bound() {
+        use perennial_core_model::model_test_support::allocator::{
+            alloc_count_of_this_thread, held_bytes_of_this_thread, peak_bytes_of_this_thread,
+            start_peak_of_this_thread,
+        };
+        let bound = isize::try_from(REFUSAL_DETAIL_MAXIMUM_BYTES).expect("the bound fits");
+        let site = CallSite {
+            call: CallName::Send,
+            access: StatementAccess::CallerTransaction,
+            lost_reply: LostReplyRepair::CallAgain,
+        };
+        for code in ["XX000", "26000", IN_FAILED_SQL_TRANSACTION] {
+            let error = CallerTxError::Driver {
+                sqlstate: SqlStateOf::Database(SqlStateCode::parse(code).expect("a code")),
+                message: "c".repeat(REFUSAL_DETAIL_MAXIMUM_BYTES * 100),
+            };
+            let allocations_before = alloc_count_of_this_thread();
+            let held_before = held_bytes_of_this_thread();
+            start_peak_of_this_thread();
+            let failure = error.failure(&site);
+            let allocations = alloc_count_of_this_thread() - allocations_before;
+            let peak_above = peak_bytes_of_this_thread() - held_before;
+            let Failure::Refused { detail, .. } = failure else {
+                panic!("a driver failure is a refusal");
+            };
+            assert_eq!(allocations, 1, "{code}: the allocations of the failure");
+            assert!(
+                peak_above <= bound,
+                "{code}: {peak_above} bytes above the start"
+            );
+            assert_eq!(
+                detail.as_str().len(),
+                REFUSAL_DETAIL_MAXIMUM_BYTES,
+                "{code}"
+            );
+        }
+    }
+
     #[test]
     fn a_driver_failure_with_no_readable_sqlstate_is_a_refusal_with_the_text_of_the_driver() {
         for sqlstate in [
@@ -320,7 +391,7 @@ mod tests {
             SqlStateOf::DatabaseCodeAbsent,
             SqlStateOf::DatabaseCodeMalformed,
         ] {
-            let detail = "the text of the driver".to_owned();
+            let detail = format!("{DRIVER_FAILED_TEXT}the text of the driver");
             let expected = (CallerStatementCause::CallerDriverFailed, detail);
             assert_eq!(refused_for(sqlstate), expected, "{sqlstate:?}");
         }

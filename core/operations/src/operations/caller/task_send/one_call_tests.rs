@@ -318,6 +318,47 @@ async fn the_function_writes_nothing_on_an_installation_that_the_client_does_not
     assert_eq!(then, first);
 }
 
+/// The client compares no time with the latest one that every client reads, in the year 2255,
+/// because it does not know the time of the call. The function compares the due time and the
+/// deadline and writes nothing, and the statements name the refusal.
+#[tokio::test]
+async fn the_function_writes_no_run_with_a_time_that_not_every_client_reads() {
+    let fixture = TaskSendFixture::new().await;
+    let on = client_of(&fixture).await;
+    let after_2255 = Duration::from_secs(240 * 365 * 86_400);
+    let due_then = TaskSendItem {
+        due: TaskSendDue::AfterDelay(after_2255),
+        ..item(&fixture, "plain_task", b"1")
+    };
+    let ends_then = TaskSendItem {
+        deadline: Some(TaskSendDeadline::AfterDue {
+            duration: after_2255,
+            scope: DeadlineScope::BeforeFirstAttempt,
+        }),
+        ..item(&fixture, "plain_task", b"1")
+    };
+    for (late, sent) in [("the due time", due_then), ("the deadline", ends_then)] {
+        let mut caller = Named::begin(fixture.pool.url(), Level::ReadCommitted).await;
+        let (id, send) = send_of(&sent, HeldCallOrigin::Caller);
+
+        let answer = run(&on, send, &mut caller).await;
+        caller.inner.commit().await;
+
+        let refused = answer.expect_err(late);
+        assert_eq!(
+            refused.kind.code(),
+            RefusalCode::DueTimeOverMaximum,
+            "{late}"
+        );
+        assert_eq!(
+            caller.names[..2],
+            [ONE_CALL, FIRST_OF_THE_STATEMENTS],
+            "{late}"
+        );
+        assert_eq!(count_runs(&fixture, id).await, 0, "{late}");
+    }
+}
+
 /// Options of a task that the registry of `fixture` does not give.
 fn old_defaults(fixture: &TaskSendFixture) -> TaskSendDefaults {
     TaskSendDefaults {

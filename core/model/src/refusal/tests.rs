@@ -198,6 +198,39 @@ fn a_detail_above_its_bound_is_cut_and_ends_with_the_truncation_mark() {
 }
 
 #[test]
+fn the_parts_of_a_detail_within_its_bound_are_joined_in_their_order() {
+    let detail = RefusalDetail::of_parts(&["SQLSTATE ", "XX000", ": ", "the text"]);
+    assert_eq!(detail.as_str(), "SQLSTATE XX000: the text");
+    assert_eq!(RefusalDetail::of_parts(&[]).as_str(), "");
+}
+
+/// The cut falls in the second part, inside a two-byte character. The third part
+/// would fit in the byte that the boundary leaves, and it is not kept.
+#[test]
+fn the_parts_of_a_detail_above_its_bound_are_cut_once_on_a_character_boundary() {
+    let room = REFUSAL_DETAIL_MAXIMUM_BYTES - TRUNCATION_MARK.len();
+    let first = "a".repeat(room - 1);
+    let long = "x".repeat(REFUSAL_DETAIL_MAXIMUM_BYTES);
+    let detail = RefusalDetail::of_parts(&[&first, "\u{e9}\u{e9}", "y", &long]);
+    assert_eq!(detail.as_str(), format!("{first}{TRUNCATION_MARK}"));
+}
+
+#[test]
+fn a_detail_of_parts_is_the_detail_of_their_joined_text() {
+    let head = "h".repeat(REFUSAL_DETAIL_MAXIMUM_BYTES / 2);
+    let tail = "\u{e9}".repeat(REFUSAL_DETAIL_MAXIMUM_BYTES);
+    for tail in [&tail[..0], &tail[..10], &tail[..]] {
+        let joined = format!("{head}{tail}");
+        assert_eq!(
+            RefusalDetail::of_parts(&[&head, tail]),
+            RefusalDetail::new(&joined),
+            "{} bytes",
+            joined.len()
+        );
+    }
+}
+
+#[test]
 fn a_detail_is_cut_on_a_character_boundary() {
     let long = "\u{e9}".repeat(REFUSAL_DETAIL_MAXIMUM_BYTES);
     let detail = RefusalDetail::new(&long);

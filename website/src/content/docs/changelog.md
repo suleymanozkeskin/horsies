@@ -143,11 +143,26 @@ marked **Breaking** below.
   as a warning, also at the end of `async with`, `with` and `await using`. A close that comes
   while another one runs waits for it and gives the same answer; before, it returned at once.
   The union has its name in `perennial.sets` and `perennial-engine/sets`.
+- **Python: a graph builds faster when its nodes have inputs with fields.** The static
+  fields of a node input are encoded once. Before, each field was encoded, read back and
+  encoded again with the others. A graph of 10 nodes, each with an input of 50 rows, built
+  in 573 to 595 µs in place of 935 to 943 µs (our measurement: the least of 7 runs, before and
+  after in one job). The blueprint has the same bytes, and a field that cannot cross the wire
+  is named in its defect as before.
 - **Python: a typed read of a value takes less time.** A record of a dataclass or a
   `TypedDict` makes no Rust allocation of its own, and a `datetime`, a `UUID` and a
   `Decimal` are made with fewer calls into Python. A decode of 100 KB took 18 to
   32 % less time in our measurement with three kinds of records. The values and the
   refusals do not change.
+  In a value of 96 KiB or more, a text of up to 7 bytes that repeats is one `str`
+  object, so the value needs 11 to 22 % less memory in our measurement, and the decode
+  takes up to 5 % less time.
+- **Python: a batch send and `ctx.start_steps` do less work for each item.** The queue
+  label of the producer metrics of a batch send is one pass that reads the queue of the task
+  once: for 1,000 items it took 16 to 28 µs in place of 168 to 173 µs. `ctx.start_steps`
+  reads the run limit rule of its task once for the call, not once for each item: the encode
+  of 1,000 items took 4.2 to 4.3 ms in place of 4.3 to 4.6 ms (our measurement: the least of
+  7 runs, before and after in one job). The labels, the keys and the refusals do not change.
 - **Breaking: a refused server certificate has its own code**, the deployment code
   `DATABASE_SERVER_CERTIFICATE_REFUSED`, in the three clients. Before, an unknown authority
   or a wrong host name gave the passing fault `DATABASE_UNREACHABLE`: a worker tried again
@@ -273,6 +288,13 @@ marked **Breaking** below.
   processor time for a task in place of 315 to 323 (release build, Python 3.13, AMD EPYC
   Milan under load). From Python 3.14 on, asyncio is still asked for its tasks at the end of
   each body, and the child reads only the ones that it does not know.
+- **Python: the start and the end of an async body wait for no lock of the interpreter in a
+  thread of the core.** The start goes to the event loop in the queue that brings the
+  answers of calls, and the thread of the loop reads what the body returned. Before, a
+  thread of the core took the GIL for each start and for each end. For a task with no work,
+  a child process with 100 async seats takes 66 to 69 microseconds of processor time in
+  place of 88 to 100. With 1,000 seats and bodies that wait 100 ms it takes 93 in place of
+  129 to 131 (release build, Python 3.13, AMD EPYC Milan, both builds in turns).
 - **Breaking: a task attempt or an inline step that the database shows as
   begun, while its worker lives and does not hold it, ends with
   `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.** 0.9.0 ended it with
@@ -315,6 +337,11 @@ marked **Breaking** below.
   write the send it writes nothing, and the statements of 0.9.0 answer it, so each
   refusal keeps its code. A batch, a keyed send and a send of a task with a run
   limit take the statements of 0.9.0.
+- **The server compares the times of a send with the latest time that every client
+  reads**, in the year 2255. Before, the client sent a delay of more than 100 years with
+  the statements of a transaction. Such a send takes one statement now, as every other
+  send. A later due time or a later deadline is refused with `DUE_TIME_OVER_MAXIMUM`, as
+  before.
 - **Sends that wait for a connection go together.** When every connection of the
   pool of an app is busy, the sends of one item that wait go in one statement and
   one commit, up to 32 at a time. Before, each of them took a connection and a
@@ -545,6 +572,13 @@ marked **Breaking** below.
   compile.
 
 ### Fixed
+- **Python: a closed event loop leaves the memory also when a call on it had no answer.** The
+  future of a call holds its loop. The close of the loop now drops the futures that have no
+  answer, and a read ends with its future. Before, one call that nobody awaited kept the
+  loop and its two sockets until the process ended.
+- **TypeScript: a refused `ctx.signal` records no step.** A call with no run recorded its
+  request id first and was refused after it. The run was quarantined, and after an unblock
+  the corrected code met that step and was quarantined again with `JOURNAL_MISMATCH`.
 - **A start with a time that not every client can read is refused each time.** The latest
   time that the three clients read is in the year 2255. A later due time or a later deadline
   gives `NotStarted(InvalidCall)` with the code `DUE_TIME_OVER_MAXIMUM`. In 0.9.0 only the

@@ -455,17 +455,20 @@ fn another_version_is_named_before_the_fields_are_read() {
 
 #[test]
 fn a_protocol_that_is_not_a_whole_number_is_malformed() {
-    let ready = framed(
-        r#"{"kind":"ready","protocol":"2","pid":5,"rss_mb":null}"#,
-        b"",
-    );
-    assert_eq!(
-        malformed_child(&ready),
-        MalformedFrame::WrongType {
-            field: "protocol".to_owned(),
-            expected: ExpectedType::WholeNumber,
-        },
-    );
+    for protocol in [r#""2""#, "-0", "2.0", "null"] {
+        let ready = framed(
+            &format!(r#"{{"kind":"ready","protocol":{protocol},"pid":5,"rss_mb":null}}"#),
+            b"",
+        );
+        assert_eq!(
+            malformed_child(&ready),
+            MalformedFrame::WrongType {
+                field: "protocol".to_owned(),
+                expected: ExpectedType::WholeNumber,
+            },
+            "{protocol}",
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

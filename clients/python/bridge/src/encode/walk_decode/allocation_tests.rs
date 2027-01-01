@@ -1,5 +1,6 @@
 //! The typed decode allocates nothing in Rust for one more record: the open records
-//! share their slots and marks, and no name is copied while nothing fails. The objects
+//! share their slots and marks, and no name is copied while nothing fails. Both inputs are
+//! long enough for the table of short texts, which is one allocation for a whole decode. The objects
 //! of Python come from its own allocator, which this count does not see.
 
 use pyo3::exceptions::PyValueError;
@@ -46,8 +47,8 @@ nodes = [
 helpers = {'datetime': datetime.datetime, 'UUID': uuid.UUID, 'Decimal': decimal.Decimal}
 one = '{\"id\": \"01a28855-3f1c-7197-834a-8167ee210acc\", \"at\": \"2026-12-31T23:59:59.123456Z\", ' \
     '\"line\": {\"sku\": \"a-1\", \"price\": \"12.50\"}, \"place\": {\"city\": \"Bern\", \"street\": \"Gasse\"}}'
-few = ('[' + ', '.join([one] * 10) + ']').encode()
-many = ('[' + ', '.join([one] * 1000) + ']').encode()
+few = ('[' + ', '.join([one] * 1000) + ']').encode()
+many = ('[' + ', '.join([one] * 2000) + ']').encode()
 ";
 
 /// The helpers with the classes of `classes`. Every other helper is `None`: no field of

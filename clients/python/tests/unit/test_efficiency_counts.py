@@ -23,7 +23,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from types import FrameType
+from types import FrameType, ModuleType
 from typing import ClassVar, cast
 
 import pytest
@@ -472,6 +472,65 @@ def test_send_batch_encodes_run_limit_once(monkeypatch: pytest.MonkeyPatch) -> N
     built = wire_sends.build_send_batch_call(_sample_task, items)
     assert isinstance(built, tuple)
     assert calls[0] <= 1, f'20-item build_send_batch_call called _run_limit_to_send {calls[0]} times (expected <= 1)'
+
+
+@pytest.mark.parametrize('calls', [app_calls, blocking_calls], ids=['async', 'blocking'])
+def test_batch_queue_label_reads_the_queue_of_the_task_once(monkeypatch: pytest.MonkeyPatch, calls: ModuleType) -> None:
+    """The queue label of a batch is one pass over the items; the queue of the task is read once, not once per item."""
+    spy, reads = _count_calls(calls._queue_name_for_task)
+    monkeypatch.setattr(calls, '_queue_name_for_task', spy)
+    items = [perennial.SendItem(_SamplePayload(i, 'a', [i])) for i in range(1_000)]
+    assert calls._queue_name_for_batch(_simple_task, items) == 'default'
+    assert reads[0] == 1, f'the queue label of 1000 items read the queue of the task {reads[0]} times'
+
+
+@pytest.mark.parametrize('calls', [app_calls, blocking_calls], ids=['async', 'blocking'])
+def test_batch_queue_label_names_one_queue_or_none(calls: ModuleType) -> None:
+    """One queue for all items gives its name; items of two queues give `(unknown)`; no item gives the queue of the
+    task."""
+    other = perennial.Queue('eff_other', priority=1)
+    of_task = perennial.SendItem(_SamplePayload(1, 'a', [1]))
+    of_other = perennial.SendItem(_SamplePayload(2, 'a', [2]), queue=other)
+    assert calls._queue_name_for_batch(_simple_task, []) == 'default'
+    assert calls._queue_name_for_batch(_simple_task, [of_other, of_other]) == 'eff_other'
+    assert calls._queue_name_for_batch(_simple_task, [of_task, of_other, of_task]) == '(unknown)'
+    assert calls._queue_name_for_batch(_simple_task, [of_other, of_task]) == '(unknown)'
+
+
+class _StartStepsCoreCtx:
+    """The origin fields that `DurableContextEngine.__init__` reads, and nothing else."""
+
+    origin: ClassVar[BridgeDict] = _sample_origin_dict()
+    root_origin: ClassVar[BridgeDict] = _sample_origin_dict()
+
+
+def _count_start_steps_key_work(monkeypatch: pytest.MonkeyPatch) -> tuple[durable.DurableContextEngine, list[int], list[int]]:
+    """An engine for `encode_start_steps`, with counters of the reads of the key rule and of the key encodes."""
+    spy_rule, rule_reads = _count_calls(durable._step_key_rule)
+    monkeypatch.setattr(durable, '_step_key_rule', spy_rule)
+    spy_key, key_encodes = _count_calls(durable.limit_key_json)
+    monkeypatch.setattr(durable, 'limit_key_json', spy_key)
+    # SAFETY: `_StartStepsCoreCtx` provides the origin fields read by `DurableContextEngine.__init__`.
+    engine = durable.DurableContextEngine(cast('_core.CoreDurableContext', _StartStepsCoreCtx()), 'eff_df')
+    return engine, rule_reads, key_encodes
+
+
+def test_start_steps_of_a_target_with_no_key_reads_its_key_rule_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A target with no keyed run limit: the rule is read once for all items, and no item encodes a key."""
+    engine, rule_reads, key_encodes = _count_start_steps_key_work(monkeypatch)
+    items = [perennial.StepItem(_SamplePayload(i, 'a', [i])) for i in range(1_000)]
+    assert len(engine.encode_start_steps(_simple_task, items, None)) == 1
+    assert rule_reads[0] == 1, f'encode_start_steps read the key rule {rule_reads[0]} times for 1000 items'
+    assert key_encodes[0] == 0, f'encode_start_steps encoded {key_encodes[0]} keys for a target with no key'
+
+
+def test_start_steps_of_a_keyed_target_reads_its_key_rule_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A target keyed by an input field: the rule is read once, and each item encodes the key of its own input."""
+    engine, rule_reads, key_encodes = _count_start_steps_key_work(monkeypatch)
+    items = [perennial.StepItem(_WidePayload(k=f'k{i}')) for i in range(1_000)]
+    assert len(engine.encode_start_steps(_sample_task, items, None)) == 1
+    assert rule_reads[0] == 1, f'encode_start_steps read the key rule {rule_reads[0]} times for 1000 items'
+    assert key_encodes[0] == 1_000, f'encode_start_steps encoded {key_encodes[0]} keys for 1000 keyed items'
 
 
 def test_start_steps_builds_the_among_names_once(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -2,9 +2,26 @@ name: Full Test Suite
 
 on:
   workflow_dispatch:
+    inputs:
+      # A fast rehearsal answers in the time of its longest job: it holds so few
+      # jobs that they start at once. It is no proof of a release. It leaves out
+      # the jobs that say `!inputs.fast` here and the jobs of tests.yml without
+      # the scope `rehearsal`: PostgreSQL 16 and 17, the other programs of the
+      # clients, the poolers, the sanitizers, and what each landing checks.
+      fast:
+        description: The fast rehearsal, on PostgreSQL 18 alone, in place of every job
+        required: false
+        default: false
+        type: boolean
   # Callable so the release workflow gates publishing on this exact suite at
   # the exact commit being published, instead of maintaining its own copy.
+  # A caller gets every job: the call takes no input.
   workflow_call:
+
+# A newer fast rehearsal of a branch ends the older one. Nothing ends a full run.
+concurrency:
+  group: full-suite-${{ github.workflow }}-${{ github.ref }}-${{ inputs.fast && 'fast' || github.run_id }}
+  cancel-in-progress: ${{ inputs.fast == true }}
 
 permissions: {}
 
@@ -66,9 +83,11 @@ jobs:
     uses: ./.github/workflows/tests.yml
     with:
       report_every_job: true
-      postgres_majors: '["16", "17", "18"]'
+      postgres_majors: ${{ inputs.fast && '["18"]' || '["16", "17", "18"]' }}
+      scope: ${{ inputs.fast && 'rehearsal' || 'full' }}
 
   integration:
+    if: ${{ !inputs.fast }}
     needs: wheel
     runs-on: ubuntu-latest
     permissions:
@@ -122,6 +141,7 @@ jobs:
         run: .github/scripts/python-integration.sh
 
   e2e:
+    if: ${{ !inputs.fast }}
     name: e2e (${{ matrix.part }} of 2)
     needs: wheel
     runs-on: ubuntu-latest
@@ -195,7 +215,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        postgres: ['16', '17', '18']
+        postgres: ${{ fromJSON(inputs.fast && '["18"]' || '["16", "17", "18"]') }}
     services:
       postgres:
         image: ghcr.io/suleymanozkeskin/perennial/postgres:${{ fromJSON('{"16":"16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084","17":"17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57","18":"18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"}')[format('{0}', matrix.postgres)] }}
@@ -314,6 +334,7 @@ jobs:
   # and must end alike. Each client has a job of its own. The Python one also runs
   # the tests of the generator.
   python-generated:
+    if: ${{ !inputs.fast }}
     needs: wheel
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -370,6 +391,7 @@ jobs:
 
   # The Python environment has the checker, which judges the cases of each client.
   typescript-generated:
+    if: ${{ !inputs.fast }}
     needs: [wheel, typescript-addon]
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -448,6 +470,7 @@ jobs:
           bun test ./tests/e2e/generated --timeout 120000
 
   rust-generated:
+    if: ${{ !inputs.fast }}
     needs: wheel
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -648,6 +671,7 @@ jobs:
 
   # The live scenarios of the TypeScript client.
   typescript-scenarios:
+    if: ${{ !inputs.fast }}
     name: typescript-scenarios (${{ matrix.part }} of 3)
     needs: typescript-addon
     runs-on: ubuntu-latest
@@ -723,6 +747,7 @@ jobs:
   # The tests of the Rust crates that no other job runs: the span tests, the docs
   # reader and the showcase.
   rust-other-tests:
+    if: ${{ !inputs.fast }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -801,6 +826,7 @@ jobs:
   # A reader of one client on a database that a worker of another client installed:
   # the named refusal, in every pair of the three clients.
   cross-language:
+    if: ${{ !inputs.fast }}
     needs: [wheel, typescript-addon]
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -896,6 +922,7 @@ jobs:
   # pooler. Without its URL they skip or fail, so they run only here. The Rust ones
   # run in `rust-pgbouncer`.
   pooler-live:
+    if: ${{ !inputs.fast }}
     needs: [wheel, typescript-addon]
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -1002,6 +1029,7 @@ jobs:
   # Collector validates its config, promtool checks and tests the alert rules.
   # The images are pinned by digest. Nothing is started and no database is used.
   deploy-files:
+    if: ${{ !inputs.fast }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -1039,6 +1067,7 @@ jobs:
   # its tests under Miri, which finds a wrong use of memory that a passing test hides.
   # Miri needs a nightly compiler, which nothing else uses.
   unsafe-future-under-miri:
+    if: ${{ !inputs.fast }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1067,6 +1096,7 @@ jobs:
   # the SHA-256 of the stored digests (the crate `sha2`). Each other job of this workflow that runs tests of the core runs on
   # x86_64, so this one runs the unit tests of the crate on aarch64. They compare digests with the published and the stored ones.
   model-tests-on-aarch64:
+    if: ${{ !inputs.fast }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     permissions:
@@ -1090,6 +1120,7 @@ jobs:
   # process at a reference count below zero, at a call without the GIL, at an exception that a call left behind, and
   # it fills freed memory. Miri cannot run CPython. The module of the wheel has the stable ABI, so it loads there too.
   python-debug-build:
+    if: ${{ !inputs.fast }}
     needs: wheel
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -1144,6 +1175,7 @@ jobs:
   # The Rust tests of the native module of the Python client under AddressSanitizer, which ends the test program at a read
   # or a write outside of a value, or of a freed one. It needs a nightly compiler, the one of `unsafe-future-under-miri`.
   python-bridge-under-address-sanitizer:
+    if: ${{ !inputs.fast }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -1188,6 +1220,7 @@ jobs:
   # The end-to-end crates: rust-e2e of tests.yml. The PgBouncer lane:
   # rust-pgbouncer. serde_json's arbitrary_precision: rust-arbitrary-precision.
   rust-tests:
+    if: ${{ !inputs.fast }}
     name: rust-tests (Postgres ${{ matrix.postgres }})
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -1375,6 +1408,7 @@ jobs:
   # session database (PERENNIAL_TEST_DATABASE_URL_TRANSACTION,
   # clients/rust/tests/support/src/database.rs).
   rust-pgbouncer:
+    if: ${{ !inputs.fast }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -1453,6 +1487,7 @@ jobs:
   # proves that the flag is on. The crate builds the client and the core in
   # its own graph; the tests of the client do not run under the flag.
   rust-arbitrary-precision:
+    if: ${{ !inputs.fast }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:

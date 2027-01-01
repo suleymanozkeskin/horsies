@@ -512,6 +512,19 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "an-async-task-starts-with-no-gil-on-a-thread-of-the-core"
+file = "clients/python/bridge/src/app_code.rs"
+find = '''            let callable = Arc::clone(&self.callable);
+            run_body_on_loop(
+'''
+replace = '''            let callable = attach(|_py| Arc::clone(&self.callable)).expect("the interpreter runs");
+            run_body_on_loop(
+'''
+command = 'cargo test -p perennial-python --lib -- app_code::tests::no_async_body_takes_the_interpreter_on_a_thread_of_the_core --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "python-log-bridge-writes-id-fields-in-the-api-text-form"
 file = "clients/python/bridge/src/logging/subscriber.rs"
 find = '''
@@ -1531,7 +1544,7 @@ id = "a-graph-signal-wait-start-ends-the-slice-with-no-signals-leaf"
 file = "core/durable/src/durable/graph_steps.rs"
 find = '''        // The leaf of the signals is gone: the step cannot start.
         Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
-replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(false)),'''
+replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(None)),'''
 command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::leaf_gone::a_signal_wait_whose_signals_leaf_is_gone_at_its_start_answers_that_the_run_is_absent --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -1648,9 +1661,9 @@ replace = '''
         )
         .await?;
         let mut prepared = self.prepared.clone();
-        prepared.retention_class_id = now
+        std::sync::Arc::make_mut(&mut prepared).retention_class_id = now
             .retention_class_id
-            .unwrap_or(prepared.retention_class_id);
+            .unwrap_or(self.prepared.retention_class_id);
         repeated_one(on, &site, &prepared, lineage, &self.options).await
 '''
 command = 'cargo test -p perennial-core --lib -- client::operation_tests::sends_remembered_options::the_second_try_of_a_send_finds_its_run_after_a_deploy_between_the_tries --exact'
@@ -1660,12 +1673,12 @@ timeout_minutes = 45
 [[check]]
 id = "a-repeat-looks-for-its-first-copy-before-it-reads-the-registry"
 file = "core/operations/src/operations/sends/task_send/made_with.rs"
-find = '''    let looked = look_for_first_copy_of_sends(pool, log, batch)
+find = '''    let looked = look_for_first_copy_of_send_items(pool, log, items)
         .await
         .map_err(|error| error.failure(site))?;
 '''
-replace = '''    let _read_first = repeat_write(on, site, &batch.items, options).await?;
-    let looked = look_for_first_copy_of_sends(pool, log, batch)
+replace = '''    let _read_first = repeat_write(on, site, items, options).await?;
+    let looked = look_for_first_copy_of_send_items(pool, log, items)
         .await
         .map_err(|error| error.failure(site))?;
 '''
@@ -2040,12 +2053,11 @@ timeout_minutes = 45
 id = "a-repeat-of-a-start-whose-class-differs-starts-nothing"
 file = "core/store/src/broker/repeat.rs"
 find = '''            Err(StartWorkflowError::OptionsOfDefinitionDiffer {
-                workflow_name: first_item.workflow_name.clone(),
-                version: first_item.version,
+                workflow_name: item.workflow_name.clone(),
+                version: item.version,
             })
 '''
-replace = '''            let _first_item = first_item;
-            start_workflow_batch_with_lineage(pool, log, drain, batch, lineage, mode).await
+replace = '''            start_workflow_with_lineage(pool, log, drain, item, lineage, StartMode::Repeat).await
 '''
 command = 'cargo test -p perennial-core --lib -- client::operation_tests::sends_remembered_class::the_repeat_of_a_lost_start_writes_no_class_that_the_registry_has_no_more --exact'
 expect = "fail"
@@ -2546,16 +2558,6 @@ find = '''                // The leaf of the task run ends is gone.
                 Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
 replace = '''                Err(err) if is_undefined_table(&err) => Vec::new(),'''
 command = 'cargo test -p perennial-core-durable --lib -- durable::leaf_gone_tests::a_stopped_step_with_no_task_run_ends_leaf_answers_that_the_run_is_absent --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
-id = "a-graph-node-cancel-cause-ends-the-slice-with-no-ends-leaf"
-file = "core/durable/src/durable/frontier/cancel_causes.rs"
-find = '''                // The leaf of the task run ends is gone.
-                Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
-replace = '''                Err(err) if is_undefined_table(&err) => Vec::new(),'''
-command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::leaf_gone::a_node_that_binds_a_cancel_cause_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -4298,11 +4300,112 @@ timeout_minutes = 45
 id = "the-sqlstate-comes-before-the-text-of-the-driver"
 file = "core/operations/src/operations/caller/failure.rs"
 find = '''
-        Some(code) => refused(cause, &format!("SQLSTATE {code}: {detail}")),
+            RefusalDetail::of_parts(&["SQLSTATE ", code, ": ", DRIVER_FAILED_TEXT, message]),
 '''
 replace = '''
-        Some(code) => refused(cause, &format!("{detail} (SQLSTATE {code})")),
+            RefusalDetail::of_parts(&[DRIVER_FAILED_TEXT, message, " (SQLSTATE ", code, ")"]),
 '''
 command = 'cargo test -p perennial-core-operations --lib -- operations::caller::failure::tests::the_sqlstate_stays_in_a_detail_whose_driver_text_passes_the_bound --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-detail-of-a-failed-caller-statement-is-one-bounded-buffer"
+file = "core/operations/src/operations/caller/failure.rs"
+find = '''
+            RefusalDetail::of_parts(&["SQLSTATE ", code, ": ", DRIVER_FAILED_TEXT, message]),
+'''
+replace = '''
+            RefusalDetail::new(&format!("SQLSTATE {code}: {DRIVER_FAILED_TEXT}{message}")),
+'''
+command = 'cargo test -p perennial-core-operations --lib -- operations::caller::failure::tests::a_driver_text_far_over_the_bound_costs_one_allocation_of_at_most_the_bound --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-end-of-a-task-run-does-not-wait-for-the-expiry-pass"
+file = "core/store/baseline/0004_task_functions.sql"
+find = '''        -- Re-enqueue retrying attempts in a subsequent command ID (after DELETE) while keeping
+'''
+replace = '''        IF v_has_permits THEN
+            PERFORM perennial_return_permits_of_entries(v_del_routes, v_del_qstripes, v_del_cstripes);
+            v_has_permits := false;
+        END IF;
+
+        -- Re-enqueue retrying attempts in a subsequent command ID (after DELETE) while keeping
+'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::claim_pass::kept_claim_tests::the_end_of_a_step_and_the_expiry_of_its_runs_wake_up_claim_do_not_wait_for_each_other --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-statement-of-one-send-compares-with-the-latest-time"
+file = "core/store/src/broker/send_in_one_statement/one_item.rs"
+find = "             AND greatest(d.due_at, d.deadline) <= $28::timestamptz "
+replace = "             AND $28::timestamptz IS NOT NULL "
+command = 'cargo test -p perennial-core-durable --lib -- durable::store_call_tests::send_equivalence::a_send_with_a_time_that_not_every_client_reads_is_refused_on_each_way --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-statement-of-a-batch-compares-with-the-latest-time"
+file = "core/store/src/broker/send_in_one_statement.rs"
+find = "WHERE i.deadline <= i.due_at OR greatest(i.due_at, i.deadline) > $34::timestamptz) "
+replace = "WHERE i.deadline <= i.due_at) "
+command = 'cargo test -p perennial-core-store --lib -- broker::waiting_sends::tests::a_batch_with_one_item_that_a_rule_refuses_writes_nothing --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-group-leaves-out-a-send-with-a-time-after-the-latest-one"
+file = "core/store/src/broker/send_in_one_statement.rs"
+find = "                AND greatest(d.due_at, d.deadline) <= $34::timestamptz "
+replace = "                AND $34::timestamptz IS NOT NULL "
+command = 'cargo test -p perennial-core-store --lib -- broker::waiting_sends::tests::a_group_leaves_out_a_send_that_a_rule_refuses_and_writes_the_others --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-send-function-compares-with-the-latest-time"
+file = "core/store/baseline/0004_task_functions.sql"
+find = "            AND greatest(d.due_at, d.deadline) <= p_latest_time"
+replace = "            AND p_latest_time IS NOT NULL"
+command = 'cargo test -p perennial-core-operations --lib -- operations::caller::task_send::one_call_tests::the_function_writes_no_run_with_a_time_that_not_every_client_reads --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-phase-before-the-limit-is-not-kept"
+file = "core/durable/src/host/running_body/wake_up_host.rs"
+find = "            TurnLimit::At(limit) => now_of_the_timers() >= limit,"
+replace = "            TurnLimit::At(limit) => now_of_the_timers() + Duration::from_millis(1) >= limit,"
+command = 'cargo test -p perennial-core-durable --lib -- host::running_body::wake_up_host::tests::a_tracker_keeps_the_phase_that_its_turn_leaves_at_the_limit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-turn-reads-the-clock-of-the-timers"
+file = "core/durable/src/host/running_body/wake_up_host/turn.rs"
+find = "        let started = now_of_the_timers();"
+replace = "        let started = Instant::now();"
+command = 'cargo test -p perennial-core-durable --lib -- host::running_body::wake_up_host::tests::a_turn_reads_its_limit_on_the_clock_of_the_timers --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-database-step-says-that-the-limit-stopped-it"
+file = "core/durable/src/durable/database_step.rs"
+find = "        call.phase\n            .stopped_by_the_limit(WakeUpPhase::DatabaseStepUserSql);"
+replace = ""
+command = 'cargo test -p perennial-core-durable --lib -- durable::step_pool_tests::a_database_step_that_the_limit_stops_early_is_the_phase_of_the_limit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-early-time-bound-of-the-app-is-not-the-limit"
+file = "core/durable/src/durable/database_step.rs"
+find = "    if matches!(end, BodyEnd::StoppedByWakeUp) && budget_is_spent(call) {"
+replace = "    if matches!(end, BodyEnd::StoppedByWakeUp) {"
+command = 'cargo test -p perennial-core-durable --lib -- durable::step_pool_tests::a_database_step_that_its_own_lock_timeout_stops_is_not_the_phase_of_the_limit --exact'
 expect = "fail"
 timeout_minutes = 45
