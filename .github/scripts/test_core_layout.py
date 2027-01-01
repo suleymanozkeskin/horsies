@@ -167,6 +167,9 @@ _COUNTS_FOR_ONE_MODULE = 'It counts for the tests of claim_count_tests only, and
 PARTS_WITH_A_REASON = {
     'core/worker/src/worker/from_manifest/serve.rs: super::claim_count_tests::claim_sent(modes);': _COUNTS_FOR_ONE_MODULE,
     'core/worker/src/worker/from_manifest/serve.rs: super::claim_count_tests::step_begins(&woke);': _COUNTS_FOR_ONE_MODULE,
+    'core/worker/src/worker/executor/slots/seat_runs.rs: let runs = runs.inspect(|_run| reads_of_runs::one_more());': (
+        'It counts for one test of end_path_slot_tests only, and that module is closed to the other crates.'
+    ),
 }
 
 
@@ -210,7 +213,8 @@ def test_a_library_reads_only_files_of_its_own_package() -> None:
 
 
 _FILE_NAME = re.compile(r'/?(?:[\w.-]+/)+[\w.-]+\.(?:json|jsonl|toml|sql|txt|md|rs|snapshot|yml|py|ts|tsv)')
-_STEPS = re.compile(r'CARGO_MANIFEST_DIR"\)\)?((?:\s*\.(?:join\("[^"]*"\)|parent\(\)|expect\("[^"]*"\)|unwrap\(\)))+)')
+# core_folder() is the helper of core/tests/common/core_crates.rs: the folder core/, whatever package the program belongs to.
+_STEPS = re.compile(r'(?:CARGO_MANIFEST_DIR"\)|core_folder\()\)?((?:\s*\.(?:join\("[^"]*"\)|parent\(\)|expect\("[^"]*"\)|unwrap\(\)))+)')
 _STEP = re.compile(r'\.(?:join\("([^"]*)"\)|(parent)\(\))')
 
 
@@ -222,7 +226,7 @@ def paths_that_a_test_does_not_find(root: Path) -> dict[str, str]:
     for folder in sorted(folders, key=lambda one: -len(one.parts)):
         for file in sorted([*folder.glob('src/**/*.rs'), *folder.glob('tests/*.rs')]):
             source = file.read_text(encoding='utf-8')
-            if 'CARGO_MANIFEST_DIR' not in source:
+            if 'CARGO_MANIFEST_DIR' not in source and 'core_folder()' not in source:
                 continue
             bases = {folder, file.parent, root}
             for steps in _STEPS.findall(source):

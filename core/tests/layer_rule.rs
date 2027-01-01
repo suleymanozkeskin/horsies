@@ -18,11 +18,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
+use crate::core_crates::core_folder;
 use crate::production_sources::{production_sources, ProductionSource};
 
 /// The most steps from a name to its definition: re-exports and glob imports together.
@@ -574,9 +575,7 @@ fn new_items(found: &BTreeSet<String>, known: &BTreeSet<String>) -> Vec<String> 
 }
 
 fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/layers")
-        .join(name)
+    core_folder().join("tests/fixtures/layers").join(name)
 }
 
 fn read_fixture(name: &str) -> String {
@@ -585,9 +584,7 @@ fn read_fixture(name: &str) -> String {
 }
 
 fn core_tree() -> Tree {
-    Tree::read(production_sources(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-    ))
+    Tree::read(production_sources(&core_folder().join("src")))
 }
 
 const KNOWN: &str = "known_upward_uses.txt";

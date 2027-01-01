@@ -10,8 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use perennial_core::BASELINE_SQL_FILE_TEXTS;
-
+use crate::core_crates::baseline_sql_files;
 use crate::sql_of_source::sql_of_the_source;
 
 /// The function of the schema that makes the digest.
@@ -84,9 +83,10 @@ fn tokens(sql: &str) -> Vec<String> {
     kept
 }
 
-/// The columns that the digest reads of each table, from the text of its function. Pure.
+/// The columns that the digest reads of each table, from the text of its function.
 fn columns_of_the_digest() -> BTreeMap<String, BTreeSet<String>> {
-    let body = BASELINE_SQL_FILE_TEXTS
+    let files = baseline_sql_files();
+    let body = files
         .iter()
         .find_map(|(_name, text)| text.split_once(&format!("CREATE FUNCTION {DIGEST}()")))
         .and_then(|(_before, after)| after.split("$perennial$").nth(1))
@@ -190,11 +190,8 @@ fn writes_of_the_product() -> Vec<(String, String)> {
         let (file, _line) = text.place.rsplit_once(':').unwrap_or((&text.place, ""));
         (file.to_owned(), text.sql)
     });
-    let schema = BASELINE_SQL_FILE_TEXTS
-        .iter()
-        .map(|(name, text)| ((*name).to_owned(), (*text).to_owned()));
     let mut found: Vec<(String, String)> = source
-        .chain(schema)
+        .chain(baseline_sql_files())
         .flat_map(|(file, sql)| {
             writes_of(&sql, &columns)
                 .into_iter()

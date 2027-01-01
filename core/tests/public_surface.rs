@@ -36,7 +36,7 @@ use std::str::FromStr;
 
 use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 
-use crate::core_crates::{core_crates, CoreCrate};
+use crate::core_crates::{core_crates, core_folder, CoreCrate};
 
 /// The public modules of the crate: the module plan. A module that is
 /// public only with a feature is listed with the others.
@@ -80,11 +80,11 @@ const ROOT_EXPORTS: &[&str] = &[
 const MAX_USE_DEPTH: usize = 16;
 
 fn source_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+    core_folder().join("src")
 }
 
 fn fixture_file(module: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    core_folder()
         .join("tests")
         .join("fixtures")
         .join("public_surface")

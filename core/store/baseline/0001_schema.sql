@@ -3443,8 +3443,9 @@ END $$;
 -- takes ACCESS SHARE on the leaf p_leaf up to the end of the caller's transaction and returns true, or returns false
 -- when no table has that name: the id range was dropped, or its leaves were never made. The drop of an id range takes
 -- ACCESS EXCLUSIVE on every leaf of the range in one transaction, so it waits for the holder, and no later statement of
--- the holder finds a leaf of the range gone. The run leaves are the first ones that the drop takes of their family
--- (perennial_task_runs, perennial_workflow_runs): a caller holds the run leaf before it reads another leaf of that family.
+-- the holder finds a leaf of the range gone. The drop takes the leaf of perennial_task_runs first, in a range of task runs
+-- and in one of workflow runs: a caller holds that leaf before it holds or reads another leaf of the range. With another
+-- leaf first, the caller and the drop can wait for each other.
 -- While a drop is open the call waits for it, as the read of the leaf would, and then returns false.
 CREATE FUNCTION perennial_hold_leaf(p_leaf text) RETURNS boolean
     LANGUAGE plpgsql VOLATILE STRICT

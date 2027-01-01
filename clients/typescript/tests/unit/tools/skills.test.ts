@@ -1,7 +1,8 @@
 // `skills install`: one case per outcome of the install and per error of its catalog.
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -12,6 +13,7 @@ import {
   installErrorText,
   installOutcomeText,
   installSkill,
+  MAX_SKILL_FILE_BYTES,
   MAX_SKILL_FILE_COUNT,
   PACKAGE_SKILL_FOLDER,
   packagedSkillFiles,
@@ -40,6 +42,11 @@ function files(entries: Readonly<Record<string, string>>): SkillFiles {
   return new Map(Object.entries(entries).map(([name, text]) => [name, Buffer.from(text)]));
 }
 
+/** Makes a FIFO at `path`. Its open for a read waits for a writer, so a test that opens it does not end. */
+function makeFifo(path: string): void {
+  execFileSync("mkfifo", [path]);
+}
+
 describe("the packaged skill", () => {
   test("the package's skill folder holds exactly the five skill files, and each one reads", () => {
     const folder = join(packageFolder(), PACKAGE_SKILL_FOLDER);
@@ -61,6 +68,115 @@ describe("the packaged skill", () => {
     assert.ok(!packaged.ok && packaged.error.kind === "packagedSkillUnreadable");
     assert.equal(packaged.error.path, join(folder, PACKAGE_SKILL_FOLDER, "configs.md"));
     assert.match(installErrorText(packaged.error), /configs\.md of the package cannot be read: ENOENT.*Nothing was changed/u);
+  });
+});
+
+describe("a link, a FIFO and a large file", () => {
+  const skill = files({ "SKILL.md": "skill" });
+
+  for (const overwriteChanged of [false, true]) {
+    for (const named of ["a folder with another copy", "nothing"]) {
+      test(`a link to ${named} at the destination is not replaced, with overwriteChanged ${overwriteChanged}`, () => {
+        const parent = newFolder();
+        const linked = join(parent, "linked");
+        const target = join(parent, "target");
+        const destination = join(target, "perennial");
+
+        mkdirSync(target);
+
+        if (named !== "nothing") {
+          mkdirSync(linked);
+          writeFileSync(join(linked, "SKILL.md"), "mine");
+        }
+
+        symlinkSync(linked, destination);
+
+        const refused = installSkill(target, skill, overwriteChanged);
+
+        assert.deepEqual(refused, { ok: false, error: { kind: "destinationIsLink", destination } });
+        assert.ok(!refused.ok);
+        assert.match(installErrorText(refused.error), /is a symbolic link.*Nothing was changed\. Remove the link/u);
+        assert.equal(readlinkSync(destination), linked);
+        assert.deepEqual(readdirSync(target), ["perennial"]);
+
+        if (named !== "nothing") {
+          assert.equal(readFileSync(join(linked, "SKILL.md"), "utf8"), "mine");
+        }
+      });
+    }
+  }
+
+  test("a link to a current copy is current, and a linked target gets the files", () => {
+    const parent = newFolder();
+    const first = join(parent, "first");
+    const second = join(parent, "second");
+    const linkedTarget = join(parent, "linked-target");
+
+    assert.ok(installSkill(first, skill, false).ok);
+    mkdirSync(second);
+    symlinkSync(join(first, "perennial"), join(second, "perennial"));
+    assert.deepEqual(installSkill(second, skill, false), { ok: true, value: { kind: "alreadyCurrent", destination: join(second, "perennial") } });
+
+    mkdirSync(join(parent, "real"));
+    symlinkSync(join(parent, "real"), linkedTarget);
+    assert.ok(installSkill(linkedTarget, skill, false).ok);
+    assert.equal(readFileSync(join(parent, "real/perennial/SKILL.md"), "utf8"), "skill");
+  });
+
+  const changes: Readonly<Record<string, (file: string, outside: string) => void>> = {
+    "a link to the same bytes": (file, outside) => {
+      renameSync(file, outside);
+      symlinkSync(outside, file);
+    },
+    "a FIFO": (file) => {
+      rmSync(file);
+      makeFifo(file);
+    },
+    "a file above the bound": (file) => {
+      writeFileSync(file, Buffer.alloc(MAX_SKILL_FILE_BYTES + 1));
+    },
+  };
+
+  for (const [name, change] of Object.entries(changes)) {
+    test(`${name} in the installed copy is a changed file, and --force replaces the copy`, () => {
+      const target = newFolder();
+      const destination = join(target, "perennial");
+      const file = join(destination, "SKILL.md");
+
+      assert.ok(installSkill(target, skill, false).ok);
+      change(file, join(newFolder(), "outside.md"));
+
+      assert.deepEqual(installSkill(target, skill, false), {
+        ok: false,
+        error: { kind: "changedCopyExists", destination, differingPaths: ["SKILL.md"] },
+      });
+      assert.ok(installSkill(target, skill, true).ok);
+      assert.ok(lstatSync(file).isFile());
+    });
+  }
+
+  test("a package can hold links to regular files, and a FIFO in it is refused", () => {
+    const folder = newFolder();
+    const packaged = join(folder, PACKAGE_SKILL_FOLDER);
+    const cached = join(folder, "cached.md");
+
+    mkdirSync(packaged, { recursive: true });
+    writeFileSync(cached, "skill");
+
+    for (const name of SKILL_FILE_NAMES) {
+      symlinkSync(cached, join(packaged, name));
+    }
+
+    assert.ok(packagedSkillFiles(folder).ok);
+
+    rmSync(join(packaged, "tasks.md"));
+    makeFifo(join(packaged, "tasks.md"));
+
+    const refused = packagedSkillFiles(folder);
+
+    assert.deepEqual(refused, { ok: false, error: { kind: "packagedSkillUnreadable", path: join(packaged, "tasks.md"), cause: { kind: "notRegularFile" } } });
+    assert.ok(!refused.ok);
+    assert.match(installErrorText(refused.error), /it is not a regular file/u);
   });
 });
 

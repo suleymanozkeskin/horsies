@@ -56,7 +56,10 @@ def _root_file_of(package: str, integration_test: str | None) -> Path | None:
     for folder in (folder for member in workspace['members'] for folder in sorted(REPOSITORY.glob(member))):
         manifest = tomllib.loads((folder / 'Cargo.toml').read_text(encoding='utf-8'))
         if manifest['package']['name'] == package:
-            return folder / 'src' / 'lib.rs' if integration_test is None else folder / 'tests' / f'{integration_test}.rs'
+            if integration_test is None:
+                return folder / 'src' / 'lib.rs'
+            named = {test['name']: test['path'] for test in manifest.get('test', []) if 'path' in test}
+            return (folder / named.get(integration_test, f'tests/{integration_test}.rs')).resolve()
     return None
 
 
