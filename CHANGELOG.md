@@ -568,6 +568,9 @@ marked **Breaking** below.
 - **Rust: a dropped `serve` ends its wait for the stop signal.** A program that dropped the
   future of `serve`, for example in `tokio::select!` or at a timeout, kept a task until the
   process ended.
+- **Rust: a durable body can call an own module with the name of a listed crate.** A call
+  such as `crate::postgres::format_id(..)` did not compile and named
+  `DURABLE_BODY_CALLS_DATABASE`. A listed crate now counts only at the start of a path.
 - **Python: a closed event loop leaves the memory also when a call on it had no answer.** The
   future of a call holds its loop. The close of the loop now drops the futures that have no
   answer, and a read ends with its future. Before, one call that nobody awaited kept the

@@ -4418,3 +4418,12 @@ replace = "    let _waiting = tokio::spawn(wait(stop.clone()));"
 command = 'cargo test -p perennial-engine --lib -- calls::tests::a_dropped_serve_ends_the_task_that_waits_for_the_stop_signal --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-crate-name-of-the-body-scan-stands-at-the-start-of-the-path"
+file = "clients/rust/macros/src/workflow.rs"
+find = "            && segments[..wanted.len()]"
+replace = "            && segments[segments.len() - 1 - wanted.len()..segments.len() - 1]"
+command = 'cargo test -p perennial-derive --lib -- workflow::tests::a_wildcard_entry_matches_only_at_the_start_of_a_path --exact'
+expect = "fail"
+timeout_minutes = 45
