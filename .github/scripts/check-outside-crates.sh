@@ -69,8 +69,10 @@ if [ "${1:-}" = "--compile" ]; then
     echo "::error::--compile needs the folder of at least one crate" >&2
     exit 1
   fi
+  # A here-string and no pipe: with pipefail, a `grep -q` that ends at the first match makes a pipe fail while printf still writes.
+  listed="$(printf '%s\n' "${folders[@]}")"
   for folder in "$@"; do
-    if ! printf '%s\n' "${folders[@]}" | grep -Fxq -- "$folder"; then
+    if ! grep -Fxq -- "$folder" <<< "$listed"; then
       echo "::error::$folder is no folder that --list prints" >&2
       exit 1
     fi

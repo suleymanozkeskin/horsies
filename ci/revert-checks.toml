@@ -4714,3 +4714,30 @@ replace = "    Some(tokens[..read.end - 3].iter().cloned().collect())"
 command = 'cargo test -p perennial-derive --lib -- workflow::tests::a_turbofish_in_a_call_path_keeps_the_type_path --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "an-unreadable-answer-stops-the-commit-of-a-database-step"
+file = "clients/typescript/perennial/src/engine/caller_tx.ts"
+find = '''        await this.#runOnCore(callRefusedHere(call));'''
+replace = '''        await Promise.resolve(call);'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/caller_transaction_answers.test.ts -t "stops the commit of a database step"'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-hole-in-a-batch-of-a-caller-transaction-is-refused"
+file = "clients/typescript/perennial/src/engine/caller_tx.ts"
+find = '''        return this.#itemRefusedHere("NOT_SENT", subject, i, missingBatchItem("SEND_BATCH", i));'''
+replace = '''        continue;'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json --timeout 120000 tests/integration/refused_batch_item.test.ts -t "names the index of a hole"'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-boolean-text-of-the-driver-is-read-by-its-value"
+file = "clients/typescript/perennial/src/engine/caller_tx.ts"
+find = '''boolValue: parseBoolCell(val)'''
+replace = '''boolValue: Boolean(val)'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/caller_transaction_answers.test.ts -t "a boolean cell"'''
+expect = "fail"
+timeout_minutes = 45

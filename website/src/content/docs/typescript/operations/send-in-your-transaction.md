@@ -133,7 +133,7 @@ export { definitions };
 export const app = created.value;
 ```
 
-`app.inTransaction` takes one connection of your driver, for example a client of `await pool.connect()`. It does not take a `Pool`: a pool runs each statement on a connection of its choice, so the statements would not be in one transaction. A `Pool` of `pg` is a `PerennialDefect`.
+`app.inTransaction` takes one connection of your driver, for example a client of `await pool.connect()`. It does not take a `Pool`: a pool runs each statement on a connection of its choice, so the statements would not be in one transaction. A `Pool` of `pg` is a `PerennialDefect`. An object of your own with a `query` method must send each statement to one connection too. Perennial cannot see a `Pool` of `pg` behind it, and statements that run together would then commit on their own, also when the body fails.
 
 The connection must have no open transaction. Do not send `BEGIN` before the call: put those statements in the body. A connection with an open transaction is a `PerennialDefect`, the body does not run, and your transaction stays open. A `pg` client reports its transaction status. For a driver that reports none, each call first asks the server, which is two more round trips.
 
