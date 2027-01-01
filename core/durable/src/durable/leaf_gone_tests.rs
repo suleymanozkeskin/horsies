@@ -195,28 +195,41 @@ async fn run_with_an_ended_child(
     run
 }
 
-/// A run with two queued steps: its code stopped the first one, and waits for the second
-/// one.
+/// A run whose code stopped a queued step, and waits for the next attempt of an inline step
+/// in a minute. No step of it has a value in the ends of the task runs.
 async fn run_with_a_stopped_step(fx: &DurableFixture) -> Uuid {
     let run = fx.start_parent(b"{}").await;
     let waits = turn(fx, &long_wake_up(fx), |ctx| {
         Box::pin(async move {
             let stopped = ctx.start_task(echo()).await?;
-            let open = ctx.start_task(echo()).await?;
             ctx.stop_steps(&[stopped]).await?;
             let ended = ctx.await_step(stopped)?;
             assert!(
                 matches!(ended, DurableStepOutcome::Cancelled { .. }),
                 "the stopped step: {ended:?}"
             );
-            let _open = ctx.await_step(open)?;
+            let config = InlineStepConfig {
+                retry: retry_in_a_minute(),
+                ..InlineStepConfig::default()
+            };
+            let _step = ctx
+                .inline_step("work.inline", b"{}".to_vec(), config, &[], |_input| async {
+                    Err(flaky_inline_failure())
+                })
+                .await?;
             Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
         })
     })
     .await;
     assert!(
-        matches!(waits, Ok(DurableTurnOutcome::Suspend { .. })),
-        "the function waits for its open step: {waits:?}"
+        matches!(
+            waits,
+            Ok(DurableTurnOutcome::Suspend {
+                next_due_at: Some(_),
+                ..
+            })
+        ),
+        "the function waits for the next attempt: {waits:?}"
     );
     run
 }
@@ -392,14 +405,16 @@ async fn a_cancelled_child_with_no_events_leaf_answers_that_the_run_is_absent() 
     h.teardown().await;
 }
 
-/// The code of the run stopped a step, and another step ended. The replay of the body
-/// needs the cause of the stopped one (`cancel_causes_read_task_run_stoppers`), which is
-/// in the end of its task run. The leaf of the task run ends is gone.
+/// The code of the run stopped a step, and the next attempt of another one is due. The
+/// replay of the body needs the cause of the stopped one
+/// (`cancel_causes_read_task_run_stoppers`), which is in the end of its task run. The leaf
+/// of the task run ends is gone. No ended step is here: the read of its value would meet
+/// the missing leaf first.
 #[tokio::test]
 async fn a_stopped_step_with_no_task_run_ends_leaf_answers_that_the_run_is_absent() {
     let fx = DurableFixture::new().await;
     let run = run_with_a_stopped_step(&fx).await;
-    let _task_run = fx.complete_one_queued_task(b"1").await;
+    pass_a_minute(&fx).await;
 
     let outcome = turn_without_the_leaf(&fx, run, TASK_RUN_ENDS).await;
 

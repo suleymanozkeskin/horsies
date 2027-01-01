@@ -24,13 +24,16 @@ use crate::history::rerun::{
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_model::core::sql_state::SqlStateOf;
 
+/// The text before the driver's own text in [`CallerTxError::Driver`].
+pub const DRIVER_FAILED_TEXT: &str = "the caller's driver failed the statement: ";
+
 /// Why a statement on the caller's transaction gave no result, or why a call
 /// goes no further on that transaction.
 #[derive(Debug, thiserror::Error)]
 pub enum CallerTxError {
     /// The driver failed the statement. `sqlstate` is what the driver says
     /// about the server's answer; `message` is the driver's own text.
-    #[error("the caller's driver failed the statement: {message}")]
+    #[error("{}{message}", DRIVER_FAILED_TEXT)]
     Driver {
         sqlstate: SqlStateOf,
         message: String,
