@@ -583,6 +583,10 @@ marked **Breaking** below.
   compile.
 
 ### Fixed
+- **`perennial worker` and the other commands end at a `SIGTERM` that comes before the app is
+  loaded**, in Python and TypeScript, with the exit code 143. Such a signal did nothing when
+  the command was the first process of a container: the worker started, and the container was
+  killed at the end of its stop time.
 - **Python: a database step parameter that a statement cannot hold is the documented refusal.**
   An integer outside 64 bits, or a JSON value nested deeper than `json.dumps` can walk, gives
   `DatabaseStatementFailed` with `StatementRefusedByEngine(PARAMETER_REFUSED)`. Before, the

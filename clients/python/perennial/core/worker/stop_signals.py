@@ -1,16 +1,36 @@
-"""The stop signals of the process while a `serve` call runs."""
+"""The stop signals of a worker process: before its `serve` call, and while the call runs."""
 
 from __future__ import annotations
 
+import os
 import signal
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from types import FrameType
+from typing import Final
 
 from perennial.core.worker.serve_end import StopSignal
 
 type _Handler = Callable[[int, FrameType | None], object] | int
 """What `signal.signal` gives and takes: a function, or one of `signal.SIG_DFL` and `signal.SIG_IGN`."""
+
+
+STOPPED_BEFORE_SERVE_EXIT_STATUS: Final[int] = 128 + signal.SIGTERM
+"""The exit status of a command that got `SIGTERM` before `serve`: the one that a shell shows for an end by that signal."""
+
+
+def _end_the_process(_signum: int, _frame: FrameType | None) -> None:
+    os._exit(STOPPED_BEFORE_SERVE_EXIT_STATUS)
+
+
+def end_at_sigterm_until_serve() -> None:
+    """From now on `SIGTERM` ends the process at once with `STOPPED_BEFORE_SERVE_EXIT_STATUS`. Nothing was claimed yet.
+
+    The default action of the signal is no substitute: the kernel drops a signal with no handler when the process is the
+    first one of a container. `stop_signals_go_to` takes the signal over, and a handler that the module of the user
+    installs replaces this one. Call it on the main thread.
+    """
+    signal.signal(signal.SIGTERM, _end_the_process)
 
 
 @contextmanager

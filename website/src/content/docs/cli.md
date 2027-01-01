@@ -99,7 +99,7 @@ The command gives the locator to each child process of the worker on its command
 
 A stop is `SIGINT`, `SIGTERM` or a drain request (`app.ops.drain_worker`). The worker stops claiming, waits for the running work within its drain limits, and prints one line to stdout.
 
-A `SIGTERM` that comes before the command has imported the app ends the process by the signal itself: a shell shows 143, and nothing was claimed or written. This window lasts as long as the import of your app; with a small test app on a Linux server it was about 0.5 s. After that, a stop signal gives 0 at each moment of the start, also while no database answers.
+A `SIGTERM` that comes before the command has imported the app ends the process at once with the exit code 143, also when it is the first process of a container. Nothing was claimed or written. This window lasts as long as the import of your app; with a small test app on a Linux server it was about 0.5 s. After that, a stop signal gives 0 at each moment of the start, also while no database answers.
 
 ```text
 worker stopped (STOP_SIGNAL) at 2026-12-18T13:27:15.785842+00:00
@@ -262,7 +262,7 @@ After an unknown outcome, read the stored id. An id other than `--current` means
 | `SIGTERM` | A graceful stop. The cause is `STOP_SIGNAL`. |
 | `SIGINT` | A graceful stop. The cause is `STOP_SIGNAL`. |
 
-`perennial check` and `perennial installation reset` handle no signal: a signal ends them.
+`SIGTERM` ends `perennial check` and `perennial installation reset` at once, with the exit code 143.
 
 ## Module Entry
 

@@ -2,6 +2,8 @@
 // Perennial CLI entry point (`perennial check <module>`, `perennial worker <module>`,
 // plus automatic child-process bootstrap when spawned by the native worker host).
 
+import "./early_stop.ts";
+
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
