@@ -154,6 +154,9 @@ marked **Breaking** below.
   `Decimal` are made with fewer calls into Python. A decode of 100 KB took 18 to
   32 % less time in our measurement with three kinds of records. The values and the
   refusals do not change.
+  In a value of 96 KiB or more, a text of up to 7 bytes that repeats is one `str`
+  object, so the value needs 11 to 22 % less memory in our measurement, and the decode
+  takes up to 5 % less time.
 - **Python: a batch send and `ctx.start_steps` do less work for each item.** The queue
   label of the producer metrics of a batch send is one pass that reads the queue of the task
   once: for 1,000 items it took 16 to 28 µs in place of 168 to 173 µs. `ctx.start_steps`

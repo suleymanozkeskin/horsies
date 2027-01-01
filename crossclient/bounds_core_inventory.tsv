@@ -20,6 +20,12 @@ clients/python/bridge/src/encode/text.rs	HEX	&[u8; 16]	b"0123456789abcdef"	no
 clients/python/bridge/src/encode/walk_decode.rs	CORE_MAX_INT_DIGITS	usize	4300	no
 clients/python/bridge/src/encode/walk_decode.rs	SECONDS_END	usize	19	no
 clients/python/bridge/src/encode/walk_decode.rs	STEP_CHECK_MASK	u32	3	no
+clients/python/bridge/src/encode/walk_decode/short_texts.rs	FREE_MISSES	u32	64	no
+clients/python/bridge/src/encode/walk_decode/short_texts.rs	GOLDEN_RATIO	u64	0x9E37_79B9_7F4A_7C15	no
+clients/python/bridge/src/encode/walk_decode/short_texts.rs	LEAST_INPUT_BYTES	usize	96 * 1024	no
+clients/python/bridge/src/encode/walk_decode/short_texts.rs	LONGEST_TEXT_BYTES	usize	7	no
+clients/python/bridge/src/encode/walk_decode/short_texts.rs	PLACES_LOG2	u32	8	no
+clients/python/bridge/src/encode/walk_decode/short_texts.rs	SHORTEST_TEXT_BYTES	usize	2	no
 clients/python/bridge/src/encode/walk_encode.rs	CORE_MAX_INT_DIGITS	usize	4300	no
 clients/python/bridge/src/encode/walk_encode.rs	STEP_CHECK_MASK	u32	3	no
 clients/python/bridge/src/logging/forwarder.rs	FORWARD_BATCH	usize	256	no
