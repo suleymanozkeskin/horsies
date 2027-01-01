@@ -13,9 +13,10 @@ use uuid::Uuid;
 use super::frame_writer::ProgressSet;
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
-    encode_child_frame, ChildFrame, DeadlineMovedFrame, EndProgressFrame, LoopBlockedFrame,
-    LoopCulprit, NoLeftWork, ReportedResult, ResultFrame, RunEnd, RunRef, SeatEnd,
-    SharedResultFrame, TimeLeftMicros, CORE_STOPPED_EXIT_CODE,
+    encode_child_frame, note_a_body_began, ChildFrame, DeadlineMovedFrame, EndProgressFrame,
+    LoopBlockedFrame, LoopCulprit, NoLeftWork, ReportedResult, ResultFrame, RunEnd, RunRef,
+    SeatEnd, SharedResultFrame, TimeLeftMicros, CORE_STOPPED_EXIT_CODE,
+    DEFECT_BEFORE_ANY_BODY_EXIT_CODE,
 };
 use perennial_core_durable::host::running_body::end_path::EndWork;
 use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
@@ -37,6 +38,9 @@ const SEND_WAIT: Duration = Duration::from_secs(20);
 /// The variable that makes a process of the test binary the probe
 /// ([`frame_writer_probe`]).
 const PROBE_ENV: &str = "PERENNIAL_TEST_FRAME_WRITER_PROBE";
+/// The values of [`PROBE_ENV`]: whether a body of a run began in the process.
+const PROBE_AFTER_A_BODY: &str = "after-a-body";
+const PROBE_BEFORE_ANY_BODY: &str = "before-any-body";
 const PROBE_TEST: &str = "worker::executor::child_host::frame_writer_tests::frame_writer_probe";
 /// The longest life of the probe, and its exit code when its writer thread did
 /// not end it.
@@ -498,8 +502,11 @@ fn the_writer_thread_writes_the_bytes_that_the_encoder_gives() {
 /// In a run of the test suite it returns at once.
 #[test]
 fn frame_writer_probe() {
-    if std::env::var_os(PROBE_ENV).is_none() {
+    let Some(body) = std::env::var_os(PROBE_ENV) else {
         return;
+    };
+    if body == PROBE_AFTER_A_BODY {
+        note_a_body_began();
     }
     let exit = ProcessExit::Immediate(ExitDrain::OutputOnly);
     let writer = FrameWriter::start_writing(SMALL_BOUND, exit, |_frame| {
@@ -513,16 +520,22 @@ fn frame_writer_probe() {
 
 /// A child with no writer thread can send nothing: the results of its runs and
 /// of their neighbours are lost, and the parent sees a child that lives. So a
-/// panic of that thread ends the process.
+/// panic of that thread ends the process: with the core-stopped code after a
+/// body began in the child, and before that with the code that blames no run.
 #[test]
 fn a_child_whose_writer_thread_panics_ends_with_the_core_stopped_code() {
-    let status = std::process::Command::new(std::env::current_exe().expect("the test binary"))
-        .args(["--exact", PROBE_TEST, "--nocapture", "--test-threads=1"])
-        .env(PROBE_ENV, "1")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .expect("the probe process runs");
-    assert_eq!(status.code(), Some(CORE_STOPPED_EXIT_CODE));
+    for (body, exit_code) in [
+        (PROBE_AFTER_A_BODY, CORE_STOPPED_EXIT_CODE),
+        (PROBE_BEFORE_ANY_BODY, DEFECT_BEFORE_ANY_BODY_EXIT_CODE),
+    ] {
+        let status = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args(["--exact", PROBE_TEST, "--nocapture", "--test-threads=1"])
+            .env(PROBE_ENV, body)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("the probe process runs");
+        assert_eq!(status.code(), Some(exit_code), "{body}");
+    }
 }

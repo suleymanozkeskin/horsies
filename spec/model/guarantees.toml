@@ -52,13 +52,14 @@ rust.not_covered = "A lost reply of a start. A second worker that starts while t
 id = "child-crash-one-attempt"
 area = "Task Execution"
 promises = ["X1", "R14", "R15"]
-guarantee = "A crash of a child process in the middle of a body gives one attempt and one start. A run of tasks that each kill their own child fails each task as a crash, and the worker keeps serving."
+guarantee = "A crash of a child process in the middle of a body gives one attempt and one start. A run of tasks that each kill their own child fails each task as a crash, and the worker keeps serving. A task that kills its child process at each attempt uses its retries and no more: with 20 retries it fails after 21 attempts with `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, and the same worker completes the next task."
 precondition = "None."
 python.tests = [
   "clients/python/tests/e2e/test_task_processes_live.py::test_a_crash_in_the_middle_of_a_body_gives_one_attempt_and_one_start",
   "clients/python/tests/e2e/test_task_processes_live.py::test_a_storm_of_tasks_that_kill_their_own_child_fails_each_as_a_crash_and_the_worker_survives",
+  "L10",
 ]
-python.not_covered = "The bound of a task that crashes at each attempt, end to end."
+python.not_covered = "A task that kills a shared child process at each attempt."
 rust.tests = [
   "perennial-test-worker --exact crash_mid_body_fails_once_and_worker_stays_healthy",
 ]
@@ -950,6 +951,28 @@ python.tests = [
   "clients/python/tests/integration/test_install_and_admission.py::test_a_later_migration_that_stays_compatible_with_this_build_admits_the_database_and_keeps_the_bookkeeping",
 ]
 python.not_covered = "A process of an earlier build that starts after a migration, under load."
+
+[[claim]]
+id = "send-with-a-lost-reply"
+area = "Admission and Keys"
+promises = ["S23"]
+guarantee = "When the connection is reset after the commit of a send and before its reply, and the time for the repair inside the call is over, the send answers `MaybeSent`, or `MaybeKeyedSent` with a key. The same keyed send again, and `app.repeat` of a `MaybeSent`, keep one run."
+precondition = "The repair is the same keyed send or `app.repeat`. A new send without a key makes a second run."
+python.tests = [
+  "L9",
+]
+python.not_covered = "A batch. A lost reply that the call repairs by itself: the row sets `give_up_after` to 0."
+
+[[claim]]
+id = "send-to-a-full-disk"
+area = "Admission and Keys"
+promises = []
+guarantee = "A send to a database whose data disk is full answers `NotSent` with the deploy error `DATABASE_SERVER_DISK_FULL`, and it writes no task run."
+precondition = "None."
+python.tests = [
+  "L13-data-disk",
+]
+python.not_covered = "The end of a task while the data disk is full."
 
 [[claim]]
 id = "configuration-refused-at-create"

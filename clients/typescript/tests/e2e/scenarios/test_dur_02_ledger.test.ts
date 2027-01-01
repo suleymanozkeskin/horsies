@@ -341,6 +341,8 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
             },
             { bound: harness.RECOVERY_BOUND, what: "the retried stamp step completed" },
           );
+          // The first read can have the second attempt of stamp while it runs.
+          attempts.set("stamp", await invariants.attempts(app, stampRecovered));
 
           for (const [name, facts] of attempts) {
             for (const attempt of facts) {
