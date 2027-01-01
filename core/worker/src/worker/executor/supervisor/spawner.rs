@@ -964,29 +964,33 @@ fn prepare_child(child_fd: RawFd, parent_pid: libc::pid_t) -> io::Result<()> {
     if unsafe { libc::fcntl(child_fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) } == -1 {
         return Err(io::Error::last_os_error());
     }
-    set_parent_death_signal(parent_pid)
+    set_parent_death_signal(parent_pid);
+    Ok(())
 }
 
 /// Linux: `SIGKILL` when the spawner thread ends; then exit at once when
 /// the worker is gone already (Python `child_main.py` does the same check).
+///
+/// A death signal that the kernel refuses does not fail the spawn: an unusual
+/// kernel or a sandbox would otherwise give the worker no child at all. The
+/// hook cannot log before `exec`, so it does nothing more; the child host sets
+/// the signal again when it starts, and writes one WARN line when the kernel
+/// refuses it (`watch_parent` of the child host).
 #[cfg(target_os = "linux")]
-fn set_parent_death_signal(parent_pid: libc::pid_t) -> io::Result<()> {
+fn set_parent_death_signal(parent_pid: libc::pid_t) {
     use crate::worker::executor::protocol::PARENT_GONE_EXIT_CODE;
-    crate::worker::executor::process_control::die_with_parent()?;
+    let _reported_by_the_child_host = crate::worker::executor::process_control::die_with_parent();
     // SAFETY: getppid takes no argument.
     if unsafe { libc::getppid() } != parent_pid {
         // SAFETY: _exit ends the forked child without running destructors.
         unsafe { libc::_exit(PARENT_GONE_EXIT_CODE) };
     }
-    Ok(())
 }
 
 /// Other platforms have no parent-death signal; the child exits at the EOF
 /// of its socket.
 #[cfg(not(target_os = "linux"))]
-fn set_parent_death_signal(_parent_pid: libc::pid_t) -> io::Result<()> {
-    Ok(())
-}
+fn set_parent_death_signal(_parent_pid: libc::pid_t) {}
 
 /// Other platforms have no OOM score: a child starts with no raise, and
 /// nothing is read or logged.

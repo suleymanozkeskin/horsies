@@ -203,6 +203,7 @@ const REFUSALS: &[RefusalCode] = &[
     RefusalCode::DatabaseConnectionVariableRefused,
     RefusalCode::DatabasePasswordMissing,
     RefusalCode::DatabaseAuthenticationFailedInClient,
+    RefusalCode::DatabaseServerCertificateRefused,
     RefusalCode::DatabaseSchemaNewerThanClient,
     RefusalCode::DatabaseSchemaOlderThanClient,
     RefusalCode::DatabaseSchemaNotOwnChain,

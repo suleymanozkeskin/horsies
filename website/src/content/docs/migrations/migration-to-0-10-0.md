@@ -85,6 +85,10 @@ The wake-up end code `NOT_HELD_BY_WORKER` says the same of a turn of a workflow 
 
 `VALUE_OVER_REGISTERED_LIMIT` is a new member of the deployment codes of `serve` and of the creation of a test runtime: `ServeDeploy` and `TestCreateDeploy` of `perennial.sets` in Python, of `perennial-engine/sets` in TypeScript and of `perennial::sets` in Rust. A worker gives it when a value codec makes the stored input of a code schedule larger than the stored value limit (see the third rule of [Definitions That the Check Now Refuses](#definitions-that-the-check-now-refuses)). A match over every member needs the new case.
 
+### The Deployment Code of a Refused Server Certificate
+
+`DATABASE_SERVER_CERTIFICATE_REFUSED` is a new deployment code. A call or a worker gives it when it refuses the certificate of the database server: an unknown authority, a certificate for another host name, or a time outside its validity. In 0.9.0 the code was `DATABASE_UNREACHABLE`, a passing fault, and a worker tried again for minutes before it ended with exit status 4. It now ends at once with exit status 3. A match over every deployment code needs the new case. See [Database TLS and Rights](/perennial/configuration/database-tls-and-rights/#tls).
+
 ### The Feed Event of a Task That Runs Alone
 
 `TaskPlacementChangedEvent` is a new member of `FeedEvent` in the three clients (Rust: `FeedEvent::TaskPlacementChanged`). It says that the attempts of a task began to run alone, or share a process again. A match over every feed event needs the new case. See [A Task That Crashes Shared Child Processes](/perennial/workers/execution-modes/#a-task-that-crashes-shared-child-processes).

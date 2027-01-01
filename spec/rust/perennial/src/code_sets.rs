@@ -180,6 +180,7 @@ pub enum ReasonCode {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     InputRefused,
     PayloadRefused,
@@ -474,6 +475,7 @@ pub enum CallerStatementCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
     SqlstateNotClassified,
@@ -542,7 +544,8 @@ code_parts!(DeployCode => CallerStatementCause {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WorkerStoppedDuringCheck,
     DatabaseServerVersionUnsupported, WakeUpRouteNotRegistered, TaskNotQueued, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 code_parts!(CallerTransactionCode => CallerStatementCause {
     TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
@@ -585,6 +588,7 @@ pub enum ApplyRefusedDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
 }
 
 code_set!(ApplyRefusedDeploy => DeployCode {
@@ -596,7 +600,7 @@ code_set!(ApplyRefusedDeploy => DeployCode {
     BatchTooLarge, RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
     SessionUrlKeepsNoSessionState, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     WakeUpRouteNotRegistered, TaskNotQueued, DatabaseConnectionVariableRefused, DatabasePasswordMissing,
-    DatabaseAuthenticationFailedInClient,
+    DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `apply_refused`.
@@ -661,6 +665,7 @@ pub enum BatchSendDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -675,7 +680,8 @@ code_set!(BatchSendDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `batch_send`.
@@ -789,6 +795,7 @@ pub enum BatchStartDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -803,7 +810,7 @@ code_set!(BatchStartDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `batch_start`.
@@ -907,6 +914,7 @@ pub enum ChangeWaitDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -919,7 +927,7 @@ code_set!(ChangeWaitDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `change_wait`.
@@ -1057,6 +1065,7 @@ pub enum CommandDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -1069,7 +1078,7 @@ code_set!(CommandDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `command`.
@@ -1118,6 +1127,7 @@ pub enum CommandRequestEndDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -1131,7 +1141,7 @@ code_set!(CommandRequestEndDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `command_request_end`.
@@ -1266,6 +1276,7 @@ pub enum DurableStepEndHooksReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -1278,7 +1289,7 @@ code_set!(DurableStepEndHooksReadDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `durable_step_end_hooks_read`.
@@ -1370,6 +1381,7 @@ pub enum DurableStepReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -1382,7 +1394,7 @@ code_set!(DurableStepReadDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `durable_step_read`.
@@ -1472,6 +1484,7 @@ pub enum FeedReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -1483,7 +1496,8 @@ code_set!(FeedReadDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `feed_read`.
@@ -1571,6 +1585,7 @@ pub enum FeedRegisterDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -1582,7 +1597,8 @@ code_set!(FeedRegisterDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `feed_register`.
@@ -1672,6 +1688,7 @@ pub enum FeedUnregisterDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -1683,7 +1700,8 @@ code_set!(FeedUnregisterDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `feed_unregister`.
@@ -1792,6 +1810,7 @@ pub enum GraphStepEndHooksReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -1804,7 +1823,7 @@ code_set!(GraphStepEndHooksReadDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `graph_step_end_hooks_read`.
@@ -1896,6 +1915,7 @@ pub enum GraphStepReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -1908,7 +1928,7 @@ code_set!(GraphStepReadDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `graph_step_read`.
@@ -2001,6 +2021,7 @@ pub enum HeldAnswerDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -2013,7 +2034,7 @@ code_set!(HeldAnswerDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `held_answer`.
@@ -2103,6 +2124,7 @@ pub enum InputReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -2115,7 +2137,7 @@ code_set!(InputReadDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `input_read`.
@@ -2216,6 +2238,7 @@ pub enum KeyedBatchSendDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -2231,7 +2254,7 @@ code_set!(KeyedBatchSendDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `keyed_batch_send`.
@@ -2348,6 +2371,7 @@ pub enum KeyedBatchStartDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -2362,7 +2386,7 @@ code_set!(KeyedBatchStartDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `keyed_batch_start`.
@@ -2481,6 +2505,7 @@ pub enum KeyedSendDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -2495,7 +2520,8 @@ code_set!(KeyedSendDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `keyed_send`.
@@ -2608,6 +2634,7 @@ pub enum KeyedStartDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -2622,7 +2649,7 @@ code_set!(KeyedStartDeploy => DeployCode {
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     WakeUpRouteNotRegistered, DatabaseConnectionVariableRefused, DatabasePasswordMissing,
-    DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `keyed_start`.
@@ -2736,6 +2763,7 @@ pub enum KeyedTaskRerunDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -2750,7 +2778,7 @@ code_set!(KeyedTaskRerunDeploy => DeployCode {
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     TaskNotQueued, DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `keyed_task_rerun`.
@@ -2853,6 +2881,7 @@ pub enum KeyedWorkflowRerunDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -2867,7 +2896,7 @@ code_set!(KeyedWorkflowRerunDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `keyed_workflow_rerun`.
@@ -2957,6 +2986,7 @@ pub enum LimitReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -2968,7 +2998,8 @@ code_set!(LimitReadDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `limit_read`.
@@ -3054,6 +3085,7 @@ pub enum LimitRunsReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -3065,7 +3097,8 @@ code_set!(LimitRunsReadDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `limit_runs_read`.
@@ -3162,6 +3195,7 @@ pub enum LimitSetMaxOpenDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -3174,7 +3208,7 @@ code_set!(LimitSetMaxOpenDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `limit_set_max_open`.
@@ -3260,6 +3294,7 @@ pub enum ListRunsDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -3271,7 +3306,8 @@ code_set!(ListRunsDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `list_runs`.
@@ -3464,6 +3500,7 @@ pub enum OpsReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -3475,7 +3512,8 @@ code_set!(OpsReadDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `TransientError` codes of the calls of profile `ops_read`.
@@ -3551,6 +3589,7 @@ pub enum OpsRegisteredWorkflowDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -3563,7 +3602,7 @@ code_set!(OpsRegisteredWorkflowDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `ops_registered_workflow`.
@@ -3770,6 +3809,7 @@ pub enum OutboxInstallDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -3783,7 +3823,7 @@ code_set!(OutboxInstallDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `outbox_install`.
@@ -3872,6 +3912,7 @@ pub enum OutputWaitDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -3884,7 +3925,7 @@ code_set!(OutputWaitDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `output_wait`.
@@ -4015,6 +4056,7 @@ pub enum PublishedReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -4027,7 +4069,7 @@ code_set!(PublishedReadDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `published_read`.
@@ -4116,6 +4158,7 @@ pub enum PublishedWaitDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -4128,7 +4171,7 @@ code_set!(PublishedWaitDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `published_wait`.
@@ -4221,6 +4264,7 @@ pub enum QueueCommandDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -4233,7 +4277,7 @@ code_set!(QueueCommandDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `queue_command`.
@@ -4319,6 +4363,7 @@ pub enum QueueReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -4330,7 +4375,8 @@ code_set!(QueueReadDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `queue_read`.
@@ -4415,6 +4461,7 @@ pub enum ReadByIdDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -4426,7 +4473,8 @@ code_set!(ReadByIdDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `TransientError` codes of the calls of profile `read_by_id`.
@@ -4503,6 +4551,7 @@ pub enum ReadPagesDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -4515,7 +4564,7 @@ code_set!(ReadPagesDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `read_pages`.
@@ -5206,6 +5255,7 @@ pub enum ReplayTestDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -5217,7 +5267,8 @@ code_set!(ReplayTestDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `replay_test`.
@@ -5304,6 +5355,7 @@ pub enum ReplyWaitDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -5316,7 +5368,7 @@ code_set!(ReplyWaitDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `reply_wait`.
@@ -5405,6 +5457,7 @@ pub enum RunForKeyDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -5417,7 +5470,7 @@ code_set!(RunForKeyDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `run_for_key`.
@@ -5506,6 +5559,7 @@ pub enum RunWaitDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -5518,7 +5572,7 @@ code_set!(RunWaitDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `run_wait`.
@@ -5615,6 +5669,7 @@ pub enum ScheduleChangeDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -5628,7 +5683,8 @@ code_set!(ScheduleChangeDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_change`.
@@ -5731,6 +5787,7 @@ pub enum ScheduleCreateDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -5744,7 +5801,7 @@ code_set!(ScheduleCreateDeploy => DeployCode {
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_create`.
@@ -5847,6 +5904,7 @@ pub enum ScheduleFireDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -5860,7 +5918,7 @@ code_set!(ScheduleFireDeploy => DeployCode {
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_fire`.
@@ -5957,6 +6015,7 @@ pub enum ScheduleFiresDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -5969,7 +6028,7 @@ code_set!(ScheduleFiresDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_fires`.
@@ -6067,6 +6126,7 @@ pub enum SchedulePauseDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -6079,7 +6139,8 @@ code_set!(SchedulePauseDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_pause`.
@@ -6166,6 +6227,7 @@ pub enum ScheduleReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -6178,7 +6240,7 @@ code_set!(ScheduleReadDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_read`.
@@ -6277,6 +6339,7 @@ pub enum SendDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -6291,7 +6354,7 @@ code_set!(SendDeploy => DeployCode {
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     TaskNotQueued, DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `send`.
@@ -6423,6 +6486,7 @@ pub enum ServeDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -6443,7 +6507,7 @@ code_set!(ServeDeploy => DeployCode {
     DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing, WorkerStoppedDuringCheck, DatabaseServerVersionUnsupported,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `serve`.
@@ -6533,6 +6597,7 @@ pub enum SignalDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -6546,7 +6611,7 @@ code_set!(SignalDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `signal`.
@@ -6608,6 +6673,7 @@ pub enum SignalOrStartDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -6622,7 +6688,7 @@ code_set!(SignalOrStartDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `signal_or_start`.
@@ -6804,6 +6870,7 @@ pub enum StartDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -6818,7 +6885,7 @@ code_set!(StartDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `start`.
@@ -6919,6 +6986,7 @@ pub enum StateReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -6931,7 +6999,7 @@ code_set!(StateReadDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `state_read`.
@@ -7101,6 +7169,7 @@ pub enum TaskCommandDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -7113,7 +7182,7 @@ code_set!(TaskCommandDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `task_command`.
@@ -7212,6 +7281,7 @@ pub enum TaskRerunDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -7226,7 +7296,7 @@ code_set!(TaskRerunDeploy => DeployCode {
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     TaskNotQueued, DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `task_rerun`.
@@ -7394,6 +7464,7 @@ pub enum TaskStateReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -7405,7 +7476,8 @@ code_set!(TaskStateReadDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `task_state_read`.
@@ -7491,6 +7563,7 @@ pub enum TestClockAdvanceDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -7502,7 +7575,8 @@ code_set!(TestClockAdvanceDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `test_clock_advance`.
@@ -7587,6 +7661,7 @@ pub enum TestClockNowDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -7598,7 +7673,8 @@ code_set!(TestClockNowDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `TransientError` codes of the calls of profile `test_clock_now`.
@@ -7685,6 +7761,7 @@ pub enum TestCreateDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -7700,7 +7777,7 @@ code_set!(TestCreateDeploy => DeployCode {
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseServerVersionUnsupported,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `test_create`.
@@ -7786,6 +7863,7 @@ pub enum TestRunDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -7797,7 +7875,8 @@ code_set!(TestRunDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `TransientError` codes of the calls of profile `test_run`.
@@ -7871,6 +7950,7 @@ pub enum TestRunUntilIdleDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -7882,7 +7962,8 @@ code_set!(TestRunUntilIdleDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `test_run_until_idle`.
@@ -7968,6 +8049,7 @@ pub enum TokenChangeWaitDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -7980,7 +8062,7 @@ code_set!(TokenChangeWaitDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `token_change_wait`.
@@ -8072,6 +8154,7 @@ pub enum TokenPublishedWaitDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -8084,7 +8167,7 @@ code_set!(TokenPublishedWaitDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `token_published_wait`.
@@ -8204,6 +8287,7 @@ pub enum TxBatchSendCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
     SqlstateNotClassified,
@@ -8226,8 +8310,8 @@ code_set!(TxBatchSendCallerCause => CallerStatementCause {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing, TransactionAlreadyAborted,
-    SqlstateNotClassified, CallerDriverFailed,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_batch_send`.
@@ -8340,6 +8424,7 @@ pub enum TxBatchStartCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
     SqlstateNotClassified,
@@ -8362,8 +8447,8 @@ code_set!(TxBatchStartCallerCause => CallerStatementCause {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing, TransactionAlreadyAborted,
-    SqlstateNotClassified, CallerDriverFailed,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_batch_start`.
@@ -8475,6 +8560,7 @@ pub enum TxKeyedBatchSendCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
     SqlstateNotClassified,
@@ -8497,8 +8583,8 @@ code_set!(TxKeyedBatchSendCallerCause => CallerStatementCause {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing, TransactionAlreadyAborted,
-    SqlstateNotClassified, CallerDriverFailed,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_keyed_batch_send`.
@@ -8614,6 +8700,7 @@ pub enum TxKeyedRerunCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
     SqlstateNotClassified,
@@ -8636,8 +8723,8 @@ code_set!(TxKeyedRerunCallerCause => CallerStatementCause {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing, TransactionAlreadyAborted,
-    SqlstateNotClassified, CallerDriverFailed,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_keyed_rerun`.
@@ -8730,6 +8817,7 @@ pub enum TxKeyedSendCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
     SqlstateNotClassified,
@@ -8752,8 +8840,8 @@ code_set!(TxKeyedSendCallerCause => CallerStatementCause {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing, TransactionAlreadyAborted,
-    SqlstateNotClassified, CallerDriverFailed,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_keyed_send`.
@@ -8864,6 +8952,7 @@ pub enum TxKeyedStartCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
     SqlstateNotClassified,
@@ -8886,8 +8975,8 @@ code_set!(TxKeyedStartCallerCause => CallerStatementCause {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing, TransactionAlreadyAborted,
-    SqlstateNotClassified, CallerDriverFailed,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_keyed_start`.
@@ -8995,6 +9084,7 @@ pub enum TxRerunCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
     SqlstateNotClassified,
@@ -9017,8 +9107,8 @@ code_set!(TxRerunCallerCause => CallerStatementCause {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing, TransactionAlreadyAborted,
-    SqlstateNotClassified, CallerDriverFailed,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_rerun`.
@@ -9107,6 +9197,7 @@ pub enum TxSendCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
     SqlstateNotClassified,
@@ -9129,8 +9220,8 @@ code_set!(TxSendCallerCause => CallerStatementCause {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing, TransactionAlreadyAborted,
-    SqlstateNotClassified, CallerDriverFailed,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_send`.
@@ -9238,6 +9329,7 @@ pub enum TxSignalCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
     SqlstateNotClassified,
@@ -9260,8 +9352,8 @@ code_set!(TxSignalCallerCause => CallerStatementCause {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing, TransactionAlreadyAborted,
-    SqlstateNotClassified, CallerDriverFailed,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_signal`.
@@ -9355,6 +9447,7 @@ pub enum TxSignalOrStartCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
     SqlstateNotClassified,
@@ -9377,8 +9470,8 @@ code_set!(TxSignalOrStartCallerCause => CallerStatementCause {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing, TransactionAlreadyAborted,
-    SqlstateNotClassified, CallerDriverFailed,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_signal_or_start`.
@@ -9491,6 +9584,7 @@ pub enum TxStartCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
     TransactionAlreadyAborted,
     SqlstateNotClassified,
@@ -9513,8 +9607,8 @@ code_set!(TxStartCallerCause => CallerStatementCause {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing, TransactionAlreadyAborted,
-    SqlstateNotClassified, CallerDriverFailed,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabaseServerCertificateRefused,
+    DatabasePartitionMissing, TransactionAlreadyAborted, SqlstateNotClassified, CallerDriverFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_start`.
@@ -9594,6 +9688,7 @@ pub enum VersionMoveDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -9606,7 +9701,7 @@ code_set!(VersionMoveDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `version_move`.
@@ -9695,6 +9790,7 @@ pub enum WorkerDrainDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -9707,7 +9803,7 @@ code_set!(WorkerDrainDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `worker_drain`.
@@ -9803,6 +9899,7 @@ pub enum WorkflowRerunDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabaseServerCertificateRefused,
     DatabasePartitionMissing,
 }
 
@@ -9817,7 +9914,7 @@ code_set!(WorkflowRerunDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    DatabasePartitionMissing,
+    DatabaseServerCertificateRefused, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `workflow_rerun`.
