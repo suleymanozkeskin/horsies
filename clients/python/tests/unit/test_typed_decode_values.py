@@ -54,8 +54,8 @@ _REFUSED_FORMS = (
 )
 
 
-def _decoded[T](value: object, target: type[T]) -> T:
-    decoded = decode_bytes(json.dumps(value).encode(), target)
+def _decoded[T](text: str, target: type[T]) -> T:
+    decoded = decode_bytes(json.dumps(text).encode(), target)
     assert isinstance(decoded, target), decoded
     return decoded
 
@@ -106,7 +106,7 @@ def test_a_uuid_is_a_whole_object_of_its_class(text: str) -> None:
     assert copy.deepcopy(decoded) == expected
     assert weakref.ref(decoded)() is decoded
     with pytest.raises(TypeError, match='immutable'):
-        setattr(decoded, 'int', 1)
+        decoded.int = 1  # pyright: ignore[reportAttributeAccessIssue]  # SAFETY: the test shows that the class refuses this write
 
 
 @pytest.mark.parametrize('text', ['0', '-0.00', '1.5E+3', '1e-9', '.5', '12345678901234567890.123456789', '1_000', ' 7 ', '٣'])
