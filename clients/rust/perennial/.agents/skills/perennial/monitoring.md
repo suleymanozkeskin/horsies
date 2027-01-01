@@ -127,11 +127,11 @@ pub fn run_text(summary: &RunSummary) -> String {
 - Each list has its own narrowings, and another one does not compile: `.states(&[..])` of an open list, `.ends(&[..])` of an ended list, `.reasons(&[..])` of the quarantined runs. Each of these lists takes `.definition(Definition::definition())` or `.name("x")`, and `.before(timestamp)`. `.name("x")` matches every registered version of a workflow; `.definition(..)` matches one version. A set that you do not give is every member; an empty one is an `InvalidCall`. `NOT_COMPLETED_ENDS` holds `Failed`, `Cancelled` and `DeadlinePassed`.
 - A workflow row holds the id of its run and its `form`. Act on it with no read for each run: `DurableRunRef::of_id(row.run_id)` for `WorkflowForm::DurableFunction`, `GraphRunRef::of_id(row.run_id)` for `WorkflowForm::Graph`, `TaskRunRef::of_id(row.run_id)` for a task row. These refs leave the values encoded; `Definition::ref_of(id)` gives a typed ref.
 - `PageRequest::first(size)` and `PageRequest::after(cursor, size)`: size is 1 to 1,000. Page until `next_page` is `None`.
-- No filter lists the open and the ended runs together. Read the open list first and the ended list after it: a run that ends in between is in both, and none is missed. Pass `.before(..)` from `app.ops().database_time().await` to pin the end of a list while you page.
+- `children_of`, `steps_of` and `reruns_of` list the open and the ended runs together. The other lists do not. Read the open list first and the ended list after it: a run that ends in between is in both, and none is missed. Pass `.before(..)` from `app.ops().database_time().await` to pin the end of a list while you page.
 
 ## Event feed
 
-The feed is a sequenced, durable stream of events (task run sent and ended, workflow run started, ended, state changed, quarantined, signals, step records, schedule fire refusals, child process incidents, task placement changes: `FeedEvent::TaskPlacementChanged`). A `match` over every `FeedEvent` needs each arm.
+The feed is a sequenced, durable stream of events (task run sent and ended, workflow run started, ended, state changed, quarantined, signals, step records, schedule fire refusals, refused held calls, child process incidents, task placement changes: `FeedEvent::TaskPlacementChanged`). A `match` over every `FeedEvent` needs each arm.
 A registered reader keeps its unread events for `max_lag` (at least 1 minute). The position that you pass as `acknowledge_to` acknowledges every event up to it. Retention may drop every event up to `acknowledge_to`: pass only the position of the last event that you processed.
 
 ```rust
@@ -170,7 +170,7 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
 
 - `app.queues().state("name")` gives `Ok(QueueState { state, waiting, claimed, .. })` with `QueueStateCode::Claiming` or `Paused`. `app.queues().pause("name", reason)` stops new claims; running attempts go on. `resume` reverses it.
   A run that waits in a paused queue can pass its deadline (`DEADLINE_PASSED_WHILE_QUEUE_PAUSED`).
-- A task that crashes shared child processes is found by its name. After a crash, the next attempt of each suspected task runs alone; a task that crashes there runs alone until 100 attempts in a row end without a crash.
+- A task that crashes shared child processes is found by its name. After a crash, the next attempt of each suspected task runs alone; a task that crashes there, blocks the runtime or does not stop runs alone until 100 attempts in a row end without a crash.
   `app.tasks().state("name")` gives `Ok(TaskState)`: `SharesProcess`, `OnTest { runs_left, since }` or `RunsAlone { cause, since, runs_without_crash }`.
   After a repair call `app.tasks().share_again("name", "reason")`. `app.tasks().run_alone("name", "reason")` lets each new attempt run alone until then.
   `check --live` gives the finding `TASK_RUNS_ALONE` (`CheckProblemCode::TaskRunsAlone`) for such a task. A worker without isolated processes runs one such attempt at a time.
@@ -182,7 +182,7 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
 ## Workers and health
 
 - `app.ops().health().await` gives `Ok(HealthReport)`: one entry per worker (`WorkerEntry::Reported(WorkerFacts)`, or `WorkerEntry::WithoutSnapshot`) and a list of named checks
-  (`Schema`, `FutureIdRanges`, `FeedReaderLag`, `TaskBodyMissing`, ...), each `HealthCheckStatus::Passing` or `Failing`, with a detail.
+  (`Schema`, `FutureIdRanges`, `FeedReaderLag`, `TaskBodyMissing`, ...), each `HealthCheckStatus::Passing` or `Failing`, with a detail. `FeedSequencerLag` fails when an event group has waited for 10 seconds or longer: the sequencer stopped, or it is too slow.
   `refused_held_calls` counts the held calls that were refused at their apply in the last 24 hours, by code. It is a fact, and no check fails for it. `check --live` lists the same counts as the finding `HELD_CALLS_REFUSED`.
 - Worker states: `WorkerStateCode::Live`, `DrainRequested`, `Stopped`, `DeclaredDead`.
 - `app.ops().drain_worker(&worker_id, reason)` asks a worker to finish its running work and claim nothing new. A run that it claimed and did not begin goes back to the queue. An attempt is released with no failure and no retry only when its body returns the `WorkerDraining` stop request.
@@ -225,7 +225,7 @@ pub async fn repair_if_quarantined(app: &Client, run: &DurableRunRef<Job, i64, J
 ```
 
 - `unblock` returns the run to the state that it had (running, paused or ending). A quarantine id never becomes current again: read the state again after a change.
-- A run quarantined by `StepInputChanged` can move to a version that matches. Record the move first with `app.move_to_version(&run, version, reason)`, then unblock the run with `app.unblock(&run, &quarantine.id, reason)`: the run has no wake-up until the unblock, and the next wake-up replays on the new version. A graph run has no version move.
+- A run quarantined by `StepInputChanged` can move to a version that matches. Record the move first with `app.move_to_version(&run, version, reason)`, then unblock the run with `app.unblock(&run, &quarantine.id, reason)`: the run has no wake-up until the unblock, and the next wake-up replays on the new version. A run that was quarantined while ending takes no move (`COMMAND_NOT_ALLOWED_IN_STATE`): unblock or cancel it. A graph run has no version move.
 - A cancel of a run that is quarantined while ending lifts the quarantine and keeps the end.
 - Find them with `RunFilter::quarantined_workflow_runs().name("name")`. Find them before a deploy with `app.ops().replay_test(max_runs)`.
 
@@ -256,8 +256,9 @@ pub async fn read_web_meta(web: &WebUi) -> WebUiResponse {
 ## Telemetry
 
 `Telemetry::new().logs(LogFormat::Json).metrics(MetricsEndpoint::new(9464)).otlp_trace_endpoint("http://collector:4318/v1/traces")` goes in `Config::telemetry(..)`.
-Logs are text by default. The worker and its child processes write the records of the levels INFO, WARNING and ERROR to stderr. The metrics endpoint listens on `localhost` by default: only the same container or pod reaches it. For a Prometheus on another host or a Kubernetes `httpGet` probe (`/livez`, `/readyz`), give the host: `MetricsEndpoint::new(9464).host("0.0.0.0")`. The endpoint has no authentication. A task attempt runs inside a span; `trace_id` of a run is captured from the context of the send.
+Logs are text by default. The worker and its child processes write the records of the levels INFO, WARNING and ERROR to stderr. A process with a global `tracing` subscriber of its own keeps it, and the worker installs none. In its filter, `perennial_core=debug` covers every event of the core. The metrics endpoint listens on `localhost` by default: only the same container or pod reaches it. For a Prometheus on another host or a Kubernetes `httpGet` probe (`/livez`, `/readyz`), give the host: `MetricsEndpoint::new(9464).host("0.0.0.0")`. The endpoint has no authentication. A task attempt runs inside a span; `trace_id` of a run is captured from the context of the send.
 `app.ops().on_notice(handler)` and the feed carry run events for your own metrics. A handler sends its numbers out of its own process (see `Event feed`).
+The endpoint of a worker serves the metrics of that worker. The route `/metrics` of the web UI serves the metrics of the whole database (waiting work, live workers, schedules), and the `access` of the web UI must let the scraper in with `View`. The alert rules are in `deploy/prometheus/perennial-alerts.yaml` of the Perennial repository. Remove `PerennialFleetSeriesAbsent` when you run no web UI.
 
 ## Run it on the test runtime
 
