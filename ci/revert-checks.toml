@@ -4373,3 +4373,50 @@ replace = "            AND p_latest_time IS NOT NULL"
 command = 'cargo test -p perennial-core-operations --lib -- operations::caller::task_send::one_call_tests::the_function_writes_no_run_with_a_time_that_not_every_client_reads --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-broken-child-marker-ends-the-child-with-bad-arguments"
+file = "clients/typescript/perennial/src/tools/bin.ts"
+find = '''  if (childMode.mode === "BAD_ARGUMENTS") {'''
+replace = '''  if (childMode.mode === "BAD_ARGUMENTS" && childMode.socketFd !== undefined) {'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/cli_and_native.test.ts -t "on the child marker"'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-time-of-the-core-that-is-no-safe-integer-is-a-defect"
+file = "clients/typescript/perennial/src/engine/wire_convert.ts"
+find = '''  if (!Number.isSafeInteger(us)) {'''
+replace = '''  if (us === null) {'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/drain_clock_of_the_wire.test.ts -t "is a defect with a subject for"'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-ended-run-reason-with-no-end-fails-at-the-decode"
+file = "clients/typescript/perennial/src/engine/results.ts"
+find = '''  if (facts.end === undefined) {'''
+replace = '''  if (facts.end === undefined && facts.endedAt !== undefined) {'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/client_foundation.test.ts -t "without the end facts"'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-failed-close-does-not-hide-the-error-of-the-live-check"
+file = "clients/typescript/perennial/src/tools/bin.ts"
+find = '''      process.stderr.write(`perennial check --live: close also failed: ${thrownText(closeError)}\n`);'''
+replace = '''      throw closeError;'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/cli_and_native.test.ts -t "close also throws"'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-help-of-the-typescript-command-goes-to-stdout"
+file = "clients/typescript/perennial/src/tools/bin.ts"
+find = '''    return runTool(["--help"], processToolDeps());'''
+replace = '''    printUsage();
+
+    return 0;'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/cli_and_native.test.ts -t "prints usage and exits 0"'''
+expect = "fail"
+timeout_minutes = 45

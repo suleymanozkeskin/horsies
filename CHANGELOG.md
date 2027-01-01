@@ -1064,6 +1064,17 @@ marked **Breaking** below.
   a lost call that a newer Perennial wrote can be longer than the bound that this version knows.
   Its refusal was then `TEXT_FORM_MALFORMED` or `TEXT_SIZE_OUT_OF_RANGE`. It is now
   `TEXT_FROM_NEWER_FORMAT`: the process that reads the text is too old for it.
+- **TypeScript: `perennial --help` writes the help to stdout.** So do `-h`, `check --help` and
+  `worker --help`. They wrote it to stderr, so a pipe got nothing. A usage error still writes to
+  stderr.
+- **TypeScript: `perennial check --live` names its own error when the close of the app fails too.**
+  The error of the close replaced it. Both are on stderr now, and the error of the check ends the
+  command.
+- **TypeScript: a child process with arguments that it cannot use ends with exit code 73
+  (`BAD_ARGUMENTS`).** It ended with 2 or 64, and the worker could not name the cause.
+- **TypeScript: a broken fact of the core is a `PerennialDefect` with its subject.** A time that is
+  no safe integer gave the `RangeError` of `BigInt`. A `RUN_ALREADY_ENDED` reason with no `end` or
+  `endedAt` threw only when a program read that member; now its decode throws.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and
