@@ -37,7 +37,6 @@ parts = [
     "the Python client: gen_context_calls",
     "the Python client: gen_init",
     "the texts of the Python client",
-    "the public surface of the core",
     "the inventory of the numeric constants",
     "the build texts of the clients",
     "the blocking workflows of the generated tests",
@@ -55,6 +54,7 @@ parts = [
 "the wire answers and the refusals" = ["@core"]
 "the event fixtures" = ["@core"]
 "the contract of the web pages" = ["@core", "webui/src/**"]
+"the public surface of the core" = ["@core"]
 "the snapshot of the metric catalog" = ["@core"]
 "the contract snapshot" = ["@core", "tools/contract-check/**"]
 "the build of the web UI" = ["webui/**", "core/webui-dist/**", "core/THIRD_PARTY_LICENSES", "licences/**", ".gitignore"]
