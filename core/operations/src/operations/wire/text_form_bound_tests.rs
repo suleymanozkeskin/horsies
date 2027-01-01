@@ -14,6 +14,9 @@ use crate::operations::wire::families::commands::{FiresArgs, LimitRunsArgs};
 use crate::operations::wire::families::reads::arguments::{ChangeTokenWire, PageCursorWire};
 use crate::operations::wire::families::sends::requests::CallAnswerRequest;
 
+/// Gives the code with which one reader refuses a text.
+type CodeOfText = fn(&str) -> InvalidCallCode;
+
 /// A text above the bound of `kind`, with a header that names `version`.
 fn above_the_bound(kind: TextFormKind, version: u8) -> String {
     let header = encode_base64url_nopad(&[version, kind.kind_byte(), 0]);
@@ -54,7 +57,7 @@ fn code_of_call_answer(text: &str) -> InvalidCallCode {
 
 #[test]
 fn a_reader_names_a_newer_format_before_the_size_bound_of_the_present_format() {
-    let readers: [(TextFormKind, fn(&str) -> InvalidCallCode); 8] = [
+    let readers: [(TextFormKind, CodeOfText); 8] = [
         (TextFormKind::FeedPosition, |text| {
             code_of::<FeedPositionText>(&json!(text))
         }),
