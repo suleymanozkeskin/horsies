@@ -267,24 +267,57 @@ def _run_limit_full(run_limit: RunLimit | KeyedRunLimit | None, max_open: int, s
 
 
 # SAFETY: `input_val` is the caller's input of any type; it goes unchanged to `limit_key_json`, which reads the key field of the limit from it.
+@dataclass(frozen=True, slots=True)
+class _KeyedByInputField:
+    """A step target whose run limit is keyed by a field of its input: each step carries the key of its own input."""
+
+    run_limit: KeyedRunLimit
+
+
+@dataclass(frozen=True, slots=True)
+class _NoStepKey:
+    """A step target with no run limit, or with a limit of another scope: a step carries no key."""
+
+
+type _StepKeyRule = _KeyedByInputField | _NoStepKey
+
+_NO_STEP_KEY: Final[_NoStepKey] = _NoStepKey()
+
+
+def _step_key_rule(run_limit: RunLimit | KeyedRunLimit | None, subject: str) -> _StepKeyRule:
+    """Whether a step of a target with `run_limit` carries a key. It depends on the target only, so a call with many
+    items reads it once."""
+    from perennial._definitions import KeyedRunLimit
+
+    if not isinstance(run_limit, KeyedRunLimit):
+        return _NO_STEP_KEY
+    match run_limit._scope:
+        case 'CREATING_RUN':
+            return _NO_STEP_KEY
+        case 'INPUT_FIELD':
+            return _KeyedByInputField(run_limit)
+        case other:
+            raise PerennialDefect(subject, f'a keyed run limit has the scope {other!r}, which the wire does not name')
+
+
+def _step_key_of(rule: _KeyedByInputField, input_val: object, subject: str) -> bytes:
+    """The plain canonical JSON of the key value of `input_val`, as a send of the same input carries it. A key value that
+    does not encode is a defect, as a step input that does not encode is."""
+    encoded = limit_key_json(rule.run_limit, input_val, subject)
+    if isinstance(encoded, Err):
+        raise PerennialDefect(subject, f'the run limit key cannot be encoded: {encoded.error.message}')
+    return encoded.value
+
+
 def _step_limit_key(run_limit: RunLimit | KeyedRunLimit | None, input_val: object, subject: str) -> bytes | None:
     """The plain canonical JSON of the key value of a step's target limit keyed by an input field, as a send of the same
     input carries it; `None` for a target whose limit has another scope or that names no limit. A key value that does
     not encode is a defect, as a step input that does not encode is."""
-    from perennial._definitions import KeyedRunLimit
-
-    if not isinstance(run_limit, KeyedRunLimit):
-        return None
-    match run_limit._scope:
-        case 'CREATING_RUN':
+    match _step_key_rule(run_limit, subject):
+        case _NoStepKey():
             return None
-        case 'INPUT_FIELD':
-            encoded = limit_key_json(run_limit, input_val, subject)
-            if isinstance(encoded, Err):
-                raise PerennialDefect(subject, f'the run limit key cannot be encoded: {encoded.error.message}')
-            return encoded.value
-        case other:
-            raise PerennialDefect(subject, f'a keyed run limit has the scope {other!r}, which the wire does not name')
+        case _KeyedByInputField() as rule:
+            return _step_key_of(rule, input_val, subject)
 
 
 # SAFETY: `value` is a user value of any type and `declared` is a Python type expression (the type that the definition declares for it): the standard library has no type for it. `encode_as_declared` returns an `Err` for a value that does not fit, and the function turns it into a `PerennialDefect`.
@@ -1746,11 +1779,17 @@ class DurableContextEngine:
         """The calls that start `items` in their order, each with at most `BATCH_ITEM_MAXIMUM` of them. Every item is encoded
         here, before the first call: one that does not encode is a defect that starts no step. A list that the core refuses
         (empty, or too long) goes to it as it is."""
+        # The key rule of the task, once for all items: an item makes the text of its key only when it has a key.
+        key_rule = _step_key_rule(task._run_limit, 'ctx.start_steps')
         encoded = [
             wc.CtxStartStepsReqItemsItem(
                 plain_input=encoded_step_input(item._input, 'ctx.start_steps', f'the input of item {index}', declared=task._input_type),
                 priority_override=item._priority,
-                limit_key=_step_limit_key(task._run_limit, item._input, f'ctx.start_steps, item {index}'),
+                limit_key=(
+                    _step_key_of(key_rule, item._input, f'ctx.start_steps, item {index}')
+                    if isinstance(key_rule, _KeyedByInputField)
+                    else None
+                ),
                 end_hooks=_encode_hooks_for(
                     item._end_hooks,
                     wc.CtxRunStepReqEndHooksItemTask,
