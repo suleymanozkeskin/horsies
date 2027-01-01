@@ -80,6 +80,7 @@ fn send_values(class: i16, queues: &[&str]) -> String {
         LOCK_NS_CALL.to_string(),
         "false".to_owned(),
         "true".to_owned(),
+        "now() + interval '1 year'".to_owned(),
     ]
     .join(", ")
 }
@@ -94,7 +95,7 @@ async fn plan_of_a_send(client: &tokio_postgres::Client, planner: &str, values: 
                  timestamptz[], bigint[], timestamptz[], bigint[], smallint[], smallint[], \
                  smallint[], smallint[], bytea[], text[], bytea[], bigint[], boolean[], \
                  text[], text[], integer[], smallint[], smallint[], bigint, timestamptz, \
-                 timestamptz, bigint, text, text, int, boolean, boolean) AS {}",
+                 timestamptz, bigint, text, text, int, boolean, boolean, timestamptz) AS {}",
             SEND_ITEMS.sql()
         ))
         .await

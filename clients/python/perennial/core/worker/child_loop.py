@@ -132,6 +132,11 @@ class LoopOfTheChild:
         self._loop = loop
         self._thread_id = thread_id
 
+    @property
+    def event_loop(self) -> asyncio.AbstractEventLoop:
+        """The loop, to which the core brings the bodies."""
+        return self._loop
+
     def set_executor_threads(self, threads: int) -> None:
         """Gives the loop a default executor of `threads` threads, the size that the worker computed from the seats of a
         shared async child. The core calls it at the boot, before the start hook, so the executor of the hook stays."""
