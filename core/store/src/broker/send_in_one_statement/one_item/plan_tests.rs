@@ -39,7 +39,7 @@ fn values(class: i16, priority: i16) -> String {
     format!(
         "'{id}', gen_random_uuid(), NULL, now(), NULL, 0, NULL, NULL, NULL, {priority}, 1, {class}, \
          '{{}}', NULL, true, 'plain_task', NULL, NULL, NULL, NULL, NULL, 0, 2, {LOCK_NS_CALL}, \
-         false, 'perennial_route_', 'send'"
+         false, 'perennial_route_', 'send', now() + interval '1 year'"
     )
 }
 

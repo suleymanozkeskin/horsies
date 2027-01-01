@@ -12,9 +12,18 @@
 //!
 //! - asyncio of Python 3.13 keeps its tasks in two sets. One has a weak reference to
 //!   each task that waited once. The other has the tasks that run their first step
-//!   now, inside the call that makes them. The bridge knows every task when the
-//!   second set is empty and the first is as large as the registry: each entry of
-//!   the registry is also one of that set.
+//!   now, inside the call that makes them. The bridge knows a task when it waits.
+//! - A known task is in the first set, or somebody took it out. The bridge knows every
+//!   task when the second set is empty and the first is as large as the number of the
+//!   known tasks in it.
+//! - A library takes a task of a type of its own out when the task ends
+//!   (`asyncio._unregister_task`), and something can still hold the task. asyncio leaves
+//!   a task of its own type in the set, but a program can take it out to hide it. So the
+//!   end of a body first looks up the tasks that can be out by now ([`LookUp`]), and all
+//!   known tasks when the sizes differ.
+//! - One case stays unseen: a program hides a task of asyncio's own type some time after
+//!   it made it, the task is not of this run, and this run makes one by hand, with no end
+//!   of a body between the two.
 //! - When the sizes differ, the bridge asks asyncio for its tasks, and knows them
 //!   from then on.
 //! - An asyncio without these sets, as from Python 3.14 on, is asked each time. A
@@ -29,7 +38,7 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use pyo3::prelude::*;
@@ -45,6 +54,38 @@ struct KnownTask {
     occupant: Option<Py<LoopOccupant>>,
     /// A weak reference to the task. Its callback is a [`ForgetTask`].
     reference: Py<PyWeakrefReference>,
+    look_up: LookUp,
+}
+
+/// At which ends of a body a known task is looked up in the set of asyncio.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LookUp {
+    /// At each one: a library can take a task of a type of its own out at any time.
+    AtEachEnd,
+    /// At the next one: a program that hides a task mostly does so right after it made it.
+    AtTheNextEnd,
+    /// At the end of a body of its own run.
+    WithItsRun,
+}
+
+/// A known task, for work that can run Python code while nothing is locked.
+struct TaskReference {
+    address: usize,
+    reference: Py<PyWeakrefReference>,
+    is_of_the_run: bool,
+}
+
+/// Where the sets of asyncio have a task that it gave.
+enum Place {
+    /// In the set of the tasks that waited once.
+    InTheSet,
+    /// In the set of the tasks that run their first step. asyncio puts the task into
+    /// the other set when it waits.
+    InItsFirstStep,
+    /// In none: it ended in its first step.
+    Ended,
+    /// In none, although it lives: the sets do not tell about each task.
+    NotTold,
 }
 
 /// The two sets in which asyncio of Python 3.13 keeps the tasks of all loops.
@@ -80,6 +121,9 @@ struct Known {
     /// By the address of the task. An entry goes before the memory of its task is
     /// free, so an address never names another task.
     tasks: HashMap<usize, KnownTask>,
+    /// The known tasks that the set of asyncio did not have at their last look-up, by
+    /// address: somebody took them out.
+    taken_out: HashSet<usize>,
     /// `None`: asyncio does not keep its tasks in these sets.
     sets: Option<Arc<SetsOfAsyncio>>,
 }
@@ -108,6 +152,7 @@ impl KnownTasks {
             task_type: asyncio.getattr("Task")?.unbind(),
             known: Mutex::new(Known {
                 tasks: HashMap::new(),
+                taken_out: HashSet::new(),
                 sets: SetsOfAsyncio::of(asyncio).map(Arc::new),
             }),
         }))
@@ -123,31 +168,81 @@ impl KnownTasks {
         is_wanted: impl Fn(&LoopOccupant) -> bool,
     ) -> PyResult<Vec<Bound<'py, PyAny>>> {
         let py = event_loop.py();
+        let is_of_the_run = |task: &KnownTask| {
+            let occupant = task.occupant.as_ref();
+            occupant.is_some_and(|occupant| is_wanted(occupant.get()))
+        };
+        let can_be_out = |task: &KnownTask| task.look_up != LookUp::WithItsRun;
+        let mut seen = Vec::new();
+        if let Some(sets) = self.sets() {
+            seen = self.tasks_that(py, is_of_the_run, can_be_out);
+            self.look_up(&sets, &seen, py)?;
+        }
+        let mut live = Vec::new();
         if !self.knows_every_task(py) {
             self.ask_asyncio(event_loop)?;
+            seen = self.tasks_that(py, is_of_the_run, |_other| false);
+            for task in self.in_their_first_step(py)? {
+                let occupant = occupant_of(&task)?;
+                let is_of_the_run = occupant.is_some_and(|occupant| is_wanted(occupant.get()));
+                if is_of_the_run && lives_on(&task, event_loop)? {
+                    live.push(task);
+                }
+            }
         }
-        let wanted: Vec<Py<PyWeakrefReference>> = self
-            .lock()
-            .tasks
-            .values()
-            .filter(|task| {
-                let occupant = task.occupant.as_ref();
-                occupant.is_some_and(|occupant| is_wanted(occupant.get()))
-            })
-            .map(|task| task.reference.clone_ref(py))
-            .collect();
-        let mut live = Vec::new();
-        for reference in wanted {
-            let Some(task) = reference.bind(py).upgrade() else {
-                continue;
-            };
-            let has_ended = task.call_method0(pyo3::intern!(py, "done"))?.is_truthy()?;
-            let its_loop = task.call_method0(pyo3::intern!(py, "get_loop"))?;
-            if !has_ended && its_loop.is(event_loop) {
-                live.push(task);
+        for task in seen.iter().filter(|task| task.is_of_the_run) {
+            if let Some(task) = task.reference.bind(py).upgrade() {
+                if lives_on(&task, event_loop)? {
+                    live.push(task);
+                }
             }
         }
         Ok(live)
+    }
+
+    /// The known tasks of the run, and the other ones that `is_meant` names.
+    fn tasks_that(
+        &self,
+        py: Python<'_>,
+        is_of_the_run: impl Fn(&KnownTask) -> bool,
+        is_meant: impl Fn(&KnownTask) -> bool,
+    ) -> Vec<TaskReference> {
+        let known = self.lock();
+        let mut meant = Vec::new();
+        for (address, task) in &known.tasks {
+            let is_of_the_run = is_of_the_run(task);
+            if is_of_the_run || is_meant(task) {
+                meant.push(TaskReference {
+                    address: *address,
+                    reference: task.reference.clone_ref(py),
+                    is_of_the_run,
+                });
+            }
+        }
+        meant
+    }
+
+    /// The tasks of all loops that run their first step now.
+    fn in_their_first_step<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        match self.sets() {
+            Some(sets) => sets.in_their_first_step.bind(py).try_iter()?.collect(),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Notes for each of `tasks` whether the set of asyncio has it now.
+    fn look_up(
+        &self,
+        sets: &SetsOfAsyncio,
+        tasks: &[TaskReference],
+        py: Python<'_>,
+    ) -> PyResult<()> {
+        for task in tasks {
+            // This can run code of a library, so nothing is locked here.
+            let is_in_the_set = sets.waited.bind(py).contains(&task.reference)?;
+            self.lock().note(task, is_in_the_set);
+        }
+        Ok(())
     }
 
     /// Whether each task of asyncio is in the registry. An empty registry proves
@@ -155,8 +250,9 @@ impl KnownTasks {
     fn knows_every_task(&self, py: Python<'_>) -> bool {
         let known = self.lock();
         known.sets.as_ref().is_some_and(|sets| {
+            let in_the_set = sets.waited.bind(py).len();
             !known.tasks.is_empty()
-                && known.tasks.len() == sets.waited.bind(py).len()
+                && known.tasks.len() == in_the_set + known.taken_out.len()
                 && sets.in_their_first_step.bind(py).is_empty()
         })
     }
@@ -187,11 +283,17 @@ impl KnownTasks {
                 self.know(&task)?;
             }
         }
+        if !self.knows_every_task(py) {
+            // Each task of the set is known now. So somebody took a known one out, or
+            // brought one back.
+            let all = self.tasks_that(py, |_any| false, |_any| true);
+            self.look_up(&sets, &all, py)?;
+        }
         Ok(())
     }
 
     /// Enters `task`, which is one of asyncio, with the mark in its context. A task
-    /// that is known, or that ended in its first step, changes nothing.
+    /// that is known, that runs its first step or that ended in it changes nothing.
     fn know(self: &Arc<Self>, task: &Bound<'_, PyAny>) -> PyResult<()> {
         let py = task.py();
         let address = task.as_ptr() as usize;
@@ -203,28 +305,47 @@ impl KnownTasks {
             address,
         };
         let reference = PyWeakrefReference::new_with(task, Bound::new(py, forget)?)?;
-        let is_in_the_set = match self.sets() {
-            Some(sets) => sets.waited.bind(py).contains(&reference)?,
-            None => false,
-        };
-        if !is_in_the_set {
-            if task.call_method0(pyo3::intern!(py, "done"))?.is_truthy()? {
-                return Ok(());
+        match self.place_of(task, &reference)? {
+            Place::InTheSet => {}
+            Place::InItsFirstStep | Place::Ended => return Ok(()),
+            Place::NotTold => {
+                let _unused = self.lock().sets.take();
             }
-            // A live task that is not there: the sets do not tell about each task.
-            let _unused = self.lock().sets.take();
         }
-        let occupant = match task.getattr_opt(pyo3::intern!(py, "get_context"))? {
-            Some(get_context) => loop_occupant(py, Some(&get_context.call0()?))?,
-            // A task of a library that has no context has no mark.
-            None => None,
-        };
         let entry = KnownTask {
-            occupant: occupant.map(Bound::unbind),
+            occupant: occupant_of(task)?.map(Bound::unbind),
             reference: reference.unbind(),
+            look_up: match task.get_type().is(self.task_type.bind(py)) {
+                true => LookUp::AtTheNextEnd,
+                false => LookUp::AtEachEnd,
+            },
         };
         let _no_entry_before = self.lock().tasks.insert(address, entry);
         Ok(())
+    }
+
+    /// Where asyncio has `task`, to which `reference` is a weak reference.
+    fn place_of(
+        &self,
+        task: &Bound<'_, PyAny>,
+        reference: &Bound<'_, PyWeakrefReference>,
+    ) -> PyResult<Place> {
+        let py = task.py();
+        let sets = self.sets();
+        if let Some(sets) = &sets {
+            if sets.waited.bind(py).contains(reference)? {
+                return Ok(Place::InTheSet);
+            }
+        }
+        if task.call_method0(pyo3::intern!(py, "done"))?.is_truthy()? {
+            return Ok(Place::Ended);
+        }
+        if let Some(sets) = &sets {
+            if sets.in_their_first_step.bind(py).contains(task)? {
+                return Ok(Place::InItsFirstStep);
+            }
+        }
+        Ok(Place::NotTold)
     }
 
     fn sets(&self) -> Option<Arc<SetsOfAsyncio>> {
@@ -235,6 +356,52 @@ impl KnownTasks {
         // Each write is one step, so a panic while it was locked left it valid.
         self.known.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+impl Known {
+    /// Notes whether the set of asyncio has `task`, which was looked up. A task that left
+    /// the memory meanwhile changes nothing.
+    fn note(&mut self, task: &TaskReference, is_in_the_set: bool) {
+        let Some(known) = self.tasks.get_mut(&task.address) else {
+            return;
+        };
+        // Another task can be at the address by now.
+        if !known.reference.is(&task.reference) {
+            return;
+        }
+        if known.look_up == LookUp::AtTheNextEnd {
+            known.look_up = LookUp::WithItsRun;
+        }
+        let _is_a_change = match is_in_the_set {
+            true => self.taken_out.remove(&task.address),
+            false => self.taken_out.insert(task.address),
+        };
+    }
+
+    /// Takes the task at `address` out of the registry, and gives it for a drop after the
+    /// lock is free.
+    fn forget(&mut self, address: usize) -> Option<KnownTask> {
+        let _was_taken_out = self.taken_out.remove(&address);
+        self.tasks.remove(&address)
+    }
+}
+
+/// Whose code made `task`, from the mark in its context. `None` also for a task of a
+/// library that has no context.
+fn occupant_of<'py>(task: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, LoopOccupant>>> {
+    let py = task.py();
+    match task.getattr_opt(pyo3::intern!(py, "get_context"))? {
+        Some(get_context) => loop_occupant(py, Some(&get_context.call0()?)),
+        None => Ok(None),
+    }
+}
+
+/// Whether `task` is one of `event_loop` that did not end.
+fn lives_on(task: &Bound<'_, PyAny>, event_loop: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let py = task.py();
+    let has_ended = task.call_method0(pyo3::intern!(py, "done"))?.is_truthy()?;
+    let its_loop = task.call_method0(pyo3::intern!(py, "get_loop"))?;
+    Ok(!has_ended && its_loop.is(event_loop))
 }
 
 /// The callback of the weak reference to a known task, for the time when the task
@@ -250,7 +417,7 @@ struct ForgetTask {
 impl ForgetTask {
     fn __call__(&self, _reference: &Bound<'_, PyAny>) {
         if let Some(known) = self.known.upgrade() {
-            let _forgotten = known.lock().tasks.remove(&self.address);
+            let _forgotten = known.lock().forget(self.address);
         }
     }
 }

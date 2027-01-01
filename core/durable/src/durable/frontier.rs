@@ -103,7 +103,8 @@ use crate::durable::{
 use crate::host::hosted_steps::CodeAccess;
 use crate::host::running_body::wake_up_body_scope::{WakeUpBodyScope, WakeUpTime};
 use crate::host::running_body::wake_up_host::{
-    PhaseGuard, SuspendLinger, WakeUpBodyDecision, WakeUpPhaseTracker, WakeUpWorkBell,
+    now_of_the_timers, PhaseGuard, SuspendLinger, WakeUpBodyDecision, WakeUpPhaseTracker,
+    WakeUpWorkBell,
 };
 use crate::host::running_body::wake_up_report::WakeUpPhase;
 use crate::host::{DurableBody, DurableContextHandle, HostedCode};
@@ -8687,7 +8688,7 @@ async fn suspend_or_linger(
     sig: &DurableSuspendSignal,
     facts: SuspendFacts,
 ) -> Result<DurableTurnOutcome, BrokerError> {
-    let reading = match linger.is_open_at(Instant::now()) {
+    let reading = match linger.is_open_at(now_of_the_timers()) {
         true => read_linger(pool, log, leaves, begun, sig.step_seq, facts.next_due_at).await?,
         false => LingerReading::Suspend,
     };
