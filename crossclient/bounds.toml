@@ -1984,6 +1984,34 @@ values = [16, 2]
 reason = "The hexadecimal text of one byte in the defect message: radix 16, two digits."
 
 [[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/loop_holder.ts"
+scopes = ["valueOfDigit"]
+values = [6, 9, 15]
+reason = "The character code of a hexadecimal digit: its low four bits (15), the bit that only a letter has (6), and 9 for a letter, because the low bits of `a` are 1 and its value is 10."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/loop_holder.ts"
+scopes = ["fourDigits", "wordOf"]
+values = [4, 16]
+reason = "Four bits for a hexadecimal digit, four digits for half a word, and 16 bits for that half."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/loop_holder.ts"
+scopes = ["markedOccupant"]
+values = [4, 9, 14, 19, 24, 28, 32]
+reason = "The places of each four digits in the text of a UUID, which has hyphens at 8, 13, 18 and 23."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/loop_holder.ts"
+scopes = ["LoopHolder.#writeId"]
+values = [2, 3, 4]
+reason = "The places of the four words of the id in the cell: after the state (core `HolderCell`)."
+
+[[structural]]
 language = "python"
 file = "clients/python/perennial/_class_markers.py"
 scopes = ["signal_site_of"]

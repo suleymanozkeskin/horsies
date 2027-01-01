@@ -68,8 +68,8 @@ use super::wake_up_body_scope::{WakeUpBodyScope, WakeUpTime};
 use super::workflows::{engine_codec_of, wake_up_code_of, CodeMissing, WakeUpCode};
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
-    ChildFrame, FailureDetail, NoticeBatch, NoticeForwarding, ParentFrame, WakeUpCodeMissingFrame,
-    WakeUpEndNotWrittenFrame, WakeUpFrame,
+    note_a_body_began, ChildFrame, FailureDetail, NoticeBatch, NoticeForwarding, ParentFrame,
+    WakeUpCodeMissingFrame, WakeUpEndNotWrittenFrame, WakeUpFrame,
 };
 use perennial_core_db::db::{CorePool, FeedTap, Growth, KeptOpen, LoopWork, TapFeedOutcome};
 use perennial_core_durable::durable::database_step_app_database;
@@ -1082,6 +1082,9 @@ impl GraphBuilder for BuilderOfWakeUp {
     fn build<'a>(&'a self, ctx: &'a GraphBuildContext) -> GraphBuildFuture<'a> {
         Box::pin(async move {
             let _user = self.phase.enter(WakeUpPhase::ReplayOrUserCode);
+            // The core hands the wake-up to the builder, code of the run: a defect from here on
+            // can come from it.
+            note_a_body_began();
             let building = caught(async { self.builder.build(ctx).await });
             match self.work.run_body(building).await {
                 Ok(Ok(blueprint)) => Ok(blueprint),
@@ -1221,6 +1224,82 @@ mod tests {
                 Ok(self.answer.clone()?)
             })
         }
+    }
+
+    /// A graph builder that builds an empty graph and leaves no code.
+    struct BuildsEmpty;
+
+    impl GraphBuilder for BuildsEmpty {
+        fn build<'a>(&'a self, _ctx: &'a GraphBuildContext) -> GraphBuildFuture<'a> {
+            Box::pin(async {
+                Ok(GraphBlueprint {
+                    nodes: Vec::new(),
+                    end: GraphEndRule::all_of(None, Vec::new()),
+                })
+            })
+        }
+    }
+
+    const GRAPH_BUILD_PROBE_ENV: &str = "PERENNIAL_TEST_GRAPH_BUILD_PROBE";
+    const GRAPH_BUILD_PROBE_TEST: &str =
+        "worker::executor::child_host::wake_up_seat::tests::graph_build_probe";
+
+    /// The body of the graph build probe: in a process of its own, in which no
+    /// body began, one build of a graph builder as the code of its wake-up,
+    /// then the exit of a stopped core, whose code says whether the build noted
+    /// a body (`80`) or not (`86`). Without the variable this test returns at
+    /// once.
+    #[test]
+    fn graph_build_probe() {
+        use crate::worker::executor::protocol::DefectExit;
+        if std::env::var_os(GRAPH_BUILD_PROBE_ENV).is_none() {
+            return;
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("the runtime of the probe");
+        let built = runtime.block_on(async {
+            let time = WakeUpTime {
+                left: Duration::from_secs(60),
+                cancel_grace: Duration::from_secs(1),
+            };
+            let builder = BuilderOfWakeUp {
+                builder: Arc::new(BuildsEmpty),
+                phase: WakeUpPhaseTracker::default(),
+                work: Arc::new(WakeUpBodyScope::new(
+                    Uuid::from_u128(7),
+                    time,
+                    CancellationToken::new(),
+                )),
+            };
+            builder.build(&build_context()).await.is_ok()
+        });
+        assert!(built, "the empty graph builds");
+        std::process::exit(DefectExit::CoreStopped.exit_code_here());
+    }
+
+    /// A graph builder is code of the run: its build notes in the child that a
+    /// body began, so a defect of Perennial after it ends the child with the
+    /// code of the defect (`80`), which blames a lone run of a fresh child, in
+    /// place of `86`, which blames no run. Before, no build noted a body.
+    #[test]
+    fn a_graph_build_notes_a_body_in_its_child() {
+        use crate::worker::executor::protocol::CORE_STOPPED_EXIT_CODE;
+        let exit = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args([
+                "--exact",
+                GRAPH_BUILD_PROBE_TEST,
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(GRAPH_BUILD_PROBE_ENV, "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("the probe process runs")
+            .code();
+        assert_eq!(exit, Some(CORE_STOPPED_EXIT_CODE));
     }
 
     fn build_context() -> GraphBuildContext {

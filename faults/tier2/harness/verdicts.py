@@ -2981,20 +2981,32 @@ def decide_l12_partition_lapse_verdict(obs: L12Observation) -> Tier2VerdictDecis
         f'task_rows_unchanged={obs.task_run_count_unchanged}, '
         f'worker_alive={obs.worker_alive_zero_restarts}, pg_no_restart={obs.pg_no_restart}'
     )
+    if not obs.create_revoked_role_worker or obs.committed_tasks_before <= 0:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRE_WORKLOAD_NOT_READY.value,
+            fault_proof=proof,
+        )
+    if (
+        not obs.pg_no_restart
+        or obs.ranges_ahead_before is None
+        or obs.ranges_ahead_before < 0
+        or obs.ranges_ahead_before >= 2
+        or obs.ranges_ahead_after != 0
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.CLOCK_JUMP_NOT_PROVEN.value,
+            fault_proof=proof,
+        )
     product_ok = (
-        obs.create_revoked_role_worker
-        and obs.ranges_ahead_before is not None
-        and obs.ranges_ahead_before < 2
-        and obs.health_alarm_before_lapse
+        obs.health_alarm_before_lapse
         and obs.work_before_lapse_completed_exact
-        and obs.ranges_ahead_after == 0
         and obs.send_refused_id_range_not_open
         and obs.send_error_code == 'ID_RANGE_NOT_OPEN'
-        and obs.committed_tasks_before > 0
         and obs.committed_tasks_after_exact == obs.committed_tasks_before
         and obs.task_run_count_unchanged
         and obs.worker_alive_zero_restarts
-        and obs.pg_no_restart
     )
     if product_ok:
         return Tier2VerdictDecision(
@@ -3072,6 +3084,21 @@ def decide_l8_clock_skew_verdict(obs: L8Observation) -> Tier2VerdictDecision:
         f'absolute_deadline_delta={obs.absolute_deadline_delta_s}s '
         f'(producer_skew={obs.producer_deadline_skew_s}s, drift_matches={obs.absolute_deadline_drift_matches_skew})'
     )
+    has_bidirectional_worker_skew = (
+        any(skew < 0 for skew in obs.worker_skews_s)
+        and any(skew > 0 for skew in obs.worker_skews_s)
+    )
+    if (
+        not has_bidirectional_worker_skew
+        or obs.producer_deadline_skew_s == 0
+        or not obs.producer_plus_600_kind
+        or not obs.producer_minus_600_kind
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.CLOCK_JUMP_NOT_PROVEN.value,
+            fault_proof=proof,
+        )
     product_ok = (
         obs.workers_alive
         and obs.beats_advanced
@@ -3164,16 +3191,30 @@ def decide_l46_async_failover_verdict(obs: L46Observation) -> Tier2VerdictDecisi
         f'progress_replayed={obs.lost_progress_workflow_replayed_completed}, '
         f'followup={obs.followup_completed_exact}'
     )
+    if not obs.async_replication_ready:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.ASYNC_CONTROL_NOT_PROVEN.value,
+            fault_proof=proof,
+        )
+    if not obs.baseline_replicated or obs.baseline_feed_events <= 0:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRE_WORKLOAD_NOT_READY.value,
+            fault_proof=proof,
+        )
+    if not obs.replication_cut:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.ASYNC_CONTROL_NOT_PROVEN.value,
+            fault_proof=proof,
+        )
     product_ok = (
-        obs.async_replication_ready
-        and obs.baseline_replicated
-        and obs.baseline_echo_preserved
+        obs.baseline_echo_preserved
         and obs.baseline_keyed_replay_preserved
         and obs.baseline_workflow_preserved
         and obs.baseline_cancel_preserved
-        and obs.baseline_feed_events > 0
         and obs.standby_feed_events_before_replay == obs.baseline_feed_events
-        and obs.replication_cut
         and obs.lost_plain_send_absent
         and obs.lost_keyed_send_absent
         and obs.lost_keyed_send_repeat_new_run
@@ -3262,16 +3303,42 @@ def decide_l43_standby_clock_failover_verdict(obs: L43Observation) -> Tier2Verdi
         f'gated_completed_attempt1={obs.gated_completed_attempt1_exact}, '
         f'followup_exact={obs.followup_completed_exact}'
     )
+    if not obs.pre_sync_ready:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET.value,
+            fault_proof=proof,
+        )
+    if (
+        obs.standby_offset_s is None
+        or abs(obs.standby_offset_s - obs.expected_offset_s) > 5.0
+        or not obs.standby_offset_exceeds_stale
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.CLOCK_JUMP_NOT_PROVEN.value,
+            fault_proof=proof,
+        )
+    if obs.gated_task_count <= 0 or not obs.gated_running_before:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRE_WORKLOAD_NOT_READY.value,
+            fault_proof=proof,
+        )
+    if not obs.pre_schedules_fired:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SCHEDULE_PRECONDITION_NOT_MET.value,
+            fault_proof=proof,
+        )
+    if not obs.failover_promoted:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN.value,
+            fault_proof=proof,
+        )
     product_ok = (
-        obs.standby_offset_s is not None
-        and abs(obs.standby_offset_s - obs.expected_offset_s) <= 5.0
-        and obs.standby_offset_exceeds_stale
-        and obs.pre_sync_ready
-        and obs.failover_promoted
-        and obs.pre_echo_preserved
-        and obs.pre_schedules_fired
-        and obs.gated_task_count > 0
-        and obs.gated_running_before
+        obs.pre_echo_preserved
         and obs.gated_still_open_after_promote
         and obs.leases_held
         and obs.recovery_deltas_zero
@@ -3351,19 +3418,43 @@ def decide_l41_pgbouncer_restart_verdict(obs: L41Observation) -> Tier2VerdictDec
         f'clients_after={obs.pgbouncer_clients_after}, '
         f'followup_exact={obs.followup_completed_exact}'
     )
+    if (
+        not obs.split_session_url_configured
+        or not obs.session_listener_connected
+        or not obs.pgbouncer_transaction_mode
+        or obs.pgbouncer_clients_before <= 0
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PGBOUNCER_CONFIG_NOT_PROVEN.value,
+            fault_proof=proof,
+        )
+    if obs.load_task_count <= 0 or not obs.load_tasks_running_before:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRE_WORKLOAD_NOT_READY.value,
+            fault_proof=proof,
+        )
+    if not obs.pgbouncer_stopped_during_fault or not obs.pgbouncer_restarted:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN.value,
+            fault_proof=proof,
+        )
+    if not obs.tasks_still_open_during_outage:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.HELD_ENDS_NOT_PROVEN.value,
+            fault_proof=proof,
+        )
+    if obs.downtime_s is None or obs.downtime_s <= 0.0 or not obs.below_tself:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value,
+            fault_proof=proof,
+        )
     product_ok = (
-        obs.split_session_url_configured
-        and obs.session_listener_connected
-        and obs.pgbouncer_transaction_mode
-        and obs.pgbouncer_clients_before > 0
-        and obs.load_task_count > 0
-        and obs.load_tasks_running_before
-        and obs.pgbouncer_stopped_during_fault
-        and obs.tasks_still_open_during_outage
-        and obs.downtime_s is not None
-        and obs.below_tself
-        and obs.pgbouncer_restarted
-        and obs.load_tasks_completed_exact == obs.load_task_count
+        obs.load_tasks_completed_exact == obs.load_task_count
         and obs.worker_alive_zero_restarts
         and obs.worker_beats_advanced
         and obs.pgbouncer_clients_after > 0

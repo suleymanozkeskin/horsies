@@ -40,7 +40,7 @@ use perennial_core_operations::client_calls::calls::ClientCalls;
 use perennial_core_operations::client_calls::checked_settings::CheckedSettings;
 use perennial_core_operations::client_calls::config::CheckedWorker;
 use perennial_core_operations::client_calls::connect_stage::{
-    ClientShared, ClientStage, ConnectWait,
+    output_or_panic, ClientShared, ClientStage, ConnectWait,
 };
 use perennial_core_operations::client_calls::give_up::{CallGiveUp, RepairCountsSnapshot};
 use perennial_core_operations::client_calls::guarded_call::raise_defect;
@@ -62,6 +62,9 @@ pub(crate) enum NoticeRegistration {
     Served(EventHandlers),
 }
 
+/// The work of a close.
+type CloseWork = Pin<Box<dyn Future<Output = CloseOutcome> + Send>>;
+
 /// The one close of a client, which every caller of [`ClientCore::close`]
 /// shares.
 #[derive(Default)]
@@ -69,7 +72,7 @@ struct SharedClose {
     /// The work after its start and before its end. The caller that has the
     /// lock drives it. When that caller goes away, the work stays here and the
     /// next caller goes on with it.
-    work: tokio::sync::Mutex<Option<Pin<Box<dyn Future<Output = CloseOutcome> + Send>>>>,
+    work: tokio::sync::Mutex<Option<CloseWork>>,
     /// What the close found, after its end.
     found: OnceLock<CloseOutcome>,
 }
@@ -78,7 +81,16 @@ impl SharedClose {
     /// The outcome of the close of the client `shared`: of the work that this
     /// call starts, or of the work that runs already. `AlreadyClosed` when the
     /// close ended before this call.
+    ///
+    /// A panic of the work goes on to the caller that drives it. The work is
+    /// over then, and a later close starts the work of a closed client.
     async fn outcome(&self, shared: &Arc<ClientShared>) -> CloseOutcome {
+        self.outcome_of(|| Box::pin(close_connection_and_pools(Arc::clone(shared))))
+            .await
+    }
+
+    /// [`SharedClose::outcome`] with the work that `start` makes.
+    async fn outcome_of(&self, start: impl FnOnce() -> CloseWork) -> CloseOutcome {
         if self.found.get().is_some() {
             return CloseOutcome::AlreadyClosed;
         }
@@ -86,11 +98,12 @@ impl SharedClose {
         if let Some(found) = self.found.get() {
             return *found;
         }
-        let running =
-            work.get_or_insert_with(|| Box::pin(close_connection_and_pools(Arc::clone(shared))));
-        let outcome = running.as_mut().await;
+        let ended = output_or_panic(work.get_or_insert_with(start).as_mut()).await;
         *work = None;
-        *self.found.get_or_init(|| outcome)
+        match ended {
+            Ok(outcome) => *self.found.get_or_init(|| outcome),
+            Err(panicked) => std::panic::resume_unwind(panicked),
+        }
     }
 }
 

@@ -256,11 +256,11 @@ impl CoreClient {
             "CoreClient.run_wire_async",
             (kind, call),
             |call, limit| {
-                PyWireReply(refuse_app_call(
+                Some(PyWireReply(refuse_app_call(
                     call,
                     ClientFamily::Python,
                     full_loop(limit),
-                ))
+                )))
             },
             move |call| async move {
                 PyWireReply(client.run_app_call_of(call, CallForm::Async, give_up).await)
