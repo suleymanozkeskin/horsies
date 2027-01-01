@@ -23,7 +23,6 @@ use std::future::Future;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::core_rows::one_row;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{
     NotSentCause, ParameterBinder, ParameterType, Row, StatementFailure, Transaction,
@@ -310,16 +309,49 @@ pub enum CallerResult {
     Affected(u64),
     /// [`RowShape::One`]: the row.
     One(CallerRow),
+    /// [`RowShape::One`], and the driver gave no row. [`CallerResult::in_shape_of`] refuses it.
+    OneRowStatementGaveNoRow,
+    /// [`RowShape::One`], and the driver gave `given` rows, 2 or more. [`CallerResult::in_shape_of`]
+    /// refuses it.
+    OneRowStatementGaveRows { given: usize },
     /// [`RowShape::AtMost`]: the rows.
     Rows(BoundedRows),
 }
 
 impl CallerResult {
+    /// The result of a statement of shape [`RowShape::One`] from the rows that the driver gave:
+    /// the one rule of every adapter. One row is read with `read` and is the result; no row and
+    /// 2 or more rows are results that [`CallerResult::in_shape_of`] refuses, each with its own
+    /// cause. Only the one row is read: the rows of a wrong count are not.
+    ///
+    /// Errors: the error of `read`.
+    pub fn of_one_row_statement<I, E>(
+        rows: I,
+        read: impl FnOnce(I::Item) -> Result<CallerRow, E>,
+    ) -> Result<CallerResult, E>
+    where
+        I: IntoIterator,
+        I::IntoIter: ExactSizeIterator,
+    {
+        let mut rows = rows.into_iter();
+        match rows.len() {
+            0 => Ok(CallerResult::OneRowStatementGaveNoRow),
+            1 => {
+                let row = rows.next().expect("an iterator of length 1 gives its item");
+                Ok(CallerResult::One(read(row)?))
+            }
+            given => Ok(CallerResult::OneRowStatementGaveRows { given }),
+        }
+    }
+
     /// The result itself when it has the shape that `statement` declares.
     ///
     /// Errors: [`CallerRowRefused::ResultOfAnotherShape`] when a driver gave
-    /// another shape, and [`CallerRowRefused::MoreRowsThanBound`] when it
-    /// gave more rows than the bound.
+    /// another shape, [`CallerRowRefused::OneRowStatementGaveNoRow`] and
+    /// [`CallerRowRefused::OneRowStatementGaveRows`] when it gave no row or 2
+    /// or more rows for a statement of one row, and
+    /// [`CallerRowRefused::MoreRowsThanBound`] when it gave more rows than the
+    /// bound.
     pub fn in_shape_of(
         self,
         statement: &CallerStatement,
@@ -328,6 +360,17 @@ impl CallerResult {
         match (&self, declared) {
             (CallerResult::Affected(_), RowShape::NoRows)
             | (CallerResult::One(_), RowShape::One) => Ok(self),
+            (CallerResult::OneRowStatementGaveNoRow, RowShape::One) => {
+                Err(CallerRowRefused::OneRowStatementGaveNoRow {
+                    statement: statement.name(),
+                })
+            }
+            (CallerResult::OneRowStatementGaveRows { given }, RowShape::One) => {
+                Err(CallerRowRefused::OneRowStatementGaveRows {
+                    statement: statement.name(),
+                    given: *given,
+                })
+            }
             (CallerResult::Rows(rows), RowShape::AtMost(bound)) => {
                 match rows.rows().len() > bound.get() {
                     true => Err(CallerRowRefused::MoreRowsThanBound {
@@ -338,7 +381,14 @@ impl CallerResult {
                     false => Ok(self),
                 }
             }
-            (CallerResult::Affected(_) | CallerResult::One(_) | CallerResult::Rows(_), _) => {
+            (
+                CallerResult::Affected(_)
+                | CallerResult::One(_)
+                | CallerResult::OneRowStatementGaveNoRow
+                | CallerResult::OneRowStatementGaveRows { .. }
+                | CallerResult::Rows(_),
+                _,
+            ) => {
                 Err(CallerRowRefused::ResultOfAnotherShape {
                     statement: statement.name(),
                     declared,
@@ -637,6 +687,10 @@ pub enum CallerRowRefused {
         statement: &'static str,
         declared: RowShape,
     },
+    #[error("statement `{statement}` gives one row; the driver gave none")]
+    OneRowStatementGaveNoRow { statement: &'static str },
+    #[error("statement `{statement}` gives one row; the driver gave {given}")]
+    OneRowStatementGaveRows { statement: &'static str, given: usize },
     #[error("statement `{statement}` gives at most {bound} rows; the driver gave {given}")]
     MoreRowsThanBound {
         statement: &'static str,
@@ -770,8 +824,9 @@ impl CallerTransaction for OwnTransaction<'_, '_> {
             }
             RowShape::One => {
                 let rows = self.transaction.query(&bound, self.deadline).await?;
-                let row = one_row(rows, &statement.statement)?;
-                Ok(CallerResult::One(decode_row(&row, statement)?))
+                Ok(CallerResult::of_one_row_statement(rows, |row| {
+                    decode_row(&row, statement)
+                })?)
             }
             RowShape::AtMost(bound_rows) => {
                 let rows = self.transaction.query(&bound, self.deadline).await?;

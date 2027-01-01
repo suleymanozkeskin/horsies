@@ -27,6 +27,7 @@ use perennial_core_model::refusal::{
     CallerStatementCause, ContractDefect, CoreComponent, DefectCause, Failure, Refusal,
     RefusalDetail, RefusalKind, StoredWhat,
 };
+use perennial_core_store::history::rerun::CallerRowRefused;
 
 /// The failure of a statement that the caller's driver failed with `sqlstate`. `message`
 /// is the driver's own text. Every failure is a refusal of the call: the server or the
@@ -205,6 +206,28 @@ pub fn lift_refusal(refusal: Refusal) -> Refusal {
     }
 }
 
+/// The invariant that a refused answer of the caller's driver breaks: a wrong
+/// count of rows of a one-row statement has a cause of its own for each count,
+/// and every other refusal is an answer that does not fit its statement. Pure.
+fn row_refusal_defect(refused: &CallerRowRefused) -> ContractDefect {
+    match refused {
+        CallerRowRefused::OneRowStatementGaveNoRow { statement } => {
+            ContractDefect::OneRowStatementGaveNoRow { statement }
+        }
+        CallerRowRefused::OneRowStatementGaveRows { statement, given } => {
+            ContractDefect::OneRowStatementGaveRows {
+                statement,
+                given: *given,
+            }
+        }
+        CallerRowRefused::NoSuchColumn { .. }
+        | CallerRowRefused::CountMismatch { .. }
+        | CallerRowRefused::TypeMismatch { .. }
+        | CallerRowRefused::ResultOfAnotherShape { .. }
+        | CallerRowRefused::MoreRowsThanBound { .. } => ContractDefect::CallerDriverAnswerRefused,
+    }
+}
+
 impl RefusalOf for CallerTxError {
     fn failure(self, site: &CallSite) -> Failure {
         match self {
@@ -215,9 +238,9 @@ impl RefusalOf for CallerTxError {
                 },
                 CoreComponent::Conversion,
             ),
-            CallerTxError::Row(_) => defect(
+            CallerTxError::Row(refused) => defect(
                 DefectCause::ContractBroken {
-                    what: ContractDefect::CallerDriverAnswerRefused,
+                    what: row_refusal_defect(&refused),
                 },
                 CoreComponent::Conversion,
             ),
@@ -255,6 +278,51 @@ mod tests {
                 panic!("expected a failed caller transaction, met {other:?}")
             }
         }
+    }
+
+    /// The defect cause of a row refusal of the caller's driver.
+    fn defect_of(refused: CallerRowRefused) -> DefectCause {
+        let site = CallSite {
+            call: CallName::Send,
+            access: StatementAccess::CallerTransaction,
+            lost_reply: LostReplyRepair::CallAgain,
+        };
+        match CallerTxError::Row(refused).failure(&site) {
+            Failure::Defect(defect) => defect.cause,
+            other @ Failure::Refused { .. } => panic!("a row refusal is a defect, met {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_one_row_statement_that_gets_no_row_or_more_rows_is_a_defect_of_its_own_cause() {
+        assert_eq!(
+            defect_of(CallerRowRefused::OneRowStatementGaveNoRow { statement: "s" }),
+            DefectCause::ContractBroken {
+                what: ContractDefect::OneRowStatementGaveNoRow { statement: "s" }
+            }
+        );
+        assert_eq!(
+            defect_of(CallerRowRefused::OneRowStatementGaveRows {
+                statement: "s",
+                given: 2
+            }),
+            DefectCause::ContractBroken {
+                what: ContractDefect::OneRowStatementGaveRows {
+                    statement: "s",
+                    given: 2
+                }
+            }
+        );
+        // Every other refused answer keeps the cause of an answer that does not fit.
+        assert_eq!(
+            defect_of(CallerRowRefused::ResultOfAnotherShape {
+                statement: "s",
+                declared: perennial_core_store::history::rerun::RowShape::NoRows
+            }),
+            DefectCause::ContractBroken {
+                what: ContractDefect::CallerDriverAnswerRefused
+            }
+        );
     }
 
     /// The install of the schema is the one step that reads the version of the

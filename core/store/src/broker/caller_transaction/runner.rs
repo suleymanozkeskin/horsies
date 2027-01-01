@@ -169,7 +169,10 @@ impl<'t, T: CallerTransaction> CallerRun<'t, T> {
     pub async fn execute(&mut self, statement: &CallerStatement) -> Result<u64, CallerTxError> {
         match self.run(statement).await? {
             CallerResult::Affected(count) => Ok(count),
-            CallerResult::One(_) | CallerResult::Rows(_) => Err(another_shape(statement)),
+            CallerResult::One(_)
+            | CallerResult::OneRowStatementGaveNoRow
+            | CallerResult::OneRowStatementGaveRows { .. }
+            | CallerResult::Rows(_) => Err(another_shape(statement)),
         }
     }
 
@@ -179,7 +182,11 @@ impl<'t, T: CallerTransaction> CallerRun<'t, T> {
     pub async fn one(&mut self, statement: &CallerStatement) -> Result<CallerRow, CallerTxError> {
         match self.run(statement).await? {
             CallerResult::One(row) => Ok(row),
-            CallerResult::Affected(_) | CallerResult::Rows(_) => Err(another_shape(statement)),
+            // `run` refuses a wrong count of rows of a one-row statement with its own cause first.
+            CallerResult::Affected(_)
+            | CallerResult::OneRowStatementGaveNoRow
+            | CallerResult::OneRowStatementGaveRows { .. }
+            | CallerResult::Rows(_) => Err(another_shape(statement)),
         }
     }
 
@@ -192,7 +199,10 @@ impl<'t, T: CallerTransaction> CallerRun<'t, T> {
     ) -> Result<BoundedRows, CallerTxError> {
         match self.run(statement).await? {
             CallerResult::Rows(rows) => Ok(rows),
-            CallerResult::Affected(_) | CallerResult::One(_) => Err(another_shape(statement)),
+            CallerResult::Affected(_)
+            | CallerResult::One(_)
+            | CallerResult::OneRowStatementGaveNoRow
+            | CallerResult::OneRowStatementGaveRows { .. } => Err(another_shape(statement)),
         }
     }
 }

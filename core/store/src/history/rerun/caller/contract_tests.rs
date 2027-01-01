@@ -273,19 +273,69 @@ async fn a_statement_that_gives_more_rows_than_its_bound_is_refused() {
 }
 
 #[tokio::test]
-async fn a_statement_with_one_row_answers_its_row_and_refuses_no_row() {
+async fn a_statement_with_one_row_answers_its_row_and_each_other_count_by_a_result_of_its_own() {
     let answers =
         run_in_rolled_back_transaction(&[statement(&READ_ONE, vec![], &COLUMN_A, RowShape::One)])
             .await;
     assert!(matches!(answers[0], Ok(CallerResult::One(_))));
     let mut statements = setup();
     statements.push(statement(&READ_NONE, vec![], &COLUMN_A, RowShape::One));
+    // The table holds three rows.
+    statements.push(statement(&READ_ROWS, vec![], &COLUMN_A, RowShape::One));
     let answers = run_in_rolled_back_transaction(&statements).await;
     assert!(matches!(
-        answers.into_iter().nth(2),
-        Some(Err(OwnTransactionError::RowDecode(
-            RowDecodeError::NoRow { .. }
-        )))
+        answers[2],
+        Ok(CallerResult::OneRowStatementGaveNoRow)
+    ));
+    assert!(matches!(
+        answers[3],
+        Ok(CallerResult::OneRowStatementGaveRows { given: 3 })
+    ));
+}
+
+#[test]
+fn the_result_of_a_one_row_statement_reads_only_a_single_row() {
+    let mut read = 0;
+    let mut reader = |value: i32| {
+        read += 1;
+        Ok::<_, std::convert::Infallible>(CallerRow::new(vec![StatementValue::Int4(value)]))
+    };
+    assert_eq!(
+        CallerResult::of_one_row_statement(Vec::<i32>::new(), &mut reader),
+        Ok(CallerResult::OneRowStatementGaveNoRow)
+    );
+    assert_eq!(
+        CallerResult::of_one_row_statement(vec![7], &mut reader),
+        Ok(CallerResult::One(CallerRow::new(vec![StatementValue::Int4(7)])))
+    );
+    assert_eq!(
+        CallerResult::of_one_row_statement(vec![1, 2], &mut reader),
+        Ok(CallerResult::OneRowStatementGaveRows { given: 2 })
+    );
+    assert_eq!(read, 1, "the rows of a wrong count are not read");
+}
+
+#[test]
+fn a_wrong_count_of_rows_of_a_one_row_statement_is_refused_with_its_own_cause() {
+    let one = statement(&READ_ONE, vec![], &COLUMN_A, RowShape::One);
+    let no_rows = statement(&CREATE_TABLE, vec![], &[], RowShape::NoRows);
+    assert_eq!(
+        CallerResult::OneRowStatementGaveNoRow.in_shape_of(&one),
+        Err(CallerRowRefused::OneRowStatementGaveNoRow {
+            statement: "caller_contract_one"
+        })
+    );
+    assert_eq!(
+        CallerResult::OneRowStatementGaveRows { given: 2 }.in_shape_of(&one),
+        Err(CallerRowRefused::OneRowStatementGaveRows {
+            statement: "caller_contract_one",
+            given: 2
+        })
+    );
+    // For a statement of another shape, a result of a one-row statement is of another shape.
+    assert!(matches!(
+        CallerResult::OneRowStatementGaveNoRow.in_shape_of(&no_rows),
+        Err(CallerRowRefused::ResultOfAnotherShape { .. })
     ));
 }
 

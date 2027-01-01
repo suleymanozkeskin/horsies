@@ -129,6 +129,11 @@ marked **Breaking** below.
   package, and the crate `perennial-core` for the web UI build.
 
 ### Changed
+- **Breaking (Python, TypeScript): a statement of the core that gives one row, and gets
+  no row or 2 or more rows from the driver of the caller's transaction, is a defect.**
+  Each count has a cause of its own: `ContractBroken` with `OneRowStatementGaveNoRow` or
+  `OneRowStatementGaveRows`, whose text names the statement and the count. In 0.9.0 the
+  call was refused with `CALLER_DRIVER_FAILED`, a refusal that a caller may retry.
 - **Breaking: `app.close()` returns a `CloseOutcome`**, in the Python, TypeScript and Rust
   clients: `NeverConnected`, `AlreadyClosed`, `Closed`, or `ClosedWithWritesUnfinished` with
   the count of the calls that write and did not end within 5 seconds. Nobody knows whether
@@ -557,6 +562,12 @@ marked **Breaking** below.
   compile.
 
 ### Fixed
+- **Rust: a statement of the core that gives one row tells no row from 2 or more rows.**
+  The Rust client gave the same defect for both counts and lost the count, and the core's
+  own transaction took the first of 2 or more rows with no error. Each count is now a
+  defect of its own cause, in each client and in the core's own path:
+  `OneRowStatementGaveNoRow` and `OneRowStatementGaveRows`, with the statement and the
+  count.
 - **Python: a closed event loop leaves the memory also when a call on it had no answer.** The
   future of a call holds its loop. The close of the loop now drops the futures that have no
   answer, and a read ends with its future. Before, one call that nobody awaited kept the

@@ -227,6 +227,12 @@ pub enum ContractDefect {
     /// The driver's answer to a caller statement, or a row of it, does not fit
     /// the shape or the columns that the statement declares.
     CallerDriverAnswerRefused,
+    /// A statement of the core that gives one row got no row from the driver
+    /// of the caller's transaction.
+    OneRowStatementGaveNoRow { statement: &'static str },
+    /// A statement of the core that gives one row got `given` rows, 2 or more,
+    /// from the driver of the caller's transaction.
+    OneRowStatementGaveRows { statement: &'static str, given: usize },
     /// A refusal that names a fact of the refused run (its key, its workflow
     /// name) reached the conversion before the call read that fact.
     RefusalFactsNotRead,

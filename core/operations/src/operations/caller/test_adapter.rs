@@ -227,12 +227,14 @@ impl CallerTransaction for TestCallerTransaction {
             }
             RowShape::One => {
                 let prepared = self.prepared(statement).await?;
-                let row = self
+                let rows = self
                     .client
-                    .query_one(&prepared, &references)
+                    .query(&prepared, &references)
                     .await
                     .map_err(TestDriverError)?;
-                Ok(CallerResult::One(caller_row(&row, statement)?))
+                Ok(CallerResult::of_one_row_statement(rows, |row| {
+                    caller_row(&row, statement)
+                })?)
             }
             RowShape::AtMost(bound) => {
                 let prepared = self.prepared(statement).await?;
