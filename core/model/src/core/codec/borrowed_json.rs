@@ -30,7 +30,7 @@ pub enum BorrowedNumber {
     Negative(i64),
     /// A whole number that has no place in 64 bits.
     WiderThan64Bits,
-    /// A number with a fraction or an exponent.
+    /// A number with a fraction or an exponent, or `-0`, whose sign no integer holds.
     Float(f64),
 }
 
@@ -147,8 +147,10 @@ impl<'text> TreeReader<'text> {
     }
 
     fn number(&mut self) -> Result<BorrowedNumber, StrictJsonError> {
-        Ok(match self.scanner.scan_number()?.kind {
+        let number = self.scanner.scan_number()?;
+        Ok(match number.kind {
             NumKind::U64(value) => BorrowedNumber::Whole(value),
+            NumKind::I64(0) if number.lexeme.starts_with('-') => BorrowedNumber::Float(-0.0),
             NumKind::I64(value) => {
                 u64::try_from(value).map_or(BorrowedNumber::Negative(value), BorrowedNumber::Whole)
             }
@@ -263,7 +265,7 @@ mod tests {
         }
     }
 
-    const SAMPLE: &str = r#" { "kind" : "run", "whole": 7, "below": -12, "part": 1.5e3, "none": null,
+    const SAMPLE: &str = r#" { "kind" : "run", "whole": 7, "below": -12, "signs": [0, -0], "part": 1.5e3, "none": null,
         "flags": [true, false], "inner": {"a\u0062c": "x\ny", "empty": {}, "list": []}, "u": "\uD83D\uDE00 é" } "#;
 
     #[test]
@@ -275,7 +277,7 @@ mod tests {
         };
         assert_eq!(
             object.names().collect::<Vec<_>>(),
-            ["kind", "whole", "below", "part", "none", "flags", "inner", "u"],
+            ["kind", "whole", "below", "signs", "part", "none", "flags", "inner", "u"],
         );
         assert_eq!(
             object.get("below"),
@@ -317,6 +319,7 @@ mod tests {
             ("18446744073709551615", BorrowedNumber::Whole(u64::MAX)),
             ("18446744073709551616", BorrowedNumber::WiderThan64Bits),
             ("-1", BorrowedNumber::Negative(-1)),
+            ("-0", BorrowedNumber::Float(-0.0)),
             ("-9223372036854775808", BorrowedNumber::Negative(i64::MIN)),
             ("-9223372036854775809", BorrowedNumber::WiderThan64Bits),
             ("1.0", BorrowedNumber::Float(1.0)),
