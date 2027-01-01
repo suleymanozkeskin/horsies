@@ -596,6 +596,9 @@ marked **Breaking** below.
   `tzinfo`), and that code, or another thread, can add or remove a key. The encode now takes
   the pairs of the dict first and writes them. Before, the native module panicked, and the
   caller got a `PanicException`, which `except Exception` does not catch.
+- **Graphs: a missing step row and an end that counts twice stop the run with their cause.** The
+  text names the run and the steps. Before, the run went on with a wrong count of the steps
+  that a node waits for, or left the node out.
 - **No write of an app runs after its `close` has returned.** A call that started at the
   moment of the close could still commit after it. Such a call now ends with the defect of a
   closed app, as a call after `close` does, and it writes nothing.
