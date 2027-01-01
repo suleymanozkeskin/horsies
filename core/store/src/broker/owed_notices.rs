@@ -45,6 +45,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::broker::core_rows::column;
+use crate::broker::pools::OpenPools;
 use crate::history::rerun::caller::CallerTransactionId;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{
@@ -495,7 +496,15 @@ impl NoticePump {
     /// Starts a drain run of `owner`'s pump when none runs; otherwise makes
     /// the running one drain once more. After [`NoticePump::finish_runs`] it does
     /// nothing: the rows wait for the next drain of any process. Never waits.
-    pub fn poke<P: PumpPool>(owner: &Arc<P>) {
+    ///
+    /// It takes the one owner of the product, and not each [`PumpPool`]: each crate that
+    /// calls a generic function compiles the whole drain again.
+    pub fn poke(owner: &Arc<OpenPools>) {
+        Self::poke_owner(owner);
+    }
+
+    /// [`NoticePump::poke`] for each owner.
+    fn poke_owner<P: PumpPool>(owner: &Arc<P>) {
         add(&owner.pump().counters.pokes, 1);
         owner.pump().poked.notify_one();
         let start = {
@@ -731,7 +740,7 @@ impl NoticePump {
             let read_took = started.elapsed();
             let committed = owner.pump().settle_watch(&due, statuses, read_took);
             if committed {
-                Self::poke(&owner);
+                Self::poke_owner(&owner);
             }
         }
     }
