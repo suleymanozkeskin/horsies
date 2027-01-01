@@ -62,7 +62,7 @@ A call in a caller transaction gives one of these:
 |---------|---------|
 | `SentOnCommit(run)` | The send is written in your transaction. `run` exists if and only if the transaction commits. A start gives `StartedOnCommit(run)`, a rerun `RerunOnCommit(run)`, and a batch `BatchSentOnCommit(runs)` or `BatchStartedOnCommit(runs)`. |
 | `SendHeld(run, call)` | The call is held. After your commit Perennial applies it. `run` is the run it makes if the apply works. `call` reads the answer. The keyed start, the signal and the keyed rerun have the same form: `StartHeld`, `SignalHeld` and so on. |
-| `NotSent(CallerTransactionFailed)` | A statement failed on your connection, or your transaction was already aborted. The transaction can only roll back. `reason.cause` names why. |
+| `NotSent(CallerTransactionFailed)` | A statement failed on your connection, or your transaction was already aborted. The transaction can only roll back. `reason.cause` names why. `SQLSTATE_NOT_CLASSIFIED` is a statement that the server refused with a SQLSTATE that Perennial does not list, and `CALLER_DRIVER_FAILED` a driver that failed with no answer of the server. |
 | `NotSent(InvalidCall)` or `NotSent(DeployError)` | The call is wrong, or the deployment refuses it. Nothing was written. |
 
 A rerun reads its source at the call, with a key too. A source that completed, that is open, that does not exist or that is a run of another definition gives `NotRerun` with this reason before your commit.
