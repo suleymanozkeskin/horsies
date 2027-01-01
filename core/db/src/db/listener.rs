@@ -44,7 +44,7 @@ use tokio_postgres::{AsyncMessage, Client, SimpleQueryMessage, SimpleQueryRow};
 
 use super::connect::{open_connection, ConnectPlan, ConnectPurpose, DriverConnection};
 use super::failure::{
-    sqlstate_transience, ConnectError, ConnectFailure, DriverErrorText, Transience,
+    driver_error_transience, ConnectError, ConnectFailure, DriverErrorText, Transience,
 };
 use super::server_writes::{
     server_writes_of, ReadOnlyServer, ServerWrites, ServerWritesUnknown, SERVER_WRITES_SQL,
@@ -235,10 +235,7 @@ impl ListenerStartFailure {
     pub fn transience(&self) -> Transience {
         match self {
             ListenerStartFailure::Connect(error) => error.transience(),
-            ListenerStartFailure::Listen(error) => match error.as_db_error() {
-                Some(server_error) => sqlstate_transience(server_error.code()),
-                None => Transience::Transient,
-            },
+            ListenerStartFailure::Listen(error) => driver_error_transience(error),
             ListenerStartFailure::ListenTimedOut { .. } => Transience::Transient,
         }
     }
