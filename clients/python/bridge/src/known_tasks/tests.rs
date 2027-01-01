@@ -68,9 +68,16 @@ class OwnAsyncio:
         self.made.add(task)
         return task
 
+    def hide(self, task):
+        self.made.discard(task)
+
     def begins(self, task):
         self.made.remove(task)
         self.tasks._eager_tasks.add(task)
+
+    def waits(self, task):
+        self.tasks._eager_tasks.remove(task)
+        self.made.add(task)
 
 
 def stop(loop, tasks):
@@ -279,6 +286,63 @@ fn a_run_finds_a_task_made_by_hand_that_runs_its_first_step() {
     });
 }
 
+/// The registry learns the task when it waits, and then asks asyncio no more.
+#[test]
+fn a_first_step_beside_the_end_of_a_body_costs_no_later_question() {
+    Python::initialize();
+    Python::attach(|py| {
+        let world = World::new(py, c"OwnAsyncio()");
+        let event_loop = world.event_loop();
+        let run = occupant(py, 1);
+        let waits = world.task(&event_loop, &run, Made::ByTheFactory, UNTIL_THE_STOP);
+        let begins = world.task(&event_loop, &run, Made::ByHand, UNTIL_THE_STOP);
+        let step = |name: &str| {
+            let moved = world.asyncio.call_method1(name, (&begins,));
+            let _none = moved.expect("the task is in the other set");
+        };
+        step("begins");
+        let _in_the_first_step = world.live(&event_loop, &run);
+        step("waits");
+        let of_the_run = [waits, begins.clone()];
+        assert_eq!(world.live(&event_loop, &run), addresses(&of_the_run));
+        let asked = world.times_asked();
+        for _ in 0..3 {
+            assert_eq!(world.live(&event_loop, &run), addresses(&of_the_run));
+        }
+        assert_eq!(world.times_asked(), asked);
+        world.stop(&event_loop, of_the_run.into());
+    });
+}
+
+/// A library takes its task out of the set of asyncio when the task ends
+/// (`asyncio._unregister_task`), and something still holds the task. The set is then
+/// as large as before when a run makes a task by hand.
+#[test]
+fn a_task_of_a_library_that_left_the_set_hides_no_task_made_by_hand() {
+    Python::initialize();
+    Python::attach(|py| {
+        let world = World::new(py, c"OwnAsyncio()");
+        let event_loop = world.event_loop();
+        let run = occupant(py, 1);
+        let of_the_factory = world.task(&event_loop, &run, Made::ByTheFactory, UNTIL_THE_STOP);
+        let of_a_library = world
+            .call(c"TaskOfALibrary")
+            .call1((&event_loop,))
+            .expect("a task of a library");
+        let made = world.asyncio.getattr("made").expect("the set");
+        let _none = made.call_method1("add", (&of_a_library,)).expect("added");
+        assert_eq!(world.live(&event_loop, &run), [of_the_factory.as_ptr()]);
+        let _none = made
+            .call_method1("discard", (&of_a_library,))
+            .expect("the library takes it out");
+        let by_hand = world.task(&event_loop, &run, Made::ByHand, UNTIL_THE_STOP);
+        let of_the_run = [of_the_factory, by_hand];
+        assert_eq!(world.live(&event_loop, &run), addresses(&of_the_run));
+        drop(of_a_library);
+        world.stop(&event_loop, of_the_run.into());
+    });
+}
+
 /// asyncio has them too, so they count: a task made by hand costs one question, also
 /// when it has ended and something still holds it.
 #[test]
@@ -324,14 +388,66 @@ fn the_registry_forgets_a_task_that_leaves_the_memory() {
     });
 }
 
+/// A program can take a task out of the set of asyncio, so that no list of asyncio has
+/// it. The task stays known, and its place in the set hides no other task.
+#[test]
+fn a_task_that_a_program_hides_from_asyncio_hides_no_task_made_by_hand() {
+    Python::initialize();
+    Python::attach(|py| {
+        let world = World::new(py, c"OwnAsyncio()");
+        let event_loop = world.event_loop();
+        let (run, neighbour) = (occupant(py, 1), occupant(py, 2));
+        let made = |of, made| world.task(&event_loop, of, made, UNTIL_THE_STOP);
+        let hide = |task: &Bound<'_, PyAny>| {
+            let hidden = world.asyncio.call_method1("hide", (task,));
+            let _none = hidden.expect("the task is out of the set");
+        };
+        let mut of_the_run = vec![made(&run, Made::ByTheFactory)];
+        let mut of_the_neighbour = vec![made(&neighbour, Made::ByTheFactory)];
+        let found_each_time = |of_the_run: &[_], of_the_neighbour: &[_]| {
+            for _ in 0..3 {
+                assert_eq!(world.live(&event_loop, &run), addresses(of_the_run));
+                let found = world.live(&event_loop, &neighbour);
+                assert_eq!(found, addresses(of_the_neighbour));
+            }
+        };
+
+        // Hidden some time after it was made, and for a long time when the run makes a
+        // task by hand.
+        found_each_time(&of_the_run, &of_the_neighbour);
+        hide(&of_the_neighbour[0]);
+        found_each_time(&of_the_run, &of_the_neighbour);
+        of_the_run.push(made(&run, Made::ByHand));
+        found_each_time(&of_the_run, &of_the_neighbour);
+
+        // Hidden by the run itself, with no end of a body before the task made by hand.
+        hide(&of_the_run[0]);
+        of_the_run.push(made(&run, Made::ByHand));
+        found_each_time(&of_the_run, &of_the_neighbour);
+
+        // Made and hidden by a neighbour, with no end of a body in between.
+        of_the_neighbour.push(made(&neighbour, Made::ByTheFactory));
+        hide(&of_the_neighbour[1]);
+        of_the_run.push(made(&run, Made::ByHand));
+        found_each_time(&of_the_run, &of_the_neighbour);
+
+        // One for the first hidden task, and one for each task made by hand.
+        assert_eq!(world.times_asked(), 4);
+        of_the_run.extend(of_the_neighbour);
+        world.stop(&event_loop, of_the_run);
+    });
+}
+
 /// Programs of random tasks: made by a task factory, by hand, eager ones, ones of a
-/// subclass, with children, timers, cancels and cycles of references. After each turn
-/// the registry gives for each run what the list of asyncio gives.
+/// subclass and of a library, with children, timers, cancels and cycles of references.
+/// After each turn the registry gives for each run what the list of asyncio gives, and
+/// the tasks that the program hid from that list.
 const RANDOM_PROGRAMS: &CStr = c"
 import asyncio
 import contextvars
 import gc
 import random
+import weakref
 
 
 class Subclass(asyncio.Task):
@@ -340,6 +456,25 @@ class Subclass(asyncio.Task):
 
 class Cycle:
     pass
+
+
+class TaskOfALibrary:
+    def __init__(self, loop):
+        self.loop, self.context, self.ended = loop, contextvars.copy_context(), False
+        asyncio._register_task(self)
+
+    def get_loop(self):
+        return self.loop
+
+    def get_context(self):
+        return self.context
+
+    def done(self):
+        return self.ended
+
+    def end(self):
+        self.ended = True
+        asyncio._unregister_task(self)
 
 
 FACTORIES = (
@@ -374,7 +509,12 @@ async def work(choose, depth=0):
         await asyncio.sleep(0)
 
 
-def start(loop, choose, kept):
+def hide(task, hidden):
+    asyncio._unregister_task(task)
+    hidden.add(task)
+
+
+def start(loop, choose, kept, hidden):
     how = choose.randrange(8)
     if how < len(BY_HAND):
         task = BY_HAND[how](loop, work(choose))
@@ -383,6 +523,8 @@ def start(loop, choose, kept):
         return
     else:
         task = loop.create_task(work(choose))
+        if choose.random() < 0.1:
+            hide(task, hidden)
     if choose.random() < 0.5:
         kept.append(task)
     if choose.random() < 0.1:
@@ -398,21 +540,37 @@ async def program(seed, turns):
         know(task)
         return task
 
+    def check(turn):
+        for occupant in occupants:
+            listed = {task for task in asyncio.all_tasks(loop) if loop_occupant(task.get_context()) is occupant}
+            given = live(loop, occupant)
+            assert len(given) == len(set(given)), (seed, turn, given)
+            assert listed <= set(given) and set(given) - listed <= set(hidden), (seed, turn, given, listed)
+
     loop.set_task_factory(factory)
-    kept = []
+    kept, of_a_library, hidden = [], [], weakref.WeakSet()
     for turn in range(turns):
+        if kept and choose.random() < 0.1:
+            hide(choose.choice(kept), hidden)
+            check(turn)
+        if choose.random() < 0.2:
+            of_a_library.append(choose.choice(contexts).run(TaskOfALibrary, loop))
+        if of_a_library and choose.random() < 0.2:
+            choose.choice(of_a_library).end()
+        if of_a_library and choose.random() < 0.1:
+            of_a_library.pop(choose.randrange(len(of_a_library)))
         for _ in range(choose.randrange(5)):
-            choose.choice(contexts).run(start, loop, choose, kept)
+            choose.choice(contexts).run(start, loop, choose, kept, hidden)
         if kept and choose.random() < 0.3:
             kept.pop(choose.randrange(len(kept)))
         if choose.random() < 0.02:
             gc.collect()
-        for occupant in occupants:
-            listed = {task for task in asyncio.all_tasks(loop) if loop_occupant(task.get_context()) is occupant}
-            given = live(loop, occupant)
-            assert len(given) == len(set(given)) and set(given) == listed, (seed, turn, given, listed)
-            del listed, given
+        check(turn)
         await asyncio.sleep(0)
+    for task in of_a_library:
+        task.end()
+    for task in hidden:
+        task.cancel()
 
 
 for seed in range(9):
