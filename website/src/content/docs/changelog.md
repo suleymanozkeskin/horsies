@@ -1106,6 +1106,18 @@ marked **Breaking** below.
 - **TypeScript: a broken fact of the core is a `PerennialDefect` with its subject.** A time that is
   no safe integer gave the `RangeError` of `BigInt`. A `RUN_ALREADY_ENDED` reason with no `end` or
   `endedAt` threw only when a program read that member; now its decode throws.
+- **TypeScript: a caller transaction rolls back when the client cannot read the answer of a
+  call.** The core ran the call before, so its rows can be written. The client threw a
+  `PerennialDefect`, but a body that caught it went on, and the transaction or the database
+  step committed these rows.
+- **TypeScript: a batch with a hole is refused in a caller transaction.** An item that is
+  `undefined` was skipped, so the `runs` of the outcome and the `item` of a refusal did not fit
+  the places in your array. The batch now answers `BATCH_ITEM_REFUSED` with the index of the
+  hole, and writes nothing.
+- **TypeScript: a boolean that the driver gives as text is read by its value.** With a type parser
+  that keeps the text, a caller statement read `"f"` as `true`. It takes a boolean, or `t`,
+  `f`, `true` or `false`; another value is a `PerennialDefect`. The default parsers of `pg` and
+  postgres.js give a boolean.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and
