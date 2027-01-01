@@ -211,7 +211,8 @@ impl RunSteps {
     /// join can hold no more is skipped. The ends that this makes are propagated
     /// too.
     ///
-    /// Errors: an end reaches a node that has no row in the steps of the run.
+    /// Errors: an end reaches a node that has no row in the steps of the run, or a node that
+    /// counted each of its ends already.
     pub fn propagate(
         &mut self,
         shape: &DecodedGraphShape,
@@ -243,7 +244,7 @@ impl RunSteps {
     /// Counts one end in the dependency counters of `node`; `holds` says whether
     /// its edge holds with that end.
     ///
-    /// Errors: the run has no row for `node` in its steps.
+    /// Errors: the run has no row for `node` in its steps, or `node` waits for no other end.
     fn count_end_in(
         &mut self,
         node: i32,
@@ -258,11 +259,12 @@ impl RunSteps {
             return Err(ContractBreach::row_missing(step, "the steps of the run"));
         };
         // The counter starts at the number of distinct dependencies, and each of them ends once.
-        assert!(
-            step.remaining_dependencies > 0,
-            "step {node} of graph run {} waits for no other end, and the end of step {ended} reaches it",
-            self.run.id,
-        );
+        if step.remaining_dependencies <= 0 {
+            return Err(ContractBreach::impossible(
+                format!("step {node} of graph run {}", self.run.id),
+                format!("it waits for no other end, and the end of step {ended} reaches it"),
+            ));
+        }
         step.remaining_dependencies -= 1;
         match holds {
             true => step.succeeded_dependencies += 1,

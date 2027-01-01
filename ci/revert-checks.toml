@@ -4422,8 +4422,8 @@ timeout_minutes = 45
 [[check]]
 id = "an-end-that-counts-twice-is-not-clamped"
 file = "core/durable/src/durable/graph_steps/run_steps.rs"
-find = "            step.remaining_dependencies > 0,"
-replace = "            step.remaining_dependencies >= 0,"
-command = 'cargo test -p perennial-core-durable --lib -- durable::graph_steps::run_steps::tests::an_end_that_counts_twice_in_a_node_is_a_defect --exact'
+find = "        if step.remaining_dependencies <= 0 {"
+replace = "        if step.remaining_dependencies < 0 {"
+command = 'cargo test -p perennial-core-durable --lib -- durable::graph_steps::run_steps::tests::an_end_that_counts_twice_in_a_node_is_a_contract_breach --exact'
 expect = "fail"
 timeout_minutes = 45

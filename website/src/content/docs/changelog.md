@@ -577,7 +577,7 @@ marked **Breaking** below.
   compile.
 
 ### Fixed
-- **Graphs: a missing step row and an end that counts twice are faults with their step.** The
+- **Graphs: a missing step row and an end that counts twice stop the run with their cause.** The
   text names the run and the steps. Before, the run went on with a wrong count of the steps
   that a node waits for, or left the node out.
 - **Python: a closed event loop leaves the memory also when a call on it had no answer.** The

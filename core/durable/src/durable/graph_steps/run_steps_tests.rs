@@ -120,14 +120,18 @@ fn a_missing_step_row_after_an_end_is_a_contract_breach() {
     );
 }
 
-/// A second count of one end is a defect of the engine: it stops the turn and is not clamped.
 #[test]
-#[should_panic(expected = "waits for no other end, and the end of step 1 reaches it")]
-fn an_end_that_counts_twice_in_a_node_is_a_defect() {
+fn an_end_that_counts_twice_in_a_node_is_a_contract_breach() {
     let nodes = vec![task(1, vec![]), task(2, vec![GraphEdge::succeeded(1)])];
     let shape = shape_of(nodes, GraphJoinTree::all_of(vec![GraphEdge::succeeded(2)]));
     let mut steps = built_run_of(&shape);
     run_step(&mut steps, 1, StepEnd::Succeeded);
     steps.propagate_later(1);
-    let _stopped = steps.propagate(&shape, test_time());
+    let breach = steps
+        .propagate(&shape, test_time())
+        .expect_err("the second count of the end of step 1");
+    let run_id = steps.run.id;
+    assert_eq!(breach.subject(), format!("step 2 of graph run {run_id}"));
+    let text = breach.to_string();
+    assert!(text.contains("the end of step 1 reaches it"), "{text}");
 }
