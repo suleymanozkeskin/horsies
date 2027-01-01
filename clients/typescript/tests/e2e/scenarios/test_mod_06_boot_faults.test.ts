@@ -34,6 +34,7 @@ const EVERY_BOOT_FAILS = 100;
 
 /** A budget far above `CHILD_BOOT_ATTEMPTS`: every boot of the worker fails. */
 const WORKER_EXIT_BOUND = harness.WORKER_BOOT_BOUND;
+
 /** The public worker exit code `DEPLOYMENT_PROBLEM_MAY_CLEAR`: the cause of a failed boot can pass, so a supervisor starts the
  * worker again (`DeployCode::cause_passes` of the core). */
 const MAY_CLEAR_EXIT_CODE = 9;
