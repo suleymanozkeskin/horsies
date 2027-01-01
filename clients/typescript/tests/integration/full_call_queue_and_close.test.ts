@@ -88,11 +88,13 @@ describe("a full call queue", () => {
       try {
         await withSilentServer(async (silent, hangUp) => {
           const waiting = appOn(silent, Duration.seconds(0));
+
           const reads = Promise.all(
             Array.from({ length: MOST_CALLS_IN_FLIGHT }, () => waiting.queues.state(QUEUE.name)),
           );
 
           const refused = assertKind(await runtime.app.send(Work, { n: 1 }), "NOT_SENT");
+
           assert.ok(refused.reason.kind === "TRANSIENT_ERROR", refused.reason.kind);
           assert.equal(refused.reason.code, "CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED");
           assert.match(refused.reason.detail, /this process has 65536 calls in flight/u);
@@ -128,18 +130,23 @@ describe("app.close", () => {
 
       try {
         const unused = appOn(url);
+
         assert.deepEqual(await unused.close(), { kind: "NEVER_CONNECTED" });
         assert.deepEqual(await unused.close(), { kind: "ALREADY_CLOSED" });
 
         const used = appOn(url);
+
         ignore(assertKind(await used.send(Work, { n: 1 }), "SENT"));
         assert.deepEqual(await used.close(), { kind: "CLOSED" });
 
         const writing = appOn(url);
+
         ignore(assertKind(await writing.send(Work, { n: 1 }), "SENT"));
         await other.query("BEGIN");
         await other.query("LOCK TABLE perennial.perennial_task_runs IN ACCESS EXCLUSIVE MODE");
+
         const held = Promise.allSettled([writing.send(Work, { n: 2 })]);
+
         await delay(500);
         assert.deepEqual(await writing.close(), { kind: "CLOSED_WITH_WRITES_UNFINISHED", unfinished: 1 });
         await other.query("ROLLBACK");
