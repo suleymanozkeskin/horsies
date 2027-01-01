@@ -4597,7 +4597,7 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "a-reader-of-a-workflow-run-holds-the-first-leaf-of-the-drop-first"
+id = "a-reader-of-a-run-holds-the-first-leaf-of-the-drop-first"
 file = "core/store/src/workflow_engine/signals/target_run.rs"
 find = '''
     let in_drop_order = [leaf(FIRST_TABLE_OF_A_DROP)?, leaves.run.clone()];
