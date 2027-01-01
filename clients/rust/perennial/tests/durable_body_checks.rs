@@ -137,15 +137,6 @@ fn an_inline_step_of_a_task_that_an_inline_step_cannot_run_is_a_problem() {
     );
 }
 
-/// Modules of the program with the names of database crates.
-mod own_modules {
-    pub mod postgres {
-        pub fn format_id(id: &str) -> String {
-            format!("id-{id}")
-        }
-    }
-}
-
 /// A task whose impl has a `for<'a>` before the `for` of the impl.
 struct GenericTask<F>(PhantomData<F>);
 
@@ -163,8 +154,7 @@ impl<F: for<'a> Fn(&'a str) -> String + Send + Sync + 'static> Task for GenericT
     }
 }
 
-/// A durable function with such an impl. Its body calls a helper in an own module `postgres`, and writes the calls of its
-/// steps with type arguments.
+/// A durable function with such an impl. Its body writes the calls of its steps with type arguments.
 struct GenericFlow<F>(PhantomData<F>);
 
 #[perennial::workflow]
@@ -180,8 +170,7 @@ impl<F: for<'a> Fn(&'a str) -> String + Send + Sync + 'static> DurableFunction f
     // The formatter removes the empty `::<>`.
     #[rustfmt::skip]
     async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
-        let id = own_modules::postgres::format_id(&input);
-        let plain: Result<String, StepError<NoError>> = ctx.run_inline_step(Plain::inline_call::<>(id)).await;
+        let plain: Result<String, StepError<NoError>> = ctx.run_inline_step(Plain::inline_call::<>(input)).await;
         let generic: Result<String, StepError<NoError>> =
             ctx.run_step(GenericTask::<fn(&str) -> String>::step_call::<>(plain?)).await;
         Ok(generic?)

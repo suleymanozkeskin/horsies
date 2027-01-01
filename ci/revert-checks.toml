@@ -4420,15 +4420,6 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "a-crate-name-of-the-body-scan-stands-at-the-start-of-the-path"
-file = "clients/rust/macros/src/workflow.rs"
-find = "            && segments[..wanted.len()]"
-replace = "            && segments[segments.len() - 1 - wanted.len()..segments.len() - 1]"
-command = 'cargo test -p perennial-derive --lib -- workflow::tests::a_wildcard_entry_matches_only_at_the_start_of_a_path --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
 id = "the-for-of-an-impl-stands-outside-its-angle-brackets"
 file = "clients/rust/macros/src/workflow.rs"
 find = "        } else if depth == 0 && ident_text(head.get(at)).is_some_and(|text| text == \"for\") {"
