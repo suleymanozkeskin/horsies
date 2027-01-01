@@ -4944,7 +4944,7 @@ id = "a-rust-child-whose-host-panics-ends-with-the-code-of-a-defect"
 file = "clients/rust/perennial/src/child.rs"
 find = 'Self::Panicked(body) => ChildHostExit::CoreStopped(body).exit_code(),'
 replace = 'Self::Panicked(_) => 2,'
-command = 'cargo test -p perennial-engine --test child_boot_failure_live -- a_child_whose_host_panics_before_any_body_ends_with_the_code_of_such_a_defect'
+command = 'cargo test -p perennial-engine --lib -- child::tests::a_host_that_gave_no_exit_ends_the_child_with_a_code_of_the_child_protocol --exact'
 expect = "fail"
 timeout_minutes = 45
 
