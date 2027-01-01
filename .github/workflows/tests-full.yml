@@ -1,5 +1,8 @@
 name: Full Test Suite
 
+# The job `choose` finds the last green fast rehearsal by this name. Every other run keeps the name that GitHub gives it.
+run-name: ${{ inputs.fast && format('FAST REHEARSAL of {0}, no proof of a release', github.ref_name) || '' }}
+
 on:
   workflow_dispatch:
     inputs:
@@ -13,6 +16,11 @@ on:
         required: false
         default: false
         type: boolean
+      since:
+        description: Fast only. The commit to compare with, in place of the last green fast rehearsal of the branch
+        required: false
+        default: ''
+        type: string
   # Callable so the release workflow gates publishing on this exact suite at
   # the exact commit being published, instead of maintaining its own copy.
   # A caller gets every job: the call takes no input.
@@ -34,6 +42,44 @@ env:
   TYPESCRIPT_BUN_VERSION: "1.4.4"
 
 jobs:
+  # The suites of this run. Outside a fast rehearsal: every suite. In one: those whose inputs changed since the last green fast rehearsal of
+  # the branch (.github/scripts/rehearsal_suites.py), and every suite when there is none.
+  choose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      suites: ${{ steps.every.outputs.suites || steps.changed.outputs.suites }}
+    steps:
+      - name: Take every suite
+        id: every
+        if: ${{ !inputs.fast }}
+        run: echo 'suites=core python rust typescript' >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ inputs.fast }}
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Take the suites whose inputs changed
+        id: changed
+        if: ${{ inputs.fast }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SINCE: ${{ inputs.since }}
+        # A question that GitHub does not answer leaves `since` empty, and then every suite runs.
+        run: |
+          since="$SINCE"
+          if [ -z "$since" ]; then
+            since="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/tests-full.yml/runs" \
+              -f "branch=$GITHUB_REF_NAME" -f event=workflow_dispatch -f status=success -f per_page=50 \
+              --jq '[.workflow_runs[] | select(.display_title | startswith("FAST REHEARSAL "))][0].head_sha // ""')" || since=''
+          fi
+          python3 -I .github/scripts/rehearsal_suites.py --head HEAD --since "$since"
+
   # One wheel of Perennial in the release profile, for the integration and the
   # end-to-end tests. The release does not publish it: its own jobs build the
   # wheels that it publishes.
@@ -43,6 +89,8 @@ jobs:
   # jobs that need it start late, so each of them is split into parts of about
   # 13 minutes at most: the last job to start sets the end of the run.
   wheel:
+    needs: choose
+    if: contains(needs.choose.outputs.suites, 'python')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -62,7 +110,12 @@ jobs:
           version: 0.11.14
           enable-cache: true
 
+      # A fast rehearsal waits for this build, so it optimizes less: no LTO, and the crates compile in parts.
       - name: Build the wheel
+        env:
+          CARGO_PROFILE_RELEASE_LTO: ${{ inputs.fast && 'off' || 'thin' }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ inputs.fast && '16' || '1' }}
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ inputs.fast && '1' || '3' }}
         run: uv build clients/python --wheel --python 3.13 --out-dir dist
 
       - name: Upload the wheel
@@ -76,6 +129,7 @@ jobs:
   # Every job of tests.yml, with the core tests on each supported PostgreSQL
   # major. The jobs below add what tests.yml does not run.
   tests:
+    needs: choose
     permissions:
       contents: read
       # tests.yml asks for it. With report_every_job no job uses it.
@@ -85,6 +139,8 @@ jobs:
       report_every_job: true
       postgres_majors: ${{ inputs.fast && '["18"]' || '["16", "17", "18"]' }}
       scope: ${{ inputs.fast && 'rehearsal' || 'full' }}
+      # With no changed input the called run has only its job `scope`.
+      suites: ${{ needs.choose.outputs.suites || 'none' }}
 
   integration:
     if: ${{ !inputs.fast }}
@@ -262,7 +318,7 @@ jobs:
   # The live scenarios of the Python client: worker processes, faults and a ledger
   # of what the bodies did. No core file: a killed child ends at once.
   python-scenarios:
-    name: python-scenarios (${{ matrix.part }} of 5)
+    name: python-scenarios (${{ matrix.part }} of 6)
     needs: wheel
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -271,7 +327,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5]
+        part: [1, 2, 3, 4, 5, 6]
     services:
       postgres:
         image: ghcr.io/suleymanozkeskin/perennial/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
@@ -320,7 +376,7 @@ jobs:
           PART: ${{ matrix.part }}
         run: |
           ulimit -c 0
-          scripts/run_scenarios.py python --part "$PART/5"
+          scripts/run_scenarios.py python --part "$PART/6"
 
       - name: Upload the logs of the files
         if: ${{ failure() }}
@@ -544,6 +600,8 @@ jobs:
 
   # The addon of the TypeScript client for the live jobs below.
   typescript-addon:
+    needs: choose
+    if: contains(needs.choose.outputs.suites, 'typescript')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:

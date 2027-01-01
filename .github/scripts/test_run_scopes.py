@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
+
+from rehearsal_suites import ALL
 
 WORKFLOW = Path(__file__).resolve().parents[1] / 'workflows' / 'tests.yml'
 CONDITION = re.compile(r"^contains\('([a-z ]+)', inputs\.scope \|\| 'full'\)(?: && .+)?$")
@@ -115,13 +118,40 @@ def test_a_red_native_test_does_not_hide_the_jobs_that_need_only_the_addon() -> 
 
 
 def test_a_fast_rehearsal_has_its_jobs_and_the_jobs_that_they_need() -> None:
-    fast = {name for name, job in FULL_SUITE['jobs'].items() if 'if' not in job}
+    fast = {name for name, job in FULL_SUITE['jobs'].items() if job.get('if') != '${{ !inputs.fast }}'}
     # rust-serverless-tests: no other fast job runs the tests inside the crate of the Python bridge.
-    assert fast == {'wheel', 'tests', 'count-tests', 'python-scenarios', 'rust-serverless-tests', 'typescript-addon', 'typescript-live'}
+    assert fast == {
+        'choose', 'wheel', 'tests', 'count-tests', 'python-scenarios', 'rust-serverless-tests', 'typescript-addon', 'typescript-live',
+    }
     for name, job in FULL_SUITE['jobs'].items():
-        assert job.get('if', '${{ !inputs.fast }}') == '${{ !inputs.fast }}', name
+        suite = {'wheel': 'python', 'typescript-addon': 'typescript'}.get(name)
+        # The other fast jobs need one of these two, and are skipped with it.
+        condition = f"contains(needs.choose.outputs.suites, '{suite}')" if suite else None if name in fast else '${{ !inputs.fast }}'
+        assert job.get('if') == condition, name
         needs = job.get('needs', [])
         assert name not in fast or ({needs} if isinstance(needs, str) else set(needs)) <= fast, name
+
+
+def test_every_suite_runs_outside_a_fast_rehearsal() -> None:
+    every, _checkout, changed = FULL_SUITE['jobs']['choose']['steps']
+    assert every['if'] == '${{ !inputs.fast }}' and f"suites={' '.join(ALL)}" in every['run']
+    assert changed['if'] == '${{ inputs.fast }}' and 'rehearsal_suites.py' in changed['run']
+    assert FULL_SUITE['jobs']['tests']['with']['suites'] == "${{ needs.choose.outputs.suites || 'none' }}"
+
+
+def test_each_step_of_the_job_rust_that_tests_something_is_in_one_part() -> None:
+    job = JOBS['rust']
+    lists = [json.loads(found) for found in re.findall(r"'(\[[^']*\])'", job['strategy']['matrix']['part'])]
+    assert lists == [['core'], ['client', 'programs', 'surface'], ['core', 'client', 'programs', 'surface']]
+    part_of: dict[str, str] = {}
+    for step in job['steps']:
+        named = re.findall(r"matrix\.part == '([a-z]+)'", str(step.get('if', '')))
+        if re.search(r'\bcargo (test|check|fetch)\b', step.get('run', '')):
+            assert len(named) == 1, step['name']
+            part_of[step['run'].strip()] = named[0]
+    # What the job tested before it had parts. A new step belongs here too.
+    assert len(part_of) == 10
+    assert set(part_of.values()) == set(lists[-1])
 
 
 def runs_in(arguments: str, test: str) -> bool:
@@ -138,14 +168,15 @@ def runs_in(arguments: str, test: str) -> bool:
         ('sql_tests::v57::races::explore::pairs::command_lock_order::recorded_end_request::a', 'race walks of a recorded end request'),
         ('sql_tests::v57::races::explore::pairs::command_lock_order::recorded_cancel_and_signal::a', 'race walks of a recorded cancel'),
         ('sql_tests::v57::races::explore::pairs::end_reap::a', 'the other race walks'),
-        ('sql_tests::v57::races::suspend::a', 'broker and SQL'),
+        ('sql_tests::v57::races::suspend::a', 'SQL'),
+        ('durable::store_call_tests::broker::a', 'SQL'),
         ('worker::site_walk::a_function_with_every_call', 'walk of every call'),
         ('worker::site_walk::a_refused_statement', 'walks of refusals'),
         ('worker::site_walk::a', 'the other walks'),
         ('worker::relay::a', 'worker'),
         ('workflow_engine::worker::a', 'worker'),
         ('workflow_engine::steps::a', 'workflow engine'),
-        ('broker::claims::a', 'broker and SQL'),
+        ('broker::claims::a', 'broker'),
         ('codec::a', 'the other modules'),
     ],
 )

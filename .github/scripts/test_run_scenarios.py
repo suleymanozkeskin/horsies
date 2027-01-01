@@ -55,9 +55,27 @@ def test_a_file_that_passed_no_test_is_red(tmp_path: Path, program: str, exit_co
     assert ('passed no test' in ended.log.read_text()) == (exit_code == run_scenarios.NO_TEST_PASSED)
 
 
+def test_each_file_of_a_suite_is_in_one_part_and_the_parts_take_about_the_same_time() -> None:
+    suites = {
+        'python': run_scenarios.python_files(), 'typescript': run_scenarios.typescript_files(),
+        'typescript-live': run_scenarios.typescript_live_files(),
+    }
+    for client, files in suites.items():
+        names = [file.name for file in files]
+        seconds = run_scenarios.seconds_of(client)
+        for count in range(1, 9):
+            parts = [run_scenarios.Part(number, count).of(names, seconds) for number in range(1, count + 1)]
+            assert sorted(name for part in parts for name in part) == sorted(names), (client, count)
+        if seconds:
+            # A name that no file has is an entry of a file that is gone.
+            assert seconds.keys() <= set(names), client
+            sums = [sum(seconds.get(name, 0) for name in part) for part in (run_scenarios.Part(k, 6).of(names, seconds) for k in range(1, 7))]
+            assert max(sums) - min(sums) <= max(seconds.values()), (client, sums)
+
+
 def test_the_parts_of_the_rust_scenarios_build_each_test_file_once() -> None:
     names = run_scenarios.rust_names()
-    parts = [run_scenarios.Part(number, 3).of(names) for number in (1, 2, 3)]
+    parts = [run_scenarios.Part(number, 3).of(names, {}) for number in (1, 2, 3)]
     assert sorted(name for part in parts for name in part) == names
     files = (SCRIPT.parents[1] / 'clients/rust/tests/e2e/tests').glob('*.rs')
     assert names == sorted(file.stem for file in files)

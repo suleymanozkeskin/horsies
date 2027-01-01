@@ -68,6 +68,10 @@ on:
         description: full, or rehearsal for the part that a fast rehearsal runs
         required: true
         type: string
+      suites:
+        description: The suites that run, of core, python, rust and typescript, with spaces between them
+        required: true
+        type: string
       report_every_job:
         description: Go on after a red job, so that the run reports every fault
         required: true
@@ -106,7 +110,7 @@ jobs:
   # builds the extension again, and no test imports the source folder.
   python-wheel:
     needs: scope
-    if: contains('full rehearsal clients', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
+    if: contains('full rehearsal clients', inputs.scope || 'full') && needs.scope.outputs.run_unit == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -161,7 +165,7 @@ jobs:
 
   unit:
     needs: [scope, python-wheel]
-    if: contains('full rehearsal clients', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
+    if: contains('full rehearsal clients', inputs.scope || 'full') && needs.scope.outputs.run_unit == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -417,7 +421,7 @@ jobs:
       actions: write
     services:
       postgres:
-        image: ghcr.io/suleymanozkeskin/perennial/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:${{ fromJSON('{"16":"16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084","17":"17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57","18":"18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"}')[fromJSON(inputs.postgres_majors || '["16"]')[0]] }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -629,7 +633,10 @@ jobs:
       actions: write
     outputs:
       run_rust: ${{ steps.landing.outputs.run_rust || steps.decide.outputs.run_rust }}
+      run_core: ${{ steps.decide.outputs.run_core }}
       run_python: ${{ steps.decide.outputs.run_python }}
+      # The job `unit` reads the versions, the lock files and the error pages of every client, so each suite starts it.
+      run_unit: ${{ steps.decide.outputs.run_unit || steps.decide.outputs.run_python }}
       run_generated: ${{ steps.landing.outputs.run_generated || steps.decide.outputs.run_generated }}
       # Outside a landing run the page job starts with the Python jobs and looks at the changed paths itself.
       run_webui: ${{ steps.landing.outputs.run_webui || steps.decide.outputs.run_python }}
@@ -683,7 +690,14 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SUITES: ${{ inputs.suites }}
         run: |
+          # A caller names the suites, and no path decides.
+          if [ -n "$SUITES" ]; then
+            case " $SUITES " in *" typescript "*) run=true ;; *) run=false ;; esac
+            echo "run_typescript=$run" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ "$EVENT_NAME" != "pull_request" ]; then
             echo 'run_typescript=true' >> "$GITHUB_OUTPUT"
             exit 0
@@ -700,7 +714,21 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SUITES: ${{ inputs.suites }}
         run: |
+          # A caller names the suites, and no path decides.
+          if [ -n "$SUITES" ]; then
+            for suite in core python rust; do
+              case " $SUITES " in *" $suite "*) run=true ;; *) run=false ;; esac
+              echo "run_$suite=$run" >> "$GITHUB_OUTPUT"
+            done
+            echo 'run_generated=true' >> "$GITHUB_OUTPUT"
+            case "$SUITES" in none) run=false ;; *) run=true ;; esac
+            echo "run_unit=$run" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Every other run tests the core with the Rust jobs.
+          echo 'run_core=true' >> "$GITHUB_OUTPUT"
           if [ "$EVENT_NAME" != "pull_request" ] || [ "$BASE_REF" != "program/0.8.0" ]; then
             echo 'run_rust=true' >> "$GITHUB_OUTPUT"
             echo 'run_python=true' >> "$GITHUB_OUTPUT"
@@ -752,7 +780,7 @@ jobs:
   # smaller scope. It is a required check of main (a branch-protection setting
   # of the owner).
   contract-check:
-    if: contains('full rehearsal landing', inputs.scope || 'full')
+    if: contains('full rehearsal landing', inputs.scope || 'full') && contains(inputs.suites || 'core', 'core')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -760,7 +788,7 @@ jobs:
       actions: write
     services:
       postgres:
-        image: ghcr.io/suleymanozkeskin/perennial/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:${{ fromJSON('{"16":"16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084","17":"17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57","18":"18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"}')[fromJSON(inputs.postgres_majors || '["16"]')[0]] }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -936,8 +964,15 @@ jobs:
   # (clients/rust/tests/, each with its own manifest, run by --manifest-path).
   rust:
     needs: scope
-    if: contains('full rehearsal clients', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
+    if: contains('full rehearsal clients', inputs.scope || 'full') && (needs.scope.outputs.run_rust == 'true' || needs.scope.outputs.run_core == 'true')
     runs-on: ubuntu-latest
+    # Parts that run at the same time: each step that tests something names its part. The server and the toolchain are in every part.
+    # They share no build: each part compiles other crates, and a build before all of them would only make them start later.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.scope.outputs.run_rust != 'true' && '["core"]' || needs.scope.outputs.run_core != 'true' && '["client", "programs", "surface"]' || '["core", "client", "programs", "surface"]') }}
+    name: rust (${{ matrix.part }})
     permissions:
       contents: read
       actions: write
@@ -951,7 +986,7 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     services:
       postgres:
-        image: ghcr.io/suleymanozkeskin/perennial/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        image: ghcr.io/suleymanozkeskin/perennial/postgres:${{ fromJSON('{"16":"16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084","17":"17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57","18":"18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"}')[fromJSON(inputs.postgres_majors || '["16"]')[0]] }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -982,6 +1017,7 @@ jobs:
 
       # The derives of the core's code catalogs and manifest types.
       - name: Test the core derives
+        if: matrix.part == 'core'
         run: cargo test -p perennial-core-derive
 
       - name: Set the test server up
@@ -992,10 +1028,12 @@ jobs:
       # The core's tests create one database per test on the server of
       # PERENNIAL_TEST_DATABASE_URL (core/db/src/db_test_support/databases.rs).
       - name: Create the core test database
+        if: matrix.part == 'core'
         run: docker exec ${{ job.services.postgres.id }} createdb -U postgres perennial-core
 
       # The unit tests of the core run in the job core-tests.
       - name: Test the core from outside its library
+        if: matrix.part == 'core'
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial-core
         run: cargo test -p perennial-core --features web,metrics-endpoint --test '*' -- --test-threads 4
@@ -1003,6 +1041,7 @@ jobs:
       # The test crate that holds the client of an outside crate of the core:
       # it builds against the public API of perennial-core only.
       - name: Test the outside client of the core
+        if: matrix.part == 'core'
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial-core
         run: cargo test -p perennial-outside-client --features web --test life
@@ -1017,14 +1056,14 @@ jobs:
       #
       # The Rust client: each test makes its own database on the server.
       - name: Test the Rust client with both database drivers
-        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
+        if: ${{ matrix.part == 'client' && (success() || (inputs.report_every_job && !cancelled())) }}
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
         run: cargo test -p perennial-engine --features tokio-postgres,sqlx --lib --tests --no-fail-fast -- --test-threads 4
 
       # `--tests` leaves it out (`test = false`): its cases wait for time limits, so it runs beside no other program.
       - name: Test how a body of the Rust client ends
-        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
+        if: ${{ matrix.part == 'client' && (success() || (inputs.report_every_job && !cancelled())) }}
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
         run: cargo test -p perennial-engine --features tokio-postgres,sqlx --test body_ends_live
@@ -1032,20 +1071,20 @@ jobs:
       # The test crates of the client outside the workspace. Each has its own
       # Cargo.toml and Cargo.lock: --locked keeps the lock file as committed.
       - name: Test the standard programs
-        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
+        if: ${{ matrix.part == 'programs' && (success() || (inputs.report_every_job && !cancelled())) }}
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
         run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/programs/Cargo.toml -- --test-threads 1
 
       - name: Test acme-billing
-        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
+        if: ${{ matrix.part == 'programs' && (success() || (inputs.report_every_job && !cancelled())) }}
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
         run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/acme-billing/Cargo.toml -- --test-threads 1
 
       # The held-out programs are compile checks: each member builds against the client.
       - name: Check the held-out programs
-        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
+        if: ${{ matrix.part == 'programs' && (success() || (inputs.report_every_job && !cancelled())) }}
         run: cargo check --locked --workspace --tests --manifest-path clients/rust/tests/heldout/Cargo.toml
 
       # The negative compile cases: each case is a feature of the crate that
@@ -1053,11 +1092,11 @@ jobs:
       # wrapper of P2_CARGO for each check; cargo fetch fills the registry
       # first, because the checks run with --offline.
       - name: Fetch the crates of the surface tests
-        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
+        if: ${{ matrix.part == 'surface' && (success() || (inputs.report_every_job && !cancelled())) }}
         run: cargo fetch --locked --manifest-path clients/rust/tests/surface/Cargo.toml
 
       - name: Test the surface of the Rust client
-        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
+        if: ${{ matrix.part == 'surface' && (success() || (inputs.report_every_job && !cancelled())) }}
         env:
           P2_CARGO: ${{ github.workspace }}/.github/scripts/surface-cargo.sh
           P2_TARGET_DIR: ${{ github.workspace }}/target
@@ -1267,7 +1306,7 @@ jobs:
   # the job core-tests.
   core-tests-build:
     needs: scope
-    if: contains('full rehearsal compile core clients', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
+    if: contains('full rehearsal compile core clients', inputs.scope || 'full') && needs.scope.outputs.run_core == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
@@ -1298,6 +1337,10 @@ jobs:
       - name: Compile and pack the unit tests of the core
         run: .github/scripts/build-core-tests.sh "$RUNNER_TEMP/core-tests/core-tests.tar.zst"
 
+      # Each test is in one part of the job core-tests, by the names that the programs give.
+      - name: Check the parts of the core tests
+        run: python3 -I .github/scripts/check_core_test_parts.py "$RUNNER_TEMP/core-tests/core-tests.tar.zst"
+
       - name: Upload the test program
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1324,7 +1367,7 @@ jobs:
   # it run, and the last part skips only that, so every test is in one part.
   core-tests:
     needs: [scope, core-tests-build]
-    if: contains('full rehearsal core', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
+    if: contains('full rehearsal core', inputs.scope || 'full') && needs.scope.outputs.run_core == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -1363,9 +1406,12 @@ jobs:
           - name: workflow engine
             threads: 4
             tests: "workflow_engine:: client::store_tests:: durable::graph_engine_tests:: durable::hook_tests:: durable::signal_tests:: durable::workflow_state_tests:: --skip worker::"
-          - name: broker and SQL
+          - name: SQL
             threads: 4
-            tests: "broker:: sql_tests:: durable::store_call_tests:: operations::store_tests:: --skip worker:: --skip workflow_engine:: --skip sql_tests::v57::races::explore::"
+            tests: "sql_tests:: durable::store_call_tests:: operations::store_tests:: --skip worker:: --skip workflow_engine:: --skip sql_tests::v57::races::explore::"
+          - name: broker
+            threads: 4
+            tests: "broker:: --skip worker:: --skip workflow_engine:: --skip sql_tests:: --skip durable::store_call_tests:: --skip operations::store_tests::"
           - name: the other modules
             threads: 4
             tests: "--skip worker:: --skip workflow_engine:: --skip broker:: --skip sql_tests:: --skip client::store_tests:: --skip durable::graph_engine_tests:: --skip durable::hook_tests:: --skip durable::signal_tests:: --skip durable::workflow_state_tests:: --skip client::worker_tests:: --skip durable::store_call_tests:: --skip operations::store_tests::"

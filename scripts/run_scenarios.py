@@ -6,8 +6,8 @@
 `typescript-live` runs the live files of the TypeScript client beside its scenarios (clients/typescript/tests/e2e).
 
 A scenario waits for most of its time (a lease, a beat, the start of a worker) and has a database of its own, so files can
-run beside each other. The list of files comes from the folder of the scenarios. `--part K/N` takes every N-th file from the
-K-th on, so N parts run each file once. The exit code is 1 when a file failed, passed its time limit or passed no test, and
+run beside each other. The list of files comes from the folder of the scenarios. `--part K/N` takes the K-th of N parts that
+take about the same time by scenario_seconds.json, and N parts run each file once. The exit code is 1 when a file failed, passed its time limit or passed no test, and
 also when the part holds no file.
 
 Needs: PERENNIAL_TEST_DATABASE_URL; the built client (Python: the installed extension; TypeScript: the addon of
@@ -24,6 +24,7 @@ import os
 import pathlib
 import re
 import signal
+import statistics
 import subprocess
 import sys
 import time
@@ -72,13 +73,27 @@ class Ended:
 
 @dataclasses.dataclass(frozen=True)
 class Part:
-    """Part `number` of `count` parts: every `count`-th file from the `number`-th on. `number` begins at 1."""
+    """Part `number` of `count` parts. `number` begins at 1."""
 
     number: int
     count: int
 
-    def of[Value](self, values: list[Value]) -> list[Value]:
-        return values[self.number - 1 :: self.count]
+    def of(self, names: list[str], seconds: dict[str, float]) -> list[str]:
+        """The names of this part, the longest first. The longest name that is left goes to the part with the least time, so each
+        name is in one part, and every part computes the same division. A name with no time counts as the median of the others: a
+        new file needs no entry, and a wrong time only makes the parts uneven."""
+        known = [seconds[name] for name in names if name in seconds]
+        unknown = statistics.median(known) if known else 1.0
+        times = {name: seconds.get(name, unknown) for name in names}
+        parts: list[list[str]] = [[] for _ in range(self.count)]
+        for name in sorted(names, key=lambda name: (-times[name], name)):
+            min(parts, key=lambda part: sum(times[one] for one in part)).append(name)
+        return parts[self.number - 1]
+
+
+def seconds_of(client: Client) -> dict[str, float]:
+    """How long each file of `client` took in a run on a GitHub runner, as scenario_seconds.json holds it."""
+    return json.loads((ROOT / 'scripts/scenario_seconds.json').read_text(encoding='utf-8')).get(client, {})
 
 
 def python_files() -> list[ScenarioFile]:
@@ -130,17 +145,22 @@ def rust_files(names: list[str]) -> list[ScenarioFile]:
     return [ScenarioFile(name, (programs[name], '--test-threads', '1'), RUST_MANIFEST.parent) for name in names]
 
 
+def in_part(files: list[ScenarioFile], part: Part, client: Client) -> list[ScenarioFile]:
+    by_name = {file.name: file for file in files}
+    return [by_name[name] for name in part.of(list(by_name), seconds_of(client))]
+
+
 def files_of(client: Client, part: Part) -> list[ScenarioFile]:
     """The files of `client` in `part`, ready to run."""
     match client:
         case 'python':
-            return part.of(python_files())
+            return in_part(python_files(), part, client)
         case 'typescript':
-            return part.of(typescript_files())
+            return in_part(typescript_files(), part, client)
         case 'typescript-live':
-            return part.of(typescript_live_files())
+            return in_part(typescript_live_files(), part, client)
         case 'rust':
-            names = part.of(rust_names())
+            names = part.of(rust_names(), seconds_of(client))
             return rust_files(names) if names else []
 
 
@@ -190,7 +210,7 @@ def part_of(text: str) -> Part:
 def main() -> int:
     parser = argparse.ArgumentParser(description='Run the live scenarios of one client.')
     parser.add_argument('client', choices=sorted(get_args(Client)))
-    parser.add_argument('--part', type=part_of, default=Part(1, 1), help='K/N: every N-th file from the K-th on')
+    parser.add_argument('--part', type=part_of, default=Part(1, 1), help='K/N: the K-th of N parts that take about the same time')
     parser.add_argument('--at-once', type=int, default=FILES_AT_ONCE, help='how many files run at the same time')
     parser.add_argument('--logs', type=pathlib.Path, default=ROOT / 'target/scenario-logs')
     arguments = parser.parse_args()

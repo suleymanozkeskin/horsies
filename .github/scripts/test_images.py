@@ -39,7 +39,9 @@ def images_of(text: str) -> list[str]:
 
 def resolved(image: str) -> list[str]:
     """An image, or each image that a matrix expression with a table of digests can give."""
-    table = re.fullmatch(r"(\S+:)\$\{\{ fromJSON\('(\{.*\})'\)\[format\('\{0\}', matrix\.postgres\)\] \}\}", image)
+    # The digest of the major that the matrix names, or of the first one that the caller names.
+    chosen = r"""(?:format\('\{0\}', matrix\.postgres\)|fromJSON\(inputs\.postgres_majors \|\| '\["16"\]'\)\[0\])"""
+    table = re.fullmatch(r"(\S+:)\$\{\{ fromJSON\('(\{.*\})'\)\[" + chosen + r"\] \}\}", image)
     return [image] if table is None else [f'{table[1]}{tag}' for tag in re.findall(r'"\d+":"([^"]+)"', table[2])]
 
 
