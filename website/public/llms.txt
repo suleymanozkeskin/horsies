@@ -20,7 +20,7 @@ Each client ships one skill folder named `perennial`.
 - Architecture -- The processes of a Perennial deployment, what each one reads and writes in PostgreSQL, and how a send, a claim, an attempt, a workflow wake-up and a schedule fire move through them. -> /perennial/concepts/architecture/
 - Task Lifecycle -- The states of a task run, how a run ends, what an attempt is, which failures start another attempt, and how a run reads back. -> /perennial/concepts/task-lifecycle/
 - Queues -- Declare a queue with a priority and a cap, set the priority of one send, and read the claim order, the cap and the pause rules. -> /perennial/concepts/queue-modes/
-- Guarantees -- The guarantees of Perennial 0.9.0 that a test proves, each with its precondition and the named test that proves it, and the intended behaviour that no test run proves yet. -> /perennial/concepts/guarantees/
+- Guarantees -- The guarantees of Perennial that a test proves, each with its precondition and the named test that proves it, and the intended behaviour that no test run proves yet. -> /perennial/concepts/guarantees/
 ### Tasks
 - Errors Reference -- Every code that a run can end with, every reason of a client call, the retry conditions, and the closed code sets of transient, deployment and invalid-call reasons. -> /perennial/tasks/errors/
 - Fencing Token -- The fencing token and the operation key of an attempt, how a store refuses the late writes of a stale attempt with the token, how a store drops a repeated write with the key, and the limits of both. -> /perennial/concepts/fencing-token/
@@ -215,4 +215,4 @@ Each client ships one skill folder named `perennial`.
 - Migrating to 0.10.0 -- What to change to move a Python, TypeScript or Rust program from 0.9.0 to 0.10.0 - the new database, the renamed limits in bytes, the access of the web UI, the new codes, the definitions that the check now refuses, the check and the gauge of the feed sequencer, and the Rust log filters that name a... -> /perennial/migrations/migration-to-0-10-0/
 
 ## Changelog
-- Changelog -- Notable changes per release. 0.9.0 runs graphs and durable functions on one engine in the Python, TypeScript and Rust clients, returns every outcome as a value, starts on a new schema with no upgrade from 0.8, and is breaking in all three clients. -> /perennial/changelog/
+- Changelog -- Notable changes per release. -> /perennial/changelog/
