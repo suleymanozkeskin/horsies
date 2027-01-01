@@ -198,6 +198,28 @@ fn install_lock_key_matches_sha256_prefix_of_fixed_name() {
     assert_eq!(install_lock_key(), expected);
     assert_eq!(InstallLockPlan::fleet().key, expected);
     assert_eq!(InstallLockPlan::fleet().wait, INSTALL_LOCK_WAIT);
+    // Builds that install at the same time must wait for one key.
+    assert_eq!(install_lock_key(), -6_906_232_819_088_600_366);
+}
+
+#[test]
+fn the_checksum_of_a_migration_is_its_stored_value() {
+    // The value is computed outside this crate, from the form that the function documents. A stored digest must not change.
+    let built = EmbeddedLater::build(&LaterMigration {
+        version: 3,
+        min_compatible_version: 3,
+        description: "a test",
+        sql: "SELECT 1;\n",
+    });
+    let hex: String = built
+        .checksum
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(
+        hex,
+        "24454095d8d7876ca8e842f34296ca645c83e0f7b50f048c99db4b2ff4da659267afc4ef3e994f3d74e18c741165d931"
+    );
 }
 
 #[test]

@@ -1040,6 +1040,23 @@ mod tests {
     }
 
     #[test]
+    fn the_digest_of_a_recorded_send_is_its_stored_value() {
+        // The value is computed outside this crate, from the form that the function documents. A stored digest must not change.
+        let digest = |once: Option<&SendOnce>| {
+            keyed_digest(
+                DurableStepKind::Send,
+                "orders.charge",
+                b"{\"order\":7}",
+                once,
+            )
+            .to_string()
+        };
+        let once = SendOnce::new("order-7", 60).expect("a key");
+        assert_eq!(digest(Some(&once)), "87c6e050-92f5-b260-bb7b-3751c971e18c");
+        assert_eq!(digest(None), "02479600-785e-046f-8e06-52faef327134");
+    }
+
+    #[test]
     fn the_digest_of_a_start_holds_its_name_its_input_and_its_key_and_no_option() {
         let base = keyed("k", b"1");
         let after_a_deploy = WorkflowStartItem {

@@ -425,6 +425,16 @@ mod tests {
     use super::*;
     use crate::core::id_texts::encode_base64url_nopad;
 
+    /// The checksum stands in each text form that a caller keeps.
+    #[test]
+    fn the_checksum_of_a_text_form_is_its_stored_value() {
+        // The value is computed outside this crate, from the form that the function documents. A stored digest must not change.
+        assert_eq!(
+            compute_text_form_checksum(b"\x01\x02a payload"),
+            [0xa3, 0x73, 0xdc, 0x8a]
+        );
+    }
+
     /// A checked form refuses exactly what the encoding refuses, with the same error, and
     /// gives the same text. The page cursor has the smallest bound, so the test is cheap.
     #[test]
