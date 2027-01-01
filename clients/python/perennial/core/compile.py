@@ -1132,7 +1132,6 @@ def compile_app_code(
             child_start.append({'name': 'child_process_start', 'is_blocking': True, 'hook': _sync_hook})
 
     return {
-        'event_loop': event_loop,
         'tasks': tasks_map,
         'database_steps': db_steps_map,
         'workflows': {'durable': durable_list, 'graphs': graph_list},
