@@ -1295,6 +1295,9 @@ pub(super) fn exit_of_serve(end: TaskServeEnd) -> ChildHostExit {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod death_signal_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
