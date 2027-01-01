@@ -419,6 +419,11 @@ marked **Breaking** below.
   stay in memory until the process ends and must call no `exit`. A program of the
   crate `perennial` (`Client::serve`, `cli::run`) does not change.
 
+- **The SHA-256 digests use the SHA instructions of an ARM64 processor**, as those of an
+  x86_64 processor before. The core takes `sha2` 0.11, which looks for them when a program
+  runs. No digest changes. A program of the Rust client has five to seven fewer packages to
+  compile.
+
 ### Fixed
 - **Linux: a kernel or a sandbox that refuses the parent-death signal no longer stops
   every spawn of a child.** The spawn of a child failed with the refusal of
