@@ -127,7 +127,7 @@ async fn first_copy(
 ) -> OneStatementSend {
     let request = OneStatementRequest {
         items: &batch.items,
-        made_with: None,
+        made_with: &fx.plain_task,
         lineage: None,
         mode: SendMode::Fresh,
         form,

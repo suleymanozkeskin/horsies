@@ -41,6 +41,7 @@ use perennial_core_store::broker::outbox::{
 };
 use perennial_core_store::broker::pools::session_core_pool_for_test_url;
 use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::test_support::registry_reads::end_the_deploy;
 use perennial_core_store::test_support::sql;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_store::test_support::task_send_fixture::RETRYING_TASK;
@@ -205,6 +206,7 @@ async fn a_keyed_wire_send_made_again_after_a_deploy_that_changed_its_defaults_i
             statement
         };
         let _changed = statement.execute(&fixture.pool).await.expect("deploy");
+        end_the_deploy(&fixture.pool).await;
     }
     let (again, _) = answered(call(&client, "send_task", send_args(item.clone()), input).await);
     assert_eq!(again["item"]["kind"], "replayed", "{again}");
@@ -949,6 +951,44 @@ async fn a_send_and_a_rerun_name_their_task_and_their_run_when_the_database_does
         rerun,
         json!({"kind": "run", "run": {"kind": "task", "id": source}})
     );
+}
+
+/// The cluster settings are not registered. A send is refused with that cause, and nothing is
+/// written: by a client that reads the registry for the send, and by one that remembers the
+/// task. The row of the settings holds the digest that the statement of a send compares.
+#[tokio::test]
+async fn a_send_with_no_cluster_settings_is_refused_with_that_cause() {
+    let fixture = TaskSendFixture::new().await;
+    let (remembers, new_client) = (client_on(fixture.pool.url()), client_on(fixture.pool.url()));
+    let input = b"{}";
+    let send = |client| {
+        call(
+            client,
+            "send_task",
+            send_args(task_item(whole(input))),
+            input,
+        )
+    };
+    let (_sent, _) = answered(send(&remembers).await);
+    sql::query("DELETE FROM perennial.perennial_cluster_settings")
+        .execute(&fixture.pool)
+        .await
+        .expect("no cluster settings");
+
+    for (name, client) in [("remembers", &remembers), ("new", &new_client)] {
+        let refusal = refused(send(client).await);
+        assert_eq!(refusal["class"], "Deploy", "{name}: {refusal}");
+        assert_eq!(
+            refusal["code"], "CLUSTER_SETTINGS_NOT_REGISTERED",
+            "{name}: {refusal}"
+        );
+    }
+
+    let runs: i64 = sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs")
+        .fetch_one(&fixture.pool)
+        .await
+        .expect("count the runs");
+    assert_eq!(runs, 1, "only the send before");
 }
 
 #[tokio::test]

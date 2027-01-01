@@ -3,7 +3,8 @@
 //!
 //! A send of one task with no key is first tried as one call of a function of the
 //! schema on the caller's transaction
-//! ([`send_in_caller_by_one_call`]): one round trip, and nothing on the own pool.
+//! ([`send_in_caller_by_one_call`]): one round trip, and nothing on the own pool. The function
+//! writes the ids that a read of the registry gave, so a send whose maker read none skips it.
 //! When that writes nothing, the send goes on as every other one: the own-pool
 //! prelude (the options that the registry gives now, and the route priorities of the
 //! items), then its statements on the caller's transaction. A failure of the prelude
@@ -158,25 +159,18 @@ impl SendTaskInCaller {
         on: &Connected,
         run: &mut CallerRun<'_, T>,
     ) -> Result<CallerCommit<CallerSendAnswer>, Failure> {
-        let (prelude, site) = (prelude_site(CallName::Send), caller_site(CallName::Send));
+        let prelude = prelude_site(CallName::Send);
         if send.prepared().once.is_some() {
             return self.write_by_statements(send.prepared(), run).await;
         }
         let pools = on.open_pools().map_err(|error| error.failure(&prelude))?;
         let class = send.prepared().retention_class_id;
-        let known = KnownOfRegistry {
-            has_id_ranges: pools
-                .main()
-                .retention_class_cache()
-                .class_has_ranges(RetentionFamily::Task, class),
-            remembered: send.remembered_defaults(),
-        };
-        match send_in_caller_by_one_call(run, send.prepared(), known, self.origin)
-            .await
-            .map_err(|error| error.failure(&site))?
-        {
-            FunctionSend::Sent(sent) => return Ok(self.answer_of(send.prepared(), sent)),
-            FunctionSend::NotWritten => {}
+        let has_id_ranges = pools
+            .main()
+            .retention_class_cache()
+            .class_has_ranges(RetentionFamily::Task, class);
+        if let Some(sent) = self.write_by_one_call(send, has_id_ranges, run).await? {
+            return Ok(sent);
         }
         let item = send.prepared_now(on, &prelude).await?;
         ensure_route_priorities_for_items(
@@ -187,6 +181,34 @@ impl SendTaskInCaller {
         .await
         .map_err(|error| error.failure(&prelude))?;
         self.write_by_statements(&item, run).await
+    }
+
+    /// Writes `send`, which has no key, by one call of the function of the schema.
+    /// `has_id_ranges` says whether its retention class has id ranges, when the sender knows it.
+    /// `None`: nothing is written, and the statements answer the send.
+    async fn write_by_one_call<T: CallerTransaction>(
+        &self,
+        send: &SendTask,
+        has_id_ranges: Option<bool>,
+        run: &mut CallerRun<'_, T>,
+    ) -> Result<Option<CallerCommit<CallerSendAnswer>>, Failure> {
+        let Some(read) = send.read_of_the_registry() else {
+            return Ok(None);
+        };
+        let (item, known) = (
+            send.prepared(),
+            KnownOfRegistry {
+                has_id_ranges,
+                read,
+            },
+        );
+        match send_in_caller_by_one_call(run, item, known, self.origin)
+            .await
+            .map_err(|error| error.failure(&caller_site(CallName::Send)))?
+        {
+            FunctionSend::Sent(sent) => Ok(Some(self.answer_of(item, sent))),
+            FunctionSend::NotWritten => Ok(None),
+        }
     }
 
     /// The answer of `item`, which one call of the function wrote as `sent`. Pure.
@@ -221,13 +243,8 @@ impl SendTaskInCaller {
             let mut own =
                 perennial_core_store::history::rerun::caller::OwnTransaction::new(tx, deadline);
             let mut run = CallerRun::new(&mut own);
-            let known = KnownOfRegistry::default();
-            match send_in_caller_by_one_call(&mut run, item, known, self.origin)
-                .await
-                .map_err(|error| error.failure(&site))?
-            {
-                FunctionSend::Sent(sent) => return Ok(self.answer_of(item, sent)),
-                FunctionSend::NotWritten => {}
+            if let Some(sent) = self.write_by_one_call(self.send(), None, &mut run).await? {
+                return Ok(sent);
             }
             let _ = ensure_route_priorities_in_tx(tx, log, std::slice::from_ref(item), deadline)
                 .await

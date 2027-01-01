@@ -8,7 +8,8 @@
 //! statements of the send transaction answer the send, and they name each refusal. The notice
 //! of the route is owed in the outbox.
 //!
-//! The function takes one item with no key and no run limit ([`ItemFacts::of`]).
+//! The function takes one item with no key and no run limit ([`ItemFacts::of`]), with the ids
+//! that a read of the registry gave ([`KnownOfRegistry`]).
 
 #![deny(
     clippy::too_many_lines,
@@ -39,7 +40,9 @@ use crate::history::rerun::{
     CallerColumn, CallerStatement, CallerTransaction, CallerType, StatementValue,
 };
 use perennial_core_db::db::claim_of_call::ClaimOfCall;
-use perennial_core_db::db::send_defaults_cache::{ComparedFacts, TaskSendDefaults};
+use perennial_core_db::db::send_defaults_cache::{
+    PriorityOnRoute, RegisteredTarget, TaskSendDefaults,
+};
 use perennial_core_db::db::{BoundStatement, ParameterType, TypedStatement, WorkDeadline};
 use perennial_core_model::core::defaults::{LOCK_NS_CALL, STORED_VALUE_MAXIMUM};
 use perennial_core_model::core::lifecycle::AttemptFence;
@@ -61,8 +64,8 @@ static SEND_ONE_ITEM_BY_FUNCTION: TypedStatement = TypedStatement::new(
      FROM perennial.perennial_send_one_task_run( \
          $1::uuid, $2::uuid, $3::uuid, $4::timestamptz, $5::timestamptz, $6::bigint, \
          $7::timestamptz, $8::bigint, $9::smallint, $10::smallint, $11::smallint, $12::smallint, \
-         $13::boolean, $14::bytea, $15::text, $16::bigint, $17::text, $18::text, $19::integer, \
-         $20::smallint, $21::smallint, $22::uuid, $23::integer, $24::timestamptz, $25::bigint, \
+         $13::boolean, $14::bytea, $15::text, $16::bigint, $17::uuid, $18::integer, $19::integer, \
+         $20::integer, $21::boolean, $22::uuid, $23::integer, $24::timestamptz, $25::bigint, \
          $26::smallint, $27::uuid, $28::integer, $29::integer, $30::bigint, $31::smallint, \
          $32::text, $33::timestamptz)",
     &[
@@ -82,11 +85,11 @@ static SEND_ONE_ITEM_BY_FUNCTION: TypedStatement = TypedStatement::new(
         ParameterType::Bytea,       // $14 input
         ParameterType::Text,        // $15 trace_carrier
         ParameterType::Int8,        // $16 stored bytes of the item
-        ParameterType::Text,        // $17 task name
-        ParameterType::Text,        // $18 queue name
-        ParameterType::Int4,        // $19 expected options_id
-        ParameterType::Int2,        // $20 expected queue priority
-        ParameterType::Int2,        // $21 expected retention class of the task
+        ParameterType::Uuid,        // $17 the digest of the registry that gave the next three
+        ParameterType::Int4,        // $18 task_name_id
+        ParameterType::Int4,        // $19 options_id
+        ParameterType::Int4,        // $20 route_id
+        ParameterType::Bool,        // $21 whether the registration gave the route the priority
         ParameterType::Uuid,        // $22 the installation of the sender, NULL: not compared
         ParameterType::Int4,        // $23 the class id of the call lock, NULL: not taken
         ParameterType::Timestamptz, // $24 the time of the id
@@ -137,22 +140,30 @@ pub enum FunctionSend {
     NotWritten,
 }
 
-/// The facts of an item that the function takes, made from the item alone.
+/// The facts of an item that the function takes.
 struct ItemFacts {
+    target: RegisteredTarget,
+    priority: PriorityOnRoute,
+    has_id_ranges: Option<bool>,
     times: ItemTimes,
     stored_bytes: i64,
     id_time: DateTime<Utc>,
 }
 
 impl ItemFacts {
-    /// The facts of `item`, or `None` for an item that the function does not take: one with a
-    /// key or a run limit, and one with a time or a size outside its exact range. Pure.
-    fn of(item: &PreparedTaskSend) -> Option<Self> {
+    /// The facts of `item`, whose sender knows `known` of the registry, or `None` for an item
+    /// that the function does not take: one with a key or a run limit, one with a time or a size
+    /// outside its exact range, and one for which the registry gave the sender no target. Pure.
+    fn of(item: &PreparedTaskSend, known: KnownOfRegistry<'_>) -> Option<Self> {
         if item.once.is_some() || item.declared_run_limit.is_some() {
             return None;
         }
+        let queue = item.queue_override.as_deref();
         let stored = item.stored_bytes();
         Some(Self {
+            target: known.read.target(&item.task_name, queue).ok()?,
+            priority: known.read.priority_on_route(queue, item.priority),
+            has_id_ranges: known.has_id_ranges,
             times: times_of(item).ok()?,
             stored_bytes: i64::try_from(stored)
                 .ok()
@@ -180,11 +191,8 @@ struct CallValues<'a> {
     trace_id: Option<Uuid>,
     trace_carrier: Option<&'a str>,
     deadline_scope: Option<i16>,
-    has_id_ranges: Option<bool>,
-    queue: Option<&'a str>,
-    options_id: Option<i32>,
-    queue_priority: Option<i16>,
-    class_id: Option<i16>,
+    registry_digest: Uuid,
+    route_has_priority: bool,
     installation: Option<Uuid>,
     call_lock: Option<i32>,
     sender: Sender,
@@ -194,40 +202,32 @@ struct CallValues<'a> {
     latest_time: DateTime<Utc>,
 }
 
-/// What a sender knows of the registry: whether the retention class of the item has id ranges,
-/// and the facts that it remembers, which the function compares.
-#[derive(Debug, Clone, Copy, Default)]
+/// What a sender knows of the registry: whether the retention class of the item has id ranges
+/// (`None`: it does not know), and what a read gave for its task. The function writes the ids of
+/// that read while the registry has its digest.
+#[derive(Debug, Clone, Copy)]
 pub struct KnownOfRegistry<'a> {
     pub has_id_ranges: Option<bool>,
-    pub remembered: Option<&'a TaskSendDefaults>,
+    pub read: &'a TaskSendDefaults,
 }
 
 impl<'a> CallValues<'a> {
     /// The values of a send of `item` by `sender`, with no installation, call lock or claim.
-    fn new(
-        item: &'a PreparedTaskSend,
-        facts: ItemFacts,
-        known: KnownOfRegistry<'_>,
-        sender: Sender,
-    ) -> Self {
-        let queue = item.queue_override.as_deref();
+    fn new(item: &'a PreparedTaskSend, facts: ItemFacts, sender: Sender) -> Self {
         let trace = item.trace.as_ref();
-        let compared: Option<ComparedFacts> = known
-            .remembered
-            .map(|remembered| remembered.compared_facts(queue));
         Self {
             item,
+            registry_digest: facts.target.registry.stored(),
+            route_has_priority: match facts.priority {
+                PriorityOnRoute::GivenByTheRegistration => true,
+                PriorityOnRoute::NotKnown => false,
+            },
             facts,
             request_digest: (sender.origin != ORIGIN_SENT_BY_DURABLE_RUN)
                 .then_some(item.request_digest),
             trace_id: trace.map(|trace| trace.trace_id),
             trace_carrier: trace.map(|trace| trace.trace_carrier.as_str()),
             deadline_scope: item.deadline.map(|deadline| deadline.scope().to_db_code()),
-            has_id_ranges: known.has_id_ranges,
-            queue,
-            options_id: compared.map(|facts| facts.options_id),
-            queue_priority: compared.map(|facts| facts.queue_priority),
-            class_id: compared.and_then(|facts| facts.retention_class_id),
             installation: None,
             call_lock: None,
             sender,
@@ -254,15 +254,15 @@ impl<'a> CallValues<'a> {
             .value(&self.item.priority)
             .value(&self.item.max_attempts)
             .value(&self.item.retention_class_id)
-            .value(&self.has_id_ranges)
+            .value(&self.facts.has_id_ranges)
             .value(&self.item.encoded_input)
             .value(&self.trace_carrier)
             .value(&self.facts.stored_bytes)
-            .value(&self.item.task_name)
-            .value(&self.queue)
-            .value(&self.options_id)
-            .value(&self.queue_priority)
-            .value(&self.class_id)
+            .value(&self.registry_digest)
+            .value(&self.facts.target.task_name_id)
+            .value(&self.facts.target.options_id)
+            .value(&self.facts.target.route_id)
+            .value(&self.route_has_priority)
             .value(&self.installation)
             .value(&self.call_lock)
             .value(&self.facts.id_time)
@@ -278,8 +278,8 @@ impl<'a> CallValues<'a> {
             .finish()
     }
 
-    /// The values for the driver of a caller, which takes each value as its own: the input,
-    /// the names and the trace carrier are copied.
+    /// The values for the driver of a caller, which takes each value as its own: the input and
+    /// the trace carrier are copied.
     fn for_caller(&self) -> Vec<StatementValue> {
         vec![
             param(self.item.task_run_id),
@@ -294,15 +294,15 @@ impl<'a> CallValues<'a> {
             param(self.item.priority),
             param(self.item.max_attempts),
             param(self.item.retention_class_id),
-            param_opt(self.has_id_ranges),
+            param_opt(self.facts.has_id_ranges),
             param(self.item.encoded_input.clone()),
             param_opt(self.trace_carrier.map(str::to_owned)),
             param(self.facts.stored_bytes),
-            param(self.item.task_name.clone()),
-            param_opt(self.queue.map(str::to_owned)),
-            param_opt(self.options_id),
-            param_opt(self.queue_priority),
-            param_opt(self.class_id),
+            param(self.registry_digest),
+            param(self.facts.target.task_name_id),
+            param(self.facts.target.options_id),
+            param(self.facts.target.route_id),
+            param(self.route_has_priority),
             param_opt(self.installation),
             param_opt(self.call_lock),
             param(self.facts.id_time),
@@ -333,7 +333,7 @@ pub(crate) async fn send_in_caller_by_function<T: CallerTransaction>(
     known: KnownOfRegistry<'_>,
     sender: SenderInCaller,
 ) -> Result<FunctionSend, CallerTxError> {
-    let Some(facts) = ItemFacts::of(item) else {
+    let Some(facts) = ItemFacts::of(item, known) else {
         return Ok(FunctionSend::NotWritten);
     };
     let (named, installation) = match sender {
@@ -354,7 +354,7 @@ pub(crate) async fn send_in_caller_by_function<T: CallerTransaction>(
             None,
         ),
     };
-    let mut values = CallValues::new(item, facts, known, named);
+    let mut values = CallValues::new(item, facts, named);
     values.installation = installation;
     let statement = CallerStatement::with_shape(
         &SEND_ONE_ITEM_BY_FUNCTION,
@@ -398,7 +398,7 @@ pub(super) async fn send_for_attempt(
     fence: AttemptFence,
     deadline: WorkDeadline,
 ) -> Result<Option<SendItemOutcome>, SendTaskError> {
-    let Some(facts) = ItemFacts::of(item) else {
+    let Some(facts) = ItemFacts::of(item, known) else {
         return Ok(None);
     };
     let sender = Sender {
@@ -406,7 +406,7 @@ pub(super) async fn send_for_attempt(
         run_id: Some(fence.task_run_id),
         step_seq: None,
     };
-    let mut values = CallValues::new(item, facts, known, sender);
+    let mut values = CallValues::new(item, facts, sender);
     values.call_lock = Some(LOCK_NS_CALL);
     values.claim_worker_id = Some(fence.worker_id);
     values.claim_generation = Some(fence.claim_generation);
