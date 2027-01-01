@@ -1,12 +1,13 @@
 // Each drain clock of a child process on the wire reads as its own public `DrainClock`: no clock, or a running clock
-// with its start and its deadline.
+// with its start and its deadline. A time that is no safe integer is a defect with a subject.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { DrainClock } from "../../perennial/src/api/types.ts";
 import { Instant } from "../../perennial/src/engine/value_kinds.ts";
-import { convertDrainClock } from "../../perennial/src/engine/wire_convert.ts";
+import { convertDrainClock, microsToInstant } from "../../perennial/src/engine/wire_convert.ts";
+import { PerennialDefect } from "../../perennial/src/index.ts";
 
 describe("the drain clock of a child process", () => {
   it("reads a wire child process without a clock as NO_DRAIN_CLOCK", () => {
@@ -31,4 +32,21 @@ describe("the drain clock of a child process", () => {
       deadline: Instant.fromEpochMicroseconds(BigInt(deadlineMicros)),
     });
   });
+});
+
+describe("the instant of a time of the core", () => {
+  it("is exact for whole microseconds in the safe integer range", () => {
+    for (const us of [0, -1, 1_700_000_000_000_001, Number.MAX_SAFE_INTEGER]) {
+      assert.deepEqual(microsToInstant(us), Instant.fromEpochMicroseconds(BigInt(us)));
+    }
+  });
+
+  for (const us of [0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
+    it(`is a defect with a subject for ${String(us)}`, () => {
+      assert.throws(
+        () => microsToInstant(us),
+        (error: unknown) => error instanceof PerennialDefect && error.subject === "wire.timestamp" && error.cause.includes(String(us)),
+      );
+    });
+  }
 });

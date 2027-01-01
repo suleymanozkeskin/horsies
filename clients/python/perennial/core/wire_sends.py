@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, Literal, assert_never, cast
 
@@ -170,6 +171,59 @@ def _encode_once[K, W, F](
 
 
 # SAFETY: `input_val` is the caller's input of any type; it goes unchanged to `limit_key_json`, which reads the key field of the limit from it.
+@dataclass(frozen=True, slots=True)
+class _KeyOfEachInput:
+    """A run limit keyed by a field of the input: each send or start carries the key of its own input."""
+
+    run_limit: KeyedRunLimit
+
+
+def _run_limit_form_of_any_input[W, C](
+    run_limit: RunLimit | KeyedRunLimit | None,
+    whole_cls: Callable[..., W],
+    creating_cls: Callable[..., C],
+    call: CallName,
+) -> W | C | None | _KeyOfEachInput:
+    """The wire form of a run limit that is the same for every input, or `_KeyOfEachInput` for a limit keyed by an input
+    field. It reads the limit only, so a batch reads it once for all its items."""
+    from perennial._definitions import RunLimit
+
+    if run_limit is None:
+        return None
+    if isinstance(run_limit, RunLimit):
+        return whole_cls(limit=run_limit._name)
+    match run_limit._scope:
+        case 'CREATING_RUN':
+            return creating_cls(limit=run_limit._limit._name)
+        case 'INPUT_FIELD':
+            return _KeyOfEachInput(run_limit)
+        case other:
+            raise PerennialDefect(call.value, f'a keyed run limit has the scope {other!r}, which the wire does not name')
+
+
+# SAFETY: `input_val` is the caller's input of any type; it goes unchanged to `limit_key_json`, which reads the key field of the limit from it.
+def _run_limit_form_of_input[W, I, C](
+    form: W | C | None | _KeyOfEachInput,
+    input_val: object,
+    field_cls: Callable[..., I],
+    call: CallName,
+    field: str,
+) -> W | I | C | None | InvalidCall:
+    """The wire form of the run limit of one input: `form` itself when it is the same for every input, else the form with
+    the key of `input_val`, or the `InvalidCall` when that key cannot be encoded."""
+    if not isinstance(form, _KeyOfEachInput):
+        return form
+    encoded_key = limit_key_json(form.run_limit, input_val, call.value)
+    if isinstance(encoded_key, Err):
+        return _input_invalid(call, field, encoded_key.error.message)
+    return field_cls(
+        limit=form.run_limit._limit._name,
+        field=limit_key_field(form.run_limit, call.value),
+        value=encoded_key.value,
+    )
+
+
+# SAFETY: `input_val` is the caller's input of any type; it goes unchanged to `limit_key_json`, which reads the key field of the limit from it.
 def encode_run_limit[W, I, C](
     run_limit: RunLimit | KeyedRunLimit | None,
     input_val: object,
@@ -181,26 +235,8 @@ def encode_run_limit[W, I, C](
 ) -> W | I | C | None | InvalidCall:
     """The wire form of a run limit, or the `InvalidCall` when the limit key of the input cannot be encoded. A send, a
     recorded send and a recorded start each name their limit in this form; the core makes the key."""
-    from perennial._definitions import RunLimit
-
-    if run_limit is None:
-        return None
-    if isinstance(run_limit, RunLimit):
-        return whole_cls(limit=run_limit._name)
-    match run_limit._scope:
-        case 'CREATING_RUN':
-            return creating_cls(limit=run_limit._limit._name)
-        case 'INPUT_FIELD':
-            encoded_key = limit_key_json(run_limit, input_val, call.value)
-            if isinstance(encoded_key, Err):
-                return _input_invalid(call, field, encoded_key.error.message)
-            return field_cls(
-                limit=run_limit._limit._name,
-                field=limit_key_field(run_limit, call.value),
-                value=encoded_key.value,
-            )
-        case other:
-            raise PerennialDefect(call.value, f'a keyed run limit has the scope {other!r}, which the wire does not name')
+    form = _run_limit_form_of_any_input(run_limit, whole_cls, creating_cls, call)
+    return _run_limit_form_of_input(form, input_val, field_cls, call, field)
 
 
 def _input_invalid(
@@ -596,6 +632,8 @@ def decode_send_task_reply(
 
 def build_send_batch_call(task: SentTask, items: Sequence[SendItem[Any] | KeyedSendItem[Any]]) -> tuple[bytes, bytes] | BatchItemRefused:
     run_limit = _run_limit_to_send(task)
+    # The form of the run limit, once for all items: an item adds only the key of its own input.
+    limit_form = _run_limit_form_of_any_input(run_limit, wo.SendTaskBatchReqItemsItemRunLimitWhole, wo.SendTaskBatchReqItemsItemRunLimitCreatingRun, CallName.SEND_BATCH)
     wire_items: list[wo.SendTaskBatchReqItemsItem] = []
     for index, it in enumerate(items):
         plain_input = _encoded(it._input, CallName.SEND_BATCH, 'input', declared=task._input_type)
@@ -607,15 +645,7 @@ def build_send_batch_call(task: SentTask, items: Sequence[SendItem[Any] | KeyedS
         refused_key = key_refusal(CallName.SEND_BATCH, 'key', getattr(it, '_key', None))
         if refused_key is not None:
             return _refused_item(index, refused_key)
-        rl = encode_run_limit(
-            run_limit,
-            it._input,
-            wo.SendTaskBatchReqItemsItemRunLimitWhole,
-            wo.SendTaskBatchReqItemsItemRunLimitInputField,
-            wo.SendTaskBatchReqItemsItemRunLimitCreatingRun,
-            CallName.SEND_BATCH,
-            'input',
-        )
+        rl = _run_limit_form_of_input(limit_form, it._input, wo.SendTaskBatchReqItemsItemRunLimitInputField, CallName.SEND_BATCH, 'input')
         if isinstance(rl, InvalidCall):
             return _refused_item(index, rl)
         wire_items.append(
@@ -722,6 +752,8 @@ def decode_start_workflow_reply(
 
 
 def build_start_batch_call(workflow: WorkflowDefinition, items: Sequence[StartItem[Any] | KeyedStartItem[Any]]) -> tuple[bytes, bytes] | BatchItemRefused:
+    # The form of the run limit, once for all items: an item adds only the key of its own input.
+    limit_form = _run_limit_form_of_any_input(workflow._run_limit, wo.StartWorkflowBatchReqItemsItemRunLimitWhole, wo.StartWorkflowBatchReqItemsItemRunLimitCreatingRun, CallName.START_BATCH)
     wire_items: list[wo.StartWorkflowBatchReqItemsItem] = []
     for index, it in enumerate(items):
         plain_input = _encoded(it._input, CallName.START_BATCH, 'input', declared=workflow._input_type)
@@ -733,15 +765,7 @@ def build_start_batch_call(workflow: WorkflowDefinition, items: Sequence[StartIt
         refused_key = key_refusal(CallName.START_BATCH, 'key', getattr(it, '_key', None))
         if refused_key is not None:
             return _refused_item(index, refused_key)
-        rl = encode_run_limit(
-            workflow._run_limit,
-            it._input,
-            wo.StartWorkflowBatchReqItemsItemRunLimitWhole,
-            wo.StartWorkflowBatchReqItemsItemRunLimitInputField,
-            wo.StartWorkflowBatchReqItemsItemRunLimitCreatingRun,
-            CallName.START_BATCH,
-            'input',
-        )
+        rl = _run_limit_form_of_input(limit_form, it._input, wo.StartWorkflowBatchReqItemsItemRunLimitInputField, CallName.START_BATCH, 'input')
         if isinstance(rl, InvalidCall):
             return _refused_item(index, rl)
         wire_items.append(
@@ -1245,6 +1269,8 @@ def build_send_batch_in_caller_call(
     database: str | None, task: SentTask, items: Sequence[SendItem[Any] | KeyedSendItem[Any]]
 ) -> tuple[bytes, bytes] | BatchItemRefused:
     run_limit = _run_limit_to_send(task)
+    # The form of the run limit, once for all items: an item adds only the key of its own input.
+    limit_form = _run_limit_form_of_any_input(run_limit, wo.SendTaskBatchInCallerReqCallItemsItemRunLimitWhole, wo.SendTaskBatchInCallerReqCallItemsItemRunLimitCreatingRun, CallName.SEND_BATCH)
     wire_items: list[wo.SendTaskBatchInCallerReqCallItemsItem] = []
     for index, it in enumerate(items):
         plain_input = _encoded(it._input, CallName.SEND_BATCH, 'input', declared=task._input_type)
@@ -1256,15 +1282,7 @@ def build_send_batch_in_caller_call(
         refused_key = key_refusal(CallName.SEND_BATCH, 'key', getattr(it, '_key', None))
         if refused_key is not None:
             return _refused_item(index, refused_key)
-        rl = encode_run_limit(
-            run_limit,
-            it._input,
-            wo.SendTaskBatchInCallerReqCallItemsItemRunLimitWhole,
-            wo.SendTaskBatchInCallerReqCallItemsItemRunLimitInputField,
-            wo.SendTaskBatchInCallerReqCallItemsItemRunLimitCreatingRun,
-            CallName.SEND_BATCH,
-            'input',
-        )
+        rl = _run_limit_form_of_input(limit_form, it._input, wo.SendTaskBatchInCallerReqCallItemsItemRunLimitInputField, CallName.SEND_BATCH, 'input')
         if isinstance(rl, InvalidCall):
             return _refused_item(index, rl)
         wire_items.append(
@@ -1344,6 +1362,8 @@ def build_start_in_caller_call(
 def build_start_batch_in_caller_call(
     database: str | None, workflow: WorkflowDefinition, items: Sequence[StartItem[Any] | KeyedStartItem[Any]]
 ) -> tuple[bytes, bytes] | BatchItemRefused:
+    # The form of the run limit, once for all items: an item adds only the key of its own input.
+    limit_form = _run_limit_form_of_any_input(workflow._run_limit, wo.StartWorkflowBatchInCallerReqCallItemsItemRunLimitWhole, wo.StartWorkflowBatchInCallerReqCallItemsItemRunLimitCreatingRun, CallName.START_BATCH)
     wire_items: list[wo.StartWorkflowBatchInCallerReqCallItemsItem] = []
     for index, it in enumerate(items):
         plain_input = _encoded(it._input, CallName.START_BATCH, 'input', declared=workflow._input_type)
@@ -1355,15 +1375,7 @@ def build_start_batch_in_caller_call(
         refused_key = key_refusal(CallName.START_BATCH, 'key', getattr(it, '_key', None))
         if refused_key is not None:
             return _refused_item(index, refused_key)
-        rl = encode_run_limit(
-            workflow._run_limit,
-            it._input,
-            wo.StartWorkflowBatchInCallerReqCallItemsItemRunLimitWhole,
-            wo.StartWorkflowBatchInCallerReqCallItemsItemRunLimitInputField,
-            wo.StartWorkflowBatchInCallerReqCallItemsItemRunLimitCreatingRun,
-            CallName.START_BATCH,
-            'input',
-        )
+        rl = _run_limit_form_of_input(limit_form, it._input, wo.StartWorkflowBatchInCallerReqCallItemsItemRunLimitInputField, CallName.START_BATCH, 'input')
         if isinstance(rl, InvalidCall):
             return _refused_item(index, rl)
         wire_items.append(

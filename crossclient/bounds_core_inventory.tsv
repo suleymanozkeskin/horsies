@@ -240,7 +240,6 @@ core/durable/src/host/running_body/run_work.rs	SIGNAL_WORKFLOW_STOP_STEPS	u64	8	
 core/durable/src/host/running_body/run_work.rs	STATE_BITS	u32	8	no
 core/durable/src/host/running_body/run_work.rs	STATE_MASK	u64	0xFF	no
 core/durable/src/host/running_body/wake_up_body_scope.rs	END_WRITE_TIME	Duration	Duration::from_secs(1)	no
-core/durable/src/host/running_body/wake_up_host.rs	LIMIT_RESOLUTION	Duration	Duration::from_millis(1)	no
 core/durable/src/host/running_body/wake_up_host.rs	PHASE_DATABASE_STEP_USER_SQL	u8	2	no
 core/durable/src/host/running_body/wake_up_host.rs	PHASE_FINAL_COMMIT	u8	4	no
 core/durable/src/host/running_body/wake_up_host.rs	PHASE_INLINE_STEP	u8	1	no
@@ -1142,6 +1141,7 @@ core/worker/src/worker/executor/child_host/handlers.rs	HANDLER_ERROR_LOG_EVERY	u
 core/worker/src/worker/executor/child_host/handlers.rs	HANDLER_LAST_STATS_BOUND	Duration	Duration::from_secs(1)	no
 core/worker/src/worker/executor/child_host/handlers.rs	HANDLER_QUEUE_EVENTS	NonZeroUsize	match NonZeroUsize::new(10_000) {	no
 core/worker/src/worker/executor/child_host/handlers.rs	HANDLER_STATISTICS_INTERVAL	Duration	Duration::from_secs(5)	no
+core/worker/src/worker/executor/child_host/holder_cell.rs	HOLDER_VERSION_STEP	u32	4	no
 core/worker/src/worker/executor/child_host/host.rs	CHILD_MAX_BLOCKING_THREADS	NonZeroUsize	match NonZeroUsize::new(512) {	no
 core/worker/src/worker/executor/child_host/host.rs	CHILD_POOL_CHECKOUT_WAIT_SECONDS	u32	30	no
 core/worker/src/worker/executor/child_host/host.rs	CHILD_POOL_MAX_AGE	PoolRecycle	PoolRecycle::after_seconds(300)	no
