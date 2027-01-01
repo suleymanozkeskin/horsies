@@ -157,6 +157,9 @@ const CHECK_CRASHED_EXIT_STATUS = 70;
 /** The exit status of a child that cannot serve, when its failure was reported before. */
 const CHILD_NOT_SERVED_EXIT_STATUS = 1;
 
+/** The exit status of a child that got arguments it cannot use (`BAD_ARGUMENTS_EXIT_CODE`). */
+const CHILD_BAD_ARGUMENTS_EXIT_STATUS = 73;
+
 type CommandArguments =
   | { readonly kind: "PARSED"; readonly modulePath: string | undefined; readonly flags: readonly string[] }
   | { readonly kind: "UNKNOWN_FLAG"; readonly flag: string }
@@ -305,6 +308,12 @@ async function run(): Promise<number | CommandEnd> {
   const exits = loadCheckExits();
   const childMode = checkChildMode();
 
+  if (childMode.mode === "BAD_ARGUMENTS") {
+    process.stderr.write(`Perennial child process: the arguments are refused: ${String(childMode.error)}\n`);
+
+    return CHILD_BAD_ARGUMENTS_EXIT_STATUS;
+  }
+
   if (childMode.mode === "CHILD") {
     // The launcher took the marker out of `process.argv`: its arguments are the ones of the worker command, `worker <module>`.
     const modulePath = process.argv.slice(2).filter((a) => !a.startsWith("-"))[1];
@@ -312,7 +321,7 @@ async function run(): Promise<number | CommandEnd> {
     if (modulePath === undefined || childMode.socketFd === undefined || childMode.workerPid === undefined) {
       process.stderr.write("Perennial child process: missing module path, socket fd, or worker pid\n");
 
-      return 2;
+      return CHILD_BAD_ARGUMENTS_EXIT_STATUS;
     }
 
     const { reportRefusedAtBoot, reportThrownAtBoot } = await import("../engine/child_boot_failure.ts");

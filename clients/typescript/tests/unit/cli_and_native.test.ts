@@ -13,6 +13,10 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TS_ROOT = path.resolve(HERE, "../..");
 const BIN_PATH = path.join(TS_ROOT, "perennial/src/tools/bin.ts");
 const PERENNIAL_INDEX_URL = path.join(TS_ROOT, "perennial/src/index.ts");
+const LAUNCHER_PATH = path.join(TS_ROOT, "perennial/src/engine/child_launcher.ts");
+
+/** The child exit code of the core for arguments that a child cannot use (`BAD_ARGUMENTS_EXIT_CODE`). */
+const BAD_ARGUMENTS_EXIT_CODE = 73;
 
 function runCli(args: readonly string[]): {
   readonly status: number | null;
@@ -183,6 +187,30 @@ describe("CLI perennial/src/tools/bin.ts subprocess execution", () => {
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  for (const marker of [["--perennial-child"], ["--perennial-child", "3"], ["--perennial-child", "3", "no-pid"]]) {
+    it(`exits 73 (BAD_ARGUMENTS) on the child marker ${marker.join(" ")}, and imports no module`, () => {
+      const ended = runCli(["worker", "./no-such-module.ts", ...marker]);
+
+      assert.equal(ended.status, BAD_ARGUMENTS_EXIT_CODE, ended.stderr);
+      assert.match(ended.stderr, /^Perennial child process: the arguments are refused: /mu);
+    });
+  }
+
+  it("exits 73 (BAD_ARGUMENTS) when a child start has no module path", () => {
+    const preloadFlag = typeof Bun !== "undefined" ? "--preload" : "--import";
+
+    // The launcher takes the marker of this parent out of the arguments, as in a child of a worker. Descriptor 3 is open.
+    const ended = spawnSync(process.execPath, [preloadFlag, LAUNCHER_PATH, BIN_PATH, "worker", "--perennial-child", "3", String(process.pid)], {
+      cwd: TS_ROOT,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe", "pipe"],
+      timeout: 15_000,
+    });
+
+    assert.equal(ended.status, BAD_ARGUMENTS_EXIT_CODE, ended.stderr);
+    assert.match(ended.stderr, /missing module path/u);
   });
 
   it("exits 64 (USAGE_INVALID, EX_USAGE of sysexits.h) when the module path is missing", () => {
