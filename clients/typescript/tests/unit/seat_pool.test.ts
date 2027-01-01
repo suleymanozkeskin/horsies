@@ -52,6 +52,17 @@ class PlayedWorker extends EventEmitter {
   }
 }
 
+/** A played seat worker whose post of a run throws, as the post of a value that cannot be copied does. */
+class RefusingWorker extends PlayedWorker {
+  override postMessage(message: Record<string, unknown>): void {
+    if (message["kind"] === "run") {
+      throw new Error("the input does not clone");
+    }
+
+    super.postMessage(message);
+  }
+}
+
 interface CountedRun {
   readonly inv: NativeTaskInvocation;
   readonly stopPolls: () => number;
@@ -750,5 +761,57 @@ describe("an app that declares thread tasks", () => {
       declaresThreadTasks(Definitions({ tasks: [implement(asyncTask, async () => ok(1)), implement(thread, async () => ok(1))] })),
       true,
     );
+  });
+});
+
+describe("the note that a body began in the child", () => {
+  test("comes when the run is posted to its seat", async () => {
+    let noted = 0;
+    const played = playedPool();
+    const runner = createSeatRunner(() => TARGET, {
+      noteABodyBegan: () => {
+        noted += 1;
+      },
+      startWorker: played.start,
+    });
+    const answering = runner.run(countedRun("work").inv);
+    const worker = played.workers[0];
+
+    assert.ok(worker !== undefined);
+    assert.equal(noted, 0, "no body begins before its seat is ready");
+    worker.say({ kind: "ready", seatIndex: 0 });
+    worker.say({ kind: "result", jobId: 1, answer: { kind: "OK" } });
+    assert.equal((await answering).kind, "OK");
+    assert.equal(noted, 1);
+    runner.close();
+  });
+
+  // Before, the note came before the post, so a fresh child whose first post was refused ended with 80 and blamed its run.
+  test("does not come when the post of the run is refused, and the child ends at a seat defect", async () => {
+    let noted = 0;
+    const defects: string[] = [];
+    const workers: RefusingWorker[] = [];
+    const runner = createSeatRunner(() => TARGET, {
+      endChildAtDefect: (message) => defects.push(message),
+      noteABodyBegan: () => {
+        noted += 1;
+      },
+      startWorker: () => {
+        const worker = new RefusingWorker();
+
+        workers.push(worker);
+
+        return worker.asHandle();
+      },
+    });
+    const answering = runner.run(countedRun("work").inv);
+    const worker = workers[0];
+
+    assert.ok(worker !== undefined);
+    worker.say({ kind: "ready", seatIndex: 0 });
+    assert.equal((await answering).kind, "CLIENT_DEFECT");
+    assert.equal(noted, 0);
+    assert.deepEqual(defects, ["a message to the seat worker failed: Error: the input does not clone"]);
+    runner.close();
   });
 });

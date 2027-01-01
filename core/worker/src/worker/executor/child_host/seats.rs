@@ -124,13 +124,13 @@ use super::shared_wake_ups::{SeatStart, SeatWakeUpHosts, SharedSeatKind};
 use super::wake_up_seat::{serve_isolated_wake_up, WakeUpServed};
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
-    AttemptOccupant, BodyEnd, BodyInProcess, BodyReturnedFrame, CancelGraceMicros, CancelRunCause,
-    CancelTarget, CancelledBody, CancelledLoop, ChildFrame, DeadlineMovedFrame, FailureDetail,
-    IsolatedWork, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame,
-    LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ParentFrame, ResultFrame,
-    RunCancelledFrame, RunEnd, RunFrame, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame,
-    SharedRunFrame, SharedWork, StoredOptionsRefusal, TaskInputText, TaskTimeoutMicros,
-    TimeLeftMicros, LOOP_BLOCK_LIMIT,
+    note_a_body_began, AttemptOccupant, BodyEnd, BodyInProcess, BodyReturnedFrame,
+    CancelGraceMicros, CancelRunCause, CancelTarget, CancelledBody, CancelledLoop, ChildFrame,
+    DeadlineMovedFrame, FailureDetail, IsolatedWork, LeftWorkEnd, LeftWorkEndedFrame,
+    LeftWorkStuckFrame, LeftoverCancelFrame, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit,
+    NoLeftWork, ParentFrame, ResultFrame, RunCancelledFrame, RunEnd, RunFrame, RunRef,
+    RunStuckFrame, SeatEnd, SharedResultFrame, SharedRunFrame, SharedWork, StoredOptionsRefusal,
+    TaskInputText, TaskTimeoutMicros, TimeLeftMicros, LOOP_BLOCK_LIMIT,
 };
 use perennial_core_durable::host::running_body::body_time::{BodyTimeLimit, LimitStep};
 use perennial_core_durable::host::running_body::end_path::{BlockingLatch, EndPathEntry};
@@ -2742,7 +2742,16 @@ fn begin_on_host_seat<'a>(
         }
     };
     match cancel.gate.begin_body() {
-        BodyStart::Start => Ok(taken),
+        BodyStart::Start => {
+            // The body of the run begins now: a defect from here on can come from its code.
+            match &taken {
+                Some(held) => held.note_the_body_begins(),
+                // No seat is held only after a cancel that came first, which the gate
+                // holds; a body that begins all the same is noted.
+                None => note_a_body_began(),
+            }
+            Ok(taken)
+        }
         BodyStart::CancelledBeforeBody => Err(cancelled_before_body_blocking(context, run_ref)),
     }
 }
