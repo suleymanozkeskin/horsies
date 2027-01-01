@@ -707,6 +707,7 @@ fn the_text_of_a_lost_start_and_a_lost_start_batch_round_trips() {
 
 #[test]
 fn the_text_of_a_lost_rerun_round_trips_and_a_text_over_its_cap_is_refused_before_decode() {
+    use perennial_core_model::core::id_texts::{encode_text_form, TextFormError, TextFormKind};
     for key in [RerunKey::Unkeyed, rerun_key()] {
         let mut request = rerun_request_for_unit(Uuid::from_u128(1));
         request.key = key;
@@ -725,8 +726,13 @@ fn the_text_of_a_lost_rerun_round_trips_and_a_text_over_its_cap_is_refused_befor
             request
         );
     }
-    let over = format!("ou_{}", "A".repeat(TextFormKindCap::bytes() + 1));
-    assert!(LostWorkflowRerun::parse(&over).is_err());
+    let kind = TextFormKind::OutcomeUnknown;
+    let mut over = encode_text_form(kind, &[]).expect("encodes");
+    over.extend(std::iter::repeat_n('A', kind.max_bytes()));
+    assert!(matches!(
+        LostWorkflowRerun::parse(&over),
+        Err(TextFormError::TooLarge { .. })
+    ));
     let task_text = OutcomeUnknownWorkflowStart {
         start: prepared_for_text(),
         form: perennial_core_model::core::declarations::WorkflowForm::Graph,
@@ -735,15 +741,6 @@ fn the_text_of_a_lost_rerun_round_trips_and_a_text_over_its_cap_is_refused_befor
     .to_text()
     .expect("a start text");
     assert!(LostWorkflowRerun::parse(&task_text).is_err());
-}
-
-/// The byte cap of the `OutcomeUnknown` text form.
-struct TextFormKindCap;
-
-impl TextFormKindCap {
-    fn bytes() -> usize {
-        perennial_core_model::core::id_texts::TextFormKind::OutcomeUnknown.max_bytes()
-    }
 }
 
 fn prepared_for_text() -> perennial_core_store::workflow_engine::start::PreparedWorkflowStart {

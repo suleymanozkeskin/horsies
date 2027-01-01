@@ -4266,8 +4266,9 @@ type RepeatOutcomeFor<Self extends WriteCaller> = Self extends "NO_WAIT"
   ? { readonly kind: Exclude<OutcomeKind, "RERUN" | "ALREADY_RERUN" | "NOT_RERUN" | "MAYBE_RERUN" | "MAYBE_KEYED_RERUN"> }
   : unknown;
 
-/** The calls that do not wait for another run, on the app and on `attempt.app`. Perennial repeats a lost write and
- * retries a passing fault inside `giveUpAfter`, always with the same run id. */
+/** The calls that do not wait for another run, on the app and on `attempt.app`. A call of the app repeats a lost write
+ * and retries a passing fault inside `giveUpAfter`, always with the same run id. A call of `attempt.app` is one try:
+ * repair its `MAYBE_…` with `attempt.app.repeat`. */
 interface WriteCalls<Self extends WriteCaller> {
   /** Sends a task run with no key. A lost reply is repaired by `app.repeat`. */
   send<I, O, E>(

@@ -52,7 +52,7 @@ pub async fn send_receipt(app: &Client, order_id: String) -> String {
 }
 ```
 
-The library repeats a lost write inside the call, within `give_up_after` (5 s by default), always with the same run id. Only after that does a call give `NotSent` or `MaybeSent`.
+A call of the client repeats a lost write and retries a passing fault inside the call, within `give_up_after` (5 s by default), always with the same run id. Only after that does it give `NotSent` or `MaybeSent`. A call of `attempt.app()`, from the body of a task, is one try: repair its `MaybeSent` with `attempt.app().repeat(maybe)`.
 
 ## Send Options
 
