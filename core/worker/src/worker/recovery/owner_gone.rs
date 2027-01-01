@@ -12,8 +12,8 @@
 //!   failover can lose a registration and give its number to another process.
 //!   `UPDATE perennial_workers SET dead_at = greatest(perennial_now(), alive_at)
 //!    WHERE worker_id = $1 AND booted_at = $3 AND dead_at IS NULL AND stopped_at IS NULL
-//!    AND beat_count = $2 RETURNING dead_at`. A stopped worker (`stopped_at` set) is not
-//!    read and not declared.
+//!    AND beat_count = $2 RETURNING dead_at`.
+//!   A stopped worker (`stopped_at` set) is not read and not declared.
 //! - [`reap_unreaped_workers`] reads `perennial_workers_unreaped`
 //!   (`dead_at IS NOT NULL AND reaped_at IS NULL`) and releases the claimed
 //!   `perennial_attempt_queue` entries at once (atomically returning held queue
