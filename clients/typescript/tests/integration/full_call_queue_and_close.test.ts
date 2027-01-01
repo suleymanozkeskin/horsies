@@ -43,12 +43,13 @@ const Work = defineTask({
 
 const DEFINITIONS = Definitions({ tasks: [implement(Work, async (_attempt, input) => ok(input.n))] });
 
-function appOn(url: string): Perennial {
-  return assertOk(Perennial.create(DEFINITIONS, { database: { url }, giveUpAfter: Duration.seconds(30) }));
+function appOn(url: string, giveUpAfter: Duration = Duration.seconds(30)): Perennial {
+  return assertOk(Perennial.create(DEFINITIONS, { database: { url }, giveUpAfter }));
 }
 
-/** Runs `body` with the URL of a server that takes each connection and never answers. */
-async function withSilentServer(body: (url: string) => Promise<void>): Promise<void> {
+/** Runs `body` with the URL of a server that takes each connection and never answers, and with the call that ends the
+ * server and its connections. */
+async function withSilentServer(body: (url: string, hangUp: () => void) => Promise<void>): Promise<void> {
   const held = new Set<Socket>();
 
   const server = createServer((socket) => {
@@ -58,17 +59,21 @@ async function withSilentServer(body: (url: string) => Promise<void>): Promise<v
 
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 
-  try {
-    // SAFETY: the server listens on a TCP port, so its address is an `AddressInfo`.
-    const { port } = server.address() as AddressInfo;
-
-    await body(`postgresql://postgres@127.0.0.1:${port}/never_answers?sslmode=disable`);
-  } finally {
+  const hangUp = (): void => {
     for (const socket of held) {
       socket.destroy();
     }
 
     server.close();
+  };
+
+  try {
+    // SAFETY: the server listens on a TCP port, so its address is an `AddressInfo`.
+    const { port } = server.address() as AddressInfo;
+
+    await body(`postgresql://postgres@127.0.0.1:${port}/never_answers?sslmode=disable`, hangUp);
+  } finally {
+    hangUp();
   }
 }
 
@@ -81,10 +86,9 @@ describe("a full call queue", () => {
       await pg.connect();
 
       try {
-        await withSilentServer(async (silent) => {
-          const waiting = appOn(silent);
-          // The close below ends each read with a defect, so the ends are taken from the start.
-          const ends = Promise.allSettled(
+        await withSilentServer(async (silent, hangUp) => {
+          const waiting = appOn(silent, Duration.seconds(0));
+          const reads = Promise.all(
             Array.from({ length: MOST_CALLS_IN_FLIGHT }, () => waiting.queues.state(QUEUE.name)),
           );
 
@@ -99,8 +103,11 @@ describe("a full call queue", () => {
 
           ignore(assertKind(ended, "COMMITTED"));
 
+          assert.deepEqual(await appOn(url).close(), { kind: "NEVER_CONNECTED" });
+
+          hangUp();
+          assert.ok((await reads).every((read) => read.kind === "NOT_READ"));
           assert.deepEqual(await waiting.close(), { kind: "NEVER_CONNECTED" });
-          assert.ok((await ends).every((end) => end.status === "rejected"));
           ignore(assertKind(await runtime.app.send(Work, { n: 2 }), "SENT"));
         });
       } finally {
