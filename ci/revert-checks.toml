@@ -4788,3 +4788,16 @@ replace = 'std::process::exit(CHILD_HOST_NOT_RUN_EXIT_CODE)'
 command = 'cargo test -p perennial-engine --test child_boot_failure_live -- a_child_whose_arguments_are_refused_ends_with_the_code_of_the_core_for_them'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "typescript-skills-install-replaces-no-link"
+file = "clients/typescript/perennial/src/tools/skills.ts"
+find = """
+  if (link.value) {
+    return err({ kind: "destinationIsLink", destination });
+  }
+"""
+replace = ""
+command = "cd clients/typescript && bun install --frozen-lockfile && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/tools/skills.test.ts"
+expect = "fail"
+timeout_minutes = 10
