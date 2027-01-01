@@ -579,6 +579,16 @@ marked **Breaking** below.
   compile.
 
 ### Fixed
+- **Python: a database step parameter that a statement cannot hold is the documented refusal.**
+  An integer outside 64 bits, or a JSON value nested deeper than `json.dumps` can walk, gives
+  `DatabaseStatementFailed` with `StatementRefusedByEngine(PARAMETER_REFUSED)`. Before, the
+  body got an `OverflowError` of the native module or a `RecursionError`, which a handler of
+  `DatabaseStatementFailed` does not catch.
+- **Python: a dict that changes its size during its typed encode no longer panics.** The
+  encode of a dict with inline values runs Python code for some of them (the `utcoffset` of a
+  `tzinfo`), and that code, or another thread, can add or remove a key. The encode now takes
+  the pairs of the dict first and writes them. Before, the native module panicked, and the
+  caller got a `PanicException`, which `except Exception` does not catch.
 - **No write of an app runs after its `close` has returned.** A call that started at the
   moment of the close could still commit after it. Such a call now ends with the defect of a
   closed app, as a call after `close` does, and it writes nothing.
