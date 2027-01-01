@@ -142,7 +142,8 @@ impl RunTasks {
         let ended = CallEnded {
             piece: Mutex::new(Some(piece)),
         };
-        let _registered = call.call_method1("add_done_callback", (ended,))?;
+        let _registered =
+            call.call_method1(pyo3::intern!(call.py(), "add_done_callback"), (ended,))?;
         Ok(())
     }
 
@@ -186,10 +187,10 @@ impl RunTasks {
     ) -> PyResult<()> {
         let alive = py
             .import("asyncio")?
-            .call_method1("all_tasks", (event_loop,))?;
+            .call_method1(pyo3::intern!(py, "all_tasks"), (event_loop,))?;
         for task in alive.try_iter()? {
             let task = task?;
-            let context = task.call_method0("get_context")?;
+            let context = task.call_method0(pyo3::intern!(py, "get_context"))?;
             let occupant = loop_occupant(py, Some(&context))?;
             if occupant.is_some_and(|occupant| occupant.get().is_of_run(self)) {
                 self.adopt(&task, event_loop, under)?;
@@ -215,14 +216,14 @@ impl RunTasks {
         let (piece, rounds_seen) = match (own, under.upgrade()) {
             (Ok(work), _) => (Arc::new(work), 0),
             (Err(HostWorkRefused::RunEnded), Some(held)) => {
-                task.call_method0("cancel")?;
+                task.call_method0(pyo3::intern!(task.py(), "cancel"))?;
                 let rounds_seen = rounds_asked(&held);
                 (held, rounds_seen)
             }
             (Err(HostWorkRefused::RunEnded), None)
             | (Err(HostWorkRefused::TooMuchWork { .. }), _) => {
                 self.lock_registered().remove(&key);
-                task.call_method0("cancel")?;
+                task.call_method0(pyo3::intern!(task.py(), "cancel"))?;
                 return Ok(());
             }
         };
@@ -234,7 +235,9 @@ impl RunTasks {
             piece: Arc::downgrade(&piece),
             ended: Mutex::new(Some(ended_tx)),
         };
-        if let Err(error) = task.call_method1("add_done_callback", (done,)) {
+        if let Err(error) =
+            task.call_method1(pyo3::intern!(task.py(), "add_done_callback"), (done,))
+        {
             self.lock_registered().remove(&key);
             return Err(error);
         }
@@ -261,13 +264,13 @@ impl RunTasks {
 /// qualified name, or the task's own name when the coroutine has none.
 fn piece_name(task: &Bound<'_, PyAny>) -> String {
     let coroutine_name = task
-        .call_method0("get_coro")
-        .and_then(|coroutine| coroutine.getattr("__qualname__"))
+        .call_method0(pyo3::intern!(task.py(), "get_coro"))
+        .and_then(|coroutine| coroutine.getattr(pyo3::intern!(task.py(), "__qualname__")))
         .and_then(|name| name.extract::<String>());
     match coroutine_name {
         Ok(name) => name,
         Err(_no_coroutine_name) => task
-            .call_method0("get_name")
+            .call_method0(pyo3::intern!(task.py(), "get_name"))
             .and_then(|name| name.extract::<String>())
             .unwrap_or_else(|_unnamed| "asyncio task".to_owned()),
     }
@@ -288,7 +291,7 @@ struct PieceDone {
 impl PieceDone {
     fn __call__(&self, py: Python<'_>, task: &Bound<'_, PyAny>) {
         match task
-            .call_method0("get_loop")
+            .call_method0(pyo3::intern!(py, "get_loop"))
             .and_then(|event_loop| self.tracker.adopt_alive(py, &event_loop, &self.piece))
         {
             Ok(()) => {}
@@ -362,11 +365,14 @@ async fn watch_piece<T>(
 /// cancel: the error goes to the unraisable hook.
 pub(crate) fn cancel_on_loop(task: &Py<PyAny>, event_loop: &Py<PyAny>) {
     let _interpreter_alive = Python::try_attach(|py| {
-        let scheduled = task.bind(py).getattr("cancel").and_then(|cancel| {
-            event_loop
-                .bind(py)
-                .call_method1("call_soon_threadsafe", (cancel,))
-        });
+        let scheduled = task
+            .bind(py)
+            .getattr(pyo3::intern!(py, "cancel"))
+            .and_then(|cancel| {
+                event_loop
+                    .bind(py)
+                    .call_method1(pyo3::intern!(py, "call_soon_threadsafe"), (cancel,))
+            });
         if let Err(error) = scheduled {
             error.write_unraisable(py, Some(task.bind(py)));
         }

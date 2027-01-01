@@ -595,6 +595,7 @@ def decode_send_task_reply(
 
 
 def build_send_batch_call(task: SentTask, items: Sequence[SendItem[Any] | KeyedSendItem[Any]]) -> tuple[bytes, bytes] | BatchItemRefused:
+    run_limit = _run_limit_to_send(task)
     wire_items: list[wo.SendTaskBatchReqItemsItem] = []
     for index, it in enumerate(items):
         plain_input = _encoded(it._input, CallName.SEND_BATCH, 'input', declared=task._input_type)
@@ -607,7 +608,7 @@ def build_send_batch_call(task: SentTask, items: Sequence[SendItem[Any] | KeyedS
         if refused_key is not None:
             return _refused_item(index, refused_key)
         rl = encode_run_limit(
-            _run_limit_to_send(task),
+            run_limit,
             it._input,
             wo.SendTaskBatchReqItemsItemRunLimitWhole,
             wo.SendTaskBatchReqItemsItemRunLimitInputField,
@@ -1243,6 +1244,7 @@ def build_send_in_caller_call(
 def build_send_batch_in_caller_call(
     database: str | None, task: SentTask, items: Sequence[SendItem[Any] | KeyedSendItem[Any]]
 ) -> tuple[bytes, bytes] | BatchItemRefused:
+    run_limit = _run_limit_to_send(task)
     wire_items: list[wo.SendTaskBatchInCallerReqCallItemsItem] = []
     for index, it in enumerate(items):
         plain_input = _encoded(it._input, CallName.SEND_BATCH, 'input', declared=task._input_type)
@@ -1255,7 +1257,7 @@ def build_send_batch_in_caller_call(
         if refused_key is not None:
             return _refused_item(index, refused_key)
         rl = encode_run_limit(
-            _run_limit_to_send(task),
+            run_limit,
             it._input,
             wo.SendTaskBatchInCallerReqCallItemsItemRunLimitWhole,
             wo.SendTaskBatchInCallerReqCallItemsItemRunLimitInputField,

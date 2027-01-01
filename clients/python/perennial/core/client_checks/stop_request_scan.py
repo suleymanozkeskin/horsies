@@ -70,6 +70,8 @@ def unread_stop_request_problems(task: Task[Any, Any, Any]) -> list[HostProblem]
 class _AttemptScanner(HandleScanner):
     """The scan of the body, or of a plain function that gets its attempt."""
 
+    __slots__ = ('_uses',)
+
     def __init__(self, function: Callable[..., object], function_tree: ast.AST, uses: _AttemptUses) -> None:
         super().__init__(function, function_tree)
         self._uses = uses

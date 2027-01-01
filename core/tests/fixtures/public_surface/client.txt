@@ -101,6 +101,7 @@ use SharedProcessSettings
 use SharedProcessesSettings
 use SocketValueRefused
 use SqlStateCode
+use SqlStateCodeRefused
 use SqlStateOf
 use StatementValue
 use TelemetrySettings

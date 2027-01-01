@@ -529,7 +529,7 @@ The transaction has no call of its own.
 Perennial never commits or rolls back for the caller.
 
 The adapters are Cargo features: `tokio-postgres` (for `tokio_postgres::Transaction`) and `sqlx` (for `sqlx::Transaction`).
-Any type that implements `CallerConnection` works. Perennial does not check that such a connection has an open transaction: begin it first.
+Any type that implements `CallerConnection` works. Perennial does not check that such a connection has an open transaction: begin it first. Its `CallerStatementError { cause, message }` names a `DriverFailureCause`: `RefusedByDatabase { sqlstate: SqlState::parse("23505")? }`, `ConnectionLost`, or `DriverFailed` (no answer of the database). Give `ConnectionLost` for a lost connection: with `DriverFailed` for each statement, the call cannot prove that the transaction rolls back, and it panics with `PerennialDefect`.
 
 ```rust
 use perennial::{Client, Reason};
@@ -565,7 +565,7 @@ pub async fn send_with_the_order(app: &Client, database_url: &str, order_id: &st
   `tx.now().send` gives `Ok(SentOnCommit { run })`, or `Err(TxSendReason::CallerTransactionFailed(..))`. `TxSendReason` is in `perennial::sets`, with the other exact sets of the calls.
 - `tx.now().start` gives `Ok(StartedOnCommit { run })`, and `tx.now().start_batch` gives `Ok(BatchStartedOnCommit { runs })`. Nothing of a workflow runs at the start: a worker builds the graph, or runs the function for the first time, after the commit. A start in the transaction does not read a run limit: at a full limit that refuses, its run ends `REFUSED_BY_RUN_LIMIT` after the commit.
 - A failed call leaves the caller transaction able only to roll back. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`).
-  A failed statement gives `CallerTransactionFailed` with its cause. Two causes have no more exact code: `SQLSTATE_NOT_CLASSIFIED` (`detail` has the SQLSTATE and the text of the server) and `CALLER_DRIVER_FAILED` (the driver gave no SQLSTATE; `detail` has its text).
+  A failed statement gives `CallerTransactionFailed` with its cause. Two causes have no more exact code: `SQLSTATE_NOT_CLASSIFIED` (`detail` has the SQLSTATE and the text of the server) and `CALLER_DRIVER_FAILED` (`DriverFailureCause::DriverFailed`: no answer of the database; `detail` has the text of the driver).
 - A call of `tx.after_commit()` gives its held value with a `call`: `SendHeld { run, call }` for a keyed send, `StartHeld` for a keyed start, `SendBatchHeld { runs, call }` for a keyed batch. Read its answer with `app.held_answer(&held.call)`: `HeldAnswer::Resolved(outcome)` with the outcome enum of the call, `CallNotCommittedYet`, `CallNotYetApplied` or `CallNotCommitted` (the transaction rolled back: the call never applies). A refusal at the apply also writes a `FeedEvent::HeldCallRefused` to the feed and to `on_notice`. Its `call_id` equals `held.call.id()`.
   `held.call.to_string()` is the text to store, and `text.parse::<AnyHeldCall>()` reads it back.
 - `app.transaction_in(&mut connection, "name")` wraps a connection to a separate app database declared with `AppDatabase`.

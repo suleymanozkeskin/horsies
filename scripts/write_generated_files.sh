@@ -12,7 +12,7 @@
 # After it, `git diff` shows the generated files that were stale. A tree whose files are current stays as it is. The job
 # write-generated-files of .github/workflows/tests.yml runs it on a branch and gives the difference as a patch.
 #
-# Needs: the Rust toolchain with rustfmt, uv, bun, and a PostgreSQL server where it may create databases. It builds the
+# Needs: the Rust toolchain with rustfmt, cargo-about (its version: scripts/third_party_licences.py), uv, bun, and a PostgreSQL server where it may create databases. It builds the
 # native module of the Python client and installs the packages of webui/ and of clients/python.
 # Exit status: nonzero at the first program that fails. The files that were written before it stay.
 set -euo pipefail
@@ -148,6 +148,8 @@ part --after contract_database "the contract snapshot" write_the_contract
 
 prepare_web_packages() { timed "(the packages of the web UI)" in_folder webui bun install --frozen-lockfile; }
 part --after web_packages "the build of the web UI" in_folder webui bun run build
+# After the build of the web UI: each notice ends with the notice of that build.
+part "the licences of third-party code" python3 -I scripts/third_party_licences.py
 
 # The build texts are digests of the clients. The native module holds one, so it is built after them.
 part "the build texts of the clients" python3 -I scripts/gen_build_text.py

@@ -12,6 +12,7 @@ import asyncio
 import threading
 import typing
 import uuid
+import weakref
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Final, Literal, LiteralString, Never, assert_never, cast, final, overload
@@ -161,12 +162,27 @@ def _encode_sleep_target(until: timedelta | datetime) -> wc.CtxSleepReqTarget:
     return wc.CtxSleepReqTargetUntil(instant=_instant_ctx(until))
 
 
+_RECORD_RETURN_TYPE_CACHE: weakref.WeakKeyDictionary[Callable[[], Any], object] = weakref.WeakKeyDictionary()
+
+
 def _record_return_type(compute: Callable[[], Any]) -> object:
+    try:
+        cached = _RECORD_RETURN_TYPE_CACHE.get(compute)
+    except TypeError:
+        cached = None
+    if cached is not None:
+        return cached
     try:
         hints = typing.get_type_hints(compute)
     except (NameError, TypeError):
-        return object
-    return hints.get('return', object)
+        ret: object = object
+    else:
+        ret = hints.get('return', object)
+    try:
+        _RECORD_RETURN_TYPE_CACHE[compute] = ret
+    except TypeError:
+        pass
+    return ret
 
 
 def _encode_read_other_target(run: AnyRunRef, what: Any) -> tuple[bytes, bytes]:
@@ -388,27 +404,27 @@ class AsyncAttempt:
 
     __slots__ = ('_core', '_output', '_app', '_run', '_worker', '_origin', '_root_origin')
     _core: _core.CoreAttempt
-    _output: AsyncOutputWriter
-    _app: AsyncNoWaitApp
+    _output: AsyncOutputWriter | None
+    _app: AsyncNoWaitApp | None
     _run: TaskRunId
     _worker: WorkerId | RanOnTestRuntime
     _origin: Origin | None
     _root_origin: Origin | None
 
     def __init__(self, core_attempt: _core.CoreAttempt) -> None:
-        from perennial._app import AsyncNoWaitApp
-
         self._core = core_attempt
-        self._output = AsyncOutputWriter(core_attempt)
-        self._app = AsyncNoWaitApp(core_attempt)
+        self._output = None
+        self._app = None
         self._run = TaskRunId._from_uuid(_attempt_task_uuid(core_attempt))
         worker_id = core_attempt.worker_id
         self._worker = RanOnTestRuntime() if worker_id is None else WorkerId._from_int(worker_id)
-        self._origin = None if core_attempt.origin is None else decode_origin_dict(core_attempt.origin)
-        self._root_origin = None if core_attempt.root_origin is None else decode_origin_dict(core_attempt.root_origin)
+        self._origin = None
+        self._root_origin = None
 
     @property
     def output(self) -> AsyncOutputWriter:
+        if self._output is None:
+            self._output = AsyncOutputWriter(self._core)
         return self._output
 
     @property
@@ -431,6 +447,10 @@ class AsyncAttempt:
     @property
     def app(self) -> AsyncNoWaitApp:
         """The calls that a task body may make (no waits)."""
+        if self._app is None:
+            from perennial._app import AsyncNoWaitApp
+
+            self._app = AsyncNoWaitApp(self._core)
         return self._app
 
     @property
@@ -453,14 +473,20 @@ class AsyncAttempt:
     def origin(self) -> Origin:
         """What made this task run."""
         if self._origin is None:
-            raise PerennialDefect('attempt.origin', 'core fact missing: this attempt names no origin')
+            raw = self._core.origin
+            if raw is None:
+                raise PerennialDefect('attempt.origin', 'core fact missing: this attempt names no origin')
+            self._origin = decode_origin_dict(raw)
         return self._origin
 
     @property
     def root_origin(self) -> Origin:
         """The origin of the root run of this run's tree (a rerun starts a new tree)."""
         if self._root_origin is None:
-            raise PerennialDefect('attempt.root_origin', 'core fact missing: this attempt names no root origin')
+            raw = self._core.root_origin
+            if raw is None:
+                raise PerennialDefect('attempt.root_origin', 'core fact missing: this attempt names no root origin')
+            self._root_origin = decode_origin_dict(raw)
         return self._root_origin
 
     def stop_request(self) -> StopRequested | NoStopRequest:
@@ -1331,11 +1357,11 @@ class AsyncWorkflowContext:
 
     def origin(self) -> Origin:
         """What made this workflow run."""
-        return self._eng._origin
+        return self._eng.origin
 
     def root_origin(self) -> Origin:
         """The origin of the root run of this run's tree (a rerun starts a new tree)."""
-        return self._eng._root_origin
+        return self._eng.root_origin
 
     @overload
     async def cancel(self, run: AnyTaskRunRef, *, scope: CancelScope, reason: str) -> RecordedTaskCancelOutcome: ...
@@ -1551,27 +1577,27 @@ class Attempt:
 
     __slots__ = ('_core', '_output', '_app', '_run', '_worker', '_origin', '_root_origin')
     _core: _core.CoreAttempt
-    _output: OutputWriter
-    _app: NoWaitApp
+    _output: OutputWriter | None
+    _app: NoWaitApp | None
     _run: TaskRunId
     _worker: WorkerId | RanOnTestRuntime
     _origin: Origin | None
     _root_origin: Origin | None
 
     def __init__(self, core_attempt: _core.CoreAttempt) -> None:
-        from perennial._blocking import NoWaitApp
-
         self._core = core_attempt
-        self._output = OutputWriter(core_attempt)
-        self._app = NoWaitApp(core_attempt)
+        self._output = None
+        self._app = None
         self._run = TaskRunId._from_uuid(_attempt_task_uuid(core_attempt))
         worker_id = core_attempt.worker_id
         self._worker = RanOnTestRuntime() if worker_id is None else WorkerId._from_int(worker_id)
-        self._origin = None if core_attempt.origin is None else decode_origin_dict(core_attempt.origin)
-        self._root_origin = None if core_attempt.root_origin is None else decode_origin_dict(core_attempt.root_origin)
+        self._origin = None
+        self._root_origin = None
 
     @property
     def output(self) -> OutputWriter:
+        if self._output is None:
+            self._output = OutputWriter(self._core)
         return self._output
 
     @property
@@ -1594,6 +1620,10 @@ class Attempt:
     @property
     def app(self) -> NoWaitApp:
         """The calls that a task body may make (no waits)."""
+        if self._app is None:
+            from perennial._blocking import NoWaitApp
+
+            self._app = NoWaitApp(self._core)
         return self._app
 
     @property
@@ -1616,14 +1646,20 @@ class Attempt:
     def origin(self) -> Origin:
         """What made this task run."""
         if self._origin is None:
-            raise PerennialDefect('attempt.origin', 'core fact missing: this attempt names no origin')
+            raw = self._core.origin
+            if raw is None:
+                raise PerennialDefect('attempt.origin', 'core fact missing: this attempt names no origin')
+            self._origin = decode_origin_dict(raw)
         return self._origin
 
     @property
     def root_origin(self) -> Origin:
         """The origin of the root run of this run's tree (a rerun starts a new tree)."""
         if self._root_origin is None:
-            raise PerennialDefect('attempt.root_origin', 'core fact missing: this attempt names no root origin')
+            raw = self._core.root_origin
+            if raw is None:
+                raise PerennialDefect('attempt.root_origin', 'core fact missing: this attempt names no root origin')
+            self._root_origin = decode_origin_dict(raw)
         return self._root_origin
 
     def stop_request(self) -> StopRequested | NoStopRequest:
@@ -2488,11 +2524,11 @@ class WorkflowContext:
 
     def origin(self) -> Origin:
         """What made this workflow run."""
-        return self._eng._origin
+        return self._eng.origin
 
     def root_origin(self) -> Origin:
         """The origin of the root run of this run's tree (a rerun starts a new tree)."""
-        return self._eng._root_origin
+        return self._eng.root_origin
 
     @overload
     def cancel(self, run: AnyTaskRunRef, *, scope: CancelScope, reason: str) -> RecordedTaskCancelOutcome: ...

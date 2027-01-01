@@ -121,6 +121,9 @@ marked **Breaking** below.
 - **`perennial-core-derive`: the attribute `#[compiled_once]`**, for the
   internal crates of the core. They put it on a large async function that another
   crate awaits, so that its body is compiled in one crate only.
+- **Each package that holds compiled or bundled third-party code ships the licences of
+  that code** in the file `THIRD_PARTY_LICENSES`: the Python wheel, each npm platform
+  package, and the crate `perennial-core` for the web UI build.
 
 ### Changed
 - **Breaking: a refused server certificate has its own code**, the deployment code
@@ -196,6 +199,12 @@ marked **Breaking** below.
   tasks with no work, the reading took about 2 microseconds of processor time in place of
   about 14 (release build, AMD EPYC Milan under load). The number is the same; a read that
   ends inside the number is refused, as an unreadable file is.
+- **A small result of a shared async task ends on the thread that ran its body.** Before, a
+  child process handed the thread of its runtime over for each result, and a Rust child also
+  for the encode of each output. A hand-over takes about 0.04 ms of processor time. A Rust
+  child process takes 54 to 60 microseconds of processor time for a task with no work, in
+  place of 130 to 136, and about 4 MiB of private memory in place of 15 to 18 (100 seats,
+  release build, AMD EPYC Milan). A result above 64 KiB leaves the runtime, as before.
 - **The check of a JSON value takes about a third of its processor time.** The
   worker and its child processes check the inputs and the results of tasks and steps
   against the rules of a stored value. The check now looks at 16 bytes in one step and
@@ -405,6 +414,11 @@ marked **Breaking** below.
   crate `perennial` (`Client::serve`, `cli::run`) does not change.
 
 ### Fixed
+- **Linux: a kernel or a sandbox that refuses the parent-death signal no longer stops
+  every spawn of a child.** The spawn of a child failed with the refusal of
+  `PR_SET_PDEATHSIG`, so the worker got no child. The spawn now goes on, and the child
+  host of the child writes the one WARN line of the refusal; the preload process of the
+  Python client writes no second line.
 - **Breaking: a failed statement in a caller transaction is a refusal.** Before,
   a call in your transaction raised `PerennialDefect` (in Rust, a panic) when the server
   answered with a SQLSTATE that Perennial does not list, or when the driver gave none.
@@ -417,6 +431,13 @@ marked **Breaking** below.
   one case: the driver also fails the statement that ends the transaction and gives no
   answer of the server, so a commit of yours could still succeed. Its text has the text of
   the driver.
+- **Breaking (Rust): `CallerStatementError` names its cause.** The field
+  `sqlstate: String` is now `cause: DriverFailureCause`, with the members
+  `RefusedByDatabase { sqlstate: SqlState }`, `ConnectionLost` and `DriverFailed`.
+  Before, an empty text stood for a lost connection and for a failure of the driver,
+  and a call on a lost connection could panic with an adapter of your own. An app
+  that implements `CallerConnection` gives the cause; the `tokio-postgres` and `sqlx`
+  adapters do it. `SqlState::parse` takes five digits or uppercase letters only.
 - **Breaking (Rust): `Client::with_give_up_after` returns `Result<Client,
   InvalidConfig>`.** It panicked for a bound with a part below a microsecond or above
   the maximum. It now gives the same problem as `Config::give_up_after`. Add `?` to the

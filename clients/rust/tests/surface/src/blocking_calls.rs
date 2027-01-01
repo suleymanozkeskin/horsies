@@ -51,7 +51,7 @@ pub struct BlockingTestConnection;
 impl blocking::CallerConnection for BlockingTestConnection {
     fn execute(&mut self, statement: &str, _params: &[&str]) -> Result<u64, CallerStatementError> {
         Err(CallerStatementError {
-            sqlstate: "08006".to_owned(),
+            cause: DriverFailureCause::ConnectionLost,
             message: statement.to_owned(),
         })
     }

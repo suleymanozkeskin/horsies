@@ -7,6 +7,8 @@ import ast
 import dataclasses
 import inspect
 import textwrap
+import types
+import weakref
 from collections.abc import Callable
 from typing import Final
 
@@ -52,8 +54,38 @@ def _tree_depth_above(tree: ast.AST, limit: int) -> bool:
     return False
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class _KeptRead:
+    """The read of a function under the two scan bounds that the read checked."""
+
+    source_maximum_bytes: int
+    depth_maximum: int
+    read: BodyRead
+
+
+# The read of each Python function, while the function lives. A function object has a weak reference and an identity
+# hash; another callable (a bound method, an instance with `__call__`) is read again for each call.
+_KEPT_READS: Final[weakref.WeakKeyDictionary[types.FunctionType, _KeptRead]] = weakref.WeakKeyDictionary()
+
+
 def read_body(fn: Callable[..., object]) -> BodyRead:
-    """Reads the source of `fn` and parses it. Does not scan it. Pure."""
+    """Reads the source of `fn` and parses it. Does not scan it. Keeps the read of a Python function for its next
+    call under the same scan bounds; reads every other callable again."""
+    if not inspect.isfunction(fn):
+        return _read_body_uncached(fn)
+    kept = _KEPT_READS.get(fn)
+    if (
+        kept is not None
+        and kept.source_maximum_bytes == BODY_SCAN_SOURCE_MAXIMUM_BYTES
+        and kept.depth_maximum == BODY_SCAN_DEPTH_MAXIMUM
+    ):
+        return kept.read
+    read = _read_body_uncached(fn)
+    _KEPT_READS[fn] = _KeptRead(BODY_SCAN_SOURCE_MAXIMUM_BYTES, BODY_SCAN_DEPTH_MAXIMUM, read)
+    return read
+
+
+def _read_body_uncached(fn: Callable[..., object]) -> BodyRead:
     try:
         src = inspect.getsource(fn)
     except (OSError, TypeError) as exc:

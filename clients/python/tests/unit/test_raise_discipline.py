@@ -61,6 +61,11 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
         'a bare `raise` forwards the `_UnreadableRecord` that the engine kept.',
     ),
     Boundary(
+        'core/durable.py',
+        'DurableContextEngine._finish',
+        'a bare `raise` forwards the `_UnreadableRecord` of the decode of an answer that the engine kept.',
+    ),
+    Boundary(
         'core/codec.py',
         'NodeBindingPlaceholder.__getattr__',
         'raises `AttributeError` for a dunder name: `hasattr`, `copy` and `pickle` probe objects and need it.',
