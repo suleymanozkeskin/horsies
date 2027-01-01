@@ -871,8 +871,8 @@ def test_decide_l03_verdict_all_outcomes() -> None:
         total_tasks=20,
         completed_tasks=20,
         worker_running=True,
-        reset_toxic_proven=True,
-        dropped_backend_count=2,
+        resets_asked=2,
+        resets_done=2,
         lost_begin_answers=2,
         multi_claim_completed_count=2,
         extra_claims_on_completed_tasks=2,
@@ -882,15 +882,10 @@ def test_decide_l03_verdict_all_outcomes() -> None:
     )
     assert decide_l3_start_reply_verdict(replace(base_start, setup_failed=True)).verdict is Verdict.SETUP_FAILED
     assert decide_l3_start_reply_verdict(replace(base_start, total_tasks=0, completed_tasks=0)).verdict is Verdict.NOT_EXERCISED
-    assert decide_l3_start_reply_verdict(replace(base_start, reset_toxic_proven=False)).verdict is Verdict.NOT_EXERCISED
-    assert decide_l3_start_reply_verdict(
-        replace(base_start, dropped_backend_count=0, completed_tasks=18, unstarted_crashed_count=2),
-    ).verdict is Verdict.INCONCLUSIVE
-    assert decide_l3_start_reply_verdict(
-        replace(base_start, dropped_backend_count=0),
-    ).verdict is Verdict.INCONCLUSIVE
-    # A dropped connection and a complete run do not say that a begin lost its answer.
-    assert decide_l3_start_reply_verdict(replace(base_start, lost_begin_answers=0)).verdict is Verdict.INCONCLUSIVE
+    assert decide_l3_start_reply_verdict(replace(base_start, resets_asked=0)).verdict is Verdict.NOT_EXERCISED
+    # A row with a reset that did not fire, or with an answer that was not lost, proves nothing.
+    assert decide_l3_start_reply_verdict(replace(base_start, resets_done=1)).verdict is Verdict.INCONCLUSIVE
+    assert decide_l3_start_reply_verdict(replace(base_start, lost_begin_answers=1)).verdict is Verdict.INCONCLUSIVE
     # A task lost before its body is RED also with no proven lost answer.
     red_start = decide_l3_start_reply_verdict(
         replace(
@@ -905,7 +900,7 @@ def test_decide_l03_verdict_all_outcomes() -> None:
     green_start = decide_l3_start_reply_verdict(base_start)
     assert green_start.verdict is Verdict.GREEN
     assert green_start.fault_proof is not None
-    assert 'dropped_backends=2' in green_start.fault_proof
+    assert 'resets_at_a_begin=2/2' in green_start.fault_proof
     assert 'completed=20/20' in green_start.fault_proof
     assert 'single_attempt_completed=20/20' in green_start.fault_proof
     # Extra attempt charged -> RED.
@@ -935,10 +930,15 @@ def test_decide_l03_verdict_all_outcomes() -> None:
 
 def test_a_lost_begin_answer_leaves_a_retry_wait_between_the_begin_and_the_body() -> None:
     from faults.tier1.app.config import CLAIM_RETRY_INITIAL_MS
+    from faults.tier1.harness.statement_reply_reset import BEGIN_OF_ATTEMPTS_MARKER
     from faults.tier1.harness.verdicts import LOST_BEGIN_MIN_GAP_S, count_lost_begin_answers
 
     backoff_rs = (Path(__file__).resolve().parents[3] / 'core/worker/src/worker/backoff.rs').read_text(encoding='utf-8')
     assert 'START_RETRY_JITTER_SHARE: f64 = 0.25;' in backoff_rs
+    assert f'START_RETRY_FIRST_WAIT: Duration = Duration::from_millis({CLAIM_RETRY_INITIAL_MS});' in backoff_rs
+    claims_rs = (Path(__file__).resolve().parents[3] / 'core/store/src/broker/claims.rs').read_text(encoding='utf-8')
+    begins = re.sub(r'\\\n\s*', '', claims_rs).encode()
+    assert begins.count(BEGIN_OF_ATTEMPTS_MARKER) == 2, 'the begin of tasks and the begin of steps have the marker of the proxy'
     assert LOST_BEGIN_MIN_GAP_S == CLAIM_RETRY_INITIAL_MS * 0.75 / 1_000.0 == 0.375
     assert count_lost_begin_answers([]) == 0
     assert count_lost_begin_answers([(100.0, 100.02), (100.0, 100.3)]) == 0

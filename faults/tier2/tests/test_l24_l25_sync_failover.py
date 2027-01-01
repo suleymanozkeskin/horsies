@@ -13,8 +13,8 @@ Per-cell manifest rows produced by this module:
   ``worker`` and ``reaper`` containers, which both serve the held runs' queue.
 - ``L24-deadline-below-rtt`` (``P13/short-failover``): installs latency toxic
   ``D_above = end_write_deadline_ms + 2500 ms`` (``3500 ms`` on ``fast``, ``32500 ms`` on
-  ``default-bounds``) strictly above the profile's end-write deadline so ``perennial_complete_tasks_fused``
-  cancels ``SyncRepWaitForLSN`` at ``WorkDeadline`` and replays; proves the worker never emits
+  ``default-bounds``) strictly above the profile's end-write deadline so the commit of the end gets no
+  answer in time (the core does not cancel it) and the worker sends the end again; proves the worker never emits
   ``AttemptRecordCompleted`` for an un-replicated end, keeps the end held across fenced primary
   ``SIGKILL`` before ``D_above`` elapses, and completes the task once after standby promotion with
   zero worker restarts.
@@ -134,6 +134,7 @@ from faults.tier2.harness.replication import (
     wait_async_standby_ready,
 )
 from faults.tier2.harness.verdicts import (
+    DEADLINE_BELOW_RTT_RESEND_OBSERVE_S,
     L24_REAPER_PROBES_MINIMUM,
     L24_SURVIVABLE_OUTAGE_MARGIN_S,
     AsyncControlObservation,
@@ -224,7 +225,7 @@ L25_RECOVERY_EXTRA_S: Final = 25.0
 FINALIZE_RETRIES_METRIC: Final = 'perennial_end_path_retries_total'
 FINALIZE_RESEND_CAUSE: Final = 'send_failed'
 COMPLETE_TASKS_QUERY_SUBSTRING: Final = 'COMMIT'
-DEADLINE_BELOW_RTT_SYNCREP_WAIT_TIMEOUT_S: Final = 15.0
+DEADLINE_BELOW_RTT_HELD_WAIT_TIMEOUT_S: Final = 15.0
 DEADLINE_BELOW_RTT_ACK_POLL_TIMEOUT_S: Final = 15.0
 DEADLINE_BELOW_RTT_TERMINAL_WAIT_MIN_S: Final = 60.0
 
@@ -256,7 +257,7 @@ CLOCK_DOCUMENTATION: Final[dict[str, tuple[str, ...]]] = {
         'liveness_regain_elapsed_s',
         'time_to_worker_exit_s',
         'reaper_probe_window_s',
-        'elapsed_syncrep_to_kill_s',
+        'elapsed_end_write_to_kill_s',
         'sync_burst.*_ack_wait_s',
         'sync_burst.*_before_kill_s',
         'async_control.*_ack_wait_s',
@@ -3536,7 +3537,7 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
 @pytest.mark.fault_row('L24-deadline-below-rtt')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l24_deadline_below_rtt_no_acknowledged_loss(tier2_env: Tier2FaultEnv) -> None:
-    """L24 sub-case: D strictly above profile end-write deadline triggers cancel + replay without acknowledged loss."""
+    """L24 sub-case: D strictly above profile end-write deadline makes the worker send the end again, without acknowledged loss."""
     started = time.monotonic()
     timing = tier2_env.timing
     is_default_bounds = timing.name == 'default-bounds'
@@ -3566,8 +3567,7 @@ async def test_l24_deadline_below_rtt_no_acknowledged_loss(tier2_env: Tier2Fault
 
     repl_latency_toxic_verified = False
     syncrep_wait_observed = False
-    t_first_syncrep_mono: float | None = None
-    elapsed_syncrep_to_kill_s: float | None = None
+    elapsed_end_write_to_kill_s: float | None = None
     metrics_scraped_pre_kill = False
     finalize_retries_delta = 0
     held_ends_pre_kill = 0
@@ -3654,7 +3654,7 @@ async def test_l24_deadline_below_rtt_no_acknowledged_loss(tier2_env: Tier2Fault
         if setup_error is None:
             tier2_env.mark_fault_injected(
                 f'L24-deadline-below-rtt (deadline={bounds.end_write_deadline_ms}ms < '
-                f'D={bounds.repl_latency_ms}ms, observe={bounds.observe_after_syncrep_s:g}s)',
+                f'D={bounds.repl_latency_ms}ms, latest_kill={bounds.latest_kill_s:g}s)',
             )
             try:
                 assert end_handle is not None
@@ -3664,67 +3664,58 @@ async def test_l24_deadline_below_rtt_no_acknowledged_loss(tier2_env: Tier2Fault
                 )
                 tier2_env.write_gate(run_id, end_gate)
 
-                # Wait for perennial_complete_tasks_fused to enter SyncRepWaitForLSN on primary.
-                syncrep_deadline = time.monotonic() + DEADLINE_BELOW_RTT_SYNCREP_WAIT_TIMEOUT_S
-                while time.monotonic() < syncrep_deadline:
-                    if await asyncio.to_thread(
-                        has_sync_rep_waiter_matching,
-                        tier2_env.primary_direct_db_url,
-                        query_substring=COMPLETE_TASKS_QUERY_SUBSTRING,
-                    ):
-                        t_first_syncrep_mono = time.monotonic()
-                        syncrep_wait_observed = True
-                        break
-                    if _attempt_completed_event_seen(tier2_env, end_tid):
-                        ack_before_kill = True
-                        break
-                    await asyncio.sleep(BURST_POLL_S)
-
-                # Observe across WorkDeadline cancel + 0.5 s replay backoff + replay execution,
-                # breaking immediately if AttemptRecordCompleted is emitted prematurely before D.
-                if syncrep_wait_observed and t_first_syncrep_mono is not None:
-                    observe_until = t_first_syncrep_mono + bounds.observe_after_syncrep_s
-                    while True:
-                        if _attempt_completed_event_seen(tier2_env, end_tid):
-                            ack_before_kill = True
-                        ok_now, retries_now, held_now = await asyncio.to_thread(
-                            _scrape_phase1_finalize_retries_and_held,
-                            metrics_client,
-                        )
-                        if ok_now:
-                            metrics_scraped_pre_kill = True
-                            finalize_retries_delta = max(
-                                finalize_retries_delta,
-                                retries_now - baseline_retries,
-                            )
-                            held_ends_pre_kill = held_now
-                        if ack_before_kill:
-                            break
-                        remaining = observe_until - time.monotonic()
-                        if remaining <= ZERO_SECONDS_S:
-                            break
-                        await asyncio.sleep(min(HELD_ENDS_POLL_S, remaining))
-
-                    if _attempt_completed_event_seen(tier2_env, end_tid):
-                        ack_before_kill = True
-                    ok_final, retries_final, held_final = await asyncio.to_thread(
+                # The worker holds an end before its first write, so the write began after the last look with no held end.
+                # Any commit of the worker waits for the standby too, so a session that waits is no mark of this write.
+                t_no_end_held_mono = time.monotonic()
+                held_by_mono = t_no_end_held_mono + DEADLINE_BELOW_RTT_HELD_WAIT_TIMEOUT_S
+                end_held = False
+                while not end_held and time.monotonic() < held_by_mono:
+                    t_look_mono = time.monotonic()
+                    ok_now, _, held_now = await asyncio.to_thread(
                         _scrape_phase1_finalize_retries_and_held,
                         metrics_client,
                     )
-                    if ok_final:
-                        metrics_scraped_pre_kill = True
-                        finalize_retries_delta = max(
-                            finalize_retries_delta,
-                            retries_final - baseline_retries,
+                    end_held = ok_now and held_now >= 1
+                    if ok_now and not end_held:
+                        t_no_end_held_mono = t_look_mono
+                        await asyncio.sleep(HELD_ENDS_POLL_S)
+
+                # Observe until the worker sent the end again and had the time for it, or until the latest kill.
+                latest_kill_mono = t_no_end_held_mono + bounds.latest_kill_s
+                observe_until = latest_kill_mono
+                while end_held and not ack_before_kill:
+                    if _attempt_completed_event_seen(tier2_env, end_tid):
+                        ack_before_kill = True
+                    if not syncrep_wait_observed:
+                        syncrep_wait_observed = await asyncio.to_thread(
+                            has_sync_rep_waiter_matching,
+                            tier2_env.primary_direct_db_url,
+                            query_substring=COMPLETE_TASKS_QUERY_SUBSTRING,
                         )
-                        held_ends_pre_kill = held_final
+                    ok_now, retries_now, held_now = await asyncio.to_thread(
+                        _scrape_phase1_finalize_retries_and_held,
+                        metrics_client,
+                    )
+                    if ok_now:
+                        metrics_scraped_pre_kill = True
+                        held_ends_pre_kill = held_now
+                        if finalize_retries_delta == 0 and retries_now > baseline_retries:
+                            observe_until = min(
+                                latest_kill_mono,
+                                time.monotonic() + DEADLINE_BELOW_RTT_RESEND_OBSERVE_S,
+                            )
+                        finalize_retries_delta = max(finalize_retries_delta, retries_now - baseline_retries)
+                    remaining = observe_until - time.monotonic()
+                    if remaining <= ZERO_SECONDS_S:
+                        break
+                    await asyncio.sleep(min(HELD_ENDS_POLL_S, remaining))
 
                 # Disable all proxies while primary is reachable, then SIGKILL primary strictly < D.
                 await _disable_proxies(tier2_env, ALL_PROXIES)
                 t_kill_mono = time.monotonic()
                 primary_killed_fenced, primary_kill_state = await _kill_and_fence_primary(tier2_env)
-                if t_first_syncrep_mono is not None:
-                    elapsed_syncrep_to_kill_s = round(t_kill_mono - t_first_syncrep_mono, 3)
+                if end_held:
+                    elapsed_end_write_to_kill_s = round(t_kill_mono - t_no_end_held_mono, 3)
 
                 # Promote synchronous standby without forcing CHECKPOINT.
                 promoted_ok, new_tl = await asyncio.to_thread(
@@ -3839,7 +3830,7 @@ async def test_l24_deadline_below_rtt_no_acknowledged_loss(tier2_env: Tier2Fault
         repl_latency_ms=bounds.repl_latency_ms,
         repl_latency_toxic_verified=repl_latency_toxic_verified,
         syncrep_wait_observed=syncrep_wait_observed,
-        elapsed_syncrep_to_kill_s=elapsed_syncrep_to_kill_s,
+        elapsed_end_write_to_kill_s=elapsed_end_write_to_kill_s,
         metrics_scraped_pre_kill=metrics_scraped_pre_kill,
         finalize_retries_delta=finalize_retries_delta,
         held_ends_pre_kill=held_ends_pre_kill,
@@ -3865,7 +3856,7 @@ async def test_l24_deadline_below_rtt_no_acknowledged_loss(tier2_env: Tier2Fault
         f'Linux Docker host (Docker socket); PostgreSQL sync streaming '
         f'(fsync=on, synchronous_commit=on, synchronous_standby_names={REQUIRED_SYNC_STANDBY_NAMES!r}); '
         f'profile={timing.name} (end_write_deadline={bounds.end_write_deadline_ms}ms < '
-        f'repl_D={bounds.repl_latency_ms}ms, observe={bounds.observe_after_syncrep_s:g}s)'
+        f'repl_D={bounds.repl_latency_ms}ms, latest_kill={bounds.latest_kill_s:g}s)'
     )
     cleanup_suffix = f'; cleanup_errors={cleanup_errors}' if cleanup_errors else ''
     err_prefix = (
@@ -3879,7 +3870,7 @@ async def test_l24_deadline_below_rtt_no_acknowledged_loss(tier2_env: Tier2Fault
         else (
             f'timeline={pre_primary_timeline}->{post_standby_timeline} fenced={primary_remained_fenced} '
             f'deadline={bounds.end_write_deadline_ms}ms<repl_D={bounds.repl_latency_ms}ms '
-            f'syncrep_to_kill={elapsed_syncrep_to_kill_s}s retries_delta={finalize_retries_delta} '
+            f'end_write_to_kill={elapsed_end_write_to_kill_s}s retries_delta={finalize_retries_delta} '
             f'held_pre_kill={held_ends_pre_kill} ack_before_kill={ack_before_kill} '
             f'pre_repoint_completed={pre_repoint_completed} '
             f'final_completed={final_completed}(att={final_attempt_count},exact={final_result_exact},'
@@ -3891,12 +3882,12 @@ async def test_l24_deadline_below_rtt_no_acknowledged_loss(tier2_env: Tier2Fault
         row='L24-deadline-below-rtt',
         fault=(
             f'Install pg-repl latency D={bounds.repl_latency_s:g}s strictly above profile '
-            f'end_write_deadline={bounds.end_write_deadline_s:g}s so the end write '
-            f'cancels SyncRepWaitForLSN and replays, then SIGKILL & fence sync primary strictly < D'
+            f'end_write_deadline={bounds.end_write_deadline_s:g}s so the commit of the end '
+            f'gets no answer in time and the worker sends the end again, then SIGKILL & fence sync primary strictly < D'
         ),
         invariant=(
             'Worker never acknowledges an un-replicated end across '
-            'WorkDeadline cancel + replay; end stays held (held_ends >= 1, retries_delta >= 1) '
+            'a missed answer and a second send; end stays held (held_ends >= 1, retries_delta >= 1) '
             'and completes once with exact result after standby promotion with 0 worker restarts'
         ),
         clients='Python',
@@ -3915,10 +3906,10 @@ async def test_l24_deadline_below_rtt_no_acknowledged_loss(tier2_env: Tier2Fault
             'post_fault_error': post_fault_error,
             'end_write_deadline_ms': bounds.end_write_deadline_ms,
             'repl_latency_ms': bounds.repl_latency_ms,
-            'observe_after_syncrep_s': bounds.observe_after_syncrep_s,
+            'latest_kill_s': bounds.latest_kill_s,
             'repl_latency_toxic_verified': repl_latency_toxic_verified,
             'syncrep_wait_observed': syncrep_wait_observed,
-            'elapsed_syncrep_to_kill_s': elapsed_syncrep_to_kill_s,
+            'elapsed_end_write_to_kill_s': elapsed_end_write_to_kill_s,
             'metrics_scraped_pre_kill': metrics_scraped_pre_kill,
             'finalize_retries_delta': finalize_retries_delta,
             'held_ends_pre_kill': held_ends_pre_kill,

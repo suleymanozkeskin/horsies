@@ -88,10 +88,11 @@ ASYNC_MAX_ACK_WAIT_RATIO: Final = 0.48
 
 # Named offsets for L24-deadline-below-rtt (D strictly above the profile's end-write deadline):
 # +2500 ms keeps D > end_write_deadline on every profile while staying below fast claim_lease (4 s);
-# observing for end_write_deadline + 1.1 s allows WorkDeadline cancel + 0.5 s replay backoff +
-# replay execution while still leaving > 1.3 s headroom to SIGKILL primary before WAL arrives.
+# the worker sends the end again when its first write had no answer within the deadline. After the worker counted that
+# send, 1 s more covers the wait before it (0.5 s) and the send. The kill comes 0.5 s before the WAL can arrive at the latest.
 DEADLINE_BELOW_RTT_EXTRA_MS: Final = 2_500
-DEADLINE_BELOW_RTT_OBSERVE_EXTRA_S: Final = 1.1
+DEADLINE_BELOW_RTT_RESEND_OBSERVE_S: Final = 1.0
+DEADLINE_BELOW_RTT_KILL_RESERVE_S: Final = 0.5
 
 # Named harness parameters and margins for L27 (standby stopped at commit -> ReplicationWaitCancelled).
 # Core constants (end_send_wait_s, END_SEND_LONGEST_WAIT_MS, WORST_END_AFTER_DEADLINE_MS,
@@ -222,7 +223,8 @@ class L24DeadlineBelowRttBounds:
     end_write_deadline_s: float
     repl_latency_ms: int
     repl_latency_s: float
-    observe_after_syncrep_s: float
+    latest_kill_s: float
+    """The latest kill of the primary, counted from the last look that saw no held end: the write began after that look."""
 
 
 def derive_sync_repl_latency_bounds(timing: ProfileTiming) -> SyncReplLatencyBounds:
@@ -250,18 +252,18 @@ def derive_l24_deadline_below_rtt_bounds(timing: ProfileTiming) -> L24DeadlineBe
     end_write_deadline_s = end_write_deadline_ms / 1_000.0
     repl_latency_ms = end_write_deadline_ms + DEADLINE_BELOW_RTT_EXTRA_MS
     repl_latency_s = repl_latency_ms / 1_000.0
-    observe_after_syncrep_s = round(end_write_deadline_s + DEADLINE_BELOW_RTT_OBSERVE_EXTRA_S, 3)
-    if observe_after_syncrep_s >= repl_latency_s:
+    latest_kill_s = round(repl_latency_s - DEADLINE_BELOW_RTT_KILL_RESERVE_S, 3)
+    if latest_kill_s < end_write_deadline_s + DEADLINE_BELOW_RTT_RESEND_OBSERVE_S:
         raise ValueError(
-            f'observe_after_syncrep_s={observe_after_syncrep_s} must stay strictly below '
-            f'repl_latency_s={repl_latency_s}',
+            f'latest_kill_s={latest_kill_s} leaves no time for a send after the '
+            f'end_write_deadline_s={end_write_deadline_s}',
         )
     return L24DeadlineBelowRttBounds(
         end_write_deadline_ms=end_write_deadline_ms,
         end_write_deadline_s=end_write_deadline_s,
         repl_latency_ms=repl_latency_ms,
         repl_latency_s=repl_latency_s,
-        observe_after_syncrep_s=observe_after_syncrep_s,
+        latest_kill_s=latest_kill_s,
     )
 
 
@@ -1214,7 +1216,8 @@ class L24DeadlineBelowRttObservation:
     repl_latency_ms: int
     repl_latency_toxic_verified: bool
     syncrep_wait_observed: bool
-    elapsed_syncrep_to_kill_s: float | None
+    elapsed_end_write_to_kill_s: float | None
+    """From the last look that saw no held end to the kill: at least as long as the write of the end ran."""
     metrics_scraped_pre_kill: bool
     finalize_retries_delta: int
     held_ends_pre_kill: int
@@ -1283,7 +1286,7 @@ def decide_l24_deadline_below_rtt_verdict(
     proof = (
         f'primary_fenced=True, timeline={obs.pre_primary_timeline}->{obs.post_standby_timeline}, '
         f'deadline={obs.end_write_deadline_ms}ms<repl_D={obs.repl_latency_ms}ms, '
-        f'syncrep_to_kill={obs.elapsed_syncrep_to_kill_s}s, '
+        f'end_write_to_kill={obs.elapsed_end_write_to_kill_s}s, '
         f'retries_delta={obs.finalize_retries_delta}, held_pre_kill={obs.held_ends_pre_kill}, '
         f'ack_before_kill={obs.ack_before_kill}, pre_repoint_completed={obs.pre_repoint_completed}, '
         f'final_completed={obs.final_completed}(att={obs.final_attempt_count},'
@@ -1309,8 +1312,8 @@ def decide_l24_deadline_below_rtt_verdict(
         )
 
     if (
-        obs.elapsed_syncrep_to_kill_s is None
-        or not (0.0 < obs.elapsed_syncrep_to_kill_s < repl_latency_s)
+        obs.elapsed_end_write_to_kill_s is None
+        or not (0.0 < obs.elapsed_end_write_to_kill_s < repl_latency_s)
     ):
         return Tier2VerdictDecision(
             Verdict.INCONCLUSIVE,

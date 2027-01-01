@@ -568,7 +568,7 @@ runner = "harness-row"
 id = "L3-start"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "The connection is reset while the replies to the begin of claimed tasks come back. No task ends as lost without a body run, every task runs its body once and completes in one attempt, and the worker stays up"
+note = "A proxy resets the connection at the answer to a committed begin of claimed tasks, once in each of 3 bursts. No task ends as lost without a body run, every task runs its body once and completes in one attempt, and the worker stays up"
 
 [[entry]]
 cell = "R8/lost-claim-reply"
@@ -640,7 +640,7 @@ id = "perennial-core-worker --exact worker::from_manifest::claim_release_tests::
 requires = ["postgres-createdb"]
 kind = "LINK"
 cargo_target = "lib"
-note = "A whole worker, whose proxy cuts the connection at the answer to the begin of one task. The task runs on the same claim. L3-start cuts at no chosen answer, so it seldom hits a begin"
+note = "A whole worker, whose proxy cuts the connection at the answer to the begin of one task. The task runs on the same claim."
 
 [[entry]]
 cell = "R8/refused-begin"
@@ -810,7 +810,7 @@ runner = "harness-row"
 id = "L37-rust-L3-start"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Rust worker. The connection is reset while the replies to the begin of claimed tasks come back. No task ends as lost without a body run, every task runs its body once and completes in one attempt, and the worker stays up"
+note = "Rust worker. A proxy resets the connection at the answer to a committed begin of claimed tasks, once in each of 3 bursts. No task ends as lost without a body run, every task runs its body once and completes in one attempt, and the worker stays up"
 
 [[entry]]
 cell = "R8/clients"
@@ -820,7 +820,7 @@ runner = "harness-row"
 id = "L37-ts-L3-start"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "TypeScript worker. The connection is reset while the replies to the begin of claimed tasks come back. No task ends as lost without a body run, every task runs its body once and completes in one attempt, and the worker stays up"
+note = "TypeScript worker. A proxy resets the connection at the answer to a committed begin of claimed tasks, once in each of 3 bursts. No task ends as lost without a body run, every task runs its body once and completes in one attempt, and the worker stays up"
 
 [[entry]]
 cell = "R8/lost-claim-reply-clients"

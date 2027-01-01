@@ -649,8 +649,9 @@ class L3StartReplyObservation:
     total_tasks: int
     completed_tasks: int
     worker_running: bool
-    reset_toxic_proven: bool
-    dropped_backend_count: int
+    resets_asked: int
+    resets_done: int
+    """The connections that the proxy reset at the answer to a committed begin."""
     lost_begin_answers: int
     """The attempts whose begin committed and whose answer was lost (:func:`count_lost_begin_answers`)."""
     multi_claim_completed_count: int
@@ -680,21 +681,19 @@ def decide_l3_start_reply_verdict(obs: L3StartReplyObservation) -> VerdictDecisi
     """Decide lost-begin-reply verdict (``begin`` reply reset after commit). Pure.
 
     Proves the fault exercised from public data:
-    - the reset toxic was active and at least one worker connection dropped;
-    - at least one begin committed and lost its answer;
+    - the proxy reset a connection at the answer to a committed begin, as often as the row asked;
+    - at least one attempt for each reset began a retry wait before its body started;
     - every task completed on one attempt, with one body run, and zero
       ``ATTEMPT_LOST_*`` ends with no body run or zero-overlap body duplicates;
     - the worker stayed running.
     """
     if obs.setup_failed:
         return VerdictDecision(verdict=Verdict.SETUP_FAILED)
-    if obs.total_tasks <= 0 or not obs.reset_toxic_proven:
+    if obs.total_tasks <= 0 or obs.resets_asked <= 0:
         return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
-    if obs.dropped_backend_count < 1:
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
     proof = (
-        f'reset_peer_verified=True,dropped_backends={obs.dropped_backend_count},'
+        f'resets_at_a_begin={obs.resets_done}/{obs.resets_asked},'
         f'lost_begin_answers={obs.lost_begin_answers},'
         f'completed={obs.completed_tasks}/{obs.total_tasks},'
         f'single_attempt_completed={obs.single_attempt_completed_count}/{obs.total_tasks},'
@@ -704,8 +703,8 @@ def decide_l3_start_reply_verdict(obs: L3StartReplyObservation) -> VerdictDecisi
     )
     if obs.unstarted_crashed_count > 0 or obs.double_body_run_count > 0 or not obs.worker_running:
         return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
-    if obs.lost_begin_answers < 1:
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE, fault_proof=proof)
+    if obs.resets_done != obs.resets_asked or obs.lost_begin_answers < obs.resets_asked:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE, fault_proof=proof, reason='lost_begin_answer_not_proven')
     ok = (
         obs.completed_tasks == obs.total_tasks
         and obs.single_attempt_completed_count == obs.total_tasks
