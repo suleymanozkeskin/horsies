@@ -121,6 +121,9 @@ marked **Breaking** below.
 - **`perennial-core-derive`: the attribute `#[compiled_once]`**, for the
   internal crates of the core. They put it on a large async function that another
   crate awaits, so that its body is compiled in one crate only.
+- **Each package that holds compiled or bundled third-party code ships the licences of
+  that code** in the file `THIRD_PARTY_LICENSES`: the Python wheel, each npm platform
+  package, and the crate `perennial-core` for the web UI build.
 
 ### Changed
 - **Breaking: a refused server certificate has its own code**, the deployment code
