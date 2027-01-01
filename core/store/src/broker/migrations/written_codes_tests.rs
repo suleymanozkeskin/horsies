@@ -76,13 +76,15 @@ const PINNED_SIZES: &[(i64, &[EnumSize])] = &[
     (
         2,
         &[
-            // ATTEMPT_LOST_NOT_HELD_BY_WORKER
-            ("BuiltInCode", 42),
+            // ATTEMPT_LOST_NOT_HELD_BY_WORKER, ATTEMPT_PASSED_CHILD_MEMORY_LIMIT, ATTEMPT_LOST_BEFORE_BODY_START,
+            // ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED, ATTEMPT_LOST_AFTER_BODY_RETURNED, ATTEMPT_LOST_CLIENT_DEFECT and
+            // RESULT_ENCODE_RAISED
+            ("BuiltInCode", 48),
             ("QuarantineReason", 24),
             ("RunEndKind", 4),
             ("AttemptEndedBy", 10),
-            // NOT_HELD_BY_WORKER
-            ("SeatEndCode", 31),
+            // NOT_HELD_BY_WORKER and MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS
+            ("SeatEndCode", 32),
             ("ChildProcessExitKind", 5),
             ("WorkflowRunState", 10),
             ("PauseReason", 3),
