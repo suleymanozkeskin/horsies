@@ -306,7 +306,9 @@ fn the_result_of_a_one_row_statement_reads_only_a_single_row() {
     );
     assert_eq!(
         CallerResult::of_one_row_statement(vec![7], &mut reader),
-        Ok(CallerResult::One(CallerRow::new(vec![StatementValue::Int4(7)])))
+        Ok(CallerResult::One(CallerRow::new(vec![
+            StatementValue::Int4(7)
+        ])))
     );
     assert_eq!(
         CallerResult::of_one_row_statement(vec![1, 2], &mut reader),
