@@ -257,6 +257,14 @@ marked **Breaking** below.
   allocates no memory for a usual value. It reads 1.4 to 1.9 GiB in a second, in place
   of 0.4 to 0.6 (values of 1 KB to 8 MiB, release build, AMD EPYC Milan). The rules,
   the refusals and the places that they name do not change.
+- **Python: an async child process with many seats runs about twice as many tasks.** The
+  end of a body finds the asyncio tasks that the body left with no look at the tasks of
+  the other bodies. Before, it read each live task of the child, so the cost of a task grew
+  with the seats. With 1,000 seats and bodies that wait 100 ms, one child process runs 5,300
+  to 7,100 tasks in a second in place of 3,050, and takes 130 to 158 microseconds of
+  processor time for a task in place of 315 to 323 (release build, Python 3.13, AMD EPYC
+  Milan under load). From Python 3.14 on, asyncio is still asked for its tasks at the end of
+  each body, and the child reads only the ones that it does not know.
 - **Breaking: a task attempt or an inline step that the database shows as
   begun, while its worker lives and does not hold it, ends with
   `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.** 0.9.0 ended it with
