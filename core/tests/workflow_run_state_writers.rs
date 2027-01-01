@@ -278,7 +278,7 @@ fn baseline_files(baseline_dir: &Path) -> Vec<(String, String)> {
 
 #[test]
 fn every_statement_that_sets_the_state_of_a_workflow_run_raises_the_counter_and_owes_the_notice() {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = crate::core_crates::core_folder();
     let baseline = judge_baseline(&baseline_files(&manifest.join("store/baseline")));
     let rust = judge_rust(&production_units(production_sources_of_the_core()));
     assert!(

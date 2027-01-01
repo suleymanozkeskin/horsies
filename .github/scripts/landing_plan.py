@@ -109,8 +109,8 @@ READ_BY_NO_CHECK: Final[tuple[str, ...]] = (
     )),
     # The scripts of the jobs that no landing starts, and of the plan itself. A new script is unknown until it has its place.
     *(f'.github/scripts/{name}' for name in (
-        'add-swap.sh', 'copy-images.sh', 'crossclient-unit.sh', 'group-verify-step.sh', 'group_verify.py', 'musl_rows.py', 'prepare-test-server.sh',
-        'python-generated.sh', 'python-integration.sh', 'release-evidence-diff.sh', 'release-evidence-files.txt', 'release_crates.py',
+        'add-swap.sh', 'copy-images.sh', 'crossclient-unit.sh', 'every_test_file_passed.py', 'group-verify-step.sh', 'group_verify.py', 'musl_rows.py',
+        'prepare-test-server.sh', 'python-generated.sh', 'python-integration.sh', 'release-evidence-diff.sh', 'release-evidence-files.txt', 'release_crates.py',
         'repeated_code.py', 'retry_release.py', 'rust_test_names.py', 'scenario-server.sh', 'worker-on-musl.sh',
     )),
 )
@@ -188,9 +188,24 @@ GUARDS_OF_FILES: Final[tuple[GuardOfFiles, ...]] = (
             'sql_tests::v57::v57_ddl_checks', 'sql_tests::v57::v57_row_rules_equivalence_proof',
         ), True,
     ),
-    # They read every source file of the core. The generators of the same landing have compiled the program.
+    # They read every source file of the core, and their program holds no crate of it.
     GuardOfFiles(
-        'the scans of the source of the core, and its statement layer', ('core/',), ('scripts/core_integration_tests.sh',), True,
+        'the scans of the source of the core', ('core/',),
+        ('cargo', 'test', '--offline', '--locked', '-p', 'perennial-core-source-scans', '--test', 'source_scans'), False,
+    ),
+    # They read every source file of the core too. Their program holds the store and the crates below it.
+    GuardOfFiles(
+        'the scans of the source of the core against an installed schema', ('core/',),
+        ('cargo', 'test', '--offline', '--locked', '-p', 'perennial-core-store-scans', '--test', 'store_scans'), True,
+    ),
+    # The program holds the whole core, but its tests read only what the statement layer and the crates below it do.
+    GuardOfFiles(
+        'the statement layer of the core',
+        (
+            'Cargo.lock', 'Cargo.toml', 'core/Cargo.toml', 'core/src/lib.rs', 'core/db/', 'core/derive/', 'core/model/', 'core/telemetry/',
+            'core/tests/common/', 'core/tests/core_integration.rs', 'core/tests/db_statement_layer.rs', 'core/tests/listener_contract.rs',
+        ),
+        ('scripts/core_integration_tests.sh',), True,
     ),
     # Builds of two versions work on one database, so the tests pin what both must name in the same way.
     GuardOfFiles(

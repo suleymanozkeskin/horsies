@@ -67,6 +67,13 @@ class TheMap(unittest.TestCase):
         # The lock file also names the crates of the notices.
         self.assertEqual(self.started_by('Cargo.lock'), self.started_by(CORE_FILE) | {'the licences of third-party code'})
 
+    def test_a_part_that_always_runs_calls_no_cargo(self) -> None:
+        # A landing of texts or of a client runs these parts in a place where cargo cannot build.
+        lines = SCRIPT.read_text().splitlines()
+        for part, row in self.rows.items():
+            if isinstance(row, files_map.Always):
+                self.assertEqual([line for line in lines if f'"{part}"' in line and 'cargo' in line], [], part)
+
     def test_a_change_of_the_script_or_of_the_map_starts_every_part(self) -> None:
         every = {part for part, row in self.rows.items() if isinstance(row, files_map.Reads)}
         for path in (

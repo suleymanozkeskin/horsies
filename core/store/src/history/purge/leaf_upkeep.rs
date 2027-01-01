@@ -5,7 +5,10 @@
 //! `CREATE INDEX CONCURRENTLY`, `DROP INDEX CONCURRENTLY` and `VACUUM` do not
 //! run inside a transaction block. Each takes `SHARE UPDATE EXCLUSIVE` on one
 //! leaf, which no writer of the leaf waits for, and each runs under its own
-//! `lock_timeout` and `statement_timeout`. A caller that drops the upkeep (the
+//! `lock_timeout` and `statement_timeout`. `VACUUM` takes `ACCESS EXCLUSIVE`
+//! too when it gives empty pages back to the system: it does that only in a
+//! closed range, whose leaves no run writes ([`EmptyPages`]), and autovacuum
+//! does it in no purging leaf. A caller that drops the upkeep (the
 //! stop of a worker) cancels the running statement on the server. A build that
 //! is cancelled leaves an invalid index; the next pass drops it and builds
 //! again.
@@ -326,7 +329,8 @@ pub async fn ensure_leaf_indexes(
 }
 
 /// Lowers the autovacuum scale factor and threshold of every leaf of the
-/// range (and of its TOAST table, where it has one) that is not set yet. A leaf
+/// range (and of its TOAST table, where it has one) that is not set yet, and
+/// keeps autovacuum from giving its empty pages back ([`EmptyPages`]). A leaf
 /// whose lock another session keeps past the wait limit is left to the next
 /// pass.
 ///
@@ -357,12 +361,14 @@ pub(super) async fn tune_leaf_autovacuum(
         }
         let heap = format!(
             "autovacuum_vacuum_scale_factor = {LEAF_AUTOVACUUM_SCALE_FACTOR}, \
-             autovacuum_vacuum_threshold = {LEAF_AUTOVACUUM_THRESHOLD}"
+             autovacuum_vacuum_threshold = {LEAF_AUTOVACUUM_THRESHOLD}, \
+             vacuum_truncate = off"
         );
         let settings = match has_toast {
             true => format!(
                 "{heap}, toast.autovacuum_vacuum_scale_factor = {LEAF_AUTOVACUUM_SCALE_FACTOR}, \
-                 toast.autovacuum_vacuum_threshold = {LEAF_AUTOVACUUM_THRESHOLD}"
+                 toast.autovacuum_vacuum_threshold = {LEAF_AUTOVACUUM_THRESHOLD}, \
+                 toast.vacuum_truncate = off"
             ),
             false => heap,
         };
@@ -375,7 +381,19 @@ pub(super) async fn tune_leaf_autovacuum(
     Ok(())
 }
 
-/// Runs `VACUUM (TRUNCATE ON)` on each leaf of the range. Returns the count
+/// What `VACUUM` does with the empty pages at the end of a leaf. To give them
+/// back to the system it takes `ACCESS EXCLUSIVE` on the leaf, which each reader
+/// and each writer waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EmptyPages {
+    /// For a pinned range, whose live runs write the leaves. The drop of the
+    /// leaf gives the pages back.
+    Keep,
+    /// For a closed range: no run writes its leaves.
+    GiveBack,
+}
+
+/// Runs `VACUUM` on each leaf of the range. Returns the count
 /// of leaves vacuumed. A leaf that another session vacuums past the wait limit
 /// is left to that session.
 ///
@@ -385,14 +403,19 @@ pub(super) async fn vacuum_leaves(
     pool: &CorePool,
     log: StatementLog,
     leaves: &RangeLeaves,
+    empty_pages: EmptyPages,
     options: &PurgeOptions,
 ) -> Result<usize, HistoryError> {
+    let truncate = match empty_pages {
+        EmptyPages::Keep => "OFF",
+        EmptyPages::GiveBack => "ON",
+    };
     let mut vacuumed = 0_usize;
     for leaf in leaves.names() {
         let deadline = pool.worker_parent_work_deadline();
         let step = "purge_vacuum_leaf";
         let mut conn = checkout_maintenance(pool, step, deadline).await?;
-        let sql = format!("VACUUM (TRUNCATE ON) perennial.{leaf}");
+        let sql = format!("VACUUM (TRUNCATE {truncate}) perennial.{leaf}");
         match run_upkeep_statement_on(&mut conn, log, step, &sql, options).await? {
             UpkeepEnd::Ran => vacuumed += 1,
             UpkeepEnd::WaitLimitReached => {}

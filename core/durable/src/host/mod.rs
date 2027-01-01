@@ -91,8 +91,8 @@ pub use unhandled_maybe_outcome::{
 pub use perennial_core_model::core::defaults::{BATCH_ITEM_MAXIMUM, START_STEPS_ITEM_MAXIMUM};
 pub use perennial_core_model::core::registry::task::{TaskRegistrationRefused, TaskRegistry};
 pub use perennial_core_model::core::task::fn_trait::{
-    AsyncTaskFn, BlockingTaskFn, HostSeat, HostSeatRefused, HostSeatStart, RawTaskResult,
-    RegisteredTask, TaskMetadata, TaskModule,
+    AsyncBodyStart, AsyncTaskFn, BlockingTaskFn, HostSeat, HostSeatRefused, HostSeatStart,
+    RawTaskResult, RegisteredTask, TaskMetadata, TaskModule,
 };
 pub use perennial_core_model::core::task::{
     BuiltInTaskCode, CatalogOnlyCode, ClientEnd, ContractCode, CustomCode, CustomCodeRefused,

@@ -5,6 +5,7 @@
 //! variable is set.
 
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use perennial::{
@@ -84,10 +85,16 @@ enum Program {
     DropsAClient,
     /// In each process, a first `create` is refused before the second one passes.
     CreatesAgain,
+    /// In each process, `cli::create_and_run` refuses the settings.
+    CommandRefusesTheSettings,
+    /// In each process, the program serves on its one thread.
+    ServesOnOneThread,
+    /// As [`Program::ServesOnOneThread`], and the log of the program panics at the first error of the child host.
+    LogPanicsInTheHost,
 }
 
 impl Program {
-    const ALL: [Program; 9] = [
+    const ALL: [Program; 12] = [
         Program::ChildReturns,
         Program::ChildExits,
         Program::ChildPanics,
@@ -97,6 +104,9 @@ impl Program {
         Program::SettingsHoldTheProcessId,
         Program::DropsAClient,
         Program::CreatesAgain,
+        Program::CommandRefusesTheSettings,
+        Program::ServesOnOneThread,
+        Program::LogPanicsInTheHost,
     ];
 
     /// The value of [`PROGRAM_VARIABLE`].
@@ -111,6 +121,9 @@ impl Program {
             Program::SettingsHoldTheProcessId => "settings_hold_the_process_id",
             Program::DropsAClient => "drops_a_client",
             Program::CreatesAgain => "creates_again",
+            Program::CommandRefusesTheSettings => "command_refuses_the_settings",
+            Program::ServesOnOneThread => "serves_on_one_thread",
+            Program::LogPanicsInTheHost => "log_panics_in_the_host",
         }
     }
 
@@ -216,6 +229,16 @@ fn run_program(program: Program, url: &str) -> ExitCode {
             let client = create_from_process_id(url).expect("the settings are valid");
             return serve(&client);
         }
+        (Program::CommandRefusesTheSettings, _) => {
+            let refused = Config::new(Database::new("mysql://db.example/app"));
+            return perennial::cli::create_and_run(Definitions::new().task::<Answer>(), refused);
+        }
+        (Program::ServesOnOneThread, _) => return serve_on_one_thread(url),
+        (Program::LogPanicsInTheHost, _) => {
+            tracing::subscriber::set_global_default(PanicsInTheHost(AtomicBool::new(false)))
+                .expect("the one log of the program");
+            return serve_on_one_thread(url);
+        }
         (Program::DropsAClient, _) => drop(created(url)),
         (Program::CreatesAgain, _) => {
             let _refused = refused();
@@ -303,7 +326,126 @@ fn run_tests() {
     for (name, program) in serves {
         asked.run(name, || runtime().block_on(the_worker_serves(program)));
     }
+    run_exit_code_tests(&mut asked);
     asked.finish();
+}
+
+/// The tests of the exit code of one child, with no worker and no database.
+fn run_exit_code_tests(asked: &mut Checks) {
+    asked.run(
+        "a_child_whose_arguments_are_refused_ends_with_the_code_of_the_core_for_them",
+        refused_child_arguments_end_with_the_code_of_the_core,
+    );
+    asked.run(
+        "a_child_whose_host_thread_is_refused_ends_with_boot_failed",
+        || {
+            child_ends_with(
+                Program::ServesOnOneThread,
+                &[("RUST_MIN_STACK", STACK_THAT_NO_SYSTEM_GIVES)],
+                75,
+            )
+        },
+    );
+    asked.run(
+        "a_child_whose_host_panics_before_any_body_ends_with_the_code_of_such_a_defect",
+        || child_ends_with(Program::LogPanicsInTheHost, &[], 86),
+    );
+}
+
+/// 64 TiB: the system refuses a thread with such a stack. The standard library reads it from `RUST_MIN_STACK`.
+const STACK_THAT_NO_SYSTEM_GIVES: &str = "70368744177664";
+
+/// A descriptor number that the child does not have open: its host writes one error, and then ends.
+const SOCKET_THAT_IS_NOT_OPEN: &str = "987";
+
+/// A log that panics at the first event that the thread of the child host gives it.
+struct PanicsInTheHost(AtomicBool);
+
+impl tracing::Subscriber for PanicsInTheHost {
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+    fn event(&self, _event: &tracing::Event<'_>) {
+        let in_the_host = std::thread::current().name() == Some("perennial-child-host");
+        if in_the_host && !self.0.swap(true, Ordering::SeqCst) {
+            panic!("{PANIC_TEXT}");
+        }
+    }
+    fn enter(&self, _span: &tracing::span::Id) {}
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+fn serve_on_one_thread(url: &str) -> ExitCode {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a tokio runtime");
+    match runtime.block_on(created(url).serve()) {
+        Ok(_stopped) => ExitCode::SUCCESS,
+        Err(reason) => panic!("the program is no child: {}", reason.code()),
+    }
+}
+
+/// `program`, started as a child of this process, ends with `code`. It needs no database.
+fn child_ends_with(
+    program: Program,
+    environment: &[(&str, &str)],
+    code: i32,
+) -> Result<(), String> {
+    let binary = std::env::current_exe().expect("the path of the test program");
+    let ended = std::process::Command::new(&binary)
+        .args([
+            "--perennial-child",
+            SOCKET_THAT_IS_NOT_OPEN,
+            &std::process::id().to_string(),
+        ])
+        .env(PROGRAM_VARIABLE, program.name())
+        .env(URL_VARIABLE, "postgresql://nobody@127.0.0.1:1/none")
+        .envs(environment.iter().copied())
+        .output()
+        .map_err(|error| format!("the program does not start: {error}"))?;
+    match ended.status.code() == Some(code) {
+        true => Ok(()),
+        false => Err(format!(
+            "{program:?}: {}\n{}",
+            ended.status,
+            String::from_utf8_lossy(&ended.stderr)
+        )),
+    }
+}
+
+/// The exit code 73 is `BAD_ARGUMENTS` of the child protocol. The program ends in its `create`, so it needs no database.
+fn refused_child_arguments_end_with_the_code_of_the_core() -> Result<(), String> {
+    let binary = std::env::current_exe().expect("the path of the test program");
+    for program in [Program::ChildReturns, Program::CommandRefusesTheSettings] {
+        for arguments in [
+            &["--perennial-child"][..],
+            &["--perennial-child", "3"],
+            &["--perennial-child", "3", "no-pid"],
+        ] {
+            let ended = std::process::Command::new(&binary)
+                .args(arguments)
+                .env(PROGRAM_VARIABLE, program.name())
+                .env(URL_VARIABLE, "postgresql://nobody@127.0.0.1:1/none")
+                .output()
+                .map_err(|error| format!("the program does not start: {error}"))?;
+            let lines = String::from_utf8_lossy(&ended.stderr);
+            if ended.status.code() != Some(73)
+                || !lines.contains("the child arguments are refused: ")
+            {
+                return Err(format!(
+                    "{program:?} {arguments:?}: {}\n{lines}",
+                    ended.status
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The worker process of `program` on `database`; it ends with the value.

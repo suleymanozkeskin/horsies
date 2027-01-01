@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import MutableMapping
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -173,3 +174,21 @@ async def test_the_answer_to_a_body_over_the_limit_has_the_headers_of_every_answ
     assert sent[0]['status'] == 413
     names = {name for name, _value in sent[0]['headers']}
     assert {b'content-security-policy', b'x-frame-options', b'x-content-type-options', b'referrer-policy', b'cache-control'} <= names
+
+
+@pytest.mark.asyncio
+async def test_a_route_with_an_unknown_access_need_runs_nothing_and_asks_no_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[WebAccessRequest] = []
+
+    async def rule(request: WebAccessRequest) -> Ok[WebAccessLevel]:
+        asked.append(request)
+        return Ok(WebAccessLevel.VIEW_AND_COMMAND)
+
+    def route_access(_method: str, _path: str) -> SimpleNamespace:
+        return SimpleNamespace(need='ADMIN')
+
+    web = _mount(WebAccess.checked_by(rule))
+    monkeypatch.setattr(web, '_handler', SimpleNamespace(max_request_body_bytes=8, route_access=route_access))
+    with pytest.raises(AssertionError, match='ADMIN'):
+        await _call(web, 'POST', COMMAND)
+    assert asked == []

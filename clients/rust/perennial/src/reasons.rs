@@ -966,9 +966,9 @@ domain_reasons! {
     FeedReaderNotRegistered {} => AfterTargetStateChange;
     /// (`held_answer`) The held call committed, and the deployment or the call check refused its apply.
     ApplyRefused { cause: Box<ApplyRefusedCause> } => AfterDeploymentChange;
-    /// No call can tell whether the first call committed: retention removed the record that `repeat` or
-    /// `held_answer` reads. Reconcile by `run_ids` (empty for a lost command that names no run: read the command's
-    /// `subject`).
+    /// No call can tell whether the first call committed: retention removed the record that `repeat`, `held_answer` or
+    /// a repeated command reads. Reconcile by `run_ids` (empty for a command that names no run: read the state of its
+    /// target).
     OutcomeUnknowable { run_ids: Vec<RunId> } => ReconcileByIds;
 }
 

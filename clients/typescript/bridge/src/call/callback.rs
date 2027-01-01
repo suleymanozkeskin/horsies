@@ -60,6 +60,7 @@ use napi::bindgen_prelude::{sys, BigInt, FnArgs, FromNapiValue, Function, ToNapi
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi::{JsValue, Status, Unknown};
 use napi_derive::napi;
+use perennial_core::frame_protocol::note_a_body_began;
 use perennial_core::host::HostWait;
 use tokio::sync::oneshot;
 
@@ -591,7 +592,11 @@ fn take(call_id: u64) -> SettleOutcome {
         Some(_) | None => (SettleOutcome::UnknownCall, None),
     };
     drop(table);
-    // The body begins now.
+    // The body begins now: a call with the wait of a run is the body of a run. A
+    // call that ended before its take runs nothing.
+    if host_wait.is_some() {
+        note_a_body_began();
+    }
     drop(host_wait);
     outcome
 }
@@ -683,6 +688,65 @@ mod tests {
     #[test]
     fn only_a_dropped_call_that_was_taken_counts_as_abandoned() {
         assert_child_passed("call::callback::tests::abandoned_count_child");
+    }
+
+    /// A pending call of the body of a run: it holds the wait of the run for
+    /// its host.
+    fn pending_body_call() -> (
+        PendingCall,
+        oneshot::Receiver<Result<String, CallbackFailure>>,
+    ) {
+        let (sender, receiver) = oneshot::channel();
+        let call_id = NEXT_CALL_ID.fetch_add(1, Ordering::Relaxed);
+        let host_wait = perennial_core::host::RunCancelSignal::default().waits_for_its_host();
+        let pending = PendingCall::insert(
+            call_id,
+            std::thread::current().id(),
+            settler::<String>(call_id, sender),
+            Some(host_wait),
+        )
+        .expect("the table has room");
+        (pending, receiver)
+    }
+
+    #[test]
+    fn body_note_child() {
+        use perennial_core::frame_protocol::{body_in_process, BodyInProcess};
+        if !in_child("call::callback::tests::body_note_child") {
+            return;
+        }
+        let (other, _receiver) = pending_call();
+        assert_eq!(take(other.call_id), SettleOutcome::Settled);
+        assert_eq!(
+            body_in_process(),
+            BodyInProcess::NoneBegan,
+            "a call that is no body"
+        );
+        let (ended, _receiver) = pending_body_call();
+        let ended_id = ended.call_id;
+        drop(ended);
+        assert_eq!(take(ended_id), SettleOutcome::UnknownCall);
+        assert_eq!(
+            body_in_process(),
+            BodyInProcess::NoneBegan,
+            "a body call that ended first"
+        );
+        let (body, _receiver) = pending_body_call();
+        assert_eq!(take(body.call_id), SettleOutcome::Settled);
+        assert_eq!(
+            body_in_process(),
+            BodyInProcess::OneBegan,
+            "the take of a body call"
+        );
+    }
+
+    /// The JavaScript thread begins the body of a run when it takes its call, so
+    /// the take notes a body in the child. A call that is no body, or a body
+    /// call that ended before its take, notes none. Before, the core noted the
+    /// body when it queued the call.
+    #[test]
+    fn the_take_of_the_call_of_a_body_notes_a_body_in_the_child() {
+        assert_child_passed("call::callback::tests::body_note_child");
     }
 
     #[test]

@@ -181,8 +181,10 @@ def test_a_change_of_each_crate_outside_the_workspace_and_of_what_it_is_built_fr
             assert 'outside_crates' in landing_plan.checks_of([changed]), f'{folder} is built from {changed}'
 
 
-def outside_crates_run(arguments: list[str], broken: str, folder: Path) -> tuple[int, list[str], str]:
-    """Runs check-outside-crates.sh with a cargo that compiles nothing and fails for the crate `broken`.
+def outside_crates_run(
+    arguments: list[str], broken: str, folder: Path, repository: Path = REPOSITORY,
+) -> tuple[int, list[str], str]:
+    """Runs check-outside-crates.sh of `repository` with a cargo that compiles nothing and fails for the crate `broken`.
 
     Gives the exit status, the `cargo clippy` calls and the output.
     """
@@ -200,7 +202,7 @@ def outside_crates_run(arguments: list[str], broken: str, folder: Path) -> tuple
     cargo.chmod(0o755)
     done = subprocess.run(
         ['bash', '.github/scripts/check-outside-crates.sh', *arguments],
-        cwd=REPOSITORY,
+        cwd=repository,
         capture_output=True,
         text=True,
         env={**os.environ, 'PATH': f'{folder}{os.pathsep}{os.environ["PATH"]}'},
@@ -247,6 +249,26 @@ def test_a_group_with_no_crate_or_a_foreign_one_is_refused_before_a_compile(
     assert status == 1
     assert cause in output
     assert calls == []
+
+
+def test_a_listed_crate_is_found_in_a_list_that_is_longer_than_a_pipe_holds(tmp_path: Path) -> None:
+    repository = tmp_path / 'repository'
+    script = repository / '.github/scripts/check-outside-crates.sh'
+    script.parent.mkdir(parents=True)
+    shutil.copy2(SCRIPT.with_name(script.name), script)
+    # A pipe of Linux holds 65,536 bytes by default (pipe(7)): these names take more, so a writer waits for its reader.
+    names = [f'{number:03}-{"a" * 200}' for number in range(400)]
+    assert sum(len(name) + 1 for name in names) > 65_536
+    for name in names:
+        (repository / name).mkdir()
+        (repository / name / 'Cargo.toml').write_text('[workspace]\n', encoding='utf-8')
+    subprocess.run(['git', 'init', '-q'], cwd=repository, check=True)
+    subprocess.run(['git', 'add', '.'], cwd=repository, check=True)
+
+    status, calls, output = outside_crates_run(['--compile', names[0]], 'none', tmp_path, repository)
+
+    assert status == 0, output
+    assert len(calls) == 1
 
 
 def test_the_page_job_runs_for_the_page_and_its_committed_build_only() -> None:
@@ -484,8 +506,8 @@ def test_the_plan_names_each_filter_that_the_source_does_not_decide(tmp_path: Pa
 @pytest.mark.parametrize(
     ('path', 'words'),
     [
-        ('core/model/src/events/feed_codes.rs', ['metric labels', 'scans of the source']),
-        ('core/telemetry/src/telemetry/catalog_snapshot.txt', ['metric labels', 'alerts', 'scans of the source']),
+        ('core/model/src/events/feed_codes.rs', ['metric labels', 'scans of the source of the core', 'installed schema', 'statement layer']),
+        ('core/telemetry/src/telemetry/catalog_snapshot.txt', ['metric labels', 'alerts', 'scans of the source of the core', 'installed schema', 'statement layer']),
         ('deploy/prometheus/perennial-alerts.yaml', ['alerts']),
         ('clients/python/perennial/core/docs_fetcher.py', ['may raise', 'types of the Python client']),
         ('clients/python/tests/unit/test_codec.py', ['types of the Python client']),
@@ -494,8 +516,9 @@ def test_the_plan_names_each_filter_that_the_source_does_not_decide(tmp_path: Pa
             'clients/typescript/tests/integration/run_ref_from_id.test.ts',
             ['lint of the TypeScript client', 'Oxlint on the TypeScript client', 'types of the TypeScript client'],
         ),
-        ('core/store/baseline/0001_schema.sql', ['row rules', 'scans of the source', 'contract of the schema']),
-        ('core/contract/contract.snapshot', ['scans of the source', 'contract of the schema']),
+        ('core/store/baseline/0001_schema.sql', ['row rules', 'scans of the source of the core', 'installed schema', 'contract of the schema']),
+        ('core/contract/contract.snapshot', ['scans of the source of the core', 'installed schema', 'contract of the schema']),
+        ('core/worker/src/worker/claim_pass.rs', ['scans of the source of the core', 'installed schema']),
         ('README.md', []),
     ],
 )

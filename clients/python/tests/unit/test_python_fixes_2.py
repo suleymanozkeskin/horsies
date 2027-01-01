@@ -203,6 +203,33 @@ def test_database_step_refusals_are_typed_errors_with_their_codes() -> None:
     assert failed.value.cause == StatementRefusedByDatabase('23505')
 
 
+# The depth of a JSON parameter that `json.dumps` refuses with `RecursionError`, on Python 3.13 with the C encoder.
+_DEEPER_THAN_THE_JSON_ENCODER_WALKS = 100_000
+
+
+def test_a_database_step_integer_outside_64_bits_is_a_parameter_refusal() -> None:
+    """A database step parameter is a PostgreSQL `bigint`: a larger integer is the documented refusal, not an
+    `OverflowError` of the native module."""
+    for outside in (2**63, -(2**63) - 1, 10**30):
+        with pytest.raises(DatabaseStatementFailed) as refused:
+            _encode_step_param(outside)
+        assert refused.value.cause == StatementRefusedByEngine(StatementRefusalCode.PARAMETER_REFUSED), outside
+    assert _encode_step_param(2**63 - 1) == ('INT64', 2**63 - 1)
+    assert _encode_step_param(-(2**63)) == ('INT64', -(2**63))
+
+
+def test_a_database_step_json_parameter_nested_past_the_recursion_limit_is_a_parameter_refusal() -> None:
+    """A JSON parameter that `json.dumps` cannot walk for its depth is the documented refusal, not a `RecursionError`.
+    The C encoder of `json` has a stack bound of its own, above the recursion limit of Python: the value is nested
+    past both."""
+    deep: list[object] = []
+    for _ in range(_DEEPER_THAN_THE_JSON_ENCODER_WALKS):
+        deep = [deep]
+    with pytest.raises(DatabaseStatementFailed) as refused:
+        _encode_step_param(deep)
+    assert refused.value.cause == StatementRefusedByEngine(StatementRefusalCode.PARAMETER_REFUSED)
+
+
 def test_the_replay_report_has_no_groups_field() -> None:
     assert 'groups' not in {field.name for field in dataclasses.fields(perennial.ReplayReport)}
 

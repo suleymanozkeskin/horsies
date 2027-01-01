@@ -4,7 +4,7 @@
 //! of its crate. An event whose target has no logger is dropped with no error, in every client. So
 //! a new crate of the core needs its name in `perennial_core::telemetry::logs`.
 
-use perennial_core::telemetry::logs::logger_name;
+use perennial_core_telemetry::telemetry::logs::logger_name;
 
 use crate::core_crates::core_crates;
 

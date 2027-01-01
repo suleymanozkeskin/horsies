@@ -129,7 +129,8 @@ part --after core "the catalogs of the TypeScript client" "$BUILT/perennial-type
 part_of_a_test "the wire answers and the refusals" "${CORE_TESTS[@]}" --lib -- --ignored write_the_fixtures_of_the_wire_answers
 part_of_a_test "the event fixtures" "${CORE_TESTS[@]}" --lib -- --ignored write_the_event_fixtures_of_the_contract_version
 part_of_a_test "the contract of the web pages" env PERENNIAL_UPDATE_PAGE_CONTRACT=1 "${CORE_TESTS[@]}" --lib -- web::page_contract_tests::the_page_holds
-part_of_a_test "the public surface of the core" env PERENNIAL_UPDATE_PUBLIC_SURFACE=1 "${CORE_TESTS[@]}" --test core_integration -- public_surface::
+# It reads the source text, and its program holds no crate of the core.
+part "the public surface of the core" ran_a_test env PERENNIAL_UPDATE_PUBLIC_SURFACE=1 cargo test --locked -p perennial-core-source-scans --test source_scans -- public_surface::
 part_of_a_test "the snapshot of the metric catalog" env PERENNIAL_UPDATE_METRIC_CATALOG=1 "${CORE_TESTS[@]}" --lib -- telemetry::catalog::tests::the_catalog_is_its_snapshot
 part "the inventory of the numeric constants" into_file crossclient/bounds_core_inventory.tsv python3 -I crossclient/list_rust_constants.py
 

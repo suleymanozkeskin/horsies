@@ -43,7 +43,9 @@ use perennial_core_model::core::task::execution::{
 use perennial_core_model::core::task::fencing::{
     AttemptPlace, ClaimedPlace, TaskAttempt, TestRunPlace,
 };
-use perennial_core_model::core::task::fn_trait::{RawTaskResult, RegisteredTask, TaskModule};
+use perennial_core_model::core::task::fn_trait::{
+    AsyncBodyStart, RawTaskResult, RegisteredTask, TaskModule,
+};
 use perennial_core_model::core::task::result::TaskResult;
 use perennial_core_model::core::task::result_blocks::{
     result_over_bound_error, RefusedOutcome, ResultBlocks,
@@ -430,7 +432,13 @@ pub(super) fn async_body_in(
 ) -> CatchPanic<Instrumented<impl Future<Output = RawTaskResult> + Send>> {
     CatchPanic::new(
         with_async_attempt(calls, async move {
-            perennial_core_model::core::body_in_process::note_a_body_began();
+            match task.body_start() {
+                AsyncBodyStart::InTheFuture => {
+                    perennial_core_model::core::body_in_process::note_a_body_began();
+                }
+                // The host notes the body where its loop begins it.
+                AsyncBodyStart::OnTheHostLoop => {}
+            }
             let fut = task.execute(input);
             drop(not_begun);
             fut.await
@@ -486,6 +494,94 @@ mod async_body_in_tests {
             self.seen_len.store(args.len(), Ordering::SeqCst);
             Box::pin(std::future::pending())
         }
+    }
+
+    /// A body that ends at once, and that begins where `start` says.
+    struct BeginsAt {
+        start: AsyncBodyStart,
+    }
+    impl AsyncTaskFn for BeginsAt {
+        fn execute(
+            &self,
+            _args: Vec<u8>,
+        ) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+            Box::pin(std::future::ready(RawTaskResult::StopRequested))
+        }
+
+        fn body_start(&self) -> AsyncBodyStart {
+            self.start
+        }
+    }
+
+    const ASYNC_BODY_NOTE_PROBE_ENV: &str = "PERENNIAL_TEST_ASYNC_BODY_NOTE_PROBE";
+    const ASYNC_BODY_NOTE_PROBE_TEST: &str =
+        "worker::executor::child_host::run::async_body_in_tests::async_body_note_probe";
+
+    /// The body of the async body note probe: in a process of its own, in which no
+    /// body began, one async body of the case of the variable to its end, then the
+    /// exit of a stopped core, whose code says whether the core noted a body (`80`)
+    /// or not (`86`). Without the variable this test returns at once.
+    #[test]
+    fn async_body_note_probe() {
+        use crate::worker::executor::protocol::DefectExit;
+        let Some(case) = std::env::var_os(ASYNC_BODY_NOTE_PROBE_ENV) else {
+            return;
+        };
+        let start = match case.to_str() {
+            Some("in-the-future") => AsyncBodyStart::InTheFuture,
+            Some("on-the-host-loop") => AsyncBodyStart::OnTheHostLoop,
+            other => panic!("unknown probe case {other:?}"),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("the runtime of the probe");
+        let task: Arc<dyn AsyncTaskFn> = Arc::new(BeginsAt { start });
+        let attempt = AttemptHandle::relayed(RelayLink::new(Arc::new(NoCalls)));
+        let not_begun = perennial_core_durable::host::RunCancelSignal::new().waits_for_its_host();
+        let _ended = runtime.block_on(async_body_in(
+            task,
+            Vec::new(),
+            tracing::Span::none(),
+            attempt,
+            not_begun,
+        ));
+        std::process::exit(DefectExit::CoreStopped.exit_code_here());
+    }
+
+    /// The exit code of the async body note probe for `case`.
+    fn async_body_note_probe_exit(case: &str) -> Option<i32> {
+        std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args([
+                "--exact",
+                ASYNC_BODY_NOTE_PROBE_TEST,
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(ASYNC_BODY_NOTE_PROBE_ENV, case)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("the probe process runs")
+            .code()
+    }
+
+    /// The core notes an async body that begins in its own future, and not one
+    /// that it gives to the loop of the host, which notes it where it begins it.
+    /// Before, the core noted both before the call of `execute`.
+    #[test]
+    fn the_core_notes_an_async_body_only_where_it_begins_it() {
+        use crate::worker::executor::protocol::{
+            CORE_STOPPED_EXIT_CODE, DEFECT_BEFORE_ANY_BODY_EXIT_CODE,
+        };
+        assert_eq!(
+            async_body_note_probe_exit("in-the-future"),
+            Some(CORE_STOPPED_EXIT_CODE)
+        );
+        assert_eq!(
+            async_body_note_probe_exit("on-the-host-loop"),
+            Some(DEFECT_BEFORE_ANY_BODY_EXIT_CODE)
+        );
     }
 
     /// A body that its host cannot begin for `held`, for example because another body

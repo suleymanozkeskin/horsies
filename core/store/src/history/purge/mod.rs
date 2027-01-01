@@ -20,7 +20,7 @@
 //! 4. deletes pages of ended trees ([`family_two`]) or ended plain task runs
 //!    ([`family_one`]) in bounded transactions that wait for no lock, smaller
 //!    ones after a refusal of the server ([`walk`]);
-//! 5. runs `VACUUM (TRUNCATE ON)` on the leaves when enough rows went.
+//! 5. runs `VACUUM` on the leaves when enough rows went.
 //!
 //! The purge writes no feed event: `DROP TABLE` writes none either. It never
 //! runs `VACUUM FULL` or `CLUSTER`. The statements run on a connection of the
@@ -74,11 +74,12 @@ use std::collections::BTreeSet;
 use crate::broker::core_rows::StatementLog;
 use crate::history::commands::DropOptions;
 use crate::history::errors::HistoryError;
-use crate::history::outcomes::{contain_unit, PartitionUnit, PartitionUnitFailure};
+use crate::history::outcomes::{contain_unit, PartitionUnit, PartitionUnitFailure, RangeState};
 use crate::history::purge::family_one::purge_task_family;
 use crate::history::purge::family_two::purge_workflow_family;
 use crate::history::purge::leaf_upkeep::{
-    ensure_leaf_indexes, first_unattached_leaf, tune_leaf_autovacuum, vacuum_leaves, LeafIndexes,
+    ensure_leaf_indexes, first_unattached_leaf, tune_leaf_autovacuum, vacuum_leaves, EmptyPages,
+    LeafIndexes,
 };
 use crate::history::purge::range::{list_purge_ranges, PurgeRange, RangeJob, RangeLeaves};
 use crate::history::purge::seal::{seal_range, SealStep};
@@ -256,6 +257,17 @@ async fn purge_one_range(
     }))
 }
 
+/// What a vacuum does with the empty pages of a range that a pass read in `state`. Pure.
+const fn empty_pages_of(state: RangeState) -> EmptyPages {
+    match state {
+        // The seal of an open range leaves it pinned, or the pass ends before a delete.
+        RangeState::Open | RangeState::Pinned { .. } => EmptyPages::Keep,
+        RangeState::Closed { .. } => EmptyPages::GiveBack,
+        // The seal refuses both, so no vacuum runs; the lock on a live leaf is never taken.
+        RangeState::Detaching { .. } | RangeState::Dropped { .. } => EmptyPages::Keep,
+    }
+}
+
 /// Vacuums the leaves when the pass deleted at least the row threshold, or
 /// read the last candidate and deleted something. Returns the leaves vacuumed.
 async fn vacuum_when_due(job: RangeJob<'_>, family: &FamilyOutcome) -> Result<usize, HistoryError> {
@@ -263,7 +275,10 @@ async fn vacuum_when_due(job: RangeJob<'_>, family: &FamilyOutcome) -> Result<us
     let threshold_reached = rows >= job.options.vacuum_row_threshold.get();
     let exhausted_with_deletes = family.end == PurgeEnd::CandidatesExhausted && rows > 0;
     match threshold_reached || exhausted_with_deletes {
-        true => vacuum_leaves(job.pool, job.log, job.leaves, job.options).await,
+        true => {
+            let empty_pages = empty_pages_of(job.range.state);
+            vacuum_leaves(job.pool, job.log, job.leaves, empty_pages, job.options).await
+        }
         false => Ok(0),
     }
 }

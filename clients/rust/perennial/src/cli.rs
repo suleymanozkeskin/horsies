@@ -506,10 +506,13 @@ pub fn create_and_run(definitions: Definitions, config: Config) -> ExitCode {
             perennial_core::host::ChildMode::Worker => {
                 execute_process_arguments(&AppOfCommand::Refused(&invalid))
             }
-            perennial_core::host::ChildMode::Child(_)
-            | perennial_core::host::ChildMode::BadArguments(_) => {
+            perennial_core::host::ChildMode::Child(_) => {
                 eprintln!("the program of the child: {invalid}");
                 ExitCode::from(WorkerExitCode::ConfigInvalid.number())
+            }
+            perennial_core::host::ChildMode::BadArguments(refused) => {
+                eprintln!("the program of the child: {invalid}");
+                crate::child::end_with_refused_arguments(&refused)
             }
         },
     }

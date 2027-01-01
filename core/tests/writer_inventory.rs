@@ -1,8 +1,8 @@
 //! Structural inventory guard over task-run terminal and retry writers.
 //!
 //! Enforces four invariants statically across `core/store/baseline/*.sql` and the
-//! active production module tree of `core/src/`, and verifies the installed
-//! PostgreSQL catalog on a live baseline database:
+//! active production module tree of `core/src/`. `end_writers_of_the_server.rs`
+//! verifies 1, 2 and 3 in the catalog of an installed schema:
 //!
 //! 1. Only `perennial_end_task_run_batch` in `core/store/baseline/0004_task_functions.sql`
 //!    executes `INSERT INTO perennial_task_run_ends` in SQL, and only
@@ -26,33 +26,8 @@ use std::str::FromStr;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
-use crate::core_crates::core_crates;
-
-/// Remove `-- ...` SQL single-line comments while preserving newlines.
-fn strip_sql_line_comments(sql: &str) -> String {
-    let mut out = String::with_capacity(sql.len());
-    for line in sql.lines() {
-        let code = match line.find("--") {
-            Some(idx) => &line[..idx],
-            None => line,
-        };
-        out.push_str(code);
-        out.push('\n');
-    }
-    out
-}
-
-/// Normalize whitespace, ASCII case and the schema qualifier `perennial.` so SQL
-/// pattern checks cannot be bypassed by line breaks, extra spaces, casing, or
-/// a name with or without its schema.
-fn compact_sql(sql: &str) -> String {
-    strip_sql_line_comments(sql)
-        .chars()
-        .filter(|ch| !ch.is_whitespace())
-        .collect::<String>()
-        .to_ascii_uppercase()
-        .replace("PERENNIAL.PERENNIAL_", "PERENNIAL_")
-}
+use crate::compact_sql::{compact_sql, strip_sql_line_comments};
+use crate::core_crates::{core_crates, core_folder};
 
 /// Split a SQL file into `(function_name, full_function_sql)` segments for each
 /// `CREATE [OR REPLACE] FUNCTION <name>(...) ... ;` definition.
@@ -356,7 +331,7 @@ fn a_write_with_or_without_the_schema_compacts_to_one_form() {
 
 #[test]
 fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairing() {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest_dir = core_folder();
     let baseline_dir = manifest_dir.join("store/baseline");
 
     // 1. Scan all core/store/baseline/*.sql files.
@@ -593,7 +568,7 @@ fn changes_a_wake_up_record(compact: &str) -> bool {
 /// drops a whole leaf, which is no statement on its rows).
 #[test]
 fn no_statement_updates_or_deletes_a_wake_up_record() {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest_dir = core_folder();
     let baseline_dir = manifest_dir.join("store/baseline");
     let mut sql_files: Vec<PathBuf> = fs::read_dir(&baseline_dir)
         .expect("read core/store/baseline")
@@ -629,101 +604,4 @@ fn no_statement_updates_or_deletes_a_wake_up_record() {
     ] {
         assert!(changes_a_wake_up_record(&compact_sql(refused)), "{refused}");
     }
-}
-
-#[tokio::test]
-async fn postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_check() {
-    let database = crate::installed_database::installed_database().await;
-    let client = database.client();
-
-    let rows = client
-        .query(
-            "SELECT p.proname::text AS proname,
-                    pg_get_functiondef(p.oid) AS definition
-             FROM pg_proc p
-             JOIN pg_namespace n ON n.oid = p.pronamespace
-             WHERE n.nspname = 'perennial' AND p.prokind = 'f'
-             ORDER BY p.proname",
-            &[],
-        )
-        .await
-        .expect("read the functions of the schema perennial from pg_proc");
-
-    let mut ends_writers = Vec::new();
-    let mut superseded_writers = Vec::new();
-    let mut workflow_end_writers = Vec::new();
-    for row in rows {
-        let name: String = row.get("proname");
-        let definition: String = row.get("definition");
-        let compact = compact_sql(&definition);
-        if compact.contains("INSERTINTOPERENNIAL_TASK_RUN_ENDS") {
-            ends_writers.push(name.clone());
-        }
-        if compact.contains("INSERTINTOPERENNIAL_TASK_RUN_SUPERSEDED_ATTEMPTS") {
-            superseded_writers.push(name.clone());
-        }
-        if compact.contains("ENDED_XACT_ID=") {
-            workflow_end_writers.push(name);
-        }
-    }
-
-    assert_eq!(
-        ends_writers,
-        vec!["perennial_end_task_run_batch".to_owned()]
-    );
-    assert_eq!(
-        superseded_writers,
-        vec!["perennial_end_task_run_batch".to_owned()]
-    );
-    assert_eq!(
-        workflow_end_writers,
-        vec!["perennial_end_workflow_run".to_owned()]
-    );
-
-    // Verify the live rule on perennial_attempt_queue admits only states 1..7: the function that
-    // refuses a row of the table holds the rule, and refuses a row that breaks it under the name of its constraint.
-    let state_rules: String = client
-        .query_one(
-            "SELECT p.prosrc AS source
-             FROM pg_proc p
-             JOIN pg_namespace n ON n.oid = p.pronamespace
-             WHERE n.nspname = 'perennial'
-               AND p.proname = 'perennial_attempt_queue_refuse_row'",
-            &[],
-        )
-        .await
-        .expect("read the refusing function of perennial_attempt_queue")
-        .get("source");
-
-    let compact_rules = compact_sql(&state_rules);
-    assert!(
-        compact_rules.contains(
-            "IFNOT(STATEIN(1,2,3,4,5,6,7))THENRAISEEXCEPTIONUSINGERRCODE='CHECK_VIOLATION',\
-             SCHEMA='PERENNIAL',TABLE='PERENNIAL_ATTEMPT_QUEUE',CONSTRAINT='PERENNIAL_ATTEMPT_QUEUE_STATE_KNOWN'"
-        ),
-        "the rule perennial_attempt_queue_state_known must restrict state to 1..7; got:\n{state_rules}"
-    );
-
-    // Verify the live rule on perennial_wake_up_queue admits only states 1, 2, 6, 7, in the same way.
-    let wake_rules: String = client
-        .query_one(
-            "SELECT p.prosrc AS source
-             FROM pg_proc p
-             JOIN pg_namespace n ON n.oid = p.pronamespace
-             WHERE n.nspname = 'perennial'
-               AND p.proname = 'perennial_wake_up_queue_refuse_row'",
-            &[],
-        )
-        .await
-        .expect("read the refusing function of perennial_wake_up_queue")
-        .get("source");
-
-    let compact_wake_rules = compact_sql(&wake_rules);
-    assert!(
-        compact_wake_rules.contains(
-            "IFNOT(STATEIN(1,2,6,7))THENRAISEEXCEPTIONUSINGERRCODE='CHECK_VIOLATION',\
-             SCHEMA='PERENNIAL',TABLE='PERENNIAL_WAKE_UP_QUEUE',CONSTRAINT='PERENNIAL_WAKE_UP_QUEUE_STATE_KNOWN'"
-        ),
-        "the rule perennial_wake_up_queue_state_known must restrict state to 1, 2, 6, 7; got:\n{wake_rules}"
-    );
 }

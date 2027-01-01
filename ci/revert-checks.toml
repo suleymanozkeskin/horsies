@@ -2989,7 +2989,7 @@ find = '''
     "durable_record_read_clock_and_stop",
 '''
 replace = ''
-command = 'cargo test -p perennial-core --test core_integration -- held_leaf_statements::each_held_leaf_statement_has_its_entries_in_the_list_of_the_bound --exact'
+command = 'cargo test -p perennial-core-source-scans --test source_scans -- held_leaf_statements::each_held_leaf_statement_has_its_entries_in_the_list_of_the_bound --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -4627,3 +4627,337 @@ replace = '''      return occupantOfCode.run(mark, () => whileHeld(() => call((c
 command = 'node --test --test-name-pattern "holds the occupant while a callback that its code left runs" clients/typescript/tests/unit/loop_marks.test.ts'
 expect = "fail"
 timeout_minutes = 15
+
+[[check]]
+id = "a-dropped-serve-ends-the-wait-for-the-stop-signal"
+file = "clients/rust/perennial/src/calls.rs"
+find = "    let _waiting = StopSignalTask(tokio::spawn(wait(stop.clone())));"
+replace = "    let _waiting = tokio::spawn(wait(stop.clone()));"
+command = 'cargo test -p perennial-engine --lib -- calls::tests::a_dropped_serve_ends_the_task_that_waits_for_the_stop_signal --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-for-of-an-impl-stands-outside-its-angle-brackets"
+file = "clients/rust/macros/src/workflow.rs"
+find = "        } else if depth == 0 && ident_text(head.get(at)).is_some_and(|text| text == \"for\") {"
+replace = "        } else if ident_text(head.get(at)).is_some_and(|text| text == \"for\") {"
+command = 'cargo test -p perennial-derive --lib -- workflow::tests::a_higher_ranked_bound_in_impl_generics_does_not_shadow_the_impl_for --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-call-with-type-arguments-keeps-its-type-path"
+file = "clients/rust/macros/src/workflow.rs"
+find = "    Some(tokens[..sep].iter().cloned().collect())"
+replace = "    Some(tokens[..read.end - 3].iter().cloned().collect())"
+command = 'cargo test -p perennial-derive --lib -- workflow::tests::a_turbofish_in_a_call_path_keeps_the_type_path --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-unreadable-answer-stops-the-commit-of-a-database-step"
+file = "clients/typescript/perennial/src/engine/caller_tx.ts"
+find = '''        await this.#runOnCore(callRefusedHere(call));'''
+replace = '''        await Promise.resolve(call);'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/caller_transaction_answers.test.ts -t "stops the commit of a database step"'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-hole-in-a-batch-of-a-caller-transaction-is-refused"
+file = "clients/typescript/perennial/src/engine/caller_tx.ts"
+find = '''        return this.#itemRefusedHere("NOT_SENT", subject, i, missingBatchItem("SEND_BATCH", i));'''
+replace = '''        continue;'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json --timeout 120000 tests/integration/refused_batch_item.test.ts -t "names the index of a hole"'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-boolean-text-of-the-driver-is-read-by-its-value"
+file = "clients/typescript/perennial/src/engine/caller_tx.ts"
+find = '''boolValue: parseBoolCell(val)'''
+replace = '''boolValue: Boolean(val)'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/caller_transaction_answers.test.ts -t "a boolean cell"'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-database-step-integer-outside-64-bits-is-refused"
+file = "clients/python/perennial/core/caller_tx.py"
+find = '''        if not INT64_MINIMUM <= val <= INT64_MAXIMUM:
+            raise _refused_statement(
+                f'an integer parameter has {val.bit_length()} bits; a parameter of a database step is a 64-bit integer',
+                StatementRefusalCode.PARAMETER_REFUSED,
+            )
+'''
+replace = ''''''
+command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && cd ../.. && clients/python/.venv/bin/pytest -q -p no:cacheprovider clients/python/tests/unit/test_python_fixes_2.py::test_a_database_step_integer_outside_64_bits_is_a_parameter_refusal' '''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-database-step-json-too-deep-is-refused"
+file = "clients/python/perennial/core/caller_tx.py"
+find = '''        except (TypeError, ValueError, RecursionError) as err:
+'''
+replace = '''        except (TypeError, ValueError) as err:
+'''
+command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && cd ../.. && clients/python/.venv/bin/pytest -q -p no:cacheprovider clients/python/tests/unit/test_python_fixes_2.py::test_a_database_step_json_parameter_nested_past_the_recursion_limit_is_a_parameter_refusal' '''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-flat-dict-encode-takes-its-pairs-first"
+file = "clients/python/bridge/src/encode/walk_encode.rs"
+find = '''        let pairs: Vec<(Bound<'_, PyAny>, Bound<'_, PyAny>)> = dict.iter().collect();
+        for (idx, (k, v)) in pairs.into_iter().enumerate() {
+'''
+replace = '''        for (idx, (k, v)) in dict.iter().enumerate() {
+'''
+command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && cd ../.. && clients/python/.venv/bin/pytest -q -p no:cacheprovider clients/python/tests/unit/test_encode_of_a_changing_dict.py::test_a_dict_that_grows_during_its_encode_is_written_as_it_was_when_the_encode_began' '''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-death-declaration-names-the-registration-that-stood-still"
+file = "core/worker/src/worker/recovery/owner_gone.rs"
+find = '''         WHERE worker_id = $1 AND booted_at = $3 AND dead_at IS NULL AND stopped_at IS NULL \'''
+replace = '''         WHERE worker_id = $1 AND booted_at IS NOT NULL AND dead_at IS NULL AND stopped_at IS NULL \'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::recovery::owner_gone::tests::the_declaration_of_a_lost_registration_leaves_the_new_one_live --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-new-registration-under-a-number-starts-its-own-silence"
+file = "core/worker/src/worker/recovery/owner_gone.rs"
+find = '''                    if entry.booted_at == registration.booted_at
+                        && entry.beat_count == beat_count =>'''
+replace = '''                    if entry.beat_count == beat_count =>'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::recovery::owner_gone::tests::a_new_registration_with_the_number_of_a_lost_one_is_not_declared_dead_early --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-hole-in-a-send-batch-of-the-app-is-refused"
+file = "clients/typescript/perennial/src/engine/app.ts"
+find = '''        return record(itemNotWritten(buildSpec(), index, missingBatchItem("SEND_BATCH", index)));'''
+replace = '''        throw new TypeError("no item");'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json --timeout 120000 tests/integration/refused_batch_item.test.ts -t "names the index of a hole in app.sendBatch,"'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-hole-in-a-start-batch-of-the-app-is-refused"
+file = "clients/typescript/perennial/src/engine/app.ts"
+find = '''        return record(itemNotWritten(spec, index, missingBatchItem("START_BATCH", index)));'''
+replace = '''        throw new TypeError("no item");'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json --timeout 120000 tests/integration/refused_batch_item.test.ts -t "names the index of a hole in app.startBatch,"'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-missing-step-row-is-no-decided-node"
+file = "core/durable/src/durable/graph_steps/run_steps.rs"
+find = "            return Err(ContractBreach::row_missing(step, \"the steps of the run\"));"
+replace = "            let _step = step;\n            return Ok(EndCounted::InADecidedNode);"
+command = 'cargo test -p perennial-core-durable --lib -- durable::graph_steps::run_steps::tests::a_missing_step_row_after_an_end_is_a_contract_breach --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-end-that-counts-twice-is-not-clamped"
+file = "core/durable/src/durable/graph_steps/run_steps.rs"
+find = "        if step.remaining_dependencies <= 0 {"
+replace = "        if step.remaining_dependencies < 0 {"
+command = 'cargo test -p perennial-core-durable --lib -- durable::graph_steps::run_steps::tests::an_end_that_counts_twice_in_a_node_is_a_contract_breach --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-python-web-route-with-an-unknown-need-asks-no-rule"
+file = "clients/python/perennial/core/web.py"
+find = "                assert_never(need)"
+replace = "                level = await self._level_of(WebAccessRequest(method=method, path=path, headers=headers))"
+command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && .venv/bin/pytest -q -p no:cacheprovider tests/unit/test_web_access.py' '''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-python-child-names-a-boot-report-that-it-wrote-in-part"
+file = "clients/python/perennial/core/worker/child_main.py"
+find = "                return ShortWrite(written=len(frame) - len(view), total=len(frame))"
+replace = "                break"
+command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && .venv/bin/pytest -q -p no:cacheprovider tests/unit/test_named_failure_results.py' '''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-skills-install-replaces-no-link"
+file = "clients/python/perennial/core/skills_installer.py"
+find = "    is_link = destination.is_symlink()"
+replace = "    is_link = False"
+command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && .venv/bin/pytest -q -p no:cacheprovider tests/unit/test_cli_skills_docs_version.py' '''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-rust-child-with-refused-arguments-ends-with-the-core-code"
+file = "clients/rust/perennial/src/child.rs"
+find = 'std::process::exit(ChildHostExit::BadArguments.exit_code())'
+replace = 'std::process::exit(2)'
+command = 'cargo test -p perennial-engine --test child_boot_failure_live -- a_child_whose_arguments_are_refused_ends_with_the_code_of_the_core_for_them'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "typescript-skills-install-replaces-no-link"
+file = "clients/typescript/perennial/src/tools/skills.ts"
+find = """
+  if (link.value) {
+    return err({ kind: "destinationIsLink", destination });
+  }
+"""
+replace = ""
+command = "cd clients/typescript && bun install --frozen-lockfile && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/tools/skills.test.ts"
+expect = "fail"
+timeout_minutes = 10
+
+[[check]]
+id = "a-frame-of-a-shared-child-reads-one-backstop-while-none-is-near"
+file = "core/worker/src/worker/executor/slots/first_bound.rs"
+find = '''            Self::NotBefore(at) if at >= until => Some(until),
+'''
+replace = ''
+command = 'cargo test -p perennial-core-worker --lib -- worker::executor::slots::first_bound::tests::a_question_reads_one_bound_while_none_is_near --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-reader-of-a-run-holds-the-first-leaf-of-the-drop-first"
+file = "core/store/src/workflow_engine/signals/target_run.rs"
+find = '''
+    let in_drop_order = [leaf(FIRST_TABLE_OF_A_DROP)?, leaves.run.clone()];
+'''
+replace = '''
+    let _first = leaf(FIRST_TABLE_OF_A_DROP)?;
+    let in_drop_order = [leaves.run.clone()];
+'''
+command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::purge_and_drop::an_end_wait_that_meets_the_drop_at_the_workflow_leaves_does_not_deadlock_with_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-read-of-the-run-row-takes-the-first-leaf-of-the-drop-first"
+file = "core/store/src/broker/workflow_reads.rs"
+find = '''
+    let sql = format!("{}{sql}", leaves_in_drop_order(&[(table, &first)]));
+'''
+replace = '''
+    let _in_drop_order = leaves_in_drop_order(&[(table, &first)]);
+    let sql = sql.to_owned();
+'''
+command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::purge_and_drop::a_read_of_steps_that_meets_the_drop_at_the_workflow_leaves_does_not_deadlock_with_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-wait-on-many-runs-holds-the-first-leaf-of-the-drop-first"
+file = "core/durable/src/durable/waits/target_runs.rs"
+find = '''
+                .chain(own)
+'''
+replace = '''
+                .filter(|_first_of_the_drop| false)
+                .chain(own)
+'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::waits::target_runs::tests::a_read_of_a_workflow_run_and_a_task_run_of_one_range_does_not_deadlock_with_a_drop --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-vacuum-of-a-pinned-range-keeps-the-empty-pages"
+file = "core/store/src/history/purge/leaf_upkeep.rs"
+find = '''
+        EmptyPages::Keep => "OFF",
+'''
+replace = '''
+        EmptyPages::Keep => "ON",
+'''
+command = 'cargo test -p perennial-core-store --lib -- history::purge::upkeep_tests::a_pass_keeps_the_empty_pages_of_a_leaf_that_a_live_run_writes --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "autovacuum-keeps-the-empty-pages-of-a-purging-leaf"
+file = "core/store/src/history/purge/leaf_upkeep.rs"
+find = '''
+             vacuum_truncate = off"
+'''
+replace = '''
+             vacuum_truncate = on"
+'''
+command = 'cargo test -p perennial-core-store --lib -- history::purge::upkeep_tests::a_pass_keeps_the_empty_pages_of_a_leaf_that_a_live_run_writes --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-core-notes-no-async-body-that-the-host-loop-begins"
+file = "core/worker/src/worker/executor/child_host/run.rs"
+find = '''
+                AsyncBodyStart::OnTheHostLoop => {}
+'''
+replace = '''
+                AsyncBodyStart::OnTheHostLoop => {
+                    perennial_core_model::core::body_in_process::note_a_body_began();
+                }
+'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::executor::child_host::run::async_body_in_tests::the_core_notes_an_async_body_only_where_it_begins_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-first-send-of-a-held-python-body-notes-it"
+file = "clients/python/bridge/src/loop_occupant.rs"
+find = '''
+            (true, StepKind::Send) => note_a_body_began(),
+'''
+replace = '''
+            (true, StepKind::Send) => {}
+'''
+command = 'PYO3_PYTHON="$(readlink -f "$(uv python find 3.13)")" LD_LIBRARY_PATH="$(dirname "$(dirname "$(readlink -f "$(uv python find 3.13)")")")/lib" cargo test -p perennial-python --lib -- loop_occupant::tests::a_held_body_is_noted_at_its_first_send_and_not_at_a_first_throw_or_close --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-take-of-a-typescript-body-call-notes-it"
+file = "clients/typescript/bridge/src/call/callback.rs"
+find = '''
+    if host_wait.is_some() {
+        note_a_body_began();
+    }
+'''
+replace = '''
+    let _no_note = host_wait.is_some();
+'''
+command = 'cargo test -p perennial-typescript --lib -- call::callback::tests::the_take_of_the_call_of_a_body_notes_a_body_in_the_child --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-rust-child-with-no-host-thread-ends-with-boot-failed"
+file = "clients/rust/perennial/src/child.rs"
+find = 'Self::ThreadRefused | Self::ProcessEnds => ChildHostExit::BootFailed.exit_code(),'
+replace = 'Self::ThreadRefused | Self::ProcessEnds => 2,'
+command = 'cargo test -p perennial-engine --test child_boot_failure_live -- a_child_whose_host_thread_is_refused_ends_with_boot_failed'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-rust-child-whose-host-panics-ends-with-the-code-of-a-defect"
+file = "clients/rust/perennial/src/child.rs"
+find = 'Self::Panicked(body) => ChildHostExit::CoreStopped(body).exit_code(),'
+replace = 'Self::Panicked(_) => 2,'
+command = 'cargo test -p perennial-engine --test child_boot_failure_live -- a_child_whose_host_panics_before_any_body_ends_with_the_code_of_such_a_defect'
+expect = "fail"
+timeout_minutes = 45

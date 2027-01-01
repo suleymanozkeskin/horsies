@@ -1766,6 +1766,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "perennial-core-source-scans"
+version = "0.10.0"
+dependencies = [
+ "proc-macro2",
+ "syn 2.0.119",
+ "toml",
+]
+
+[[package]]
 name = "perennial-core-store"
 version = "0.10.0"
 dependencies = [
@@ -1787,6 +1796,19 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "perennial-core-store-scans"
+version = "0.10.0"
+dependencies = [
+ "perennial-core-store",
+ "perennial-core-telemetry",
+ "proc-macro2",
+ "syn 2.0.119",
+ "tokio",
+ "tokio-postgres",
+ "toml",
 ]
 
 [[package]]

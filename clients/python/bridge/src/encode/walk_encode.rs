@@ -1298,8 +1298,11 @@ impl EncodeState {
         if !is_inline_scalar_node(&self.nodes, val_node) {
             return Ok(false);
         }
-        // Snapshot position only if we hit a cross-type (rare); otherwise stream directly!
-        for (idx, (k, v)) in dict.iter().enumerate() {
+        // The pairs of the dict before the first value is written: writing a value can run Python code (the `utcoffset`
+        // of a `tzinfo`, the encode of a value of another kind), and that code can change the size of the dict. The
+        // encode writes the pairs that the dict had when it began; no Python code runs while they are taken.
+        let pairs: Vec<(Bound<'_, PyAny>, Bound<'_, PyAny>)> = dict.iter().collect();
+        for (idx, (k, v)) in pairs.into_iter().enumerate() {
             let Ok(k_str) = k.cast::<PyString>() else {
                 let key_type = py_type_name(&k)?;
                 return Err(WalkError::Failure(

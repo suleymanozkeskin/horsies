@@ -46,6 +46,26 @@ pub enum RawTaskResult {
 pub trait AsyncTaskFn: Send + Sync + 'static {
     /// Runs one attempt with the plain input `args`. The body owns `args`: the input moves into it, with no copy.
     fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>>;
+
+    /// Where the body begins, and so who notes in a child that a body of a run
+    /// began ([`crate::core::body_in_process`]). Default: in the future that
+    /// [`Self::execute`] gives, as a Rust body does.
+    fn body_start(&self) -> AsyncBodyStart {
+        AsyncBodyStart::InTheFuture
+    }
+}
+
+/// Where the body of an async task begins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AsyncBodyStart {
+    /// The body runs in the future that [`AsyncTaskFn::execute`] gives: it
+    /// begins when the core polls that future, and the core notes it.
+    InTheFuture,
+    /// The future gives the body to an event loop of the host (Python
+    /// `asyncio`, the JavaScript thread), where it begins after a wait, or never
+    /// when its start is refused or dropped. The host notes it where its loop
+    /// begins it.
+    OnTheHostLoop,
 }
 
 /// Why a seat of the host cannot start.
