@@ -75,9 +75,8 @@ use perennial_core_model::caught_future::{caught, Panicked};
 #[derive(Clone, Copy)]
 pub struct SendOfOneItem<'a> {
     pub item: &'a Arc<PreparedTaskSend>,
-    /// The remembered defaults that the item was made with; `None` for an item whose maker
-    /// gave every fact itself.
-    pub made_with: Option<&'a TaskSendDefaults>,
+    /// What a read of the registry gave for the task of the item.
+    pub made_with: &'a TaskSendDefaults,
     pub lineage: Option<SendTaskLineage>,
 }
 

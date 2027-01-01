@@ -119,7 +119,7 @@ async fn send_as(
             Way::OneCall => {
                 let request = OneStatementRequest {
                     items: std::slice::from_ref(item),
-                    made_with: None,
+                    made_with: &fx.plain_task,
                     lineage,
                     mode: SendMode::Fresh,
                     form: StatementForm::ByCount,

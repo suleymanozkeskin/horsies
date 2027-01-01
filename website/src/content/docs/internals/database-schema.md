@@ -265,7 +265,7 @@ CHECK constraints: 1.
 
 ### Registries
 
-Small tables that registration writes. A write that decides something reads these rows in its own statement, never from a process cache.
+Small tables that registration writes. A write that decides something reads these rows in its own statement, never from a process cache. A send reads one digest of them in place of the rows: `perennial_registry_digest()` covers each row and column from which a send takes an id or an option, and the last step of each registration stores it in `perennial_cluster_settings.registry_digest`. A send writes the ids that its process read with a digest, and nothing when the registry has another digest. Two equal digests mean equal rows, so an id never means another task, also after a failover that lost a registration. Only a registration may change these rows: it also gives each route the priority that its sends need. After a change by hand, the clients send with the ids and the options of before.
 
 #### `perennial_queues`
 
@@ -286,7 +286,7 @@ Indexes:
 
 #### `perennial_task_names`
 
-One registered task name with its kind, its stored options and, for a queued task, its declared execution mode and its queue. The newest registration wins. A writer of a task run reads the route and the options from this row.
+One registered task name with its kind, its stored options and, for a queued task, its declared execution mode and its queue. The newest registration wins. A writer of a task run reads the route and the options from this row. A send takes them from its process, while the registry has the digest that they were read with.
 
 CHECK constraints: 6.
 
@@ -460,7 +460,7 @@ Indexes:
 
 #### `perennial_route_priorities`
 
-The priorities present on a claim route. The claim reads these rows instead of probing the claim index.
+The priorities present on a claim route. The claim reads these rows instead of probing the claim index. Each registration gives the route of every registered task the priority of its queue, so a send with that priority looks for no row.
 
 CHECK constraints: 1.
 
@@ -637,6 +637,7 @@ CHECK constraints: 7.
 | `incident_record_days` | `smallint` | no | the window of perennial_child_process_incidents |
 | `request_record_days` | `smallint` | no | the window of every side record of a request: perennial_operator_commands, applied perennial_caller_commands and perennial_idempotency_keys whose keep window passed |
 | `batches_at_once` | `integer` | no | 0 to 10,000 (`Cluster(batches_at_once=)`) |
+| `registry_digest` | `uuid` | no | `perennial_registry_digest()` at the end of the last write of the registry. A send writes the ids that its process read with this digest, and nothing when the row holds another one |
 | `suspected_tasks` | `smallint` | no | a task that stood in a child process incident: 1 its next attempts are tested alone, 2 it keeps sharing a process |
 
 Foreign keys: `FOREIGN KEY (registered_by) REFERENCES perennial.perennial_workers(worker_id)`.
@@ -1878,6 +1879,7 @@ The schema has 204 functions. A function that a client calls is part of the inst
 - `perennial_park_waiting_step_tasks`
 - `perennial_place_task`
 - `perennial_quarantine_workflow_run`
+- `perennial_registry_digest`
 - `perennial_release_attempt`
 - `perennial_release_attempt_to_isolated_route`
 - `perennial_release_begun_attempt`

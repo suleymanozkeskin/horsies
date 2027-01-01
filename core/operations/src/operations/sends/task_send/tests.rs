@@ -355,8 +355,11 @@ async fn a_lost_reply_of_a_group_gives_each_call_the_repair_of_its_own_run() {
         log: StatementLog::Off,
     };
     let on = Connected::new(scope, Arc::new(NoValueCodec));
-    let send =
-        || SendTask::prepare(&item(&fixture, "plain_task", b"{}"), &config()).expect("prepares");
+    let send = || {
+        let read = fixture.plain_task.clone();
+        SendTask::prepare_read(&item(&fixture, "plain_task", b"{}"), &config(), read)
+            .expect("prepares")
+    };
     let _knows_the_class = run_send(&on, send()).await.expect("the transaction sends");
     let sends = [send(), send(), send()];
     // The end of the reply of a statement that gave three rows.

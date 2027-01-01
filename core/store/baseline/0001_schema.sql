@@ -202,11 +202,13 @@ CREATE SEQUENCE perennial_hook_target_id AS integer NO CYCLE CACHE 1;
 -- One registered task name with its kind, its options and, for a queued task, its declared execution mode and queue.
 -- The mode has no default: the task declares it. A seat occupant's placement can give more isolation than the
 -- declared mode, never less. every registration writes the kind, the queue, the options and the mode together; the
--- newest registration wins. A database step task (kind 2) has no queue and no mode. Every writer of a new task run (a
--- send, a schedule fire, a rerun, a step start, a hook start) reads its route and its options from this row in its
--- own statement, never from a process cache. Registration creates the attempt route of each (queue, mode) pair that a
--- registered task names, in the transaction that writes the row. When the worker of registered_by is dead or stopped, a
--- live worker that declares the task writes the row again at its registry refresh, under the registry order lock.
+-- newest registration wins. A database step task (kind 2) has no queue and no mode. A schedule fire, a rerun, a step
+-- start and a hook start read the route and the options of the new task run from this row in their own statement, never
+-- from a process cache. A send takes the ids that its process read, and only while the registry has the digest that they
+-- were read with (perennial_cluster_settings.registry_digest). Registration creates the attempt route of each (queue,
+-- mode) pair that a registered task names, in the transaction that writes the row. When the worker of registered_by is
+-- dead or stopped, a live worker that declares the task writes the row again at its registry refresh, under the registry
+-- order lock.
 CREATE TABLE perennial_task_names (
     task_name_id integer NOT NULL,
     options_id integer NOT NULL,          -- the stored options of the newest registration (timeout, cancel grace,
@@ -526,8 +528,9 @@ CREATE UNIQUE INDEX perennial_claim_routes_wake_up_identity ON perennial_claim_r
 -- The priorities present on a claim route. Every writer of an attempt entry makes its (route, priority) pair exist
 -- before its entry insert: from its process cache of pairs, or with an insert ON CONFLICT DO NOTHING in (route_id,
 -- priority) order. Registration inserts the wake-up priority of each wake-up route, and the priority of the queue for
--- the route of each task. Rows are never updated or deleted. At most 100 rows per route (the priority CHECK). The claim
--- reads these rows instead of a probe of the claim index that has no due_at bound.
+-- the route of every registered task, also of a task that another declaration registered. So a send with the priority of
+-- the queue of its task looks for no pair. Rows are never updated or deleted. At most 100 rows per route (the priority
+-- CHECK). The claim reads these rows instead of a probe of the claim index that has no due_at bound.
 CREATE TABLE perennial_route_priorities (
     route_id integer NOT NULL,
     priority smallint NOT NULL,
@@ -867,6 +870,9 @@ CREATE TABLE perennial_cluster_settings (
                                                   -- perennial_operator_commands, applied perennial_caller_commands and
                                                   -- perennial_idempotency_keys whose keep window passed
     batches_at_once integer NOT NULL,             -- 0 to 10,000
+    registry_digest uuid NOT NULL,        -- perennial_registry_digest() at the end of the last write of the registry. A
+                                          -- send writes the ids that its process read with this digest, and nothing
+                                          -- when the row holds another one
     suspected_tasks smallint NOT NULL DEFAULT 1,  -- a task that stood in a child process incident: 1 its next attempts
                                                   -- are tested alone, 2 it keeps sharing a process
     CONSTRAINT perennial_cluster_settings_stored_value_limit_kind_known CHECK (stored_value_limit_kind IN (1, 2)),

@@ -1203,8 +1203,8 @@ timeout_minutes = 45
 [[check]]
 id = "the-one-statement-of-a-send-holds-the-lock-of-its-call"
 file = "core/store/src/broker/send_in_one_statement/one_item.rs"
-find = "WHEN pg_try_advisory_xact_lock($24::integer, hashtext($1::uuid::text)) \\"
-replace = "WHEN $24::integer > 0 \\"
+find = "WHEN pg_try_advisory_xact_lock($23::integer, hashtext($1::uuid::text)) \\"
+replace = "WHEN $23::integer > 0 \\"
 command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_sends::a_repeat_beside_a_first_copy_that_runs_waits_for_it_and_gives_its_run --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -1748,8 +1748,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-first-copy-compares-the-facts-that-its-statement-compared"
 file = "core/operations/src/operations/sends/task_send/made_with.rs"
-find = "                the_compared_facts && holds_the_options_of(items, &made_with.filled, now)"
-replace = "                (the_compared_facts || true) && holds_the_options_of(items, &made_with.filled, now)"
+find = "                the_same_targets && holds_the_options_of(items, &made_with.filled, now)"
+replace = "                (the_same_targets || true) && holds_the_options_of(items, &made_with.filled, now)"
 command = 'cargo test -p perennial-core --lib -- client::store_tests::round_trip_ceilings::the_first_send_after_a_deploy_of_other_stored_options_builds_again_with_no_transaction --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -4148,12 +4148,13 @@ timeout_minutes = 45
 [[check]]
 id = "the-send-function-locks-the-id-range-after-its-checks"
 file = "core/store/baseline/0004_task_functions.sql"
-find = """                    WHERE k.retention_class_id = p_retention_class_id AND k.family = 1 AND k.kind = 1) THEN false
-                ELSE true END
+find = """
+                WHEN p_installation_id IS NOT NULL AND NOT EXISTS (
 """
-replace = """                    WHERE k.retention_class_id = p_retention_class_id AND k.family = 1 AND k.kind = 1) THEN false
-                ELSE perennial_id_range_admit_one((SELECT g.range_id FROM perennial_partition_ranges g
-                    WHERE g.retention_class_id = p_retention_class_id AND g.lower_id <= p_id AND g.upper_id > p_id)) END
+replace = """
+                WHEN NOT perennial_id_range_admit_one((SELECT g.range_id FROM perennial_partition_ranges g
+                    WHERE g.retention_class_id = p_retention_class_id AND g.lower_id <= p_id AND g.upper_id > p_id)) THEN false
+                WHEN p_installation_id IS NOT NULL AND NOT EXISTS (
 """
 command = 'cargo test -p perennial-core-store --lib -- broker::send_in_one_statement::by_function::tests::a_call_that_writes_nothing_holds_no_lock_of_an_id_range --exact'
 expect = "fail"
@@ -4162,8 +4163,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-group-takes-the-call-lock-of-each-of-its-sends"
 file = "core/store/src/broker/send_in_one_statement.rs"
-find = "CASE WHEN $32::boolean THEN $1::uuid[] ELSE ($1::uuid[])[1:1] END"
-replace = "CASE WHEN $32::boolean THEN ($1::uuid[])[1:1] ELSE ($1::uuid[])[1:1] END"
+find = "CASE WHEN $31::boolean THEN $1::uuid[] ELSE ($1::uuid[])[1:1] END"
+replace = "CASE WHEN $31::boolean THEN ($1::uuid[])[1:1] ELSE ($1::uuid[])[1:1] END"
 command = 'cargo test -p perennial-core-store --lib -- broker::waiting_sends::tests::a_repeat_of_each_send_of_a_running_group_hears_that_the_first_copy_runs --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -4180,8 +4181,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-group-leaves-out-a-send-that-a-rule-refuses"
 file = "core/store/src/broker/send_in_one_statement.rs"
-find = "         WHERE NOT $32::boolean "
-replace = "         WHERE NOT $32::boolean OR true "
+find = "         WHERE NOT $31::boolean "
+replace = "         WHERE NOT $31::boolean OR true "
 command = 'cargo test -p perennial-core-store --lib -- broker::waiting_sends::tests::a_group_leaves_out_a_send_that_a_rule_refuses_and_writes_the_others --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -4351,8 +4352,8 @@ timeout_minutes = 45
 [[check]]
 id = "the-statement-of-one-send-compares-with-the-latest-time"
 file = "core/store/src/broker/send_in_one_statement/one_item.rs"
-find = "             AND greatest(d.due_at, d.deadline) <= $28::timestamptz "
-replace = "             AND $28::timestamptz IS NOT NULL "
+find = "             AND greatest(d.due_at, d.deadline) <= $27::timestamptz "
+replace = "             AND $27::timestamptz IS NOT NULL "
 command = 'cargo test -p perennial-core-durable --lib -- durable::store_call_tests::send_equivalence::a_send_with_a_time_that_not_every_client_reads_is_refused_on_each_way --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -4360,7 +4361,7 @@ timeout_minutes = 45
 [[check]]
 id = "the-statement-of-a-batch-compares-with-the-latest-time"
 file = "core/store/src/broker/send_in_one_statement.rs"
-find = "WHERE i.deadline <= i.due_at OR greatest(i.due_at, i.deadline) > $34::timestamptz) "
+find = "WHERE i.deadline <= i.due_at OR greatest(i.due_at, i.deadline) > $33::timestamptz) "
 replace = "WHERE i.deadline <= i.due_at) "
 command = 'cargo test -p perennial-core-store --lib -- broker::waiting_sends::tests::a_batch_with_one_item_that_a_rule_refuses_writes_nothing --exact'
 expect = "fail"
@@ -4369,8 +4370,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-group-leaves-out-a-send-with-a-time-after-the-latest-one"
 file = "core/store/src/broker/send_in_one_statement.rs"
-find = "                AND greatest(d.due_at, d.deadline) <= $34::timestamptz "
-replace = "                AND $34::timestamptz IS NOT NULL "
+find = "                AND greatest(d.due_at, d.deadline) <= $33::timestamptz "
+replace = "                AND $33::timestamptz IS NOT NULL "
 command = 'cargo test -p perennial-core-store --lib -- broker::waiting_sends::tests::a_group_leaves_out_a_send_that_a_rule_refuses_and_writes_the_others --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -4385,69 +4386,134 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+<<<<<<< ours
 id = "a-phase-before-the-limit-is-not-kept"
 file = "core/durable/src/host/running_body/wake_up_host.rs"
 find = "            TurnLimit::At(limit) => now_of_the_timers() >= limit,"
 replace = "            TurnLimit::At(limit) => now_of_the_timers() + Duration::from_millis(1) >= limit,"
 command = 'cargo test -p perennial-core-durable --lib -- host::running_body::wake_up_host::tests::a_tracker_keeps_the_phase_that_its_turn_leaves_at_the_limit --exact'
+=======
+id = "the-statement-of-one-send-compares-the-digest-of-the-registry"
+file = "core/store/src/broker/send_in_one_statement/one_item.rs"
+find = "JOIN perennial.perennial_cluster_settings s ON s.registry_digest = $19::uuid "
+replace = "JOIN perennial.perennial_cluster_settings s ON $19::uuid IS NOT NULL "
+command = 'cargo test -p perennial-core-durable --lib -- durable::store_call_tests::send_equivalence::a_send_writes_no_id_that_another_task_has_after_a_failover --exact'
+>>>>>>> theirs
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+<<<<<<< ours
 id = "a-turn-reads-the-clock-of-the-timers"
 file = "core/durable/src/host/running_body/wake_up_host/turn.rs"
 find = "        let started = now_of_the_timers();"
 replace = "        let started = Instant::now();"
 command = 'cargo test -p perennial-core-durable --lib -- host::running_body::wake_up_host::tests::a_turn_reads_its_limit_on_the_clock_of_the_timers --exact'
+=======
+id = "the-statement-of-a-list-compares-the-digest-of-the-registry"
+file = "core/store/src/broker/send_in_one_statement.rs"
+find = "JOIN call c ON c.registry_digest = w.registry_digest "
+replace = "JOIN call c ON w.registry_digest IS NOT NULL "
+command = 'cargo test -p perennial-core-durable --lib -- durable::store_call_tests::send_equivalence::a_send_writes_no_id_that_another_task_has_after_a_failover --exact'
+>>>>>>> theirs
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+<<<<<<< ours
 id = "a-database-step-says-that-the-limit-stopped-it"
 file = "core/durable/src/durable/database_step.rs"
 find = "        call.phase\n            .stopped_by_the_limit(WakeUpPhase::DatabaseStepUserSql);"
 replace = ""
 command = 'cargo test -p perennial-core-durable --lib -- durable::step_pool_tests::a_database_step_that_the_limit_stops_early_is_the_phase_of_the_limit --exact'
+=======
+id = "the-send-function-compares-the-digest-of-the-registry"
+file = "core/store/baseline/0004_task_functions.sql"
+find = "JOIN perennial_cluster_settings s ON s.registry_digest = p_registry_digest"
+replace = "JOIN perennial_cluster_settings s ON p_registry_digest IS NOT NULL"
+command = 'cargo test -p perennial-core-store --lib -- broker::send_in_one_statement::by_function::tests::a_call_that_writes_nothing_holds_no_lock_of_an_id_range --exact'
+>>>>>>> theirs
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+<<<<<<< ours
 id = "a-broken-child-marker-ends-the-child-with-bad-arguments"
 file = "clients/typescript/perennial/src/tools/bin.ts"
 find = '''  if (childMode.mode === "BAD_ARGUMENTS") {'''
 replace = '''  if (childMode.mode === "BAD_ARGUMENTS" && childMode.socketFd !== undefined) {'''
 command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/cli_and_native.test.ts -t "on the child marker"'''
+=======
+id = "a-registration-stores-the-digest-of-the-registry"
+file = "core/store/src/broker/registries.rs"
+find = "             registry_digest = EXCLUDED.registry_digest"
+replace = "             registry_digest = perennial_cluster_settings.registry_digest"
+command = 'cargo test -p perennial-core-store --lib -- broker::registries::tests::a_registration_stores_another_digest_only_for_a_change_that_a_send_can_take --exact'
+>>>>>>> theirs
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+<<<<<<< ours
 id = "a-time-of-the-core-that-is-no-safe-integer-is-a-defect"
 file = "clients/typescript/perennial/src/engine/wire_convert.ts"
 find = '''  if (!Number.isSafeInteger(us)) {'''
 replace = '''  if (us === null) {'''
 command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/drain_clock_of_the_wire.test.ts -t "is a defect with a subject for"'''
+=======
+id = "a-refresh-of-task-rows-stores-the-digest-of-the-registry"
+file = "core/store/src/broker/registries/batched_rows.rs"
+find = "         WHERE s.registry_digest <> now_is.digest"
+replace = "         WHERE s.registry_digest <> now_is.digest AND false"
+command = 'cargo test -p perennial-core-store --lib -- broker::registries::refresh::tests::a_refresh_that_writes_the_rows_of_tasks_stores_the_digest_of_the_registry --exact'
+>>>>>>> theirs
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+<<<<<<< ours
 id = "an-ended-run-reason-with-no-end-fails-at-the-decode"
 file = "clients/typescript/perennial/src/engine/results.ts"
 find = '''  if (facts.end === undefined) {'''
 replace = '''  if (facts.end === undefined && facts.endedAt !== undefined) {'''
 command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/client_foundation.test.ts -t "without the end facts"'''
+=======
+id = "the-digest-of-the-registry-covers-the-priority-of-a-queue"
+file = "core/store/baseline/0004_task_functions.sql"
+find = "jsonb_build_array(q.queue_id, q.name, q.priority)"
+replace = "jsonb_build_array(q.queue_id, q.name)"
+command = 'cargo test -p perennial-core-store --lib -- broker::registries::tests::a_registration_stores_another_digest_only_for_a_change_that_a_send_can_take --exact'
+>>>>>>> theirs
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+<<<<<<< ours
 id = "a-failed-close-does-not-hide-the-error-of-the-live-check"
 file = "clients/typescript/perennial/src/tools/bin.ts"
 find = '''      process.stderr.write(`perennial check --live: close also failed: ${thrownText(closeError)}\n`);'''
 replace = '''      throw closeError;'''
 command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/cli_and_native.test.ts -t "close also throws"'''
+=======
+id = "a-registration-gives-every-task-route-the-priority-of-its-queue"
+file = "core/store/src/broker/registries.rs"
+find = """
+    batched_rows::ensure_priorities_of_task_routes(tx).await?;
+    tx.execute(
+"""
+replace = """
+    if !req.tasks.is_empty() {
+        batched_rows::ensure_priorities_of_task_routes(tx).await?;
+    }
+    tx.execute(
+"""
+command = 'cargo test -p perennial-core-store --lib -- broker::registries::tests::a_registration_gives_the_tasks_of_other_declarations_the_new_priority_of_their_queue --exact'
+>>>>>>> theirs
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+<<<<<<< ours
 id = "the-help-of-the-typescript-command-goes-to-stdout"
 file = "clients/typescript/perennial/src/tools/bin.ts"
 find = '''    return runTool(["--help"], processToolDeps());'''
@@ -4606,3 +4672,12 @@ replace = '''      return occupantOfCode.run(mark, () => whileHeld(() => call((c
 command = 'node --test --test-name-pattern "holds the occupant while a callback that its code left runs" clients/typescript/tests/unit/loop_marks.test.ts'
 expect = "fail"
 timeout_minutes = 15
+=======
+id = "a-read-of-another-registry-forgets-the-tasks-before"
+file = "core/db/src/db/send_defaults_cache.rs"
+find = "            .filter(|tasks| tasks.registry == defaults.registry);"
+replace = "            .filter(|_tasks| true);"
+command = 'cargo test -p perennial-core-db --lib -- db::send_defaults_cache::tests::a_read_of_another_registry_forgets_the_tasks_of_the_one_before --exact'
+expect = "fail"
+timeout_minutes = 45
+>>>>>>> theirs

@@ -70,7 +70,7 @@ async fn counted_short_send(fx: &TaskSendFixture, items: Vec<TaskSendItem>) -> R
     let batch = prepare_task_send_batch(&TaskSendBatch::new(items), &config).expect("a send");
     let request = OneStatementRequest {
         items: &batch.items,
-        made_with: None,
+        made_with: &fx.plain_task,
         lineage: None,
         mode: SendMode::Fresh,
         form: StatementForm::ByCount,
@@ -167,7 +167,7 @@ async fn a_send_of_one_item_is_its_two_statements_in_one_round_trip() {
     let batch = prepare_task_send_batch(&TaskSendBatch::new(vec![item]), &config).expect("a send");
     let request = OneStatementRequest {
         items: &batch.items,
-        made_with: None,
+        made_with: &fx.plain_task,
         lineage: None,
         mode: SendMode::Fresh,
         form: StatementForm::ByCount,
@@ -195,7 +195,7 @@ async fn a_send_of_one_keyed_item_is_its_own_statement_and_the_doorbell_in_one_r
     item.once = Some(SendOnce::new("counted", 3600).expect("a key"));
 
     let (round_trips, statements) =
-        send_one_with_the_statement(&fx.core, NoticeDrain::LeaveInOutbox, &item).await;
+        send_one_with_the_statement(&fx.core, NoticeDrain::LeaveInOutbox, (&fx, &item)).await;
 
     assert_eq!(
         statements,
@@ -214,11 +214,11 @@ async fn a_send_of_one_item_for_a_transaction_pooler_is_one_statement_that_owes_
     let fx = TaskSendFixture::new().await;
     let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
     let pool = pool_for_a_transaction_pooler(&fx, &item).await;
-    let _warm = send_one_with_the_statement(&pool, NoticeDrain::LeaveInOutbox, &item).await;
+    let _warm = send_one_with_the_statement(&pool, NoticeDrain::LeaveInOutbox, (&fx, &item)).await;
 
     let written = written_by(&fx, async {
         let (round_trips, statements) =
-            send_one_with_the_statement(&pool, NoticeDrain::LeaveInOutbox, &item).await;
+            send_one_with_the_statement(&pool, NoticeDrain::LeaveInOutbox, (&fx, &item)).await;
         assert_eq!(statements, [SEND_OF_ONE_ITEM_STATEMENTS[0]]);
         assert_eq!(round_trips, SEND_ONE_UNKEYED);
     })

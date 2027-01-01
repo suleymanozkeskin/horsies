@@ -1,16 +1,16 @@
 //! What a process remembers of the registry for its sends and its starts: the defaults of
-//! a task, the priority of a queue, the retention class of a workflow version, and the id
-//! of a retention class.
+//! a task with the ids that a send writes, the retention class of a workflow version, and the
+//! id of a retention class.
 //!
-//! A registration can change the first three at any time, so a remembered value is only a
+//! A registration can change the first two at any time, so a remembered value is only a
 //! guess. A send, or the start of one workflow run, writes it only after a compare with
-//! the registry. The statement that writes the send (`broker::send_in_one_statement`) or
-//! the start (`workflow_engine::start_statement`) compares it with the registry rows and
-//! writes nothing when it differs. When that statement writes nothing, the call reads the
-//! registry and compares. A call whose guess the registry no longer gives writes nothing;
-//! it forgets the value ([`SendDefaultsCache::forget`],
-//! [`SendDefaultsCache::forget_workflow_class`]) and is built again from a read of the
-//! registry. No other path may use a remembered default.
+//! the registry. The statement that writes the send (`broker::send_in_one_statement`)
+//! compares the digest of the registry ([`RegistryDigest`]), and the statement of the start
+//! (`workflow_engine::start_statement`) compares the class. It writes nothing when it differs.
+//! When that statement writes nothing, the call reads the registry and compares. A call whose
+//! guess the registry no longer gives writes nothing; it forgets the value
+//! ([`SendDefaultsCache::forget`], [`SendDefaultsCache::forget_workflow_class`]) and is built
+//! again from a read of the registry. No other path may use a remembered default.
 //!
 //! The id of a retention class means that class only, also after a failover that lost its
 //! row (`RetentionClassDeclaration::id_of_a_new_class`). An absent row is never remembered: the
@@ -26,22 +26,76 @@
 )]
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use uuid::Uuid;
 
 use perennial_core_model::core::declarations::{RetentionFamily, RetentionKind};
 
-/// What the registry gives a send for the facts that the call leaves out: the
-/// attempts of the task, the priority of the queue that the task is
-/// registered on, the priorities of the queues that the items name, and the
-/// task's registered retention class (if any).
+/// The digest that the registry holds of its own rows: of each row and column that a send takes
+/// an id or an option from (`perennial_registry_digest()` of the schema). The last step of each
+/// registration stores it.
+///
+/// Two equal digests mean equal rows. So an id that a process read with a digest means the same
+/// task, options and route while the registry has that digest, also after a failover that lost
+/// the last registration and gave the id to another one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RegistryDigest(Uuid);
+
+impl RegistryDigest {
+    /// The digest `stored`, as the registry holds it. Pure.
+    pub const fn of_stored(stored: Uuid) -> Self {
+        Self(stored)
+    }
+
+    /// The digest as the registry holds it: the value that a statement compares. Pure.
+    pub const fn stored(self) -> Uuid {
+        self.0
+    }
+}
+
+/// The route of the attempts of a task on one queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouteOnQueue {
+    Registered {
+        route_id: i32,
+    },
+    /// No registered task with the mode of this task is on the queue.
+    NotRegistered,
+}
+
+/// What the registry gives a task for one queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueueOfTask {
+    pub priority: i16,
+    pub route: RouteOnQueue,
+}
+
+/// Whether the runs of a task take a place of a run limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunLimitOfTask {
+    Unlimited,
+    Limited,
+}
+
+/// What one read of the registry gives the sends of one task: the options that a call can
+/// leave out, the ids that a send writes, and the digest of the registry that they come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskSendDefaults {
+    /// The registry that gave every other field.
+    pub registry: RegistryDigest,
+    /// The task that the read asked for. It is shared, so a send copies no name.
+    pub task_name: Arc<str>,
+    pub task_name_id: i32,
     /// The stored options that `max_attempts` comes from.
     pub options_id: i32,
     pub max_attempts: i16,
-    pub task_queue_priority: i16,
-    pub named_queues: HashMap<String, i16>,
+    pub run_limit: RunLimitOfTask,
     pub retention_class_id: Option<i16>,
+    /// The queue that the task is registered on.
+    pub own_queue: QueueOfTask,
+    /// The queues that the items of the call name.
+    pub named_queues: HashMap<String, QueueOfTask>,
 }
 
 impl TaskSendDefaults {
@@ -54,43 +108,107 @@ impl TaskSendDefaults {
 
     /// The priority of `queue`, or of the queue of the task.
     pub fn queue_priority(&self, queue: Option<&str>) -> i16 {
-        queue
-            .and_then(|queue| self.named_queues.get(queue).copied())
-            .unwrap_or(self.task_queue_priority)
+        self.queue(queue).priority
     }
 
-    /// The facts that the statement of a send compares for an item on `queue` (`None`:
-    /// the queue of the task), as these defaults give them. `queue` must be a queue that
-    /// the read of these defaults named. Pure.
-    pub fn compared_facts(&self, queue: Option<&str>) -> ComparedFacts {
-        ComparedFacts {
-            options_id: self.options_id,
-            queue_priority: self.queue_priority(queue),
-            retention_class_id: self.retention_class_id,
+    /// What the registry gives the task for `queue` (`None`: its own queue). `queue` must be a
+    /// queue that the read of these defaults named. Pure.
+    fn queue(&self, queue: Option<&str>) -> QueueOfTask {
+        queue
+            .and_then(|queue| self.named_queues.get(queue).copied())
+            .unwrap_or(self.own_queue)
+    }
+
+    /// The ids that the statement of a send writes for an item of the task `task_name` on `queue`
+    /// (`None`: the queue of the task). `queue` must be a queue that the read of these defaults
+    /// named. Pure. Every statement of a send takes its ids here.
+    ///
+    /// Errors: [`NoTarget`], when only the transaction can send the item.
+    ///
+    /// Panics for another task than the one of these defaults: the run would be one of this task.
+    pub fn target(
+        &self,
+        task_name: &str,
+        queue: Option<&str>,
+    ) -> Result<RegisteredTarget, NoTarget> {
+        assert!(
+            *self.task_name == *task_name,
+            "a send of the task {task_name} has the ids of the task {}",
+            self.task_name
+        );
+        match (self.run_limit, self.queue(queue).route) {
+            (RunLimitOfTask::Limited, _) => Err(NoTarget::TaskHasARunLimit),
+            (RunLimitOfTask::Unlimited, RouteOnQueue::NotRegistered) => {
+                Err(NoTarget::NoRouteOnTheQueue)
+            }
+            (RunLimitOfTask::Unlimited, RouteOnQueue::Registered { route_id }) => {
+                Ok(RegisteredTarget {
+                    registry: self.registry,
+                    task_name_id: self.task_name_id,
+                    options_id: self.options_id,
+                    route_id,
+                })
+            }
+        }
+    }
+
+    /// Whether the route of an item on `queue` (`None`: the queue of the task) is known to have
+    /// the priority `priority`. Pure.
+    pub fn priority_on_route(&self, queue: Option<&str>, priority: i16) -> PriorityOnRoute {
+        match queue {
+            None if priority == self.own_queue.priority => PriorityOnRoute::GivenByTheRegistration,
+            None | Some(_) => PriorityOnRoute::NotKnown,
         }
     }
 }
 
-/// The registry facts that the statement of a send compares for one target, a task with
-/// the queue of an item. The statement writes only when the registry rows hold all of
-/// them. Both forms of the statement take their expected values from this type, and so
-/// does the read that tells why a statement wrote nothing.
+/// The ids that the statement of a send writes for one target, a task with the queue of an
+/// item, and the registry that gave them. The statement writes only while the registry still has
+/// this digest. Each form of the statement takes its ids from this type, and so does the read
+/// that tells why a statement wrote nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ComparedFacts {
+pub struct RegisteredTarget {
+    pub registry: RegistryDigest,
+    pub task_name_id: i32,
     /// The stored options of the task. A registration that changes an option of the task
     /// gives the task other stored options, with another id.
     pub options_id: i32,
-    /// The priority of the queue of the item.
-    pub queue_priority: i16,
-    /// The retention class of the task. The statement does not compare `None`.
-    pub retention_class_id: Option<i16>,
+    pub route_id: i32,
+}
+
+/// Why the statement of a send has no target for an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoTarget {
+    /// Only the transaction gives the run a place of the limit.
+    TaskHasARunLimit,
+    /// The task has no route on the queue of the item: the transaction names the refusal.
+    NoRouteOnTheQueue,
+}
+
+/// Whether a route is known to have the priority of a send. A claim reads only the priorities
+/// that a route has, so a run with another one waits for ever.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PriorityOnRoute {
+    /// The registration that stored the digest gave the route of the task the priority of its
+    /// queue. Such a row is never deleted.
+    GivenByTheRegistration,
+    /// The statement must look for it. An earlier send can have written it, and a failover can
+    /// have lost that send.
+    NotKnown,
+}
+
+/// The tasks that the reads of one registry gave.
+#[derive(Debug)]
+struct TasksOfARegistry {
+    registry: RegistryDigest,
+    /// The defaults of each task, with every queue that a send of the task named.
+    defaults: HashMap<Arc<str>, TaskSendDefaults>,
 }
 
 #[derive(Debug, Default)]
 struct Remembered {
-    /// The defaults of each task, with no named queue.
-    tasks: HashMap<String, TaskSendDefaults>,
-    queue_priorities: HashMap<String, i16>,
+    /// The tasks of the newest registry that a read gave. `None` before the first read.
+    tasks: Option<TasksOfARegistry>,
     /// The retention class of each workflow version, keyed by workflow name so
     /// lookups borrow `&str` without allocating a `String`.
     workflow_classes: HashMap<String, Vec<(i16, i16)>>,
@@ -110,37 +228,63 @@ impl SendDefaultsCache {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The defaults of `task_name` with the priorities of `queues`, when every one of
-    /// them is remembered.
+    /// The defaults of `task_name` with the queues `queues`, when every one of them is
+    /// remembered.
     pub fn find(&self, task_name: &str, queues: &[&str]) -> Option<TaskSendDefaults> {
         let remembered = self.lock();
-        let mut defaults = remembered.tasks.get(task_name)?.clone();
+        let known = remembered.tasks.as_ref()?.defaults.get(task_name)?;
+        let mut named_queues = HashMap::with_capacity(queues.len());
         for queue in queues {
-            let priority = remembered.queue_priorities.get(*queue).copied()?;
-            let _earlier: Option<i16> = defaults.named_queues.insert((*queue).to_owned(), priority);
+            let named = known.named_queues.get(*queue).copied()?;
+            let _same: Option<QueueOfTask> = named_queues.insert((*queue).to_owned(), named);
         }
-        Some(defaults)
+        Some(TaskSendDefaults {
+            registry: known.registry,
+            task_name: Arc::clone(&known.task_name),
+            task_name_id: known.task_name_id,
+            options_id: known.options_id,
+            max_attempts: known.max_attempts,
+            run_limit: known.run_limit,
+            retention_class_id: known.retention_class_id,
+            own_queue: known.own_queue,
+            named_queues,
+        })
     }
 
-    /// Keeps `defaults`, which a read of the registry just gave for `task_name`.
-    pub fn remember(&self, task_name: &str, defaults: &TaskSendDefaults) {
+    /// Keeps `defaults`, which a read of the registry just gave for their task. When they come
+    /// from another registry than the tasks before, those tasks are forgotten: no send can write
+    /// their ids any more.
+    pub fn remember(&self, defaults: &TaskSendDefaults) {
         let mut remembered = self.lock();
-        remembered
-            .queue_priorities
-            .extend(defaults.named_queues.clone());
-        let task = TaskSendDefaults {
-            named_queues: HashMap::new(),
-            ..defaults.clone()
-        };
-        let _earlier: Option<TaskSendDefaults> =
-            remembered.tasks.insert(task_name.to_owned(), task);
+        let of_this_registry = remembered
+            .tasks
+            .take()
+            .filter(|tasks| tasks.registry == defaults.registry);
+        let tasks = remembered
+            .tasks
+            .insert(of_this_registry.unwrap_or_else(|| TasksOfARegistry {
+                registry: defaults.registry,
+                defaults: HashMap::new(),
+            }));
+        if let Some(known) = tasks.defaults.get_mut(&defaults.task_name) {
+            known.named_queues.extend(
+                defaults
+                    .named_queues
+                    .iter()
+                    .map(|(queue, named)| (queue.clone(), *named)),
+            );
+            return;
+        }
+        let _none: Option<TaskSendDefaults> = tasks
+            .defaults
+            .insert(Arc::clone(&defaults.task_name), defaults.clone());
     }
 
-    /// Forgets the defaults of `task_name` and the priority of every queue.
+    /// Forgets the defaults of `task_name`.
     pub fn forget(&self, task_name: &str) {
-        let mut remembered = self.lock();
-        let _known: Option<TaskSendDefaults> = remembered.tasks.remove(task_name);
-        remembered.queue_priorities.clear();
+        if let Some(tasks) = self.lock().tasks.as_mut() {
+            let _known: Option<TaskSendDefaults> = tasks.defaults.remove(task_name);
+        }
     }
 
     /// The retention class of version `version` of the workflow `workflow_name`, when a
@@ -205,16 +349,32 @@ impl SendDefaultsCache {
 mod tests {
     use super::*;
 
+    const REGISTRY: RegistryDigest = RegistryDigest::of_stored(Uuid::from_u128(1));
+    const NEXT_REGISTRY: RegistryDigest = RegistryDigest::of_stored(Uuid::from_u128(2));
+
+    fn queue(priority: i16) -> QueueOfTask {
+        QueueOfTask {
+            priority,
+            route: RouteOnQueue::Registered {
+                route_id: i32::from(priority) + 100,
+            },
+        }
+    }
+
     fn defaults(queues: &[(&str, i16)]) -> TaskSendDefaults {
         TaskSendDefaults {
+            registry: REGISTRY,
+            task_name: "t".into(),
+            task_name_id: 8,
             options_id: 3,
             max_attempts: 2,
-            task_queue_priority: 40,
+            run_limit: RunLimitOfTask::Unlimited,
+            retention_class_id: Some(1),
+            own_queue: queue(40),
             named_queues: queues
                 .iter()
-                .map(|(queue, priority)| ((*queue).to_owned(), *priority))
+                .map(|(name, priority)| ((*name).to_owned(), queue(*priority)))
                 .collect(),
-            retention_class_id: Some(1),
         }
     }
 
@@ -222,12 +382,39 @@ mod tests {
     fn the_defaults_are_found_only_with_every_named_queue() {
         let cache = SendDefaultsCache::default();
         assert_eq!(cache.find("t", &[]), None);
-        cache.remember("t", &defaults(&[("fast", 5)]));
+        cache.remember(&defaults(&[("fast", 5)]));
         assert_eq!(cache.find("t", &[]), Some(defaults(&[])));
         assert_eq!(cache.find("t", &["fast"]), Some(defaults(&[("fast", 5)])));
         assert_eq!(cache.find("t", &["fast", "slow"]), None);
+        cache.remember(&defaults(&[("slow", 90)]));
+        assert_eq!(
+            cache.find("t", &["fast", "slow"]),
+            Some(defaults(&[("fast", 5), ("slow", 90)]))
+        );
         cache.forget("t");
         assert_eq!(cache.find("t", &[]), None);
+    }
+
+    /// The ids of two registries are never mixed: a read that gives another digest drops every
+    /// task and queue of the registry before.
+    #[test]
+    fn a_read_of_another_registry_forgets_the_tasks_of_the_one_before() {
+        let cache = SendDefaultsCache::default();
+        cache.remember(&defaults(&[("fast", 5)]));
+        cache.remember(&TaskSendDefaults {
+            task_name: "other".into(),
+            ..defaults(&[])
+        });
+        let next = TaskSendDefaults {
+            registry: NEXT_REGISTRY,
+            ..defaults(&[])
+        };
+
+        cache.remember(&next);
+
+        assert_eq!(cache.find("t", &[]), Some(next));
+        assert_eq!(cache.find("t", &["fast"]), None);
+        assert_eq!(cache.find("other", &[]), None);
     }
 
     #[test]
@@ -236,6 +423,45 @@ mod tests {
         assert_eq!(known.priority_of(Some("fast"), Some(9)), 9);
         assert_eq!(known.priority_of(Some("fast"), None), 5);
         assert_eq!(known.priority_of(None, None), 40);
+    }
+
+    /// The registration gives only the own queue of a task its priority on the route.
+    #[test]
+    fn a_route_is_known_to_have_only_the_priority_of_the_own_queue() {
+        let known = defaults(&[("fast", 5)]);
+        let given = PriorityOnRoute::GivenByTheRegistration;
+        assert_eq!(known.priority_on_route(None, 40), given);
+        assert_eq!(known.priority_on_route(None, 5), PriorityOnRoute::NotKnown);
+        let named = known.priority_on_route(Some("fast"), 5);
+        assert_eq!(named, PriorityOnRoute::NotKnown);
+    }
+
+    #[test]
+    fn a_target_has_the_route_of_its_queue_and_a_run_limit_or_no_route_gives_none() {
+        let known = defaults(&[("fast", 5)]);
+        let route_of = |queue| known.target("t", queue).map(|target| target.route_id);
+        assert_eq!(route_of(None), Ok(140));
+        assert_eq!(route_of(Some("fast")), Ok(105));
+        let limited = TaskSendDefaults {
+            run_limit: RunLimitOfTask::Limited,
+            ..defaults(&[])
+        };
+        assert_eq!(limited.target("t", None), Err(NoTarget::TaskHasARunLimit));
+        let no_route = TaskSendDefaults {
+            own_queue: QueueOfTask {
+                priority: 40,
+                route: RouteOnQueue::NotRegistered,
+            },
+            ..defaults(&[])
+        };
+        assert_eq!(no_route.target("t", None), Err(NoTarget::NoRouteOnTheQueue));
+    }
+
+    /// The ids of one task on the run of another one would make a run of the wrong task.
+    #[test]
+    #[should_panic(expected = "a send of the task other has the ids of the task t")]
+    fn the_ids_of_a_task_are_given_for_no_other_task() {
+        let _target = defaults(&[]).target("other", None);
     }
 
     #[test]

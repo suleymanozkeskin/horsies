@@ -8,6 +8,7 @@ use super::SEND_ITEMS;
 use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::queue_plans::PLANNERS;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_db::db::send_defaults_cache::RegisteredTarget;
 use perennial_core_db::db::KEPT_SESSION_SETUP_SQL;
 use perennial_core_model::core::defaults::LOCK_NS_CALL;
 
@@ -31,9 +32,26 @@ fn rows_refused_by_joins(node: &Value) -> f64 {
 }
 
 /// The values of a batch of [`ITEMS`] items of `plain_task`, which go to the queues
-/// `queues` in turn; `NULL` is the queue of the task. The batch is one call and owes its
+/// `queues` in turn; `None` is the queue of the task. The batch is one call and owes its
 /// notices.
-fn send_values(class: i16, queues: &[&str]) -> String {
+fn send_values(fx: &TaskSendFixture, queues: &[Option<&str>]) -> String {
+    let class = fx.period_14d_class;
+    let of_queues: Vec<RegisteredTarget> = queues
+        .iter()
+        .map(|queue| {
+            fx.plain_task
+                .target("plain_task", *queue)
+                .expect("a route on the queue")
+        })
+        .collect();
+    let ids = |id_of: fn(&RegisteredTarget) -> i32| {
+        let ids: Vec<String> = of_queues
+            .iter()
+            .map(|target| id_of(target).to_string())
+            .collect();
+        format!("ARRAY[{}]::integer[]", ids.join(","))
+    };
+    let registry = fx.plain_task.registry.stored();
     let new_ids = || {
         let ids: Vec<String> = (0..ITEMS)
             .map(|_| format!("'{}'", mint_task_id().expect("a task run id")))
@@ -44,8 +62,6 @@ fn send_values(class: i16, queues: &[&str]) -> String {
     let target_of_item: Vec<String> = (0..ITEMS)
         .map(|item| (item % queues.len() + 1).to_string())
         .collect();
-    let targets = queues.len();
-    let no_fact = |element: &str| format!("array_fill(NULL::{element}, ARRAY[{targets}])");
     [
         new_ids(),
         format!("ARRAY[{}]::bigint[]", target_of_item.join(",")),
@@ -66,11 +82,10 @@ fn send_values(class: i16, queues: &[&str]) -> String {
         each("NULL::bytea"),
         each("NULL::bigint"),
         each("true"),
-        format!("array_fill('plain_task'::text, ARRAY[{targets}])"),
-        format!("ARRAY[{}]::text[]", queues.join(",")),
-        no_fact("integer"),
-        no_fact("smallint"),
-        no_fact("smallint"),
+        ids(|target| target.task_name_id),
+        ids(|target| target.options_id),
+        ids(|target| target.route_id),
+        format!("array_fill('{registry}'::uuid, ARRAY[{}])", queues.len()),
         "2".to_owned(),
         "NULL".to_owned(),
         "NULL".to_owned(),
@@ -94,7 +109,7 @@ async fn plan_of_a_send(client: &tokio_postgres::Client, planner: &str, values: 
              PREPARE send (uuid[], bigint[], uuid[], uuid[], uuid[], timestamptz[], \
                  timestamptz[], bigint[], timestamptz[], bigint[], smallint[], smallint[], \
                  smallint[], smallint[], bytea[], text[], bytea[], bigint[], boolean[], \
-                 text[], text[], integer[], smallint[], smallint[], bigint, timestamptz, \
+                 integer[], integer[], integer[], uuid[], bigint, timestamptz, \
                  timestamptz, bigint, text, text, int, boolean, boolean, timestamptz) AS {}",
             SEND_ITEMS.sql()
         ))
@@ -123,10 +138,10 @@ async fn a_send_of_many_items_compares_an_item_with_the_targets_at_most() {
         .batch_execute(KEPT_SESSION_SETUP_SQL)
         .await
         .expect("the session settings of the core");
-    let all_queues = ["NULL", "'default'", "'secondary'", "'capped'"];
+    let all_queues = [None, Some("default"), Some("secondary"), Some("capped")];
     for queues in [&all_queues[..1], &all_queues[..]] {
         for planner in PLANNERS {
-            let values = send_values(fx.period_14d_class, queues);
+            let values = send_values(&fx, queues);
             let plan = plan_of_a_send(&client, planner, &values).await;
             assert_eq!(
                 plan.get("Actual Rows").and_then(Value::as_f64),

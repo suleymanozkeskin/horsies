@@ -1,6 +1,11 @@
-//! The one statement for a send of exactly one item, in two texts: [`SEND_ONE_ITEM`] for an
-//! item with no key, and [`SEND_ONE_KEYED_ITEM`]. The text with no key has no step for one,
-//! because a step that writes nothing still costs its part of the plan at each send.
+//! The one statement for a send of exactly one item, in four texts ([`statement_of`]): for an item
+//! with no key and for one with a key, each for a route that is known to have the priority of the
+//! item and for another one. A text has no step that its send does not need, because a step that
+//! writes nothing or finds its row still costs its part of the plan at each send.
+//!
+//! A send reads no row of its task, its queue or its route. The client gives the ids, with the
+//! digest of the registry that they come from, and the statement writes them only while the
+//! registry has that digest ([`RegisteredTarget`]).
 //!
 //! Both write and refuse what the form for a list does ([`super`]), with two differences: the
 //! notice of the route, and the pair of the route and the priority. The form for a list writes
@@ -29,8 +34,8 @@
 )]
 
 use super::{
-    send_failure, CallFacts, ConnectionOfSend, Doorbells, ItemTimes, OneStatementRequest,
-    StatementRows, CLOCK_SKEW_MICROS, RING_DOORBELL_STATEMENT,
+    send_failure, CallFacts, ConnectionOfSend, Doorbells, ItemTimes, StatementRows,
+    CLOCK_SKEW_MICROS, RING_DOORBELL_STATEMENT,
 };
 use crate::broker::cluster_value_limit::within_value_limit;
 use crate::broker::core_rows::{query_on, query_with_follower_on, StatementLog};
@@ -39,15 +44,17 @@ use crate::broker::enqueue_task::{SendTaskError, SEND_DOORBELL_PAYLOAD};
 use crate::history::enqueue::PreparedTaskSend;
 use crate::history::partitions::range_of_id::range_of_id;
 use chrono::{DateTime, Utc};
+use perennial_core_db::db::send_defaults_cache::{PriorityOnRoute, RegisteredTarget};
 use perennial_core_db::db::{
     runs_at_read_committed, BoundStatement, Followed, FollowerEnd, ParameterBinder, ParameterType,
     Row, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::core::defaults::LOCK_NS_CALL;
+use perennial_core_model::core::keys::PreparedOnceKey;
 use perennial_core_model::wire::scalars::latest_readable_time;
 use uuid::Uuid;
 
-/// The steps `held` and `go` of both statements, with the parameters of
+/// The steps `held` and `go` of every statement, with the parameters of
 /// [`ONE_ITEM_PARAMETERS`]. `go` has one row, or no row: then nothing is written.
 ///
 /// The call lock comes first, and the age of the id is read after it: a repeat that got the
@@ -55,54 +62,55 @@ use uuid::Uuid;
 /// `held.at` is NULL when a repeat holds the lock, and above READ COMMITTED, where the lock is
 /// not asked for; then nothing is written.
 ///
-/// An expected fact that is NULL is not compared. The admission of the id range has no
-/// range when none is open: then it answers that NULL is not open, and nothing is written.
+/// `$19` is the digest of the registry that gave the ids `$16` to `$18`. When the registry has
+/// another one, `go` has no row. The admission of the id range has no range when none is open:
+/// then it answers that NULL is not open, and nothing is written.
 ///
 /// The last condition of `go` is a `CASE` that asks the level of the statement first
 /// ([`runs_at_read_committed`]): above READ COMMITTED `go` has no row, and the admission
 /// of the id range, which locks a row at such a level, is not called.
 ///
-/// Then it asks for the pair of the route and the priority, because a claim reads only the
-/// routes and priorities that have a pair. The statement reads the pair and does not write it:
-/// a pair is never deleted, so the pair that the snapshot shows stays. When there is none, the
-/// transaction writes it with the send. That is the first send of a route with a priority.
+/// `$route_has_priority` is the next arm of that `CASE`: empty, or [`the_route_has_the_priority`].
 macro_rules! held_and_go {
-    () => {
+    ($route_has_priority:expr) => {
         concat!("held AS MATERIALIZED ( \
          SELECT CASE WHEN NOT (", runs_at_read_committed!(), ") THEN NULL \
-             WHEN pg_try_advisory_xact_lock($24::integer, hashtext($1::uuid::text)) \
+             WHEN pg_try_advisory_xact_lock($23::integer, hashtext($1::uuid::text)) \
              THEN perennial.perennial_clock_timestamp() END AS at \
      ), go AS MATERIALIZED ( \
-         SELECT t.task_name_id, t.options_id, r.route_id, d.due_at, d.deadline \
+         SELECT $16::integer AS task_name_id, $17::integer AS options_id, $18::integer AS route_id, d.due_at, d.deadline \
          FROM (SELECT perennial.perennial_now() AS db_now, perennial.perennial_clock_timestamp() AS called_at) c \
          CROSS JOIN LATERAL ( \
              SELECT coalesce($5::timestamptz, greatest(c.called_at, c.db_now) + $6::bigint::float8 * interval '1 microsecond') AS due_at, \
                  coalesce($7::timestamptz, greatest(c.called_at, c.db_now) + $8::bigint::float8 * interval '1 microsecond') AS deadline \
          ) d \
          CROSS JOIN held \
-         CROSS JOIN perennial.perennial_cluster_settings s \
-         JOIN perennial.perennial_task_names t ON t.name = $16::text AND t.kind = 1 AND t.run_limit_id IS NULL \
-         JOIN perennial.perennial_queues q ON q.queue_id = CASE WHEN $17::text IS NULL THEN t.queue_id \
-             ELSE (SELECT n.queue_id FROM perennial.perennial_queues n WHERE n.name = $17::text) END \
-         JOIN perennial.perennial_claim_routes r \
-             ON r.kind = 1 AND r.queue_id = q.queue_id AND r.execution_mode = t.execution_mode \
-         WHERE t.options_id = coalesce($18::integer, t.options_id) \
-             AND q.priority = coalesce($19::smallint, q.priority) \
-             AND t.retention_class_id = coalesce($20::smallint, t.retention_class_id) \
-             AND ", within_value_limit!("$23::bigint", "s"), " \
+         JOIN perennial.perennial_cluster_settings s ON s.registry_digest = $19::uuid \
+         WHERE ", within_value_limit!("$22::bigint", "s"), " \
              AND (d.deadline IS NULL OR d.deadline > d.due_at) \
-             AND greatest(d.due_at, d.deadline) <= $28::timestamptz \
+             AND greatest(d.due_at, d.deadline) <= $27::timestamptz \
              AND held.at IS NOT NULL \
-             AND ($21::timestamptz IS NULL \
-                 OR (held.at - $21::timestamptz <= $22::bigint::float8 * interval '1 microsecond' \
-                     AND $21::timestamptz - c.called_at <= $22::bigint::float8 * interval '1 microsecond')) \
-             AND CASE WHEN NOT (", runs_at_read_committed!(), ") THEN false \
-                 WHEN NOT EXISTS (SELECT 1 FROM perennial.perennial_route_priorities pair \
-                     WHERE pair.route_id = r.route_id AND pair.priority = $10::smallint) THEN false \
+             AND ($20::timestamptz IS NULL \
+                 OR (held.at - $20::timestamptz <= $21::bigint::float8 * interval '1 microsecond' \
+                     AND $20::timestamptz - c.called_at <= $21::bigint::float8 * interval '1 microsecond')) \
+             AND CASE WHEN NOT (", runs_at_read_committed!(), ") THEN false", $route_has_priority, " \
                  WHEN $15::boolean THEN perennial.perennial_id_range_admit_one(( \
                      SELECT p.range_id FROM (SELECT 1) AS one JOIN ", range_of_id!("$12::smallint", "$1::uuid"), " \
                  )) ELSE true END \
      )")
+    };
+}
+
+/// The arm of the last condition of `go` that looks for the pair of the route and the priority,
+/// because a claim reads only the routes and priorities that have a pair. The statement reads
+/// the pair and does not write it: a pair is never deleted, so the pair that the snapshot shows
+/// stays. When there is none, the transaction writes it with the send. That is the first send of
+/// a route with a priority that is not the one of the queue of the task.
+macro_rules! the_route_has_the_priority {
+    () => {
+        " \
+                 WHEN NOT EXISTS (SELECT 1 FROM perennial.perennial_route_priorities pair \
+                     WHERE pair.route_id = $18::integer AND pair.priority = $10::smallint) THEN false"
     };
 }
 
@@ -125,7 +133,7 @@ macro_rules! run {
     };
 }
 
-/// The steps `feed` and `entry` of both statements, and their answer: the written run, or
+/// The steps `feed` and `entry` of every statement, and its answer: the written run, or
 /// no row.
 macro_rules! feed_entry_and_answer {
     () => {
@@ -144,14 +152,65 @@ macro_rules! feed_entry_and_answer {
          FROM run \
      ) \
      SELECT run.id, run.due_at, run.deadline, run.route_id, \
-         CASE WHEN $25::boolean \
-             THEN perennial.perennial_owe_notice($26::text || run.route_id::text, $27::text) END AS owed \
+         CASE WHEN $24::boolean \
+             THEN perennial.perennial_owe_notice($25::text || run.route_id::text, $26::text) END AS owed \
      FROM run"
     };
 }
 
-/// The parameters of [`SEND_ONE_KEYED_ITEM`]: those of [`ONE_ITEM_PARAMETERS`], then the
-/// three of the key.
+/// The step `new_key` of a statement for an item with a key: it writes the key when `go` has a
+/// row and no other call has the key.
+macro_rules! new_key {
+    () => {
+        "new_key AS ( \
+         INSERT INTO perennial.perennial_idempotency_keys ( \
+             key_digest, subject_id, request_digest, expires_at, keep, subject_kind, state, end_kind) \
+         SELECT $28::uuid, $1::uuid, $2::uuid, NULL, $30::bigint::float8 * interval '1 microsecond', 1::smallint, 1::smallint, NULL \
+         FROM go \
+         ON CONFLICT (key_digest) DO NOTHING RETURNING 1 \
+     )"
+    };
+}
+
+/// The text for an item with no key. It has no step for a key, so it never waits for another
+/// send. `$route_has_priority` is that of [`held_and_go`].
+macro_rules! send_of_an_item {
+    ($route_has_priority:expr) => {
+        concat!(
+            "WITH ",
+            held_and_go!($route_has_priority),
+            ", ",
+            run!("", "", ""),
+            ", ",
+            feed_entry_and_answer!()
+        )
+    };
+}
+
+/// The text for an item with a key: the key is written before the run, and the run only when
+/// the key is new. An insert of the key waits for another transaction that has written the same
+/// key and not ended. `$route_has_priority` is that of [`held_and_go`].
+macro_rules! send_of_a_keyed_item {
+    ($route_has_priority:expr) => {
+        concat!(
+            "WITH ",
+            held_and_go!($route_has_priority),
+            ", ",
+            new_key!(),
+            ", ",
+            run!(
+                ", key_digest, key_text",
+                ", $28::uuid, $29::bytea",
+                " WHERE (SELECT count(*) FROM new_key) = 1"
+            ),
+            ", ",
+            feed_entry_and_answer!()
+        )
+    };
+}
+
+/// The parameters of a statement for an item with a key: those of [`ONE_ITEM_PARAMETERS`], then
+/// the three of the key.
 const KEYED_ITEM_PARAMETERS: &[ParameterType] = &[
     ParameterType::Uuid,        // $1 id
     ParameterType::Uuid,        // $2 request_digest
@@ -168,58 +227,68 @@ const KEYED_ITEM_PARAMETERS: &[ParameterType] = &[
     ParameterType::Bytea,       // $13 input
     ParameterType::Text,        // $14 trace_carrier
     ParameterType::Bool,        // $15 whether the class has id ranges
-    ParameterType::Text,        // $16 task name
-    ParameterType::Text,        // $17 queue name
-    ParameterType::Int4,        // $18 expected options_id
-    ParameterType::Int2,        // $19 expected queue priority
-    ParameterType::Int2,        // $20 expected retention class of the task
-    ParameterType::Timestamptz, // $21 the time of the id, NULL: not compared
-    ParameterType::Int8,        // $22 the clock skew in microseconds
-    ParameterType::Int8,        // $23 stored bytes of the item
-    ParameterType::Int4,        // $24 the class id of the call lock
-    ParameterType::Bool,        // $25 whether the commit owes the notice of the route in the outbox
-    ParameterType::Text,        // $26 the prefix of a route doorbell
-    ParameterType::Text,        // $27 the payload of the doorbell
-    ParameterType::Timestamptz, // $28 the latest time that every client reads
-    ParameterType::Uuid,        // $29 key_digest
-    ParameterType::Bytea,       // $30 key_text
-    ParameterType::Int8,        // $31 keep_micros
+    ParameterType::Int4,        // $16 task_name_id
+    ParameterType::Int4,        // $17 options_id
+    ParameterType::Int4,        // $18 route_id
+    ParameterType::Uuid,        // $19 the digest of the registry that gave the three ids
+    ParameterType::Timestamptz, // $20 the time of the id, NULL: not compared
+    ParameterType::Int8,        // $21 the clock skew in microseconds
+    ParameterType::Int8,        // $22 stored bytes of the item
+    ParameterType::Int4,        // $23 the class id of the call lock
+    ParameterType::Bool,        // $24 whether the commit owes the notice of the route in the outbox
+    ParameterType::Text,        // $25 the prefix of a route doorbell
+    ParameterType::Text,        // $26 the payload of the doorbell
+    ParameterType::Timestamptz, // $27 the latest time that every client reads
+    ParameterType::Uuid,        // $28 key_digest
+    ParameterType::Bytea,       // $29 key_text
+    ParameterType::Int8,        // $30 keep_micros
 ];
 
-/// The parameters `$1` to `$28`, which both statements have. [`ItemValues::bind`] gives
-/// their values.
-const ONE_ITEM_PARAMETERS: &[ParameterType] = KEYED_ITEM_PARAMETERS.split_at(28).0;
+/// The parameters `$1` to `$27`, which every statement has. [`ItemValues::bind`] gives their
+/// values.
+const ONE_ITEM_PARAMETERS: &[ParameterType] = KEYED_ITEM_PARAMETERS.split_at(27).0;
 
-/// The send of one item that has no key. It has no step for a key, so it never waits for
-/// another send.
+/// The usual send: an item with no key, with the priority of the queue of its task.
 static SEND_ONE_ITEM: TypedStatement = TypedStatement::new(
     "enqueue_send_one_item",
-    concat!(
-        "WITH ",
-        held_and_go!(),
-        ", ",
-        run!("", "", ""),
-        ", ",
-        feed_entry_and_answer!()
-    ),
+    send_of_an_item!(""),
     ONE_ITEM_PARAMETERS,
 );
 
-/// The send of one item with a key: the key is written before the run, and the run only
-/// when the key is new. An insert of the key waits for another transaction that has
-/// written the same key and not ended.
+/// An item with no key and another priority, or on a queue that the call names.
+static SEND_ONE_ITEM_WITH_ITS_PRIORITY: TypedStatement = TypedStatement::new(
+    "enqueue_send_one_item_with_its_priority",
+    send_of_an_item!(the_route_has_the_priority!()),
+    ONE_ITEM_PARAMETERS,
+);
+
+/// An item with a key, with the priority of the queue of its task.
 static SEND_ONE_KEYED_ITEM: TypedStatement = TypedStatement::new(
     "enqueue_send_one_keyed_item",
-    concat!("WITH ", held_and_go!(), ", new_key AS ( \
-         INSERT INTO perennial.perennial_idempotency_keys ( \
-             key_digest, subject_id, request_digest, expires_at, keep, subject_kind, state, end_kind) \
-         SELECT $29::uuid, $1::uuid, $2::uuid, NULL, $31::bigint::float8 * interval '1 microsecond', 1::smallint, 1::smallint, NULL \
-         FROM go \
-         ON CONFLICT (key_digest) DO NOTHING RETURNING 1 \
-     ), ", run!(", key_digest, key_text", ", $29::uuid, $30::bytea", " WHERE (SELECT count(*) FROM new_key) = 1"), ", ",
-        feed_entry_and_answer!()),
+    send_of_a_keyed_item!(""),
     KEYED_ITEM_PARAMETERS,
 );
+
+/// An item with a key and another priority, or on a queue that the call names.
+static SEND_ONE_KEYED_ITEM_WITH_ITS_PRIORITY: TypedStatement = TypedStatement::new(
+    "enqueue_send_one_keyed_item_with_its_priority",
+    send_of_a_keyed_item!(the_route_has_the_priority!()),
+    KEYED_ITEM_PARAMETERS,
+);
+
+/// The statement for an item with the key `once` on a route of which `priority` says what is
+/// known. Pure.
+fn statement_of(
+    once: Option<&PreparedOnceKey>,
+    priority: PriorityOnRoute,
+) -> &'static TypedStatement {
+    match (once, priority) {
+        (None, PriorityOnRoute::GivenByTheRegistration) => &SEND_ONE_ITEM,
+        (None, PriorityOnRoute::NotKnown) => &SEND_ONE_ITEM_WITH_ITS_PRIORITY,
+        (Some(_), PriorityOnRoute::GivenByTheRegistration) => &SEND_ONE_KEYED_ITEM,
+        (Some(_), PriorityOnRoute::NotKnown) => &SEND_ONE_KEYED_ITEM_WITH_ITS_PRIORITY,
+    }
+}
 
 /// The follower of the send of one item: it rings the doorbell of the route of the task run
 /// `$3` when the entry of that run waits. It goes to the connection together with the
@@ -248,7 +317,17 @@ static RING_DOORBELL_OF_ONE_RUN: TypedStatement = TypedStatement::new(
     ],
 );
 
-/// The values of the parameters that both statements have ([`ONE_ITEM_PARAMETERS`]), made from
+/// What the client knows of the one item of a send before its statement.
+pub(super) struct OneItem<'a> {
+    pub item: &'a PreparedTaskSend,
+    pub times: ItemTimes,
+    /// Whether the retention class of the item has id ranges.
+    pub has_range: bool,
+    pub target: RegisteredTarget,
+    pub priority: PriorityOnRoute,
+}
+
+/// The values of the parameters that every statement has ([`ONE_ITEM_PARAMETERS`]), made from
 /// one call. The statement borrows them.
 struct ItemValues<'a> {
     item: &'a PreparedTaskSend,
@@ -257,10 +336,8 @@ struct ItemValues<'a> {
     times: ItemTimes,
     deadline_scope: Option<i16>,
     has_range: bool,
-    queue: Option<&'a str>,
-    options_id: Option<i32>,
-    queue_priority: Option<i16>,
-    class_id: Option<i16>,
+    target: RegisteredTarget,
+    registry_digest: Uuid,
     id_time: Option<DateTime<Utc>>,
     total_bytes: i64,
     owes: bool,
@@ -268,27 +345,18 @@ struct ItemValues<'a> {
 }
 
 impl<'a> ItemValues<'a> {
-    fn new(
-        (request, item): (&OneStatementRequest<'a>, &'a PreparedTaskSend),
-        (facts, has_range, times): (&CallFacts, bool, ItemTimes),
-        doorbells: Doorbells,
-    ) -> Self {
-        let queue = item.queue_override.as_deref();
+    fn new(known: &OneItem<'a>, facts: &CallFacts, doorbells: Doorbells) -> Self {
+        let item = known.item;
         let trace = item.trace.as_ref();
-        let compared = request
-            .made_with
-            .map(|made_with| made_with.compared_facts(queue));
         Self {
             item,
             trace_id: trace.map(|trace| trace.trace_id),
             trace_carrier: trace.map(|trace| trace.trace_carrier.as_str()),
-            times,
+            times: known.times,
             deadline_scope: item.deadline.map(|deadline| deadline.scope().to_db_code()),
-            has_range,
-            queue,
-            options_id: compared.map(|facts| facts.options_id),
-            queue_priority: compared.map(|facts| facts.queue_priority),
-            class_id: compared.and_then(|facts| facts.retention_class_id),
+            has_range: known.has_range,
+            target: known.target,
+            registry_digest: known.target.registry.stored(),
             id_time: facts.id_times.map(|(oldest, _newest)| oldest),
             total_bytes: facts.total_bytes,
             owes: doorbells.are_owed(),
@@ -296,7 +364,7 @@ impl<'a> ItemValues<'a> {
         }
     }
 
-    /// `statement` with the values of `$1` to `$28`.
+    /// `statement` with the values of `$1` to `$27`.
     fn bind<'b>(&'b self, statement: &'b TypedStatement) -> ParameterBinder<'b> {
         statement
             .bind()
@@ -315,11 +383,10 @@ impl<'a> ItemValues<'a> {
             .value(&self.item.encoded_input)
             .value(&self.trace_carrier)
             .value(&self.has_range)
-            .value(&self.item.task_name)
-            .value(&self.queue)
-            .value(&self.options_id)
-            .value(&self.queue_priority)
-            .value(&self.class_id)
+            .value(&self.target.task_name_id)
+            .value(&self.target.options_id)
+            .value(&self.target.route_id)
+            .value(&self.registry_digest)
             .value(&self.id_time)
             .value(&CLOCK_SKEW_MICROS)
             .value(&self.total_bytes)
@@ -331,30 +398,28 @@ impl<'a> ItemValues<'a> {
     }
 }
 
-/// Sends `item`, the one item of `request`, or writes no task run: then no row comes back.
-/// `doorbells` says how the doorbell of its route reaches the workers: a second statement
-/// rings it with the send, or the commit of the send owes it in the outbox.
+/// Sends the item of `known`, or writes no task run: then no row comes back. `doorbells` says
+/// how the doorbell of its route reaches the workers: a second statement rings it with the send,
+/// or the commit of the send owes it in the outbox.
 ///
 /// Errors: as [`super::send_in_one_statement`].
 pub(super) async fn send_one_item(
     connection: ConnectionOfSend<'_>,
     log: StatementLog,
-    (request, item): (&OneStatementRequest<'_>, &PreparedTaskSend),
-    facts: (&CallFacts, bool, ItemTimes),
+    (known, facts): (OneItem<'_>, &CallFacts),
     (doorbells, deadline): (Doorbells, WorkDeadline),
 ) -> Result<StatementRows, SendTaskError> {
-    let values = ItemValues::new((request, item), facts, doorbells);
-    let (statement, send) = match item.once.as_ref() {
-        None => (&SEND_ONE_ITEM, values.bind(&SEND_ONE_ITEM).finish()),
-        Some(once) => {
-            let bound = values
-                .bind(&SEND_ONE_KEYED_ITEM)
-                .value(&once.key_digest)
-                .value(&once.encoded_key_text)
-                .value(&once.keep_micros)
-                .finish();
-            (&SEND_ONE_KEYED_ITEM, bound)
-        }
+    let item = known.item;
+    let values = ItemValues::new(&known, facts, doorbells);
+    let statement = statement_of(item.once.as_ref(), known.priority);
+    let bound = values.bind(statement);
+    let send = match item.once.as_ref() {
+        None => bound.finish(),
+        Some(once) => bound
+            .value(&once.key_digest)
+            .value(&once.encoded_key_text)
+            .value(&once.keep_micros)
+            .finish(),
     };
     let rows = match doorbells {
         Doorbells::RungWithTheWrite => send_and_ring(connection, log, &send, item, deadline).await,

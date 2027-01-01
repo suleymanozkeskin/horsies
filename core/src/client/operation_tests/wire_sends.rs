@@ -41,6 +41,7 @@ use perennial_core_store::broker::outbox::{
 };
 use perennial_core_store::broker::pools::session_core_pool_for_test_url;
 use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::test_support::registry_reads::end_the_deploy;
 use perennial_core_store::test_support::sql;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_store::test_support::task_send_fixture::RETRYING_TASK;
@@ -205,6 +206,7 @@ async fn a_keyed_wire_send_made_again_after_a_deploy_that_changed_its_defaults_i
             statement
         };
         let _changed = statement.execute(&fixture.pool).await.expect("deploy");
+        end_the_deploy(&fixture.pool).await;
     }
     let (again, _) = answered(call(&client, "send_task", send_args(item.clone()), input).await);
     assert_eq!(again["item"]["kind"], "replayed", "{again}");
