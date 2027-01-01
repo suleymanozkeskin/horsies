@@ -21,7 +21,7 @@ import { workerEntryOf, type ProcessCommand } from "./worker_entry.ts";
 import { firstRefusedArgument, refusedReply, type CheckedArguments } from "./call_arguments.ts";
 import { firstItemRefusal, firstSendOptionRefusal } from "./send_option_checks.ts";
 import { runLimitOrRefusal } from "./run_limit_key.ts";
-import { readThrown } from "../thrown-facts.ts";
+import { isThrown, readThrown } from "../thrown-facts.ts";
 import { whileRunning } from "./detached_failures.ts";
 import { logThrown, runOfOccupant } from "./thrown_log.ts";
 import { withLeftWork } from "./left_work.ts";
@@ -1229,7 +1229,7 @@ function unreadableRecordAnswer({ record, declaredType, cause }: UnreadableRecor
 /** The answer of a wake-up that `failure` ended: an unreadable record, or a raise. A raise goes to the log, where `code`
  * names the body. */
 function answerOfFailure(failure: unknown, code: () => string): NativeDurableAnswer {
-  if (failure instanceof UnreadableRecordSignal) {
+  if (isThrown(failure, UnreadableRecordSignal)) {
     return unreadableRecordAnswer(failure);
   }
 
@@ -1256,7 +1256,7 @@ export async function durableBodyAnswer(
   } catch (err) {
     const failure = ledger.endedBy ?? err;
 
-    return failure instanceof PerennialSuspendSignal ? { kind: "SUSPENDED" } : answerOfFailure(failure, code);
+    return isThrown(failure, PerennialSuspendSignal) ? { kind: "SUSPENDED" } : answerOfFailure(failure, code);
   }
 }
 
