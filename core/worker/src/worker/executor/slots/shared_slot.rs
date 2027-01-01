@@ -263,7 +263,7 @@ impl Generation {
     /// The occupants of the child as placement and the claim see them.
     fn occupants(&self) -> SeatOccupants {
         SeatOccupants {
-            task_ids: self.runs.task_ids(),
+            attempts: self.runs.count(),
             wake_ups: self.wake_ups.count(),
         }
     }
@@ -579,10 +579,10 @@ async fn end_generation(
     match role {
         SlotRole::Serving => {
             pool.board.set(pool.first + local, SlotPhase::Retiring);
-            pool.publish_load(local, Accepting::NotOpen, occupants.clone());
+            pool.publish_load(local, Accepting::NotOpen, occupants);
         }
         SlotRole::Draining(pid) => {
-            pool.publish_draining_load(local, pid, occupants.clone());
+            pool.publish_draining_load(local, pid, occupants);
         }
     }
     let exit_watch = generation.channel.exit_watch();

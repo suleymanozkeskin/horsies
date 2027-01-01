@@ -15,13 +15,11 @@ use std::time::Duration;
 
 use tokio::sync::{oneshot, watch, Notify};
 use tokio::task::JoinSet;
-use uuid::Uuid;
 
 use super::board::PoolBoard;
 #[cfg(any(test, feature = "test-support"))]
 use super::board::SlotPhase;
 #[cfg(any(test, feature = "test-support"))]
-use super::budgets::PoolTaken;
 #[cfg(any(test, feature = "test-support"))]
 use super::budgets::SharedSlotService;
 use super::defects::run_slot_task;
@@ -163,21 +161,21 @@ impl QueuedSeatOccupant {
     }
 }
 
-/// The occupants of one child: the task runs of its attempts (which the
-/// claim takes no row of) and the count of its wake-ups. Each takes a seat.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// How many task attempts and wake-ups one child holds. Each takes a seat. A slot
+/// publishes it for each frame of its child, so it holds no list of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct SeatOccupants {
-    pub(super) task_ids: Vec<Uuid>,
+    pub(super) attempts: usize,
     pub wake_ups: usize,
 }
 
 impl SeatOccupants {
     /// The seats that the occupants take. Pure.
-    fn seats(&self) -> usize {
-        self.task_ids.len().saturating_add(self.wake_ups)
+    fn seats(self) -> usize {
+        self.attempts.saturating_add(self.wake_ups)
     }
 
-    fn is_empty(&self) -> bool {
+    fn is_empty(self) -> bool {
         self.seats() == 0
     }
 }
@@ -295,16 +293,16 @@ impl Placer {
 
     /// The occupants of every child: the open, closing and draining children,
     /// and the children whose exit is not seen yet.
-    fn held(&self) -> impl Iterator<Item = &SeatOccupants> {
+    fn held(&self) -> impl Iterator<Item = SeatOccupants> + '_ {
         self.loads
             .iter()
-            .map(|load| &load.occupants)
+            .map(|load| load.occupants)
             .chain(
                 self.draining
                     .iter()
-                    .flat_map(|slot| slot.iter().map(|draining| &draining.occupants)),
+                    .flat_map(|slot| slot.iter().map(|draining| draining.occupants)),
             )
-            .chain(self.lingering.values())
+            .chain(self.lingering.values().copied())
     }
 
     /// The free seats of the open children.
@@ -316,25 +314,14 @@ impl Placer {
             .sum()
     }
 
-    /// The seats that are taken now, and the tasks that a child of the pool
-    /// runs or may still run: the runs of every child, open, closing or
-    /// draining, the runs of children whose exit is not seen yet, and the
-    /// tasks that wait for a seat.
+    /// The seats that are taken now: by the occupants of every child, open,
+    /// closing or draining, by those of children whose exit is not seen yet, and
+    /// by the tasks that wait for a seat.
     #[cfg(any(test, feature = "test-support"))]
-    fn taken(&self) -> PoolTaken {
-        let taken = self
-            .held()
+    fn taken(&self) -> usize {
+        self.held()
             .map(SeatOccupants::seats)
-            .fold(self.queue.len(), usize::saturating_add);
-        let live_task_ids = self
-            .held()
-            .flat_map(|occupants| occupants.task_ids.iter())
-            .copied()
-            .collect();
-        PoolTaken {
-            taken: u32::try_from(taken).unwrap_or(u32::MAX),
-            live_task_ids,
-        }
+            .fold(self.queue.len(), usize::saturating_add)
     }
 
     fn next_dispatch(&mut self) -> DispatchNumber {
@@ -475,8 +462,8 @@ impl SharedPoolShared {
                 Some(queued) => {
                     let occupants = &mut placer.loads[local].occupants;
                     match &queued {
-                        QueuedSeatOccupant::Attempt(run) => {
-                            occupants.task_ids.push(run.frame.task_id);
+                        QueuedSeatOccupant::Attempt(_) => {
+                            occupants.attempts = occupants.attempts.saturating_add(1);
                         }
                         QueuedSeatOccupant::WakeUp(_) => {
                             occupants.wake_ups = occupants.wake_ups.saturating_add(1);
@@ -847,14 +834,12 @@ impl SharedPool {
         u32::try_from(placer.waiting_past_free(self.shared.seats)).unwrap_or(u32::MAX)
     }
 
-    /// The seats that are taken now, and the tasks that a child of the pool
-    /// runs or may still run, under one lock: each run of every child (a
-    /// closing child's and a killed child's included), until its seat ended
-    /// it or, when the child leaves, until the child's exit is seen; and
-    /// each task that waits for a seat. The claim counts these seats as
-    /// taken, whatever the database counts, and takes no row of these tasks.
+    /// The seats that are taken now, under one lock: by each occupant of every
+    /// child (a closing child's and a killed child's included), until its seat
+    /// ended it or, when the child leaves, until the child's exit is seen; and by
+    /// each task that waits for a seat.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn taken(&self) -> PoolTaken {
+    pub fn taken(&self) -> usize {
         lock(&self.shared.placer).taken()
     }
 
