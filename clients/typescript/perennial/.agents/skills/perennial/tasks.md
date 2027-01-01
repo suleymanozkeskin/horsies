@@ -463,7 +463,7 @@ async function cancelThenRerun(app: Perennial, run: RunRefOf<typeof chargeCard>)
 ## Caller transactions
 
 `app.inTransaction(connection, body)` runs `body` in a transaction on a driver connection to the Perennial database.
-Give one client (`await pool.connect()`), not a `Pool` of `pg`: a pool is a defect.
+Give one client (`await pool.connect()`), not a `Pool` of `pg`: a pool is a defect. An object of your own with a `query` method must use one connection too: Perennial cannot see a pool behind it, and statements could commit on their own.
 The connection must have no open transaction: do not send `BEGIN` before the call. An open transaction is a defect too.
 Perennial sends `BEGIN` and `COMMIT`: send no `COMMIT` and no `ROLLBACK` in the body. A new run with no key is written in that transaction; every other call is held. The object of a call says when the call takes effect:
 
