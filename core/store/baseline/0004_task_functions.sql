@@ -3969,7 +3969,6 @@ CREATE FUNCTION perennial_send_one_task_run(
     p_claim_worker_id integer,
     p_claim_generation bigint,
     p_claim_attempt smallint,
-    p_doorbell_prefix text,
     p_doorbell_payload text
 ) RETURNS TABLE (
     sent_run_id uuid,
@@ -4071,7 +4070,7 @@ BEGIN
     IF NOT FOUND THEN
         RETURN;
     END IF;
-    PERFORM perennial_owe_notice(p_doorbell_prefix || sent_route_id::text, p_doorbell_payload);
+    PERFORM perennial_owe_notice('perennial_route_' || sent_route_id, p_doorbell_payload);
     IF p_claim_attempt IS NOT NULL THEN
         PERFORM perennial_hold_claim_of_attempt(
             p_sent_by_run_id, p_claim_worker_id, p_claim_generation, p_claim_attempt, false);

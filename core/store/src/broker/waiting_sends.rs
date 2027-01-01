@@ -18,13 +18,15 @@
 //!   group runs in a task of its own and the runner waits for the next connection.
 //! - **The runner is a task of its own.** A call that is dropped takes nobody with it. Its own
 //!   send leaves the line with it, when no group took it yet.
-//! - **A group writes every send or none.** When it writes none, each send goes alone, with an
-//!   answer of its own. When its reply is lost, each call hears that its send may be written.
+//! - **A refused send stops no other send.** A group leaves it out and writes the others. Its
+//!   call hears that nothing is written, as it hears alone. When a group writes no send, each one
+//!   goes alone. When its reply is lost, each call hears that its send may be written.
 //! - **A panic of a group reaches the calls of that group only.** It is logged, and each of these
 //!   calls hears that its send may be written. The sends that still wait go on.
 //! - **A call waits as long as alone:** up to the checkout wait of the pool, then it leaves the
 //!   line. When a group has its send, it waits for the answer up to its own deadline, and then
-//!   hears that its send may be written.
+//!   hears that its send may be written. A send that goes alone after a group has only the rest
+//!   of that wait and of that deadline ([`TimeOfACall`]).
 //!
 //! Only a send of one item with no key and no run limit, that an app makes itself, goes in a
 //! group. A pool for a transaction pooler makes no groups: the doorbells of a group need a second
@@ -53,12 +55,12 @@ use crate::broker::enqueue_task::{
 use crate::broker::error::BrokerError;
 use crate::broker::pools::{OpenPools, WriteInFlight};
 use crate::broker::send_in_one_statement::group::{
-    no_answer_in_time, no_answer_of_the_group, no_connection, send_group, GroupEnd, GroupMember,
-    GROUP_BYTES_MAXIMUM, GROUP_SENDS_MAXIMUM,
+    no_answer_in_time, no_answer_of_the_group, no_connection, send_group, EndOfMember, GroupEnd,
+    GroupMember, GROUP_BYTES_MAXIMUM, GROUP_SENDS_MAXIMUM,
 };
 use crate::broker::send_in_one_statement::{
-    send_in_one_statement, send_in_one_statement_on, ConnectionOfSend, OneStatementRequest,
-    OneStatementSend, StatementForm,
+    send_in_one_statement_on, ConnectionOfSend, NotWritten, OneStatementRequest, OneStatementSend,
+    StatementForm,
 };
 use crate::history::enqueue::PreparedTaskSend;
 use perennial_core_db::db::send_defaults_cache::TaskSendDefaults;
@@ -104,20 +106,47 @@ pub enum SendOfOneItemError {
     GroupReplyLost(Arc<StatementFailure>),
 }
 
+/// The time of a call, from its start.
+#[derive(Debug, Clone, Copy)]
+struct TimeOfACall {
+    started: Instant,
+    /// The longest wait for a connection: in the line, and alone after a group, together.
+    longest_wait: Duration,
+    /// The end of all its work, its waits included.
+    deadline: WorkDeadline,
+}
+
+impl TimeOfACall {
+    /// The time of a call on `pool` that starts now and whose work has `deadline`. Reads the
+    /// monotonic clock.
+    fn from_now(pool: &CorePool, deadline: WorkDeadline) -> Self {
+        Self {
+            started: Instant::now(),
+            longest_wait: pool.checkout_wait_bound().min(deadline.bound()),
+            deadline,
+        }
+    }
+
+    /// The rest of its wait for a connection. Reads the monotonic clock.
+    fn wait_left(&self) -> Duration {
+        self.longest_wait.saturating_sub(self.started.elapsed())
+    }
+}
+
 /// The answer that a call gets from the line.
 enum GroupAnswer {
     Sent(SendItemOutcome),
-    /// The group wrote its sends, and the row of this one does not decode.
+    /// The group wrote the send, and its row does not decode.
     Unreadable(BrokerError),
-    /// No group wrote the send, and no copy of it can write later.
+    /// The group left the send out, because a rule refuses it. No copy of it can write later.
+    LeftOut,
+    /// No group wrote the send or refused it, and no copy of it can write later.
     GoesAlone,
     /// The send waited with no other: its call sends it alone on this connection.
     AloneOn(Box<PooledConnection>),
     ReplyLost(Arc<StatementFailure>),
-    /// No connection came within the checkout wait. The send left the line.
-    NoConnection {
-        waited: Duration,
-    },
+    /// No connection came within the longest wait of the call. The send left the line.
+    NoConnection,
 }
 
 /// The place of a send in the line. A send that joined later has a larger one, and no two sends
@@ -424,67 +453,81 @@ pub async fn send_one_item(
     send: SendOfOneItem<'_>,
 ) -> Result<OneStatementSend, SendOfOneItemError> {
     let pool = pools.main();
-    let member = match way_of(pool, &send) {
-        Way::Alone => return send_alone(pools, log, &send).await,
-        Way::InTheLine(member) => member,
+    let time = TimeOfACall::from_now(pool, pool.caller_work_deadline());
+    let connection = match way_of(pool, &send) {
+        Way::Alone => ConnectionOfSend::FromPool(pool),
+        Way::InTheLine(member) => match wait_in_the_line(pools, log, member, time).await {
+            GroupAnswer::Sent(outcome) => {
+                let items = vec![outcome];
+                return Ok(OneStatementSend::Sent(SendTaskBatchAnswer { items }));
+            }
+            GroupAnswer::LeftOut => {
+                return Ok(OneStatementSend::NotWritten(NotWritten::AtTheServer))
+            }
+            GroupAnswer::GoesAlone => {
+                let connection = connection_after_a_group(pool, time).await?;
+                ConnectionOfSend::Held(Box::new(connection))
+            }
+            GroupAnswer::AloneOn(connection) => ConnectionOfSend::Held(connection),
+            GroupAnswer::Unreadable(error) => return Err(SendTaskError::Broker(error).into()),
+            GroupAnswer::ReplyLost(failure) => {
+                return Err(SendOfOneItemError::GroupReplyLost(failure))
+            }
+            GroupAnswer::NoConnection => return Err(not_in_time(pool, time).into()),
+        },
     };
-    let deadline = pool.caller_work_deadline();
-    match wait_in_the_line(pools, log, member, deadline).await {
-        GroupAnswer::Sent(outcome) => Ok(OneStatementSend::Sent(SendTaskBatchAnswer {
-            items: vec![outcome],
-        })),
-        GroupAnswer::GoesAlone => send_alone(pools, log, &send).await,
-        GroupAnswer::AloneOn(connection) => {
-            let way = (ConnectionOfSend::Held(connection), deadline);
-            let drain = NoticeDrain::Pump(pools);
-            Ok(send_in_one_statement_on(pool, log, drain, send.request(), way).await?)
-        }
-        GroupAnswer::Unreadable(error) => Err(SendTaskError::Broker(error).into()),
-        GroupAnswer::ReplyLost(failure) => Err(SendOfOneItemError::GroupReplyLost(failure)),
-        GroupAnswer::NoConnection { waited } => {
-            let failure = no_connection(pool.role(), waited);
-            Err(SendTaskError::Broker(BrokerError::Statement(failure)).into())
-        }
+    let (drain, way) = (NoticeDrain::Pump(pools), (connection, time.deadline));
+    Ok(send_in_one_statement_on(pool, log, drain, send.request(), way).await?)
+}
+
+/// The failure of a call that started at the start of `time` and got no connection in its time.
+/// Nothing was sent. Reads the monotonic clock.
+fn not_in_time(pool: &CorePool, time: TimeOfACall) -> SendTaskError {
+    let failure = no_connection(CheckoutFailure::TimedOut {
+        role: pool.role(),
+        waited: time.started.elapsed(),
+    });
+    SendTaskError::Broker(BrokerError::Statement(failure))
+}
+
+/// Checks out a connection of `pool` for a send that goes alone after its group, within the rest
+/// of the wait of its call.
+///
+/// Errors: the failed checkout. A wait that took too long is told with the whole time of the call,
+/// not with its last part. Nothing was sent.
+async fn connection_after_a_group(
+    pool: &CorePool,
+    time: TimeOfACall,
+) -> Result<PooledConnection, SendTaskError> {
+    let checkout = pool.checkout_within(CheckoutClass::Batch, time.wait_left());
+    match checkout.await {
+        Ok(connection) => Ok(connection),
+        Err(CheckoutFailure::TimedOut { .. }) => Err(not_in_time(pool, time)),
+        Err(failure) => Err(SendTaskError::Broker(BrokerError::Statement(
+            no_connection(failure),
+        ))),
     }
 }
 
-/// Sends the item of `send` with a statement of its own.
-///
-/// Errors: as [`send_in_one_statement`].
-async fn send_alone(
-    pools: &Arc<OpenPools>,
-    log: StatementLog,
-    send: &SendOfOneItem<'_>,
-) -> Result<OneStatementSend, SendOfOneItemError> {
-    let drain = NoticeDrain::Pump(pools);
-    Ok(send_in_one_statement(pools.main(), log, drain, send.request()).await?)
-}
-
 /// Waits in the line with `member` until a runner answers, or until no connection came within
-/// the checkout wait of the pool. `deadline` is the one of the call, its wait included. Dropped
-/// before its end, it takes its send out of the line ([`PlaceInTheLine`]).
+/// the longest wait of `time`. Dropped before its end, it takes its send out of the line
+/// ([`PlaceInTheLine`]).
 async fn wait_in_the_line(
     pools: &Arc<OpenPools>,
     log: StatementLog,
     member: GroupMember,
-    deadline: WorkDeadline,
+    time: TimeOfACall,
 ) -> GroupAnswer {
-    let started = Instant::now();
-    let pool = pools.main();
+    let deadline = time.deadline;
     let (mut place, runner) = pools.waiting_sends().join(member, log, deadline);
     match runner {
         RunnerIs::Wanted => start_runner(pools),
         RunnerIs::Waiting => {}
     }
-    let longest_wait = pool.checkout_wait_bound().min(deadline.bound());
-    let answered = match tokio::time::timeout(longest_wait, &mut place.answer).await {
+    let answered = match tokio::time::timeout(time.wait_left(), &mut place.answer).await {
         Ok(answered) => answered,
         Err(_elapsed) => match place.leave() {
-            SendWas::InTheLine => {
-                return GroupAnswer::NoConnection {
-                    waited: started.elapsed(),
-                }
-            }
+            SendWas::InTheLine => return GroupAnswer::NoConnection,
             SendWas::Taken => {
                 let left = deadline.left().unwrap_or_default();
                 match tokio::time::timeout(left, &mut place.answer).await {
@@ -634,12 +677,13 @@ async fn send_and_tell(pools: &OpenPools, on: GroupOnConnection) {
     pools.waiting_sends().panic_if_a_test_asks();
     drop(connection);
     match end {
-        GroupEnd::Written(answers) => {
+        GroupEnd::Written(ends) => {
             pools.notices().note_write_elsewhere();
-            for (call, answer) in calls.into_iter().zip(answers) {
-                let answer = match answer {
-                    Ok(outcome) => GroupAnswer::Sent(outcome),
-                    Err(error) => GroupAnswer::Unreadable(error),
+            for (call, end) in calls.into_iter().zip(ends) {
+                let answer = match end {
+                    EndOfMember::Written(outcome) => GroupAnswer::Sent(outcome),
+                    EndOfMember::Unreadable(error) => GroupAnswer::Unreadable(error),
+                    EndOfMember::LeftOut => GroupAnswer::LeftOut,
                 };
                 tell(call, answer);
             }
