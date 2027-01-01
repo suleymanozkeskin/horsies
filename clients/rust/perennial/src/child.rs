@@ -8,9 +8,10 @@
 //! that reports its failed boot ([`child_boot`](crate::child_boot)).
 
 use perennial_core::host::{
-    AppCode, AppCodeParts, BodyScopeSource, ChildApp, ChildArgs, ChildHostFacts, ChildLogSetup,
-    ChildMode, ChildStartHook, EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerSpanSource,
-    HostCoreWatch, LeaseEndLog, ServedApp, child_mode, run_child_host,
+    AppCode, AppCodeParts, BodyScopeSource, ChildApp, ChildArgs, ChildArgsError, ChildHostExit,
+    ChildHostFacts, ChildLogSetup, ChildMode, ChildStartHook, EventHandlerSet, EventLoopWatch,
+    HandlerChildApp, HandlerSpanSource, HostCoreWatch, LeaseEndLog, ServedApp, child_mode,
+    run_child_host,
 };
 use perennial_core::process_exit::ProcessExit;
 use perennial_core::telemetry::logs::write_line;
@@ -20,8 +21,9 @@ use crate::client::Config;
 use crate::compile::{PanicStrategy, compile};
 use crate::registry::Registry;
 
-/// The exit status of a child process that its arguments or its definitions refuse.
-const CHILD_REFUSED_EXIT_CODE: i32 = 2;
+/// The exit status of a child process whose child host did not run to its end: the end of the process began before, its
+/// thread did not start, or it panicked. Refused arguments have a code of the core ([`end_with_refused_arguments`]).
+const CHILD_HOST_NOT_RUN_EXIT_CODE: i32 = 2;
 
 /// Child host state captured during `Client::create` when the process was started in child mode,
 /// ready to run when `Client::serve()` or `cli::run` is called (after any `ops().on_notice(...)` registrations).
@@ -55,14 +57,18 @@ pub(crate) fn detect_child_mode(registry: &Registry, config: &Config) -> Option<
                 start_hook,
             })
         }
-        ChildMode::BadArguments(refused) => {
-            let _write_refused = write_line(
-                &mut std::io::stderr(),
-                format!("the child arguments are refused: {refused}"),
-            );
-            std::process::exit(CHILD_REFUSED_EXIT_CODE)
-        }
+        ChildMode::BadArguments(refused) => end_with_refused_arguments(&refused),
     }
+}
+
+/// Writes why the child arguments of this process are refused, and ends the process with the code that the core has for
+/// them, so that the worker can name the cause.
+pub(crate) fn end_with_refused_arguments(refused: &ChildArgsError) -> ! {
+    let _write_refused = write_line(
+        &mut std::io::stderr(),
+        format!("the child arguments are refused: {refused}"),
+    );
+    std::process::exit(ChildHostExit::BadArguments.exit_code())
 }
 
 /// Runs the child host on a thread of its own (outside any runtime of the caller) with the
@@ -101,18 +107,18 @@ pub(crate) fn serve_child(
             // descriptor of a number, and `start_host` let only this host take
             // the socket: the exit handler of `child_boot` no longer writes to it.
             HostStart::MayStart => unsafe { run_child_host(app, args) }.exit_code(),
-            HostStart::ProcessEnds => CHILD_REFUSED_EXIT_CODE,
+            HostStart::ProcessEnds => CHILD_HOST_NOT_RUN_EXIT_CODE,
         });
     let code = match served.map(std::thread::JoinHandle::join) {
         Ok(Ok(code)) => code,
-        Ok(Err(_panicked)) => CHILD_REFUSED_EXIT_CODE,
+        Ok(Err(_panicked)) => CHILD_HOST_NOT_RUN_EXIT_CODE,
         Err(spawn_failed) => {
             let _write_refused = write_line(
                 &mut std::io::stderr(),
                 format!("the child host does not start: {spawn_failed}"),
             );
             crate::child_boot::note_host_thread_refused(&spawn_failed);
-            CHILD_REFUSED_EXIT_CODE
+            CHILD_HOST_NOT_RUN_EXIT_CODE
         }
     };
     std::process::exit(code)

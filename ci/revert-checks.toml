@@ -4456,3 +4456,12 @@ replace = '''    printUsage();
 command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/cli_and_native.test.ts -t "prints usage and exits 0"'''
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-rust-child-with-refused-arguments-ends-with-the-core-code"
+file = "clients/rust/perennial/src/child.rs"
+find = 'std::process::exit(ChildHostExit::BadArguments.exit_code())'
+replace = 'std::process::exit(CHILD_HOST_NOT_RUN_EXIT_CODE)'
+command = 'cargo test -p perennial-engine --test child_boot_failure_live -- a_child_whose_arguments_are_refused_ends_with_the_code_of_the_core_for_them'
+expect = "fail"
+timeout_minutes = 45

@@ -1082,8 +1082,9 @@ marked **Breaking** below.
 - **TypeScript: `perennial check --live` names its own error when the close of the app fails too.**
   The error of the close replaced it. Both are on stderr now, and the error of the check ends the
   command.
-- **TypeScript: a child process with arguments that it cannot use ends with exit code 73
-  (`BAD_ARGUMENTS`).** It ended with 2 or 64, and the worker could not name the cause.
+- **Rust and TypeScript: a child process with arguments that it cannot use ends with exit code 73
+  (`BAD_ARGUMENTS`), as in Python.** It ended with 2, in TypeScript also with 64, and the worker
+  could not name the cause.
 - **TypeScript: a broken fact of the core is a `PerennialDefect` with its subject.** A time that is
   no safe integer gave the `RangeError` of `BigInt`. A `RUN_ALREADY_ENDED` reason with no `end` or
   `endedAt` threw only when a program read that member; now its decode throws.
