@@ -2287,7 +2287,7 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "S23/lost-reply"
+cell = "S23/reset-after-commit"
 guarantee = "S23"
 client = "python"
 runner = "harness-row"
