@@ -322,7 +322,7 @@ A `signal_or_start` with a `dedup_key` has `retry` `SAME_CALL_AGAIN`: after an a
 
 `TransientError`, `DeployError` and `InvalidCall` carry a `code` from a closed set. Each call lists the exact subset that it can give; the `detail` of a reason names the cause in words.
 
-`CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED` is a `TransientError` that does not come from the database. One event loop has at most 65,536 async calls of Perennial in flight. The call that passes the limit is refused at once: nothing was sent, and the same call works when calls in flight have ended. Bound the calls that you start together, for example with an `asyncio.Semaphore`, or send many tasks with one `send_batch`. A call in a caller transaction, `close` and `serve` are never refused by this limit. The Rust client has no such limit, because a call is a future of your own program: your program bounds how many it starts.
+`CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED` is a `TransientError` that does not come from the database. One event loop has at most 65,536 async calls of Perennial in flight. The call that passes the limit is refused at once: nothing was sent, and the same call works when calls in flight have ended. Bound the calls that you start together, for example with an `asyncio.Semaphore`, or send many tasks with one `send_batch`. A call in a caller transaction, `attempt.output.write`, `attempt.publish`, `close` and `serve` are never refused by this limit. The Rust client has no such limit, because a call is a future of your own program: your program bounds how many it starts.
 
 - `TransientError` ({len(r.TransientCode)} codes, retry `LATER`): {code_list(r.TransientCode)}.
 - `DeployError` ({len(r.DeployCode)} codes, retry `AFTER_DEPLOYMENT_CHANGE`): {code_list(r.DeployCode)}.
