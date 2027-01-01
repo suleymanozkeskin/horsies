@@ -9,15 +9,18 @@
 //! `INTEGRAL_FLOAT`) so the clients never drift.
 
 mod check;
+mod parse_ranges;
+mod union_scan;
 
 use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 
 pub use self::check::{
-    CheckFailure, CheckFailureCode, CheckMode, CheckOk, HazardPathSeg, JsonParseHazard,
-    JsonParseHazardKind,
+    ByteCheckStepper, CheckFailure, CheckFailureCode, CheckMode, CheckOk, HazardPathSeg,
+    JsonParseHazard, JsonParseHazardKind, PackedCheckOk, PackedCheckStep,
 };
+pub use self::parse_ranges::ParseRanges;
 
 /// Index into `TypePlanDesc::nodes` / `CompiledTypePlan::nodes`.
 pub type NodeId = usize;
@@ -369,6 +372,14 @@ impl CompiledRecord {
     }
 }
 
+/// The field that names the member of a union of records: each member requires it, with texts of its own.
+#[derive(Debug, Clone)]
+pub struct FastRecordDiscriminant {
+    pub field: String,
+    /// The node of the member of each text.
+    pub by_str: Vec<(String, NodeId)>,
+}
+
 #[derive(Debug, Clone)]
 pub struct CompiledUnionMember {
     pub node: NodeId,
@@ -436,6 +447,8 @@ pub enum CompiledNode {
     RecordUnion {
         takes_none: bool,
         members: Vec<CompiledUnionMember>,
+        /// None: no field names each member, so the choice needs a scan of the whole object.
+        fast_discriminant: Option<FastRecordDiscriminant>,
     },
     Union {
         takes_none: bool,
@@ -606,9 +619,15 @@ impl CompiledTypePlan {
                             literals,
                         });
                     }
+                    let fast_discriminant = if takes_none {
+                        None
+                    } else {
+                        build_fast_record_discriminant(&out_members)
+                    };
                     CompiledNode::RecordUnion {
                         takes_none,
                         members: out_members,
+                        fast_discriminant,
                     }
                 }
                 TypeNodeDesc::Union {
@@ -649,4 +668,55 @@ impl CompiledTypePlan {
     pub fn node_count(&self) -> usize {
         self.nodes.len()
     }
+
+    /// The name of the field `field` of the record at the node `record`.
+    fn field_name(&self, record: NodeId, field: usize) -> &str {
+        let CompiledNode::Record(record) = &self.nodes[record] else {
+            unreachable!("a frame of a record is at the node of a record");
+        };
+        &record.fields[field].name
+    }
+}
+
+/// Build a single-pass string discriminant lookup when every member of a
+/// `record_union` requires the same field with disjoint pure-string literals.
+fn build_fast_record_discriminant(
+    members: &[CompiledUnionMember],
+) -> Option<FastRecordDiscriminant> {
+    let first = members.first()?;
+    if members.len() < 2 {
+        return None;
+    }
+    'candidate: for (field_name, first_set) in &first.literals {
+        if first_set.allowed_kinds != KIND_STR
+            || first_set.strs.is_empty()
+            || !first.required.iter().any(|r| r == field_name)
+        {
+            continue;
+        }
+        let mut by_str: Vec<(String, NodeId)> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for m in members {
+            if !m.required.iter().any(|r| r == field_name) {
+                continue 'candidate;
+            }
+            let Some((_, lset)) = m.literals.iter().find(|(n, _)| n == field_name) else {
+                continue 'candidate;
+            };
+            if lset.allowed_kinds != KIND_STR || lset.strs.is_empty() {
+                continue 'candidate;
+            }
+            for s in &lset.strs {
+                if !seen.insert(s.as_str()) {
+                    continue 'candidate;
+                }
+                by_str.push((s.clone(), m.node));
+            }
+        }
+        return Some(FastRecordDiscriminant {
+            field: field_name.clone(),
+            by_str,
+        });
+    }
+    None
 }

@@ -392,3 +392,97 @@ export function readBase64(text: string): Uint8Array | null {
     ? new Uint8Array(decoded.buffer, 0, decoded.byteLength)
     : new Uint8Array(decoded);
 }
+
+// ----------------------------------------------------------------------------------------------------------------
+// Fast zero-regex readers for text already validated by the core byte checker
+// ----------------------------------------------------------------------------------------------------------------
+
+function parseDigits2(text: string, offset: number): number {
+  return (text.charCodeAt(offset) - 48) * 10 + (text.charCodeAt(offset + 1) - 48);
+}
+
+function parseDigits4(text: string, offset: number): number {
+  return (
+    (text.charCodeAt(offset) - 48) * 1000 +
+    (text.charCodeAt(offset + 1) - 48) * 100 +
+    (text.charCodeAt(offset + 2) - 48) * 10 +
+    (text.charCodeAt(offset + 3) - 48)
+  );
+}
+
+function parseFractionMicros(text: string, start: number, end: number): number {
+  let micros = 0;
+  let scale = 100_000;
+
+  for (let i = start; i < end; i += 1) {
+    micros += (text.charCodeAt(i) - 48) * scale;
+    scale = (scale / 10) | 0;
+  }
+
+  return micros;
+}
+
+/** Fast plain date from `YYYY-MM-DD` already validated by the core byte checker. */
+export function readPlainDateTrusted(text: string): PlainDate {
+  return Object.freeze({
+    year: parseDigits4(text, 0),
+    month: parseDigits2(text, 5),
+    day: parseDigits2(text, 8),
+  });
+}
+
+function readPlainTimeRange(text: string, start: number, end: number): PlainTime {
+  const len = end - start;
+  const hour = parseDigits2(text, start);
+  const minute = parseDigits2(text, start + 3);
+  const second = len >= 8 ? parseDigits2(text, start + 6) : 0;
+  const microsecond = len > 9 ? parseFractionMicros(text, start + 9, end) : 0;
+
+  return Object.freeze({ hour, minute, second, microsecond });
+}
+
+/** Fast plain time from `HH:MM[:SS[.f]]` already validated by the core byte checker. */
+export function readPlainTimeTrusted(text: string): PlainTime {
+  return readPlainTimeRange(text, 0, text.length);
+}
+
+/** Fast plain date-time from `<date>T<time>` already validated by the core byte checker. */
+export function readPlainDateTimeTrusted(text: string): PlainDateTime {
+  return Object.freeze({
+    date: readPlainDateTrusted(text),
+    time: readPlainTimeRange(text, 11, text.length),
+  });
+}
+
+/** Fast instant from ISO 8601 text already validated by the core byte checker (years 1 to 9999). */
+export function readInstantTrusted(text: string): InstantType {
+  const len = text.length;
+  const year = parseDigits4(text, 0);
+  const month = parseDigits2(text, 5);
+  const day = parseDigits2(text, 8);
+  let offsetSeconds = 0;
+  let timeEnd = len - 1;
+
+  // 'Z' is 90; otherwise offset is [+-]HH:MM at [len - 6, len).
+  if (text.charCodeAt(len - 1) !== 90) {
+    const sign = text.charCodeAt(len - 6) === 45 ? -1 : 1;
+
+    offsetSeconds = sign * (parseDigits2(text, len - 5) * 3600 + parseDigits2(text, len - 2) * 60);
+    timeEnd = len - 6;
+  }
+
+  const timeLen = timeEnd - 11;
+  const hour = parseDigits2(text, 11);
+  const minute = parseDigits2(text, 14);
+  const second = timeLen >= 8 ? parseDigits2(text, 17) : 0;
+  const micros = timeLen > 9 ? parseFractionMicros(text, 20, timeEnd) : 0;
+  const inDayMicros = (hour * 3600 + minute * 60 + second - offsetSeconds) * 1_000_000 + micros;
+  const utc = BigInt(daysFromCivil(year, month, day)) * MICROS_PER_DAY + BigInt(inDayMicros);
+
+  return new InstantValue(utc);
+}
+
+/** Fast base64 bytes from text already validated by the core byte checker. */
+export function readBase64Trusted(text: string): Uint8Array {
+  return text.length === 0 ? new Uint8Array(0) : new Uint8Array(Buffer.from(text, "base64"));
+}

@@ -114,7 +114,7 @@ check passed: 1 definitions, 0 builders
 | Option | Meaning |
 |--------|---------|
 | `database` | The Perennial database. Required. |
-| `giveUpAfter` | How long a call repeats a lost write and retries a passing fault, always with the same run id. 0 or more; 0 is one try with no repeat. The default is 5 seconds. |
+| `giveUpAfter` | How long a call of the app repeats a lost write and retries a passing fault, always with the same run id. 0 or more; 0 is one try with no repeat. The default is 5 seconds. A call of `attempt.app` is always one try. |
 | `worker` | The worker that this process runs when it calls `app.serve()`. Absent: the process sends and reads only. See [Worker Setup](/perennial/typescript/workers/worker-setup/). |
 | `scheduler` | Runs the scheduler in this worker: it fires the schedules of the code and of the database. Absent: the worker fires none, and `perennial check` gives the finding `WORKER_HAS_NO_SCHEDULER` when the definitions list a schedule. See [Schedule Config](/perennial/typescript/scheduling/schedule-config/). |
 | `appDatabases` | The application databases that hold an outbox. See [Send in Your Transaction](/perennial/typescript/operations/send-in-your-transaction/). |

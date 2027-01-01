@@ -14,7 +14,7 @@ Perennial is a task queue and a workflow engine on PostgreSQL. It has three part
 A task runs in one of three execution modes: an async seat, a thread seat, or an isolated child process.
 Graphs and durable functions call each other in both directions.
 
-All names import from the top level (`from perennial import ...`), except the names of the outcome sets (`SendOutcome`, `StepOutcome`, `NodeOutcome`), which are in `perennial.sets`. Importing starts no thread and no connection.
+All names import from the top level (`from perennial import ...`), except the names of the outcome sets (`SendOutcome`, `StepOutcome`, `NodeOutcome`), which are in `perennial.sets`. Importing starts no thread and no connection. The package to install is `perennial-engine` (Python 3.13 or later), and its module is `perennial`.
 
 | File | Open it for |
 |---|---|

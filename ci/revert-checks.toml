@@ -3876,8 +3876,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-codec-input-has-a-plain-maximum"
 file = "core/store/src/workflow_engine/args_merge.rs"
-find = "            (Some(_), size) if size > self.plain_maximum => {"
-replace = "            (Some(_), size) if size > usize::MAX - 1 => {"
+find = "        Some(_) if size > maximum => Err(ArgsMergeError::PlainInputTooLarge {"
+replace = "        Some(_) if size > usize::MAX - 1 => Err(ArgsMergeError::PlainInputTooLarge {"
 command = 'cargo test -p perennial-core-store --lib -- workflow_engine::args_merge::tests::a_codec_input_above_the_plain_maximum_is_refused_at_the_source_that_passes_it --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3915,5 +3915,42 @@ file = "core/worker/src/worker/worker.rs"
 find = "        if reconciled.not_tried > 0 && reconciled.released_unhosted > 0 {"
 replace = "        if false {"
 command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::releases_that_wait_and_then_succeed_end_at_the_one_bound_of_the_reconcile --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-wake-up-bounds-its-finished-inputs"
+file = "core/durable/src/durable/graph_steps/root_dispatch.rs"
+find = "        self.input_bytes <= STATEMENT_VALUES_BYTES_MAXIMUM"
+replace = "        self.input_bytes < usize::MAX"
+command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::values_on_demand::a_wake_up_holds_the_finished_inputs_of_a_few_large_nodes_and_not_of_sixty_four --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-last-brace-of-a-codec-input-counts"
+file = "core/store/src/workflow_engine/args_merge.rs"
+find = "                require_plain_size(encoding, object.size(), self.plain_maximum)?;"
+replace = ""
+command = 'cargo test -p perennial-core-store --lib -- workflow_engine::args_merge::tests::the_last_brace_of_a_codec_input_counts_for_the_plain_maximum --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-newer-text-format-is-named-before-the-size-bound"
+file = "core/model/src/core/id_texts/envelope.rs"
+find = 'Ordering::Greater => Err(TextFormError::NewerFormat { expected, version }),'
+replace = '''Ordering::Greater if text.len() > expected.max_bytes() => Err(malformed("above the bound")),
+        Ordering::Greater => Err(TextFormError::NewerFormat { expected, version }),'''
+command = 'cargo test -p perennial-core-model --lib -- core::id_texts::envelope::tests::text_form_newer_version_longer_than_cap_gives_newer_format --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-reader-of-a-cursor-leaves-the-size-bound-to-the-text-form"
+file = "core/store/src/broker/wire_forms/commands_fires.rs"
+find = 'ScheduleFiresCursor::parse(from.text()?)'
+replace = 'ScheduleFiresCursor::parse(&Text::<TEXT_FORM_MAX_PAGE_CURSOR>::read(from)?.0)'
+command = 'cargo test -p perennial-core-operations --lib -- operations::wire::text_form_bound_tests::a_reader_names_a_newer_format_before_the_size_bound_of_the_present_format --exact'
 expect = "fail"
 timeout_minutes = 45

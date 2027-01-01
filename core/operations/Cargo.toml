@@ -39,7 +39,7 @@ toml = { version = "1", features = ["preserve_order"] }
 workspace = true
 
 [dev-dependencies]
-sha2 = "0.10"
+sha2 = "0.11"
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 perennial-core-store = { version = "0.9.0", path = "../store", features = ["test-support"] }
 perennial-core-db = { version = "0.9.0", path = "../db", features = ["test-support"] }

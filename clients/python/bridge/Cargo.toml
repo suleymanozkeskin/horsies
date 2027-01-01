@@ -34,7 +34,7 @@ itoa = "1"
 # `fcntl` for the duplicate of the child socket.
 libc = "0.2"
 memchr = "2"
-sha2 = "0.10"
+sha2 = "0.11"
 gethostname = "0.4"
 
 # musl's malloc is slow under allocation from many threads, and the core is

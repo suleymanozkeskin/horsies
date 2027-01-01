@@ -11,8 +11,8 @@ use perennial::sets::{TxBatchSendReason, TxSendReason};
 use perennial::{
     AppDatabase, BatchItemRefused, BatchSendOutcome, CallerConnection, CallerStatementCause,
     CallerStatementError, CallerTransactionFailed, Client, Config, Database, Definitions,
-    Execution, InvalidCallCode, NoError, OutboxInstallOutcome, Queue, RelayWake, Retention, Retry,
-    Task, TaskSpec, TestRuntime, TestSettings, WaitAnswer,
+    DriverFailureCause, Execution, InvalidCallCode, NoError, OutboxInstallOutcome, Queue,
+    RelayWake, Retention, Retry, SqlState, Task, TaskSpec, TestRuntime, TestSettings, WaitAnswer,
     sets::{
         BatchSendReason, OutboxInstallDeploy, OutboxInstallInvalid, OutboxInstallReason,
         TestRuntimeReason,
@@ -142,8 +142,8 @@ async fn a_send_on_an_aborted_caller_transaction_is_refused_with_its_own_cause()
 /// What the driver of [`FailsOnce`] does with the first statement of a call.
 #[derive(Debug, Clone, Copy)]
 enum FirstAnswer {
-    /// It fails with this SQLSTATE; the empty text is an error that names none.
-    Refused(&'static str),
+    /// It fails with this cause.
+    Fails(DriverFailureCause),
     /// It gives one row with a cell that is no value of any type of the core.
     UnreadableCell,
 }
@@ -168,8 +168,8 @@ impl CallerConnection for FailsOnce<'_, '_> {
         params: &[&str],
     ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
         match self.first.take() {
-            Some(FirstAnswer::Refused(sqlstate)) => Err(CallerStatementError {
-                sqlstate: sqlstate.to_owned(),
+            Some(FirstAnswer::Fails(cause)) => Err(CallerStatementError {
+                cause,
                 message: "the text of the driver".to_owned(),
             }),
             Some(FirstAnswer::UnreadableCell) => Ok(vec![vec![Some("no value".to_owned())]]),
@@ -195,12 +195,19 @@ async fn a_send_whose_statement_fails_with_no_listed_code_is_refused_and_the_tra
             });
             for (first, expected, in_the_detail) in [
                 (
-                    FirstAnswer::Refused("26000"),
+                    FirstAnswer::Fails(DriverFailureCause::RefusedByDatabase {
+                        sqlstate: SqlState::parse("26000").expect("a SQLSTATE"),
+                    }),
                     CallerStatementCause::SqlstateNotClassified,
                     "(SQLSTATE 26000)",
                 ),
                 (
-                    FirstAnswer::Refused(""),
+                    FirstAnswer::Fails(DriverFailureCause::ConnectionLost),
+                    CallerStatementCause::DatabaseConnectionLost,
+                    "the text of the driver",
+                ),
+                (
+                    FirstAnswer::Fails(DriverFailureCause::DriverFailed),
                     CallerStatementCause::CallerDriverFailed,
                     "the text of the driver",
                 ),
@@ -237,6 +244,44 @@ async fn a_send_whose_statement_fails_with_no_listed_code_is_refused_and_the_tra
                 );
             }
             drop(session);
+            connection_task.abort();
+            Ok(())
+        })
+        .await;
+    scope.expect("scope");
+}
+
+/// The server ends the session of the transaction. The send meets the closed connection with its own statement and with
+/// the one that makes the transaction able only to roll back, and it answers a refusal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_on_a_connection_that_the_server_ended_is_refused_as_a_lost_connection() {
+    let database = ScratchDatabase::create("caller_connection_ended");
+    let url = database.url.clone();
+    let scope: Result<(), TestRuntimeReason> =
+        TestRuntime::run(defs(), TestSettings::new(url.clone()), async |runtime| {
+            let (mut session, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+                .await
+                .expect("tokio-postgres connect");
+            let connection_task = tokio::spawn(async move {
+                let _ = connection.await;
+            });
+            let mut transaction = session.transaction().await.expect("begin");
+            transaction
+                .execute("SELECT pg_terminate_backend(pg_backend_pid())", &[])
+                .await
+                .expect_err("the session ends");
+            let refused = {
+                let mut caller = runtime.app().transaction(&mut transaction);
+                caller.now().send(EchoTask::call("late".to_owned())).await
+            };
+            let Err(TxSendReason::CallerTransactionFailed(failed)) = refused else {
+                panic!("expected a failed caller transaction, got {refused:?}");
+            };
+            assert_eq!(
+                CallerStatementCause::from(failed.cause),
+                CallerStatementCause::DatabaseConnectionLost
+            );
+            drop(transaction);
             connection_task.abort();
             Ok(())
         })

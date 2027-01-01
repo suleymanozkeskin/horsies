@@ -48,6 +48,11 @@ export default defineConfig({
       // `typeof`.
       files: [
         "perennial/src/engine/schema.ts",
+        "perennial/src/engine/schema_plan.ts",
+        "perennial/src/engine/schema_plan_compile.ts",
+        "perennial/src/engine/schema_plan_revive.ts",
+        "perennial/src/engine/parse_hazards.ts",
+        "perennial/src/engine/parse_ranges.ts",
         "perennial/src/engine/caller_site.ts",
         "perennial/src/engine/json_text.ts",
         "perennial/src/engine/value_kinds.ts",
