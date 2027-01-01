@@ -562,6 +562,11 @@ marked **Breaking** below.
   `DatabaseStatementFailed` with `StatementRefusedByEngine(PARAMETER_REFUSED)`. Before, the
   body got an `OverflowError` of the native module or a `RecursionError`, which a handler of
   `DatabaseStatementFailed` does not catch.
+- **Python: a dict that changes its size during its typed encode no longer panics.** The
+  encode of a dict with inline values runs Python code for some of them (the `utcoffset` of a
+  `tzinfo`), and that code, or another thread, can add or remove a key. The encode now takes
+  the pairs of the dict first and writes them. Before, the native module panicked, and the
+  caller got a `PanicException`, which `except Exception` does not catch.
 - **Python: a closed event loop leaves the memory also when a call on it had no answer.** The
   future of a call holds its loop. The close of the loop now drops the futures that have no
   answer, and a read ends with its future. Before, one call that nobody awaited kept the
