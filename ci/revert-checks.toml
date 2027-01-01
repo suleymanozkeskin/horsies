@@ -4577,3 +4577,21 @@ replace = '''  setNextTurn(turn);
 command = 'node --test --test-name-pattern "does not get the async context" clients/typescript/tests/unit/loop_turns.test.ts'
 expect = "fail"
 timeout_minutes = 15
+
+[[check]]
+id = "a-rejected-promise-of-an-app-function-is-handled"
+file = "clients/typescript/perennial/src/engine/created_app.ts"
+find = "    answer.catch(() => undefined);\n"
+replace = ""
+command = "cd clients/typescript && bun install --frozen-lockfile && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/module_exports.test.ts"
+expect = "fail"
+timeout_minutes = 10
+
+[[check]]
+id = "a-web-access-rule-that-fails-gives-a-text-as-its-cause"
+file = "clients/typescript/perennial/src/engine/web_access.ts"
+find = ' && typeof failure.cause === "string"'
+replace = ""
+command = "cargo build --locked -p perennial-typescript --features perennial-typescript/test-probes && cp \"${CARGO_TARGET_DIR:-target}/debug/libperennial_native.so\" /tmp/perennial_web_access.node && cd clients/typescript && bun install --frozen-lockfile && PERENNIAL_NATIVE_ADDON_PATH=/tmp/perennial_web_access.node bun test --tsconfig-override ./tests/tsconfig.json tests/unit/web_access.test.ts"
+expect = "fail"
+timeout_minutes = 45
