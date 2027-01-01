@@ -1574,6 +1574,7 @@ impl StaticInputNotEncoded {
             | ArgsMergeError::ValueBindingNotSucceeded { .. }
             | ArgsMergeError::MissingOutcome { .. }
             | ArgsMergeError::InputTooLarge { .. }
+            | ArgsMergeError::PlainInputTooLarge { .. }
             | ArgsMergeError::MalformedEnvelope { .. } => ValueRefusal::Quarantine(detail),
         }
     }

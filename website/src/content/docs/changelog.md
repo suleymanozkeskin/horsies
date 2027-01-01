@@ -123,6 +123,11 @@ marked **Breaking** below.
   crate awaits, so that its body is compiled in one crate only.
 
 ### Changed
+- **Breaking: a refused server certificate has its own code**, the deployment code
+  `DATABASE_SERVER_CERTIFICATE_REFUSED`, in the three clients. Before, an unknown authority
+  or a wrong host name gave the passing fault `DATABASE_UNREACHABLE`: a worker tried again
+  for minutes and ended with exit status 4. It now ends at once with exit status 3. A match
+  over every deployment code needs the new case.
 - **Breaking: Python: a durable body cannot hide a call that the client refuses.** A
   `ctx.sleep` or a wait with an `until` that has no time zone, a `ctx.cancel` with no scope,
   or a call with an argument of another type quarantines the run with `WORKFLOW_CODE_RAISED`,
@@ -185,6 +190,12 @@ marked **Breaking** below.
   less.** Its begin and its end no longer update the row of its run. A reader
   computes the open steps of the run and the rank of the next end from the last
   two steps. The answers do not change.
+- **A child process reads its memory use after each task from a file that it keeps open.**
+  It opens `/proc/self/statm` once and reads it at its start after each task, in place of
+  an open, two reads and a close for each task. In a Rust child process with 100 seats and
+  tasks with no work, the reading took about 2 microseconds of processor time in place of
+  about 14 (release build, AMD EPYC Milan under load). The number is the same; a read that
+  ends inside the number is refused, as an unreadable file is.
 - **The check of a JSON value takes about a third of its processor time.** The
   worker and its child processes check the inputs and the results of tasks and steps
   against the rules of a stored value. The check now looks at 16 bytes in one step and
@@ -289,6 +300,11 @@ marked **Breaking** below.
 - **Breaking: `OutputLimit.at_most(n)` is now `OutputLimit.at_most_bytes(n)`**
   (TypeScript: `atMostBytes`, Rust: `AtMostBytes`). A limit in a unit names its
   unit. A limit of a count, such as `Cap.at_most(n)`, keeps its name.
+- **Breaking: with a value codec, the plain input of a child workflow node of a graph has
+  at most 1 GiB.** The case: the values that the node takes have more than 1 GiB of
+  plain text together, and the codec makes them smaller than the stored value limit.
+  Before, the child started. Now the node ends as failed with `STEP_INPUT_REFUSED`. A
+  task node had this limit already.
 - **Breaking: a stored value has at most 255 MiB, before 256 MiB.** This is the
   highest limit of the cluster settings; the default stays 8 MiB. `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea`
   as hex. A run whose input and result both had 256 MiB made a database that
@@ -586,6 +602,11 @@ marked **Breaking** below.
   `default_transaction_isolation`, `default_transaction_read_only`,
   `statement_timeout`, `lock_timeout` and `session_replication_role`. It sends no
   message more.
+- **A graph node that takes many large values no longer fills the memory of the worker.**
+  A wake-up read the values for all nodes that it started in one statement, up to 64
+  nodes, before it compared an input with its limit. It now reads them in parts of at
+  most 8 MiB, or one larger value alone. Without a codec, it refuses an input above the
+  stored value limit from the stored sizes and does not read the rest of the values.
 - **A graph run with large inputs no longer stops for ever.** The inputs of the
   steps that one wake-up starts, and those of a graph build, went to the database in
   one message. PostgreSQL refuses a message above 1 GiB, for example 64 inputs of

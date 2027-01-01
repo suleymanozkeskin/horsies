@@ -1538,7 +1538,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-graph-node-input-ends-the-slice-with-no-signals-leaf"
-file = "core/durable/src/durable/graph_steps.rs"
+file = "core/durable/src/durable/graph_steps/signal_sources.rs"
 find = '''        // The leaf of the signals is gone: the input has no payload to take.
         Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
 replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(BTreeMap::new())),'''
@@ -2415,10 +2415,10 @@ timeout_minutes = 45
 [[check]]
 id = "a-graph-node-limit-key-ends-the-slice-with-no-outcomes-leaf"
 file = "core/durable/src/durable/graph_steps/root_dispatch.rs"
-find = '''    let LeafAnswer::Answered(()) = outcomes.read_in(tx, ctx, &sources).await? else {
+find = '''    let LeafAnswer::Answered(()) = outcomes.read_what_fits_in(tx, ctx, &sources).await? else {
         return Ok(LeafAnswer::LeafGone);
     };'''
-replace = '''    let _read: LeafAnswer<()> = outcomes.read_in(tx, ctx, &sources).await?;'''
+replace = '''    let _read: LeafAnswer<()> = outcomes.read_what_fits_in(tx, ctx, &sources).await?;'''
 command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::leaf_gone::a_limit_key_from_an_outcome_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -2426,13 +2426,11 @@ timeout_minutes = 45
 [[check]]
 id = "a-graph-run-output-ends-the-slice-with-no-outcomes-leaf"
 file = "core/durable/src/durable/graph_steps/slice_end.rs"
-find = '''    let needed = BTreeSet::from([output_node]);
-    let read = state.outcomes.read_in(tx, &ctx.start, &needed);
+find = '''    let read = state.outcomes.read_value_in(tx, &ctx.start, output_node);
     let LeafAnswer::Answered(()) = read.await? else {
         return Ok(LeafAnswer::LeafGone);
     };'''
-replace = '''    let needed = BTreeSet::from([output_node]);
-    let _read: LeafAnswer<()> = state.outcomes.read_in(tx, &ctx.start, &needed).await?;'''
+replace = '''    let _read: LeafAnswer<()> = state.outcomes.read_value_in(tx, &ctx.start, output_node).await?;'''
 command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::leaf_gone::a_run_whose_output_has_no_task_run_ends_leaf_answers_that_the_run_is_absent --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3854,6 +3852,33 @@ replace = """           AND pg_catalog.num_nonnulls(workflow_run_id, limit_key_d
            AND ((state IN (2, 3, 5)) = (claimed_at IS NOT NULL) AND (begun_at IS NULL OR begun_at >= claimed_at)) IS NOT FALSE
 """
 command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::v57::v57_row_rules_equivalence_proof --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-input-above-its-limit-is-refused-from-the-sizes"
+file = "core/durable/src/durable/graph_steps/root_dispatch.rs"
+find = "    let known = sources.known_plain_bytes(spec.bindings);"
+replace = "    let known = 0;"
+command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::values_on_demand::an_input_above_the_limit_is_refused_without_a_read_of_its_values --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-values-of-one-node-come-in-parts"
+file = "core/durable/src/durable/value_batches.rs"
+find = "        if !part.is_empty() && read > STATEMENT_VALUES_BYTES_MAXIMUM {"
+replace = "        if false {"
+command = 'cargo test -p perennial-core-durable --lib -- durable::value_batches::tests::the_first_part_of_values_reads_each_once_and_a_larger_value_alone --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-codec-input-has-a-plain-maximum"
+file = "core/store/src/workflow_engine/args_merge.rs"
+find = "            (Some(_), size) if size > self.plain_maximum => {"
+replace = "            (Some(_), size) if size > usize::MAX - 1 => {"
+command = 'cargo test -p perennial-core-store --lib -- workflow_engine::args_merge::tests::a_codec_input_above_the_plain_maximum_is_refused_at_the_source_that_passes_it --exact'
 expect = "fail"
 timeout_minutes = 45
 
