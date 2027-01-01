@@ -161,7 +161,7 @@ STEADY = Retry.fixed(max_attempts=3, delay=timedelta(seconds=5), on=(CardDecline
 - **By default a body does not run again when its process is lost.** With `Retry.none()`, the run ends as failed. Perennial cannot know whether the body already had its outside effect, so it repeats nothing by itself.
 - This holds for a worker that dies or is killed (a crash, a lost machine, a deploy without a drain), a body that still runs at the end of the drain, a lost child process, and a database outage that stops the worker.
 - To run again, name `PROCESS_LOSS_CODES` in the policy, and pass `attempt.operation_key` to each outside system as its idempotency key. Without such a key the effect can happen twice: ask the user before you add the codes.
-- A deploy without a drain fails the running attempts, unless their policy names the codes. Stop a worker with `SIGTERM` or `app.ops.drain_worker(worker_id, reason=...)`: it waits for its running bodies up to `shutdown_wait_limit` (25 s).
+- A deploy without a drain fails the running attempts, unless their policy names the codes. Stop a worker with `SIGTERM` or `app.ops.drain_worker(worker_id, reason=...)`: it waits for its running bodies up to `shutdown_wait_limit` (25 s). Give the supervisor a longer stop time: 30 s with the default. See `configs.md`.
 - Each code, and when it comes: https://suleymanozkeskin.github.io/perennial/tasks/retry-policy/#when-a-worker-is-lost .
 
 ## Queues, priority, retention, run limits
