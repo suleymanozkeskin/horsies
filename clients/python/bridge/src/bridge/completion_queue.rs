@@ -48,7 +48,7 @@ use crate::process_core::{running_core, Core};
 /// number, so an app call past the bound gets its refusal and does not start
 /// ([`call_async_unless_full`]). It bounds the outcomes waiting in the queue
 /// too, with the few calls that always start: a close, a service run, a call on
-/// an open transaction, a step of a workflow body, a web request. A connection,
+/// an open transaction, a step of a workflow body, a progress write, a web request. A connection,
 /// the step limit of a segment or the program itself bounds each of them.
 pub const MAX_CALLS_IN_FLIGHT_PER_LOOP: usize = 65_536;
 
@@ -512,8 +512,9 @@ where
 
 /// [`call_async`] of the operation that `start` makes from `input`, for a call
 /// that a program can start in any number. On a loop that has the most calls in
-/// flight, nothing starts: `refuse` makes the answer from `input` and the bound,
-/// and the future that comes back has it already.
+/// flight, `refuse` makes the answer from `input` and the bound: nothing starts,
+/// and the future that comes back has the answer already. A call for which
+/// `refuse` has no answer starts past the bound.
 ///
 /// Failure exits: those of [`call_async`], and a defect of `refuse`.
 pub fn call_async_unless_full<'py, I, T, F>(
@@ -521,7 +522,7 @@ pub fn call_async_unless_full<'py, I, T, F>(
     core: &'static Core,
     subject: &'static str,
     (kind, input): (CallKind, I),
-    refuse: impl FnOnce(&I, usize) -> T,
+    refuse: impl FnOnce(&I, usize) -> Option<T>,
     start: impl FnOnce(I) -> F,
 ) -> PyResult<Bound<'py, PyAny>>
 where
@@ -529,24 +530,29 @@ where
     F: Future<Output = T> + Send + 'static,
 {
     let running = running_loop_queue(py)?;
-    match running.1.channel.reserve() {
-        Ok(()) => submit_counted(
-            core,
-            subject,
-            CancelPlan::of(kind),
-            AnswerTurn::OneEach,
-            running,
-            start(input),
-        ),
-        Err(limit) => {
-            let answer = catch_defect(py, CoreComponent::ClientHandle, || {
-                refuse(&input, limit).into_py_any(py)
-            })?;
-            let future = running.0.call_method0("create_future")?;
-            let _none = future.call_method1("set_result", (answer,))?;
-            Ok(future)
+    if let Err(limit) = running.1.channel.reserve() {
+        let answer = catch_defect(py, CoreComponent::ClientHandle, || {
+            refuse(&input, limit)
+                .map(|refusal| refusal.into_py_any(py))
+                .transpose()
+        })?;
+        match answer {
+            Some(answer) => {
+                let future = running.0.call_method0("create_future")?;
+                let _none = future.call_method1("set_result", (answer,))?;
+                return Ok(future);
+            }
+            None => running.1.channel.count(),
         }
     }
+    submit_counted(
+        core,
+        subject,
+        CancelPlan::of(kind),
+        AnswerTurn::OneEach,
+        running,
+        start(input),
+    )
 }
 
 /// [`call_async`] for a call whose answer never waits for a turn of the loop:
