@@ -105,7 +105,7 @@ import type {
   CtxWaitFirstReqMembersItemChangeMember,
 } from "../_catalog/wire_context.ts";
 import type { WireCall } from "../_catalog/wire_common.ts";
-import { readThrown, thrownText } from "../thrown-facts.ts";
+import { isThrown, readThrown, thrownText } from "../thrown-facts.ts";
 import { getAddon, unwrapAsync, unwrapSync } from "./bridge.ts";
 import type { NativeCoreDurableContext, NativeDurableContextMeta, NativeWireReply } from "./bridge.ts";
 import type {
@@ -2240,18 +2240,18 @@ function carriedOrDefect(encoded: SchemaResult<Uint8Array>, subject: string, wha
 
 /** Why `thrown` refused a call. A defect whose subject is a call too gives only its cause, because the caller names the call. */
 function refusalText(thrown: unknown): string {
-  if (thrown instanceof DurationNotWholeMicroseconds) {
+  if (isThrown(thrown, DurationNotWholeMicroseconds)) {
     return `${thrown.code}: ${thrown.message}`;
   }
 
-  return thrown instanceof PerennialDefect && thrown.subject.startsWith("ctx") ? thrown.cause : readThrown(thrown).message;
+  return isThrown(thrown, PerennialDefect) && thrown.subject.startsWith("ctx") ? thrown.cause : readThrown(thrown).message;
 }
 
 /** The defect of `call` that `thrown` ended. A shared part of a call names itself or another call, and an argument of another
  * type throws an error of JavaScript: the defect names the call in each case. Pure. */
 function refusalOfCall(call: `ctx.${string}`, thrown: unknown): PerennialDefect {
   // The subject of an item of a list goes on after the call: `ctx.startSteps, item 3`.
-  return thrown instanceof PerennialDefect && (thrown.subject === call || thrown.subject.startsWith(`${call},`))
+  return isThrown(thrown, PerennialDefect) && (thrown.subject === call || thrown.subject.startsWith(`${call},`))
     ? thrown
     : new PerennialDefect(call, refusalText(thrown));
 }
@@ -2297,7 +2297,10 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
    * when the body catches it, and the defect names the call. A suspend, a record that did not read, and the end that an
    * earlier call kept are thrown on as they are. Each method of this class has its body in a `try` whose `catch` is this. */
   #endCall(call: `ctx.${string}`, thrown: unknown): never {
-    if (thrown === this.ledger.endedBy || thrown instanceof PerennialSuspendSignal || thrown instanceof UnreadableRecordSignal) {
+    const { endedBy } = this.ledger;
+
+    // `thrown` can be any value of the program, also `undefined`, which is no kept end.
+    if ((endedBy !== undefined && thrown === endedBy) || isThrown(thrown, PerennialSuspendSignal) || isThrown(thrown, UnreadableRecordSignal)) {
       throw thrown;
     }
 
@@ -3082,20 +3085,23 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         return this.#notSignaled(makeInvalidCall(encodeRefusalCode(encodedPayloadBytes.error, "PAYLOAD_REFUSED"), "SIGNAL", encodedPayloadBytes.error.message, "payload"));
       }
 
-      const payloadBytes = encodedPayloadBytes.value;
+      // Every argument is read before the request id, which is a step of the run. A refusal after it would leave the step in
+      // the journal, and the corrected code would not meet it again.
+      const target = { workflowRunId: workflowRunIdToUuid(run.id), retention: PLACE_NOT_KNOWN };
+      const expected = expectedWorkflowOf(run);
+      const matchKey = matchKeyOnWire(sigDef, options?.matchKey);
+      const dedup =
+        options?.dedupKey !== undefined ? ({ kind: "by_key", key: options.dedupKey } as const) : ({ kind: "by_request_id" } as const);
+
       const requestId = await this.newId();
 
       const call = encodeCtxSignal({
-        target: {
-          workflowRunId: workflowRunIdToUuid(run.id),
-          retention: PLACE_NOT_KNOWN,
-        },
-        expected: expectedWorkflowOf(run),
+        target,
+        expected,
         signalName: sigDef.name,
-        payload: payloadBytes,
-        matchKey: matchKeyOnWire(sigDef, options?.matchKey),
-        dedup:
-          options?.dedupKey !== undefined ? { kind: "by_key", key: options.dedupKey } : { kind: "by_request_id" },
+        payload: encodedPayloadBytes.value,
+        matchKey,
+        dedup,
         requestId,
       });
 
