@@ -424,6 +424,13 @@ marked **Breaking** below.
   one case: the driver also fails the statement that ends the transaction and gives no
   answer of the server, so a commit of yours could still succeed. Its text has the text of
   the driver.
+- **Breaking (Rust): `CallerStatementError` names its cause.** The field
+  `sqlstate: String` is now `cause: DriverFailureCause`, with the members
+  `RefusedByDatabase { sqlstate: SqlState }`, `ConnectionLost` and `DriverFailed`.
+  Before, an empty text stood for a lost connection and for a failure of the driver,
+  and a call on a lost connection could panic with an adapter of your own. An app
+  that implements `CallerConnection` gives the cause; the `tokio-postgres` and `sqlx`
+  adapters do it. `SqlState::parse` takes five digits or uppercase letters only.
 - **Breaking (Rust): `Client::with_give_up_after` returns `Result<Client,
   InvalidConfig>`.** It panicked for a bound with a part below a microsecond or above
   the maximum. It now gives the same problem as `Config::give_up_after`. Add `?` to the
