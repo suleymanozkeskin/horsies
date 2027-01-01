@@ -27,6 +27,7 @@ use uuid::Uuid;
 use crate::broker::step_value_home::HeldStepError;
 use crate::broker::terminalization::stored_error_message;
 use perennial_core_model::catalog::{CancelCause, DeadlineCause};
+use perennial_core_model::core::bounded_values::MAX_BODY_BYTES;
 use perennial_core_model::core::codec::{check_json_bytes, check_json_text, object_members};
 use perennial_core_model::core::defaults::{END_JOIN_NOT_MET_CAP, STORED_VALUE_MAXIMUM};
 use perennial_core_model::core::value_codec::{
@@ -74,6 +75,9 @@ pub enum ArgsMergeError {
     MissingOutcome { field: String, source_step_seq: i32 },
     /// Assembled step input exceeded the configured stored-value byte ceiling.
     InputTooLarge { actual: usize, limit: usize },
+    /// The plain text of a step input that a codec encodes passed the most bytes that a
+    /// body gets, before every source was read.
+    PlainInputTooLarge { at_least: usize, limit: usize },
     /// A stored value did not decode or encode with the app codec for its role.
     Codec(ValueCodecError),
     /// Malformed binary `StepErrorEnvelope`.
@@ -110,6 +114,10 @@ impl fmt::Display for ArgsMergeError {
                     "assembled step input size {actual} exceeds limit {limit}"
                 )
             }
+            Self::PlainInputTooLarge { at_least, limit } => write!(
+                f,
+                "plain step input of at least {at_least} bytes exceeds limit {limit}"
+            ),
             Self::Codec(error) => write!(f, "stored value codec: {error}"),
             Self::MalformedEnvelope { reason } => write!(f, "malformed step envelope: {reason}"),
         }
@@ -374,13 +382,18 @@ impl NodeInputBinding {
 
     /// Upstream step sequences referenced by this binding, in order.
     pub fn source_step_seqs(&self) -> Vec<i32> {
+        self.sources().to_vec()
+    }
+
+    /// The upstream steps of this binding, in order.
+    pub fn sources(&self) -> &[i32] {
         match self {
             Self::NodeValue {
                 source_step_seq, ..
             }
             | Self::NodeOutcome {
                 source_step_seq, ..
-            } => vec![*source_step_seq],
+            } => std::slice::from_ref(source_step_seq),
             Self::ValuesOf {
                 source_step_seqs, ..
             }
@@ -389,7 +402,7 @@ impl NodeInputBinding {
             }
             | Self::JoinOutcomesOf {
                 source_step_seqs, ..
-            } => source_step_seqs.clone(),
+            } => source_step_seqs,
         }
     }
 
@@ -400,6 +413,14 @@ impl NodeInputBinding {
             Self::NodeOutcome { .. } | Self::OutcomesOf { .. } | Self::JoinOutcomesOf { .. } => {
                 false
             }
+        }
+    }
+
+    /// Whether the field of this binding takes a list.
+    const fn is_list(&self) -> bool {
+        match self {
+            Self::ValuesOf { .. } | Self::OutcomesOf { .. } | Self::JoinOutcomesOf { .. } => true,
+            Self::NodeValue { .. } | Self::NodeOutcome { .. } => false,
         }
     }
 }
@@ -423,8 +444,9 @@ pub fn whole_value_source(
 }
 
 /// Upstream step state and raw stored bytes seen by downstream input assembly.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UpstreamStepOutcome {
+enum UpstreamStepOutcome {
     /// Upstream step succeeded; `stored_value` is its value as stored (the
     /// 1-byte codec header and the payload), encoded under `role`.
     Succeeded {
@@ -501,9 +523,10 @@ pub enum UpstreamOutcomeRef<'a> {
     },
 }
 
+#[cfg(test)]
 impl UpstreamStepOutcome {
     /// Borrows this outcome without copying its stored bytes or node id.
-    pub fn as_ref(&self) -> UpstreamOutcomeRef<'_> {
+    fn as_ref(&self) -> UpstreamOutcomeRef<'_> {
         match self {
             Self::Succeeded { stored_value, role } => UpstreamOutcomeRef::Succeeded {
                 stored_value: stored_value.as_slice(),
@@ -556,23 +579,6 @@ impl UpstreamStepOutcome {
     }
 }
 
-/// Lookup table of upstream step outcomes used during step input assembly.
-pub trait UpstreamOutcomeLookup {
-    fn get_outcome(&self, step_seq: i32) -> Option<UpstreamOutcomeRef<'_>>;
-}
-
-impl UpstreamOutcomeLookup for HashMap<i32, UpstreamStepOutcome> {
-    fn get_outcome(&self, step_seq: i32) -> Option<UpstreamOutcomeRef<'_>> {
-        self.get(&step_seq).map(UpstreamStepOutcome::as_ref)
-    }
-}
-
-impl UpstreamOutcomeLookup for HashMap<i32, UpstreamOutcomeRef<'_>> {
-    fn get_outcome(&self, step_seq: i32) -> Option<UpstreamOutcomeRef<'_>> {
-        self.get(&step_seq).copied()
-    }
-}
-
 /// Frames a plain UTF-8 JSON text with [`CODEC_HEADER_PLAIN`] (`0x00`).
 pub fn encode_plain_json_bytes(json_text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(1 + json_text.len());
@@ -608,52 +614,327 @@ impl StepInputEncoding<'_> {
     }
 }
 
-/// Assembles a downstream task or child workflow step's stored input bytes from
-/// its optional `static_input` and ordered `bindings`: each part is decoded
-/// under the role that wrote it, and the input is encoded once, for the `Input`
-/// role of the tree, in at most `max_stored_bytes`.
-///
-/// Errors: [`ArgsMergeError::InputTooLarge`] for an input above the bound;
-/// [`ArgsMergeError::Codec`] for a part that does not decode or an input that
-/// does not encode; the other [`ArgsMergeError`] causes for a part that is no
-/// JSON and for a binding that does not fit its sources.
-pub fn assemble_step_input(
-    static_input: Option<&[u8]>,
-    bindings: &[NodeInputBinding],
-    outcomes: &HashMap<i32, UpstreamStepOutcome>,
-    max_stored_bytes: usize,
-    encoding: StepInputEncoding<'_>,
-) -> Result<Vec<u8>, ArgsMergeError> {
-    assemble_step_input_with_plain(static_input, bindings, outcomes, max_stored_bytes, encoding)
-        .map(|(stored, _plain)| stored)
+/// The text around the plain value of a succeeded step in its typed outcome.
+const OK_OUTCOME_PREFIX: &[u8] = br#"{"kind":"ok","value":"#;
+const OK_OUTCOME_SUFFIX: &[u8] = b"}";
+
+/// The most bytes of plain input that a codec encodes for one node: what the frame that
+/// gives the input to its body holds.
+const PLAIN_INPUT_MAXIMUM: usize = MAX_BODY_BYTES as usize;
+
+/// The stored input of a node, and its plain text when one source gives the whole of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredStepInput {
+    pub stored: Vec<u8>,
+    /// The plain JSON text of a whole-value input, so the read of a run limit key does not
+    /// decode the stored input again. `None` for every other input.
+    pub whole_value: Option<Vec<u8>>,
 }
 
-/// Like [`assemble_step_input`], and on the whole-value path also returns the
-/// already-decoded plain JSON bytes so callers (for example, whole-value run
-/// limit key extraction) do not decode the stored input a second time.
-pub fn assemble_step_input_with_plain<O: UpstreamOutcomeLookup>(
+/// The stored input of a node with no binding: its static input, or `{}`.
+///
+/// Errors: as [`encode_static_input`].
+pub fn step_input_without_bindings(
     static_input: Option<&[u8]>,
-    bindings: &[NodeInputBinding],
-    outcomes: &O,
     max_stored_bytes: usize,
     encoding: StepInputEncoding<'_>,
-) -> Result<(Vec<u8>, Option<Vec<u8>>), ArgsMergeError> {
+) -> Result<StoredStepInput, ArgsMergeError> {
     let limit = max_stored_bytes.min(STORED_VALUE_MAXIMUM);
-    if bindings.is_empty() {
-        let stored = match static_input {
-            Some(static_input) => encode_static_input(static_input, limit, encoding)?,
-            None => encode_input(EMPTY_INPUT, limit, encoding)?,
+    let stored = match static_input {
+        Some(static_input) => encode_static_input(static_input, limit, encoding)?,
+        None => encode_input(EMPTY_INPUT, limit, encoding)?,
+    };
+    Ok(StoredStepInput {
+        stored,
+        whole_value: None,
+    })
+}
+
+/// Writes the input of a node from its static input and its bindings, one source at a
+/// time in the order of the bindings, so the caller holds only the source that it writes.
+///
+/// The input is encoded once, for the `Input` role of the tree. The text in memory is
+/// bounded:
+/// - Without a codec the stored input is the plain text and one byte. From the source that
+///   takes it above the stored value limit, the writer counts and keeps no text
+///   ([`Self::counts_only`]). [`Self::finish`] then gives the exact size.
+/// - With a codec the stored size is known only after the encoding. The writer refuses a
+///   plain text above [`PLAIN_INPUT_MAXIMUM`] at the source that passes it.
+pub struct StepInputWriter<'a> {
+    bindings: &'a [NodeInputBinding],
+    encoding: StepInputEncoding<'a>,
+    stored_limit: usize,
+    /// The most plain bytes that a codec encodes: [`PLAIN_INPUT_MAXIMUM`].
+    plain_maximum: usize,
+    text: InputText,
+    /// The binding of the next source, and the place of the source in it.
+    next: (usize, usize),
+}
+
+enum InputText {
+    /// One source gives the whole input.
+    WholeValue(Option<Vec<u8>>),
+    Fields(ObjectText),
+}
+
+impl<'a> StepInputWriter<'a> {
+    /// The writer of the input of a node with `bindings`, stored in at most
+    /// `max_stored_bytes`. `known_plain_bytes` is the least size of the values that the
+    /// sources give: without a codec, a size above the limit makes the writer count from
+    /// the start.
+    ///
+    /// Errors: [`ArgsMergeError::InvalidPlainJson`] for a whole-value binding beside
+    /// another part and for a static input that is no JSON object;
+    /// [`ArgsMergeError::DuplicateField`] for a field that two parts give;
+    /// [`ArgsMergeError::Codec`] for a static input that does not decode.
+    pub fn new(
+        static_input: Option<&[u8]>,
+        bindings: &'a [NodeInputBinding],
+        max_stored_bytes: usize,
+        encoding: StepInputEncoding<'a>,
+        known_plain_bytes: usize,
+    ) -> Result<Self, ArgsMergeError> {
+        // A binding with an empty field is the whole input of the node.
+        let text = if bindings.iter().any(|binding| binding.field().is_empty()) {
+            require_one_whole_value(static_input, bindings)?;
+            InputText::WholeValue(None)
+        } else {
+            InputText::Fields(object_of_static_input(static_input, encoding)?)
         };
-        return Ok((stored, None));
+        let mut writer = Self {
+            bindings,
+            encoding,
+            stored_limit: max_stored_bytes.min(STORED_VALUE_MAXIMUM),
+            plain_maximum: PLAIN_INPUT_MAXIMUM,
+            text,
+            next: (0, 0),
+        };
+        writer.count_above_the_limit(known_plain_bytes);
+        writer.open_next_binding()?;
+        Ok(writer)
     }
-    // A binding with an empty field is the whole input of the node.
-    if bindings.iter().any(|binding| binding.field().is_empty()) {
-        let plain = whole_value_text(static_input, bindings, outcomes, encoding)?;
-        let stored = encode_input(&plain, limit, encoding)?;
-        return Ok((stored, Some(plain)));
+
+    /// The source that [`Self::write`] takes next; `None` when the input has every source.
+    pub fn next_source(&self) -> Option<i32> {
+        let (binding, place) = self.next;
+        self.bindings.get(binding)?.sources().get(place).copied()
     }
-    let plain = named_fields_text(static_input, bindings, outcomes, encoding)?;
-    Ok((encode_input(&plain, limit, encoding)?, None))
+
+    /// The sources that are not written yet, in the order of their use. A step that two
+    /// bindings name comes twice.
+    pub fn sources_left(&self) -> impl Iterator<Item = i32> + '_ {
+        let (binding, place) = self.next;
+        self.bindings
+            .iter()
+            .skip(binding)
+            .flat_map(|binding| binding.sources())
+            .skip(place)
+            .copied()
+    }
+
+    /// Whether the input is above its limit already, so the writer needs only the size of
+    /// each plain value that is left ([`Self::pass_over`]).
+    pub fn counts_only(&self) -> bool {
+        match &self.text {
+            InputText::WholeValue(_) => false,
+            InputText::Fields(object) => object.keeps == Keeps::OnlyTheSize,
+        }
+    }
+
+    /// Writes the next source, whose outcome is `outcome`; `None` for a step with none.
+    ///
+    /// Errors: [`ArgsMergeError::MissingOutcome`];
+    /// [`ArgsMergeError::ValueBindingNotSucceeded`] for a value of a step that did not
+    /// succeed; [`ArgsMergeError::Codec`] for a value that does not decode;
+    /// [`ArgsMergeError::InvalidPlainJson`] for one that is no JSON text;
+    /// [`ArgsMergeError::PlainInputTooLarge`]; [`ArgsMergeError::DuplicateField`] for the
+    /// field of the next binding.
+    ///
+    /// Panics: the input has every source.
+    pub fn write(&mut self, outcome: Option<UpstreamOutcomeRef<'_>>) -> Result<(), ArgsMergeError> {
+        let (binding, source) = self.binding_of_next_source();
+        let field = binding.field();
+        let outcome = outcome.ok_or_else(|| ArgsMergeError::MissingOutcome {
+            field: field.to_owned(),
+            source_step_seq: source,
+        })?;
+        let encoding = self.encoding;
+        match &mut self.text {
+            InputText::WholeValue(plain) => {
+                *plain = Some(whole_value_text(outcome, field, source, encoding)?);
+            }
+            InputText::Fields(object) if binding.requires_succeeded() => {
+                let (stored, role) = succeeded_value(outcome, field, source)?;
+                object
+                    .text
+                    .extend_from_slice(&plain_part(stored, role, encoding)?);
+            }
+            InputText::Fields(object) => {
+                write_plain_outcome_json(&mut object.text, outcome, encoding)?;
+            }
+        }
+        self.close_source()
+    }
+
+    /// Counts the next source, a succeeded step whose plain value has `plain_bytes`.
+    ///
+    /// Errors: [`ArgsMergeError::DuplicateField`] for the field of the next binding.
+    ///
+    /// Panics: the writer keeps its text ([`Self::counts_only`]), or the input has every
+    /// source.
+    pub fn pass_over(&mut self, plain_bytes: usize) -> Result<(), ArgsMergeError> {
+        assert!(self.counts_only(), "a source of a kept input is written");
+        let (binding, _source) = self.binding_of_next_source();
+        let around = match binding.requires_succeeded() {
+            true => 0,
+            false => OK_OUTCOME_PREFIX.len() + OK_OUTCOME_SUFFIX.len(),
+        };
+        match &mut self.text {
+            InputText::WholeValue(_) => {}
+            InputText::Fields(object) => object.counted += plain_bytes + around,
+        }
+        self.close_source()
+    }
+
+    /// The stored input.
+    ///
+    /// Errors: [`ArgsMergeError::InputTooLarge`] above the stored value limit;
+    /// [`ArgsMergeError::Codec`] when the codec does not encode it.
+    ///
+    /// Panics: a source is not written.
+    pub fn finish(self) -> Result<StoredStepInput, ArgsMergeError> {
+        assert!(self.next_source().is_none(), "every source is written");
+        let (limit, encoding) = (self.stored_limit, self.encoding);
+        match self.text {
+            InputText::WholeValue(plain) => {
+                let plain = plain.unwrap_or_else(|| panic!("a whole value has one source"));
+                let stored = encode_input(&plain, limit, encoding)?;
+                Ok(StoredStepInput {
+                    stored,
+                    whole_value: Some(plain),
+                })
+            }
+            InputText::Fields(mut object) => {
+                object.text.push(b'}');
+                match object.keeps {
+                    Keeps::TheText => Ok(StoredStepInput {
+                        stored: encode_input(&object.text, limit, encoding)?,
+                        whole_value: None,
+                    }),
+                    Keeps::OnlyTheSize => Err(ArgsMergeError::InputTooLarge {
+                        actual: stored_bytes_of_plain(object.size()),
+                        limit,
+                    }),
+                }
+            }
+        }
+    }
+
+    fn binding_of_next_source(&self) -> (&'a NodeInputBinding, i32) {
+        let (binding, _place) = self.next;
+        match (self.bindings.get(binding), self.next_source()) {
+            (Some(binding), Some(source)) => (binding, source),
+            (Some(_) | None, Some(_) | None) => panic!("the input has every source"),
+        }
+    }
+
+    /// Ends the source that was written, and opens the place of the next one.
+    fn close_source(&mut self) -> Result<(), ArgsMergeError> {
+        let (binding, _source) = self.binding_of_next_source();
+        self.next.1 += 1;
+        if self.next.1 < binding.sources().len() {
+            self.push(b',');
+        } else {
+            if binding.is_list() {
+                self.push(b']');
+            }
+            self.next = (self.next.0 + 1, 0);
+            self.open_next_binding()?;
+        }
+        match (self.encoding.codec, self.size()) {
+            (Some(_), size) if size > self.plain_maximum => {
+                Err(ArgsMergeError::PlainInputTooLarge {
+                    at_least: size,
+                    limit: self.plain_maximum,
+                })
+            }
+            (Some(_) | None, size) => {
+                self.count_above_the_limit(size);
+                Ok(())
+            }
+        }
+    }
+
+    /// Opens the field of the next binding with a source. The list of a binding with no
+    /// source is written at once.
+    fn open_next_binding(&mut self) -> Result<(), ArgsMergeError> {
+        let InputText::Fields(object) = &mut self.text else {
+            return Ok(());
+        };
+        while let Some(binding) = self.bindings.get(self.next.0) {
+            let text = object.member(binding.field())?;
+            if binding.is_list() {
+                text.push(b'[');
+            }
+            if !binding.sources().is_empty() {
+                break;
+            }
+            text.push(b']');
+            self.next.0 += 1;
+        }
+        Ok(())
+    }
+
+    fn push(&mut self, byte: u8) {
+        match &mut self.text {
+            InputText::WholeValue(_) => {}
+            InputText::Fields(object) => object.text.push(byte),
+        }
+    }
+
+    fn size(&self) -> usize {
+        match &self.text {
+            InputText::WholeValue(plain) => plain.as_ref().map_or(0, Vec::len),
+            InputText::Fields(object) => object.size(),
+        }
+    }
+
+    /// Without a codec, keeps no text from here when `plain_bytes` do not fit.
+    fn count_above_the_limit(&mut self, plain_bytes: usize) {
+        let fits = stored_bytes_of_plain(plain_bytes) <= self.stored_limit;
+        match &mut self.text {
+            InputText::Fields(object)
+                if self.encoding.codec.is_none()
+                    && (object.keeps == Keeps::OnlyTheSize || !fits) =>
+            {
+                object.keep_only_the_size();
+            }
+            InputText::Fields(_) | InputText::WholeValue(_) => {}
+        }
+    }
+}
+
+/// The stored size of a plain text of `plain_bytes` without a codec: its header and itself.
+const fn stored_bytes_of_plain(plain_bytes: usize) -> usize {
+    plain_bytes.saturating_add(1)
+}
+
+/// The text of the members of the static input of a node with bindings.
+///
+/// Errors: the errors of [`write_static_members`]; [`ArgsMergeError::Codec`] for a static
+/// input that does not decode.
+fn object_of_static_input(
+    static_input: Option<&[u8]>,
+    encoding: StepInputEncoding<'_>,
+) -> Result<ObjectText, ArgsMergeError> {
+    let mut object = ObjectText::new();
+    if let Some(stored) = static_input {
+        let context = encoding.context(CodecRole::Input);
+        let plain = decode_stored_bytes_borrowed(encoding.codec, stored, &context)
+            .map_err(ArgsMergeError::Codec)?;
+        write_static_members(&mut object, &plain)?;
+    }
+    Ok(object)
 }
 
 /// The static input `static_input` of a node in its stored form, in at most
@@ -709,69 +990,55 @@ fn encode_input(
     })
 }
 
-/// The plain text of the whole input of a node: the value of the one step that
-/// its one `node.value()` binding with the empty field names.
+/// Refuses a whole-value binding that is not the one part of the input of its node.
 ///
-/// Errors: [`ArgsMergeError::InvalidPlainJson`] for a node with another part
-/// beside the binding, and for a value that is not one strict JSON text;
-/// [`ArgsMergeError::Codec`] for a value that does not decode; the errors of
-/// [`succeeded_source`].
-fn whole_value_text<O: UpstreamOutcomeLookup>(
+/// Errors: [`ArgsMergeError::InvalidPlainJson`]. Pure.
+fn require_one_whole_value(
     static_input: Option<&[u8]>,
     bindings: &[NodeInputBinding],
-    outcomes: &O,
+) -> Result<(), ArgsMergeError> {
+    let reason = match (static_input, bindings) {
+        (None, [NodeInputBinding::NodeValue { .. }]) => return Ok(()),
+        (None, [_]) => "a whole input binding must be a node value",
+        (Some(_) | None, _) => "a whole input binding must be the only input of the node",
+    };
+    Err(ArgsMergeError::InvalidPlainJson {
+        reason: reason.to_owned(),
+    })
+}
+
+/// The plain text of an input that is the value of the step `source_step_seq`.
+///
+/// Errors: [`ArgsMergeError::InvalidPlainJson`] for a value that is not one strict JSON
+/// text; [`ArgsMergeError::Codec`] for a value that does not decode; the errors of
+/// [`succeeded_value`].
+fn whole_value_text(
+    outcome: UpstreamOutcomeRef<'_>,
+    field: &str,
+    source_step_seq: i32,
     encoding: StepInputEncoding<'_>,
 ) -> Result<Vec<u8>, ArgsMergeError> {
-    let (None, [binding]) = (static_input, bindings) else {
-        return Err(ArgsMergeError::InvalidPlainJson {
-            reason: "a whole input binding must be the only input of the node".to_owned(),
-        });
-    };
-    let NodeInputBinding::NodeValue {
-        field,
-        source_step_seq,
-    } = binding
-    else {
-        return Err(ArgsMergeError::InvalidPlainJson {
-            reason: "a whole input binding must be a node value".to_owned(),
-        });
-    };
-    let (stored, role) = succeeded_source(outcomes, field, *source_step_seq)?;
+    let (stored, role) = succeeded_value(outcome, field, source_step_seq)?;
     let plain = decode_stored_bytes(encoding.codec, stored, &encoding.context(role))
         .map_err(ArgsMergeError::Codec)?;
     require_strict_json(&plain)?;
     Ok(plain)
 }
 
-/// The plain text of an input of named fields: the members of the static input
-/// in their stored order, then one field for each binding in binding order. The
-/// order is part of the bytes that the body reads.
-///
-/// Errors: [`ArgsMergeError::DuplicateField`] for a field that two parts give;
-/// the errors of [`write_static_members`] and [`write_binding`];
-/// [`ArgsMergeError::Codec`] for a static input that does not decode.
-fn named_fields_text<O: UpstreamOutcomeLookup>(
-    static_input: Option<&[u8]>,
-    bindings: &[NodeInputBinding],
-    outcomes: &O,
-    encoding: StepInputEncoding<'_>,
-) -> Result<Vec<u8>, ArgsMergeError> {
-    let mut object = ObjectText::new();
-    if let Some(stored) = static_input {
-        let context = encoding.context(CodecRole::Input);
-        let plain = decode_stored_bytes_borrowed(encoding.codec, stored, &context)
-            .map_err(ArgsMergeError::Codec)?;
-        write_static_members(&mut object, &plain)?;
-    }
-    for binding in bindings {
-        write_binding(object.member(binding.field())?, binding, outcomes, encoding)?;
-    }
-    Ok(object.finish())
+/// Whether an [`ObjectText`] keeps its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keeps {
+    TheText,
+    /// The text is dropped after each source; its size is counted.
+    OnlyTheSize,
 }
 
 /// The text of a JSON object that grows by its members: each name once.
 struct ObjectText {
     text: Vec<u8>,
+    /// The bytes that were counted and are not in `text`.
+    counted: usize,
+    keeps: Keeps,
     names: HashSet<String>,
 }
 
@@ -779,6 +1046,8 @@ impl ObjectText {
     fn new() -> Self {
         Self {
             text: vec![b'{'],
+            counted: 0,
+            keeps: Keeps::TheText,
             names: HashSet::new(),
         }
     }
@@ -803,9 +1072,15 @@ impl ObjectText {
         Ok(&mut self.text)
     }
 
-    fn finish(mut self) -> Vec<u8> {
-        self.text.push(b'}');
-        self.text
+    fn size(&self) -> usize {
+        self.counted.saturating_add(self.text.len())
+    }
+
+    /// Counts the text and frees its memory.
+    fn keep_only_the_size(&mut self) {
+        self.keeps = Keeps::OnlyTheSize;
+        self.counted = self.size();
+        self.text = Vec::new();
     }
 }
 
@@ -843,34 +1118,17 @@ fn require_strict_json(plain: &[u8]) -> Result<(), ArgsMergeError> {
     })
 }
 
-/// The outcome of the source step `source_step_seq` that the binding of
-/// `field` names.
-///
-/// Errors: [`ArgsMergeError::MissingOutcome`] for a step with no outcome. Pure.
-fn source_outcome<'outcomes, O: UpstreamOutcomeLookup>(
-    outcomes: &'outcomes O,
-    field: &str,
-    source_step_seq: i32,
-) -> Result<UpstreamOutcomeRef<'outcomes>, ArgsMergeError> {
-    outcomes
-        .get_outcome(source_step_seq)
-        .ok_or_else(|| ArgsMergeError::MissingOutcome {
-            field: field.to_owned(),
-            source_step_seq,
-        })
-}
-
 /// The stored value, with its codec role, of the source step `source_step_seq`
 /// that the value binding of `field` names.
 ///
 /// Errors: [`ArgsMergeError::ValueBindingNotSucceeded`] for a step that did not
-/// succeed; the errors of [`source_outcome`]. Pure.
-fn succeeded_source<'outcomes, O: UpstreamOutcomeLookup>(
-    outcomes: &'outcomes O,
+/// succeed. Pure.
+fn succeeded_value<'outcome>(
+    outcome: UpstreamOutcomeRef<'outcome>,
     field: &str,
     source_step_seq: i32,
-) -> Result<(&'outcomes [u8], CodecRole), ArgsMergeError> {
-    match source_outcome(outcomes, field, source_step_seq)? {
+) -> Result<(&'outcome [u8], CodecRole), ArgsMergeError> {
+    match outcome {
         UpstreamOutcomeRef::Succeeded { stored_value, role } => Ok((stored_value, role)),
         UpstreamOutcomeRef::Failed { .. }
         | UpstreamOutcomeRef::Skipped { .. }
@@ -934,86 +1192,6 @@ fn write_static_members(object: &mut ObjectText, plain: &[u8]) -> Result<(), Arg
     Ok(())
 }
 
-/// Writes the value that `binding` gives to its field: the value or the outcome
-/// of its one source, or a list of them in the order of the binding.
-///
-/// Errors: the errors of [`write_source_value`] and [`write_source_outcome`].
-fn write_binding<O: UpstreamOutcomeLookup>(
-    out: &mut Vec<u8>,
-    binding: &NodeInputBinding,
-    outcomes: &O,
-    encoding: StepInputEncoding<'_>,
-) -> Result<(), ArgsMergeError> {
-    let field = binding.field();
-    match binding {
-        NodeInputBinding::NodeValue {
-            source_step_seq, ..
-        } => write_source_value(out, field, *source_step_seq, outcomes, encoding),
-        NodeInputBinding::NodeOutcome {
-            source_step_seq, ..
-        } => write_source_outcome(out, field, *source_step_seq, outcomes, encoding),
-        NodeInputBinding::ValuesOf {
-            source_step_seqs, ..
-        } => {
-            out.push(b'[');
-            for (idx, source_step_seq) in source_step_seqs.iter().enumerate() {
-                if idx > 0 {
-                    out.push(b',');
-                }
-                write_source_value(out, field, *source_step_seq, outcomes, encoding)?;
-            }
-            out.push(b']');
-            Ok(())
-        }
-        NodeInputBinding::OutcomesOf {
-            source_step_seqs, ..
-        }
-        | NodeInputBinding::JoinOutcomesOf {
-            source_step_seqs, ..
-        } => {
-            out.push(b'[');
-            for (idx, source_step_seq) in source_step_seqs.iter().enumerate() {
-                if idx > 0 {
-                    out.push(b',');
-                }
-                write_source_outcome(out, field, *source_step_seq, outcomes, encoding)?;
-            }
-            out.push(b']');
-            Ok(())
-        }
-    }
-}
-
-/// Writes the plain JSON text of the value of the succeeded step
-/// `source_step_seq`.
-///
-/// Errors: the errors of [`succeeded_source`] and [`plain_part`].
-fn write_source_value<O: UpstreamOutcomeLookup>(
-    out: &mut Vec<u8>,
-    field: &str,
-    source_step_seq: i32,
-    outcomes: &O,
-    encoding: StepInputEncoding<'_>,
-) -> Result<(), ArgsMergeError> {
-    let (stored, role) = succeeded_source(outcomes, field, source_step_seq)?;
-    out.extend_from_slice(&plain_part(stored, role, encoding)?);
-    Ok(())
-}
-
-/// Writes the typed outcome of the step `source_step_seq` as plain JSON.
-///
-/// Errors: the errors of [`source_outcome`] and [`write_plain_outcome_json`].
-fn write_source_outcome<O: UpstreamOutcomeLookup>(
-    out: &mut Vec<u8>,
-    field: &str,
-    source_step_seq: i32,
-    outcomes: &O,
-    encoding: StepInputEncoding<'_>,
-) -> Result<(), ArgsMergeError> {
-    let outcome = source_outcome(outcomes, field, source_step_seq)?;
-    write_plain_outcome_json(out, outcome, encoding)
-}
-
 /// Writes `outcome` as a plain JSON object with its `kind` and its facts; the
 /// value of a succeeded step and the data of an error are decoded under their
 /// roles.
@@ -1026,9 +1204,9 @@ fn write_plain_outcome_json(
 ) -> Result<(), ArgsMergeError> {
     match outcome {
         UpstreamOutcomeRef::Succeeded { stored_value, role } => {
-            out.extend_from_slice(br#"{"kind":"ok","value":"#);
+            out.extend_from_slice(OK_OUTCOME_PREFIX);
             out.extend_from_slice(&plain_part(stored_value, role, encoding)?);
-            out.push(b'}');
+            out.extend_from_slice(OK_OUTCOME_SUFFIX);
         }
         UpstreamOutcomeRef::Failed {
             error,
@@ -1226,6 +1404,81 @@ mod tests {
             codec: None,
             tree_root: CodecRoot::workflow_run(Uuid::nil()),
         }
+    }
+
+    /// The stored input of a node whose sources have `outcomes`, and its whole value.
+    fn assemble_step_input_with_plain(
+        static_input: Option<&[u8]>,
+        bindings: &[NodeInputBinding],
+        outcomes: &HashMap<i32, UpstreamStepOutcome>,
+        max_stored_bytes: usize,
+        encoding: StepInputEncoding<'_>,
+    ) -> Result<(Vec<u8>, Option<Vec<u8>>), ArgsMergeError> {
+        let input = if bindings.is_empty() {
+            step_input_without_bindings(static_input, max_stored_bytes, encoding)?
+        } else {
+            let mut writer =
+                StepInputWriter::new(static_input, bindings, max_stored_bytes, encoding, 0)?;
+            while let Some(source) = writer.next_source() {
+                writer.write(outcomes.get(&source).map(UpstreamStepOutcome::as_ref))?;
+            }
+            writer.finish()?
+        };
+        Ok((input.stored, input.whole_value))
+    }
+
+    fn assemble_step_input(
+        static_input: Option<&[u8]>,
+        bindings: &[NodeInputBinding],
+        outcomes: &HashMap<i32, UpstreamStepOutcome>,
+        max_stored_bytes: usize,
+        encoding: StepInputEncoding<'_>,
+    ) -> Result<Vec<u8>, ArgsMergeError> {
+        assemble_step_input_with_plain(static_input, bindings, outcomes, max_stored_bytes, encoding)
+            .map(|(stored, _plain)| stored)
+    }
+
+    /// Two values and a typed outcome of 11 plain bytes each, in an input that is one byte
+    /// above its limit.
+    #[test]
+    fn an_input_above_its_limit_is_counted_to_its_exact_size_without_its_values() {
+        let value = output(b"\x00\"123456789\"".to_vec());
+        let outcomes = HashMap::from([(1, value.clone()), (2, value.clone()), (3, value)]);
+        let bindings = [
+            NodeInputBinding::ValuesOf {
+                field: "all".to_owned(),
+                source_step_seqs: vec![1, 2],
+            },
+            NodeInputBinding::NodeOutcome {
+                field: "last".to_owned(),
+                source_step_seq: 3,
+            },
+        ];
+        let fits = assemble_step_input(None, &bindings, &outcomes, 1_024, no_codec_encoding())
+            .expect("the input fits");
+        let limit = fits.len() - 1;
+        let too_large = ArgsMergeError::InputTooLarge {
+            actual: fits.len(),
+            limit,
+        };
+        let written = assemble_step_input(None, &bindings, &outcomes, limit, no_codec_encoding());
+        assert_eq!(written, Err(too_large.clone()));
+
+        let known_plain_bytes = limit;
+        let mut writer = StepInputWriter::new(
+            None,
+            &bindings,
+            limit,
+            no_codec_encoding(),
+            known_plain_bytes,
+        )
+        .expect("the writer");
+        assert_eq!(writer.sources_left().collect::<Vec<_>>(), [1, 2, 3]);
+        while writer.next_source().is_some() {
+            assert!(writer.counts_only());
+            writer.pass_over(11).expect("the size of one value");
+        }
+        assert_eq!(writer.finish(), Err(too_large));
     }
 
     /// The outcome of a step that returned the stored value `stored_value`.
@@ -1827,6 +2080,49 @@ mod tests {
             matches!(&refused, ArgsMergeError::InvalidPlainJson { reason } if reason.contains("repeats the key")),
             "unexpected error: {refused:?}"
         );
+    }
+
+    /// A codec whose stored form says nothing about the size of the plain text.
+    struct OneByteCodec;
+
+    impl ValueCodec for OneByteCodec {
+        fn encode(&self, _data: &[u8], _context: &CodecContext) -> Vec<u8> {
+            vec![1]
+        }
+
+        fn decode(&self, _data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+            Some(b"\"123456789\"".to_vec())
+        }
+    }
+
+    /// Each source has 11 plain bytes and 2 stored ones. The second one passes the plain
+    /// maximum, and the third one is never asked for.
+    #[test]
+    fn a_codec_input_above_the_plain_maximum_is_refused_at_the_source_that_passes_it() {
+        let bindings = [NodeInputBinding::ValuesOf {
+            field: "all".to_owned(),
+            source_step_seqs: vec![1, 2, 3],
+        }];
+        let encoding = StepInputEncoding {
+            codec: Some(&OneByteCodec),
+            tree_root: CodecRoot::workflow_run(Uuid::nil()),
+        };
+        let mut writer =
+            StepInputWriter::new(None, &bindings, 1_024, encoding, 0).expect("the writer");
+        writer.plain_maximum = 25;
+        let value = UpstreamOutcomeRef::Succeeded {
+            stored_value: &[CODEC_HEADER_CUSTOM, 1],
+            role: CodecRole::Output,
+        };
+        writer.write(Some(value)).expect("the first value fits");
+        assert!(!writer.counts_only(), "the stored size is not known");
+        // `{"all":[` has 8 bytes; each value has 11 and its comma.
+        let refused = ArgsMergeError::PlainInputTooLarge {
+            at_least: 32,
+            limit: 25,
+        };
+        assert_eq!(writer.write(Some(value)), Err(refused));
+        assert_eq!(writer.next_source(), Some(3));
     }
 
     /// A codec that gives back other bytes than it took, as a codec with

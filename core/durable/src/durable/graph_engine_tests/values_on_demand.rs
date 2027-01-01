@@ -10,7 +10,9 @@ use crate::durable_test_support::limit_key_locks::{
 use crate::durable_test_support::run_end::send_test_signal;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::test_support::{CapturedEvent, LogCapture};
-use perennial_core_store::workflow_engine::args_merge::NodeInputBinding;
+use perennial_core_store::workflow_engine::args_merge::{
+    decode_step_error_envelope, NodeInputBinding,
+};
 use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTaskNodeSpec, GraphTimerTarget,
@@ -178,23 +180,23 @@ async fn a_node_that_waits_for_another_step_costs_no_read_of_the_value_with_its_
     h.teardown().await;
 }
 
+/// The step `step`, which waits for one [`GO`] signal.
+fn a_signal_wait(step: i32) -> GraphNodeSpec {
+    let spec = GraphSignalWaitNodeSpec {
+        signal_name: GO.to_owned(),
+        match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
+        match_key: perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
+        until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
+        publish_as: None,
+    };
+    GraphNodeSpec::signal_wait(step, format!("wait{step}"), spec, vec![])
+}
+
 /// [`SIGNAL_WAITS`] signal waits, and a task after them that takes their payloads.
 fn a_consumer_of_the_payloads_of_signals() -> GraphBlueprint {
     let consumer_step = i32::try_from(SIGNAL_WAITS).expect("a step number") + 1;
     let waits = 1..consumer_step;
-    let mut nodes: Vec<GraphNodeSpec> = waits
-        .clone()
-        .map(|step| {
-            let spec = GraphSignalWaitNodeSpec {
-                signal_name: GO.to_owned(),
-                match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
-                match_key: perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
-                until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
-                publish_as: None,
-            };
-            GraphNodeSpec::signal_wait(step, format!("wait{step}"), spec, vec![])
-        })
-        .collect();
+    let mut nodes: Vec<GraphNodeSpec> = waits.clone().map(a_signal_wait).collect();
     let mut consumer = GraphTaskNodeSpec::new(CONSUMER);
     consumer.input_bindings.push(NodeInputBinding::ValuesOf {
         field: "payloads".to_owned(),
@@ -239,5 +241,162 @@ async fn a_node_reads_the_payloads_of_all_its_signal_waits_in_one_statement() {
     assert_eq!(reads, 1, "one read for {SIGNAL_WAITS} signal waits");
     let consumer = h.claim_and_begin_one_task().await.expect("the consumer");
     assert_eq!(consumer.ctx.plain_json(), json!({ "payloads": payloads }));
+    h.teardown().await;
+}
+
+/// The steps before the consumer of the tests below.
+const LARGE_SOURCES: usize = 4;
+
+/// The characters of the value of each of them. Two values fit in one statement of 8 MiB,
+/// and three do not.
+const LARGE_CHARACTERS: usize = 3 << 20;
+
+/// The plain bytes of the input `{"values":[..]}` of the consumer: each value has two
+/// quotes, and three commas separate the four values.
+const LARGE_INPUT_BYTES: usize =
+    LARGE_SOURCES * (LARGE_CHARACTERS + 2) + 3 + r#"{"values":[]}"#.len();
+
+/// [`LARGE_SOURCES`] steps, and a consumer that takes the values of all of them.
+fn a_consumer_of_large_values(source: impl Fn(i32) -> GraphNodeSpec) -> GraphBlueprint {
+    let consumer_step = i32::try_from(LARGE_SOURCES).expect("a step number") + 1;
+    let mut nodes: Vec<GraphNodeSpec> = (1..consumer_step).map(source).collect();
+    let mut consumer = GraphTaskNodeSpec::new(CONSUMER);
+    consumer.input_bindings.push(NodeInputBinding::ValuesOf {
+        field: "values".to_owned(),
+        source_step_seqs: (1..consumer_step).collect(),
+    });
+    let after_every_source = (1..consumer_step).map(GraphEdge::succeeded).collect();
+    nodes.push(GraphNodeSpec::task(
+        consumer_step,
+        "consumer",
+        consumer,
+        after_every_source,
+    ));
+    GraphBlueprint {
+        nodes,
+        end: GraphEndRule::all_of(None, vec![GraphEdge::ended(consumer_step)]),
+    }
+}
+
+async fn set_the_stored_value_limit(h: &GraphTestHarness, mebibytes: i64) {
+    let bytes = mebibytes << 20;
+    let set =
+        format!("UPDATE perennial.perennial_cluster_settings SET stored_value_limit = {bytes}");
+    h.db.client().batch_execute(&set).await.expect("the limit");
+}
+
+fn count_of(statements: &[CapturedEvent], name: &str) -> usize {
+    let sent = statements
+        .iter()
+        .filter(|event| event.field("statement") == Some(name));
+    sent.count()
+}
+
+/// The statements of the wake-up that starts the consumer after its large sources ended.
+/// Each source ends with the values of [`LARGE_CHARACTERS`] characters.
+async fn statements_of_the_start_after_large_values(
+    h: &mut GraphTestHarness,
+    limit_mebibytes: i64,
+) -> (uuid::Uuid, Vec<CapturedEvent>) {
+    set_the_stored_value_limit(h, limit_mebibytes).await;
+    h.register_builder(GRAPH, 1, |_| {
+        Ok(a_consumer_of_large_values(|step| {
+            let task = GraphTaskNodeSpec::new("t.a");
+            GraphNodeSpec::task(step, format!("source{step}"), task, vec![])
+        }))
+    });
+    let run = h.start_graph(GRAPH, 1, b"{}").await;
+    let _built = h.pump_one_wake_up(None).await.expect("the build");
+    let value = json!("x".repeat(LARGE_CHARACTERS));
+    let mut ended = 0;
+    while let Some(source) = h.claim_and_begin_one_task().await {
+        h.finish_running_attempt(&source, TaskHandlerOutcome::ok_json(&value), None)
+            .await;
+        ended += 1;
+    }
+    assert_eq!(ended, LARGE_SOURCES);
+    (run, statements_of_the_next_wake_up(h, GRAPH).await)
+}
+
+/// Two values come with the sizes, and the other two in one statement more.
+#[tokio::test]
+async fn the_large_values_of_one_node_come_in_parts() {
+    let mut h = GraphTestHarness::default_harness().await;
+    let (_run, statements) = statements_of_the_start_after_large_values(&mut h, 32).await;
+    assert_eq!(count_of(&statements, "graph_steps_load_step_values"), 2);
+    let consumer = h.claim_and_begin_one_task().await.expect("the consumer");
+    let value = json!("x".repeat(LARGE_CHARACTERS));
+    let input = consumer.ctx.plain_json();
+    assert!(
+        input == json!({ "values": vec![value; LARGE_SOURCES] }),
+        "another input"
+    );
+    h.teardown().await;
+}
+
+/// The sizes of the values say that the input is above the limit, so no statement reads
+/// the values that did not come with the sizes. The error names the exact size.
+#[tokio::test]
+async fn an_input_above_the_limit_is_refused_without_a_read_of_its_values() {
+    let mut h = GraphTestHarness::default_harness().await;
+    let (run, statements) = statements_of_the_start_after_large_values(&mut h, 8).await;
+    assert_eq!(count_of(&statements, "graph_steps_load_step_values"), 1);
+    assert!(
+        h.claim_and_begin_one_task().await.is_none(),
+        "no consumer starts"
+    );
+    let row =
+        h.db.client()
+            .query_one(
+                "SELECT s.state, s.envelope \
+             FROM perennial.perennial_workflow_run_steps s \
+             WHERE s.workflow_run_id = $1 AND s.step_seq = $2",
+                &[
+                    &run,
+                    &i32::try_from(LARGE_SOURCES + 1).expect("a step number"),
+                ],
+            )
+            .await
+            .expect("the step of the consumer");
+    let (state, packed): (i16, Vec<u8>) = (row.get(0), row.get(1));
+    let error = decode_step_error_envelope(&packed).expect("the error of the step");
+    assert_eq!(state, 5, "the consumer failed");
+    let message = format!(
+        "the step input of {} bytes is above the limit of {} bytes",
+        LARGE_INPUT_BYTES + 1,
+        8 << 20
+    );
+    assert_eq!(
+        (error.code.as_str(), error.message),
+        ("STEP_INPUT_REFUSED", Some(message))
+    );
+    h.teardown().await;
+}
+
+/// The payloads of signals come in parts too.
+#[tokio::test]
+async fn the_large_payloads_of_the_signals_of_one_node_come_in_parts() {
+    let graph = WorkflowSpecConfig::graph(SIGNALLED_GRAPH).with_signal(GO, 64);
+    let mut h = GraphTestHarness::new(HarnessConfig::default().with_workflow(graph)).await;
+    set_the_stored_value_limit(&h, 32).await;
+    h.register_builder(SIGNALLED_GRAPH, 1, |_| {
+        Ok(a_consumer_of_large_values(a_signal_wait))
+    });
+    let run = h.start_graph(SIGNALLED_GRAPH, 1, b"{}").await;
+    let _built = h.pump_one_wake_up(None).await.expect("the build");
+    let payload = json!("x".repeat(LARGE_CHARACTERS));
+    let bytes = serde_json::to_vec(&payload).expect("the payload");
+    for _ in 0..LARGE_SOURCES {
+        let sent = send_test_signal(&h, run, SIGNALLED_GRAPH, GO, &bytes).await;
+        let _accepted = sent.expect("the signal is accepted");
+    }
+    let statements = statements_of_the_next_wake_up(&h, SIGNALLED_GRAPH).await;
+    assert_eq!(count_of(&statements, "graph_steps_load_signal_payloads"), 2);
+    let consumer = h.claim_and_begin_one_task().await.expect("the consumer");
+    let input = consumer.ctx.plain_json();
+    assert!(
+        input == json!({ "values": vec![payload; LARGE_SOURCES] }),
+        "another input"
+    );
     h.teardown().await;
 }

@@ -465,8 +465,17 @@ async fn each_row_of_a_send_passes_the_short_test_of_its_table() {
         }
     }
     let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
-    for table in ["perennial_task_runs", "perennial_attempt_queue"] {
-        let short_test = short_test_of(&client, table).await;
+    for (table, kind) in [
+        (
+            "perennial_task_runs",
+            "the task run of a send of an app with no run limit",
+        ),
+        (
+            "perennial_attempt_queue",
+            "the waiting entry of a send of an app",
+        ),
+    ] {
+        let short_test = short_test_of(&client, table, kind).await;
         let row = client
             .query_one(
                 &format!(

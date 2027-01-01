@@ -34,6 +34,7 @@ pub mod queue_plans;
 #[cfg(any(test, feature = "test-support"))]
 pub mod route_doorbells;
 pub mod schema_rules;
+pub mod sent_rows;
 
 pub mod sql;
 pub mod step_values;

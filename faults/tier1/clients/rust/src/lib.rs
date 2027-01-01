@@ -117,9 +117,7 @@ fn hostname_str() -> String {
 }
 
 fn current_ppid() -> u32 {
-    // SAFETY: getppid has no preconditions and always succeeds on POSIX.
-    let raw = unsafe { libc::getppid() };
-    u32::try_from(raw).unwrap_or(0)
+    std::os::unix::process::parent_id()
 }
 
 fn task_id_uuid(id: &TaskRunId) -> String {

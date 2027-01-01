@@ -13,12 +13,12 @@
 -- only when a row breaks a rule, so it does not hold the texts of the refusals. Apply after 0001_schema.sql and
 -- before any leaf partition is made.
 --
--- The function of a table that takes one row for each send first has a short test for that row. It fixes columns to
--- one value, to NULL or to a value, and it has every rule that reads another column. The rules that it leaves out
--- read only the fixed columns and hold for them: the test v57_row_rules_equivalence_proof proves it for every value
--- that a short test lets pass. A row that fails a short test goes on to the test of all rules. The first condition
--- stands alone: PL/pgSQL prepares each expression that it reaches once in each transaction, so a row of another kind
--- pays for one small expression.
+-- The functions of the task runs and of the attempt queue first have a short test for each kind of row that the engine
+-- writes most. It fixes columns to one value, to NULL or to a value, and it has the rules that another column can
+-- break. The rules that it leaves out hold for the fixed columns: the test v57_row_rules_equivalence_proof proves it
+-- for every value that a short test lets pass. A row that fails the short tests goes on to the test of all rules. What
+-- tells a kind of row from the others stands alone: PL/pgSQL prepares each expression that it reaches once in each
+-- transaction, so a row of another kind pays for one small expression.
 
 -- perennial_task_names: 6 rules
 CREATE FUNCTION perennial_task_names_refuse_row(
@@ -1505,15 +1505,92 @@ CREATE FUNCTION perennial_attempt_queue_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    -- Short test: the waiting entry of a send of an app with no run limit.
-    IF state = 1 THEN
-        IF origin = 1
-           AND attempt = 1
-           AND claims = 0
+    -- Short test: the waiting entry of a send of an app.
+    IF state = 1 AND origin = 1 THEN
+        IF attempt = 1
            AND suspect_count = 0
            AND failed_begins = 0
+           AND claims = 0
            AND pg_catalog.num_nonnulls(workflow_run_id, limit_key_digest, arrives_at, lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, stop_requested_at, worker_id, run_limit_id, step_seq, stop_cause, queue_stripe, cluster_stripe, sent_alone) = 0
-           AND ((state = 7) = (arrives_at IS NOT NULL) AND (arrives_at IS NULL OR arrives_at = due_at)) IS NOT FALSE
+           AND (priority BETWEEN 1 AND 100) IS NOT FALSE
+        THEN
+            RETURN true;
+        END IF;
+    -- Short test: the claimed entry of a send of an app.
+    ELSIF state = 2 AND origin = 1 THEN
+        IF attempt = 1
+           AND suspect_count = 0
+           AND failed_begins = 0
+           AND claims = 1
+           AND claim_generation IS NOT NULL
+           AND worker_id IS NOT NULL
+           AND pg_catalog.num_nonnulls(workflow_run_id, limit_key_digest, arrives_at, parked_at, limit_wait_seq, begun_at, stop_requested_at, run_limit_id, step_seq, stop_cause, sent_alone) = 0
+           AND ((state IN (2, 3, 5)) = (claimed_at IS NOT NULL) AND (begun_at IS NULL OR begun_at >= claimed_at)) IS NOT FALSE
+           AND ((state IN (2, 3, 5)) = (lease_until IS NOT NULL) AND (lease_until IS NULL OR lease_until > claimed_at)) IS NOT FALSE
+           AND (priority BETWEEN 1 AND 100) IS NOT FALSE
+        THEN
+            RETURN true;
+        END IF;
+    -- Short test: the begun entry of a send of an app.
+    ELSIF state = 3 AND origin = 1 THEN
+        IF attempt = 1
+           AND suspect_count = 0
+           AND failed_begins = 0
+           AND claims = 1
+           AND claim_generation IS NOT NULL
+           AND worker_id IS NOT NULL
+           AND begun_at IS NOT NULL
+           AND pg_catalog.num_nonnulls(workflow_run_id, limit_key_digest, arrives_at, parked_at, limit_wait_seq, stop_requested_at, run_limit_id, step_seq, stop_cause, sent_alone) = 0
+           AND ((state IN (2, 3, 5)) = (claimed_at IS NOT NULL) AND (begun_at IS NULL OR begun_at >= claimed_at)) IS NOT FALSE
+           AND ((state IN (2, 3, 5)) = (lease_until IS NOT NULL) AND (lease_until IS NULL OR lease_until > claimed_at)) IS NOT FALSE
+           AND (priority BETWEEN 1 AND 100) IS NOT FALSE
+        THEN
+            RETURN true;
+        END IF;
+    -- Short test: the waiting entry of a workflow step.
+    ELSIF state = 1 AND origin = 4 THEN
+        IF attempt = 1
+           AND suspect_count = 0
+           AND failed_begins = 0
+           AND claims = 0
+           AND workflow_run_id IS NOT NULL
+           AND step_seq IS NOT NULL
+           AND pg_catalog.num_nonnulls(limit_key_digest, arrives_at, lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, stop_requested_at, worker_id, run_limit_id, stop_cause, queue_stripe, cluster_stripe, sent_alone) = 0
+           AND (priority BETWEEN 1 AND 100) IS NOT FALSE
+        THEN
+            RETURN true;
+        END IF;
+    -- Short test: the claimed entry of a workflow step.
+    ELSIF state = 2 AND origin = 4 THEN
+        IF attempt = 1
+           AND suspect_count = 0
+           AND failed_begins = 0
+           AND claims = 1
+           AND workflow_run_id IS NOT NULL
+           AND step_seq IS NOT NULL
+           AND claim_generation IS NOT NULL
+           AND worker_id IS NOT NULL
+           AND pg_catalog.num_nonnulls(limit_key_digest, arrives_at, parked_at, limit_wait_seq, begun_at, stop_requested_at, run_limit_id, stop_cause, sent_alone) = 0
+           AND ((state IN (2, 3, 5)) = (claimed_at IS NOT NULL) AND (begun_at IS NULL OR begun_at >= claimed_at)) IS NOT FALSE
+           AND ((state IN (2, 3, 5)) = (lease_until IS NOT NULL) AND (lease_until IS NULL OR lease_until > claimed_at)) IS NOT FALSE
+           AND (priority BETWEEN 1 AND 100) IS NOT FALSE
+        THEN
+            RETURN true;
+        END IF;
+    -- Short test: the begun entry of a workflow step.
+    ELSIF state = 3 AND origin = 4 THEN
+        IF attempt = 1
+           AND suspect_count = 0
+           AND failed_begins = 0
+           AND claims = 1
+           AND workflow_run_id IS NOT NULL
+           AND step_seq IS NOT NULL
+           AND claim_generation IS NOT NULL
+           AND worker_id IS NOT NULL
+           AND begun_at IS NOT NULL
+           AND pg_catalog.num_nonnulls(limit_key_digest, arrives_at, parked_at, limit_wait_seq, stop_requested_at, run_limit_id, stop_cause, sent_alone) = 0
+           AND ((state IN (2, 3, 5)) = (claimed_at IS NOT NULL) AND (begun_at IS NULL OR begun_at >= claimed_at)) IS NOT FALSE
+           AND ((state IN (2, 3, 5)) = (lease_until IS NOT NULL) AND (lease_until IS NULL OR lease_until > claimed_at)) IS NOT FALSE
            AND (priority BETWEEN 1 AND 100) IS NOT FALSE
         THEN
             RETURN true;
@@ -2406,10 +2483,26 @@ BEGIN
            AND (deadline IS NULL OR deadline > due_at) IS NOT FALSE
            AND ((deadline IS NULL) = (deadline_scope IS NULL) AND (deadline_scope IS NULL OR deadline_scope IN (1, 2))) IS NOT FALSE
            AND (pg_catalog.octet_length(input) <= 267386880) IS NOT FALSE
-           AND (key_digest IS NULL OR origin IN (1, 3, 7, 8)) IS NOT FALSE
            AND ((key_text IS NULL) = (key_digest IS NULL) AND (key_text IS NULL OR pg_catalog.octet_length(key_text) BETWEEN 1 AND 1024)) IS NOT FALSE
            AND (max_attempts BETWEEN 1 AND 32767) IS NOT FALSE
            AND (priority BETWEEN 1 AND 100) IS NOT FALSE
+           AND (pg_catalog.octet_length(trace_carrier) <= 4096) IS NOT FALSE
+           AND ((trace_carrier IS NULL) = (trace_id IS NULL)) IS NOT FALSE
+        THEN
+            RETURN true;
+        END IF;
+    -- Short test: the task run of a workflow step with no run limit.
+    ELSIF origin = 4 THEN
+        IF workflow_run_id IS NOT NULL
+           AND step_seq IS NOT NULL
+           AND pg_catalog.num_nonnulls(sent_by_workflow_run_id, limit_key_digest, request_digest, key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, sent_by_step_seq, run_limit_id, schedule_name_id, skipped_before, rerun_epoch, hook_index, fired_by, answer_limit_kind, answer_limit_wait_seq, answer_limit_arrives_at, key_text) = 0
+           AND (deadline IS NULL OR deadline > due_at) IS NOT FALSE
+           AND ((deadline IS NULL) = (deadline_scope IS NULL) AND (deadline_scope IS NULL OR deadline_scope IN (1, 2))) IS NOT FALSE
+           AND (pg_catalog.octet_length(input) <= 267386880) IS NOT FALSE
+           AND (invocation IN (1, 2, 3)) IS NOT FALSE
+           AND (max_attempts BETWEEN 1 AND 32767) IS NOT FALSE
+           AND (priority BETWEEN 1 AND 100) IS NOT FALSE
+           AND ((invocation = 1) = (route_id IS NOT NULL)) IS NOT FALSE
            AND (pg_catalog.octet_length(trace_carrier) <= 4096) IS NOT FALSE
            AND ((trace_carrier IS NULL) = (trace_id IS NULL)) IS NOT FALSE
         THEN
