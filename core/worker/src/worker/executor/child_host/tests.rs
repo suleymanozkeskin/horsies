@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use super::event_loop::{HostCulprit, HostLoopWatched, WatchPasses};
+use super::host::exit_of_serve;
 use super::link::{read_frame, start_control_thread, ReadEnd};
 use super::run::{error_end_under, refusal_end, result_end};
 use super::seats::{
-    end_seat_run, end_seat_run_blocking, BodyStart, DeadlineFire, GateCancel, GateEnd,
+    end_seat_run, end_seat_run_blocking, stop_end, BodyStart, DeadlineFire, GateCancel, GateEnd,
     InFlightRuns, PollWatch, RunGate,
 };
 use super::*;
@@ -125,11 +126,9 @@ fn every_end_has_its_protocol_code() {
             ChildHostExit::EnginePanicked(body).exit_code(),
             engine_panicked
         );
-        // This end reads whether a body began from its process, and another test
-        // of this process can begin one: a process of its own.
         assert_eq!(
-            child_exit_code("end-bad-parent-frame", body),
-            Some(bad_parent_frame)
+            ChildHostExit::BadParentFrame(body).exit_code(),
+            bad_parent_frame
         );
     }
 }
@@ -1008,8 +1007,8 @@ const CHILD_EXIT_PROBE_WAIT: Duration = Duration::from_secs(20);
 /// the parent's side or write a bad frame. The case `write-fails` starts the
 /// writer thread only, ends the parent's side, and queues a frame: no
 /// control thread reads the end, so only a writer that ends the process at
-/// the failed write gives the code. The case `end-bad-parent-frame` starts no
-/// thread of the child and exits with the code of that end. Without the
+/// the failed write gives the code. In the case `bad-frame-then-a-body` the serve loop
+/// ends at a bad frame, and a body of a run begins before the process exits. Without the
 /// variable this test returns at once.
 #[test]
 fn child_exit_probe() {
@@ -1055,8 +1054,11 @@ fn child_exit_probe() {
                 task_id: Uuid::nil(),
             }));
         }
-        Some("end-bad-parent-frame") => {
-            std::process::exit(ChildHostExit::BadParentFrame.exit_code());
+        Some("bad-frame-then-a-body") => {
+            // A stop frame that comes while a run is in flight.
+            let end = stop_end(&AtomicUsize::new(1));
+            note_a_body_began();
+            std::process::exit(exit_of_serve(end).exit_code());
         }
         other => panic!("unknown probe case {other:?}"),
     }
@@ -1110,6 +1112,20 @@ fn an_immediate_child_exit_at_a_bad_parent_frame_gives_the_bad_frame_code() {
     assert_eq!(
         child_exit_code("bad-frame", BodyInProcess::NoneBegan),
         Some(DEFECT_BEFORE_ANY_BODY_EXIT_CODE)
+    );
+}
+
+/// The bodies on the other seats go on while the child ends at a bad frame. One that
+/// begins then did not cause the defect, and the code blames no run.
+#[test]
+fn a_body_that_begins_after_the_bad_frame_does_not_change_the_code() {
+    assert_eq!(
+        child_exit_code("bad-frame-then-a-body", BodyInProcess::NoneBegan),
+        Some(DEFECT_BEFORE_ANY_BODY_EXIT_CODE)
+    );
+    assert_eq!(
+        child_exit_code("bad-frame-then-a-body", BodyInProcess::OneBegan),
+        Some(BAD_PARENT_FRAME_EXIT_CODE)
     );
 }
 
