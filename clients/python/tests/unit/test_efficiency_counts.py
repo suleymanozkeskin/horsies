@@ -155,6 +155,48 @@ async def _sample_df(ctx: perennial.AsyncWorkflowContext, payload: int) -> peren
     return Ok(payload)
 
 
+_UNKEYED_LIMIT = perennial.RunLimit('eff_unkeyed_limit', initial_max_open=4, when_full=perennial.WhenFull.REFUSE)
+
+
+@perennial.task(
+    'eff_unkeyed_limit_task',
+    execution=perennial.Execution.SHARED,
+    timeout=datetime.timedelta(seconds=10),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(1),
+    run_limit=_UNKEYED_LIMIT,
+)
+async def _unkeyed_limit_task(attempt: perennial.AsyncAttempt, payload: _WidePayload) -> perennial.TaskResult[int]:
+    _ = attempt
+    return Ok(payload.f01)
+
+
+@perennial.durable_function(
+    'eff_unkeyed_limit_df',
+    version=1,
+    execution=perennial.Execution.SHARED,
+    deadline=perennial.RunDeadline.NO_DEADLINE,
+    retention=perennial.Retention.days(1),
+    run_limit=_UNKEYED_LIMIT,
+)
+async def _unkeyed_limit_df(ctx: perennial.AsyncWorkflowContext, payload: _WidePayload) -> perennial.WorkflowResult[int]:
+    _ = ctx
+    return Ok(payload.f01)
+
+
+@perennial.durable_function(
+    'eff_keyed_limit_df',
+    version=1,
+    execution=perennial.Execution.SHARED,
+    deadline=perennial.RunDeadline.NO_DEADLINE,
+    retention=perennial.Retention.days(1),
+    run_limit=_SAMPLE_LIMIT.per_key(field='k'),
+)
+async def _keyed_limit_df(ctx: perennial.AsyncWorkflowContext, payload: _WidePayload) -> perennial.WorkflowResult[int]:
+    _ = ctx
+    return Ok(payload.f01)
+
+
 @perennial.task(
     'eff_retrying_task',
     execution=perennial.Execution.SHARED,
@@ -531,6 +573,61 @@ def test_start_steps_of_a_keyed_target_reads_its_key_rule_once(monkeypatch: pyte
     assert len(engine.encode_start_steps(_sample_task, items, None)) == 1
     assert rule_reads[0] == 1, f'encode_start_steps read the key rule {rule_reads[0]} times for 1000 items'
     assert key_encodes[0] == 1_000, f'encode_start_steps encoded {key_encodes[0]} keys for 1000 keyed items'
+
+
+def _count_batch_run_limit_work(monkeypatch: pytest.MonkeyPatch) -> tuple[list[int], list[int]]:
+    """Counters of the reads of the run limit form of a batch and of the key encodes of its items."""
+    spy_form, form_reads = _count_calls(wire_sends._run_limit_form_of_any_input)
+    monkeypatch.setattr(wire_sends, '_run_limit_form_of_any_input', spy_form)
+    spy_key, key_encodes = _count_calls(wire_sends.limit_key_json)
+    monkeypatch.setattr(wire_sends, 'limit_key_json', spy_key)
+    return form_reads, key_encodes
+
+
+def _wide_items(count: int) -> list[_WidePayload]:
+    return [_WidePayload(k=f'k{i}') for i in range(count)]
+
+
+def test_a_send_batch_with_an_unkeyed_limit_reads_its_run_limit_form_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    form_reads, key_encodes = _count_batch_run_limit_work(monkeypatch)
+    built = wire_sends.build_send_batch_call(_unkeyed_limit_task, [perennial.SendItem(v) for v in _wide_items(1_000)])
+    assert isinstance(built, tuple)
+    assert (form_reads[0], key_encodes[0]) == (1, 0), f'form reads {form_reads[0]}, key encodes {key_encodes[0]}'
+
+
+def test_a_send_batch_in_the_caller_with_an_unkeyed_limit_reads_its_run_limit_form_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    form_reads, key_encodes = _count_batch_run_limit_work(monkeypatch)
+    items = [perennial.SendItem(v) for v in _wide_items(1_000)]
+    assert isinstance(wire_sends.build_send_batch_in_caller_call(None, _unkeyed_limit_task, items), tuple)
+    assert (form_reads[0], key_encodes[0]) == (1, 0), f'form reads {form_reads[0]}, key encodes {key_encodes[0]}'
+
+
+def test_a_start_batch_with_an_unkeyed_limit_reads_its_run_limit_form_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    form_reads, key_encodes = _count_batch_run_limit_work(monkeypatch)
+    items = [perennial.StartItem(v) for v in _wide_items(1_000)]
+    assert isinstance(wire_sends.build_start_batch_call(_unkeyed_limit_df, items), tuple)
+    assert (form_reads[0], key_encodes[0]) == (1, 0), f'form reads {form_reads[0]}, key encodes {key_encodes[0]}'
+
+
+def test_a_start_batch_in_the_caller_with_an_unkeyed_limit_reads_its_run_limit_form_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    form_reads, key_encodes = _count_batch_run_limit_work(monkeypatch)
+    items = [perennial.StartItem(v) for v in _wide_items(1_000)]
+    assert isinstance(wire_sends.build_start_batch_in_caller_call(None, _unkeyed_limit_df, items), tuple)
+    assert (form_reads[0], key_encodes[0]) == (1, 0), f'form reads {form_reads[0]}, key encodes {key_encodes[0]}'
+
+
+def test_a_keyed_send_batch_reads_its_run_limit_form_once_and_encodes_each_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    form_reads, key_encodes = _count_batch_run_limit_work(monkeypatch)
+    built = wire_sends.build_send_batch_call(_sample_task, [perennial.SendItem(v) for v in _wide_items(1_000)])
+    assert isinstance(built, tuple)
+    assert (form_reads[0], key_encodes[0]) == (1, 1_000), f'form reads {form_reads[0]}, key encodes {key_encodes[0]}'
+
+
+def test_a_keyed_start_batch_reads_its_run_limit_form_once_and_encodes_each_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    form_reads, key_encodes = _count_batch_run_limit_work(monkeypatch)
+    items = [perennial.StartItem(v) for v in _wide_items(1_000)]
+    assert isinstance(wire_sends.build_start_batch_call(_keyed_limit_df, items), tuple)
+    assert (form_reads[0], key_encodes[0]) == (1, 1_000), f'form reads {form_reads[0]}, key encodes {key_encodes[0]}'
 
 
 def test_start_steps_builds_the_among_names_once(monkeypatch: pytest.MonkeyPatch) -> None:

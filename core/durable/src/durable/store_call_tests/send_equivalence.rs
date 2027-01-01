@@ -6,9 +6,11 @@ use perennial_core_db::db::send_defaults_cache::TaskSendDefaults;
 use perennial_core_db::db::{CheckoutClass, CorePool};
 use perennial_core_model::core::task::DeadlineScope;
 use perennial_core_model::core::SendOnce;
+use perennial_core_model::wire::scalars::latest_readable_time;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::{
-    send_task_batch_with_lineage, NoticeDrain, SendItemOutcome, SendMode, SendTaskLineage,
+    send_task_batch_with_lineage, NoticeDrain, SendItemOutcome, SendMode, SendTaskError,
+    SendTaskLineage,
 };
 use perennial_core_store::broker::pools::{
     open_pools_of_one_for_test_url, transaction_mode_core_pool_for_test_url,
@@ -696,38 +698,159 @@ async fn the_client_asks_no_server_for_a_send_that_the_statement_cannot_write() 
     }
 }
 
-/// The statement sends a delay of 100 years. A longer one goes to the
-/// transaction, which sends it while every client reads the due time.
+/// A time later than the latest one that every client reads.
+#[derive(Debug, Clone, Copy)]
+enum LateTime {
+    DueTime,
+    Deadline,
+}
+
+/// A send with one such time.
+struct LateSend {
+    /// What gives the run its late time.
+    given_by: &'static str,
+    late: LateTime,
+    item: TaskSendItem,
+}
+
+fn years(count: u64) -> Duration {
+    Duration::from_secs(count * 365 * 86_400)
+}
+
+/// One send for each way in which a late time comes.
+fn late_sends(fx: &TaskSendFixture) -> [LateSend; 5] {
+    let latest = latest_readable_time();
+    let just_after = latest + chrono::Duration::microseconds(1);
+    let scope = DeadlineScope::BeforeFirstAttempt;
+    let after_due = |duration| Some(TaskSendDeadline::AfterDue { duration, scope });
+    let late_send = |given_by, late, due, deadline| LateSend {
+        given_by,
+        late,
+        item: TaskSendItem {
+            due,
+            deadline,
+            ..plain(fx)
+        },
+    };
+    let (after, at) = (TaskSendDue::AfterDelay, TaskSendDue::At);
+    let (due_time, deadline) = (LateTime::DueTime, LateTime::Deadline);
+    let named = TaskSendDeadline::At {
+        instant: just_after,
+        scope,
+    };
+    [
+        late_send("a delay", due_time, after(years(240)), None),
+        late_send("a named due time", due_time, at(just_after), None),
+        late_send(
+            "a length after a delay",
+            deadline,
+            after(years(120)),
+            after_due(years(120)),
+        ),
+        late_send(
+            "a length after a named due time",
+            deadline,
+            at(latest),
+            after_due(Duration::from_micros(1)),
+        ),
+        late_send(
+            "a named deadline",
+            deadline,
+            TaskSendDue::Immediate,
+            Some(named),
+        ),
+    ]
+}
+
+/// The latest time that every client reads is in the year 2255. Each form of the statement
+/// writes nothing for an item with a later time, whatever gives that time, with a key and with no
+/// key. Then the transaction names the refusal.
 #[tokio::test]
-async fn a_delay_above_a_hundred_years_is_sent_by_the_transaction() {
+async fn a_send_with_a_time_that_not_every_client_reads_is_refused_on_each_way() {
     let fx = TaskSendFixture::new().await;
     warm(&fx).await;
-    let delayed = |years: u64| {
-        let delay = Duration::from_secs(years * 365 * 86_400);
-        let item = TaskSendItem {
-            due: TaskSendDue::AfterDelay(delay),
-            ..plain(&fx)
+    let nothing = OneStatementSend::NotWritten(NotWritten::AtTheServer);
+    let mut written = Vec::new();
+    for LateSend {
+        given_by,
+        late,
+        item,
+    } in late_sends(&fx)
+    {
+        let keyed = TaskSendItem {
+            once: Some(SendOnce::new("late", 3_600).expect("a key")),
+            ..item.clone()
         };
-        prepared(vec![item])
-    };
-    let at_the_border = try_statement(&fx, &delayed(100), None, None).await;
-    assert_eq!(sent(at_the_border).len(), 1);
-
-    let past_the_border = delayed(101);
-    let answer = try_statement(&fx, &past_the_border, None, None).await;
-    assert_eq!(
-        answer,
-        OneStatementSend::NotWritten(NotWritten::NotAsked(NotAsked::OutOfRange))
-    );
-    let items = send(&fx, Way::Transaction, &past_the_border).await;
-    let [SendItemOutcome::Sent { due_at, .. }] = items.as_slice() else {
-        panic!("one sent item: {items:?}");
-    };
-    let from_now = *due_at - Utc::now();
+        for (key, item) in [("no key", item), ("a key", keyed)] {
+            let batch = prepared(vec![item]);
+            for form in FORMS {
+                let answer = try_form(&fx, &batch, None, form).await;
+                if answer != nothing {
+                    written.push((given_by, key, form, answer));
+                }
+            }
+            let refused =
+                send_task_batch_with_lineage(&fx.core, LOG, DRAIN, &batch, None, SendMode::Fresh)
+                    .await;
+            let as_expected = match late {
+                LateTime::DueTime => {
+                    matches!(refused, Err(SendTaskError::DueTimeOverMaximum { .. }))
+                }
+                LateTime::Deadline => {
+                    matches!(refused, Err(SendTaskError::DeadlineOverMaximum { .. }))
+                }
+            };
+            assert!(as_expected, "{given_by}, {key}: {refused:?}");
+        }
+    }
     assert!(
-        from_now > chrono::Duration::days(100 * 365 + 364),
-        "due in {from_now}"
+        written.is_empty(),
+        "sends that a form did not leave to the transaction: {written:#?}"
     );
+}
+
+/// The bound of each form is that time itself: a send that is due then is written, and so is one
+/// with a deadline of that time. A delay of 220 years ends before it, so each form writes that
+/// send too.
+#[tokio::test]
+async fn a_send_up_to_the_latest_time_that_every_client_reads_is_written_in_each_form() {
+    let fx = TaskSendFixture::new().await;
+    warm(&fx).await;
+    let latest = latest_readable_time();
+    let scope = DeadlineScope::BeforeFirstAttempt;
+    let minute = Duration::from_secs(60);
+    let after_due = TaskSendDeadline::AfterDue {
+        duration: minute,
+        scope,
+    };
+    let named = TaskSendDeadline::At {
+        instant: latest,
+        scope,
+    };
+    let cases = [
+        (TaskSendDue::At(latest), None),
+        (TaskSendDue::At(latest - minute), Some(after_due)),
+        (TaskSendDue::AfterDelay(years(220)), Some(named)),
+    ];
+    for form in FORMS {
+        for (due, deadline) in cases {
+            let item = TaskSendItem {
+                due,
+                deadline,
+                ..plain(&fx)
+            };
+
+            let items = sent(try_form(&fx, &prepared(vec![item]), None, form).await);
+
+            let [SendItemOutcome::Sent {
+                due_at, deadline, ..
+            }] = items.as_slice()
+            else {
+                panic!("one sent item: {items:?}");
+            };
+            assert_eq!(deadline.unwrap_or(*due_at), latest, "{form:?}, {due:?}");
+        }
+    }
 }
 
 /// What the statement does at an isolation level.
