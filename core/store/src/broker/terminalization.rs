@@ -149,7 +149,9 @@ static READ_REGISTERED_LIMIT: TypedStatement = TypedStatement::new(
 
 /// Locks the entries of several ends in the ascending id order in which every writer of
 /// several entries locks them, then the task names of those that were sent alone. The
-/// aggregate reads every entry, so every entry is locked.
+/// aggregate reads every entry, so every entry is locked. Not `FOR UPDATE`: a stop locks
+/// entries of attempts that run, and a call of a body holds its entry `FOR KEY SHARE`. An end
+/// that deletes an entry takes the stronger lock itself.
 static LOCK_ENTRIES_OF_SEVERAL_ENDS: TypedStatement = TypedStatement::new(
     "terminalization_lock_entries_of_several_ends",
     "WITH entries AS MATERIALIZED ( \
@@ -157,7 +159,7 @@ static LOCK_ENTRIES_OF_SEVERAL_ENDS: TypedStatement = TypedStatement::new(
          FROM perennial.perennial_attempt_queue \
          WHERE task_run_id = ANY($1::uuid[]) \
          ORDER BY task_run_id \
-         FOR UPDATE \
+         FOR NO KEY UPDATE \
      ) \
      SELECT tn.task_name_id \
      FROM perennial.perennial_task_names tn \
