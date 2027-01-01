@@ -601,6 +601,14 @@ marked **Breaking** below.
 - **No write of an app runs after its `close` has returned.** A call that started at the
   moment of the close could still commit after it. Such a call now ends with the defect of a
   closed app, as a call after `close` does, and it writes nothing.
+- **Rust: a dropped `serve` ends its wait for the stop signal.** A program that dropped the
+  future of `serve`, for example in `tokio::select!` or at a timeout, kept a task until the
+  process ended.
+- **Rust: `#[perennial::task]` and `#[perennial::workflow]` read an impl with a `for<'a>`
+  bound.** An impl such as `impl<F: for<'a> Fn(&'a str)> Task for Render<F>` was refused with
+  a message that did not fit.
+- **Rust: a call in a workflow body can have type arguments.** `X::step_call::<>(..)` gave
+  code that is not Rust, and `X::<fn() -> u8>::step_call(..)` was not read as a call of `X`.
 - **Python: a closed event loop leaves the memory also when a call on it had no answer.** The
   future of a call holds its loop. The close of the loop now drops the futures that have no
   answer, and a read ends with its future. Before, one call that nobody awaited kept the

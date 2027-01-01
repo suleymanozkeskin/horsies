@@ -420,20 +420,16 @@ fn run_type_path(tokens: &[TokenTree]) -> Option<TokenStream> {
 
 /// The type path `X` of `X::f(..)` at the start of `tokens`, for a function `f` of `functions`.
 fn type_path_of(tokens: &[TokenTree], functions: &[&str]) -> Option<TokenStream> {
-    let (segments, end) = read_path(tokens, 0)?;
-    let is_call = matches!(tokens.get(end), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis);
-    let names_a_call = segments
-        .last()
-        .is_some_and(|last| functions.contains(&last.as_str()));
-    if !is_call
-        || !names_a_call
-        || segments.len() < 2
-        || !starts_uppercase(&segments[segments.len() - 2])
-    {
+    let read = read_path_parts(tokens, 0)?;
+    let is_call = matches!(tokens.get(read.end), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis);
+    let [.., owner, function] = read.segments.as_slice() else {
+        return None;
+    };
+    let sep = read.last_sep?;
+    if !is_call || !functions.contains(&function.as_str()) || !starts_uppercase(owner) {
         return None;
     }
-    // The last segment is the identifier at `end - 1`, and `::` stands before it: the type path is what comes first.
-    Some(tokens[..end - 3].iter().cloned().collect())
+    Some(tokens[..sep].iter().cloned().collect())
 }
 
 /// The name at the start of a value that is this name or an option of the call that it holds: `name`, `name, ..`,
@@ -667,13 +663,29 @@ pub(crate) fn ident_text(token: Option<&TokenTree>) -> Option<String> {
     }
 }
 
-/// A path written at `start`: its segments, and the index after it. A generic argument list after `::` is skipped.
-fn read_path(tokens: &[TokenTree], start: usize) -> Option<(Vec<String>, usize)> {
-    let first = ident_text(tokens.get(start))?;
+/// The segments and token bounds of one path read from a token slice.
+struct ReadPath {
+    segments: Vec<String>,
+    /// The index of the first token after the path (including any trailing `::<..>`).
+    end: usize,
+    /// The index of the `::` before the last segment, when the path has at least two segments.
+    last_sep: Option<usize>,
+}
+
+/// A path written at `start`, with an optional leading `::`. Generic argument lists after `::` are skipped.
+fn read_path_parts(tokens: &[TokenTree], start: usize) -> Option<ReadPath> {
+    let first_at = if is_path_separator(tokens, start) {
+        start + 2
+    } else {
+        start
+    };
+    let first = ident_text(tokens.get(first_at))?;
     let mut segments = vec![first];
-    let mut at = start + 1;
+    let mut at = first_at + 1;
+    let mut last_sep = None;
     while is_path_separator(tokens, at) {
         if let Some(next) = ident_text(tokens.get(at + 2)) {
+            last_sep = Some(at);
             segments.push(next);
             at += 3;
         } else if is_punct(tokens.get(at + 2), '<') {
@@ -682,25 +694,33 @@ fn read_path(tokens: &[TokenTree], start: usize) -> Option<(Vec<String>, usize)>
             break;
         }
     }
-    Some((segments, at))
+    Some(ReadPath {
+        segments,
+        end: at,
+        last_sep,
+    })
 }
 
-/// The index after the `<..>` that opens at `open`.
+/// A path written at `start`: its segments, and the index after it. A generic argument list after `::` is skipped.
+fn read_path(tokens: &[TokenTree], start: usize) -> Option<(Vec<String>, usize)> {
+    let read = read_path_parts(tokens, start)?;
+    Some((read.segments, read.end))
+}
+
+/// The index after the `<..>` that opens at `open`. The `>` of an arrow (`fn() -> T`) closes nothing.
 fn skip_angle_arguments(tokens: &[TokenTree], open: usize) -> usize {
     let mut depth = 0usize;
-    let mut at = open;
-    while let Some(token) = tokens.get(at) {
-        if is_punct(Some(token), '<') {
+    for at in open..tokens.len() {
+        if is_angle_open(tokens, at) {
             depth += 1;
-        } else if is_punct(Some(token), '>') {
+        } else if is_angle_close(tokens, at) {
             depth = depth.saturating_sub(1);
             if depth == 0 {
                 return at + 1;
             }
         }
-        at += 1;
     }
-    at
+    tokens.len()
 }
 
 fn entry_matches(entry: &FloorEntry, segments: &[String]) -> bool {
@@ -1220,26 +1240,28 @@ impl Scanner<'_> {
                 if let TokenTree::Group(group) = &level[at] {
                     pending.push(group.stream().into_iter().collect());
                 }
-                let Some((segments, end)) = read_path(&level, at) else {
+                let Some(read) = read_path_parts(&level, at) else {
                     at += 1;
                     continue;
                 };
                 let is_member =
                     is_punct(at.checked_sub(1).and_then(|before| level.get(before)), '.');
-                if let [.., owner, function] = segments.as_slice() {
+                if let ([.., owner, function], Some(sep)) =
+                    (read.segments.as_slice(), read.last_sep)
+                {
                     if function == "step_call" && starts_uppercase(owner) {
-                        add_path(&mut paths, level[at..end - 3].iter().cloned().collect());
+                        add_path(&mut paths, level[at..sep].iter().cloned().collect());
                     }
-                } else if !is_member {
+                } else if !is_member && !is_path_separator(&level, at) {
                     let held_call = self.call_type_path_of(&level[at..=at]);
                     for path in held_call
                         .into_iter()
-                        .chain(self.tasks_of_list(&segments[0]))
+                        .chain(self.tasks_of_list(&read.segments[0]))
                     {
                         add_path(&mut paths, path);
                     }
                 }
-                at = end;
+                at = read.end;
             }
         }
         paths
@@ -1390,19 +1412,95 @@ pub(crate) fn compile_error(span: Span, message: &str) -> TokenStream {
     quote::quote_spanned!(span=> ::core::compile_error!(#message);)
 }
 
+/// True when the token at `at` opens an angle-bracket group (and is not `<=` or `<-`).
+fn is_angle_open(tokens: &[TokenTree], at: usize) -> bool {
+    let Some(TokenTree::Punct(punct)) = tokens.get(at) else {
+        return false;
+    };
+    if punct.as_char() != '<' {
+        return false;
+    }
+    let is_operator = punct.spacing() == proc_macro2::Spacing::Joint
+        && (is_punct(tokens.get(at + 1), '=') || is_punct(tokens.get(at + 1), '-'));
+    !is_operator
+}
+
+/// True when the token at `at` closes an angle-bracket group (and is not `->` or `=>`).
+fn is_angle_close(tokens: &[TokenTree], at: usize) -> bool {
+    if !is_punct(tokens.get(at), '>') {
+        return false;
+    }
+    let is_arrow = at
+        .checked_sub(1)
+        .and_then(|before| tokens.get(before))
+        .is_some_and(|token| {
+            matches!(
+                token,
+                TokenTree::Punct(prev)
+                    if prev.spacing() == proc_macro2::Spacing::Joint
+                        && (prev.as_char() == '-' || prev.as_char() == '=')
+            )
+        });
+    !is_arrow
+}
+
+/// The index of the first token of the trait path after `impl` and any `impl<..>` generics, or
+/// `None` if the `impl<..>` generic list is unclosed.
+pub(crate) fn impl_trait_start(head: &[TokenTree], impl_at: usize) -> Option<usize> {
+    let mut at = impl_at.saturating_add(1);
+    if !is_angle_open(head, at) {
+        return Some(at);
+    }
+    let mut depth = 0usize;
+    while at < head.len() {
+        if is_angle_open(head, at) {
+            depth += 1;
+        } else if is_angle_close(head, at) {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(at + 1);
+            }
+        }
+        at += 1;
+    }
+    None
+}
+
+/// The index of the `for` of `impl .. Trait for Type` after `impl_at`, skipping any `for` inside
+/// angle-bracket groups (such as higher-ranked bounds `for<'a> Fn(&'a u8) -> u8`).
+pub(crate) fn find_impl_for(head: &[TokenTree], impl_at: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut at = impl_at.saturating_add(1);
+    while at < head.len() {
+        if is_angle_open(head, at) {
+            depth += 1;
+        } else if is_angle_close(head, at) {
+            depth = depth.saturating_sub(1);
+        } else if depth == 0 && ident_text(head.get(at)).is_some_and(|text| text == "for") {
+            return Some(at);
+        }
+        at += 1;
+    }
+    None
+}
+
 /// The kind of the impl and its self type, from the tokens before the body.
 fn read_head(head: &[TokenTree]) -> Option<(ImplKind, Option<TokenStream>)> {
     let impl_at = head
         .iter()
         .position(|token| ident_text(Some(token)).is_some_and(|text| text == "impl"))?;
-    let for_at = head
+    let trait_start = impl_trait_start(head, impl_at)?;
+    let for_at = find_impl_for(head, impl_at)?;
+    let has_generics = trait_start > impl_at + 1;
+    let trait_name = head
+        .get(trait_start..for_at)?
         .iter()
-        .position(|token| ident_text(Some(token)).is_some_and(|text| text == "for"))?;
-    let has_generics = is_punct(head.get(impl_at + 1), '<');
-    let kind = head[impl_at + 1..for_at].iter().rev().find_map(|token| {
-        ident_text(Some(token)).and_then(|text| ImplKind::from_trait_name(&text))
-    })?;
-    let self_tokens: TokenStream = head[for_at + 1..]
+        .take_while(|token| !is_punct(Some(token), '<'))
+        .filter_map(|token| ident_text(Some(token)))
+        .last()?;
+    let kind = ImplKind::from_trait_name(&trait_name)?;
+    let self_tokens: TokenStream = head
+        .get(for_at + 1..)?
         .iter()
         .take_while(|token| ident_text(Some(token)).is_none_or(|text| text != "where"))
         .cloned()
@@ -2055,6 +2153,71 @@ mod tests {
     }
 
     #[test]
+    fn a_turbofish_in_a_call_path_keeps_the_type_path() {
+        fn normalized(path: &str) -> String {
+            TokenStream::from_str(path)
+                .expect("the path parses")
+                .to_string()
+        }
+        for (body, expected, unresolved) in [
+            ("{ ctx.run_step(X::step_call::<>(v)).await; }", vec!["X"], 0),
+            (
+                "{ ctx.run_step(a::X::<u32>::step_call::<String>(v)).await; }",
+                vec!["a::X::<u32>"],
+                0,
+            ),
+            (
+                "{ ctx.run_step(X::<fn(u8) -> String>::step_call(v)).await; }",
+                vec!["X::<fn(u8) -> String>"],
+                0,
+            ),
+            (
+                "{ ctx.run_step(::a::X::step_call::<T>(v)).await; }",
+                vec!["::a::X"],
+                0,
+            ),
+            (
+                "{ ctx.start_steps(vec![X::step_call::<>(v)]).await; }",
+                vec!["X"],
+                0,
+            ),
+            (
+                "{ ctx.start_steps(vec![a::X::<u32>::step_call::<String>(v), ::a::Y::step_call::<T>(v)]).await; }",
+                vec!["a::X::<u32>", "::a::Y"],
+                0,
+            ),
+            (
+                "{ ctx.start_steps(ids.into_iter().map(X::step_call::<>).collect()).await; }",
+                vec!["X"],
+                0,
+            ),
+            ("{ ctx.run_step(step_call::<>(v)).await; }", vec![], 1),
+        ] {
+            let (found, children, sites) = targets(body);
+            let wanted: Vec<String> = expected.into_iter().map(normalized).collect();
+            assert_eq!(found, wanted, "{body}");
+            assert_eq!((children.len(), sites), (0, unresolved), "{body}");
+        }
+        let observed = scan(
+            ImplKind::DurableFunction,
+            "{ let state = ctx.state(&X::ref_of::<>(id)).await?; \
+             ctx.published(&a::X::<u32>::ref_of::<String>(id), PRICE).await?; \
+             let end = ctx.wait(ChangeOf::end(&::a::X::ref_of::<T>(id)), DAY).await; }",
+        );
+        let types: Vec<String> = observed
+            .observed_definitions
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let wanted: Vec<String> = ["X", "a::X::<u32>", "::a::X"]
+            .into_iter()
+            .map(normalized)
+            .collect();
+        assert_eq!(types, wanted);
+        assert_eq!(observed.unnamed_observing_sites, 0);
+    }
+
+    #[test]
     fn a_wait_first_reads_its_members_and_its_arms_as_code_of_the_body() {
         let found = scan(
             ImplKind::DurableFunction,
@@ -2349,6 +2512,66 @@ mod tests {
             .find("deny (unused_must_use)")
             .expect("the attribute is written");
         assert!(at_spec < at_deny, "{text}");
+    }
+
+    fn head_tokens(source: &str) -> Vec<TokenTree> {
+        TokenStream::from_str(source)
+            .expect("the head parses")
+            .into_iter()
+            .collect()
+    }
+
+    #[test]
+    fn a_higher_ranked_bound_in_impl_generics_does_not_shadow_the_impl_for() {
+        let text = expanded(
+            "impl<F: for<'a> Fn(&'a u8) -> u8> DurableFunction for W<F> { const NAME: &'static str = \"w\"; async fn run(ctx: WorkflowContext, value: In) -> Out { } }",
+        );
+        assert!(
+            text.contains("# [deny (unused_must_use)] async fn run"),
+            "{text}"
+        );
+        assert!(
+            text.contains("# [doc (hidden)] const BODY_FACTS : :: perennial :: BodyFacts = "),
+            "{text}"
+        );
+        assert!(!text.contains("compile_error"), "{text}");
+
+        let (kind, self_type) = read_head(&head_tokens(
+            "impl<F: for<'a> Fn(&'a u8) -> u8> DurableFunction for W<F> where F: Send",
+        ))
+        .expect("the head reads");
+        assert_eq!(kind, ImplKind::DurableFunction);
+        assert!(self_type.is_none());
+    }
+
+    #[test]
+    fn nested_generics_and_qualified_trait_path_are_read_in_impl_head() {
+        let text = expanded(
+            "impl<T: Trait<Item = Vec<u8>>> DurableFunction for W<T> { const NAME: &'static str = \"w\"; async fn run(ctx: WorkflowContext, value: In) -> Out { } }",
+        );
+        assert!(
+            text.contains("# [deny (unused_must_use)] async fn run"),
+            "{text}"
+        );
+        assert!(!text.contains("compile_error"), "{text}");
+
+        let (kind, self_type) = read_head(&head_tokens(
+            "impl<T: Trait<Item = Vec<u8>>> crate::DurableFunction for W<T>",
+        ))
+        .expect("the head reads");
+        assert_eq!(kind, ImplKind::DurableFunction);
+        assert!(self_type.is_none());
+
+        assert!(read_head(&head_tokens("impl<T: DurableFunction> OtherTrait for W<T>")).is_none());
+    }
+
+    #[test]
+    fn a_for_before_impl_is_refused_without_panicking() {
+        assert!(read_head(&head_tokens("for impl DurableFunction")).is_none());
+        let text = expanded(
+            "for impl DurableFunction { async fn run(ctx: WorkflowContext, value: In) -> Out { } }",
+        );
+        assert!(text.contains("goes on `impl DurableFunction`"), "{text}");
     }
 
     #[test]

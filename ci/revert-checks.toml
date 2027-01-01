@@ -4687,3 +4687,30 @@ replace = '''      return occupantOfCode.run(mark, () => whileHeld(() => call((c
 command = 'node --test --test-name-pattern "holds the occupant while a callback that its code left runs" clients/typescript/tests/unit/loop_marks.test.ts'
 expect = "fail"
 timeout_minutes = 15
+
+[[check]]
+id = "a-dropped-serve-ends-the-wait-for-the-stop-signal"
+file = "clients/rust/perennial/src/calls.rs"
+find = "    let _waiting = StopSignalTask(tokio::spawn(wait(stop.clone())));"
+replace = "    let _waiting = tokio::spawn(wait(stop.clone()));"
+command = 'cargo test -p perennial-engine --lib -- calls::tests::a_dropped_serve_ends_the_task_that_waits_for_the_stop_signal --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-for-of-an-impl-stands-outside-its-angle-brackets"
+file = "clients/rust/macros/src/workflow.rs"
+find = "        } else if depth == 0 && ident_text(head.get(at)).is_some_and(|text| text == \"for\") {"
+replace = "        } else if ident_text(head.get(at)).is_some_and(|text| text == \"for\") {"
+command = 'cargo test -p perennial-derive --lib -- workflow::tests::a_higher_ranked_bound_in_impl_generics_does_not_shadow_the_impl_for --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-call-with-type-arguments-keeps-its-type-path"
+file = "clients/rust/macros/src/workflow.rs"
+find = "    Some(tokens[..sep].iter().cloned().collect())"
+replace = "    Some(tokens[..read.end - 3].iter().cloned().collect())"
+command = 'cargo test -p perennial-derive --lib -- workflow::tests::a_turbofish_in_a_call_path_keeps_the_type_path --exact'
+expect = "fail"
+timeout_minutes = 45
