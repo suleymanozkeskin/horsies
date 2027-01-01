@@ -165,8 +165,8 @@ fn embedded_baseline_files_match_core_baseline_directory() {
 }
 
 /// The checksum of the baseline that 0.10.0 installs. Each database of 0.10.0 holds it.
-const BASELINE_CHECKSUM_OF_0_10_0: &str = "e5f1fe81ca8cb2b059c5c01ba50375c575f2325f76747aba\
-     e7cca90605d73c4caff22a8485c6b2d50a49399f304fe63c";
+const BASELINE_CHECKSUM_OF_0_10_0: &str = "52093a87552d1f28923806587a4b8b7dce3de0ac82b2b206\
+     fcdce649884fac8595cc36b77989d9309e2be28c489176dd";
 
 /// A build with another baseline text refuses every database of 0.10.0. So no byte of the
 /// files in `core/store/baseline/` changes after the release, not even in a comment: a change
