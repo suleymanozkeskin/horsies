@@ -91,6 +91,13 @@ pub enum CallerStatementCause {
     /// The caller's transaction was aborted before this call: by an earlier
     /// failed call, or by a failed statement of the caller (SQLSTATE `25P02`).
     TransactionAlreadyAborted,
+    /// The server refused a statement of the call with a SQLSTATE that Perennial does
+    /// not classify. The detail has the SQLSTATE.
+    SqlstateNotClassified,
+    /// The caller's driver failed a statement of the call and gave no SQLSTATE that can
+    /// be read: the server did not answer with an error, or the driver kept no code of
+    /// it. The detail has the text of the driver.
+    CallerDriverFailed,
 }
 
 impl CallerStatementCause {
@@ -100,6 +107,8 @@ impl CallerStatementCause {
             Self::Transient(code) => RefusalCode::from(code),
             Self::Deploy(code) => RefusalCode::from(code),
             Self::TransactionAlreadyAborted => RefusalCode::TransactionAlreadyAborted,
+            Self::SqlstateNotClassified => RefusalCode::SqlstateNotClassified,
+            Self::CallerDriverFailed => RefusalCode::CallerDriverFailed,
         }
     }
 }

@@ -204,6 +204,9 @@ fn connect_failure(cause: &ConnectFailure, site: &CallSite, detail: &str) -> Fai
             site,
             detail,
         ),
+        ConnectFailure::ServerCertificateRefused(_) => {
+            deploy(DeployCode::DatabaseServerCertificateRefused, site, detail)
+        }
         ConnectFailure::SettingsRefusedByDriver(_) => deploy(
             DeployCode::DatabaseConnectionSettingsUnreadable,
             site,

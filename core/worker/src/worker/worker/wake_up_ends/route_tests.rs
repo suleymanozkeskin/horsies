@@ -38,7 +38,7 @@ use crate::worker::own_stop::OwnStopWrite;
 use crate::worker::probation::{ChildExitTrigger, WakeUpOccupantFacts};
 use crate::worker::recovery::ReaperPassOptions;
 use crate::worker::relay::AppOutboxRelays;
-use crate::worker::worker::lost_ends::LostEndRule;
+use crate::worker::worker::lost_ends::{LookCause, LostEndRule, LostEndWatch};
 use crate::worker::worker::{
     ChildExitInput, ExitedWakeUp, WorkerCoordinator, WorkerCoordinatorConfig,
 };
@@ -528,22 +528,89 @@ async fn a_lock_of_another_session_costs_the_stop_one_wait_and_the_claim_passes_
     assert!(matches!(stopped, OwnStopWrite::NotMatched), "{stopped:?}");
     assert!(waited_once.elapsed() < Duration::from_secs(SHORT_BOUND_SECONDS.into()));
 
-    let nothing_held = HashSet::new();
     let behind_the_lock = worker
-        .reconcile_claimed_wake_ups(&nothing_held)
+        .reconcile_claimed_wake_ups_while_serving(HashSet::new())
         .await
         .expect_err("the holder keeps its lock");
-    worker.note_failed_reconcile(&behind_the_lock);
+    assert!(behind_the_lock.waited_in_the_server(), "{behind_the_lock}");
     assert!(!worker.take_wake_up_claim_reconcile_needed());
+
+    let mut watch = LostEndWatch::start(own, Instant::now());
+    for (cause, asks) in [(LookCause::AfterReconnect, false), (LookCause::Due, true)] {
+        let ended = worker.look_for_lost_ends(&mut watch, Instant::now(), cause);
+        assert_eq!(ended.await.expect("the look"), 0);
+        assert_eq!(
+            worker.take_wake_up_claim_reconcile_needed(),
+            asks,
+            "{cause:?}"
+        );
+    }
 
     holder.batch_execute("COMMIT").await.expect("commit");
     h.pool.close();
     let not_sent = worker
-        .reconcile_claimed_wake_ups(&nothing_held)
+        .reconcile_claimed_wake_ups_while_serving(HashSet::new())
         .await
         .expect_err("the pool is closed");
-    worker.note_failed_reconcile(&not_sent);
+    assert!(!not_sent.waited_in_the_server(), "{not_sent}");
     assert!(worker.take_wake_up_claim_reconcile_needed());
+    stop(worker, h).await;
+}
+
+/// The bound of each statement of the worker in the test below, in seconds: longer than one
+/// first wait for each locked run.
+const BOUND_OF_THREE_WAITS_SECONDS: u32 = 5;
+
+/// Another session holds the entries of three wake-ups that this worker shows claimed. The
+/// releases wait for it one bound together, and not one bound each. The wake-up that no
+/// session holds comes last: it is released, and its recorded steps are counted, although the reconcile
+/// ends with the error of a lock.
+#[tokio::test]
+async fn the_releases_of_one_reconcile_share_one_wait_and_count_what_they_released() {
+    let mut h = fixture().await;
+    let url = h.db.url().to_owned();
+    let bound = BOUND_OF_THREE_WAITS_SECONDS;
+    h.pool = Arc::new(session_core_pool_for_test_url_with_timeout(&url, 4, bound));
+    let watched = WatchedTelemetry::new();
+    let worker = watched_coordinator(&h, &watched).await;
+    let mut runs = Vec::new();
+    for number in 0..4 {
+        let _run = h.start_graph(FLOW, 1, b"{}").await;
+        let wake_up = next_wake_up(&worker).await.expect("the wake-up");
+        let begun = begun_of(&h, &wake_up).await;
+        if number == 3 {
+            h.record_two_values_and_die(&begun).await;
+        }
+        runs.push(begun.workflow_run_id);
+    }
+    assert!(runs.is_sorted(), "the releases go in the order of the runs");
+    let (free, locked) = runs.split_last().expect("four runs");
+    let holder = h.db.connect().await;
+    holder.batch_execute("BEGIN").await.expect("begin");
+    let held = holder
+        .execute(
+            "SELECT 1 FROM perennial.perennial_wake_up_queue \
+             WHERE workflow_run_id = ANY($1) FOR UPDATE",
+            &[&locked],
+        )
+        .await
+        .expect("the holder takes the entries");
+    assert_eq!(held, 3);
+
+    let began = Instant::now();
+    let refused = worker
+        .reconcile_claimed_wake_ups(&HashSet::new())
+        .await
+        .expect_err("the holder keeps its locks");
+    let waited = began.elapsed();
+    assert!(refused.waited_in_the_server(), "{refused}");
+    assert!(waited < Duration::from_secs(bound.into()) * 2, "{waited:?}");
+    assert_eq!(claim_and_end_of(&h, *free).await.0, None, "the free run");
+    assert_eq!(
+        watched.series(MetricId::WorkflowStepsRecorded),
+        vec![(Vec::new(), SampleValue::Counter(2))]
+    );
+    holder.batch_execute("COMMIT").await.expect("commit");
     stop(worker, h).await;
 }
 

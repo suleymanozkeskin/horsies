@@ -132,7 +132,8 @@ impl BlockingRuntime {
 /// The server reads each parameter text by the type that the statement gives it. It refuses a text that does not fit the
 /// type with its SQLSTATE (`22P02` for a text that is no number), and the transaction is then aborted: it can only roll back. The
 /// adapter for `sqlx` reads the text before it sends the statement: its refusal has an empty SQLSTATE, and the
-/// transaction goes on.
+/// transaction goes on. A call of Perennial on the connection that meets a refusal with an empty SQLSTATE answers
+/// `CALLER_DRIVER_FAILED`, and the transaction can only roll back.
 pub trait CallerConnection: Send {
     /// Executes a statement and answers the number of rows affected.
     fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError>;
@@ -464,7 +465,7 @@ TEMPLATES = {
         "shared: Arc::clone(&self.shared), app_database: self.app_database.clone(), runtime: self.runtime.clone() }"
     ),
     ("Client", "create"): "crate::Client::create(definitions, config).map(Client::of)",
-    ("Client", "with_give_up_after"): "Client::of(self.inner.with_give_up_after(bound))",
+    ("Client", "with_give_up_after"): "self.inner.with_give_up_after(bound).map(Client::of)",
     ("Client", "transaction"): (
         "CallerTransaction { connection: ConnectionAdapter { connection }, "
         "route: crate::client::TransactionRoute::Client(Arc::clone(&self.inner.shared)), "

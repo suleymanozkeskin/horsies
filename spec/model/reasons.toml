@@ -43,7 +43,7 @@ meaning = "Retention removed the record of the first call, so no call can tell w
 [reason.CallerTransactionFailed]
 code = "CALLER_TRANSACTION_FAILED"
 retry = "AFTER_CALLER_TRANSACTION_RESTART"
-fields = { cause = "TransientCode or DeployCode or CallerTransactionCode (TRANSACTION_ALREADY_ABORTED)" }
+fields = { cause = "TransientCode or DeployCode or CallerTransactionCode" }
 cause_profile_key = "CallerTransactionFailed"
 meaning = "A statement failed on the caller connection; the caller transaction can only roll back."
 

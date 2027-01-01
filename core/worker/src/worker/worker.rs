@@ -53,7 +53,8 @@ use crate::worker::relay::{
 use crate::worker::waiting_runs::{RoundEnd, WaitingRunPasses, WaitingRuns};
 use perennial_core_db::db::{CorePool, WORST_END_AFTER_DEADLINE};
 use perennial_core_durable::durable::wake_up::{
-    release_unheld_wake_ups, release_unreached_wake_up, ReconciledWorkerWakeUps, WakeUpPolicy,
+    release_unheld_wake_ups, release_unreached_wake_up, ReconciledWorkerWakeUps,
+    ReleasedUnheldWakeUps, ReleasesEnd, WakeUpPolicy,
 };
 use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
 use perennial_core_model::compiled_once::compiled_once;
@@ -755,11 +756,11 @@ impl WorkerCoordinator {
         self.wake_up_reconcile.note_claim_pass_error();
     }
 
-    /// Notes that the reconcile of a claim pass failed with `error`: the next claim pass
+    /// Notes that a reconcile of the claim loop failed with `error`: the next claim pass
     /// tries again. One that waited in the server until its end is not tried by the next
-    /// pass: the claim pass waited with it, and the session that it waited for can hold
+    /// pass: the claim loop waited with it, and the session that it waited for can hold
     /// its lock for long. The regular look for lost ends asks for the next one.
-    pub(crate) fn note_failed_reconcile(&self, error: &WorkerCoordinatorError) {
+    fn note_failed_reconcile(&self, error: &WorkerCoordinatorError) {
         if !error.waited_in_the_server() {
             self.note_wake_up_claim_reconcile_needed();
         }
@@ -1523,13 +1524,16 @@ impl WorkerCoordinator {
     /// of them has tries of its own, which wait 1 s at most
     /// ([`Self::give_back_kept_wake_up_claims`]).
     ///
-    /// Errors: as [`Self::reconcile_claimed_wake_ups`].
+    /// Errors: as [`Self::reconcile_claimed_wake_ups`]. The worker notes when the next one
+    /// runs ([`Self::note_failed_reconcile`]).
     pub(crate) async fn reconcile_claimed_wake_ups_while_serving(
         &self,
         mut held_runs: HashSet<Uuid>,
     ) -> Result<ReconciledWorkerWakeUps, WorkerCoordinatorError> {
         held_runs.extend(self.kept_claims.runs());
-        self.reconcile_claimed_wake_ups(&held_runs).await
+        self.reconcile_claimed_wake_ups(&held_runs)
+            .await
+            .inspect_err(|error| self.note_failed_reconcile(error))
     }
 
     /// [`Self::reconcile_claimed_wake_ups`], where a begun wake-up ends for
@@ -1541,11 +1545,16 @@ impl WorkerCoordinator {
     ) -> Result<ReconciledWorkerWakeUps, WorkerCoordinatorError> {
         let kept = self.wake_up_reconcile.kept_runs(held_runs);
         let (pool, log) = (&self.main_pool, self.log);
-        let reconciled = release_unheld_wake_ups(pool, log, self.registration(), &kept, cause)
-            .await
-            .map_err(WorkerCoordinatorError::from)?;
+        let ReleasedUnheldWakeUps { reconciled, end } =
+            release_unheld_wake_ups(pool, log, self.registration(), &kept, cause)
+                .await
+                .map_err(WorkerCoordinatorError::from)?;
+        // Also after a release that failed: the others are committed.
         self.count_recorded_steps(&reconciled.released).await;
-        Ok(reconciled)
+        match end {
+            ReleasesEnd::EveryClaimTried => Ok(reconciled),
+            ReleasesEnd::StoppedBy(error) => Err(WorkerCoordinatorError::from(error)),
+        }
     }
 
     /// Writes the stop of this worker about itself ([`write_own_stop`]): the

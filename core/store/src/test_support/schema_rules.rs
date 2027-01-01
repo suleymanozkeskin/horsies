@@ -153,25 +153,31 @@ fn with_rule_text_lifted(definition: &str, rule: &str, text: &str) -> String {
         .join("\n")
 }
 
-/// The expression of the first short test of `<table>_row_rules`, over the
-/// columns of the table: its first condition, which stands alone, and the rest.
-/// A row for which it is true passes the function without the test of all
-/// rules. Panics when the function has no short test.
-pub async fn short_test_of(client: &Client, table: &str) -> String {
+/// The expression of the short test of `<table>_row_rules` for the rows `kind`,
+/// over the columns of the table: what stands alone in it, and the rest. A row
+/// for which it is true passes the function without the test of all rules.
+/// Panics when the function has no short test for these rows. `kind` is the
+/// text of `COMMON_ROWS` in `tools/row-rules/generate.py`.
+pub async fn short_test_of(client: &Client, table: &str, kind: &str) -> String {
+    // The first quantifier of a pattern of PostgreSQL decides for the whole pattern. It must be a
+    // lazy one, or the match goes on to the last short test of the function.
     let found: Option<String> = client
         .query_one(
             "SELECT short.found[1] || ' AND ' || short.found[2] \
              FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
              CROSS JOIN LATERAL regexp_match(p.prosrc, \
-                 '    -- Short test: [^\\n]*?\\n    IF ([^\\n]*) THEN\\n        IF (.*?)\\n        THEN\\n') \
+                 '    -- Short test: ' || $2::text \
+                     || '\\.\\n    (?:ELS)??IF ([^\\n]*?) THEN\\n        IF (.*?)\\n        THEN\\n') \
                  AS short(found) \
              WHERE n.nspname = 'perennial' AND p.proname = $1::text || '_row_rules'",
-            &[&table],
+            &[&table, &kind],
         )
         .await
         .unwrap_or_else(|cause| panic!("read the row rules of perennial.{table}: {cause:?}"))
         .get(0);
-    found.unwrap_or_else(|| panic!("the row rules of perennial.{table} have no short test"))
+    found.unwrap_or_else(|| {
+        panic!("the row rules of perennial.{table} have no short test for {kind}")
+    })
 }
 
 /// The expression of the rule `rule` of `perennial.<table>` over the columns

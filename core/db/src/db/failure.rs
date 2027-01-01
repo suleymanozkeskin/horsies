@@ -350,6 +350,15 @@ pub enum ConnectFailure {
          identity of the server and the password"
     )]
     AuthenticationFailedInClient(tokio_postgres::Error),
+    /// The TLS client refused the certificate of the server: an unknown
+    /// authority, a certificate for another host name, or a time outside its
+    /// validity. The same settings meet the same certificate again.
+    #[error(
+        "the certificate of the server is refused: {}; check the sslrootcert and the host name \
+         of the URL, and the certificate of the server",
+        DriverErrorText(.0)
+    )]
+    ServerCertificateRefused(tokio_postgres::Error),
     /// The driver refused its connection configuration for another reason
     /// than a missing password.
     #[error("the driver refused the connection settings ({0})")]
@@ -414,7 +423,10 @@ fn client_side_cause(password: ConfiguredPassword, error: tokio_postgres::Error)
         (DriverErrorKind::InvalidConfiguration, ConfiguredPassword::Present) => {
             ConnectFailure::SettingsRefusedByDriver(error)
         }
-        (DriverErrorKind::Other, _) => ConnectFailure::TransportFailed(error),
+        (DriverErrorKind::Other, _) => match tls_failure(&error) {
+            TlsFailure::CertificateRefused => ConnectFailure::ServerCertificateRefused(error),
+            TlsFailure::OtherTls | TlsFailure::NotTls => ConnectFailure::TransportFailed(error),
+        },
     }
 }
 
@@ -448,11 +460,9 @@ impl ConnectError {
             ConnectFailure::ServerRefused(error) => sqlstate_transience(error.code()),
             ConnectFailure::PasswordMissing(_)
             | ConnectFailure::AuthenticationFailedInClient(_)
+            | ConnectFailure::ServerCertificateRefused(_)
             | ConnectFailure::SettingsRefusedByDriver(_) => Transience::Permanent,
-            ConnectFailure::TransportFailed(error) => match tls_failure(error) {
-                TlsFailure::CertificateRefused => Transience::Permanent,
-                TlsFailure::OtherTls | TlsFailure::NotTls => Transience::Transient,
-            },
+            ConnectFailure::TransportFailed(_) => Transience::Transient,
             ConnectFailure::SessionSetupFailed { error, .. } => match error.as_db_error() {
                 Some(server_error) => sqlstate_transience(server_error.code()),
                 None => Transience::Transient,
@@ -469,7 +479,9 @@ impl ConnectError {
     /// of the session. A timeout and a socket failure are not tried again.
     pub(crate) fn plain_retry(&self) -> PlainRetry {
         match &self.cause {
-            ConnectFailure::ServerRefused(_) => PlainRetry::Allowed,
+            ConnectFailure::ServerRefused(_) | ConnectFailure::ServerCertificateRefused(_) => {
+                PlainRetry::Allowed
+            }
             ConnectFailure::TransportFailed(error) => match tls_failure(error) {
                 TlsFailure::CertificateRefused | TlsFailure::OtherTls => PlainRetry::Allowed,
                 TlsFailure::NotTls => PlainRetry::NotAllowed,

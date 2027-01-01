@@ -172,7 +172,6 @@ column perennial_retention_classes.period_days smallint NULL NO DEFAULT
 column perennial_retention_classes.retention_class_id smallint NOT NULL NO DEFAULT
 column perennial_retention_clock.last_gap interval NOT NULL NO DEFAULT
 column perennial_retention_clock.seen_at timestamp with time zone NOT NULL NO DEFAULT
-column perennial_retention_clock.stepped_back_at timestamp with time zone NULL NO DEFAULT
 column perennial_retention_clock.trusted_for interval NOT NULL NO DEFAULT
 column perennial_retention_clock_gaps.ended_at timestamp with time zone NOT NULL NO DEFAULT
 column perennial_retention_clock_gaps.length interval NOT NULL NO DEFAULT
@@ -816,8 +815,7 @@ constraint perennial_retention_classes.perennial_retention_classes_identity UNIQ
 constraint perennial_retention_classes.perennial_retention_classes_pkey PRIMARY KEY (retention_class_id)
 constraint perennial_retention_classes.perennial_retention_classes_row_rules CHECK (perennial_retention_classes_row_rules(family, kind, period_days, leaf_days))
 constraint perennial_retention_classes.perennial_retention_classes_shape_by_kind CHECK ((kind = 1 AND period_days IS NOT NULL AND period_days BETWEEN 1 AND 18250 AND leaf_days IS NOT NULL AND leaf_days = greatest(1, pg_catalog.ceil(period_days::numeric / 16.0))::smallint) OR (kind = 2 AND period_days IS NULL AND leaf_days IS NULL))
-constraint perennial_retention_clock.perennial_retention_clock_last_gap_range CHECK (last_gap >= interval '0')
-constraint perennial_retention_clock.perennial_retention_clock_row_rules CHECK (perennial_retention_clock_row_rules(trusted_for, last_gap))
+constraint perennial_retention_clock.perennial_retention_clock_row_rules CHECK (perennial_retention_clock_row_rules(trusted_for))
 constraint perennial_retention_clock.perennial_retention_clock_trusted_for_above_zero CHECK (trusted_for > interval '0')
 constraint perennial_retention_clock_gaps.perennial_retention_clock_gaps_length_above_zero CHECK (length > interval '0')
 constraint perennial_retention_clock_gaps.perennial_retention_clock_gaps_pkey PRIMARY KEY (ended_at)
@@ -1263,8 +1261,8 @@ function perennial_retention_classes_refuse_row(family smallint, kind smallint, 
 function perennial_retention_classes_row_rules(family smallint, kind smallint, period_days smallint, leaf_days smallint) -> boolean
 function perennial_retention_clock_gaps_refuse_row(length interval) -> boolean
 function perennial_retention_clock_gaps_row_rules(length interval) -> boolean
-function perennial_retention_clock_refuse_row(trusted_for interval, last_gap interval) -> boolean
-function perennial_retention_clock_row_rules(trusted_for interval, last_gap interval) -> boolean
+function perennial_retention_clock_refuse_row(trusted_for interval) -> boolean
+function perennial_retention_clock_row_rules(trusted_for interval) -> boolean
 function perennial_retention_cutoff(p_period interval) -> timestamp with time zone
 function perennial_return_attempt_permits(p_route_id integer, p_queue_stripe smallint, p_cluster_stripe smallint) -> void
 function perennial_return_owed_permits() -> boolean
@@ -1306,6 +1304,7 @@ function perennial_schedule_sets_row_rules(name text) -> boolean
 function perennial_schedule_state_refuse_row(last_fire_at timestamp with time zone, paused_at timestamp with time zone, last_fire_subject_id uuid, pause_command_id uuid, fire_count integer, skipped_since_fire integer, firing_state smallint, config_hash bytea) -> boolean
 function perennial_schedule_state_row_rules(last_fire_at timestamp with time zone, paused_at timestamp with time zone, last_fire_subject_id uuid, pause_command_id uuid, fire_count integer, skipped_since_fire integer, firing_state smallint, config_hash bytea) -> boolean
 function perennial_send_attempts_alone(p_task_run_ids uuid[], p_worker_id integer, p_generations bigint[]) -> TABLE(task_run_id uuid, outcome text)
+function perennial_send_one_task_run(p_id uuid, p_request_digest uuid, p_trace_id uuid, p_sent_at timestamp with time zone, p_due_at timestamp with time zone, p_due_after_micros bigint, p_deadline timestamp with time zone, p_deadline_after_micros bigint, p_deadline_scope smallint, p_priority smallint, p_max_attempts smallint, p_retention_class_id smallint, p_has_id_ranges boolean, p_input bytea, p_trace_carrier text, p_stored_bytes bigint, p_task_name text, p_queue_name text, p_options_id integer, p_queue_priority smallint, p_task_retention_class_id smallint, p_installation_id uuid, p_call_lock integer, p_id_time timestamp with time zone, p_clock_skew_micros bigint, p_origin smallint, p_sent_by_run_id uuid, p_sent_by_step_seq integer, p_claim_worker_id integer, p_claim_generation bigint, p_claim_attempt smallint, p_doorbell_prefix text, p_doorbell_payload text) -> TABLE(sent_run_id uuid, sent_due_at timestamp with time zone, sent_deadline timestamp with time zone, sent_route_id integer, sent_transaction_id bigint)
 function perennial_send_owed_notices(p_limit integer) -> TABLE(notices_sent integer, gap_rows_taken integer)
 function perennial_settle_sent_alone(p_task_name_ids integer[], p_task_run_ids uuid[], p_sent_alone smallint[], p_ended_hows smallint[], p_error_codes text[]) -> void
 function perennial_signal_names_refuse_row(buffer_limit integer, match_key_rule smallint, name text) -> boolean

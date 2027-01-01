@@ -511,7 +511,7 @@ The step runs in the seat of the wake-up and holds one database connection until
 
 | Subject | Rule |
 |---------|------|
-| Parameters | `null`, a boolean, a `bigint`, a finite number, a string, a `Uint8Array`, a `Date`, and an object or an array (as `jsonb`). Pass a value of another type as text and cast it: `$1::uuid`, `$1::numeric`. `null` goes as `text`: cast it for a column of another type (`$1::integer`). |
+| Parameters | `null`, a boolean, a `bigint`, a finite number, a string, a `Uint8Array`, a `Date`, and an object or an array (as `jsonb`). Pass a value of another type as text and cast it: `$1::uuid`, `$1::numeric`. `null` goes as `text`: cast it for a column of another type (`$1::integer`). A `Uint8Array` whose memory is a `SharedArrayBuffer` is refused with a `PerennialDefect`, because another thread can write it while Perennial reads it: pass a copy (`view.slice()`). |
 | Columns of an answer | `boolean`, the integer types, `real`, `double precision`, the text types, `bytea`, `uuid`, `timestamptz`, `json` and `jsonb`. Cast a column of another type: `amount::text`. A `uuid` comes as text, a `timestamptz` as a `Date`, and an integer above 2^53 - 1 as a `bigint`. A function that returns nothing (the type `void`, as `pg_notify`) answers `null`. |
 | Rows of an answer | At most 10,000 for each statement. An `UPDATE` with no `RETURNING` answers none, and its `rowCount` is the number of rows that it wrote. |
 | Transaction control | A statement that starts with `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` or a similar word is refused. |

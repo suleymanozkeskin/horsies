@@ -928,9 +928,10 @@ fn kernel_support(
 /// Open a pidfd of this process and close it again.
 #[cfg(target_os = "linux")]
 fn open_own_pidfd() -> io::Result<()> {
+    let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits pid_t");
     // SAFETY: pidfd_open of this process's own pid; it returns a new
     // descriptor or -1 and touches no memory of this process.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0) };
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, own, 0) };
     match RawFd::try_from(fd) {
         Ok(fd) if fd >= 0 => {
             // SAFETY: the kernel returned a new descriptor that nothing else
@@ -956,15 +957,10 @@ fn set_subreaper(enabled: bool) -> io::Result<()> {
         true => 1,
         false => 0,
     };
-    let unused: libc::c_ulong = 0;
-    // SAFETY: prctl with integer arguments, passed as the unsigned longs
-    // the kernel reads.
-    let result =
-        unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, value, unused, unused, unused) };
-    match result {
-        0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
-    }
+    crate::worker::executor::process_control::set_process_attribute(
+        libc::PR_SET_CHILD_SUBREAPER,
+        value,
+    )
 }
 
 /// Never called off Linux: no preload process starts there.

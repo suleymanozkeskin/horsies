@@ -16,10 +16,13 @@
 //! - [`handler_child`]: the one child that runs the event handlers of the
 //!   app; not a slot.
 //! - [`placement`]: the CPUs of the worker process and of its children.
+//! - `process_control` (Linux): the one `prctl` call of the crate.
 
 pub mod child_host;
 pub mod handler_child;
 pub mod placement;
+#[cfg(target_os = "linux")]
+pub(crate) mod process_control;
 pub mod protocol;
 pub mod slots;
 pub mod supervisor;

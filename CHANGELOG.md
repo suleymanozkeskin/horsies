@@ -116,6 +116,16 @@ marked **Breaking** below.
   crate awaits, so that its body is compiled in one crate only.
 
 ### Changed
+- **Breaking: a refused server certificate has its own code**, the deployment code
+  `DATABASE_SERVER_CERTIFICATE_REFUSED`, in the three clients. Before, an unknown authority
+  or a wrong host name gave the passing fault `DATABASE_UNREACHABLE`: a worker tried again
+  for minutes and ended with exit status 4. It now ends at once with exit status 3. A match
+  over every deployment code needs the new case.
+- **Breaking: Python: a durable body cannot hide a call that the client refuses.** A
+  `ctx.sleep` or a wait with an `until` that has no time zone, a `ctx.cancel` with no scope,
+  or a call with an argument of another type quarantines the run with `WORKFLOW_CODE_RAISED`,
+  also when the body catches the error. Before, the sleep or the step did not run, and the
+  run could end completed. These calls raise `PerennialDefect`, with the name of the call.
 - **A wait for an ended task run reads the database twice, however many retention
   periods the app has.** It looks first in the retention class that held the last ended
   run of the same task. Before, it looked through the classes one after the other, with
@@ -173,6 +183,12 @@ marked **Breaking** below.
   less.** Its begin and its end no longer update the row of its run. A reader
   computes the open steps of the run and the rank of the next end from the last
   two steps. The answers do not change.
+- **A child process reads its memory use after each task from a file that it keeps open.**
+  It opens `/proc/self/statm` once and reads it at its start after each task, in place of
+  an open, two reads and a close for each task. In a Rust child process with 100 seats and
+  tasks with no work, the reading took about 2 microseconds of processor time in place of
+  about 14 (release build, AMD EPYC Milan under load). The number is the same; a read that
+  ends inside the number is refused, as an unreadable file is.
 - **The check of a JSON value takes about a third of its processor time.** The
   worker and its child processes check the inputs and the results of tasks and steps
   against the rules of a stored value. The check now looks at 16 bytes in one step and
@@ -196,6 +212,25 @@ marked **Breaking** below.
   rule, so the rules refuse the same rows with the same errors. The first send with a
   priority that its route never had goes through the transaction, 12 round trips
   more, once in the life of the database.
+- **A claim, a begin and the rows of a workflow step take less CPU of the server.** The
+  rules of `perennial_attempt_queue` and `perennial_task_runs` now have a short test for
+  each kind of row that the engine writes most: the task run of a send and of a step,
+  and the queue entry of both when it waits, is claimed and has begun. On PostgreSQL
+  18.7, the rules of a claimed entry, a begun entry or a row of a step, written alone in
+  a transaction, take 6 to 16 microseconds in place of 15 to 22: the medians of 5 rounds
+  in turn, on a host with other work. Every other row goes on to every rule, so the
+  rules refuse the same rows with the same errors.
+- **A send in your own transaction and a send from the body of a task take fewer
+  round trips.** A send of one item with no key and no run limit is one call of the
+  new schema function `perennial_send_one_task_run`. In your own transaction it takes
+  1 round trip on your connection in place of 8, and none on the pool of the client
+  in place of up to 4, when the client sent this task before. From the body of a
+  task it takes 2 in place of 13. The function writes what the send wrote before:
+  the task run, its feed event, its queue entry and the notice owed at the commit.
+  It holds the claim of the attempt up to the commit, as before. When it cannot
+  write the send it writes nothing, and the statements of 0.9.0 answer it, so each
+  refusal keeps its code. A batch, a keyed send and a send of a task with a run
+  limit take the statements of 0.9.0.
 - **A start of one workflow run sends the notice of its route in the same round
   trip**, on a direct or session-mode connection. It writes no row to the notice
   outbox and starts no drain. The run is committed before the notice goes, as
@@ -297,6 +332,11 @@ marked **Breaking** below.
   was closed during its probe, not the stop of a worker. That cause is now
   `DATABASE_CONNECTION_LOST`, a transient code. A stop signal at the start of a worker
   ends it with the exit code 0, as before.
+- **Breaking: with a value codec, the plain input of a child workflow node of a graph has
+  at most 1 GiB.** The case: the values that the node takes have more than 1 GiB of
+  plain text together, and the codec makes them smaller than the stored value limit.
+  Before, the child started. Now the node ends as failed with `STEP_INPUT_REFUSED`. A
+  task node had this limit already.
 - **Breaking: a stored value has at most 255 MiB, before 256 MiB.** This is the
   highest limit of the cluster settings; the default stays 8 MiB. `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea`
   as hex. A run whose input and result both had 256 MiB made a database that
@@ -388,6 +428,13 @@ marked **Breaking** below.
   in place of `CheckedClient`. `CheckLive::of_client` takes `&CheckedSettings`
   and `&CheckedApp` in place of `CheckedClient`. The field
   `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
+- **Breaking (Rust, the crate `perennial-core`): `host::run_child_host` and
+  `process_exit::run_at_exit` are `unsafe fn`.** `run_child_host` takes over the
+  descriptor that its arguments name and closes it when it returns, so the caller
+  must make sure that the number is the socket that the supervisor passed and that
+  no other code owns it. `run_at_exit` gives a function to the C library: it must
+  stay in memory until the process ends and must call no `exit`. A program of the
+  crate `perennial` (`Client::serve`, `cli::run`) does not change.
 
 ### Fixed
 - **Linux: a child whose kernel refuses its parent-death signal logs one WARN line and
@@ -464,6 +511,25 @@ marked **Breaking** below.
   met it again at each wake-up. After the crash limit the run is quarantined now, and it
   goes on when an operator raised the limit and unblocks it. A refused `LISTEN` follows
   its SQLSTATE in the same way.
+- **Breaking: a failed statement in a caller transaction is a refusal.** Before,
+  a call in your transaction raised `PerennialDefect` (in Rust, a panic) when the server
+  answered with a SQLSTATE that Perennial does not list, or when the driver gave none.
+  Examples are `26000` behind a pooler that keeps no prepared statements, and `0A000` of
+  a server without a feature. The call now answers `CallerTransactionFailed`, with one of
+  two new members of `CallerTransactionCode` in the Python, TypeScript and Rust clients:
+  `SQLSTATE_NOT_CLASSIFIED` (`detail` has the SQLSTATE and the text of the server) and
+  `CALLER_DRIVER_FAILED` (`detail` has the text of the driver). The transaction can only
+  roll back. A match over every cause needs the two new cases. `PerennialDefect` stays for
+  one case: the driver also fails the statement that ends the transaction and gives no
+  answer of the server, so a commit of yours could still succeed. Its text has the text of
+  the driver.
+- **Breaking (Rust): `Client::with_give_up_after` returns `Result<Client,
+  InvalidConfig>`.** It panicked for a bound with a part below a microsecond or above
+  the maximum. It now gives the same problem as `Config::give_up_after`. Add `?` to the
+  call. A bound with a part below a microsecond has the code
+  `DURATION_NOT_WHOLE_MICROSECONDS` in both; the config gave `VALUE_OUT_OF_BOUND`.
+- **`ctx.new_segment::<Self>(input)` compiles** in a Rust workflow. The macro wrote
+  `Self` after the impl, where it has no meaning.
 - **The page of the web UI says why it cannot show or do something.**
   - Under a host that is not in the `hosts` of `open_to_every_caller`, the browser gets
     a page that names the cause and the setting, with the status 421. The API routes
@@ -480,12 +546,15 @@ marked **Breaking** below.
   the quarantined runs. Before, only a list with a live run was read again. After a
   position that the feed no longer holds (409), the page reads them once, because the
   events between the two positions do not come.
+  A workflow run that waits for an operator (quarantined or paused, with no open task
+  run) is read when the feed says that it changed. Before, its page read it every 2 seconds.
 - **A step of the server clock deletes no record early.** Retention compared
   the end of a run with the clock of the database server, so a clock that
   stepped ahead by days dropped and purged records before their retention
   ended. Retention now counts only time that a worker saw go by. A gap of more
   than one hour between two passes does not count, and records live longer by
-  it: also after a stop of all workers. The worker warns, and the gauge
+  it: also after a stop of all workers, and after a clock that goes back and
+  ahead again. The worker warns, and the gauge
   `perennial.retention.clock.not_counted` shows the time.
 - **The Python encode of a record with plain fields no longer ends in a
   `PanicException`.** The fast path for a dataclass checked its fields by one rule and
@@ -523,6 +592,13 @@ marked **Breaking** below.
   and the standard library allows that only for an open descriptor. The child now asks
   the OS for the duplicate (`F_DUPFD_CLOEXEC`), which refuses a number with no
   descriptor.
+- **TypeScript: a child whose program fails before its child host tells the worker
+  within 2 seconds, or not at all.** The report of the cause waited with no bound
+  when the socket to the worker took no byte, so the process did not end. It now
+  has the bound of the Rust client and the core (`EXIT_DRAIN_BOUND`). The core
+  and the TypeScript bridge write the report with plain system calls on the
+  descriptor number: they make no `UnixStream` of a number that they do not own,
+  and a number with no open descriptor gives `EBADF`.
 - **A worker start that adds a cap to a queue or to the cluster can no longer
   deadlock with running work.** The registration locked the task names before the
   running attempts of the queue, and the attempts queue by queue. The end of an attempt
@@ -632,6 +708,11 @@ marked **Breaking** below.
   `default_transaction_isolation`, `default_transaction_read_only`,
   `statement_timeout`, `lock_timeout` and `session_replication_role`. It sends no
   message more.
+- **A graph node that takes many large values no longer fills the memory of the worker.**
+  A wake-up read the values for all nodes that it started in one statement, up to 64
+  nodes, before it compared an input with its limit. It now reads them in parts of at
+  most 8 MiB, or one larger value alone. Without a codec, it refuses an input above the
+  stored value limit from the stored sizes and does not read the rest of the values.
 - **A graph run with large inputs no longer stops for ever.** The inputs of the
   steps that one wake-up starts, and those of a graph build, went to the database in
   one message. PostgreSQL refuses a message above 1 GiB, for example 64 inputs of
@@ -767,6 +848,40 @@ marked **Breaking** below.
   of `DATABASE_URL_MALFORMED`, `VALUE_OUT_OF_BOUND`, `VALUE_CODEC_CANNOT_DECODE`,
   `APP_DATABASE_UNREADABLE` and `SERVER_CONNECTION_LIMIT_UNREADABLE`, and the
   Errors Reference, name each cause now. No code changed.
+- **A missed fire time is no longer refused because its day was met late.** A fire that found
+  missed days first made their storage, and then fired in a second transaction. That one refused
+  with `ID_RANGE_CLOSED` a past day that the first one had not met: it ran out of time, the day
+  ended in between, or another worker fired the same schedule. Such a fire time now stays due,
+  and the next transaction fires it. 0.9.0 lost these fire times too.
+
+- **TypeScript: a `Uint8Array` whose memory is a `SharedArrayBuffer` is refused where
+  Perennial reads bytes of JavaScript**: a statement parameter of a database step or
+  of a caller transaction, an answer of a body, of a `ValueCodec` or of a driver, and
+  the body of a request to the web handler. Another thread (`worker_threads`) can
+  write that memory while Perennial copies it, and the copy then mixes bytes of two
+  states. The refusal is that of a value of another type. A parameter and a request
+  body give a `PerennialDefect` that names the field and says to pass a copy
+  (`view.slice()`); an answer ends its call as an answer of another type does. The
+  check is one more Node-API call for each value: about 5 ns on Node 26, about 35 ns
+  on Bun 1.4.
+- **Linux: a worker whose standard streams are closed gets the OOM report of each
+  child.** A child reports to the worker how it raised its OOM score. A worker that
+  started with fds 0, 1 and 2 closed could get the two ends of that report on fds 1
+  and 2, and the spawn put the standard error of the child on fd 2 before the child
+  wrote its report. The bytes of the report then went to the standard error of the
+  child, and the worker logged that the child gave no report. The write end is now
+  numbered above fd 2, as the socket of the child is.
+- **Linux: a child sets its parent-death signal with every argument that `prctl`
+  reads.** The C function is variadic, and musl reads four values after the option for
+  every option. The call passed one, which is undefined behaviour in C. Each call now
+  passes all four.
+- **A repeat of a lost rerun or `signal_or_start` no longer answers a final refusal while its
+  first copy commits.** The reply of a rerun was lost while its commit was on its way, and
+  retention dropped the source, or a deploy changed the task, the workflow or a limit, before
+  the repeat ran. The repeat then answered, for example, `RUN_DROPPED_BY_RETENTION`, and the run
+  of the first copy existed all the same. A refused repeat now waits until the first copy has
+  ended, looks for its record again, and answers with that run. This holds for `app.repeat` and
+  for the repeats that a call makes by itself.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and

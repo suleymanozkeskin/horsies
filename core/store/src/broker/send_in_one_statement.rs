@@ -6,6 +6,9 @@
 //! transaction ([`super::enqueue_task`]). So each refusal of a send comes from the
 //! transaction, and this module names none.
 //!
+//! A send that cannot take the statement, because its commit holds the claim of an attempt or
+//! because its caller owns the transaction, calls a function of the schema ([`by_function`]).
+//!
 //! There are two forms of the statement: one for exactly one item ([`one_item`]), and the one
 //! below for a list. They write and refuse the same, except the notice of the route and the
 //! route priority. The list owes the notice in the outbox, and the one item has it rung by a
@@ -36,6 +39,7 @@
     clippy::unused_result_ok
 )]
 
+pub(crate) mod by_function;
 mod one_item;
 
 use crate::broker::cluster_value_limit::{value_limit_columns, within_value_limit};
@@ -55,10 +59,11 @@ use crate::broker::error::BrokerError;
 use crate::history::enqueue::{PreparedTaskSend, TaskSendDeadline, TaskSendDue};
 use crate::history::identity::uuid7::uuid7_birth_at;
 use crate::history::partitions::range_of_id::range_of_id;
+use perennial_core_db::db::claim_of_call::ClaimOfCall;
 use perennial_core_db::db::send_defaults_cache::TaskSendDefaults;
 use perennial_core_db::db::{
-    runs_at_read_committed, CorePool, ParameterType, Row, StatementFailure, StatementProtocol,
-    TypedStatement, WorkDeadline,
+    runs_at_read_committed, AutocommitWrite, CorePool, ParameterType, Row, StatementFailure,
+    StatementProtocol, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_model::core::defaults::{
@@ -111,7 +116,9 @@ pub enum NotWritten {
 /// Why the client does not ask the server for the send in one statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotAsked {
-    /// The `COMMIT` of the call has a duty, such as the check of the claim of an attempt.
+    /// The `COMMIT` of the call has a duty, and this module has no statement that does it: it
+    /// serves one item with no key and no run limit of a queued attempt
+    /// ([`by_function::send_for_attempt`]).
     CommitHasADuty,
     /// A run made the send, or it is a rerun or a fire of a schedule.
     OtherOrigin,
@@ -493,7 +500,7 @@ pub async fn send_in_one_statement(
 ) -> Result<OneStatementSend, SendTaskError> {
     let not_asked = |why| Ok(OneStatementSend::NotWritten(NotWritten::NotAsked(why)));
     if pool.commit_has_a_duty() {
-        return not_asked(NotAsked::CommitHasADuty);
+        return send_under_a_duty(pool, log, drain, &request).await;
     }
     let facts = match call_facts(&request) {
         Ok(facts) => facts,
@@ -548,6 +555,46 @@ pub async fn send_in_one_statement(
         Doorbells::OwedInTheOutbox => drain.after_commit(),
     }
     Ok(OneStatementSend::Sent(SendTaskBatchAnswer { items }))
+}
+
+/// The send of a call whose `COMMIT` has a duty. When the duty is the claim of the queued
+/// attempt that sends, and it sends one item, the function of the schema writes the send and
+/// holds the claim ([`by_function::send_for_attempt`]). Every other such call is not asked.
+///
+/// Errors: as [`send_in_one_statement`].
+async fn send_under_a_duty(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    request: &OneStatementRequest<'_>,
+) -> Result<OneStatementSend, SendTaskError> {
+    let not_asked = OneStatementSend::NotWritten(NotWritten::NotAsked(NotAsked::CommitHasADuty));
+    let fence = match (pool.autocommit_write(), request.lineage, request.mode) {
+        (
+            AutocommitWrite::HoldsTheClaim(ClaimOfCall::Attempt(fence)),
+            Some(SendTaskLineage::SentByTaskRun { task_run_id }),
+            SendMode::Fresh,
+        ) if task_run_id == fence.task_run_id => fence,
+        _ => return Ok(not_asked),
+    };
+    let [item] = request.items else {
+        return Ok(not_asked);
+    };
+    let known = by_function::KnownOfRegistry {
+        has_id_ranges: pool
+            .retention_class_cache()
+            .class_has_ranges(RetentionFamily::Task, item.retention_class_id),
+        remembered: request.made_with,
+    };
+    let (send, deadline) = ((item, known), pool.caller_work_deadline());
+    let sent = by_function::send_for_attempt(pool, log, send, fence, deadline).await?;
+    let Some(item) = sent else {
+        return Ok(OneStatementSend::NotWritten(NotWritten::AtTheServer));
+    };
+    drain.after_commit();
+    Ok(OneStatementSend::Sent(SendTaskBatchAnswer {
+        items: vec![item],
+    }))
 }
 
 /// How the doorbells of the routes of a committed send, or of a committed start of a

@@ -7,8 +7,7 @@ import uuid
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from functools import wraps
-from typing import TYPE_CHECKING, Any, Concatenate, Final, Literal, Never, Protocol, assert_never, cast, overload
+from typing import TYPE_CHECKING, Any, Final, Literal, Never, Protocol, assert_never, cast, overload
 
 import perennial._core as _core
 from perennial.core.bridge_dict import BridgeDict
@@ -1515,21 +1514,29 @@ def _time_reached(ans: wc.CtxWaitFirstAnsTimeReached) -> TimeReached:
     return TimeReached(reached_at=ans.reached_at)
 
 
-def _keeps_refusal[**Arguments, Made](
-    method: Callable[Concatenate[DurableContextEngine, Arguments], Made],
-) -> Callable[Concatenate[DurableContextEngine, Arguments], Made]:
-    """`method`, a part of a call that runs before the core gets the call: a defect that it raises is the end of the
-    wake-up (`DurableContextEngine.keep_refusal`)."""
+def _refusal_of(call: str, raised: Exception) -> PerennialDefect:
+    """The defect of `call`, a `ctx` call that `raised` ended. It names the call: a shared encoder names itself or another
+    call, and a value of another type raises an exception of Python. Pure."""
+    if not isinstance(raised, PerennialDefect):
+        return PerennialDefect(call, f'{type(raised).__name__}: {exception_message(raised)}')
+    # The subject of an item of a list goes on after the call: `ctx.start_steps, item 3`.
+    if raised.subject == call or raised.subject.startswith(f'{call},'):
+        return raised
+    return PerennialDefect(call, raised.cause if raised.subject.startswith('ctx.') else str(raised))
 
-    @wraps(method)
-    def kept(engine: DurableContextEngine, /, *args: Arguments.args, **kwargs: Arguments.kwargs) -> Made:
-        try:
-            return method(engine, *args, **kwargs)
-        except PerennialDefect as refused:
-            engine.keep_refusal(refused)
-            raise
 
-    return kept
+def refused_call(engine: DurableContextEngine, call: str, raised: Exception) -> PerennialDefect:
+    """The defect with which the `ctx` call `call` leaves when `raised` ended it: the end of the wake-up, also when the body
+    catches it, so the run ends as if the body had not caught it. It names the call. When the wake-up had ended before,
+    `raised` is the first error, and it stays as it is. Effects: the engine keeps the defect.
+
+    `tools/gen_context_calls.py` puts the body of each method of a workflow context inside a `try` that raises this, so no part
+    of a call can go around it. The suspend and an unreadable record are no `Exception`, and they pass."""
+    if raised is engine.ended_by and isinstance(raised, PerennialDefect):
+        return raised
+    refused = _refusal_of(call, raised)
+    engine.keep_refusal(refused)
+    return refused
 
 
 class DurableContextEngine:
@@ -1567,7 +1574,7 @@ class DurableContextEngine:
         """What ended this wake-up first: a record that did not read, or the refusal of a call. `None` while neither came."""
         return self._ended_by
 
-    def _require_open_wake_up(self) -> None:
+    def require_open_wake_up(self) -> None:
         """The first step of each call. After the end of the wake-up, no call reaches the core."""
         if self._ended_by is not None:
             raise self._ended_by
@@ -1584,13 +1591,11 @@ class DurableContextEngine:
         """Keeps the defect of a call that the core did not get, when nothing ended the wake-up before it."""
         self._ended_by = self._ended_by or refused
 
-    @_keeps_refusal
     # SAFETY: `value` is the caller's value of any type; `encoded_or_defect` refuses one that does not fit the declared type of `published`.
     def published_value(self, published: PublishedValue[Any], value: object) -> bytes:
         """The wire bytes of a value that the run publishes."""
         return encoded_or_defect(value, 'ctx.publish', 'the value', declared=published._value_type)
 
-    @_keeps_refusal
     # SAFETY: `value` is the caller's value of any type; `encode_reply_value` refuses one that does not fit the reply type of the signal.
     def reply_value(self, received: SignalReceived[Any], value: object) -> bytes:
         """The wire bytes of a reply to `received`."""
@@ -1608,7 +1613,7 @@ class DurableContextEngine:
     ) -> Answer:
         """One call of the body. `invalid_as` turns an `InvalidCall` that the core gives into the outcome of the call;
         a call with no such outcome leaves it `None`, and the `InvalidCall` is a defect."""
-        self._require_open_wake_up()
+        self.require_open_wake_up()
         answered, ans_meta, ans_values = await self._core.dispatch_wire_async(meta, values)
         return self._finish(answered, ans_meta, ans_values, decode_fn, call, invalid_as, named_as)
 
@@ -1622,7 +1627,7 @@ class DurableContextEngine:
         invalid_as: Callable[[InvalidCall], AnyOutcome] | None = None,
         named_as: str | None = None,
     ) -> Answer:
-        self._require_open_wake_up()
+        self.require_open_wake_up()
         answered, ans_meta, ans_values = self._core.dispatch_wire_blocking(meta, values)
         return self._finish(answered, ans_meta, ans_values, decode_fn, call, invalid_as, named_as)
 
@@ -1649,7 +1654,6 @@ class DurableContextEngine:
         # SAFETY: the call's `invalid_as` gives the outcome of the same call whose answer `Answer` is; the core refuses only the InvalidCall of that call.
         return cast('Answer', track_if_failed(invalid_as(refused), tracked_name))
 
-    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_run_step(
         self,
@@ -1678,7 +1682,6 @@ class DurableContextEngine:
         )
         return wc.encode_ctx_run_step(req)
 
-    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_start_step(
         self,
@@ -1708,7 +1711,6 @@ class DurableContextEngine:
         return wc.encode_ctx_start_step(req)
 
     # SAFETY: the items hold inputs of any type; `encoded_or_defect` refuses one that does not fit the input type of `task`.
-    @_keeps_refusal
     def encode_start_steps(
         self, task: Task[Any, Any, Any], items: Sequence[StepItem[Any]], among: Sequence[Task[Any, Any, Any]] | None
     ) -> list[tuple[bytes, bytes]]:
@@ -1744,7 +1746,6 @@ class DurableContextEngine:
             for start in starts
         ]
 
-    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_run_inline_step(
         self,
@@ -1771,7 +1772,6 @@ class DurableContextEngine:
         )
         return wc.encode_ctx_run_inline_step(req)
 
-    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_run_database_step(
         self,
@@ -1798,7 +1798,6 @@ class DurableContextEngine:
         )
         return wc.encode_ctx_run_database_step(req)
 
-    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_run_child(
         self,
@@ -1833,7 +1832,6 @@ class DurableContextEngine:
         )
         return wc.encode_ctx_run_child(req)
 
-    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_start_child(
         self,
@@ -1869,7 +1867,6 @@ class DurableContextEngine:
         )
         return wc.encode_ctx_start_child(req)
 
-    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_send(
         self,
@@ -2001,7 +1998,6 @@ class DurableContextEngine:
             case _:
                 assert_never(ans)
 
-    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_start(
         self,
@@ -2142,7 +2138,6 @@ class DurableContextEngine:
             dedup=dk,
         )
 
-    @_keeps_refusal
     def encode_signal(
         self,
         run: AnyWorkflowRunRef,
@@ -2184,7 +2179,6 @@ class DurableContextEngine:
             case _:
                 assert_never(ans)
 
-    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def encode_signal_or_start(
         self,
@@ -2630,13 +2624,12 @@ class DurableContextEngine:
                 assert_never(ans)
 
     def segment_steps_left(self) -> int:
-        self._require_open_wake_up()
+        self.require_open_wake_up()
         answered, ans_meta, ans_values = self._core.segment_steps_left()
         if not answered:
             _handle_unanswered(ans_meta, ans_values, call=CallName.START)
         return wc.decode_ctx_segment_steps_left_answer(ans_meta, ans_values)
 
-    @_keeps_refusal
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def new_segment(
         self, workflow: DurableFunction[Any, Any, Any], input_val: object
@@ -2652,7 +2645,7 @@ class DurableContextEngine:
         meta, values = wc.encode_ctx_new_segment(
             wc.CtxNewSegmentReq(carry=carry, target_workflow=workflow.name, target_version=workflow.version)
         )
-        self._require_open_wake_up()
+        self.require_open_wake_up()
         answered, ans_meta, ans_values = self._core.new_segment(meta, values)
         if not answered:
             res = _handle_unanswered(ans_meta, ans_values, call=CallName.START, allow_new_segment_refusal=True)

@@ -797,6 +797,12 @@ fn caller_cause_of(cause: core_refusal::CallerStatementCause) -> CallerStatement
         core_refusal::CallerStatementCause::TransactionAlreadyAborted => {
             CallerStatementCause::TransactionAlreadyAborted
         }
+        core_refusal::CallerStatementCause::SqlstateNotClassified => {
+            CallerStatementCause::SqlstateNotClassified
+        }
+        core_refusal::CallerStatementCause::CallerDriverFailed => {
+            CallerStatementCause::CallerDriverFailed
+        }
     }
 }
 

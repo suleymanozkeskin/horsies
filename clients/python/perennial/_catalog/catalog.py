@@ -584,6 +584,11 @@ class RefusalCode(Enum):
     DATABASE_AUTHENTICATION_FAILED_IN_CLIENT = 'DATABASE_AUTHENTICATION_FAILED_IN_CLIENT'
     """The client could not complete the login exchange the server asked for. `detail` names what to check."""
 
+    DATABASE_SERVER_CERTIFICATE_REFUSED = 'DATABASE_SERVER_CERTIFICATE_REFUSED'
+    """The client refused the certificate of the server: an unknown authority, another host name, or a time outside its
+    validity. `detail` names the cause.
+    """
+
     DATABASE_PARTITION_MISSING = 'DATABASE_PARTITION_MISSING'
     """A required partition of a live run's window is missing and partition maintenance does not cover that window."""
 
@@ -924,6 +929,16 @@ class RefusalCode(Enum):
     by a failed statement of the caller.
     """
 
+    SQLSTATE_NOT_CLASSIFIED = 'SQLSTATE_NOT_CLASSIFIED'
+    """The cause of a `CallerTransactionFailed` refusal: the server refused a statement
+    with a SQLSTATE that Perennial does not classify.
+    """
+
+    CALLER_DRIVER_FAILED = 'CALLER_DRIVER_FAILED'
+    """The cause of a `CallerTransactionFailed` refusal: the caller's driver failed a
+    statement and gave no SQLSTATE that can be read.
+    """
+
     COMMAND_ID_REUSED = 'COMMAND_ID_REUSED'
     """The code of a domain or recovery class of refusal."""
 
@@ -1012,11 +1027,6 @@ class DefectCauseCode(Enum):
 
     WORKER_START_REFUSED = 'WORKER_START_REFUSED'
     """The worker did not start, and no code of serve names the cause."""
-
-    CALLER_DRIVER_FAILED = 'CALLER_DRIVER_FAILED'
-    """The driver of the caller's transaction failed a statement by itself:
-    the error did not come from the server.
-    """
 
     TEST_RUNTIME_STEP_FAILED = 'TEST_RUNTIME_STEP_FAILED'
     """A test runtime could not go on, for a cause that no database condition
@@ -1914,6 +1924,8 @@ class DeployCode(Enum):
     DATABASE_PASSWORD_MISSING = 'DATABASE_PASSWORD_MISSING'
 
     DATABASE_AUTHENTICATION_FAILED_IN_CLIENT = 'DATABASE_AUTHENTICATION_FAILED_IN_CLIENT'
+
+    DATABASE_SERVER_CERTIFICATE_REFUSED = 'DATABASE_SERVER_CERTIFICATE_REFUSED'
 
     DATABASE_PARTITION_MISSING = 'DATABASE_PARTITION_MISSING'
 

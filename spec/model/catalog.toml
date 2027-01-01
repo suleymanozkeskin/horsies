@@ -107,6 +107,7 @@ DeployCode = [
   { add = "DATABASE_CONNECTION_VARIABLE_REFUSED", source = "a set libpq variable that Perennial does not apply (PGSSLMODE with no sslmode in the URL, PGSERVICE): the variable was read and is refused; it was refused with DATABASE_CONNECTION_SETTINGS_UNREADABLE" },
   { add = "DATABASE_PASSWORD_MISSING", source = "the server asks for a password and the connection has none (the URL, PGPASSWORD and ~/.pgpass give none): the driver stops with no SQLSTATE, and a retry meets the same configuration" },
   { add = "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT", source = "the client could not complete the login exchange the server asked for (a login method that the driver does not have, a required channel binding that the server does not use, a wrong SCRAM proof of the server): no SQLSTATE, and a retry meets the same exchange" },
+  { add = "DATABASE_SERVER_CERTIFICATE_REFUSED", source = "the client refused the certificate of the server (an unknown authority, a certificate for another host name, a time outside its validity): a retry meets the same certificate; it was refused with DATABASE_UNREACHABLE" },
   { add = "APP_PRELOAD_REFUSED", source = "Worker(child_preload=ChildPreload.APP), Python only: the preload process did not load the app that the children would share (its import failed, or it left a thread or a socket behind); in every other mode, and in the other clients, no worker gives it" },
   { add = "DATABASE_PARTITION_MISSING", source = "a required partition leaf of a live run's window is missing and partition maintenance does not cover that window (earlier period window or closed-purged, detaching or dropped range); operator repair recreates and attaches the partition" },
 ]
@@ -187,11 +188,12 @@ members = [
   "DATABASE_SERVER_VERSION_UNSUPPORTED", "WAKE_UP_ROUTE_NOT_REGISTERED", "TASK_NOT_QUEUED",
   "DATABASE_CONNECTION_VARIABLE_REFUSED",
   "DATABASE_PASSWORD_MISSING", "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT",
+  "DATABASE_SERVER_CERTIFICATE_REFUSED",
   "DATABASE_PARTITION_MISSING",
 ]
 
 [catalog.CallerTransactionCode]
-members = ["TRANSACTION_ALREADY_ABORTED"]
+members = ["TRANSACTION_ALREADY_ABORTED", "SQLSTATE_NOT_CLASSIFIED", "CALLER_DRIVER_FAILED"]
 meaning = "The causes of CallerTransactionFailed that are neither a TransientCode nor a DeployCode."
 
 [catalog.InvalidCallCode]
@@ -519,6 +521,7 @@ source = "core/operations/src/client_calls/refusal_of/connect.rs: the first conn
 codes = [
   "DATABASE_AUTHENTICATION_REFUSED", "DATABASE_CONNECTION_SETTINGS_UNREADABLE", "DATABASE_CONNECTION_VARIABLE_REFUSED",
   "DATABASE_PASSWORD_MISSING", "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT",
+  "DATABASE_SERVER_CERTIFICATE_REFUSED",
   "DATABASE_SCHEMA_NEWER_THAN_CLIENT",
   "DATABASE_SCHEMA_OLDER_THAN_CLIENT", "DATABASE_SCHEMA_NOT_OWN_CHAIN", "DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH", "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT",
   "DATABASE_OF_OTHER_CLIENT_FAMILY", "DATABASE_INSTALLATION_NOT_RECORDED",
@@ -606,6 +609,11 @@ codes = ["RUN_VALUE_UNREADABLE", "RUN_ERROR_CODE_UNKNOWN", "VALUE_CODEC_REFUSED"
 catalog = "CallerTransactionCode"
 source = "SQLSTATE 25P02 on a caller connection: the caller's transaction was aborted before this call (a statement or a Perennial call before it failed); the core gives it"
 codes = ["TRANSACTION_ALREADY_ABORTED"]
+
+[family.x_statement_failure]
+catalog = "CallerTransactionCode"
+source = "core/operations/src/operations/caller/failure.rs: a statement on the caller connection that the server refused with a SQLSTATE that is not in the catalogs, or that the caller's driver failed with no SQLSTATE that can be read"
+codes = ["SQLSTATE_NOT_CLASSIFIED", "CALLER_DRIVER_FAILED"]
 
 [family.d_caller_connection]
 catalog = "DeployCode"
@@ -1259,11 +1267,12 @@ InvalidCall = ["i_count", "i_cursor", "i_name", "i_time", "i_text_utf8", "i_text
 # statement on the caller connection aborts the caller's transaction, so it is a cause of CallerTransactionFailed
 # (retry AFTER_CALLER_TRANSACTION_RESTART), never a TransientError or a DeployError of the call (which would promise
 # that the same call can be made again). TRANSACTION_ALREADY_ABORTED (SQLSTATE 25P02): the transaction was aborted
-# before this call.
+# before this call. SQLSTATE_NOT_CLASSIFIED and CALLER_DRIVER_FAILED: a failed statement that names no code of the two
+# catalogs.
 [profile.tx_send]
 DeployError = ["d_task_target", "d_store_value", "d_new_runs", "d_caller_connection"]
 InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_caller_transaction", "i_id_generation", "i_text_nul", "i_option_key"]
-CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "d_connect", "t_id_range"]
+CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "x_statement_failure", "d_connect", "t_id_range"]
 
 [profile.tx_begin_commit]
 TransientError = ["t_database"]
@@ -1286,7 +1295,7 @@ add_InvalidCall = ["i_batch"]
 [profile.tx_start]
 DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_caller_connection"]
 InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_caller_transaction", "i_id_generation", "i_option_key"]
-CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "d_connect", "t_id_range"]
+CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "x_statement_failure", "d_connect", "t_id_range"]
 
 [profile.tx_keyed_start]
 from = "tx_start"
@@ -1301,17 +1310,17 @@ add_InvalidCall = ["i_batch", "i_text", "i_text_utf8", "i_text_nul"]
 [profile.tx_signal]
 DeployError = ["d_store_value", "d_caller_connection", "d_holding_class"]
 InvalidCall = ["i_payload", "i_match_key", "i_text", "i_name", "i_caller_transaction", "i_text_utf8", "i_text_nul", "i_option_key"]
-CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "d_connect", "t_id_range"]
+CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "x_statement_failure", "d_connect", "t_id_range"]
 
 [profile.tx_signal_or_start]
 DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_caller_connection"]
 InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_duration", "i_count", "i_due", "i_caller_transaction", "i_text_utf8", "i_id_generation", "i_time", "i_text_nul", "i_option_key"]
-CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "d_connect", "t_id_range"]
+CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "x_statement_failure", "d_connect", "t_id_range"]
 
 [profile.tx_rerun]
 DeployError = ["d_store_value", "d_new_runs", "d_caller_connection", "d_key_compare"]
 InvalidCall = ["i_text", "i_name", "i_caller_transaction", "i_text_utf8", "i_queue_name", "i_text_nul", "i_option_key"]
-CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "d_connect", "t_id_range"]
+CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "x_statement_failure", "d_connect", "t_id_range"]
 
 [profile.tx_keyed_rerun]
 from = "tx_rerun"
@@ -1322,7 +1331,7 @@ add_InvalidCall = ["i_duration"]
 [profile.outbox_call]
 DeployError = ["d_store_value_for_outbox", "d_new_runs", "d_batch"]
 InvalidCall = ["i_input", "i_payload", "i_match_key", "i_time", "i_duration", "i_count", "i_due", "i_text", "i_name", "i_batch", "i_app_database", "i_caller_transaction", "i_text_utf8", "i_id_generation", "i_queue_name", "i_text_nul", "i_option_key"]
-CallerTransactionFailed = ["t_database", "t_app_database", "d_database", "d_database_write", "d_app_database", "x_already_aborted"]
+CallerTransactionFailed = ["t_database", "t_app_database", "d_database", "d_database_write", "d_app_database", "x_already_aborted", "x_statement_failure"]
 
 [profile.apply_refused]
 # ApplyRefused.cause of a held call: the deployment or the call check at the apply.

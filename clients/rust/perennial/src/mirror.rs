@@ -431,6 +431,9 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> perennial_core::catalog:
         DeployCode::DatabaseAuthenticationFailedInClient => {
             perennial_core::catalog::DeployCode::DatabaseAuthenticationFailedInClient
         }
+        DeployCode::DatabaseServerCertificateRefused => {
+            perennial_core::catalog::DeployCode::DatabaseServerCertificateRefused
+        }
         DeployCode::DatabasePartitionMissing => {
             perennial_core::catalog::DeployCode::DatabasePartitionMissing
         }
@@ -647,6 +650,9 @@ pub(crate) fn deploy_code_of_core(value: perennial_core::catalog::DeployCode) ->
         }
         perennial_core::catalog::DeployCode::DatabaseAuthenticationFailedInClient => {
             DeployCode::DatabaseAuthenticationFailedInClient
+        }
+        perennial_core::catalog::DeployCode::DatabaseServerCertificateRefused => {
+            DeployCode::DatabaseServerCertificateRefused
         }
         perennial_core::catalog::DeployCode::DatabasePartitionMissing => {
             DeployCode::DatabasePartitionMissing
@@ -3256,6 +3262,9 @@ pub(crate) fn reason_code_to_core(
         ReasonCode::DatabaseAuthenticationFailedInClient => {
             Some(perennial_core::refusal::RefusalCode::DatabaseAuthenticationFailedInClient)
         }
+        ReasonCode::DatabaseServerCertificateRefused => {
+            Some(perennial_core::refusal::RefusalCode::DatabaseServerCertificateRefused)
+        }
         ReasonCode::DatabasePartitionMissing => {
             Some(perennial_core::refusal::RefusalCode::DatabasePartitionMissing)
         }
@@ -3460,6 +3469,12 @@ pub(crate) fn reason_code_to_core(
         ReasonCode::WorkflowRunDeadlinePassedWhileQueuePaused => None,
         ReasonCode::TransactionAlreadyAborted => {
             Some(perennial_core::refusal::RefusalCode::TransactionAlreadyAborted)
+        }
+        ReasonCode::SqlstateNotClassified => {
+            Some(perennial_core::refusal::RefusalCode::SqlstateNotClassified)
+        }
+        ReasonCode::CallerDriverFailed => {
+            Some(perennial_core::refusal::RefusalCode::CallerDriverFailed)
         }
     }
 }
@@ -3786,6 +3801,9 @@ pub(crate) fn reason_code_of_core(
         perennial_core::refusal::RefusalCode::DatabaseAuthenticationFailedInClient => {
             Some(ReasonCode::DatabaseAuthenticationFailedInClient)
         }
+        perennial_core::refusal::RefusalCode::DatabaseServerCertificateRefused => {
+            Some(ReasonCode::DatabaseServerCertificateRefused)
+        }
         perennial_core::refusal::RefusalCode::DatabasePartitionMissing => {
             Some(ReasonCode::DatabasePartitionMissing)
         }
@@ -4058,6 +4076,12 @@ pub(crate) fn reason_code_of_core(
         }
         perennial_core::refusal::RefusalCode::TransactionAlreadyAborted => {
             Some(ReasonCode::TransactionAlreadyAborted)
+        }
+        perennial_core::refusal::RefusalCode::SqlstateNotClassified => {
+            Some(ReasonCode::SqlstateNotClassified)
+        }
+        perennial_core::refusal::RefusalCode::CallerDriverFailed => {
+            Some(ReasonCode::CallerDriverFailed)
         }
         perennial_core::refusal::RefusalCode::CommandIdReused => None,
     }

@@ -11,7 +11,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::history::commands::{CloseOptions, DropOptions};
 use crate::history::partitions::retirement::{close_eligible_ranges, drop_expired_ranges};
 use crate::history::purge::pass_tests::send_now;
-use crate::history::purge::{run_purge_pass, PurgeOptions, PurgePlaces};
+use crate::history::purge::{run_purge_pass, PurgeOptions, PurgePassReport, PurgePlaces};
 use crate::test_support::purge::plain_rows_of;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -69,14 +69,7 @@ impl TwoRanges {
                 .await
                 .expect("a drop pass");
         assert!(dropped.failures.is_empty(), "{:?}", dropped.failures);
-        let purged = run_purge_pass(
-            &self.fx.core,
-            StatementLog::Off,
-            &PurgeOptions::default(),
-            &mut PurgePlaces::default(),
-        )
-        .await
-        .expect("a purge pass");
+        let purged = purge_pass(&self.fx).await;
         assert!(purged.failures.is_empty(), "{:?}", purged.failures);
         purged.time_not_counted
     }
@@ -93,21 +86,12 @@ impl TwoRanges {
         )
     }
 
-    /// The server clock moves by `seconds`, and no pass sees it. To the database, a stop of all workers is the same.
     async fn move_the_clock_unseen(&self, seconds: i64) {
-        self.client
-            .execute(
-                "UPDATE perennial.perennial_test_clock SET offset_by = offset_by + make_interval(secs => $1::bigint::double precision)",
-                &[&seconds],
-            )
-            .await
-            .expect("move the server clock");
+        move_the_clock_unseen(&self.client, seconds).await;
     }
 
     async fn count_time(&self) -> RetentionClock {
-        count_time_of_retention(&self.fx.core, StatementLog::Off, FEED_KEEP)
-            .await
-            .expect("write the clock of retention")
+        count_time(&self.fx).await
     }
 
     async fn gaps(&self) -> i64 {
@@ -131,6 +115,34 @@ impl TwoRanges {
             .expect("read the clock of retention")
             .get(0)
     }
+}
+
+/// The server clock moves by `seconds`, and no pass sees it. To the database, a stop of all workers is the same.
+async fn move_the_clock_unseen(client: &Client, seconds: i64) {
+    client
+        .execute(
+            "UPDATE perennial.perennial_test_clock SET offset_by = offset_by + make_interval(secs => $1::bigint::double precision)",
+            &[&seconds],
+        )
+        .await
+        .expect("move the server clock");
+}
+
+async fn count_time(fx: &TaskSendFixture) -> RetentionClock {
+    count_time_of_retention(&fx.core, StatementLog::Off, FEED_KEEP)
+        .await
+        .expect("write the clock of retention")
+}
+
+async fn purge_pass(fx: &TaskSendFixture) -> PurgePassReport {
+    run_purge_pass(
+        &fx.core,
+        StatementLog::Off,
+        &PurgeOptions::default(),
+        &mut PurgePlaces::default(),
+    )
+    .await
+    .expect("a purge pass")
 }
 
 fn days(count: i64) -> i64 {
@@ -242,24 +254,144 @@ async fn two_passes_at_the_same_moment_record_one_gap() {
     assert_eq!(ranges.gaps().await, 1, "{clocks:?}");
 }
 
-/// A clock that is set back lowers `seen_at` by nothing, and opens no gap when it goes on.
+/// The clock of retention follows a clock that is set back. That is no gap, and nothing is deleted because of it.
 #[tokio::test]
 async fn a_clock_that_is_set_back_opens_no_gap_and_deletes_nothing() {
     let ranges = TwoRanges::new().await;
     ranges.move_the_clock_unseen(days(30)).await;
     let _pass = ranges.every_pass().await;
-    let latest = ranges.seen_at().await;
+    let ahead = ranges.seen_at().await;
 
     ranges.move_the_clock_unseen(-days(30)).await;
     let _pass = ranges.every_pass().await;
 
-    assert_eq!(
-        ranges.seen_at().await,
-        latest,
-        "the latest time that a pass saw stays"
+    let back = ranges.seen_at().await;
+    assert!(
+        back < ahead - DAY * 29,
+        "{back} is the time of the last pass"
     );
     assert_eq!(ranges.gaps().await, 1, "only the step ahead is a gap");
     assert_eq!(ranges.kept().await, (true, true));
+}
+
+/// An ended run whose range a waiting run pins, written after `back` days of a clock that went back.
+struct WrittenWhileBack {
+    fx: TaskSendFixture,
+    client: Client,
+    ended: Uuid,
+    pin: Uuid,
+}
+
+impl WrittenWhileBack {
+    async fn new(back: i64) -> Self {
+        let fx = TaskSendFixture::new().await;
+        let class = fx.period_14d_class;
+        fx.ensure_coverage_now().await;
+        let client = crate::test_support::connect(fx.pool.url()).await;
+        fx.advance_clock(Duration::from_secs(days(back).unsigned_abs()))
+            .await;
+        let _clock = count_time(&fx).await;
+        move_the_clock_unseen(&client, -days(back)).await;
+        let ended = send_now(&fx, class).await;
+        fx.end_task_run_completed(ended, class).await;
+        let pin = send_now(&fx, class).await;
+        let _clock = count_time(&fx).await;
+        Self {
+            fx,
+            client,
+            ended,
+            pin,
+        }
+    }
+
+    /// Whether the ended run is there after a purge pass.
+    async fn is_kept_by_a_purge(&self) -> bool {
+        let purged = purge_pass(&self.fx).await;
+        assert!(purged.failures.is_empty(), "{:?}", purged.failures);
+        assert!(
+            plain_rows_of(&self.client, &[self.pin]).await > 0,
+            "the open run stays"
+        );
+        plain_rows_of(&self.client, &[self.ended]).await > 0
+    }
+}
+
+/// The clock goes back 20 days, a run ends, and the clock goes ahead 20 days: the run is minutes old and stays its 14 days.
+#[tokio::test]
+async fn a_record_written_while_the_clock_is_back_does_not_age_when_it_goes_ahead() {
+    let run = WrittenWhileBack::new(20).await;
+
+    move_the_clock_unseen(&run.client, days(20)).await;
+    assert!(run.is_kept_by_a_purge().await, "the run is minutes old");
+    run.fx.advance_clock(13 * DAY).await;
+    assert!(run.is_kept_by_a_purge().await, "the run is 13 days old");
+
+    run.fx.advance_clock(2 * DAY).await;
+    assert!(!run.is_kept_by_a_purge().await, "the run is 15 days old");
+}
+
+/// Several steps in both directions, with a day of real time between them: only the real days age the run.
+#[tokio::test]
+async fn steps_of_the_clock_in_both_directions_age_no_record() {
+    let run = WrittenWhileBack::new(20).await;
+
+    for step in [20, -12, 9, -3, 15, -20, 11, 2] {
+        move_the_clock_unseen(&run.client, days(step)).await;
+        assert!(
+            run.is_kept_by_a_purge().await,
+            "after a step of {step} days"
+        );
+        run.fx.advance_clock(DAY).await;
+        assert!(
+            run.is_kept_by_a_purge().await,
+            "a day after a step of {step} days"
+        );
+    }
+
+    // 8 days passed. The steps ahead add up to 57 days, which the run can live longer at most.
+    run.fx.advance_clock((14 + 57) * DAY).await;
+    assert!(
+        !run.is_kept_by_a_purge().await,
+        "a later pass deletes the run"
+    );
+}
+
+/// Two gaps that end at the same time of a clock that went back stand in one row, and each length counts once.
+#[tokio::test]
+async fn two_gaps_that_end_at_the_same_time_count_once_each() {
+    let ranges = TwoRanges::new().await;
+    ranges.move_the_clock_unseen(days(5)).await;
+    let first = ranges.count_time().await.not_counted;
+    // The next gap ends at the time of the first: the row of that time is there already.
+    ranges
+        .client
+        .batch_execute(
+            "BEGIN; \
+             UPDATE perennial.perennial_retention_clock SET seen_at = perennial.perennial_now() - interval '3 days'; \
+             UPDATE perennial.perennial_retention_clock_gaps SET ended_at = perennial.perennial_now()",
+        )
+        .await
+        .expect("a gap of 3 days that ends now");
+    let reported: (f64, f64) = {
+        let row = ranges
+            .client
+            .query_one(
+                super::COUNT_TIME_OF_RETENTION.sql(),
+                &[&3_600.0_f64, &0.0_f64],
+            )
+            .await
+            .expect("write the clock in the same transaction");
+        (row.get("new_gap_secs"), row.get("not_counted_secs"))
+    };
+    ranges.client.batch_execute("COMMIT").await.expect("commit");
+
+    let three_days = 3.0 * 86_400.0;
+    assert!((reported.0 - three_days).abs() < 1.0, "{reported:?}");
+    assert!(
+        (reported.1 - first.as_secs_f64() - three_days).abs() < 1.0,
+        "{reported:?} after {first:?}"
+    );
+    assert_eq!(ranges.gaps().await, 1, "one row holds both");
 }
 
 /// A gap stays while it can move a cutoff of the longest period, and then goes.

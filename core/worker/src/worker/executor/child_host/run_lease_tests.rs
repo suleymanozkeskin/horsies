@@ -535,8 +535,7 @@ fn child_host_probe(fast_return: bool) {
         .expect("the socket descriptor is set")
         .parse()
         .expect("a descriptor number");
-    // SAFETY: getppid takes no argument.
-    let parent_pid = u32::try_from(unsafe { libc::getppid() }).expect("a parent pid");
+    let parent_pid = std::os::unix::process::parent_id();
     let mut registry = TaskRegistry::new();
     let task = if fast_return {
         async_task(ReturnsAsync)
@@ -565,11 +564,14 @@ fn child_host_probe(fast_return: bool) {
         worker_pid: ProcessId::new(parent_pid).expect("a parent pid in bounds"),
     };
     let end = match std::env::var(PROBE_HOST_STACK_ENV) {
-        Err(_) => run_child_host(app, args),
+        // SAFETY: the test passed the socket of `PROBE_SOCKET_FD_ENV` to this
+        // probe process, and nothing else in the probe owns it.
+        Err(_) => unsafe { run_child_host(app, args) },
         Ok(bytes) => std::thread::Builder::new()
             .name("perennial-child-host".to_owned())
             .stack_size(bytes.parse().expect("a stack size in bytes"))
-            .spawn(move || run_child_host(app, args))
+            // SAFETY: as in the arm above; only this thread runs the host.
+            .spawn(move || unsafe { run_child_host(app, args) })
             .expect("the host thread starts")
             .join()
             .expect("the child host ends without a panic"),
@@ -750,11 +752,10 @@ fn fill_stderr_pipe() {
     set_nonblocking(libc::STDERR_FILENO, true);
     let mut refused = false;
     for _ in 0..STDERR_FILL_MAX_CHUNKS {
-        // SAFETY: `chunk` is valid for `chunk.len()` bytes for the call.
-        let written =
-            unsafe { libc::write(libc::STDERR_FILENO, chunk.as_ptr().cast(), chunk.len()) };
-        if written == -1 {
-            match std::io::Error::last_os_error().kind() {
+        // `Stderr` is not buffered: each call is one write of the descriptor.
+        let written = std::io::Write::write(&mut std::io::stderr(), &chunk);
+        if let Err(error) = written {
+            match error.kind() {
                 std::io::ErrorKind::WouldBlock => {
                     refused = true;
                     break;

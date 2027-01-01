@@ -3193,6 +3193,14 @@ fn decode_str_key(
 
 // --- Zero-dict Dataclass construction via `PyObject_Vectorcall` ---
 
+/// The value of the init field `fidx`. The decode fills each init slot, with a default for an
+/// omitted field, before it constructs the record, so an empty slot is a defect of the decoder.
+fn init_value(slots: &[Option<Py<PyAny>>], fidx: usize) -> &Py<PyAny> {
+    slots[fidx]
+        .as_ref()
+        .expect("the decode fills each init slot before the construct")
+}
+
 fn construct_dataclass(
     py: Python<'_>,
     helpers: &CodecHelpers,
@@ -3200,38 +3208,36 @@ fn construct_dataclass(
     slots: &[Option<Py<PyAny>>],
 ) -> Result<Py<PyAny>, WalkError> {
     let n_init = spec.init_indices.len();
-    let cls_ptr = spec.cls.as_ptr();
-
     // Stack fast path for records with <= 16 init fields (0 heap allocations!).
-    let result_ptr = if n_init <= 16 {
-        let mut args = [std::ptr::null_mut::<ffi::PyObject>(); 16];
-        for (i, &fidx) in spec.init_indices.iter().enumerate() {
-            args[i] = slots[fidx]
-                .as_ref()
-                .map_or(std::ptr::null_mut(), Py::as_ptr);
+    let mut on_stack = [std::ptr::null_mut::<ffi::PyObject>(); 16];
+    let mut on_heap: Vec<*mut ffi::PyObject> = Vec::new();
+    let args: &mut [*mut ffi::PyObject] = match n_init <= 16 {
+        true => &mut on_stack[..n_init],
+        false => {
+            on_heap.resize(n_init, std::ptr::null_mut());
+            on_heap.as_mut_slice()
         }
-        unsafe {
-            if spec.all_init_positional {
-                ffi::PyObject_Vectorcall(cls_ptr, args.as_ptr(), n_init, std::ptr::null_mut())
-            } else {
-                ffi::PyObject_Vectorcall(cls_ptr, args.as_ptr(), 0, spec.kw_names_tuple.as_ptr())
-            }
-        }
-    } else {
-        let mut args: Vec<*mut ffi::PyObject> = Vec::with_capacity(n_init);
-        for &fidx in &spec.init_indices {
-            args.push(
-                slots[fidx]
-                    .as_ref()
-                    .map_or(std::ptr::null_mut(), Py::as_ptr),
-            );
-        }
-        unsafe {
-            if spec.all_init_positional {
-                ffi::PyObject_Vectorcall(cls_ptr, args.as_ptr(), n_init, std::ptr::null_mut())
-            } else {
-                ffi::PyObject_Vectorcall(cls_ptr, args.as_ptr(), 0, spec.kw_names_tuple.as_ptr())
-            }
+    };
+    for (arg, &fidx) in args.iter_mut().zip(&spec.init_indices) {
+        *arg = init_value(slots, fidx).as_ptr();
+    }
+    // SAFETY: `args` holds the `n_init` init values, objects that `slots` holds for the call. The
+    // names of `kw_names_tuple` are the same `n_init` init fields (`parse_dataclass` builds both in
+    // one loop), and the plan holds `cls`.
+    let result_ptr = unsafe {
+        match spec.all_init_positional {
+            true => ffi::PyObject_Vectorcall(
+                spec.cls.as_ptr(),
+                args.as_ptr(),
+                n_init,
+                std::ptr::null_mut(),
+            ),
+            false => ffi::PyObject_Vectorcall(
+                spec.cls.as_ptr(),
+                args.as_ptr(),
+                0,
+                spec.kw_names_tuple.as_ptr(),
+            ),
         }
     };
 

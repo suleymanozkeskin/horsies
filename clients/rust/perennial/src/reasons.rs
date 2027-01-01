@@ -238,6 +238,9 @@ pub enum DeployCode {
     DatabasePasswordMissing,
     /// The client could not complete the login exchange the server asked for. The detail names what to check.
     DatabaseAuthenticationFailedInClient,
+    /// The client refused the certificate of the server: an unknown authority, another host name, or a time outside its
+    /// validity. The detail names the cause.
+    DatabaseServerCertificateRefused,
     /// A required partition of a live run's window is missing and partition maintenance does not cover that window.
     DatabasePartitionMissing,
 }

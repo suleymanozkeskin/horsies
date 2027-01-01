@@ -24,7 +24,10 @@ use perennial_core_model::catalog::{ChildProcessExitKind, SeatEndCode, WorkflowR
 use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::crash_points::{crash_site, CrashPoint};
 use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::length::postgres_millis_setting;
 use perennial_core_model::core::wake_up_fence::WakeUpFence;
+
+use crate::broker::migrations::SET_LOCAL_LOCK_TIMEOUT;
 
 static CALL_RELEASE_WAKE_UP: TypedStatement = TypedStatement::new(
     "wake_up_call_release_wake_up",
@@ -252,8 +255,17 @@ pub enum CrashCountRule {
     Stays,
 }
 
+/// How long a release waits for a lock that another session holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockWait {
+    /// Until the deadline of the whole release: one runner heartbeat interval.
+    UntilTheDeadline,
+    /// At most this time for each lock (`lock_timeout`), which costs one statement more.
+    AtMost(Duration),
+}
+
+/// [`invoke_release_wake_up_waiting`] with [`LockWait::UntilTheDeadline`].
 #[allow(clippy::too_many_arguments)]
-#[compiled_once]
 pub async fn invoke_release_wake_up(
     pool: &CorePool,
     log: StatementLog,
@@ -268,6 +280,50 @@ pub async fn invoke_release_wake_up(
     next_route_id: Option<i32>,
     owed_work: OwedWork,
     crash_count: CrashCountRule,
+) -> Result<WakeUpReleaseOutcome, BrokerError> {
+    invoke_release_wake_up_waiting(
+        pool,
+        log,
+        workflow_run_id,
+        retention_class_id,
+        worker_id,
+        claim_generation,
+        ended_how,
+        exit,
+        steps_recorded,
+        next_due_at,
+        next_route_id,
+        owed_work,
+        crash_count,
+        LockWait::UntilTheDeadline,
+    )
+    .await
+}
+
+/// Ends the claim `claim_generation` of `worker_id` on a wake-up in one transaction
+/// (`perennial_release_wake_up`). It waits for the session that holds the run or the entry
+/// as `lock_wait` says.
+///
+/// Errors: arguments that contradict each other; a checkout or a statement that failed
+/// ([`BrokerError::waited_in_the_server`] for a lock that did not come). The claim stays
+/// then, but for an unknown outcome of the commit.
+#[allow(clippy::too_many_arguments)]
+#[compiled_once]
+pub async fn invoke_release_wake_up_waiting(
+    pool: &CorePool,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    retention_class_id: i16,
+    worker_id: i32,
+    claim_generation: i64,
+    ended_how: SeatEndCode,
+    exit: Option<WakeUpExitFacts>,
+    steps_recorded: StepsRecorded,
+    next_due_at: Option<DateTime<Utc>>,
+    next_route_id: Option<i32>,
+    owed_work: OwedWork,
+    crash_count: CrashCountRule,
+    lock_wait: LockWait,
 ) -> Result<WakeUpReleaseOutcome, BrokerError> {
     let refused = |what: &str| {
         let release = format!(
@@ -314,6 +370,14 @@ pub async fn invoke_release_wake_up(
         .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await?;
     tx.watch_spans(workflow_run_id, retention_class_id);
+    match lock_wait {
+        LockWait::UntilTheDeadline => {}
+        LockWait::AtMost(wait) => {
+            let wait = postgres_millis_setting(wait);
+            let bound = SET_LOCAL_LOCK_TIMEOUT.bind().value(&wait).finish();
+            let _set = query_in(&mut tx, log, &bound, deadline).await?;
+        }
+    }
     let stmt = CALL_RELEASE_WAKE_UP
         .bind()
         .value(&workflow_run_id)

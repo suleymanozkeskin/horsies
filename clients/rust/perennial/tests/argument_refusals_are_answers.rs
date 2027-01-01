@@ -88,6 +88,7 @@ fn client() -> Client {
     )
     .expect("a client that never connects")
     .with_give_up_after(Duration::ZERO)
+    .expect("a whole bound")
 }
 
 /// The debug text of the answer of `call`, or the text of the panic that ended it.

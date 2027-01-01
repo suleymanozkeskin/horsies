@@ -109,15 +109,18 @@ fn boot_and_stop(init: InitFrame) -> (ChildHostExit, ChildFrame) {
             .write_all(&bytes.to_bytes())
             .expect("the parent side writes");
     }
-    // SAFETY: getppid takes no argument.
-    let parent_pid = u32::try_from(unsafe { libc::getppid() }).expect("a parent pid");
-    let exit = run_child_host(
-        app(),
-        ChildArgs {
-            socket_fd: child_end.into_raw_fd(),
-            worker_pid: ProcessId::new(parent_pid).expect("a parent pid in bounds"),
-        },
-    );
+    let parent_pid = std::os::unix::process::parent_id();
+    // SAFETY: `into_raw_fd` gives the host the only owner of the child end of
+    // the pair.
+    let exit = unsafe {
+        run_child_host(
+            app(),
+            ChildArgs {
+                socket_fd: child_end.into_raw_fd(),
+                worker_pid: ProcessId::new(parent_pid).expect("a parent pid in bounds"),
+            },
+        )
+    };
     parent
         .set_read_timeout(Some(FRAME_WAIT))
         .expect("the read timeout is set");

@@ -72,7 +72,7 @@ A restored copy of a database has the installation id of the original. `perennia
 
 - These columns have a default: `perennial_run_limits.scope` (`1`), `perennial_cluster_settings.suspected_tasks` (`1`), `perennial_attempt_queue.failed_begins` (`0`), `perennial_workflow_run_steps.recorded_at` (`now()`), and in `perennial_task_names` the columns `placement` (`1`), `tests_owed`, `tests_open`, `incident_streak` and `runs_without_crash` (`0`). No other column has one. An insert of the engine names every other column that has a value, including the trace identity columns, and names `recorded_at` too.
 - A closed set is a `smallint` code with a CHECK of its codes. The codes are contiguous, except `ended_how` of `perennial_task_run_ends`.
-- Each table of `0001_schema.sql` that has a CHECK constraint holds its CHECK constraints as the rules of two functions, `<table>_row_rules` and `<table>_refuse_row`. The three bookkeeping tables of `0000_bookkeeping.sql` keep their CHECK constraints as they are. PostgreSQL reads the stored text of every CHECK of a table again in each statement that writes the table, and it keeps the planned expressions of a function for the session. Such a table has one CHECK, `<table>_row_rules`, which calls the first function with the columns that a rule reads. That function tests all rules at once. For `perennial_task_runs` and `perennial_attempt_queue` it has a short test before that, for the row that a send of an app writes: a row that passes it breaks no rule of the table, and every other row goes on to the test of all rules. The function gives a row that breaks a rule to `<table>_refuse_row`, so a session that writes only valid rows does not load the texts of the refusals. The second function refuses the row with SQLSTATE `23514` and the name of the constraint of that rule in `0001_schema.sql`; where a row breaks more than one rule, it names the first in the byte order of the names, as PostgreSQL does for the CHECKs of a table. The table reference counts these rules as the CHECK constraints of the table.
+- Each table of `0001_schema.sql` that has a CHECK constraint holds its CHECK constraints as the rules of two functions, `<table>_row_rules` and `<table>_refuse_row`. The three bookkeeping tables of `0000_bookkeeping.sql` keep their CHECK constraints as they are. PostgreSQL reads the stored text of every CHECK of a table again in each statement that writes the table, and it keeps the planned expressions of a function for the session. Such a table has one CHECK, `<table>_row_rules`, which calls the first function with the columns that a rule reads. That function tests all rules at once. For `perennial_task_runs` and `perennial_attempt_queue` it has short tests before that, for the rows that the engine writes most: the task run and the queue entry of a send of an app and of a workflow step, and the entry after its first claim and its begin. A row that passes a short test breaks no rule of the table, and every other row goes on to the test of all rules. The function gives a row that breaks a rule to `<table>_refuse_row`, so a session that writes only valid rows does not load the texts of the refusals. The second function refuses the row with SQLSTATE `23514` and the name of the constraint of that rule in `0001_schema.sql`; where a row breaks more than one rule, it names the first in the byte order of the names, as PostgreSQL does for the CHECKs of a table. The table reference counts these rules as the CHECK constraints of the table.
 - A foreign key exists only between registry tables. Live tables and fact tables hold references by construction, so the hot paths pay for no foreign key check.
 - Columns are ordered from the widest alignment to the narrowest. A column that a later build added follows the columns before it, so a row can have padding.
 - A function binds `search_path` to `perennial, pg_temp`, or it binds no search path. A function that binds none names each object of the schema with `perennial.` and each built-in function with `pg_catalog.`, so an object of the same name in another schema of the session does not take its place. These functions bind none: the ones that the planner inlines, the helpers `perennial_owe_notice`, `perennial_owe_permit_notice`, `perennial_task_fact_leaf_name` and `perennial_workflow_fact_leaf_name`, and the `<table>_row_rules` and `<table>_refuse_row` functions.
@@ -244,14 +244,13 @@ CHECK constraints: 2.
 
 The time that retention counts. One row. Each purge pass and each drop pass writes it, and each cutoff of retention follows from it.
 
-CHECK constraints: 2.
+CHECK constraints: 1.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `seen_at` | `timestamp with time zone` | no | The latest server time that a pass saw. It never goes back |
-| `stepped_back_at` | `timestamp with time zone` | yes | Set while the server clock is behind `seen_at` by more than `trusted_for` |
+| `seen_at` | `timestamp with time zone` | no | The server time of the last pass. It goes back with the clock |
 | `trusted_for` | `interval` | no | The longest time between two passes that counts as time |
-| `last_gap` | `interval` | no | The time between the last two passes |
+| `last_gap` | `interval` | no | The time between the last two passes. Below zero when the clock stepped back |
 
 #### `perennial_retention_clock_gaps`
 
@@ -1830,7 +1829,7 @@ A tried lock never waits, so it stays outside this order. One of them is the cla
 
 ## Functions
 
-The schema has 198 functions. A function that a client calls is part of the install, not an API. 114 of them are the row rule functions: two for each table that has a CHECK constraint, with the names `<table>_row_rules` and `<table>_refuse_row`. The names of the other 84 are:
+The schema has 204 functions. A function that a client calls is part of the install, not an API. 118 of them are the row rule functions: two for each table that has a CHECK constraint, with the names `<table>_row_rules` and `<table>_refuse_row`. The names of the other 86 are:
 
 - `perennial_active_wake_up_span_id`
 - `perennial_arm_wake_up`
@@ -1887,6 +1886,7 @@ The schema has 198 functions. A function that a client calls is part of the inst
 - `perennial_release_wake_up`
 - `perennial_renew_attempt_leases`
 - `perennial_reset_installation`
+- `perennial_retention_cutoff`
 - `perennial_return_attempt_permits`
 - `perennial_return_owed_permits`
 - `perennial_return_permits`
@@ -1903,6 +1903,7 @@ The schema has 198 functions. A function that a client calls is part of the inst
 - `perennial_run_limit_remove_waiter_locked`
 - `perennial_run_limit_shrink_free`
 - `perennial_send_attempts_alone`
+- `perennial_send_one_task_run`
 - `perennial_send_owed_notices`
 - `perennial_settle_sent_alone`
 - `perennial_span_carrier`

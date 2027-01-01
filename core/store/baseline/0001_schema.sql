@@ -2684,13 +2684,11 @@ CREATE TABLE perennial_partition_ranges (
 -- server clock ahead does not age a record. Each purge pass and each drop pass writes the row, with the gap that it
 -- found, in one statement. With no row, no cutoff exists and nothing is dropped or purged.
 CREATE TABLE perennial_retention_clock (
-    seen_at timestamptz NOT NULL,         -- the latest perennial_now that a pass saw; it never goes back
-    stepped_back_at timestamptz NULL,     -- set while the clock is behind seen_at by more than trusted_for: when the first
-                                          -- pass found it
+    seen_at timestamptz NOT NULL,         -- perennial_now of the last pass. It goes back with the clock: a record written
+                                          -- while the clock is back must not age when the clock steps ahead again
     trusted_for interval NOT NULL,        -- the longest time between two passes that counts as time
-    last_gap interval NOT NULL,           -- the time between the last two passes
-    CONSTRAINT perennial_retention_clock_trusted_for_above_zero CHECK (trusted_for > interval '0'),
-    CONSTRAINT perennial_retention_clock_last_gap_range CHECK (last_gap >= interval '0')
+    last_gap interval NOT NULL,           -- the time between the last two passes; below zero when the clock stepped back
+    CONSTRAINT perennial_retention_clock_trusted_for_above_zero CHECK (trusted_for > interval '0')
 ) WITH (fillfactor = 50);
 -- At most one row: a unique index on a constant.
 CREATE UNIQUE INDEX perennial_retention_clock_one_row ON perennial_retention_clock ((true));

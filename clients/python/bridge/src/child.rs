@@ -229,10 +229,10 @@ fn hold_socket(socket_fd: RawFd) -> io::Result<OwnedFd> {
     // gives EBADF, so the number from Python needs no other check.
     let duplicate =
         unsafe { libc::fcntl(socket_fd, libc::F_DUPFD_CLOEXEC, FIRST_DUPLICATE_DESCRIPTOR) };
-    if duplicate == -1 {
+    if duplicate < 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: fcntl gave a new descriptor that nothing else owns.
+    // SAFETY: fcntl gave a new descriptor (not negative, checked above) that nothing else owns.
     Ok(unsafe { OwnedFd::from_raw_fd(duplicate) })
 }
 
@@ -290,7 +290,12 @@ pub fn serve_child_blocking(
     // open has nothing to keep: the host names it.
     let held_socket = hold_socket(socket_fd).ok();
     let exit = py.detach(move || {
-        let exit = run_child_host(child_app, child_args);
+        // SAFETY: the child program of the Python package calls
+        // `serve_child_blocking` once, with the socket number and the worker pid
+        // of its own arguments, which the supervisor wrote. The package makes no
+        // Python object of that number; `held_socket` is a duplicate with a
+        // number of its own.
+        let exit = unsafe { run_child_host(child_app, child_args) };
         // The caller ends the process with `os._exit`: the last records, such
         // as the cause of a start hook that failed, reach their output first.
         logging::drain_before_exit();

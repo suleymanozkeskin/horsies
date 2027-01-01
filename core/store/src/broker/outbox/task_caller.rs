@@ -9,6 +9,9 @@
 //!   call builds (`OutboxRow`), and no function of this module writes a send
 //!   into an outbox.
 //!
+//! A send with no key and no run limit is first tried as one call of a function of the schema
+//! ([`send_in_caller_by_one_call`]). When that writes nothing, the statements above send it.
+//!
 //! Every function runs on a [`CallerRun`] and never commits and never rolls
 //! back. The own-pool prelude of a call (the route priorities) is not here.
 
@@ -36,6 +39,12 @@ use crate::broker::outbox::{
     CallerCommandKind, CallerSendOutcome, DeferredCallRecord, DeferredCallStorage,
     DeferredRunEntry, DeferredVerb, HeldCallOrigin, Keying, OutboxError, RunDefinition,
     TaskRerunCommandPayload,
+};
+use crate::broker::send_in_one_statement::by_function::{
+    send_in_caller_by_function, SenderInCaller,
+};
+pub use crate::broker::send_in_one_statement::by_function::{
+    FunctionSend, KnownOfRegistry, SentRun,
 };
 use crate::history::enqueue::resolve::{check_sizes_and_skew, period_requests, stored_limit_of};
 use crate::history::enqueue::{PreparedTaskSend, PreparedTaskSendBatch, SendValidationError};
@@ -156,6 +165,51 @@ pub(crate) async fn send_in_caller<T: CallerTransaction>(
     mode: SendMode,
 ) -> Result<CallerCommit<CallerSendOutcome>, CallerCallError> {
     send_in_caller_with_origin(run, app_database, item, mode, HeldCallOrigin::Caller).await
+}
+
+/// A task send with no key on the caller's transaction by one call of the function of the
+/// schema ([`send_in_caller_by_function`]): one round trip on that connection. `known` is what
+/// the sender knows of the registry. [`commit_of_one_call`] makes the answer of a written send.
+///
+/// It writes nothing for a client that has not read its own installation, and for a call of
+/// the core that no durable function makes. [`send_in_caller_with_origin`] answers a send that
+/// it does not write.
+///
+/// Errors: as [`send_in_caller_with_origin`].
+pub async fn send_in_caller_by_one_call<T: CallerTransaction>(
+    run: &mut CallerRun<'_, T>,
+    item: &PreparedTaskSend,
+    known: KnownOfRegistry<'_>,
+    origin: HeldCallOrigin,
+) -> Result<FunctionSend, CallerCallError> {
+    let sender = match (origin.durable_send_lineage(), run.installation_of_client()) {
+        (Some(lineage), _) => SenderInCaller::DurableRun(lineage),
+        (None, Some(installation)) => SenderInCaller::App(installation),
+        (None, None) => return Ok(FunctionSend::NotWritten),
+    };
+    Ok(send_in_caller_by_function(run, item, known, sender).await?)
+}
+
+/// The answer of `item`, which one call of the function wrote as `sent`. Its transaction owes
+/// the notice of the route. Pure.
+pub fn commit_of_one_call(
+    app_database: AppDatabaseName,
+    item: &PreparedTaskSend,
+    sent: SentRun,
+) -> CallerCommit<CallerSendOutcome> {
+    let outcome = CallerSendOutcome::Written {
+        outcome: sent.outcome,
+        call: same_database_record(
+            app_database,
+            DeferredCallStorage::SameDbInline,
+            CallerCommandKind::TaskSend,
+            item.task_run_id,
+            std::slice::from_ref(item),
+            None,
+        ),
+        notice_routes: vec![sent.route_id],
+    };
+    CallerCommit::new(outcome, OwedAtCommit::Notices(sent.transaction))
 }
 
 /// A task send on the caller's transaction with its held-call origin.

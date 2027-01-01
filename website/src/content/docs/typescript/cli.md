@@ -172,6 +172,8 @@ worker stopped (STOP_SIGNAL) at 2026-12-18T13:27:15.785000+00:00
 
 The cause is `STOP_SIGNAL` or `DRAIN_REQUEST`.
 
+A `SIGTERM` that comes before the command has loaded your module and begun to serve ends the process by the signal itself: a shell shows 143, and nothing was claimed or written. This window lasts as long as the load of your module; with a small test app on a Linux server it was about 0.2 s. After that, a stop signal gives 0 at each moment of the start, also while no database answers.
+
 The [exit code](#exit-codes) names the cause of every other end.
 
 A refusal is one line on stderr:

@@ -1001,7 +1001,7 @@ id = "retention-counts-seen-time"
 area = "Engine"
 promises = ["H1"]
 guarantee = "A step of the database clock deletes no ended task run before its retention has passed. Retention counts only the time that a worker saw go by: more than one hour between two passes of the workers does not count, whether the clock stepped ahead or no worker ran. The records live longer by that time, and then they go. A clock that is set back deletes nothing early."
-precondition = "Each step ahead is longer than one hour. A shorter step counts as time, so a record can go earlier by its length."
+precondition = "Each step ahead is longer than one hour. A shorter step counts as time, so a record can go earlier by its length. The clock does not go back and then ahead again between two passes of the workers. No pass sees such a step, so a run that ends during it can be deleted early."
 core.tests = [
   "perennial-core-store --exact history::retention_clock::tests::a_server_clock_that_steps_ahead_drops_and_purges_nothing_early",
   "perennial-core-store --exact history::retention_clock::tests::a_stop_of_all_workers_keeps_the_records_longer_by_its_length",
@@ -1112,7 +1112,7 @@ rows = ["L27-task-end"]
 [[fault]]
 section = "Replication and Failover"
 fault = "The synchronous standby stops while a task ends and a program waits for the result. Then the primary is killed and the standby is promoted"
-result = "In 90 s the program got no result, because no standby had it. After the failover the worker stored the result once"
+result = "In 60 s the program got no result, because no standby had it. After the failover the worker stored the result once"
 rows = ["B21"]
 
 [[fault]]

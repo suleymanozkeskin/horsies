@@ -75,6 +75,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::{AsyncMessage, CancelToken, Row};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
+use super::claim_of_call::{is_claim_of_call_locked, ClaimOfCall, HeldByAnother};
 use super::connect::{open_connection, ConnectPlan, DriverConnection};
 use super::ddl::PartitionDdl;
 use super::deadline::{PartitionDdlBound, WorkDeadline, WORST_END_AFTER_DEADLINE};
@@ -1014,6 +1015,19 @@ pub struct PoolStatus {
     pub waiting: usize,
 }
 
+/// How one statement may write for the running call in the place of a transaction
+/// ([`CorePool::autocommit_write`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutocommitWrite {
+    /// As it is.
+    Allowed,
+    /// Only when the statement holds this claim up to its commit, as its last step
+    /// ([`PooledConnection::query_that_holds_the_claim`]).
+    HoldsTheClaim(ClaimOfCall),
+    /// Not at all: the commit of a transaction reads the feed events that it keeps.
+    NotAllowed,
+}
+
 /// One core pool.
 pub struct CorePool {
     pool: Pool<CoreManager>,
@@ -1111,7 +1125,21 @@ impl CorePool {
     /// no claim of a running call to check at commit, and no [`FeedTap`]
     /// ([`Self::tap_feed`]) to read before commit.
     pub fn autocommit_write_allowed(&self) -> bool {
-        super::claim_of_call::claim_of_running_call().is_none() && self.feed_tap.get().is_none()
+        match self.autocommit_write() {
+            AutocommitWrite::Allowed => true,
+            AutocommitWrite::HoldsTheClaim(_) | AutocommitWrite::NotAllowed => false,
+        }
+    }
+
+    /// How one statement may write for the running call in the place of a transaction. The
+    /// statement rings the commit bell itself ([`PooledConnection::ring_commit_bell_after`]).
+    pub fn autocommit_write(&self) -> AutocommitWrite {
+        let claim = super::claim_of_call::claim_of_running_call();
+        match (self.feed_tap.get().is_some(), claim) {
+            (true, _) => AutocommitWrite::NotAllowed,
+            (false, Some(claim)) => AutocommitWrite::HoldsTheClaim(claim),
+            (false, None) => AutocommitWrite::Allowed,
+        }
     }
 
     /// How the statements of this pool reach the server: prepared on each
@@ -2072,6 +2100,31 @@ impl PooledConnection {
         #[cfg(any(test, feature = "test-support"))]
         let answer = self.settle_at_its_site(name, outcome).await;
         answer
+    }
+
+    /// Runs `statement` in autocommit, within `deadline`. The statement holds `claim`, the claim
+    /// of the running call, as its last step, and it writes nothing when it cannot.
+    ///
+    /// When another transaction holds the claim, the statement is refused at once. Then this
+    /// waits for that transaction with no lock held, as the commit of a transaction does
+    /// ([`super::Transaction::commit`]): most often it ends the attempt.
+    ///
+    /// Errors: as [`Self::query`]. The claim is gone; or it is still held after the other
+    /// transaction, which changed nothing of it (the same call again can pass).
+    pub async fn query_that_holds_the_claim(
+        &mut self,
+        statement: &BoundStatement<'_>,
+        claim: ClaimOfCall,
+        deadline: WorkDeadline,
+    ) -> Result<Vec<Row>, StatementFailure> {
+        let refused = match self.query(statement, deadline).await {
+            Err(refused) if is_claim_of_call_locked(&refused) => refused,
+            answer => return answer,
+        };
+        match claim.hold_on(self, HeldByAnother::Wait, deadline).await {
+            Ok(()) => Err(refused),
+            Err(ended) => Err(ended),
+        }
     }
 
     /// Runs `statement` and then its `follower`, within `deadline`: the server
