@@ -403,6 +403,27 @@ fn a_statement_of_the_registration_goes_through_the_database_failure_rule() {
     );
 }
 
+/// A statement of the registration that the server refuses with a SQLSTATE that does not clear (`42501`, permission
+/// denied) is the deploy refusal of that code, as every failed statement of the core is: the worker ends with 3, and
+/// no retry of its start sends it again.
+#[tokio::test]
+async fn a_statement_of_the_registration_that_does_not_clear_is_the_deploy_refusal_of_its_sqlstate()
+{
+    use perennial_core_db::db::{RefusalCause, StatementFailure};
+    let server =
+        perennial_core_db::db_test_support::errors::raised_server_error("42501", "refused").await;
+    let refused = registry(RegistrationError::Statement(
+        StatementFailure::StatementRefused {
+            statement: "registry transaction",
+            cause: RefusalCause::Server(Box::new(server)),
+        },
+    ));
+    assert_eq!(
+        kind_of(refused),
+        RefusalKind::Deploy(DeployCode::DatabasePermissionDenied)
+    );
+}
+
 #[test]
 fn each_cause_of_the_served_queues_is_a_check_defect() {
     let causes = [

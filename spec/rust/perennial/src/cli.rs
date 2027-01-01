@@ -24,6 +24,8 @@ use crate::{Config, Definitions};
 ///   above, 4 when a transient fault stopped the live check, 3 or 9 when the deployment refused it. The warnings of the core
 ///   go to standard error, unless the process has a `tracing` subscriber of its own.
 /// - A panic that goes through a check ends it with 70 and the line `CHECK_CRASHED: <cause>` on standard error.
+/// - A panic that goes through `serve` (a defect, for example repeated defects of a child process slot) ends the worker
+///   with 70 and the line `WORKER_DEFECT: <cause>` on standard error.
 /// - Any other command line: the usage on standard error and exit 64. `--help` prints the usage and exits 0.
 ///
 /// In a child process of a worker, `run` reads no command line: it serves the child, and the child host ends the

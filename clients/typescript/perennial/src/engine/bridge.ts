@@ -668,6 +668,7 @@ export interface BridgeAddon {
   ): NativeEnvelope<NativeCheckOutcome>;
   checkExitCodeOfListed(problems: number, findings: number): NativeEnvelope<number>;
   checkExitCodeNamed(name: string): NativeEnvelope<number>;
+  workerExitCodeNamed(name: string): NativeEnvelope<number>;
   renderStaticCheckReport(
     ok: boolean,
     definitions: number,

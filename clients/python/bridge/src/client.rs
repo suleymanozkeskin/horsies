@@ -25,7 +25,7 @@ use perennial_core::check::{
 use perennial_core::client::{
     check_call_guards, refuse_app_call, CallForm, CallGiveUp, CancellationToken, ClientCore,
     ClientFamily, CloseOutcome, GiveUpAfter, GuardFacts, HostLoopOnThread, LogFormat, ServeStopped,
-    WorkerStopCause,
+    WorkerExitCode, WorkerStopCause,
 };
 use perennial_core::host::AppCode;
 use perennial_core::operations::wire::refusal_record::refusal_record;
@@ -612,6 +612,20 @@ pub fn check_exit_code_named(name: &str) -> PyResult<u8> {
         Some(code) => Ok(code.number()),
         None => Err(PyValueError::new_err(format!(
             "unknown check exit code {name:?}"
+        ))),
+    }
+}
+
+/// The exit status of a worker that the wire text `name` names in the closed
+/// `WorkerExitCode` set of the core (`WORKER_DEFECT`, ...).
+///
+/// Errors: `ValueError` for another text.
+#[pyfunction]
+pub fn worker_exit_code_named(name: &str) -> PyResult<i32> {
+    match WorkerExitCode::from_text(name) {
+        Some(code) => Ok(code.code()),
+        None => Err(PyValueError::new_err(format!(
+            "unknown worker exit code {name:?}"
         ))),
     }
 }

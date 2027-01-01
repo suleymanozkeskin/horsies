@@ -4533,21 +4533,6 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "a-registration-statement-that-does-not-clear-is-not-retried"
-file = "core/worker/src/worker/error.rs"
-find = '''
-            Self::Registration(RegistrationError::Statement(failure)) => {
-                is_retryable_statement_failure(failure)
-            }
-'''
-replace = '''
-            Self::Registration(RegistrationError::Statement(_)) => true,
-'''
-command = 'cargo test -p perennial-core-worker --lib -- worker::run_end::tests::boot_causes_map_to_closed_exit_codes --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
 id = "a-cancel-of-a-database-step-is-not-the-limit"
 file = "core/durable/src/durable/database_step.rs"
 find = "    if matches!(end, BodyEnd::StoppedByWakeUp) && budget_is_spent(call) {"
@@ -4938,5 +4923,44 @@ file = "clients/rust/perennial/src/child.rs"
 find = 'Self::Panicked(body) => ChildHostExit::CoreStopped(body).exit_code(),'
 replace = 'Self::Panicked(_) => 2,'
 command = 'cargo test -p perennial-engine --test child_boot_failure_live -- a_child_whose_host_panics_before_any_body_ends_with_the_code_of_such_a_defect'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-rust-worker-command-ends-a-defect-with-70"
+file = "clients/rust/perennial/src/cli.rs"
+find = '''
+            AppOfCommand::Created(app) => run_worker(*app, streams).number(),
+'''
+replace = '''
+            AppOfCommand::Created(app) => report_serve(&app.serve(), streams).number(),
+'''
+command = 'cargo test -p perennial-engine --lib -- cli::tests::a_defect_that_ends_the_worker_exits_70_and_names_the_cause cli::tests::the_process_of_a_worker_that_a_defect_ended_exits_with_the_code_of_the_core'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-core-names-70-for-a-worker-defect"
+file = "core/worker/src/worker/run_end.rs"
+find = '''
+const WORKER_DEFECT_EXIT_CODE: i32 = EX_SOFTWARE as i32;
+'''
+replace = '''
+const WORKER_DEFECT_EXIT_CODE: i32 = 71;
+'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::run_end::tests::worker_exit_codes_match_public_contract --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-typescript-worker-defect-constant-is-the-one-of-the-core"
+file = "clients/typescript/perennial/src/tools/worker-exit.ts"
+find = '''
+export const WORKER_DEFECT_EXIT_STATUS = 70;
+'''
+replace = '''
+export const WORKER_DEFECT_EXIT_STATUS = 71;
+'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json tests/unit/cli_and_native.test.ts -t "exits 70 when an error stops a check or a worker"'''
 expect = "fail"
 timeout_minutes = 45

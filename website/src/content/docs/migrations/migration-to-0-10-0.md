@@ -221,6 +221,11 @@ The new exit code 9, `DEPLOYMENT_PROBLEM_MAY_CLEAR` (Rust: `WorkerExitCode::Depl
 - A match over every member of `WorkerExitCode` needs the new case.
 - The deployment code `WORKER_STOPPED_DURING_CHECK` is gone. A listener that was closed during its probe gives the transient code `DATABASE_CONNECTION_LOST`.
 
+A Rust `worker` command that a defect ended (a panic of `serve`, for example at repeated defects of a child process slot) now exits 70, as the Python and the TypeScript command do, after the line `WORKER_DEFECT: <cause>` on stderr. 0.9.0 ended it with 101, the exit code of Rust for a panic that leaves `main`.
+
+- A Rust match over every member of `WorkerExitCode` needs the new case `WorkerExitCode::WorkerDefect`.
+- A supervisor that starts the worker again after 101 needs 70 in its list in place of 101.
+
 ## The Deadline of a Workflow
 
 A definition names the kind of its deadline, in the same words in the three clients:

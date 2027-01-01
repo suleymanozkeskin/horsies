@@ -17,6 +17,11 @@
 
 use crate::catalog::DeployCausePasses;
 
+/// `EX_SOFTWARE` of `sysexits.h` (`70`): a defect of the program ended the
+/// command. `check` gives it as [`CheckExitCode::CheckCrashed`], and `worker`
+/// as `WorkerExitCode::WorkerDefect` of the worker.
+pub const EX_SOFTWARE: u8 = 70;
+
 /// How a `check` command ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CheckExitCode {
@@ -82,7 +87,7 @@ impl CheckExitCode {
             CheckExitCode::Problems => 8,
             CheckExitCode::DeploymentProblemMayClear => 9,
             CheckExitCode::UsageInvalid => 64,
-            CheckExitCode::CheckCrashed => 70,
+            CheckExitCode::CheckCrashed => EX_SOFTWARE,
         }
     }
 

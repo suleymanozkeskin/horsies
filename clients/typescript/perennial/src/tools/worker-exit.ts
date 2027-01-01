@@ -18,7 +18,9 @@ const DEPLOYMENT_PROBLEM_MAY_CLEAR_EXIT_STATUS = 9;
 const MAY_CLEAR: ReadonlySet<DeployCode> = new Set(DEPLOY_CODES_THAT_MAY_CLEAR);
 
 /** A defect ended the worker: `serve` threw, for example because a service loop of the worker died. The settings were
- * accepted, and a start of the worker again can repair it. 70 is `EX_SOFTWARE` of `sysexits.h`. */
+ * accepted, and a start of the worker again can repair it. 70 is `EX_SOFTWARE` of `sysexits.h`, `WORKER_DEFECT` of the
+ * table of the core. It is a constant here, because the crash handler reads it, and the addon that has the table can be
+ * the part that failed; a unit test pins it to `workerExitCodeNamed("WORKER_DEFECT")`. */
 export const WORKER_DEFECT_EXIT_STATUS = 70;
 
 /** The exit status of `perennial worker` for the refusal of `serve`. Pure. */

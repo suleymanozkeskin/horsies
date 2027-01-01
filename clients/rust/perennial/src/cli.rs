@@ -369,6 +369,20 @@ fn report_serve(
     }
 }
 
+/// The `worker` command. A panic that goes through `serve` is a defect that ended the worker (repeated defects of a child
+/// process slot, a service loop that died): the line `WORKER_DEFECT: <cause>` on standard error and `WorkerDefect` (70),
+/// as in Python and TypeScript. A build whose panics abort ends the process with the signal instead.
+fn run_worker(app: &dyn CliApp, streams: &mut Streams<'_>) -> WorkerExitCode {
+    match catch_unwind(AssertUnwindSafe(|| app.serve())) {
+        Ok(answer) => report_serve(&answer, streams),
+        Err(payload) => {
+            let cause = crate::panics::payload_text(payload.as_ref());
+            streams.complain(&format!("WORKER_DEFECT: {cause}\n"));
+            WorkerExitCode::WorkerDefect
+        }
+    }
+}
+
 /// The `check` command. A panic that goes through the check ends it as crashed: its exit code is no code of a check that
 /// came to its end. A build whose panics abort ends the process with the signal instead.
 fn run_check(app: &dyn CliApp, scope: CheckScope, streams: &mut Streams<'_>) -> CheckExitCode {
@@ -453,7 +467,7 @@ fn execute(
             AppOfCommand::Refused(invalid) => report_refused(invalid, streams).number(),
         },
         Ok(Command::Worker) => match app {
-            AppOfCommand::Created(app) => report_serve(&app.serve(), streams).number(),
+            AppOfCommand::Created(app) => run_worker(*app, streams).number(),
             AppOfCommand::Refused(invalid) => {
                 let _check_exit = report_refused(invalid, streams);
                 WorkerExitCode::ConfigInvalid.number()
@@ -477,6 +491,8 @@ fn execute(
 ///   above, 4 when a transient fault stopped the live check, 3 or 9 when the deployment refused it. The warnings of the core
 ///   go to standard error, unless the process has a `tracing` subscriber of its own.
 /// - A panic that goes through a check ends it with 70 and the line `CHECK_CRASHED: <cause>` on standard error.
+/// - A panic that goes through `serve` (a defect, for example repeated defects of a child process slot) ends the worker
+///   with 70 and the line `WORKER_DEFECT: <cause>` on standard error.
 /// - Any other command line: the usage on standard error and exit 64. `--help` prints the usage and exits 0.
 ///
 /// In a child process of a worker, `run` reads no command line: it serves the child, and the child host ends the
@@ -1116,6 +1132,88 @@ mod tests {
         let stderr = String::from_utf8(stderr).expect("UTF-8 output");
         assert_eq!((status, stdout.is_empty()), (70, true), "{stderr}");
         assert_eq!(stderr, "CHECK_CRASHED: the check broke\n");
+    }
+
+    /// An app whose `serve` panics, as a defect of the engine does in the client.
+    struct DefectInServe;
+
+    impl CliApp for DefectInServe {
+        fn check_definitions(&self) -> Result<CheckPassed, InvalidConfig> {
+            panic!("no check runs here")
+        }
+        fn lost_worker_line(&self) -> LostWorkerLine {
+            LostWorkerLine::NoWorker
+        }
+        fn check_live(&self) -> Result<LiveCheckAnswer, OpsReadReason> {
+            panic!("no live check runs here")
+        }
+        fn oldest_transaction_line(&self) -> String {
+            panic!("no live check runs here")
+        }
+        fn serve(&self) -> Result<WorkerStopped, ServeReason> {
+            panic!("slot 0 hit 3 defects in a row")
+        }
+    }
+
+    /// The exit status and the standard error of `worker` on [`DefectInServe`].
+    fn worker_of_a_defect() -> (u8, String) {
+        let mut stdout: Vec<u8> = Vec::new();
+        let mut stderr: Vec<u8> = Vec::new();
+        let status = execute(
+            &AppOfCommand::Created(&DefectInServe),
+            "prog",
+            &words("worker"),
+            &mut Streams {
+                stdout: &mut stdout,
+                stderr: &mut stderr,
+            },
+        );
+        (status, String::from_utf8(stderr).expect("UTF-8 output"))
+    }
+
+    /// Before, the panic went through the command, and the process ended with the code of a panic (101).
+    #[test]
+    fn a_defect_that_ends_the_worker_exits_70_and_names_the_cause() {
+        let (status, stderr) = worker_of_a_defect();
+        assert_eq!(status, 70, "{stderr}");
+        assert_eq!(stderr, "WORKER_DEFECT: slot 0 hit 3 defects in a row\n");
+        assert_eq!(WorkerExitCode::WorkerDefect.number(), 70);
+    }
+
+    const WORKER_DEFECT_PROBE_ENV: &str = "PERENNIAL_TEST_WORKER_DEFECT_PROBE";
+    const WORKER_DEFECT_PROBE_TEST: &str = "cli::tests::worker_defect_probe";
+
+    /// The body of the worker defect probe: in a process of its own, the `worker` command on an app whose `serve`
+    /// panics, then the exit of the process with the status of the command. Without the variable this test returns at
+    /// once.
+    #[test]
+    fn worker_defect_probe() {
+        if std::env::var_os(WORKER_DEFECT_PROBE_ENV).is_none() {
+            return;
+        }
+        let (status, _stderr) = worker_of_a_defect();
+        std::process::exit(i32::from(status));
+    }
+
+    /// The process of a `worker` command that a defect ended exits 70, the code of the core (`WORKER_DEFECT`).
+    #[test]
+    fn the_process_of_a_worker_that_a_defect_ended_exits_with_the_code_of_the_core() {
+        let exit = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args([
+                "--exact",
+                WORKER_DEFECT_PROBE_TEST,
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(WORKER_DEFECT_PROBE_ENV, "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("the probe process runs")
+            .code();
+        let core = perennial_core::client::WorkerExitCode::WorkerDefect.code();
+        assert_eq!(exit, Some(core));
+        assert_eq!(core, 70);
     }
 
     #[test]

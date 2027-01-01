@@ -591,6 +591,11 @@ marked **Breaking** below.
   compile.
 
 ### Fixed
+- **Rust: a defect that ends the worker exits 70**, as in Python and TypeScript: the
+  `worker` command catches a panic of `serve` (for example at repeated defects of a child
+  process slot), writes `WORKER_DEFECT: <cause>` on stderr and returns the new
+  `WorkerExitCode::WorkerDefect`. Before, the panic left `main`, and the process ended with
+  101. The number 70 comes from the exit table of the core in the three clients.
 - **Python: a database step parameter that a statement cannot hold is the documented refusal.**
   An integer outside 64 bits, or a JSON value nested deeper than `json.dumps` can walk, gives
   `DatabaseStatementFailed` with `StatementRefusedByEngine(PARAMETER_REFUSED)`. Before, the

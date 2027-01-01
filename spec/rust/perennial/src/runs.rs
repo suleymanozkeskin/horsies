@@ -1736,7 +1736,7 @@ pub struct RegisteredWorkflow {
 ///
 /// Numeric exit codes: `Stopped` 0, `ConfigInvalid` 1, `WorkerConfigMissing` 2,
 /// `DeploymentProblem` 3, `TransientError` 4, `SelfStoppedByLiveness` 5,
-/// `ModuleImportFailed` 6, `DeploymentProblemMayClear` 9, `UsageInvalid` 64.
+/// `ModuleImportFailed` 6, `DeploymentProblemMayClear` 9, `UsageInvalid` 64, `WorkerDefect` 70.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkerExitCode {
     Stopped,
@@ -1752,12 +1752,17 @@ pub enum WorkerExitCode {
     /// older worker that still runs or a start hook that failed. Start the worker again.
     DeploymentProblemMayClear,
     UsageInvalid,
+    /// A defect ended the worker (`EX_SOFTWARE` of sysexits.h), for example repeated defects of a child process slot:
+    /// the `worker` command caught the panic of `serve`. The settings were accepted. Start the worker again; when it
+    /// ends the same way again, a restart does not repair it: read the log.
+    WorkerDefect,
 }
 
 impl WorkerExitCode {
     /// The process exit status of this code: `Stopped` 0, `ConfigInvalid` 1, `WorkerConfigMissing` 2,
     /// `DeploymentProblem` 3, `TransientError` 4, `SelfStoppedByLiveness` 5, `ModuleImportFailed` 6,
-    /// `DeploymentProblemMayClear` 9, `UsageInvalid` 64. The numbers are the same in the three clients.
+    /// `DeploymentProblemMayClear` 9, `UsageInvalid` 64, `WorkerDefect` 70 (from the table of the core). The numbers are
+    /// the same in the three clients.
     pub const fn number(self) -> u8 {
         match self {
             Self::Stopped => 0,
@@ -1769,6 +1774,7 @@ impl WorkerExitCode {
             Self::ModuleImportFailed => 6,
             Self::DeploymentProblemMayClear => 9,
             Self::UsageInvalid => 64,
+            Self::WorkerDefect => 70,
         }
     }
 }
