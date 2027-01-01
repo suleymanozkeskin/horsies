@@ -154,6 +154,11 @@ marked **Breaking** below.
   and its `COMMIT` also committed what the program wrote on the connection before the call.
   Put those statements in the body. A driver that does not report its transaction status
   gets two more round trips for each call.
+- **Breaking: TypeScript: a read of a stored value that begins with a UTF-8 byte order
+  mark is refused**, as in the core and in the Python and Rust clients. In 0.9.0 the client
+  dropped the mark and read the value. A wait for such an output now gives `NOT_READ` with
+  the code `RUN_VALUE_UNREADABLE`. Perennial writes no mark. Only the `decode` of a value
+  codec of the app can give one: remove it there.
 - **Breaking: the web UI refuses a frame on another origin and scripts that are not
   its own.** Each answer has a content security policy, `X-Frame-Options:
   SAMEORIGIN`, `X-Content-Type-Options: nosniff` and `Referrer-Policy:
@@ -197,6 +202,13 @@ marked **Breaking** below.
   less.** Its begin and its end no longer update the row of its run. A reader
   computes the open steps of the run and the rank of the next end from the last
   two steps. The answers do not change.
+- **TypeScript: a read of a stored value is 3 to 7 times faster on Node, and 2.4 to 4 times
+  on Bun.** The core checks the bytes against the schema, and `JSON.parse` of the runtime
+  reads them. Before, the client parsed the text itself. On Node a value of 1 KB takes 13 to
+  29 microseconds in place of 44 to 91, and one of 100 KB 0.9 to 1.6 ms in place of 5.3 to
+  8.0 (release build, AMD EPYC Milan). A value of 64 KiB or more is read in pieces, so the
+  event loop turns between them. The first read of a schema makes a plan of it, about 0.1 ms
+  for 60 fields: define a schema one time, outside of a body.
 - **A child process reads its memory use after each task from a file that it keeps open.**
   It opens `/proc/self/statm` once and reads it at its start after each task, in place of
   an open, two reads and a close for each task. In a Rust child process with 100 seats and
@@ -208,7 +220,8 @@ marked **Breaking** below.
   for the encode of each output. A hand-over takes about 0.04 ms of processor time. A Rust
   child process takes 54 to 60 microseconds of processor time for a task with no work, in
   place of 130 to 136, and about 4 MiB of private memory in place of 15 to 18 (100 seats,
-  release build, AMD EPYC Milan). A result above 64 KiB leaves the runtime, as before.
+  release build, AMD EPYC Milan). A result above 64 KiB that the child still has to check
+  leaves the runtime, as before.
 - **The check of a JSON value takes about a third of its processor time.** The
   worker and its child processes check the inputs and the results of tasks and steps
   against the rules of a stored value. The check now looks at 16 bytes in one step and
@@ -435,6 +448,13 @@ marked **Breaking** below.
   one case: the driver also fails the statement that ends the transaction and gives no
   answer of the server, so a commit of yours could still succeed. Its text has the text of
   the driver.
+- **Breaking (Rust): `CallerStatementError` names its cause.** The field
+  `sqlstate: String` is now `cause: DriverFailureCause`, with the members
+  `RefusedByDatabase { sqlstate: SqlState }`, `ConnectionLost` and `DriverFailed`.
+  Before, an empty text stood for a lost connection and for a failure of the driver,
+  and a call on a lost connection could panic with an adapter of your own. An app
+  that implements `CallerConnection` gives the cause; the `tokio-postgres` and `sqlx`
+  adapters do it. `SqlState::parse` takes five digits or uppercase letters only.
 - **Breaking (Rust): `Client::with_give_up_after` returns `Result<Client,
   InvalidConfig>`.** It panicked for a bound with a part below a microsecond or above
   the maximum. It now gives the same problem as `Config::give_up_after`. Add `?` to the
@@ -625,6 +645,10 @@ marked **Breaking** below.
   nodes, before it compared an input with its limit. It now reads them in parts of at
   most 8 MiB, or one larger value alone. Without a codec, it refuses an input above the
   stored value limit from the stored sizes and does not read the rest of the values.
+  The finished inputs of the started nodes are bounded too: above 8 MiB together, the
+  wake-up starts no further node, and the next one, due at once, goes on. Before, up to
+  64 finished inputs stayed in memory, 512 MiB with the default limit. A graph with many
+  large inputs has more wake-ups now: 64 inputs of 1 MiB take 8 and not one.
 - **A graph run with large inputs no longer stops for ever.** The inputs of the
   steps that one wake-up starts, and those of a graph build, went to the database in
   one message. PostgreSQL refuses a message above 1 GiB, for example 64 inputs of

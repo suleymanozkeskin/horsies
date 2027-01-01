@@ -108,6 +108,7 @@ clients/typescript/bridge/src/process_core/panic_rule.rs	ABORT_LOG_DRAIN_BOUND	D
 clients/typescript/bridge/src/process_core/runtime.rs	RUNTIME_MAX_BLOCKING_THREADS	NonZeroUsize	match NonZeroUsize::new(16) {	yes
 clients/typescript/bridge/src/process_core/runtime.rs	RUNTIME_WORKER_THREADS	NonZeroUsize	match NonZeroUsize::new(2) {	no
 clients/typescript/bridge/src/run_work.rs	NEXT_RUN_TOKEN	AtomicU64	AtomicU64::new(1)	no
+clients/typescript/bridge/src/type_plan.rs	DEFAULT_STEP_BUDGET_US	u32	5_000	no
 clients/typescript/bridge/src/values/boundary.rs	I64_RULE	&str	"an integer from -9223372036854775808 to 9223372036854775807"	no
 clients/typescript/bridge/src/values/boundary.rs	U64_RULE	&str	"an integer from 0 to 18446744073709551615"	no
 core/db/src/db/claim_of_call.rs	CLAIM_OF_CALL_LOCKED_SQLSTATE	&str	"22H04"	no
@@ -273,7 +274,19 @@ core/model/src/core/codec/strict_read.rs	MAX_INT_DIGITS	usize	4300	yes
 core/model/src/core/codec/strict_read.rs	MAX_JSON_DEPTH	usize	300	yes
 core/model/src/core/codec/strict_read.rs	STREAM_READ_BYTES	usize	64 * 1024	no
 core/model/src/core/codec/strict_read.rs	TAG_ROTATION	u32	17	no
+core/model/src/core/codec/type_plan/check.rs	FIRST_INSTANT_MICROS	i64	-62_135_596_800_000_000	no
 core/model/src/core/codec/type_plan/check.rs	JS_MAX_SAFE_INT	i64	9_007_199_254_740_991	no
+core/model/src/core/codec/type_plan/check.rs	LAST_INSTANT_MICROS	i64	253_402_300_799_999_999	no
+core/model/src/core/codec/type_plan/check.rs	MICROS_PER_DAY	i64	86_400_000_000	no
+core/model/src/core/codec/type_plan/check.rs	MICROS_PER_SECOND	i64	1_000_000	no
+core/model/src/core/codec/type_plan/check.rs	PACKED_SEG_INDEX	u8	0	no
+core/model/src/core/codec/type_plan/check.rs	PACKED_SEG_KEY	u8	1	no
+core/model/src/core/codec/type_plan/check.rs	PACKED_TAG_BIG_INT	u8	0	no
+core/model/src/core/codec/type_plan/check.rs	PACKED_TAG_INDEX_KEY_ORDER	u8	1	no
+core/model/src/core/codec/type_plan/check.rs	PACKED_TAG_INTEGRAL_FLOAT	u8	2	no
+core/model/src/core/codec/type_plan/check.rs	PACKED_TAG_NEGATIVE_ZERO_INT	u8	3	no
+core/model/src/core/codec/type_plan/check.rs	STEP_OPS_MASK	u32	1023	no
+core/model/src/core/codec/type_plan/check.rs	UTF8_STEP_CHUNK_BYTES	usize	4 * 1024 * 1024	no
 core/model/src/core/codec/type_plan/mod.rs	KIND_ARRAY	u8	1 << 5	no
 core/model/src/core/codec/type_plan/mod.rs	KIND_BOOL	u8	1 << 1	no
 core/model/src/core/codec/type_plan/mod.rs	KIND_FLOAT	u8	1 << 3	no
@@ -281,6 +294,13 @@ core/model/src/core/codec/type_plan/mod.rs	KIND_INT	u8	1 << 2	no
 core/model/src/core/codec/type_plan/mod.rs	KIND_NULL	u8	1 << 0	no
 core/model/src/core/codec/type_plan/mod.rs	KIND_OBJECT	u8	1 << 6	no
 core/model/src/core/codec/type_plan/mod.rs	KIND_STR	u8	1 << 4	no
+core/model/src/core/codec/type_plan/parse_ranges.rs	FILLED_PART_OF_RANGE	usize	2	no
+core/model/src/core/codec/type_plan/parse_ranges.rs	OPEN_ARRAY	u32	0	no
+core/model/src/core/codec/type_plan/parse_ranges.rs	OPEN_OBJECT_AT_MEMBER	u32	1	no
+core/model/src/core/codec/type_plan/parse_ranges.rs	OPEN_OBJECT_BETWEEN_MEMBERS	u32	2	no
+core/model/src/core/codec/type_plan/parse_ranges.rs	SPLIT_AROUND_STRING	u32	1	no
+core/model/src/core/codec/type_plan/parse_ranges.rs	SPLIT_AT_COMMA	u32	0	no
+core/model/src/core/codec/type_plan/parse_ranges.rs	STRING_PART_OF_RANGE	usize	4	no
 core/model/src/core/codec/user_value.rs	MAX_ENGINE_LEVELS	usize	16	no
 core/model/src/core/codec/user_value.rs	MAX_VALUE_JSON_DEPTH	usize	200	yes
 core/model/src/core/config/app_databases.rs	APP_DATABASE_NAME_MAX_BYTES	usize	63	no

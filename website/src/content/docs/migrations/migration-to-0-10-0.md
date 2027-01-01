@@ -197,6 +197,34 @@ The web UI of 0.10.0 sends headers that restrict the browser. See [Headers of th
 
 On `tokio-postgres`, the server and not the adapter refuses a parameter text that does not fit its type. The error has the SQLSTATE of the server (`22P02`), and the transaction is then aborted. Roll the transaction back after such an error. The `sqlx` adapter does not change.
 
+## Rust: The Error of a Driver Adapter of Your Own
+
+This is for an app that implements `CallerConnection` for its driver, or that reads a `CallerStatementError`. The field `sqlstate: String` is now `cause: DriverFailureCause`. Before, the empty text stood for each error with no SQLSTATE, and a lost connection had to have a SQLSTATE of class `08`.
+
+Before:
+
+```rust
+CallerStatementError {
+    sqlstate: error.code().unwrap_or_default().to_owned(),
+    message: error.to_string(),
+}
+```
+
+After:
+
+```rust
+CallerStatementError {
+    cause: match error.code().map(SqlState::parse) {
+        Some(Ok(sqlstate)) => DriverFailureCause::RefusedByDatabase { sqlstate },
+        _ if error.is_connection_lost() => DriverFailureCause::ConnectionLost,
+        _ => DriverFailureCause::DriverFailed,
+    },
+    message: error.to_string(),
+}
+```
+
+`error` is the error of your driver; use the methods that it has. Give `ConnectionLost` for each error of the socket: the server rolls the transaction of a lost connection back, so the call answers a refusal with the cause `DATABASE_CONNECTION_LOST`.
+
 ## Python: A Refused Call That a Durable Body Catches
 
 A `ctx` call with no `InvalidCall` outcome can be refused by the client before the call reaches the core: an `until` with no time zone (`ctx.sleep(datetime.now())`), an argument of another type, a member list that the wait does not take, a `ctx.cancel` with no `scope=` or `running_steps=`. In 0.9.0 an `except` around some of these calls hid the refusal: the sleep or the step did not run, and the run could end completed. Such a run is now quarantined with `WORKFLOW_CODE_RAISED`, and the detail names the call and the cause. Such an argument raises `PerennialDefect` now, also where Python raised `TypeError` or `AttributeError` before. Correct the call.
@@ -212,6 +240,10 @@ A `ctx` call with no `InvalidCall` outcome can be refused by the client before t
 ## TypeScript: A Connection with an Open Transaction
 
 `app.inTransaction` refuses a connection that already has an open transaction, with a `PerennialDefect` before its `BEGIN`. In 0.9.0 the call gave `COMMITTED`, and its `COMMIT` also committed what your program wrote before the call. Remove the `BEGIN` of your program and put its statements in the body. See [Send in Your Transaction](/perennial/typescript/operations/send-in-your-transaction/).
+
+## TypeScript: A Stored Value with a Byte Order Mark
+
+In 0.9.0 the TypeScript client read an output, a signal or a published value that begins with a UTF-8 byte order mark (the bytes `EF BB BF`), and dropped the mark. In 0.10.0 it refuses the value, as the core and the Python and Rust clients do: a wait gives `NOT_READ` with the code `RUN_VALUE_UNREADABLE`. The mark is no part of a JSON text, and Perennial writes none. Only a program with a `valueCodec` can meet one: when its `decode` gives bytes with the mark, remove the mark there.
 
 ## Rust: The Core Is Divided into Crates
 
