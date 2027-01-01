@@ -20,6 +20,7 @@ use pyo3::types::{
     PyBool, PyBytes, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PySet, PyString, PyTuple,
 };
 
+use self::short_texts::ShortTexts;
 use super::error::{FailureKind, PathSeg, WalkError, WalkFailure};
 use super::json_scan::{JsonKind, JsonScanner, NumToken, ScanError, MAX_STORED_JSON_DEPTH};
 use super::plan::{
@@ -104,6 +105,7 @@ pub(super) fn decode_one_shot_bytes<'py>(
         max_int_digits,
         plan.root_is_hook_input,
     );
+    state.texts = ShortTexts::for_input(slice.len());
 
     match state.run_until(py, None) {
         Ok(StepOutcome::Done(val)) => Ok((true, val).into_pyobject(py)?.into_any()),
@@ -130,22 +132,15 @@ pub(super) fn decode_slice_node(
     error_map: Option<&Py<PyAny>>,
     max_int_digits: usize,
 ) -> Result<Py<PyAny>, WalkError> {
-    let py_bytes = PyBytes::new(py, raw_bytes).unbind();
-    let mut state = DecodeState::new(
-        Arc::clone(nodes),
-        node_id,
-        helpers_py.clone_ref(py),
-        py_bytes,
-        error_map.map(|m| m.clone_ref(py)),
+    SliceDecodeCtx {
+        helpers: helpers_py.bind(py).get(),
+        nodes,
+        helpers_py,
+        error_map,
         max_int_digits,
-        false,
-    );
-    match state.run_until(py, None)? {
-        StepOutcome::Done(val) => Ok(val),
-        StepOutcome::Paused => Err(WalkError::Py(PyRuntimeError::new_err(
-            "synchronous slice decode paused",
-        ))),
+        texts: &mut ShortTexts::for_input(raw_bytes.len()),
     }
+    .decode_slice(py, node_id, raw_bytes)
 }
 
 /// Time-budgeted incremental decoder.
@@ -334,6 +329,8 @@ struct DecodeState {
     /// Whether the text had each field of the open records, in the same order.
     record_seen: Vec<bool>,
     scratch: Vec<u8>,
+    /// The short texts that this decode made, for the next text with the same letters.
+    texts: ShortTexts,
     ops: u32,
 }
 
@@ -362,6 +359,7 @@ impl DecodeState {
             record_slots: Vec::new(),
             record_seen: Vec::new(),
             scratch: Vec::new(),
+            texts: ShortTexts::MakesEach,
             ops: 0,
         }
     }
@@ -388,6 +386,7 @@ impl DecodeState {
             record_slots: Vec::new(),
             record_seen: Vec::new(),
             scratch: Vec::new(),
+            texts: ShortTexts::for_input(raw.as_bytes().len()),
             ops: 0,
         }
     }
@@ -937,7 +936,7 @@ impl DecodeState {
                     ))));
                 }
                 let key_py: Py<PyAny> = if plain_str {
-                    PyString::new(py, &key_cow).into_any().unbind()
+                    self.texts.text(py, &key_cow).into_any()
                 } else {
                     match decode_str_key(py, helpers, &self.helpers, &self.nodes, k_node, &key_cow)
                     {
@@ -1028,8 +1027,8 @@ impl DecodeState {
                 scanner.skip_ws();
                 let key_pos = scanner.pos();
                 let key_cow = scanner.scan_str(&mut self.scratch).map_err(scan_to_walk)?;
-                let py_key = PyString::new(py, &key_cow);
-                if out.bind(py).contains(&py_key)? {
+                let py_key = self.texts.text(py, &key_cow);
+                if out.bind(py).contains(py_key.bind(py))? {
                     return Err(scan_to_walk(ScanError::new(format!(
                         "JSON object repeats the key at byte {key_pos}"
                     ))));
@@ -1040,7 +1039,7 @@ impl DecodeState {
                         scanner.pos()
                     ))));
                 }
-                *pending_key = Some(py_key.unbind());
+                *pending_key = Some(py_key);
                 Ok(FrameStep::DecodeChild(usize::MAX))
             }
         }
@@ -1614,7 +1613,7 @@ impl DecodeState {
             PlanNode::Bool => decode_bool(py, scanner),
             PlanNode::Int => decode_int(py, scanner),
             PlanNode::Float => decode_float(py, scanner),
-            PlanNode::Str => decode_str(py, scanner, &mut self.scratch),
+            PlanNode::Str => decode_str(py, scanner, &mut self.scratch, &mut self.texts),
             PlanNode::Bytes => decode_bytes_node(py, scanner, &mut self.scratch),
             PlanNode::Uuid => decode_uuid(py, helpers, scanner, &mut self.scratch),
             PlanNode::DateTime => decode_datetime(py, helpers, scanner, &mut self.scratch),
@@ -1660,15 +1659,15 @@ impl DecodeState {
         let range = scanner
             .skip_value(MAX_STORED_JSON_DEPTH)
             .map_err(scan_to_walk)?;
-        decode_slice_node(
-            py,
-            &self.nodes,
-            node_id,
-            &self.helpers,
-            &scanner.bytes()[range],
-            self.error_map.as_ref(),
-            self.max_int_digits,
-        )
+        let mut ctx = SliceDecodeCtx {
+            helpers,
+            nodes: &self.nodes,
+            helpers_py: &self.helpers,
+            error_map: self.error_map.as_ref(),
+            max_int_digits: self.max_int_digits,
+            texts: &mut self.texts,
+        };
+        ctx.decode_slice(py, node_id, &scanner.bytes()[range])
     }
 
     fn decode_next_value(
@@ -1997,15 +1996,16 @@ impl DecodeState {
                     .skip_value(MAX_STORED_JSON_DEPTH)
                     .map_err(scan_to_walk)?;
                 let slice = &scanner.bytes()[range];
-                let ctx = SliceDecodeCtx {
+                let mut ctx = SliceDecodeCtx {
                     helpers,
                     nodes: &self.nodes,
                     helpers_py: &self.helpers,
                     error_map: self.error_map.as_ref(),
                     max_int_digits: self.max_int_digits,
+                    texts: &mut self.texts,
                 };
-                let v =
-                    decode_union_slice(py, &ctx, spec, slice).map_err(|e| attach_path(self, e))?;
+                let v = decode_union_slice(py, &mut ctx, spec, slice)
+                    .map_err(|e| attach_path(self, e))?;
                 Ok(NextStep::Value(v))
             }
             PlanNode::Completed { inner } => {
@@ -2014,14 +2014,15 @@ impl DecodeState {
                     .skip_value(MAX_STORED_JSON_DEPTH)
                     .map_err(scan_to_walk)?;
                 let slice = &scanner.bytes()[range];
-                let ctx = SliceDecodeCtx {
+                let mut ctx = SliceDecodeCtx {
                     helpers,
                     nodes: &self.nodes,
                     helpers_py: &self.helpers,
                     error_map: self.error_map.as_ref(),
                     max_int_digits: self.max_int_digits,
+                    texts: &mut self.texts,
                 };
-                let v = decode_completed_slice(py, &ctx, inner, slice)
+                let v = decode_completed_slice(py, &mut ctx, inner, slice)
                     .map_err(|e| attach_path(self, e))?;
                 Ok(NextStep::Value(v))
             }
@@ -2076,7 +2077,7 @@ impl DecodeState {
             }
             JsonKind::String => {
                 let s = scanner.scan_str(&mut self.scratch).map_err(scan_to_walk)?;
-                Ok(NextStep::Value(PyString::new(py, &s).into_any().unbind()))
+                Ok(NextStep::Value(self.texts.text(py, &s).into_any()))
             }
             JsonKind::Array => {
                 self.check_depth()?;
@@ -2465,6 +2466,7 @@ fn decode_str(
     py: Python<'_>,
     scanner: &mut JsonScanner<'_>,
     scratch: &mut Vec<u8>,
+    texts: &mut ShortTexts,
 ) -> Result<Py<PyAny>, WalkError> {
     if scanner.peek_kind().map_err(scan_to_walk)? != JsonKind::String {
         let found = peek_found_name(scanner)?;
@@ -2476,7 +2478,7 @@ fn decode_str(
         )));
     }
     let s = scanner.scan_str(scratch).map_err(scan_to_walk)?;
-    Ok(PyString::new(py, &s).into_any().unbind())
+    Ok(texts.text(py, &s).into_any())
 }
 
 fn decode_bytes_node(
@@ -3578,11 +3580,42 @@ struct SliceDecodeCtx<'a> {
     helpers_py: &'a Py<CodecHelpers>,
     error_map: Option<&'a Py<PyAny>>,
     max_int_digits: usize,
+    /// The short texts of the whole decode: the values of a union share them.
+    texts: &'a mut ShortTexts,
+}
+
+impl SliceDecodeCtx<'_> {
+    /// The value of `raw_bytes`, one part of the input, at the node `node_id`.
+    fn decode_slice(
+        &mut self,
+        py: Python<'_>,
+        node_id: NodeId,
+        raw_bytes: &[u8],
+    ) -> Result<Py<PyAny>, WalkError> {
+        let mut state = DecodeState::new(
+            Arc::clone(self.nodes),
+            node_id,
+            self.helpers_py.clone_ref(py),
+            PyBytes::new(py, raw_bytes).unbind(),
+            self.error_map.map(|m| m.clone_ref(py)),
+            self.max_int_digits,
+            false,
+        );
+        state.texts = std::mem::take(self.texts);
+        let ended = state.run_until(py, None);
+        *self.texts = std::mem::take(&mut state.texts);
+        match ended? {
+            StepOutcome::Done(val) => Ok(val),
+            StepOutcome::Paused => Err(WalkError::Py(PyRuntimeError::new_err(
+                "synchronous slice decode paused",
+            ))),
+        }
+    }
 }
 
 fn decode_completed_slice(
     py: Python<'_>,
-    ctx: &SliceDecodeCtx<'_>,
+    ctx: &mut SliceDecodeCtx<'_>,
     inner: NodeId,
     slice: &[u8],
 ) -> Result<Py<PyAny>, WalkError> {
@@ -3651,19 +3684,12 @@ fn decode_completed_slice(
             },
         )));
     }
-    let inner_val = decode_slice_node(
-        py,
-        ctx.nodes,
-        inner,
-        ctx.helpers_py,
-        &slice[vr],
-        ctx.error_map,
-        ctx.max_int_digits,
-    )
-    .map_err(|e| match e {
-        WalkError::Failure(f) => WalkError::Failure(f.under("value")),
-        WalkError::Py(e) => WalkError::Py(e),
-    })?;
+    let inner_val = ctx
+        .decode_slice(py, inner, &slice[vr])
+        .map_err(|e| match e {
+            WalkError::Failure(f) => WalkError::Failure(f.under("value")),
+            WalkError::Py(e) => WalkError::Py(e),
+        })?;
     Ok(ctx
         .helpers
         .py_completed
@@ -3674,7 +3700,7 @@ fn decode_completed_slice(
 
 fn decode_union_slice(
     py: Python<'_>,
-    ctx: &SliceDecodeCtx<'_>,
+    ctx: &mut SliceDecodeCtx<'_>,
     spec: &UnionSpec,
     slice: &[u8],
 ) -> Result<Py<PyAny>, WalkError> {
@@ -3723,15 +3749,7 @@ fn decode_union_slice(
 
     for idx in candidate_indices {
         let member = &spec.members[idx];
-        match decode_slice_node(
-            py,
-            ctx.nodes,
-            member.node,
-            ctx.helpers_py,
-            slice,
-            ctx.error_map,
-            ctx.max_int_digits,
-        ) {
+        match ctx.decode_slice(py, member.node, slice) {
             Ok(decoded) => {
                 if !compares {
                     return Ok(decoded);
@@ -4146,6 +4164,8 @@ fn decode_py_value_node(
         max_int_digits,
     )
 }
+
+mod short_texts;
 
 #[cfg(all(test, not(target_env = "musl")))]
 mod allocation_tests;
