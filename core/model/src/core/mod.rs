@@ -35,8 +35,6 @@ pub mod rerun_error_code;
 pub mod schedule_digest;
 pub mod schedule_times;
 pub mod served_app;
-#[cfg(test)]
-mod sha2_vectors_tests;
 pub mod sql_state;
 pub mod task;
 pub mod trace_carrier;
@@ -89,3 +87,6 @@ pub use workflow::{
     MIN_WAKE_UP_PRIORITY, MIN_WORKFLOW_VERSION, WF_TASK_TERMINAL_VALUES,
     WORKFLOW_NODE_TERMINAL_STATES, WORKFLOW_TERMINAL_STATES,
 };
+
+#[cfg(test)]
+mod sha2_vectors_tests;
