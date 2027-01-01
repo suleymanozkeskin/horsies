@@ -435,6 +435,6 @@ blocking = true
 inputs = [{ name = "run", type = "DurableRunRef" }, { name = "version", type = "version number", bound = "1..32,767" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
 outcomes = [
   "VersionMoveRecorded",
-  { name = "NotApplied", reasons = ["CommandNotAllowedInState", "VersionMoveChangesRunLimit", "VersionMoveDropsBufferedSignal", "CommandOnOwnRun", "RunAlreadyEnded", "@READ", "InvalidCall"] },
+  { name = "NotApplied", reasons = ["CommandNotAllowedInState", "VersionMoveChangesRunLimit", "VersionMoveDropsBufferedSignal", "CommandOnOwnRun", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError"] },
 ]
 codes = ["recorded_version_move"]

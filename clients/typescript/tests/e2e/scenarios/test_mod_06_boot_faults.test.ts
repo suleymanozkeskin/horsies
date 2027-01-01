@@ -34,8 +34,10 @@ const EVERY_BOOT_FAILS = 100;
 
 /** A budget far above `CHILD_BOOT_ATTEMPTS`: every boot of the worker fails. */
 const WORKER_EXIT_BOUND = harness.WORKER_BOOT_BOUND;
-const DEPLOYMENT_PROBLEM_EXIT_CODE = 3;
-/** The public worker exit code `DEPLOYMENT_PROBLEM` (core/worker/src/worker/run_end.rs; executor design, exit code partition). */
+
+/** The public worker exit code `DEPLOYMENT_PROBLEM_MAY_CLEAR`: the cause of a failed boot can pass, so a supervisor starts the
+ * worker again (`DeployCode::cause_passes` of the core). */
+const MAY_CLEAR_EXIT_CODE = 9;
 
 type AnyRunRef = invariants.AnyTaskRunRef | invariants.AnyWorkflowRunRef;
 
@@ -217,7 +219,7 @@ describe("MOD-06 boot faults", () => {
             // guarantee: L13
             assert.equal(helpers.processAlive(hookPid), false, `${tag}: the child of the failed start hook ${String(hookPid)}`);
             // guarantee: L13
-            assert.equal(code, DEPLOYMENT_PROBLEM_EXIT_CODE, `${tag}: ${lines.join("\n")}`);
+            assert.equal(code, MAY_CLEAR_EXIT_CODE, `${tag}: ${lines.join("\n")}`);
             await checkNothingClaimed(app, url, pairs[tag]);
           }
 
@@ -259,8 +261,9 @@ describe("MOD-06 boot faults", () => {
             pairs["loopall"] = started.pair;
             const { code } = await waitForExit(started.worker);
 
-            assert.notEqual(code, 0, "loopall: the worker stopped with exit code 0");
             const lines = workerLines(started.worker).map(logMessage);
+
+            assert.equal(code, MAY_CLEAR_EXIT_CODE, `loopall: ${lines.join("\n")}`);
             const refusal = `perennial worker refused [CHILD_BOOT_ATTEMPTS_EXHAUSTED]: ${String(CHILD_BOOT_ATTEMPTS)} child boot attempts failed`;
 
             assert.ok(lines.some((line) => line.startsWith(refusal)), lines.join("\n"));
@@ -332,7 +335,7 @@ describe("MOD-06 boot faults", () => {
   }
 
   for (const mode of MODES) {
-    test(`mod_06_a_worker_whose_start_hook_fails_exits_deployment_problem [${mode}]`, async () => {
+    test(`mod_06_a_worker_whose_start_hook_fails_exits_deployment_problem_may_clear [${mode}]`, async () => {
       await harness.withScenario(`mod06_hook_exit_${mode}`, async ({ workers }) => {
         const locator = `boot_faults:${mode}`;
         const budget = path.join(workers.logFolder, "budget");
@@ -344,7 +347,7 @@ describe("MOD-06 boot faults", () => {
 
         const { code } = await waitForExit(worker);
 
-        assert.equal(code, DEPLOYMENT_PROBLEM_EXIT_CODE, `exit code ${String(code)}: ${workerLines(worker).join("\n")}`);
+        assert.equal(code, MAY_CLEAR_EXIT_CODE, `exit code ${String(code)}: ${workerLines(worker).join("\n")}`);
       });
     }, 120_000);
   }

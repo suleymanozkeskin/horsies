@@ -11,8 +11,8 @@ use std::collections::BTreeSet;
 
 use perennial_core::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, CodeCatalog, CodeEnum, DeadlineCause,
-    DeployCode, InvalidCallCode, LimitPlace, QuarantineReason, RetryCondition, RunEndKind,
-    SeatEndCode, TaskRunStateCode, TransientCode, WakeUpEndCode, WorkflowCommand,
+    DeployCausePasses, DeployCode, InvalidCallCode, LimitPlace, QuarantineReason, RetryCondition,
+    RunEndKind, SeatEndCode, TaskRunStateCode, TransientCode, WakeUpEndCode, WorkflowCommand,
     WorkflowFailureCause, WorkflowRunStateCode, WorkflowStateChangeCause, PROCESS_LOSS_CODES,
     TIMEOUT_CODES,
 };
@@ -236,8 +236,21 @@ pub fn render_catalog_module() -> String {
         sections.push(render_catalog_object(spec));
         sections.push(render_catalog_type(spec));
     }
-    sections.push(render_code_set("PROCESS_LOSS_CODES", &PROCESS_LOSS_CODES));
-    sections.push(render_code_set("TIMEOUT_CODES", &TIMEOUT_CODES));
+    sections.push(render_code_set(
+        "PROCESS_LOSS_CODES",
+        "BuiltInCode",
+        &PROCESS_LOSS_CODES.map(BuiltInCode::as_str),
+    ));
+    sections.push(render_code_set(
+        "TIMEOUT_CODES",
+        "BuiltInCode",
+        &TIMEOUT_CODES.map(BuiltInCode::as_str),
+    ));
+    sections.push(render_code_set(
+        "DEPLOY_CODES_THAT_MAY_CLEAR",
+        "DeployCode",
+        &deploy_codes_that_may_clear(),
+    ));
     sections.push(render_call_fields());
     module_text(&sections)
 }
@@ -265,11 +278,20 @@ fn render_catalog_type(spec: &CatalogSpec) -> String {
     format!("export type {name} = (typeof {name})[keyof typeof {name}];")
 }
 
-/// The frozen list `name` of the built-in codes `codes`. Pure.
-fn render_code_set(name: &str, codes: &[BuiltInCode]) -> String {
-    let mut text = format!("export const {name}: ReadonlyArray<BuiltInCode> = Object.freeze([\n");
+/// The deployment codes whose cause can pass with no change of the deployment. Pure.
+fn deploy_codes_that_may_clear() -> Vec<&'static str> {
+    DeployCode::ALL
+        .into_iter()
+        .filter(|code| code.cause_passes() == DeployCausePasses::WithNoChange)
+        .map(DeployCode::as_str)
+        .collect()
+}
+
+/// The frozen list `name` of the members `codes` of the catalog `catalog`. Pure.
+fn render_code_set(name: &str, catalog: &str, codes: &[&str]) -> String {
+    let mut text = format!("export const {name}: ReadonlyArray<{catalog}> = Object.freeze([\n");
     for code in codes {
-        text.push_str(&format!("  BuiltInCode.{},\n", code.as_str()));
+        text.push_str(&format!("  {catalog}.{code},\n"));
     }
     text.push_str("]);");
     text

@@ -1111,7 +1111,8 @@ fn attempt_end_of(
             },
             error_data,
         ),
-        // No stop and no timeout asked for it.
+        // No stop and no timeout asked for it. The body can return a stop itself, so it
+        // ends as the body of a task that returns one: unhandled.
         BodyRunOutcome::Err(InlineStepBodyError::StopRequested) => InlineFailure::of_built_in(
             InlineFailureCause::BodyEnded,
             BuiltInCode::UnhandledException,
@@ -4123,6 +4124,9 @@ fn lost_inline_end(record: SeatEndCode) -> LostInlineEnd {
         SeatEndCode::CrashedAloneInFreshChildProcess => {
             same(BuiltInCode::AttemptCrashedItsChildProcess)
         }
+        SeatEndCode::MemoryLimitAloneInFreshChildProcess => {
+            same(BuiltInCode::AttemptPassedChildMemoryLimit)
+        }
         SeatEndCode::WorkerLost => same(BuiltInCode::AttemptLostWithWorker),
         SeatEndCode::NotHeldByWorker => same(BuiltInCode::AttemptLostNotHeldByWorker),
         SeatEndCode::LostWithSharedChildProcess => {
@@ -4301,6 +4305,7 @@ mod lost_attempt_tests {
         let same = [
             SeatEndCode::WorkerShutdownDrainBound,
             SeatEndCode::CrashedAloneInFreshChildProcess,
+            SeatEndCode::MemoryLimitAloneInFreshChildProcess,
             SeatEndCode::WorkerLost,
             SeatEndCode::NotHeldByWorker,
             SeatEndCode::LostWithSharedChildProcess,
@@ -4948,6 +4953,34 @@ mod zero_copy_end_tests {
             }
             other => panic!("expected Failed, got {other:?}"),
         }
+    }
+
+    /// A body that answers a stop that the core did not send ends its step as
+    /// the body of a task does that returns a stop with no stop request: the
+    /// body can return a stop itself, so it ends unhandled, not as a defect of
+    /// the client.
+    #[test]
+    fn a_stop_answer_with_no_stop_request_ends_as_the_body_of_a_task_does() {
+        let req = sample_request();
+        let codec = perennial_core_model::core::value_codec::NoValueCodec;
+        let end = attempt_end_of(
+            &codec,
+            &req,
+            1,
+            BodyRunOutcome::Err(InlineStepBodyError::StopRequested),
+        )
+        .expect("an end of the attempt");
+        let InlineAttemptEnd::Failed(failure) = end else {
+            panic!("the attempt fails: {end:?}");
+        };
+        assert_eq!(
+            failure.error_code.as_str(),
+            BuiltInCode::UnhandledException.as_str()
+        );
+        assert!(
+            matches!(failure.after, AfterFailure::EndStep),
+            "{failure:?}"
+        );
     }
 
     #[test]

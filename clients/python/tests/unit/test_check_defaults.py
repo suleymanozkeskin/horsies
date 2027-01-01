@@ -425,13 +425,15 @@ def test_the_exit_statuses_of_the_check_command_are_the_closed_set_of_the_core()
         cli_mod.EXIT_IMPORT_ERROR,
         cli_mod.EXIT_FINDINGS,
         cli_mod.EXIT_PROBLEMS,
+        cli_mod.EXIT_DEPLOYMENT_PROBLEM_MAY_CLEAR,
         cli_mod.EXIT_USAGE_INVALID,
         cli_mod.EXIT_CHECK_CRASHED,
-    ] == [0, 3, 4, 6, 7, 8, 64, 70]
+    ] == [0, 3, 4, 6, 7, 8, 9, 64, 70]
     worker_numbers = {number: code for code, number in WORKER_EXIT_CODE_NUMBERS.items()}
     # A number that both commands give means the same; findings and problems have numbers that no worker gives.
     assert worker_numbers[cli_mod.EXIT_DEPLOYMENT_PROBLEM] is WorkerExitCode.DEPLOYMENT_PROBLEM
-    assert worker_numbers[cli_mod.EXIT_TRANSIENT] is WorkerExitCode.DATABASE_UNREACHABLE
+    assert worker_numbers[cli_mod.EXIT_DEPLOYMENT_PROBLEM_MAY_CLEAR] is WorkerExitCode.DEPLOYMENT_PROBLEM_MAY_CLEAR
+    assert worker_numbers[cli_mod.EXIT_TRANSIENT] is WorkerExitCode.TRANSIENT_ERROR
     assert worker_numbers[cli_mod.EXIT_IMPORT_ERROR] is WorkerExitCode.MODULE_IMPORT_FAILED
     assert not {cli_mod.EXIT_FINDINGS, cli_mod.EXIT_PROBLEMS} & worker_numbers.keys()
     assert cli_mod.EXIT_CHECK_CRASHED == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.WORKER_DEFECT]
@@ -446,7 +448,16 @@ def test_a_list_of_problems_and_findings_ends_by_its_worst_entry() -> None:
     assert _core.check_exit_code_of_listed(0, 3) == 7
     assert _core.check_exit_code_of_listed(1, 0) == 8
     assert _core.check_exit_code_of_listed(2, 5) == 8
-    assert _core.check_exit_code_of_not_run('TRANSIENT_FAULT') == 4
-    assert _core.check_exit_code_of_not_run('DEPLOY_REFUSAL') == 3
-    with pytest.raises(ValueError, match='unknown cause'):
-        _core.check_exit_code_of_not_run('OTHER')
+
+
+def test_a_refused_live_check_ends_by_whether_its_cause_can_pass() -> None:
+    def exit_of(code: str) -> int:
+        report = _core.render_live_check_report('DEPLOY_REFUSAL', None, None, [], [], code, 'refused')
+        exit_code = report['exit_code']
+        assert isinstance(exit_code, int)
+        return exit_code
+
+    assert exit_of('DATABASE_SCHEMA_OBJECT_MISSING') == 3
+    assert exit_of('DATABASE_SERVER_DISK_FULL') == 9
+    with pytest.raises(ValueError, match='unknown deployment code'):
+        exit_of('OTHER')

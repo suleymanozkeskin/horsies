@@ -180,11 +180,12 @@ fn unfinished_check_failure(
                 }
             }
         }
-        SessionCheckUnfinished::Listen(
-            SubscribeError::ListenerStopped | SubscribeError::SubscriptionLimit { .. },
-        )
+        SessionCheckUnfinished::Listen(SubscribeError::ListenerStopped)
         | SessionCheckUnfinished::ListenerInterrupted => {
             transient(TransientCode::DatabaseConnectionLost, site, detail)
+        }
+        SessionCheckUnfinished::Listen(SubscribeError::SubscriptionLimit { .. }) => {
+            deploy(DeployCode::ListenerSubscriptionLimitReached, site, detail)
         }
         SessionCheckUnfinished::Listen(SubscribeError::TimedOut { .. })
         | SessionCheckUnfinished::NotifyTimedOut { .. } => {
@@ -243,7 +244,7 @@ fn connect_failure(cause: &ConnectFailure, site: &CallSite, detail: &str) -> Fai
 
 /// The failure of a connection attempt `error`, made by a listener or a
 /// relay outside any pool: the rule of a connect that a checkout made. Pure.
-pub(crate) fn connect_error_failure(error: &ConnectError, site: &CallSite) -> Failure {
+pub fn connect_error_failure(error: &ConnectError, site: &CallSite) -> Failure {
     connect_failure(&error.cause, site, &error.to_string())
 }
 

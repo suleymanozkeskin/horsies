@@ -2459,6 +2459,25 @@ mod tests {
     }
 
     #[test]
+    fn the_digest_of_a_graph_shape_is_its_stored_value() {
+        let shape = encode_graph_shape(&sample_linear_blueprint(), &BTreeMap::new()).unwrap();
+        let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).expect("JSON text");
+        assert_eq!(
+            [text(&shape.nodes), text(&shape.edges), text(&shape.policy)],
+            [
+                r#"[{"step_seq":1,"node_id":"a","kind":{"Task":{"task_name":"step_a","queue_override":null,"priority_override":null,"input_bindings":[],"publish_as":null,"run_limit_key_field":null,"deadline":null}},"waits_for":null,"hook_target_ids":[]},{"step_seq":2,"node_id":"b","kind":{"Task":{"task_name":"step_b","queue_override":null,"priority_override":null,"input_bindings":[{"NodeValue":{"field":"a_out","source_step_seq":1}}],"publish_as":null,"run_limit_key_field":null,"deadline":null}},"waits_for":{"rule":"AllOf","members":[{"Step":{"from_step_seq":1,"allow_failure":false}}]},"hook_target_ids":[]}]"#,
+                r#"[{"from_step_seq":1,"to_step_seq":2,"allow_failure":false}]"#,
+                r#"{"output_step_seq":2,"completes_when":{"rule":"AllOf","members":[{"Step":{"from_step_seq":2,"allow_failure":false}}]}}"#
+            ]
+        );
+        // The value is computed outside this crate, from the form that the function documents. A stored digest must not change.
+        assert_eq!(
+            shape.shape_digest.to_string(),
+            "a390f295-8adf-826b-bb6e-0f883b499d21"
+        );
+    }
+
+    #[test]
     fn step_seq_is_one_based_in_validation_and_decoded_shape_lookup() {
         let zero_based = GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(

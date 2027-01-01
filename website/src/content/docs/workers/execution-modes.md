@@ -223,6 +223,8 @@ The first crash of `fetch_then_die` was alone in a fresh child, so the task runs
 | A fresh isolated child dies while it runs a task | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | One run was in the child, and the child had run nothing before: the run is the culprit. |
 | A reused isolated child dies while it runs a task | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | An earlier run could have left the cause. No run is blamed. |
 | A shared child that has run nothing yet dies with one run in it | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | A fresh child with one run: the run is the culprit. |
+| A fresh child with one run goes above its memory limit and ends itself | `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT` | A fresh child with one run: the run is the culprit, as for a crash. |
+| A child ends at a defect of Perennial: its core stopped, the engine of a wake-up panicked, or a frame broke the protocol | `ATTEMPT_LOST_SEAT_DEFECT` for every run | Perennial is the cause. No run is blamed, and the runs do not leave their seats. |
 | A shared child that already ran work dies with one run in it | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | An earlier run could have left the cause. No run is blamed. |
 | A shared child dies with two or more runs in it | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` for every run | The culprit is unknown. Each run is a suspect. A suspect runs again only when its retry policy lists this code in `on=`. Otherwise the run ends failed. |
 | An isolated body is still running at its timeout | `TASK_TIMEOUT` | The body can read the stop request for `cancel_grace` (5 seconds with `LEAVE_TO_BODY`). Then the worker kills the child. |
@@ -240,7 +242,7 @@ After a crash, the next attempt of a shared task leaves the shared seats, so tha
 | Code of the attempt | The next attempt runs |
 |---------------------|-----------------------|
 | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | Once in an isolated child process |
-| `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK`, `TASK_STUCK_AFTER_RETURN`, and a second `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` | In isolated child processes for the rest of the run |
+| `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK`, `TASK_STUCK_AFTER_RETURN`, and a second `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` | In isolated child processes for the rest of the run |
 | Every other code | On a seat of its own mode |
 
 The wake-ups of a workflow run follow the same rule. They need no retry policy: the engine starts the next wake-up itself.
@@ -257,7 +259,7 @@ A crash of a shared child process with two or more runs in it does not name its 
 2. A task that crashes there is the cause. Each of its attempts runs alone from then on.
 3. A task that ends its tests without a crash shares a process as before. A task that was in several crashes must pass more tests: 1, 2, 4, up to 32. After 32 passed tests it starts again at 1. A crash in a process that did not run the task changes nothing for it.
 
-A task is known as the cause at once when its run crashes a fresh child process alone (`ATTEMPT_CRASHED_ITS_CHILD_PROCESS`), blocks the event loop of its child process (`TASK_BLOCKED_EVENT_LOOP`), or does not stop (`TASK_STUCK`).
+A task is known as the cause at once when its run crashes a fresh child process alone (`ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, the cause `CRASHED_ALONE`), takes a fresh child process alone above its memory limit (`ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`, the cause `PASSED_MEMORY_LIMIT_ALONE`), blocks the event loop of its child process (`TASK_BLOCKED_EVENT_LOOP`), or does not stop (`TASK_STUCK`).
 
 A task that runs alone shares a process again after 100 attempts in a row that end without a crash. After a repair, you do not have to wait for them:
 

@@ -1568,6 +1568,8 @@ mod broken_row_tests;
 #[cfg(test)]
 mod stored_refusal_tests {
     use super::*;
+    use perennial_core_model::catalog::InvalidCallCode;
+    use perennial_core_model::refusal::CallField;
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -1578,20 +1580,23 @@ mod stored_refusal_tests {
     /// error data of the failed step's error envelope.
     #[test]
     fn a_recorded_refusal_stores_its_detail_with_the_plain_codec_header() {
-        let recorded = RecordedSend::Refused(RecordedRunRefusal::InputRefused {
+        let recorded = RecordedSend::Refused(RecordedRunRefusal::InvalidCall {
+            code: InvalidCallCode::DeadlineNotAfterDueTime,
+            field: CallField::StartBy,
             cause: "deadline must be strictly after due time".to_owned(),
         });
         let detail = encode_record(&recorded).expect("the refusal record encodes");
         assert_eq!(
             detail,
-            br#"{"Refused":{"InputRefused":{"cause":"deadline must be strictly after due time"}}}"#
+            br#"{"Refused":{"InvalidCall":{"code":"DEADLINE_NOT_AFTER_DUE_TIME","field":"StartBy","cause":"deadline must be strictly after due time"}}}"#
         );
         let stored = stored_recorded_refusal_detail(&detail);
         assert_eq!(
             hex(&stored),
-            "007b2252656675736564223a7b22496e70757452656675736564223a7b226361757365223a\
-             22646561646c696e65206d757374206265207374726963746c792061667465722064756520\
-             74696d65227d7d7d"
+            "007b2252656675736564223a7b22496e76616c696443616c6c223a7b22636f6465223a2244\
+             4541444c494e455f4e4f545f41465445525f4455455f54494d45222c226669656c64223a22\
+             53746172744279222c226361757365223a22646561646c696e65206d757374206265207374\
+             726963746c79206166746572206475652074696d65227d7d7d"
         );
         let envelope = encode_step_error_envelope(
             RecordedRefusalCode::InputRefused.as_str(),
@@ -1600,10 +1605,11 @@ mod stored_refusal_tests {
         );
         assert_eq!(
             hex(&envelope),
-            "485354450100000012535445505f494e5055545f52454655534544000100000052007b2252\
-             656675736564223a7b22496e70757452656675736564223a7b226361757365223a226465\
-             61646c696e65206d757374206265207374726963746c7920616674657220647565207469\
-             6d65227d7d7d"
+            "485354450100000012535445505f494e5055545f52454655534544000100000088007b2252\
+             656675736564223a7b22496e76616c696443616c6c223a7b22636f6465223a22444541444c\
+             494e455f4e4f545f41465445525f4455455f54494d45222c226669656c64223a2253746172\
+             744279222c226361757365223a22646561646c696e65206d75737420626520737472696374\
+             6c79206166746572206475652074696d65227d7d7d"
         );
         let decoded = decode_step_error_envelope(&envelope).expect("the envelope decodes");
         assert_eq!(decoded.data_stored.as_deref(), Some(stored.as_slice()));

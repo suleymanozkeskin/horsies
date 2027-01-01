@@ -412,6 +412,7 @@ pub const fn decide_solo_probation(
         | SeatEndCode::NewSegment
         | SeatEndCode::WorkerShutdownDrainBound
         | SeatEndCode::CrashedAloneInFreshChildProcess
+        | SeatEndCode::MemoryLimitAloneInFreshChildProcess
         | SeatEndCode::TimeLimitAloneInOwnCode
         | SeatEndCode::WorkerLost
         | SeatEndCode::NotHeldByWorker

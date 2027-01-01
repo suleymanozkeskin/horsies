@@ -464,7 +464,10 @@ def test_the_plan_names_each_filter_that_the_source_does_not_decide(tmp_path: Pa
         ('deploy/prometheus/perennial-alerts.yaml', ['alerts']),
         ('clients/python/perennial/core/docs_fetcher.py', ['may raise']),
         ('spec/rust/perennial/src/runs.rs', ['exhaustive']),
-        ('clients/typescript/tests/integration/run_ref_from_id.test.ts', ['lint of the TypeScript client']),
+        (
+            'clients/typescript/tests/integration/run_ref_from_id.test.ts',
+            ['lint of the TypeScript client', 'Oxlint on the TypeScript client', 'types of the TypeScript client'],
+        ),
         ('core/store/baseline/0001_schema.sql', ['row rules']),
         ('README.md', []),
     ],

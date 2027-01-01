@@ -1273,6 +1273,15 @@ rule_case!(
     }
 );
 
+rule_case!(
+    a_memory_limit_retry_without_every_process_loss_code_is_certain_crash_retry_without_loss_codes,
+    CertainCrashRetryWithoutLossCodes,
+    |f| {
+        let memory = RetryCodeDeclaration::BuiltIn(BuiltInCode::AttemptPassedChildMemoryLimit);
+        f.task_facts = vec![retry_check("t.a", &[], vec![memory])];
+    }
+);
+
 rule_case!(an_empty_task_name_is_name_invalid, NameInvalid, |f| {
     f.defs.tasks[1].name = String::new();
 });

@@ -133,6 +133,7 @@ __all__ = [
     'TaskPlacementChangeNoticeCrashedAlone',
     'TaskPlacementChangeNoticeBlockedEventLoop',
     'TaskPlacementChangeNoticeStuck',
+    'TaskPlacementChangeNoticePassedMemoryLimitAlone',
     'TaskPlacementChangeNoticeSetAloneByOperator',
     'TaskPlacementChangeNoticeRanWithoutCrash',
     'TaskPlacementChangeNoticeSharedAgainByOperator',
@@ -895,6 +896,15 @@ class TaskPlacementChangeNoticeStuck:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class TaskPlacementChangeNoticePassedMemoryLimitAlone:
+    """Each attempt runs alone now: this run was alone in a fresh child
+    process, and the process passed its memory limit.
+    """
+
+    run: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class TaskPlacementChangeNoticeSetAloneByOperator:
     """Each attempt runs alone now, by an operator."""
 
@@ -915,7 +925,7 @@ class TaskPlacementChangeNoticeSharedAgainByOperator:
     reason: str
 
 
-type TaskPlacementChangeNotice = TaskPlacementChangeNoticeCrashedAlone | TaskPlacementChangeNoticeBlockedEventLoop | TaskPlacementChangeNoticeStuck | TaskPlacementChangeNoticeSetAloneByOperator | TaskPlacementChangeNoticeRanWithoutCrash | TaskPlacementChangeNoticeSharedAgainByOperator
+type TaskPlacementChangeNotice = TaskPlacementChangeNoticeCrashedAlone | TaskPlacementChangeNoticeBlockedEventLoop | TaskPlacementChangeNoticeStuck | TaskPlacementChangeNoticePassedMemoryLimitAlone | TaskPlacementChangeNoticeSetAloneByOperator | TaskPlacementChangeNoticeRanWithoutCrash | TaskPlacementChangeNoticeSharedAgainByOperator
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -2861,6 +2871,8 @@ def _read_task_placement_change_notice(value: object, at: _At) -> TaskPlacementC
         return _read_task_placement_change_notice_blocked_event_loop(fields, at.inside('BlockedEventLoop'))
     elif tag == 'Stuck':
         return _read_task_placement_change_notice_stuck(fields, at.inside('Stuck'))
+    elif tag == 'PassedMemoryLimitAlone':
+        return _read_task_placement_change_notice_passed_memory_limit_alone(fields, at.inside('PassedMemoryLimitAlone'))
     elif tag == 'SetAloneByOperator':
         return _read_task_placement_change_notice_set_alone_by_operator(fields, at.inside('SetAloneByOperator'))
     elif tag == 'RanWithoutCrash':
@@ -2899,6 +2911,17 @@ def _read_task_placement_change_notice_stuck(fields: list[object], here: _At) ->
     if isinstance(value_run, MalformedEvent):
         return value_run
     return TaskPlacementChangeNoticeStuck(
+        run=value_run,
+    )
+
+
+def _read_task_placement_change_notice_passed_memory_limit_alone(fields: list[object], here: _At) -> TaskPlacementChangeNoticePassedMemoryLimitAlone | MalformedEvent:
+    if len(fields) != 1:
+        return here.refuse(f'expected 1 items, found {len(fields)}')
+    value_run = _read_uuid(fields[0], here.inside('run'))
+    if isinstance(value_run, MalformedEvent):
+        return value_run
+    return TaskPlacementChangeNoticePassedMemoryLimitAlone(
         run=value_run,
     )
 

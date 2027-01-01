@@ -237,7 +237,7 @@ When the end of an inline step of a wake-up that ended with `DATABASE_CALL_FAILE
 
 ## Run the Worker under a Supervisor
 
-- Start the worker again after the exit codes 4 (`DATABASE_UNREACHABLE`), 5 (`SELF_STOPPED_BY_LIVENESS`) and 70 (`WORKER_DEFECT`), and after a crash. After 1, 2, 3, 6 and 64, a new start gives the same exit until you change the configuration, the code, the schema or the build. One case is different: after 3, a new start can help when the output names a cause of the child processes, such as `CHILD_START_HOOK_FAILED`. See [CLI Reference](/perennial/cli/).
+- Start the worker again after the exit codes 4 (`TRANSIENT_ERROR`), 5 (`SELF_STOPPED_BY_LIVENESS`), 9 (`DEPLOYMENT_PROBLEM_MAY_CLEAR`) and 70 (`WORKER_DEFECT`), and after a crash. After 1, 2, 3, 6 and 64, a new start gives the same exit until you change the configuration, the code, the schema or the build. In systemd that is `RestartPreventExitStatus=1 2 3 6 64`. A cause that does not pass gives 9 at each start, for example a start hook with a defect. So put an alert on a worker that starts again and again: the code in its output names what to repair. The default start limit of systemd (5 starts in 10 s) does not end such restarts when one start takes longer than 2 s. See [CLI Reference](/perennial/cli/).
 - Give the worker at least the stop time that it logs at its start, and let the supervisor start it again for as long as an outage of the database lasts. See [Restart Settings](#restart-settings).
 
 ### Restart Settings

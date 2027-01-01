@@ -195,6 +195,7 @@ from perennial._runs import (
     BlockedEventLoop,
     CrashedAlone,
     OnTest,
+    PassedMemoryLimitAlone,
     RunsAlone,
     RunsAloneCause,
     SetByOperator,
@@ -1658,6 +1659,8 @@ def _runs_alone_cause(cause: wo.ReadTaskPlacementAnsStateRunsAloneCause) -> Runs
             return BlockedEventLoop(TaskRunId._from_uuid(run))
         case wo.ReadTaskPlacementAnsStateRunsAloneCauseStuck(task_run=run):
             return Stuck(TaskRunId._from_uuid(run))
+        case wo.ReadTaskPlacementAnsStateRunsAloneCausePassedMemoryLimitAlone(task_run=run):
+            return PassedMemoryLimitAlone(TaskRunId._from_uuid(run))
         case wo.ReadTaskPlacementAnsStateRunsAloneCauseSetByOperator(reason=reason):
             return SetByOperator(reason)
         case _:

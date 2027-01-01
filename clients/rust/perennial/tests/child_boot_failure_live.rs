@@ -334,7 +334,7 @@ async fn the_worker_names_the_cause(program: Program, named: &str) -> Result<(),
     let refusal_is_named = lines.iter().any(|line| {
         line.starts_with("worker refused (CHILD_BOOT_ATTEMPTS_EXHAUSTED): ") && line.contains(named)
     });
-    let code = i32::from(WorkerExitCode::DeploymentProblem.number());
+    let code = i32::from(WorkerExitCode::DeploymentProblemMayClear.number());
     // guarantee: X13
     let holds = boots == [true; BOOT_ATTEMPTS]
         && refusal_is_named

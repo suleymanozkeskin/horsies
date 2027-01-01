@@ -77,6 +77,38 @@ A process on a database of the other release is refused, and it changes nothing 
 
 The wake-up end code `NOT_HELD_BY_WORKER` says the same of a turn of a workflow run. 0.9.0 gave such a turn `WORKER_LOST`, so a count of `WORKER_LOST` no longer holds these turns. A match over every wake-up end code needs the new case too.
 
+### The End of a Child Process That Ends Itself
+
+0.9.0 ended the run of a fresh child process with `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` whenever that child died with the run alone in it. It blamed the run, also when the child ended itself for a cause that the protocol names. 0.10.0 reads the exit code of the child:
+
+| The child | 0.9.0 | 0.10.0 |
+|-----------|-------|--------|
+| goes above its memory limit and ends itself (exit 81) | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`, blamed |
+| ends at a defect of Perennial: its core stopped (80), the engine of a wake-up panicked (84), the worker sent it a frame that it cannot read (72), or it sent a frame that breaks the protocol | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, blamed | `ATTEMPT_LOST_SEAT_DEFECT` for every run in it, not blamed |
+| TypeScript: the thread seat of the run cannot start, or ends before it is ready | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, blamed | `ATTEMPT_LOST_SEAT_START_FAILED`, and the child goes on |
+| dies by a signal, or exits with a code that is not a code of the protocol | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` |
+
+- **A match over every built-in code needs the case `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`** (Rust: `BuiltInCode::AttemptPassedChildMemoryLimit`). A match over every wake-up end code needs `MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS`, and a match over the cause of a task that runs alone needs `PASSED_MEMORY_LIMIT_ALONE` (Python: `PassedMemoryLimitAlone`; Rust: `RunsAloneCause::PassedMemoryLimitAlone` and `TaskPlacementCause::PassedMemoryLimitAlone`).
+- **`PROCESS_LOSS_CODES` does not hold the new code.** A policy that retries a run after a memory limit names it, beside `PROCESS_LOSS_CODES`; the check refuses it without them (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`). The next attempt runs alone in an isolated child.
+- **`PROCESS_LOSS_CODES` now retries the runs of a defect of Perennial**, because `ATTEMPT_LOST_SEAT_DEFECT` is in the set. In 0.9.0 they ended as a crash, which the set does not hold. A body that ran before the defect runs again: give each outside effect the operation key of the attempt.
+
+### The End of an Attempt That the Client Ends
+
+0.9.0 ended an attempt with `UNHANDLED_EXCEPTION` also when the client, and not the body, ended it. 0.10.0 gives each such cause its own code:
+
+| Cause | 0.10.0 | In `PROCESS_LOSS_CODES` |
+|-------|--------|-------------------------|
+| No body ran: the runtime of the client process was ending, or the run could not be handed to the body | `ATTEMPT_LOST_BEFORE_BODY_START` | yes |
+| The child process ended while the body ran: the body may have run in part | `ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED` | yes |
+| The body returned, and its result was lost before it went out | `ATTEMPT_LOST_AFTER_BODY_RETURNED` | no |
+| The body returned, and the encode of its value raised | `RESULT_ENCODE_RAISED` | no |
+| A defect of the client or its bridge | `ATTEMPT_LOST_CLIENT_DEFECT` | no |
+
+- **A match over every built-in code needs the new cases.**
+- **A policy with `PROCESS_LOSS_CODES` retries the first two causes.** A body that ran in part runs again: give each outside effect the operation key of the attempt.
+- **A policy with `UNHANDLED_EXCEPTION` no longer retries these causes.** Name the codes that the policy must retry.
+- **A Python or TypeScript database step whose connection is lost runs again**, as in Rust. In 0.9.0 it ended `UNHANDLED_EXCEPTION` when the body did not catch the error of the loss.
+
 ### The Deployment Code of a Database of an Older Release
 
 `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH` is a new member of `DeployCode` in the three clients (Rust: `DeployCode::DatabaseSchemaHasNoUpgradePath`, also in `ReasonCode` and `CallerStatementCause`). A match over every member needs the new case. The web API answers the code with HTTP 409. Its fix is a change of the deployment: a new database, or the steps of [Upgrade Order](#upgrade-order).
@@ -102,6 +134,14 @@ The three calls of `app.tasks` add `TASK_STATE`, `RUN_TASK_ALONE` and `SHARE_TAS
 ### Four New Findings of `perennial check --live`
 
 `STATEMENT_TIMEOUT_OFF`, `POOLED_SESSION_LACKS_PLANNER_SETTINGS`, `TASK_RUNS_ALONE` and `DATABASE_SERVER_IDENTITY_NOT_VERIFIED` are new members of `CheckProblemCode` in the three clients. A match over every member needs the new cases. They are findings, so a check that ended with the exit code 0 on 0.9.0 can end with 7 now. Repair what the finding names, or let the CI job accept 7. The exit numbers do not change. See [Exit Codes](/perennial/cli/#exit-codes).
+
+### The Code and the Field of a Refused Recorded Call
+
+In 0.9.0 a refused argument of `ctx.send`, `ctx.start` and `ctx.signal_or_start` (TypeScript: `ctx.signalOrStart`) gave `InvalidCall` with the code `INPUT_REFUSED` and the field `input`, whatever the argument was. In 0.10.0 the call and its replay give the code and the field of the refusal, the same as outside a durable body. For example, a `start_by` that is not after the due time gives `DEADLINE_NOT_AFTER_DUE_TIME` at `start_by` (TypeScript: `startBy`).
+
+- **A body that compares the code with `INPUT_REFUSED` needs the real codes.** Read `code` and `field` of the `InvalidCall`.
+- **A match over every member of the code set of the call needs new cases.** `RecordedSendInvalid`, `RecordedKeyedSendInvalid` and `RecordedSignalOrStartInvalid` get `NAME_INVALID`. `RecordedSendInvalid` and `RecordedKeyedSendInvalid` get `QUEUE_NAME_INVALID`. The type checker or the compiler names the place.
+- **A run id that the worker cannot make is not recorded.** When the clock of the worker is outside the time range of an id (`ID_GENERATION_FAILED`), the wake-up ends with a warning, and the run is due again after 5 seconds. 0.9.0 recorded the call as refused.
 
 ### Two New Causes of a Failed Caller Transaction
 
@@ -154,6 +194,26 @@ A limit in a unit names its unit. A limit of a count, such as `Cap.at_most(n)`, 
 | Rust | `OutputLimit::AtMost(n)` | `OutputLimit::AtMostBytes(n)` |
 
 The meaning of the limit does not change.
+
+## The Exit Codes of the Worker
+
+`perennial worker` gives the exit code 4 for every transient cause: an unreachable database, a deadlock, a serialization conflict and others. Its name now says that.
+
+| Client | 0.9.0 | 0.10.0 |
+| --- | --- | --- |
+| Python | `WorkerExitCode.DATABASE_UNREACHABLE` | `WorkerExitCode.TRANSIENT_ERROR` |
+| TypeScript | `"DATABASE_UNREACHABLE"` of `WorkerExitCode` | `"TRANSIENT_ERROR"` |
+| Rust | `WorkerExitCode::DatabaseUnreachable` | `WorkerExitCode::TransientError` |
+
+- The number stays 4. Change nothing for it in the settings of a supervisor.
+- The transient code `DATABASE_UNREACHABLE` (`TransientCode`) is another thing and keeps its name.
+
+The new exit code 9, `DEPLOYMENT_PROBLEM_MAY_CLEAR` (Rust: `WorkerExitCode::DeploymentProblemMayClear`), takes six causes out of the exit code 3. They can pass with no change of the deployment: `CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and `DATABASE_SERVER_DISK_FULL`. `perennial check --live` gives 9 for `DATABASE_SERVER_DISK_FULL`, the only one of them that it can meet. `perennial installation reset` gives 9 for the ones that it meets.
+
+- Start the worker again after 4, 5, 9 and 70. In systemd, `RestartPreventExitStatus=1 2 3 6 64` stays right.
+- A supervisor that lists the codes after which it starts the worker again needs 9 in its list.
+- A match over every member of `WorkerExitCode` needs the new case.
+- The deployment code `WORKER_STOPPED_DURING_CHECK` is gone. A listener that was closed during its probe gives the transient code `DATABASE_CONNECTION_LOST`.
 
 ## The Deadline of a Workflow
 

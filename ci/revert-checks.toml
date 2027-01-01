@@ -2766,8 +2766,8 @@ timeout_minutes = 45
 [[check]]
 id = "the-release-counts-a-refused-statement-toward-the-crash-limit"
 file = "core/store/baseline/0005_workflow_functions.sql"
-find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30) THEN"
-replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 29, 30) THEN"
+find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30, 32) THEN"
+replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 29, 30, 32) THEN"
 command = 'cargo test -p perennial-core-durable --lib -- durable::engine_failure_tests::the_third_failure_that_stays_quarantines_the_run_with_its_cause --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -2775,8 +2775,8 @@ timeout_minutes = 45
 [[check]]
 id = "the-crash-count-leaves-out-a-database-failure-that-can-clear"
 file = "core/store/baseline/0005_workflow_functions.sql"
-find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30) THEN"
-replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 26, 28, 29, 30) THEN"
+find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30, 32) THEN"
+replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 26, 28, 29, 30, 32) THEN"
 command = 'cargo test -p perennial-core-durable --lib -- durable::engine_failure_tests::deadlocks_before_a_failure_that_stays_do_not_quarantine_the_run --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -2826,8 +2826,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-value-codec-that-fails-on-the-end-of-a-run-counts"
 file = "core/store/baseline/0005_workflow_functions.sql"
-find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30) THEN"
-replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29) THEN"
+find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30, 32) THEN"
+replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 32) THEN"
 command = 'cargo test -p perennial-core-durable --lib -- durable::engine_failure_tests::the_third_failure_that_stays_quarantines_the_run_with_its_cause --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3193,8 +3193,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-superseded-attempt-can-be-not-held-by-its-worker"
 file = "core/store/baseline/0002_row_rules.sql"
-find = "       AND (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25, 27, 31)) IS NOT FALSE"
-replace = "       AND (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25, 27)) IS NOT FALSE"
+find = "       AND (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25, 27, 31, 32)) IS NOT FALSE"
+replace = "       AND (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25, 27, 32)) IS NOT FALSE"
 command = 'cargo test -p perennial-core-worker --lib -- worker::claim_hold_tests::lost_end_tests::only_a_policy_that_names_the_code_retries_a_lost_end --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3615,6 +3615,157 @@ find = '''            Some(workflow_run_id) => {
 replace = '''            Some(_) => Ok(CancelTaskRunOutcome::TaskAbsent { reason: TaskAbsenceReason::RunNotFound }),
 '''
 command = 'cargo test -p perennial-core-durable --lib -- durable::step_run_read_tests::a_cancel_of_the_task_run_of_a_running_inline_step_names_its_workflow_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-child-above-its-memory-limit-is-read-by-its-exit-code"
+file = "core/worker/src/worker/executor/supervisor/exit.rs"
+find = "            ExitMeaning::Protocol(ChildExitCode::MemoryLimit) => LossReading::MemoryLimitPassed,"
+replace = "            ExitMeaning::Protocol(ChildExitCode::MemoryLimit) => LossReading::Unexplained,"
+command = 'cargo test -p perennial-core-worker --lib -- worker::executor::slots::child_exit::tests::a_child_that_ended_itself_is_read_by_its_exit_code --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-child-that-ends-at-a-defect-of-perennial-blames-no-run"
+file = "core/worker/src/worker/executor/slots/child_exit.rs"
+find = "            LossReading::EngineDefect => ChildExitTrigger::SeatDefect { exit_facts },"
+replace = "            LossReading::EngineDefect => ChildExitTrigger::UnexpectedDeath { exit_facts },"
+command = 'cargo test -p perennial-core-worker --lib -- worker::executor::slots::child_exit::tests::a_child_that_ended_itself_is_read_by_its_exit_code --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-memory-limit-alone-proves-the-task-with-its-own-cause"
+file = "core/store/baseline/0004_task_functions.sql"
+find = "            WHEN v_end.ended_how = 32 THEN 4\n"
+replace = ""
+command = 'cargo test -p perennial-core-store --lib -- broker::task_placements::tests::a_memory_limit_alone_proves_the_task_with_its_own_cause --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-database-step-whose-connection-is-lost-loses-its-transaction"
+file = "core/durable/src/durable/database_step.rs"
+find = '''
+        StepConnection::Lost => return BodyEnd::TransactionLost(lost_with_its_connection()),
+        StepConnection::Kept => {}
+'''
+replace = '''
+        StepConnection::Lost | StepConnection::Kept => {}
+'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::database_step::pure_tests::a_lost_connection_loses_the_transaction_whatever_the_body_gave --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-cancelled-async-body-task-ends-as-its-child-process-ended"
+file = "core/worker/src/worker/executor/child_host/seats.rs"
+find = '''
+        (false, BodyTaskKind::AsyncTask) => ClientEnd::ChildProcessEnded,
+'''
+replace = '''
+        (false, BodyTaskKind::AsyncTask) => ClientEnd::BeforeBodyStart,
+'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::executor::child_host::seats::lost_body_task_tests::a_body_task_that_ends_with_no_result_ends_by_its_cause --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-python-coroutine-that-never-began-ends-before-its-body-start"
+file = "clients/python/bridge/src/app_code.rs"
+find = '''
+        CoroFailure::NotBegun(_) => Some(ClientEnd::BeforeBodyStart),
+'''
+replace = '''
+        CoroFailure::NotBegun(_) => None,
+'''
+command = 'cargo test -p perennial-python --lib -- app_code::tests::a_coroutine_that_gave_no_value_ends_by_its_cause --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-js-call-cut-by-its-closing-environment-ends-with-its-child"
+file = "clients/typescript/bridge/src/run_work.rs"
+find = '''
+            cause: NotRunCause::EnvClosing,
+        } => ClientEnd::ChildProcessEnded,
+'''
+replace = '''
+            cause: NotRunCause::EnvClosing,
+        } => ClientEnd::ClientDefect,
+'''
+command = 'cargo test -p perennial-typescript --lib -- app_code::tests::a_body_call_with_no_answer_ends_by_its_cause --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-inline-stop-answer-with-no-request-ends-as-a-task-body-does"
+file = "core/durable/src/durable/inline_step.rs"
+find = '''
+            InlineFailureCause::BodyEnded,
+            BuiltInCode::UnhandledException,
+            "the inline step body returned StopRequested, and it got no stop request".to_owned(),
+'''
+replace = '''
+            InlineFailureCause::BodyEnded,
+            BuiltInCode::AttemptLostClientDefect,
+            "the inline step body returned StopRequested, and it got no stop request".to_owned(),
+'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::inline_step::zero_copy_end_tests::a_stop_answer_with_no_stop_request_ends_as_the_body_of_a_task_does --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-recorded-invalid-call-keeps-the-field-of-its-conversion"
+file = "core/durable/src/durable/recorded_calls/send_start.rs"
+find = '''
+        Ok(StoredRefusalCode::InvalidCall { code, field }) => {
+            RecordedCallRefusal::InvalidCall { code, field }
+        }
+'''
+replace = '''
+        Ok(StoredRefusalCode::InvalidCall { code, field: _ }) => {
+            RecordedCallRefusal::InvalidCall { code, field: CallField::Input }
+        }
+'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::recorded_calls::send_start::tests::a_refused_argument_is_recorded_with_the_code_and_the_field_of_its_conversion --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-run-id-that-cannot-be-made-defers-the-recorded-call"
+file = "core/durable/src/durable/recorded_calls/send_start.rs"
+find = '''
+        Ok(StoredRefusalCode::InvalidCall {
+            code: InvalidCallCode::IdGenerationFailed,
+            field: _,
+        }) => RecordedCallRefusal::IdGenerationFailed,
+'''
+replace = '''
+'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::recorded_calls::send_start::tests::a_new_run_id_that_the_engine_cannot_make_defers_the_call_and_records_nothing --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-recorded-call-refusal-outside-its-contract-is-a-defect"
+file = "core/durable/src/durable/recorded_calls/send_start.rs"
+find = '''
+        Err(Failure::Refused { kind, .. }) => PerennialDefect {
+            subject: DefectSubject::Call(call),
+            cause: DefectCause::RefusalOutsideCallContract { code: kind.code() },
+        }
+        .raise(),
+'''
+replace = '''
+        Err(Failure::Refused { .. }) => RecordedCallRefusal::InvalidCall {
+            code: InvalidCallCode::NameInvalid,
+            field: CallField::Input,
+        },
+'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::recorded_calls::send_start::tests::a_refusal_that_is_no_deployment_cause_and_no_invalid_call_is_a_defect_of_the_call --exact'
 expect = "fail"
 timeout_minutes = 45
 

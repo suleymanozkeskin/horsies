@@ -249,6 +249,7 @@ context_union! {
         },
         TaskRunEndLeafMissing = "task_run_end_leaf_missing" { task_run_id: Uuid },
         ValueCodecRefused = "value_codec_refused" {},
+        IdGenerationFailed = "id_generation_failed" {},
     }
 }
 
@@ -269,6 +270,7 @@ impl From<DeferredCallCause> for DeferredCauseWire {
                 Self::TaskRunEndLeafMissing { task_run_id }
             }
             DeferredCallCause::ValueCodecRefused => Self::ValueCodecRefused {},
+            DeferredCallCause::IdGenerationFailed => Self::IdGenerationFailed {},
         }
     }
 }

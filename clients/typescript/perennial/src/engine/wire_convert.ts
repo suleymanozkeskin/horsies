@@ -861,6 +861,11 @@ function placementChangeOf(change: TaskPlacementChangeNotice): Pick<TaskPlacemen
       return { placement: "RUNS_ALONE", cause: { kind: "BLOCKED_EVENT_LOOP", runId: makeTaskRunIdFromUuid(change.run) } };
     case "Stuck":
       return { placement: "RUNS_ALONE", cause: { kind: "STUCK", runId: makeTaskRunIdFromUuid(change.run) } };
+    case "PassedMemoryLimitAlone":
+      return {
+        placement: "RUNS_ALONE",
+        cause: { kind: "PASSED_MEMORY_LIMIT_ALONE", runId: makeTaskRunIdFromUuid(change.run) },
+      };
     case "SetAloneByOperator":
       return { placement: "RUNS_ALONE", cause: { kind: "SET_BY_OPERATOR", reason: change.reason } };
     case "RanWithoutCrash":

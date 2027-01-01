@@ -58,7 +58,7 @@ EXIT_DIFFERS: Final[int] = 1
 EXIT_CANNOT_RUN: Final[int] = 2
 
 BUILT_IN = {
-    "UNHANDLED_EXCEPTION": "The body raised an exception that it did not catch. The code is also the end of an attempt whose result could not be written after the body returned, of a database step with a statement that the database refused for a cause that stays, and of a body whose process shut down. The message names the error.",
+    "UNHANDLED_EXCEPTION": "The body raised an exception that it did not catch, also a statement of a database step that the database refused for a cause that stays and that the body did not catch. The message names the error. A raise of the client outside the body has its own code: `ATTEMPT_LOST_BEFORE_BODY_START`, `ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED`, `ATTEMPT_LOST_AFTER_BODY_RETURNED`, `RESULT_ENCODE_RAISED` or `ATTEMPT_LOST_CLIENT_DEFECT`.",
     "RETURN_TYPE_MISMATCH": "The body returned a value that does not fit the declared output or error types.",
     "RETURN_NOT_A_TASK_RESULT": "The body returned a value that is not a `TaskResult`.",
     "RESULT_DOES_NOT_READ_BACK": "The returned value, or the data of a returned error, reads back from its stored form as another value. Nothing is stored. The message names the class and the field. See [A Value Reads Back Equal](/perennial/tasks/defining-tasks/#a-value-reads-back-equal).",
@@ -74,16 +74,21 @@ BUILT_IN = {
     "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT": "An inline step on the seat of a wake-up was stopped because the time limit of the wake-up passed before the timeout of the step.",
     "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE": "The end of an inline step was not written, because its wake-up ended first: a database call failed, the database refused a statement, a stored record could not be read, or the value codec refused the result. A retry helps after the first cause. The others stay until you repair them.",
     "STEP_TRANSACTION_ABORTED": "The body of a database step went on after a refused call or a failed statement of its transaction, so its writes could only roll back.",
-    "ATTEMPT_CRASHED_ITS_CHILD_PROCESS": "The attempt was alone in a fresh child process, and the child died. The attempt is blamed. The cause can be the code of the body, a kill for memory (by the kernel, or by `recycle_above_memory_bytes` of the group), or a defect of Perennial: the log of the worker has the exit of the child. The body can have had its effects, so a retry can repeat them. With the default `suspected_tasks`, each later attempt of a shared task runs alone in an isolated child until 100 attempts in a row end without a crash, or until `app.tasks.share_again`.",
+    "ATTEMPT_CRASHED_ITS_CHILD_PROCESS": "The attempt was alone in a fresh child process, and the child died for no cause that Perennial names: a signal, such as a native crash or an out-of-memory kill, or an exit code of the body. The body ran, and it can have had its effects, so a retry can repeat them. The attempt is blamed. With the default `suspected_tasks`, each later attempt of a shared task runs alone in an isolated child until 100 attempts in a row end without a crash, or until `app.tasks.share_again`.",
+    "ATTEMPT_PASSED_CHILD_MEMORY_LIMIT": "The attempt was alone in a fresh child process, and the child went above its memory limit (`recycle_above_memory_bytes`) and ended itself. The body ran. The attempt is blamed, so its next attempt runs alone in an isolated child. The task runs alone as for a crash, with the cause `PASSED_MEMORY_LIMIT_ALONE`. A policy retries it only when it names this code.",
     "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS": "A shared child process died with several runs in it. No run is blamed. The run runs again, alone in an isolated child process, only if its retry policy lists this code. Each shared task with a run in the child is on test: its next attempts, of new runs too, run alone.",
     "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED": "A reused child process died with this one run in it. The run is not blamed.",
     "ATTEMPT_LOST_WITH_WORKER": "The worker process was lost, or it stopped itself because no beat committed for `self_stop_after` (a database outage of about 85 s with the default times).",
     "ATTEMPT_LOST_NOT_HELD_BY_WORKER": "The database shows the attempt begun, and its worker lives and does not hold it: a failover lost the record of its end. The body has normally run to its end, so `PROCESS_LOSS_CODES` does not hold this code, and a retry policy retries it only when it names the code itself.",
     "ATTEMPT_LOST_AT_WORKER_SHUTDOWN": "The drain of the worker at its stop ended the attempt.",
     "ATTEMPT_LOST_SEAT_LEASE_EXPIRED": "The seat lease of the attempt expired.",
-    "ATTEMPT_LOST_SEAT_DEFECT": "A defect of the seat ended the attempt. The attempt is not blamed.",
+    "ATTEMPT_LOST_SEAT_DEFECT": "A defect of Perennial ended the attempt: of the seat in the worker, or of the child process (its core stopped, the engine of a wake-up panicked, the worker sent it a frame that it cannot read, or it sent a frame that breaks the protocol). The attempt is not blamed.",
     "ATTEMPT_LOST_SEAT_START_TIMED_OUT": "TypeScript: the thread seat of the run did not start within 30 seconds. No body ran, and the attempt is not blamed.",
     "ATTEMPT_LOST_SEAT_START_FAILED": "TypeScript: the thread seat of the run cannot start. No body ran, and the attempt is not blamed.",
+    "ATTEMPT_LOST_BEFORE_BODY_START": "The client process could not begin the body: its runtime was ending, or the run could not be handed to the body. No body ran, and the attempt is not blamed.",
+    "ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED": "The body began, and the child process that ran it was ending, so its runtime stopped under the body. The body may have run in part, and no result is there. The attempt is not blamed. A retry by `PROCESS_LOSS_CODES` repeats what the body did: calls to other systems use the operation key of the attempt.",
+    "ATTEMPT_LOST_AFTER_BODY_RETURNED": "The body returned, and the runtime of the client process stopped before its result went out. The result is lost, and the attempt is not blamed. `PROCESS_LOSS_CODES` does not hold this code: a retry runs a body again that had returned, so a policy names the code itself.",
+    "ATTEMPT_LOST_CLIENT_DEFECT": "A defect of the client library or its bridge ended the attempt, for example an answer of a shape that the bridge cannot read. The body can have run. The attempt is not blamed. Report it as a defect.",
     "NEIGHBOUR_BLOCKED_LOOP": "Another task held the event loop of the shared async child process, and the child was killed with this run in it.",
     "NEIGHBOUR_STUCK": "The child process was killed at `max_drain_time` because another run was stuck. This run is not blamed.",
     "TASK_BLOCKED_EVENT_LOOP": "The body held the event loop of its shared async child process for too long. The task is blamed. With the default `suspected_tasks`, each later attempt of a shared task runs alone in an isolated child until 100 attempts in a row end without a crash, or until `app.tasks.share_again`.",
@@ -97,6 +102,7 @@ BUILT_IN = {
     "WORKER_RESOLUTION_ERROR": "The child process has no body for the task, or the kind of the body does not fit the seat. Deploy a worker with the present definitions.",
     "RESULT_REFUSED_BY_VALUE_CODEC": "The body ran, but the app's value codec refused, raised, or panicked on its result. The retry policy can name this code: each new attempt runs the body again.",
     "RESULT_REFUSED_BY_DATABASE": "The body ran, but PostgreSQL refused a field of the attempt end (SQLSTATE class 22 or 23). The retry policy can name this code: each new attempt runs the body again.",
+    "RESULT_ENCODE_RAISED": "The body returned, and the encode of its value raised: code of the app that the encode runs, such as a method of a value, raised. The retry policy can name this code: each new attempt runs the body again.",
     "TASK_CANCELLED": "The `error.type` of an attempt span that ended at a stop request. The run itself carries a `CancelCause`.",
     "VALUE_TOO_LARGE_TO_RECORD": "A durable step value is over the size limit of a stored value.",
     "VALUE_TOO_LARGE_TO_PUBLISH": "A value published by a durable function is over the stored size limit. It stands in the detail of the held run; no step records the publish.",
@@ -222,7 +228,7 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 
 The codes of 0.8 that 0.9.0 does not write are not in `BuiltInCode`. The [migration page](/perennial/migrations/migration-to-0-9-0/#codes-of-a-retry-policy) maps each of them to the code of 0.9.0.
 
-A child process is also lost when it sends the worker a frame that does not read: for example, a result whose bytes are not the bytes that the child checked. The worker kills that child, stores nothing of the result, and gives the exit of the child the kind `PROTOCOL_VIOLATION`. The attempt ends with one of the codes of a lost child process above.
+A child process is also lost when it sends the worker a frame that does not read: for example, a result whose bytes are not the bytes that the child checked. The worker kills that child, stores nothing of the result, and gives the exit of the child the kind `PROTOCOL_VIOLATION`. Each attempt in that child ends with `ATTEMPT_LOST_SEAT_DEFECT`, and no attempt is blamed.
 
 {process_loss_text([code.value for code in PROCESS_LOSS_CODES], [code.value for code in r.BuiltInCode], '/perennial/tasks/retry-policy/')}
 

@@ -298,6 +298,26 @@ mod tests {
     }
 
     #[test]
+    fn the_id_of_a_fire_and_an_engine_id_are_their_stored_values() {
+        // The value is computed outside this crate, from the form that the function documents. A stored digest must not change.
+        let ts_ms: i64 = 1_796_688_123_456;
+        let fire_time = DateTime::<Utc>::from_timestamp_millis(ts_ms).expect("a time");
+        assert_eq!(
+            mint_schedule_fire_id("nightly report", fire_time).to_string(),
+            "01a252f5-1640-706a-b551-3762fe7b3b11"
+        );
+        assert_eq!(
+            mint_engine_v8_id(
+                ts_ms,
+                b"perennial:step_task",
+                &[b"0123456789abcdef", &7_i32.to_be_bytes()],
+            )
+            .to_string(),
+            "01a252f5-1640-8329-9862-8258a10034ce"
+        );
+    }
+
+    #[test]
     fn engine_v8_id_preserves_timestamp_version_variant_and_determinism() {
         let ts_ms: i64 = 1_796_688_123_456;
         let run_id = mint_task_id_at(ts_ms).unwrap();

@@ -119,6 +119,11 @@ marked **Breaking** below.
   package, and the crate `perennial-core` for the web UI build.
 
 ### Changed
+- **Python: a typed read of a value takes less time.** A record of a dataclass or a
+  `TypedDict` makes no Rust allocation of its own, and a `datetime`, a `UUID` and a
+  `Decimal` are made with fewer calls into Python. A decode of 100 KB took 18 to
+  32 % less time in our measurement with three kinds of records. The values and the
+  refusals do not change.
 - **Breaking: a refused server certificate has its own code**, the deployment code
   `DATABASE_SERVER_CERTIFICATE_REFUSED`, in the three clients. Before, an unknown authority
   or a wrong host name gave the passing fault `DATABASE_UNREACHABLE`: a worker tried again
@@ -297,6 +302,21 @@ marked **Breaking** below.
   each arm that no call used. A test that arms the same lost reply twice and makes one
   call fails: arm it once for each call. An armed lost reply also stays when another
   call is armed after it. `crash_at` is as before: a second point replaces the first.
+- **Breaking: repeated defects of a child process slot end the worker with exit code
+  70**, as every other defect of the engine, in place of 3. No change of the deployment
+  repairs them. The deployment code `CHILD_SLOT_DEFECTS_REPEATED` is removed from the
+  Python, TypeScript and Rust clients.
+- **Breaking: `TEST_DATABASE_IN_USE` is a transient code**, in the Python, TypeScript
+  and Rust clients: `TestRuntime.create` answers `TransientError` with the retry value
+  `LATER`, in place of `InvalidCall`. The database is free when the other test runtime
+  ends. A database error of the same check answers its own cause now, for example
+  `DATABASE_PERMISSION_DENIED`, in place of `DATABASE_UNREACHABLE` for each of them.
+- **Breaking: a version move in a workflow to a version that is not registered answers
+  `DeployError` with `WORKFLOW_VERSION_NOT_REGISTERED`**, as the same call of the app
+  does, in place of `InvalidCall` with `COUNT_OUT_OF_RANGE`. The same call works once a
+  worker registers the version.
+- **Breaking: the reason `FEED_GAP` has the retry value `AFTER_CALL_CHANGE`**, in place
+  of `NEVER`: a read from `lowest_position` works.
 - **Breaking: the health check `FEED_SEQUENCER_LAG` also fails when the
   sequencer is too slow.** It fails when an event group has waited for 10
   seconds or longer. Before, it failed only when the same group stayed the oldest
@@ -335,6 +355,30 @@ marked **Breaking** below.
 - **Breaking: `OutputLimit.at_most(n)` is now `OutputLimit.at_most_bytes(n)`**
   (TypeScript: `atMostBytes`, Rust: `AtMostBytes`). A limit in a unit names its
   unit. A limit of a count, such as `Cap.at_most(n)`, keeps its name.
+- **Breaking: the name of the worker exit code 4 is `TRANSIENT_ERROR`, before
+  `DATABASE_UNREACHABLE`** (Rust: `WorkerExitCode::TransientError`), in the
+  Python, TypeScript and Rust clients. The worker gives it for every transient
+  cause, also for a deadlock and a serialization conflict, and the code in its
+  line on stderr tells which. The number stays 4, so the settings of a supervisor
+  do not change. The transient code `DATABASE_UNREACHABLE` keeps its name.
+- **Breaking: `perennial worker` and `perennial check --live` have the new exit code
+  9, `DEPLOYMENT_PROBLEM_MAY_CLEAR`** (Rust:
+  `WorkerExitCode::DeploymentProblemMayClear`), in the Python, TypeScript and Rust
+  clients. The deployment refused the command for a cause that can pass with no
+  change of the deployment: `CHILD_START_HOOK_FAILED`,
+  `CHILD_BOOT_ATTEMPTS_EXHAUSTED`,
+  `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`,
+  `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and
+  `DATABASE_SERVER_DISK_FULL`. Before, they gave 3, so a supervisor that does not
+  start a worker again after 3 left it down after a short outage of a start hook or a
+  rolling deploy. Now 3 always needs a change of the deployment. Start a worker again
+  after 4, 5, 9 and 70. `perennial installation reset` gives 9 for these codes too. Of
+  them, `check --live` can meet only `DATABASE_SERVER_DISK_FULL`.
+- **Breaking: the deployment code `WORKER_STOPPED_DURING_CHECK` is gone** from
+  `DeployCode` in the Python, TypeScript and Rust clients. It named a listener that
+  was closed during its probe, not the stop of a worker. That cause is now
+  `DATABASE_CONNECTION_LOST`, a transient code. A stop signal at the start of a worker
+  ends it with the exit code 0, as before.
 - **Breaking: with a value codec, the plain input of a child workflow node of a graph has
   at most 1 GiB.** The case: the values that the node takes have more than 1 GiB of
   plain text together, and the codec makes them smaller than the stored value limit.
@@ -445,6 +489,74 @@ marked **Breaking** below.
   compile.
 
 ### Fixed
+- **A begin of several attempts, and a stop that cancels steps and asks running ones, take
+  their locks in one order with the other writers.** So they no longer end in a deadlock
+  that the server breaks (an error in the log and a retry).
+- **Breaking: a recorded `ctx.send`, `ctx.start` and `ctx.signal_or_start` keeps the code
+  and the field of a refused argument.** Before, the three clients gave `InvalidCall` with
+  the code `INPUT_REFUSED` and the field `input` for each refused argument of these calls,
+  on the call and on its replay. Now the call and its replay give the code and the field
+  that the same refusal gets outside a durable body, for example
+  `DEADLINE_NOT_AFTER_DUE_TIME` at `start_by` (TypeScript: `startBy`). The code sets
+  `RecordedSendInvalid`, `RecordedKeyedSendInvalid` and `RecordedSignalOrStartInvalid` get
+  `NAME_INVALID`, and `RecordedSendInvalid` and `RecordedKeyedSendInvalid` get
+  `QUEUE_NAME_INVALID`: a match over every member needs the new cases. A run id that the
+  worker cannot make (`ID_GENERATION_FAILED`: its clock is outside the time range of an id)
+  is not recorded now: the wake-up ends, and the run is due again after 5 seconds. The
+  record of the step and the answer of the context wire have a new form (`invalid_call`
+  with `code`, `field` and `cause`), and a deferred call has the new cause
+  `id_generation_failed`.
+- **Breaking: `UNHANDLED_EXCEPTION` names only an exception of the body.** The clients
+  gave it also when the client, and not the body, ended the attempt. Each such cause has
+  its own new built-in code now, a new member of `BuiltInCode` in the Python, TypeScript
+  and Rust clients:
+  - `ATTEMPT_LOST_BEFORE_BODY_START`: no body ran, because the runtime of the client
+    process was ending or the run could not be handed to the body;
+  - `ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED`: the child process ended while the body ran,
+    so the body may have run in part;
+  - `ATTEMPT_LOST_AFTER_BODY_RETURNED`: the body returned, and its result was lost;
+  - `RESULT_ENCODE_RAISED`: the body returned, and the encode of its value raised;
+  - `ATTEMPT_LOST_CLIENT_DEFECT`: a defect of the client or its bridge, for example an
+    answer of a shape that the bridge cannot read, or a body end that claims a code of
+    the core.
+
+  Two behaviour changes follow. **`PROCESS_LOSS_CODES` now holds
+  `ATTEMPT_LOST_BEFORE_BODY_START` and `ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED`**, so a
+  policy with that set retries an attempt lost before its body started and an attempt
+  lost as its child process ended. **`Retry.on(UNHANDLED_EXCEPTION)` no longer retries
+  the causes of the client and of the engine**: a policy names their codes itself. In a
+  Python or TypeScript database step, a lost connection now loses the transaction, and
+  the step runs again, as in Rust; it ended `UNHANDLED_EXCEPTION` when the body did not
+  catch the error of the loss. A match over every member of `BuiltInCode` needs the new
+  cases.
+- **Breaking: the end of a child process that ends itself is read by its exit code.** A
+  run alone in a fresh child ended `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, blamed, for every
+  death of the child. Now:
+  - a child above its memory limit (exit 81) ends the run with the new built-in code
+    `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`, a new member of `BuiltInCode` in the Python,
+    TypeScript and Rust clients. The run is blamed, and its task runs alone with the new
+    cause `PASSED_MEMORY_LIMIT_ALONE`, a new member of `RunsAloneCause` and of the cause of
+    `TaskPlacementChangedEvent` (Python `PassedMemoryLimitAlone`, Rust
+    `RunsAloneCause::PassedMemoryLimitAlone` and `TaskPlacementCause::PassedMemoryLimitAlone`).
+    A wake-up gets the new wake-up end code `MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS`
+    (`ended_how` 32), a new member of `WakeUpEndCode`. `PROCESS_LOSS_CODES` does not hold
+    the code, and `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` refuses a policy that names it
+    without them;
+  - a child that ends at a defect of Perennial (exit 80, 84 or 72, or a frame that breaks
+    the protocol) ends each run in it with `ATTEMPT_LOST_SEAT_DEFECT`, and blames none.
+    That code is in `PROCESS_LOSS_CODES`, so a policy with that set now retries these runs;
+  - TypeScript: a thread seat that cannot start, or ends before it is ready, ends its run
+    with `ATTEMPT_LOST_SEAT_START_FAILED`, and the child goes on. A fault of the messages of
+    a seat that holds a run ends the child with exit 80.
+
+  A match over every member of these closed sets needs the new cases. See
+  [Migrating to 0.10.0](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-10-0/#the-end-of-a-child-process-that-ends-itself).
+- **A statement that meets a limit of the server configuration is not repeated without
+  end.** SQLSTATE 53400, for example a sort above `temp_file_limit`, answered a call
+  with a deployment code, but the engine took it as a cause that passes: a workflow run
+  met it again at each wake-up. After the crash limit the run is quarantined now, and it
+  goes on when an operator raised the limit and unblocks it. A refused `LISTEN` follows
+  its SQLSTATE in the same way.
 - **Linux: a kernel or a sandbox that refuses the parent-death signal no longer stops
   every spawn of a child.** The spawn of a child failed with the refusal of
   `PR_SET_PDEATHSIG`, so the worker got no child. The spawn now goes on, and the child
@@ -825,6 +937,12 @@ marked **Breaking** below.
   reads.** The C function is variadic, and musl reads four values after the option for
   every option. The call passed one, which is undefined behaviour in C. Each call now
   passes all four.
+- **Linux: a child whose kernel refuses its parent-death signal logs one WARN line and
+  serves.** A Rust child ended at its start with the exit code of a gone parent, so on a
+  kernel or a sandbox that refuses `PR_SET_PDEATHSIG` no Rust child served. A child that
+  the preload process of the Python client forked went on with no line. Both now log one
+  WARN line with the error and the worker pid, and go on: the check of the parent at the
+  start and the end of the socket to the worker are their guards.
 - **A repeat of a lost rerun or `signal_or_start` no longer answers a final refusal while its
   first copy commits.** The reply of a rerun was lost while its commit was on its way, and
   retention dropped the source, or a deploy changed the task, the workflow or a limit, before

@@ -43,8 +43,9 @@ EVERY_BOOT_FAILS: Final = 100
 WORKER_EXIT_BOUND: Final = WORKER_BOOT_BOUND
 """How long a worker whose boot fails may take to stop: the boots (a second or two each, with their waits) on a loaded
 machine."""
-DEPLOYMENT_PROBLEM_EXIT_CODE: Final = 3
-"""The public worker exit code `DEPLOYMENT_PROBLEM` (core/worker/src/worker/run_end.rs; executor design, exit code partition)."""
+MAY_CLEAR_EXIT_CODE: Final = 9
+"""The public worker exit code `DEPLOYMENT_PROBLEM_MAY_CLEAR`: the cause of a failed boot can pass, so a supervisor starts the worker
+again (`DeployCode::cause_passes` of the core)."""
 
 
 @dataclass(frozen=True)
@@ -154,7 +155,7 @@ async def test_mod_06_boot_faults_cost_no_attempt_and_a_worker_whose_children_ca
             # guarantee: L13
             assert not process_alive(hook_pid), f'{tag}: the child of the failed start hook {hook_pid} is alive'
             # guarantee: L13
-            assert code == DEPLOYMENT_PROBLEM_EXIT_CODE, f'{tag}: exit code {code}: {worker_lines(worker)}'
+            assert code == MAY_CLEAR_EXIT_CODE, f'{tag}: exit code {code}: {worker_lines(worker)}'
             await check_nothing_claimed(app, scenario.url, pairs[tag])
 
         # A loop that fails once at the boot of a child: the boot is counted and repeated, the runs are served.
@@ -171,7 +172,7 @@ async def test_mod_06_boot_faults_cost_no_attempt_and_a_worker_whose_children_ca
         pairs['loopall'] = await send_pair(app, prog, 'loopall')
         worker = scenario.workers.start(locator, name='loopall', env=worker_env(budget, BootFault.LOOP, EVERY_BOOT_FAILS))
         code, _ = wait_for_exit(worker)
-        assert code != 0, 'loopall: the worker stopped with exit code 0'
+        assert code == MAY_CLEAR_EXIT_CODE, f'loopall: exit code {code}: {worker_lines(worker)}'
         lines = worker_lines(worker)
         refusal = f'worker refused (CHILD_BOOT_ATTEMPTS_EXHAUSTED): {CHILD_BOOT_ATTEMPTS} child boot attempts failed'
         assert any(line.startswith(refusal) for line in lines), lines
@@ -206,13 +207,13 @@ async def test_mod_06_boot_faults_cost_no_attempt_and_a_worker_whose_children_ca
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', MODES)
-async def test_mod_06_bug_a_worker_whose_start_hook_fails_exits_deployment_problem(
+async def test_mod_06_bug_a_worker_whose_start_hook_fails_exits_deployment_problem_may_clear(
     scenario: Scenario, mode: Mode, tmp_path: pathlib.Path
 ) -> None:
     locator = f'tests.e2e.scenarios.programs.boot_faults:app_{mode.value}'
     worker = scenario.workers.start(locator, name='raise', env=worker_env(tmp_path / 'budget', BootFault.RAISE, 1))
     code, _ = wait_for_exit(worker)
-    assert code == DEPLOYMENT_PROBLEM_EXIT_CODE, f'exit code {code}: {worker_lines(worker)}'
+    assert code == MAY_CLEAR_EXIT_CODE, f'exit code {code}: {worker_lines(worker)}'
 
 
 @pytest.mark.e2e

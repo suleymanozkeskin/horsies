@@ -651,7 +651,6 @@ export interface BridgeAddon {
     registeredGraphKeys: ReadonlyArray<string>,
   ): NativeEnvelope<NativeCheckOutcome>;
   checkExitCodeOfListed(problems: number, findings: number): NativeEnvelope<number>;
-  checkExitCodeOfNotRun(cause: string): NativeEnvelope<number>;
   checkExitCodeNamed(name: string): NativeEnvelope<number>;
   renderStaticCheckReport(
     ok: boolean,
@@ -779,6 +778,9 @@ export interface BridgeAddon {
   endAtMemoryLimit(boundMb: number, measuredMb: number): never;
   /** Ends this child at once with the core's code `SEAT_LOST` (85): a seat was lost while the child held runs. */
   endAtSeatLoss(cause: string): never;
+  /** Ends this child at once with the core's code `CORE_STOPPED` (80): the seat protocol broke while a seat held a run, a
+   * defect that blames no run. */
+  endAtSeatDefect(cause: string): never;
   /** Takes a lost idle seat out of the count of the ready seats. */
   idleSeatLost(): NativeEnvelope<undefined>;
   /** Ends this child at once, before it is ready, with the core's code `BAD_ARGUMENTS` (73): its seats cannot start. */

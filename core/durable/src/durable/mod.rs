@@ -472,6 +472,10 @@ pub enum DeferredCallCause {
     /// value that the body returned, or did not decode a stored value of the run. The codec is code of the app: a
     /// later wake-up, or another worker, can have one that works.
     ValueCodecRefused,
+    /// This worker could not make the id of the new run (`ID_GENERATION_FAILED`):
+    /// its clock is outside the time range that an id holds. A later wake-up,
+    /// or another worker, can have a clock that works.
+    IdGenerationFailed,
 }
 
 /// Value returned by a durable function body closure.
