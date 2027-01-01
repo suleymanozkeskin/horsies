@@ -468,7 +468,8 @@ def test_the_plan_names_each_filter_that_the_source_does_not_decide(tmp_path: Pa
             'clients/typescript/tests/integration/run_ref_from_id.test.ts',
             ['lint of the TypeScript client', 'Oxlint on the TypeScript client', 'types of the TypeScript client'],
         ),
-        ('core/store/baseline/0001_schema.sql', ['row rules']),
+        ('core/store/baseline/0001_schema.sql', ['row rules', 'contract of the schema']),
+        ('core/contract/contract.snapshot', ['contract of the schema']),
         ('README.md', []),
     ],
 )
