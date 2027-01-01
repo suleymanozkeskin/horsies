@@ -460,8 +460,10 @@ pub const DEFAULT_SELF_STOP_AFTER_MICROS: u64 = 120_000_000;
 /// Default safety margin added to the worker death span in microseconds (30 s).
 pub const DEFAULT_LIVENESS_MARGIN_MICROS: u64 = 30_000_000;
 
-/// Default shutdown drain wait limit in microseconds (300 s).
-pub const DEFAULT_SHUTDOWN_WAIT_LIMIT_MICROS: u64 = 300_000_000;
+/// Default shutdown drain wait limit in microseconds (25 s). The stop after the drain takes
+/// under 0.5 s with a database that answers, so the whole stop fits into the 30 s that
+/// Kubernetes and a Kamal role wait before they kill a container.
+pub const DEFAULT_SHUTDOWN_WAIT_LIMIT_MICROS: u64 = 25_000_000;
 
 /// Default total time limit for one workflow wake-up in microseconds (60 s).
 pub const DEFAULT_WAKE_UP_TIME_LIMIT_MICROS: u64 = 60_000_000;

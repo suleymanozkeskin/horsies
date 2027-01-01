@@ -107,10 +107,16 @@ async function readJson(response: Response): Promise<unknown> {
   }
 }
 
+/** Whether an answer that is not 2xx is still the answer of the route, and no failure. */
+type IsAnswer = (status: number, body: unknown) => boolean;
+
+const onlySuccess: IsAnswer = () => false;
+
 async function request<T>(
   path: string,
   init: RequestInit,
-  params?: QueryParams
+  params?: QueryParams,
+  isAnswer: IsAnswer = onlySuccess
 ): Promise<T> {
   const url = `${uiConfig.apiBase}${path}${params ? serializeParams(params) : ''}`;
   let response: Response;
@@ -121,7 +127,7 @@ async function request<T>(
   }
 
   const body = await readJson(response);
-  if (!response.ok) {
+  if (!response.ok && !isAnswer(response.status, body)) {
     const parsed = parseErrorBody(body);
     throw new ApiError({ status: response.status, ...parsed });
   }
@@ -130,6 +136,11 @@ async function request<T>(
 
 export function apiGet<T>(path: string, params?: QueryParams): Promise<T> {
   return request<T>(path, { method: 'GET', headers: { Accept: 'application/json' } }, params);
+}
+
+/** As `apiGet`, for a route that also answers with a status that is not 2xx: `isAnswer` names those answers. */
+export function apiGetWith<T>(path: string, isAnswer: IsAnswer): Promise<T> {
+  return request<T>(path, { method: 'GET', headers: { Accept: 'application/json' } }, undefined, isAnswer);
 }
 
 /**

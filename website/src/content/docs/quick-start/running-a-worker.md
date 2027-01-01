@@ -158,7 +158,7 @@ The worker child processes import the same locator. Keep the import of `app.py` 
 
 ## Stop the Worker
 
-Send `SIGTERM` or `SIGINT` to the process. Give the supervisor a stop time of at least the stop time that the worker logs at its start (562 s with the default times). On a platform with a shorter stop time, set `shutdown_wait_limit` so that the drain and the steps after it fit inside the stop time: see [Restart Settings](/perennial/workers/worker-architecture/#restart-settings). The worker drains and exits with the code 0:
+Send `SIGTERM` or `SIGINT` to the process. Give the supervisor a stop time of at least the stop time that the worker logs at its start (287 s with the default times). On a platform with a shorter stop time, set `shutdown_wait_limit` so that the drain and the steps after it fit inside the stop time: see [Restart Settings](/perennial/workers/worker-architecture/#restart-settings). The worker drains and exits with the code 0:
 
 ```text
 worker stopped (STOP_SIGNAL) at 2026-12-18T13:08:47.871180+00:00

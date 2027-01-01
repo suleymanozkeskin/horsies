@@ -406,7 +406,7 @@ class Worker:
     and `workflows` when `Definitions.workflows` is non-empty (`WORKFLOW_POLICY_MISSING`). `prefetch_buffer`: attempts
     claimed ahead (`None`: none; incompatible with `Cluster.cluster_cap` of the definitions). Defaults: `claim_lease` 60 s (claim expiry);
     `beat_interval` 30 s (heartbeat cadence); `self_stop_after` 120 s (stop before lease expiry); `liveness_margin` 30 s
-    (reaper grace beyond `self_stop_after`); `shutdown_wait_limit` 300 s (drain timeout). Bounds: `claim_lease` 1 s to 1 h;
+    (reaper grace beyond `self_stop_after`); `shutdown_wait_limit` 25 s (drain timeout). Bounds: `claim_lease` 1 s to 1 h;
     `beat_interval` 1 s to 2 min; `self_stop_after` 2 s to 1 h; `liveness_margin` 1 s to 10 min. `parent_cpu`
     (`ParentCpu.SHARED` by default): `ParentCpu.OWN_CORE` gives the parent process a CPU core of its own on Linux (see `ParentCpu`). `child_preload`
     (`ChildPreload.LIBRARY` by default): what the children share before they load the app, on Linux (see `ChildPreload`).

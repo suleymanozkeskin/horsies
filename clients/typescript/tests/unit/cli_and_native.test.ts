@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -195,6 +196,32 @@ describe("CLI perennial/src/tools/bin.ts subprocess execution", () => {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  // An end by the signal itself has no exit status here. The kernel drops a signal with no listener for the first process of
+  // a container, so the command needs a status of its own.
+  for (const command of ["worker", "check"]) {
+    it(`exits 143 at a SIGTERM while ${command} loads the module`, async () => {
+      const tmpDir = mkdtempSync(path.join(os.tmpdir(), "perennial-cli-stop-"));
+      const module = path.join(tmpDir, "app.ts");
+
+      writeFileSync(module, 'process.stdout.write("the import runs\\n");\nawait new Promise((resolve) => setTimeout(resolve, 60_000));\n');
+
+      const child = spawn(process.execPath, [BIN_PATH, command, module], { cwd: TS_ROOT, stdio: ["ignore", "pipe", "ignore"] });
+
+      try {
+        await once(child.stdout, "data");
+
+        const ended = once(child, "exit");
+
+        child.kill("SIGTERM");
+
+        assert.deepEqual(await ended, [143, null]);
+      } finally {
+        child.kill("SIGKILL");
+        rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+  }
 
   for (const marker of [["--perennial-child"], ["--perennial-child", "3"], ["--perennial-child", "3", "no-pid"]]) {
     it(`exits 73 (BAD_ARGUMENTS) on the child marker ${marker.join(" ")}, and imports no module`, () => {

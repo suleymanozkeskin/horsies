@@ -164,17 +164,31 @@ fn worker_facts_error(error: &WorkerFactsError) -> ApiError {
 async fn health(
     State(state): State<WebState>,
     RawQuery(raw): RawQuery,
-) -> Result<Json<HealthView>, ApiError> {
+) -> Result<(StatusCode, Json<HealthView>), ApiError> {
     QueryValues::parse(raw.as_deref()).refuse_unknown(HEALTH_PARAMETERS)?;
     let report = state
         .run(ReadHealth {
             sequencer_watch: Arc::clone(&state.sequencer_watch),
         })
         .await?;
-    Ok(Json(HealthView {
+    let view = HealthView {
         checks: report.checks.iter().map(CheckView::from).collect(),
         refused_held_calls: RefusedHeldCallsView::from(&report.refused_held_calls),
-    }))
+    };
+    Ok((status_of(&report.checks), Json(view)))
+}
+
+/// The status of the health answer: 503 when a check fails, so a checker that reads
+/// only the status sees it. The body has the checks with both statuses. Pure.
+fn status_of(checks: &[HealthCheck]) -> StatusCode {
+    let fails = |check: &HealthCheck| match check.status {
+        HealthStatus::Failing => true,
+        HealthStatus::Passing => false,
+    };
+    match checks.iter().any(fails) {
+        true => StatusCode::SERVICE_UNAVAILABLE,
+        false => StatusCode::OK,
+    }
 }
 
 // ---- workers ----

@@ -49,6 +49,7 @@ use super::child_sizing::{
     DEFAULT_DATABASE_STEP_CONNECTIONS, DEFAULT_ISOLATED_POOL_CONNECTIONS, FINALIZE_BATCH_FLUSHERS,
     PARENT_POOL_CLAIM_CONNECTIONS, PARENT_POOL_MIN_CONNECTIONS, PARENT_POOL_RESERVE,
 };
+use crate::core::defaults::DEFAULT_SHUTDOWN_WAIT_LIMIT_MICROS;
 use crate::core::error::{EngineErrorCode, PerennialError};
 
 pub mod input;
@@ -94,7 +95,8 @@ pub const MAX_EXECUTOR_THREADS: u32 = 256;
 pub const DEFAULT_RECYCLE_AFTER_TASKS: u32 = 100;
 
 /// Time that a stopping worker waits for running tasks by default.
-pub const DEFAULT_DRAIN_TIMEOUT: Duration = Duration::from_secs(300);
+pub const DEFAULT_DRAIN_TIMEOUT: Duration =
+    Duration::from_micros(DEFAULT_SHUTDOWN_WAIT_LIMIT_MICROS);
 
 /// The longest time that a stopping worker waits for running tasks.
 pub const MAX_DRAIN_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
@@ -1819,7 +1821,7 @@ mod tests {
             profile.claim.claimed_per_worker,
             TaskLimitSetting::NoTaskLimit {}
         );
-        assert_eq!(profile.drain_timeout.get(), Duration::from_secs(300));
+        assert_eq!(profile.drain_timeout.get(), Duration::from_secs(25));
         assert_eq!(profile.preload, ChildPreload::NoPreload);
         assert_eq!(profile.parent_cpu, ParentCpu::Shared);
     }

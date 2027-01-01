@@ -1846,6 +1846,13 @@ reason = "The process exit codes of the worker command before `serve`: 6 when th
 
 [[structural]]
 language = "typescript"
+file = "clients/typescript/perennial/src/engine/process_end.ts"
+scopes = ["STOPPED_BEFORE_SERVE_EXIT_STATUS"]
+values = [143]
+reason = "The exit status that a shell gives for an end by `SIGTERM`: 128 and the number of the signal, 15 (POSIX)."
+
+[[structural]]
+language = "typescript"
 file = "clients/typescript/perennial/src/tools/bin.ts"
 scopes = ["CHECK_CRASHED_EXIT_STATUS"]
 values = [70]
@@ -2046,6 +2053,13 @@ file = "clients/typescript/perennial/src/engine/schema.ts"
 scopes = ["countedPart"]
 values = [2, 3]
 reason = "JSON text (RFC 8259): a text adds 2 quotation marks and 1 separator, a member name 2 quotation marks and 1 colon, and every other value has at least 1 byte and 1 separator."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/worker/stop_signals.py"
+scopes = ["STOPPED_BEFORE_SERVE_EXIT_STATUS"]
+values = [128]
+reason = "The exit status that a shell gives for an end by a signal: 128 and the number of the signal."
 
 [[structural]]
 language = "python"

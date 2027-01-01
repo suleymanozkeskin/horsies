@@ -220,7 +220,7 @@ fn the_worker_settings_give_the_profile_of_their_values() {
         }
     );
     assert_eq!(max_drain_time_micros.get(), 15_000_000);
-    assert_eq!(profile.drain_timeout_micros.get(), 300_000_000);
+    assert_eq!(profile.drain_timeout_micros.get(), 25_000_000);
     assert!(manifest.selected_profile().is_ok());
 }
 
@@ -230,7 +230,7 @@ fn the_worker_settings_give_the_sections_of_their_values() {
     assert_eq!(manifest.recovery.beat_interval_micros.0.get(), 20_000_000);
     assert_eq!(
         manifest.recovery.shutdown_wait_limit_micros.0.get(),
-        300_000_000
+        25_000_000
     );
     assert_eq!(
         manifest.recovery.wake_up_crash_limit,

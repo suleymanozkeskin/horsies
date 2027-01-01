@@ -468,7 +468,7 @@ impl std::fmt::Debug for ChildProcessStart {
 }
 
 /// A worker: what this process runs when `serve` is called. Defaults: `claim_lease` 60 s;
-/// `beat_interval` 30 s; `self_stop_after` 120 s; `liveness_margin` 30 s; `shutdown_wait_limit` 300 s; no prefetch; no
+/// `beat_interval` 30 s; `self_stop_after` 120 s; `liveness_margin` 30 s; `shutdown_wait_limit` 25 s; no prefetch; no
 /// child process start; `parent_cpu` [`ParentCpu::Shared`]. A worker needs at least one group of child processes; an
 /// app with workflows gives `workflows` (`WorkflowPolicyMissing`).
 #[derive(Debug, Clone)]
@@ -502,7 +502,7 @@ impl Worker {
             beat_interval: Duration::from_secs(30),
             self_stop_after: Duration::from_secs(120),
             liveness_margin: Duration::from_secs(30),
-            shutdown_wait_limit: Duration::from_secs(300),
+            shutdown_wait_limit: Duration::from_secs(25),
             parent_cpu: ParentCpu::Shared,
         }
     }

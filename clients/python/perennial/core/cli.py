@@ -40,6 +40,7 @@ from perennial.core.compile import compile_database_config, decode_config_proble
 from perennial.core.settings import app_locator_of_the_worker_command
 from perennial.core.wire_fields import required_field
 from perennial.core.worker import AppRefused, LoadedApp, LoadedObject, NoCreateResult, app_of, load_app_object
+from perennial.core.worker.stop_signals import end_at_sigterm_until_serve
 from perennial.core.docs_fetcher import (
     DEFAULT_OUTPUT_DIR,
     DocsFetchError,
@@ -578,6 +579,7 @@ def _end_of_check(exit_status: int) -> NoReturn:
 
 def run_command() -> NoReturn:
     """The `perennial` command: `main`, then the end of the process."""
+    end_at_sigterm_until_serve()
     exit_status = main()
     if len(sys.argv) > 1 and sys.argv[1] == 'check':
         _end_of_check(exit_status)
