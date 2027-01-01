@@ -707,14 +707,16 @@ marked **Breaking** below.
 - **Breaking: the end of a child process that ends itself is read by its exit code.** A
   run alone in a fresh child ended `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, blamed, for every
   death of the child. Now:
-  - a child above its memory limit (exit 81) ends the run with the new built-in code
-    `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`, a new member of `BuiltInCode` in the Python,
-    TypeScript and Rust clients. The run is blamed, and its task runs alone with the new
-    cause `PASSED_MEMORY_LIMIT_ALONE`, a new member of `RunsAloneCause` and of the cause of
-    `TaskPlacementChangedEvent` (Python `PassedMemoryLimitAlone`, Rust
-    `RunsAloneCause::PassedMemoryLimitAlone` and `TaskPlacementCause::PassedMemoryLimitAlone`).
-    A wake-up gets the new wake-up end code `MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS`
-    (`ended_how` 32), a new member of `WakeUpEndCode`. `PROCESS_LOSS_CODES` does not hold
+  - a child that ends itself above its memory limit (exit 81) has codes of its own, but no
+    client of 0.10.0 ends a child for this reason. The worker reads the memory of a child
+    after a run ends, gives that child no new run and replaces it; a running body is never
+    ended at the limit. A match over every member needs the new names all the same: the
+    built-in code `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`, in the Python, TypeScript and Rust
+    clients; the cause `PASSED_MEMORY_LIMIT_ALONE`, a new member of `RunsAloneCause` and of
+    the cause of `TaskPlacementChangedEvent` (Python `PassedMemoryLimitAlone`, Rust
+    `RunsAloneCause::PassedMemoryLimitAlone` and `TaskPlacementCause::PassedMemoryLimitAlone`);
+    and the wake-up end code `MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS` (`ended_how` 32), a
+    new member of `WakeUpEndCode`. `PROCESS_LOSS_CODES` does not hold
     the code, and `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` refuses a policy that names it
     without them;
   - a child that ends at a defect of Perennial before any body of a run began in it ends

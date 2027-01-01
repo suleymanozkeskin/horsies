@@ -162,7 +162,7 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
 ```
 
 - `acknowledge_and_read` gives at most 1,000 events. Every event has its own `position`: save one, and a restart resumes at the next event.
-- `NotRead(FeedGap)`: the reader lagged past `max_lag` and events were lost. `NotRead(FeedReaderNotRegistered)`: register first.
+- `NotRead(FeedGap)`: the reader lagged past `max_lag` and events were lost. Read on from its `lowest_position`. `NotRead(FeedReaderNotRegistered)`: register first.
 - A feed write (`register`, `unregister`, `acknowledge_and_read`) has a `Maybe` outcome that the same call again repairs.
 - `app.ops().on_notice(handler)` registers a handler for the events that this worker writes. It is best effort. The handler runs in a child process of the worker, not in the program that called `serve`: a counter or another variable of that program does not change. Send the result out of the process, for example as a log line or to a metrics service. Use the feed for durable delivery.
 
@@ -170,7 +170,8 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
 
 - `app.queues().state("name")` gives `Ok(QueueState { state, waiting, claimed, .. })` with `QueueStateCode::Claiming` or `Paused`. `app.queues().pause("name", reason)` stops new claims; running attempts go on. `resume` reverses it.
   A run that waits in a paused queue can pass its deadline (`DEADLINE_PASSED_WHILE_QUEUE_PAUSED`).
-- A task that crashes shared child processes is found by its name. After a crash, the next attempt of each suspected task runs alone; a task that crashes or passes its memory limit there, blocks the runtime or does not stop runs alone until 100 attempts in a row end without a crash.
+- Exit codes of a child process, in the log of the worker: 71 the worker is gone, 72 a broken frame of the worker, 73 wrong arguments, 75 the start failed, 78 another protocol version, 80 the core stopped and 84 the engine panicked (both after a body began), 83 the lease of its runs ended, 86 a defect of Perennial before any body began (it blames no run), 173 a start hook failed.
+- A task that crashes shared child processes is found by its name. After a crash, the next attempt of each suspected task runs alone; a task that crashes there, blocks the runtime or does not stop runs alone until 100 attempts in a row end without a crash.
   `app.tasks().state("name")` gives `Ok(TaskState)`: `SharesProcess`, `OnTest { runs_left, since }` or `RunsAlone { cause, since, runs_without_crash }`.
   After a repair call `app.tasks().share_again("name", "reason")`. `app.tasks().run_alone("name", "reason")` lets each new attempt run alone until then.
   `check --live` gives the finding `TASK_RUNS_ALONE` (`CheckProblemCode::TaskRunsAlone`) for such a task. A worker without isolated processes runs one such attempt at a time.

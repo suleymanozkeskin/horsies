@@ -191,7 +191,7 @@ perennial worker  myapp.setup:build_app      # serve the worker profile of the a
 perennial check   myapp.setup:DEFINITIONS    # static checks, no database
 perennial check   myapp.setup:build_app --live   # static checks plus the live checks against the database
 perennial installation reset myapp.setup:build_app --current <uuid>   # a new installation id for a copy: a restored dump, or CREATE DATABASE ... TEMPLATE
-perennial skills install --target DIR        # copy these skill files to <DIR>/perennial/ (--force replaces a changed copy)
+perennial skills install --target DIR        # copy these skill files to <DIR>/perennial/ (--force replaces a changed copy, never a symbolic link)
 perennial get-docs                           # download the docs of the installed version (--output DIR sets the folder, --ref main takes the main branch)
 ```
 
@@ -208,7 +208,8 @@ Each problem and finding is three lines on stderr. The third line is the suggest
 A problem with no place in the code prints `--> no source:` and its cause, for example `a setting of the database server`.
 Exit codes of `worker`: 0 stopped, 1 config invalid (the problems are on stderr) or the locator gives no app, 2 no worker profile (`WORKER_CONFIG_MISSING`), 3 deployment problem (change the deployment), 4 any transient cause, 9 a deployment problem that may clear (`DEPLOYMENT_PROBLEM_MAY_CLEAR`),
 5 the worker stopped itself by liveness, 6 the import of the locator raised or the module has no such attribute, 64 usage invalid, 70 a defect ended the worker (start it again; when it ends the same way again, a restart does not repair it: read the log).
-Let the supervisor start the worker again after 4, 5, 9 and 70. After 1, 2, 3, 6 and 64, first change the configuration, the code or the deployment.
+Code 9 stands for `CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and `DATABASE_SERVER_DISK_FULL`. When the cause does not pass, each start ends with 9: put an alert on a worker that starts again and again.
+Let the supervisor start the worker again after 4, 5, 9 and 70, and after an end by `SIGABRT` (a panic of the core). After 1, 2, 3, 6 and 64, first change the configuration, the code or the deployment.
 
 ## Checks
 
