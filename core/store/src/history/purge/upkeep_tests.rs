@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use tokio_postgres::Client;
 
 use super::leaf_sql::{INDEX_ENDED_SUFFIX, TASK_RUN_ENDS};
-use super::pass_tests::pinned_days;
+use super::pass_tests::{pinned_days, PinnedDay};
 use super::{run_purge_pass, PurgeOptions, PurgePassReport, PurgePlaces, RangePurgeOutcome};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
@@ -238,4 +238,88 @@ async fn a_pass_that_is_dropped_cancels_its_index_build_on_the_server() {
     let build_ended = format!("SELECT NOT ({BUILD_RUNS})");
     wait_until(&client, "the server ends the build", &build_ended, || false).await;
     older.batch_execute("COMMIT").await.expect("commit");
+}
+
+/// The bytes of the table `leaf`, with no index and no TOAST table.
+async fn table_bytes(client: &Client, leaf: &str) -> i64 {
+    client
+        .query_one(
+            "SELECT pg_relation_size(format('perennial.%I', $1::text)::regclass)",
+            &[&leaf],
+        )
+        .await
+        .expect("read the size of a leaf")
+        .get(0)
+}
+
+/// One pass over the range of `day`, which deletes its ended run. Returns the bytes of the
+/// leaf of the ends before and after the pass: the ended run has the only row there.
+async fn ends_leaf_bytes_around_a_pass(fx: &TaskSendFixture, day: &PinnedDay) -> (i64, i64) {
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let ends = leaf_of(TASK_RUN_ENDS, fx.period_14d_class, day.waiting);
+    let before = table_bytes(&client, &ends).await;
+    let report = pass_of_a_worker(fx, PurgeOptions::default())
+        .await
+        .expect("the task of the worker")
+        .expect("a purge pass");
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert_eq!(plain_rows_of(&client, &day.ended).await, 0);
+    let vacuumed = report.ranges.iter().any(|outcome| {
+        matches!(outcome, RangePurgeOutcome::Purged(purged) if purged.leaves_vacuumed > 0)
+    });
+    assert!(vacuumed, "the pass vacuums the leaves: {report:?}");
+    (before, table_bytes(&client, &ends).await)
+}
+
+/// `VACUUM` gives the empty pages at the end of a table back to the system only under
+/// `ACCESS EXCLUSIVE`, which each writer and each reader of the table waits for. The live
+/// run of a pinned range writes its leaves, so the pages stay, and autovacuum keeps them too.
+#[tokio::test]
+async fn a_pass_keeps_the_empty_pages_of_a_leaf_that_a_live_run_writes() {
+    let fx = TaskSendFixture::new().await;
+    let days = pinned_days(&fx, 1, 1).await;
+
+    let (before, after) = ends_leaf_bytes_around_a_pass(&fx, &days[0]).await;
+
+    assert!(before > 0, "the ended run has a row in the leaf");
+    assert_eq!(after, before, "the vacuum took no ACCESS EXCLUSIVE");
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let ends = leaf_of(TASK_RUN_ENDS, fx.period_14d_class, days[0].waiting);
+    let truncates: Vec<String> = client
+        .query(
+            "SELECT t.relname::text FROM pg_class c \
+             JOIN pg_class t ON t.oid IN (c.oid, c.reltoastrelid) \
+             WHERE c.oid = format('perennial.%I', $1::text)::regclass \
+               AND NOT coalesce(t.reloptions @> ARRAY['vacuum_truncate=off'], false)",
+            &[&ends],
+        )
+        .await
+        .expect("read the storage settings of the leaf")
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(truncates, Vec::<String>::new(), "autovacuum truncates");
+}
+
+/// No run writes the leaves of a closed range: the pass gives their empty pages back.
+#[tokio::test]
+async fn a_pass_gives_back_the_empty_pages_of_a_leaf_of_a_closed_range() {
+    let fx = TaskSendFixture::new().await;
+    let days = pinned_days(&fx, 1, 1).await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let range_id = range_id_of(&client, days[0].waiting, fx.period_14d_class).await;
+    let closed = client
+        .execute(
+            "UPDATE perennial.perennial_partition_ranges \
+             SET state = 2, closed_at = perennial.perennial_now() WHERE range_id = $1",
+            &[&range_id],
+        )
+        .await
+        .expect("close the range");
+    assert_eq!(closed, 1);
+
+    let (before, after) = ends_leaf_bytes_around_a_pass(&fx, &days[0]).await;
+
+    assert!(before > 0, "the ended run has a row in the leaf");
+    assert_eq!(after, 0, "the leaf has no row left, so it has no page left");
 }

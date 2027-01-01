@@ -1011,6 +1011,7 @@ core/store/src/history/identity/uuid7.rs	MAX_UNIX_MILLISECONDS	i64	(1_i64 << 48)
 core/store/src/history/identity/uuid7.rs	RAND_B_MASK	u64	(1_u64 << 62) - 1	no
 core/store/src/history/maintenance/coverage.rs	LEAF_CREATE_LOCK_STEPS	NonZeroU32	match NonZeroU32::new(6) {	no
 core/store/src/history/maintenance/coverage.rs	LEAF_CREATE_LOCK_WAIT	Duration	Duration::from_secs(2)	no
+core/store/src/history/names.rs	FIRST_TABLE_OF_A_DROP	&str	ALL_FACT_TABLES[0].table_name	no
 core/store/src/history/partitions/catalog.rs	RANGE_ID_ALLOC_MAX_ATTEMPTS	usize	8	no
 core/store/src/history/partitions/manager.rs	FEED_MAKE_LEAF_EXTRA_CAP	usize	16	no
 core/store/src/history/partitions/retirement.rs	DEFAULT_MAX_FEED_LEAVES_PER_PASS	usize	64	no

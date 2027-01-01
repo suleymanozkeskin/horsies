@@ -41,6 +41,7 @@ use crate::broker::step_value_home::{
 use crate::feed::event::DeclaredErrorCode;
 use crate::history::identity::keys::workflow_key_digest;
 use crate::history::identity::uuid7::{is_client_uuid7, is_engine_uuid8, uuid_time_birth_at};
+use crate::history::names::FIRST_TABLE_OF_A_DROP;
 use crate::history::partitions::drop_order::leaves_in_drop_order;
 use crate::history::partitions::range_of_id::range_of_id;
 use crate::history::reads::{
@@ -1288,13 +1289,12 @@ pub(crate) async fn look_up_run_in(
             *meta,
         )?;
         let sql = build_workflow_run_by_id_sql(&leaf_name, &steps_leaf);
-        match query_leaf_with_savepoint(
+        match query_run_leaf(
             tx,
             log,
             "workflow_reads_by_id",
             &sql,
-            workflow_run_id,
-            *class_id,
+            (workflow_run_id, *class_id, *meta),
             deadline,
         )
         .await?
@@ -1703,13 +1703,12 @@ async fn probe_classes_in(
         let leaf_name =
             retention_leaf_name("perennial_workflow_runs", workflow_run_id, *class_id, *meta)?;
         let sql = build_workflow_run_exists_by_id_sql(&leaf_name);
-        let probe = query_leaf_with_savepoint(
+        let probe = query_run_leaf(
             tx,
             log,
             "workflow_reads_locate_by_id",
             &sql,
-            workflow_run_id,
-            *class_id,
+            (workflow_run_id, *class_id, *meta),
             deadline,
         )
         .await?;
@@ -1845,13 +1844,12 @@ pub async fn read_workflow_run_input(
         let leaf_name =
             retention_leaf_name("perennial_workflow_runs", workflow_run_id, *class_id, *meta)?;
         let sql = build_workflow_run_input_by_id_sql(&leaf_name);
-        match query_leaf_with_savepoint(
+        match query_run_leaf(
             &mut tx,
             log,
             "workflow_reads_input_by_id",
             &sql,
-            workflow_run_id,
-            *class_id,
+            (workflow_run_id, *class_id, *meta),
             deadline,
         )
         .await?
@@ -1979,13 +1977,12 @@ pub async fn read_workflow_run_events(
         let leaf_name =
             retention_leaf_name("perennial_workflow_runs", workflow_run_id, *class_id, *meta)?;
         let sql = build_workflow_run_exists_by_id_sql(&leaf_name);
-        match query_leaf_with_savepoint(
+        match query_run_leaf(
             &mut tx,
             log,
             "workflow_reads_exists_by_id",
             &sql,
-            workflow_run_id,
-            *class_id,
+            (workflow_run_id, *class_id, *meta),
             deadline,
         )
         .await?
@@ -2083,13 +2080,12 @@ pub async fn read_workflow_step(
         let leaf_name =
             retention_leaf_name("perennial_workflow_runs", workflow_run_id, *class_id, *meta)?;
         let sql = build_workflow_run_step_header_sql(&leaf_name);
-        match query_leaf_with_savepoint(
+        match query_run_leaf(
             &mut tx,
             log,
             "workflow_reads_step_header",
             &sql,
-            workflow_run_id,
-            *class_id,
+            (workflow_run_id, *class_id, *meta),
             deadline,
         )
         .await?
@@ -2335,13 +2331,12 @@ pub async fn read_workflow_steps_in_range(
         let leaf_name =
             retention_leaf_name("perennial_workflow_runs", workflow_run_id, *class_id, *meta)?;
         let sql = build_workflow_run_step_header_sql(&leaf_name);
-        match query_leaf_with_savepoint(
+        match query_run_leaf(
             &mut tx,
             log,
             "workflow_reads_steps_header",
             &sql,
-            workflow_run_id,
-            *class_id,
+            (workflow_run_id, *class_id, *meta),
             deadline,
         )
         .await?
@@ -2523,13 +2518,12 @@ pub async fn read_graph_shape(
         let leaf_name =
             retention_leaf_name("perennial_workflow_runs", workflow_run_id, *class_id, *meta)?;
         let sql = build_workflow_run_step_header_sql(&leaf_name);
-        match query_leaf_with_savepoint(
+        match query_run_leaf(
             &mut tx,
             log,
             "workflow_reads_shape_header",
             &sql,
-            workflow_run_id,
-            *class_id,
+            (workflow_run_id, *class_id, *meta),
             deadline,
         )
         .await?
@@ -2818,13 +2812,12 @@ async fn look_for_definition_in(
         let leaf =
             retention_leaf_name("perennial_workflow_runs", workflow_run_id, *class_id, *meta)?;
         let sql = build_workflow_run_definition_by_id_sql(&leaf);
-        let probe = query_leaf_with_savepoint(
+        let probe = query_run_leaf(
             tx,
             log,
             DEFINITION_READ,
             &sql,
-            workflow_run_id,
-            *class_id,
+            (workflow_run_id, *class_id, *meta),
             deadline,
         )
         .await?;
@@ -2942,6 +2935,25 @@ struct LeafQuery<'a> {
     sql: &'a str,
     types: &'a [ParameterType],
     values: &'a [&'a dyn perennial_core_db::db::SizedValue],
+}
+
+/// The rows of the run `run` (its id, its class and the facts of the class) from `sql`, a
+/// statement with no `WITH` part that names the leaf of the workflow runs. The statement
+/// takes the leaf that the drop of the range takes first before it takes the run leaf: a
+/// later statement of `tx` reads task leaves too, and would wait for a drop that waits for
+/// the run leaf.
+async fn query_run_leaf(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    label: &'static str,
+    sql: &str,
+    (workflow_run_id, class_id, meta): (Uuid, i16, RetentionClassMeta),
+    deadline: WorkDeadline,
+) -> Result<LeafProbe, WorkflowReadError> {
+    let table = FIRST_TABLE_OF_A_DROP;
+    let first = retention_leaf_name(table, workflow_run_id, class_id, meta)?;
+    let sql = format!("{}{sql}", leaves_in_drop_order(&[(table, &first)]));
+    query_leaf_with_savepoint(tx, log, label, &sql, workflow_run_id, class_id, deadline).await
 }
 
 /// The rows of a run in one class: [`query_leaf_probe`] with the run and the class
@@ -4024,10 +4036,11 @@ pub enum LeafPresence {
     Missing,
 }
 
-/// Holds the run leaf `leaf` of an id range (a leaf of `perennial_task_runs` or
-/// of `perennial_workflow_runs`) until `tx` ends, when it exists. The drop of
-/// the range waits for `tx`, so no later statement of `tx` finds a leaf of the
-/// range gone. Waits for a drop that is open: the answer is then
+/// Holds the leaf `leaf` of `perennial_task_runs`, the first one that the drop of
+/// its id range takes, until `tx` ends, when it exists. The drop waits for `tx`,
+/// so no later statement of `tx` finds a leaf of the range gone. A reader of a
+/// workflow run calls
+/// [`workflow_run_leaves_in`](crate::workflow_engine::signals::workflow_run_leaves_in). Waits for a drop that is open: the answer is then
 /// [`LeafPresence::Missing`], and `tx` goes on.
 ///
 /// Errors: the statement failed.
@@ -5807,7 +5820,7 @@ mod tests {
     }
 
     /// Reading an open workflow run with no end request and no end kind skips
-    /// `workflow_reads_hold_leaf` (0 hold-leaf statements instead of 1).
+    /// `change_waiters_hold_leaves` (0 hold-leaf statements instead of 1).
     #[tokio::test]
     async fn read_open_workflow_run_skips_hold_leaf_statement() {
         let fx = setup_reads_fixture().await;
@@ -5853,11 +5866,11 @@ mod tests {
             .events()
             .iter()
             .filter(|event| event.target == "perennial.sql")
-            .filter(|event| event.field("statement") == Some("workflow_reads_hold_leaf"))
+            .filter(|event| event.field("statement") == Some("change_waiters_hold_leaves"))
             .count();
         assert_eq!(
             hold_leaf_statements, 0,
-            "open workflow run with no end request must not call workflow_reads_hold_leaf"
+            "open workflow run with no end request must not call change_waiters_hold_leaves"
         );
 
         fx.pool.close();

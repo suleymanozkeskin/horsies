@@ -867,6 +867,15 @@ marked **Breaking** below.
   PostgreSQL could end one of the two transactions (`40P01`). The registration now
   makes its new caps first, and locks the running attempts and wake-ups of all of them
   in the order of their ids. A cap that is stored already changes last, as before.
+- **The drop of old workflow runs and a read of such a run no longer end each other.** A
+  read, a signal or a wait on a workflow run took the locks of its tables in another order
+  than the drop of its retention range. When the two met, PostgreSQL could end one of them
+  with a deadlock (`40P01`). Both now take the locks in one order, and the read answers that
+  retention dropped the run.
+- **The purge of ended runs no longer blocks the live runs beside them.** In a retention range
+  that a long run keeps, the `VACUUM` after a purge gave empty pages back to the system. For
+  that it took an `ACCESS EXCLUSIVE` lock on a table that the long run writes. It now keeps
+  the pages, and autovacuum keeps them too. The drop of the table gives them back.
 - **A worker registers again when PostgreSQL rolled its registration back for a
   deadlock (`40P01`) or a serialization failure (`40001`).** Before, the start ended
   with the exit code 4. The repeats follow the waits of the database connect at a
