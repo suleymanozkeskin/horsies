@@ -239,7 +239,7 @@ A `ctx` call with no `InvalidCall` outcome can be refused by the client before t
 
 ## TypeScript: A Refused Call That a Durable Body Catches
 
-A `ctx` call with no `InvalidCall` outcome can be refused by the client before the call reaches the core: an option that the call does not take, a length with a part below one microsecond, an `until` that is no time, a member list that the wait does not take. In 0.9.0 a `catch` around the call hid the refusal, the step or the sleep did not run, and the run could end `COMPLETED`. Such a run is now quarantined with `WORKFLOW_CODE_RAISED`, and the detail names the call and the cause. Correct the call.
+A `ctx` call with no `InvalidCall` outcome can be refused by the client before the call reaches the core: an option that the call does not take, a length with a part below one microsecond, an `until` that is no time, a member list that the wait does not take. In 0.9.0 a `catch` around the call hid the refusal, the step or the sleep did not run, and the run could end `COMPLETED`. Such a run is now quarantined with `WORKFLOW_CODE_RAISED`, and the detail names the call and the cause. The same holds for a call that has an `InvalidCall` outcome, for example `ctx.signal`, when it gets an argument of another type, such as `undefined` in place of the run. Correct the call.
 
 ## TypeScript: A Connection with an Open Transaction
 
