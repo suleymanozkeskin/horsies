@@ -67,7 +67,7 @@ export function buildApp(): Ok<Perennial> | Err<InvalidConfig> {
 - For a database that is not on the same machine, set `sslmode=verify-full` in the URL, with `sslrootcert=system` or the file of the authority. The default `prefer` can go on in plain text. `require` does not check the host name, and checks the certificate only when a root certificate file exists. `channel_binding=require` proves the server too. For a remote server with neither, the live check gives the finding `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`, and a worker logs it at its start. Neither reads the session URL of a `relayWake`: give it `sslmode=verify-full` too.
   A certificate that the connection refuses (an unknown authority, another host name, a time outside its validity) gives the `DEPLOY_ERROR` code `DATABASE_SERVER_CERTIFICATE_REFUSED`. A new try does not repair it: a worker and `check --live` end with 3.
 - Other `create` options: `scheduler`, `appDatabases`, `telemetry`, `valueCodec`, `refuseSendsAndStarts` (a rolling deploy), `giveUpAfter` (5 s).
-- `await app.close()` closes the connections. `await using app = ...` closes them at the end of the block. A call after close is a defect.
+- `await app.close()` closes the connections. `await using app = ...` closes them at the end of the block. It waits up to 5 seconds for the calls in flight that write, and returns a `CloseOutcome` with the `kind` `"NEVER_CONNECTED"`, `"ALREADY_CLOSED"`, `"CLOSED"` or `"CLOSED_WITH_WRITES_UNFINISHED"` (`unfinished` is their count). After the last one nobody knows whether these writes committed: read the state of their runs before you make them again. A call after close is a defect.
 - The app is async only. There is no blocking twin.
 
 ## Worker and execution modes
