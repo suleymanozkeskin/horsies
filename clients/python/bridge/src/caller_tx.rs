@@ -32,6 +32,8 @@ use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
+use crate::thread_state::attach;
+
 /// Error returned by a Python caller-transaction driver runner.
 #[derive(Debug)]
 pub struct PyDriverError {
@@ -189,7 +191,7 @@ impl CallerTransaction for AsyncPyCallerTransaction {
         let statement = statement.clone();
         let (tx, rx) = oneshot::channel();
         let reply = Arc::new(Mutex::new(Some(tx)));
-        let scheduled = Python::try_attach(|py| -> Result<(), String> {
+        let scheduled = attach(|py| -> Result<(), String> {
             let start = CallerStmtStart {
                 event_loop: self.event_loop.clone_ref(py),
                 driver_runner: self.driver_runner.clone_ref(py),

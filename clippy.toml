@@ -12,3 +12,7 @@ future-size-threshold = 16384
 # 1.95.0, test build of the core: the largest function outside the tests counts
 # 331,853 bytes (the slice of a graph wake-up in durable/graph_steps.rs).
 stack-size-threshold = 512000
+# A plain attach of a thread of the core makes a Python thread state and drops it.
+disallowed-methods = [
+    { path = "pyo3::Python::try_attach", reason = "use `attach` of `thread_state.rs`", allow-invalid = true },
+]

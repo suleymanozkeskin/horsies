@@ -39,6 +39,7 @@ use crate::client::CoreClient;
 use crate::logging::{self, set_record_output, RecordOutput};
 use crate::parse_config::req_list;
 use crate::process_core::{pure_call_refusal, CallRefusal};
+use crate::thread_state::attach;
 
 fn span_err(err: LoopSpanDefect) -> PyErr {
     PyRuntimeError::new_err(err.to_string())
@@ -54,7 +55,7 @@ impl PyLoopProgram {
     /// What `call` gives for the object. An exception goes to
     /// `sys.unraisablehook`: a question about the loop never ends the child.
     fn ask<T>(&self, call: impl FnOnce(&Bound<'_, PyAny>) -> PyResult<T>) -> Option<T> {
-        Python::try_attach(|py| {
+        attach(|py| {
             let object = self.object.bind(py);
             match call(object) {
                 Ok(answer) => Some(answer),
