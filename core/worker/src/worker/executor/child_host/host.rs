@@ -314,8 +314,7 @@ fn watch_parent_with(
             worker_pid.get(),
         );
     }
-    // SAFETY: getppid takes no argument.
-    match unsafe { libc::getppid() } == worker_pid.as_pid_t() {
+    match std::os::unix::process::parent_id() == worker_pid.get() {
         true => Ok(()),
         false => Err(ChildHostExit::ParentGone),
     }

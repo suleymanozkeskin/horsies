@@ -177,6 +177,7 @@ core/durable/src/durable/graph_steps.rs	DEFAULT_WAKE_UP_STARTS	usize	64	no
 core/durable/src/durable/graph_steps/run_steps.rs	CHILD_STEP	i16	WorkflowStepKind::ChildWorkflow as i16	no
 core/durable/src/durable/graph_steps/run_steps.rs	SIGNAL_WAIT_STEP	i16	WorkflowStepKind::SignalWait as i16	no
 core/durable/src/durable/graph_steps/run_steps.rs	SLEEP_STEP	i16	WorkflowStepKind::Sleep as i16	no
+core/durable/src/durable/graph_steps/run_steps.rs	STEP_FAILED	i16	WorkflowStepState::Failed as i16	no
 core/durable/src/durable/graph_steps/run_steps.rs	STEP_KEPT_RUNNING	i16	WorkflowStepState::KeptRunning as i16	no
 core/durable/src/durable/graph_steps/run_steps.rs	STEP_PENDING	i16	WorkflowStepState::Pending as i16	no
 core/durable/src/durable/graph_steps/run_steps.rs	STEP_READY	i16	WorkflowStepState::Ready as i16	no
@@ -908,6 +909,7 @@ core/store/src/broker/send_in_one_statement/by_function.rs	ORIGIN_SEND	i16	1	no
 core/store/src/broker/send_in_one_statement/by_function.rs	ORIGIN_SENT_BY_DURABLE_RUN	i16	7	no
 core/store/src/broker/send_in_one_statement/by_function.rs	ORIGIN_SENT_BY_TASK_RUN	i16	8	no
 core/store/src/broker/send_in_one_statement/one_item.rs	ONE_ITEM_PARAMETERS	&[ParameterType]	KEYED_ITEM_PARAMETERS.split_at(27).0	no
+core/store/src/broker/step_value_home.rs	STEP_VALUE_SIZE_COLUMNS	&str	"coalesce(octet_length(s.envelope), 0) \	no
 core/store/src/broker/task_waits.rs	DEFAULT_TASK_WAIT_REPOLL_SLICE	Duration	Duration::from_secs(1)	no
 core/store/src/broker/task_waits.rs	MIN_TASK_WAIT_REPOLL_SLICE	Duration	Duration::from_millis(10)	no
 core/store/src/broker/terminalization.rs	ERROR_CODE_NOT_REGISTERED_SQLSTATE	&str	"22H02"	no
@@ -1116,6 +1118,7 @@ core/worker/src/worker/executor/child_host/host.rs	SMALL_RUNTIME_THREADS	usize	2
 core/worker/src/worker/executor/child_host/host_core.rs	CORE_STOPPED_FLUSH_BOUND	Duration	Duration::from_secs(1)	no
 core/worker/src/worker/executor/child_host/in_process_child.rs	PARENT_FRAMES	usize	4	no
 core/worker/src/worker/executor/child_host/rss.rs	BYTES_PER_MIB	f64	1024.0 * 1024.0	no
+core/worker/src/worker/executor/child_host/rss.rs	FIRST_NUMBERS_BYTES	usize	2 * (20 + 1)	no
 core/worker/src/worker/executor/child_host/run_lease.rs	LEASE_END_LOG_BOUND	Duration	Duration::from_millis(100)	no
 core/worker/src/worker/executor/child_host/run_lease.rs	LEASE_WATCH_TICK	Duration	Duration::from_millis(100)	no
 core/worker/src/worker/executor/child_host/seats.rs	CANCEL_REPORT_WAIT	Duration	Duration::from_secs(5)	no
