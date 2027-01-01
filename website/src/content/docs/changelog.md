@@ -273,6 +273,13 @@ marked **Breaking** below.
   processor time for a task in place of 315 to 323 (release build, Python 3.13, AMD EPYC
   Milan under load). From Python 3.14 on, asyncio is still asked for its tasks at the end of
   each body, and the child reads only the ones that it does not know.
+- **Python: the start and the end of an async body wait for no lock of the interpreter in a
+  thread of the core.** The start goes to the event loop in the queue that brings the
+  answers of calls, and the thread of the loop reads what the body returned. Before, a
+  thread of the core took the GIL for each start and for each end. For a task with no work,
+  a child process with 100 async seats takes 66 to 69 microseconds of processor time in
+  place of 88 to 100. With 1,000 seats and bodies that wait 100 ms it takes 93 in place of
+  129 to 131 (release build, Python 3.13, AMD EPYC Milan, both builds in turns).
 - **Breaking: a task attempt or an inline step that the database shows as
   begun, while its worker lives and does not hold it, ends with
   `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.** 0.9.0 ended it with
