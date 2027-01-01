@@ -274,11 +274,18 @@ def _queue_name_for_task(task: Task[Any, Any, Any], queue: Queue | None) -> str:
 
 
 def _queue_name_for_batch(task: Task[Any, Any, Any], items: Sequence[SendItem[Any] | KeyedSendItem[Any]]) -> str:
-    if not items:
-        return _queue_name_for_task(task, None)
-    # SAFETY: `_queue` holds the optional queue override of a send item.
-    names = {_queue_name_for_task(task, item._queue) for item in items}
-    return next(iter(names)) if len(names) == 1 else '(unknown)'
+    """The queue label of a batch send: the one queue that all items go to, or `(unknown)` for items of two queues.
+    One pass that stops at the second queue name; the queue of the task is read once for the batch."""
+    of_task = _queue_name_for_task(task, None)
+    first: str | None = None
+    for item in items:
+        # SAFETY: `_queue` holds the optional queue override of a send item.
+        name = of_task if item._queue is None else item._queue.name
+        if first is None:
+            first = name
+        elif name != first:
+            return '(unknown)'
+    return of_task if first is None else first
 
 
 async def _run_send(

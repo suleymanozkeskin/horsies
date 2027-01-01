@@ -665,9 +665,9 @@ async fn a_cancelled_child_with_no_events_leaf_answers_that_the_run_is_absent() 
 }
 
 /// The second task binds the outcome of the first one, which its item says ended
-/// cancelled. The cause of a cancelled step is in the end of its task run
-/// (`cancel_causes_read_task_run_stoppers`), whose leaf is gone: the second task does
-/// not start.
+/// cancelled. The leaf of the task run ends, which holds the cause of a cancelled step,
+/// is gone. The read of the bound values (`graph_steps_load_step_values`) names that leaf
+/// before the read of the cause does, and meets it: the second task does not start.
 #[tokio::test]
 async fn a_node_that_binds_a_cancel_cause_whose_leaf_is_gone_answers_that_the_run_is_absent() {
     let h = harness_of(binds_the_outcome_of_the_first_task).await;

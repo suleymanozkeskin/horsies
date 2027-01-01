@@ -103,6 +103,25 @@ const catchesItsOwnError = defineDurableFunction({
   output: h.string(),
 });
 
+/** Whether the code of `signalsNoRun` is corrected. */
+const SIGNALS_NO_RUN = { isCorrected: false };
+
+const signalsNoRun = defineDurableFunction({
+  name: "refused_calls_signal",
+  version: 1,
+  execution: "SHARED_ASYNC",
+  deadline: RunDeadline.after(Duration.minutes(5)),
+  input: h.none(),
+  output: h.none(),
+  // The body gives `ctx` to `signalNoRun`, where the check cannot see its call.
+  otherTargets: [work],
+});
+
+/** Sends a signal to a run that is none. */
+function signalNoRun(ctx: WorkflowContext): Promise<unknown> {
+  return ctx.signal(untyped(undefined), go, "a");
+}
+
 const DEFINITIONS = Definitions({
   tasks: [implement(work, async () => ok(null))],
   workflows: [
@@ -127,6 +146,13 @@ const DEFINITIONS = Definitions({
           first ??= thrown;
           LATER_CALLS.push(thrown === first);
         }
+      }
+
+      return ok(null);
+    }),
+    implement(signalsNoRun, async (ctx) => {
+      if (!SIGNALS_NO_RUN.isCorrected) {
+        await signalNoRun(ctx);
       }
 
       return ok(null);
@@ -184,6 +210,32 @@ describe("a durable body that catches a refusal of the client", () => {
         assertDone(await rt.runUntilIdle({ maxItems: 100 }));
         assert.deepEqual(LATER_CALLS, [true, true, true, true]);
         assert.match(requireQuarantine(assertOk(await rt.app.state(started.run))).detail, /ctx\.sleep: /u);
+      } finally {
+        await rt.close();
+      }
+    });
+  });
+
+  test("leaves no step of a refused signal, so the corrected code goes on after an unblock", { timeout: TEST_TIMEOUT_MS }, async () => {
+    await withTempDatabase("refused_calls_signal", async (url) => {
+      const rt = assertOk(await TestRuntime.create(DEFINITIONS, { url }));
+
+      try {
+        SIGNALS_NO_RUN.isCorrected = false;
+        const started = assertOk(await rt.app.start(signalsNoRun, null));
+
+        assertDone(await rt.runUntilIdle({ maxItems: 100 }));
+
+        const quarantine = requireQuarantine(assertOk(await rt.app.state(started.run)));
+
+        assert.equal(quarantine.reason, "WORKFLOW_CODE_RAISED");
+        SIGNALS_NO_RUN.isCorrected = true;
+        assertDone(await rt.app.unblock(started.run, { quarantine: quarantine.id, reason: "the code is corrected" }));
+        assertDone(await rt.runUntilIdle({ maxItems: 100 }));
+
+        const state = assertOk(await rt.app.state(started.run));
+
+        assert.equal(state.state.kind, "ENDED", JSON.stringify(state));
       } finally {
         await rt.close();
       }
