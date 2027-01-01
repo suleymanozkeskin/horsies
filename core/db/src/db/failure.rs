@@ -598,10 +598,19 @@ impl CheckoutFailure {
             CheckoutFailure::ConnectFailed { cause, .. } => cause.transience(),
             CheckoutFailure::PoolClosed { .. } => Transience::Permanent,
             CheckoutFailure::StatementPooledUrl { .. } => Transience::Permanent,
-            CheckoutFailure::PoolingCheckFailed { .. } => Transience::Transient,
+            CheckoutFailure::PoolingCheckFailed { cause, .. } => cause.transience(),
             CheckoutFailure::UrlKeepsNoSession { .. } => Transience::Permanent,
-            CheckoutFailure::SessionCheckUnfinished { .. } => Transience::Transient,
+            CheckoutFailure::SessionCheckUnfinished { cause, .. } => cause.transience(),
         }
+    }
+}
+
+/// The transience of a driver error: by its SQLSTATE when the server answered
+/// ([`sqlstate_transience`]), else transient (no answer came). Pure.
+fn driver_error_transience(error: &tokio_postgres::Error) -> Transience {
+    match error.as_db_error() {
+        Some(server_error) => sqlstate_transience(server_error.code()),
+        None => Transience::Transient,
     }
 }
 
@@ -620,6 +629,19 @@ pub enum SessionCheckUnfinished {
     ListenerInterrupted,
 }
 
+impl SessionCheckUnfinished {
+    /// Whether the cause may clear: as the refusal of the call reads it. Pure.
+    pub fn transience(&self) -> Transience {
+        match self {
+            SessionCheckUnfinished::Listen(error) => error.transience(),
+            SessionCheckUnfinished::Connect(error) => error.transience(),
+            SessionCheckUnfinished::Notify(error) => driver_error_transience(error),
+            SessionCheckUnfinished::NotifyTimedOut { .. }
+            | SessionCheckUnfinished::ListenerInterrupted => Transience::Transient,
+        }
+    }
+}
+
 /// Why the statement-pooling check could not finish.
 #[derive(Debug, thiserror::Error)]
 pub enum PoolingCheckFailure {
@@ -632,6 +654,18 @@ pub enum PoolingCheckFailure {
     /// The check did not end within its bound.
     #[error("the check did not end within {bound:?}")]
     TimedOut { bound: Duration },
+}
+
+impl PoolingCheckFailure {
+    /// Whether the cause may clear: as the refusal of the call reads it. Pure.
+    pub fn transience(&self) -> Transience {
+        match self {
+            PoolingCheckFailure::SelectFailed(error) => driver_error_transience(error),
+            PoolingCheckFailure::ConnectionLost(_) | PoolingCheckFailure::TimedOut { .. } => {
+                Transience::Transient
+            }
+        }
+    }
 }
 
 /// A statement failed. The variant is the outcome; `statement` names the
@@ -1434,5 +1468,60 @@ mod tests {
         assert_eq!(sqlstate_code_transience("XX000"), Transience::Transient);
         assert_eq!(sqlstate_code_transience("XX001"), Transience::Permanent);
         assert_eq!(sqlstate_code_transience("XX002"), Transience::Permanent);
+    }
+
+    /// A session check that could not finish is as lasting as its cause, as the
+    /// refusal of the call reads it: the subscription limit of the listener is a
+    /// deploy code, and a wait that passed its bound may clear. Before, each was
+    /// transient.
+    #[test]
+    fn an_unfinished_check_is_as_transient_as_its_cause() {
+        let unfinished = |cause: SessionCheckUnfinished| CheckoutFailure::SessionCheckUnfinished {
+            role: PoolRole::Main,
+            cause: Arc::new(cause),
+        };
+        let limit = SessionCheckUnfinished::Listen(SubscribeError::SubscriptionLimit { limit: 1 });
+        assert_eq!(unfinished(limit).transience(), Transience::Permanent);
+        let bound = Duration::from_secs(1);
+        assert_eq!(
+            unfinished(SessionCheckUnfinished::NotifyTimedOut { bound }).transience(),
+            Transience::Transient
+        );
+        let pooling = CheckoutFailure::PoolingCheckFailed {
+            role: PoolRole::Main,
+            cause: PoolingCheckFailure::TimedOut { bound },
+        };
+        assert_eq!(pooling.transience(), Transience::Transient);
+    }
+
+    /// The `SELECT 1` of the statement-pooling check and the NOTIFY of the
+    /// session check keep the transience of the SQLSTATE that refused them:
+    /// `42501` (permission denied) is a deploy code, `40001` may clear.
+    #[tokio::test]
+    async fn a_check_that_the_server_refused_is_as_transient_as_its_sqlstate() {
+        let database = crate::db_test_support::databases::TestDatabase::create_empty().await;
+        for (code, expected) in [
+            ("42501", Transience::Permanent),
+            ("40001", Transience::Transient),
+        ] {
+            let raise = || {
+                database.client().batch_execute(&format!(
+                    "DO $$ BEGIN RAISE EXCEPTION 'refused' USING ERRCODE = '{code}'; END $$"
+                ))
+            };
+            let select = raise().await.expect_err("the server raises the SQLSTATE");
+            let pooling = CheckoutFailure::PoolingCheckFailed {
+                role: PoolRole::Main,
+                cause: PoolingCheckFailure::SelectFailed(select),
+            };
+            assert_eq!(pooling.transience(), expected, "{code}: SELECT 1");
+            let notify = raise().await.expect_err("the server raises the SQLSTATE");
+            let session = CheckoutFailure::SessionCheckUnfinished {
+                role: PoolRole::Session,
+                cause: Arc::new(SessionCheckUnfinished::Notify(notify)),
+            };
+            assert_eq!(session.transience(), expected, "{code}: NOTIFY");
+        }
+        database.drop().await;
     }
 }
