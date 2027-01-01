@@ -48,7 +48,7 @@ _PROGRESS = perennial.PublishedValue('fq_progress', int)
     timeout=timedelta(seconds=60),
     retry=perennial.Retry.none(),
     retention=perennial.Retention.days(7),
-    publishes=(_PROGRESS,),
+    published=(_PROGRESS,),
 )
 async def _progress_task(attempt: perennial.AsyncAttempt, number: int) -> perennial.TaskResult[int]:
     wrote = await attempt.output.write(b'a chunk')
