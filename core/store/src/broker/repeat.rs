@@ -3315,7 +3315,7 @@ async fn classify_absent_workflow_batch_ranges(
 
 pub use first_copy::UnsettledFirstCopy;
 
-mod first_copy;
+pub(crate) mod first_copy;
 
 #[cfg(test)]
 mod tests {

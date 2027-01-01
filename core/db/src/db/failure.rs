@@ -995,6 +995,12 @@ pub enum UnknownOutcomeCause {
          on the primary and may not be on a standby"
     )]
     ReplicationWaitCancelled,
+    /// The part of the core that ran the statement ended with no answer: it panicked, and the
+    /// log has the text of the panic. The statement may have committed before.
+    #[error(
+        "the core ended its work on the statement before it gave the answer; the log has the cause"
+    )]
+    WorkEndedWithNoAnswer,
 }
 
 /// What happened to the cancel request sent after a statement bound.

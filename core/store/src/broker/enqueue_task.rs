@@ -658,6 +658,15 @@ pub enum SendItemOutcome {
     },
 }
 
+impl SendItemOutcome {
+    /// The task run that the item created or replayed. Pure.
+    pub const fn task_run_id(&self) -> Uuid {
+        match self {
+            Self::Sent { task_run_id, .. } | Self::Replayed { task_run_id, .. } => *task_run_id,
+        }
+    }
+}
+
 /// The end of the run that a keyed item replayed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplayedRunEnd {

@@ -289,6 +289,14 @@ impl WorkDeadline {
         self.bound
     }
 
+    /// The one of `self` and `other` that passes later. Pure.
+    pub fn later_of(self, other: WorkDeadline) -> WorkDeadline {
+        match other.at > self.at {
+            true => other,
+            false => self,
+        }
+    }
+
     /// The time left, or `None` once the deadline passed. Reads the monotonic
     /// clock.
     pub fn left(self) -> Option<Duration> {
@@ -335,6 +343,14 @@ mod tests {
     use super::*;
 
     const INTERVAL: Duration = Duration::from_secs(30);
+
+    #[tokio::test(start_paused = true)]
+    async fn the_later_of_two_deadlines_does_not_depend_on_their_order() {
+        let early = WorkDeadline::caller_work(INTERVAL);
+        let late = WorkDeadline::caller_work(INTERVAL * 2);
+        assert_eq!(early.later_of(late), late);
+        assert_eq!(late.later_of(early), late);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn each_constructor_has_its_class_and_bound() {

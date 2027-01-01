@@ -843,7 +843,8 @@ fn failure_sql_state(failure: &StatementFailure) -> SqlStateOf {
                 UnknownOutcomeCause::DriverFailed(_)
                 | UnknownOutcomeCause::NoReplyWithinBound { .. }
                 | UnknownOutcomeCause::CommitNotAnswered { .. }
-                | UnknownOutcomeCause::ReplicationWaitCancelled,
+                | UnknownOutcomeCause::ReplicationWaitCancelled
+                | UnknownOutcomeCause::WorkEndedWithNoAnswer,
             ..
         }
         | StatementFailure::NotSent {

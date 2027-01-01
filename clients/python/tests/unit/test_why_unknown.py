@@ -1,4 +1,4 @@
-"""The three reasons of an unknown outcome, read from the refusal record of the core."""
+"""The four reasons of an unknown outcome, read from the refusal record of the core."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ _AT = datetime(2026, 12, 25, 3, 30, tzinfo=UTC)
     ('record', 'expected'),
     [
         ({'kind': 'REPLY_LOST'}, perennial.ReplyLost()),
+        ({'kind': 'WORK_ENDED_WITH_NO_ANSWER'}, perennial.WorkEndedWithNoAnswer()),
         (
             {
                 'kind': 'REPEAT_REFUSED_FIRST_MAY_ARRIVE',

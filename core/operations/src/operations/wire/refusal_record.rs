@@ -179,6 +179,7 @@ fn apply_cause_json(cause: &ApplyRefusedCause, family: ClientFamily) -> Value {
 fn why_json(why: &WhyUnknown) -> Value {
     match why {
         WhyUnknown::ReplyLost => json!({"kind": "REPLY_LOST"}),
+        WhyUnknown::WorkEndedWithNoAnswer => json!({"kind": "WORK_ENDED_WITH_NO_ANSWER"}),
         WhyUnknown::RepeatRefusedFirstMayArrive {
             refusal,
             final_from,

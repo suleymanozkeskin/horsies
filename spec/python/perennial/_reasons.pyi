@@ -609,6 +609,12 @@ type _LostReplyRetry = Literal[
 class ReplyLost:
     """The reply of the call, or of its repeat, was lost. Repeat the call now, as `retry` says."""
 
+@final
+@dataclass(frozen=True)
+class WorkEndedWithNoAnswer:
+    """Perennial ended its work on the call before it had the answer. The log of this process has the cause. Repeat the
+    call now, as `retry` says."""
+
 type RepeatRefusalCode = ReasonCode | TransientCode | DeployCode | InvalidCallCode | Literal['KEY_CONFLICT']
 """What can refuse a repeat while the first copy can still commit: a reason code, or `'KEY_CONFLICT'`."""
 
@@ -626,15 +632,16 @@ class RepeatRefusedFirstStillRuns:
     """The repeat was refused with the code `refusal` and wrote nothing, while the first call ran. Repeat it again."""
     refusal: RepeatRefusalCode
 
-type WhyUnknown = ReplyLost | RepeatRefusedFirstMayArrive | RepeatRefusedFirstStillRuns
+type WhyUnknown = ReplyLost | WorkEndedWithNoAnswer | RepeatRefusedFirstMayArrive | RepeatRefusedFirstStillRuns
 """Why the outcome of a write is unknown."""
 
 @final
 class LostReply[Y: _LostReplyRetry = _LostReplyRetry](_ReasonWithDetail):
-    """The reply of a write was lost after every repeat inside `give_up_after`; the write may have happened.
-    `retry` says the repair: `SAME_CALL_AGAIN` for a call with a key, `ONLY_AS_REPEAT` for a send, a start, a signal or
-    a rerun without one, `SAME_CALL_READS_THE_STATE` for a command, a schedule create and a schedule fire. `why` says
-    what is unknown: after a refused repeat it holds the refusal, and from when a repeat gives a final answer."""
+    """The outcome of a write is unknown after every repeat inside `give_up_after`: its reply was lost, or Perennial
+    ended its work on the call before it had the answer. The write may have happened. `retry` says the repair:
+    `SAME_CALL_AGAIN` for a call with a key, `ONLY_AS_REPEAT` for a send, a start, a signal or a rerun without one,
+    `SAME_CALL_READS_THE_STATE` for a command, a schedule create and a schedule fire. `why` says what is unknown: after
+    a refused repeat it holds the refusal, and from when a repeat gives a final answer."""
     @property
     def code(self) -> Literal[ReasonCode.LOST_REPLY]: ...
     @property

@@ -253,6 +253,25 @@ marked **Breaking** below.
   write the send it writes nothing, and the statements of 0.9.0 answer it, so each
   refusal keeps its code. A batch, a keyed send and a send of a task with a run
   limit take the statements of 0.9.0.
+- **Sends that wait for a connection go together.** When every connection of the
+  pool of an app is busy, the sends of one item that wait go in one statement and
+  one commit, up to 32 at a time. Before, each of them took a connection and a
+  commit of its own. A send that finds a free connection goes alone at once, as
+  before, and no timer holds a send back. Each call keeps its own answer and its own
+  repair, so one refused send stops no other one. A send with a key or a run limit,
+  a send from the body of a task, a batch, and a send behind a transaction pooler
+  join no group. A pool with fewer connections makes larger groups: see
+  [Groups of Sends](https://suleymanozkeskin.github.io/perennial/internals/performance/#groups-of-sends).
+- **Breaking: the reason `WorkEndedWithNoAnswer`** (its `kind` in TypeScript:
+  `WORK_ENDED_WITH_NO_ANSWER`), a new member of `WhyUnknown` in the Python, TypeScript
+  and Rust clients. Perennial ended its work on a group of sends before it had the
+  answer, and the log of the process has the cause. The outcome is `MaybeSent`, as for a
+  lost reply, and the repair is the same: `app.repeat`. A match over every member of
+  `WhyUnknown` needs the new case.
+- **Breaking (the Rust crates of the core): `db::UnknownOutcomeCause` and
+  `refusal::WhyUnknown` have the new member `WorkEndedWithNoAnswer`.** A write has this
+  cause when the part of the core that ran its statement panicked before it gave the
+  answer. A `match` that names every member needs this one.
 - **A start of one workflow run sends the notice of its route in the same round
   trip**, on a direct or session-mode connection. It writes no row to the notice
   outbox and starts no drain. The run is committed before the notice goes, as
