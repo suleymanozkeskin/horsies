@@ -4257,3 +4257,12 @@ replace = '''
 command = 'cargo test -p perennial-engine --lib -- bodies::task_body_tests::a_panic_of_the_encode_of_a_returned_value_ends_the_attempt_as_a_raised_encode --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "the-statement-of-a-start-compares-with-the-latest-readable-time"
+file = "core/store/src/workflow_engine/start_statement/one_statement.rs"
+find = "             AND greatest(t.due_at, e.deadline) <= $28::timestamptz "
+replace = "             AND $28::timestamptz IS NOT NULL "
+command = 'cargo test -p perennial-core-durable --lib -- durable::workflow_state_tests::start_statement_one_statement_inside::a_start_with_a_time_that_not_every_client_reads_is_refused_on_both_ways --exact'
+expect = "fail"
+timeout_minutes = 45
