@@ -53,18 +53,23 @@ fn record_size(size: usize) {
     });
 }
 
+// SAFETY: each method gives its arguments unchanged to `System` and answers what `System` answers. The count
+// before it allocates nothing: it is a `Cell` of the thread with a const start value and no destructor.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         record_size(layout.size());
+        // SAFETY: the caller keeps the contract of `GlobalAlloc::alloc`, which is the one of `System`.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: `ptr` comes from `alloc` or `realloc` above with `layout`, so it comes from `System`.
         unsafe { System.dealloc(ptr, layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         record_size(new_size);
+        // SAFETY: as in `dealloc`, and the caller gives a `new_size` that `GlobalAlloc::realloc` permits.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
