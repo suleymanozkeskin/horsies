@@ -41,7 +41,12 @@ use crate::wire::{
 #[derive(Clone)]
 enum ClientTarget {
     Standalone(Arc<ClientCore>),
-    TestRuntime(Arc<RwLock<Option<TestRuntime>>>),
+    TestRuntime {
+        slot: Arc<RwLock<Option<TestRuntime>>>,
+        /// The client of the runtime. It outlives the runtime, so a close of the
+        /// app waits for the close that the end of the runtime runs.
+        client: Arc<ClientCore>,
+    },
 }
 
 fn test_runtime_closed_defect() -> ! {
@@ -118,7 +123,10 @@ impl CoreClient {
         web_client: Arc<ClientCore>,
     ) -> Self {
         Self {
-            target: ClientTarget::TestRuntime(slot),
+            target: ClientTarget::TestRuntime {
+                slot,
+                client: Arc::clone(&web_client),
+            },
             web_client: Some(web_client),
             give_up: CallGiveUp::AppDefault,
         }
@@ -133,7 +141,7 @@ impl CoreClient {
     pub fn served_app(&self) -> ServedApp {
         match &self.target {
             ClientTarget::Standalone(client) => client.served_app(),
-            ClientTarget::TestRuntime(_) => ServedApp::NoClient,
+            ClientTarget::TestRuntime { .. } => ServedApp::NoClient,
         }
     }
 }
@@ -247,7 +255,8 @@ impl CoreClient {
                 (CallKind::from(call.kind()), call)
             },
             |call, full| {
-                NativeWireReply::from(refuse_app_call(call, ClientFamily::TypeScript, full))
+                let reply = refuse_app_call(call, ClientFamily::TypeScript, full);
+                Some(NativeWireReply::from(reply))
             },
             move |call| async move {
                 let reply = dispatch_wire_on_target(target, call, CallForm::Async, give_up).await;
@@ -289,7 +298,7 @@ impl CoreClient {
                     ClientTarget::Standalone(client) => {
                         Box::pin(client.run_caller_wire(call, &mut tx, CallForm::Async)).await
                     }
-                    ClientTarget::TestRuntime(slot) => {
+                    ClientTarget::TestRuntime { slot, client: _ } => {
                         let guard_rt = slot
                             .try_read()
                             .unwrap_or_else(|_| test_runtime_closed_defect());
@@ -310,7 +319,7 @@ impl CoreClient {
         sync_call("CoreClient.lost_worker_line", || {
             let line = match &self.target {
                 ClientTarget::Standalone(client) => client.lost_worker_line(),
-                ClientTarget::TestRuntime(slot) => {
+                ClientTarget::TestRuntime { slot, client: _ } => {
                     let guard_rt = slot
                         .try_read()
                         .unwrap_or_else(|_| test_runtime_closed_defect());
@@ -345,7 +354,7 @@ impl CoreClient {
         sync_call("CoreClient.config_findings", || {
             Envelope::Value(match &self.target {
                 ClientTarget::Standalone(client) => native_check_problems(client.config_findings()),
-                ClientTarget::TestRuntime(slot) => {
+                ClientTarget::TestRuntime { slot, client: _ } => {
                     let guard_rt = slot
                         .try_read()
                         .unwrap_or_else(|_| test_runtime_closed_defect());
@@ -408,12 +417,15 @@ impl CoreClient {
 
     #[napi(ts_return_type = "Promise<NativeEnvelope<NativeCloseOutcome>>")]
     pub fn close<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
-        let target = self.target.clone();
+        let client = match &self.target {
+            ClientTarget::Standalone(client) => Arc::clone(client),
+            ClientTarget::TestRuntime { client, slot: _ } => Arc::clone(client),
+        };
         spawn_operation(
             env,
             "CoreClient.close",
             CallKind::Write,
-            move |_core| async move { close_on_target(target).await },
+            move |_core| async move { NativeCloseOutcome::from(client.close().await) },
         )
     }
 }
@@ -426,7 +438,7 @@ async fn dispatch_wire_on_target(
 ) -> WireReply {
     match target {
         ClientTarget::Standalone(client) => client.run_app_call_of(call, form, give_up).await,
-        ClientTarget::TestRuntime(slot) => {
+        ClientTarget::TestRuntime { slot, client: _ } => {
             let guard_rt = slot
                 .try_read()
                 .unwrap_or_else(|_| test_runtime_closed_defect());
@@ -444,7 +456,7 @@ async fn serve_on_target(
 ) -> Result<ServeStopped, Refusal> {
     match target {
         ClientTarget::Standalone(client) => client.serve(token).await,
-        ClientTarget::TestRuntime(slot) => {
+        ClientTarget::TestRuntime { slot, client: _ } => {
             let guard_rt = slot
                 .try_read()
                 .unwrap_or_else(|_| test_runtime_closed_defect());
@@ -459,7 +471,7 @@ async fn serve_on_target(
 async fn oldest_transaction_line_on_target(target: ClientTarget) -> String {
     match target {
         ClientTarget::Standalone(client) => client.oldest_transaction_line(CallForm::Async).await,
-        ClientTarget::TestRuntime(slot) => {
+        ClientTarget::TestRuntime { slot, client: _ } => {
             let guard_rt = slot
                 .try_read()
                 .unwrap_or_else(|_| test_runtime_closed_defect());
@@ -496,21 +508,6 @@ impl From<CloseOutcome> for NativeCloseOutcome {
                     unfinished: u32::try_from(unfinished)
                         .expect("a process has fewer calls in flight than a u32 counts"),
                 }
-            }
-        }
-    }
-}
-
-async fn close_on_target(target: ClientTarget) -> NativeCloseOutcome {
-    match target {
-        ClientTarget::Standalone(client) => client.close().await.into(),
-        ClientTarget::TestRuntime(slot) => {
-            let Ok(guard_rt) = slot.try_read() else {
-                return NativeCloseOutcome::AlreadyClosed;
-            };
-            match guard_rt.as_ref() {
-                Some(rt) => rt.app().close().await.into(),
-                None => NativeCloseOutcome::AlreadyClosed,
             }
         }
     }

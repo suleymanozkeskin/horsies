@@ -18,7 +18,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, assert_never
 
 
 class _UnixHTTPConnection(http.client.HTTPConnection):
@@ -145,6 +145,23 @@ def classify_proc_state_sample(rc: int, stdout: str) -> ChildProcState:
     if val in ('Z', 'T', 't', 'X', 'x'):
         return ChildProcState.STOPPED_OR_ZOMBIE
     return ChildProcState.RUNNING
+
+
+def is_child_running(state: ChildProcState) -> bool:
+    """Return True only when a sampled child process state is ``RUNNING``. Pure."""
+    match state:
+        case ChildProcState.RUNNING:
+            return True
+        case ChildProcState.STOPPED_OR_ZOMBIE:
+            return False
+        case ChildProcState.GONE:
+            return False
+        case ChildProcState.NOT_SAMPLED:
+            return False
+        case ChildProcState.PROBE_FAILED:
+            return False
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 @dataclass(frozen=True, slots=True)

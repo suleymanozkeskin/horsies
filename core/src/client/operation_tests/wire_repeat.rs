@@ -23,6 +23,7 @@ use crate::client::operation_tests::wire_sends_test_support::{
 };
 use crate::client::operation_tests::wire_support::{answered, refused, unreachable_client};
 use crate::client::ClientCore;
+use crate::client::{refuse_app_call, ClientFamily};
 use perennial_core_durable::durable::operation_tests::sends_workflow_start_fixture::{
     failed_run, DURABLE, GRAPH,
 };
@@ -40,6 +41,8 @@ use perennial_core_operations::operations::sends::task_send::{
 use perennial_core_operations::operations::sends::workflow_start::{
     RerunWorkflowRun, StartWorkflow, StartWorkflowBatch,
 };
+use perennial_core_operations::operations::wire::run::{AppCall, CallHolder, FullCallQueue};
+use perennial_core_operations::operations::wire::WireCall;
 use perennial_core_operations::operations::{CallName, CoreOperation, LostReplyRepair};
 use perennial_core_store::history::enqueue::{PrepareSendConfig, TaskSendItem};
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
@@ -104,6 +107,33 @@ async fn a_repeat_that_cannot_connect_answers_that_its_lost_call_is_unknown_with
     assert_eq!(record["class"], "OutcomeUnknown", "{record}");
     assert_eq!(record["retry"], "ONLY_AS_REPEAT", "{record}");
     assert_eq!(record["lost_call"]["text"], text, "{record}");
+}
+
+#[test]
+fn a_repeat_on_a_full_queue_answers_that_its_lost_call_is_unknown_with_the_same_text() {
+    let item = TaskSendItem::new("plain_task", 1, b"{}".to_vec());
+    let send = SendTask::prepare(&item, &PrepareSendConfig::default()).expect("a valid send");
+    let LostReplyRepair::Repeat(lost) = send.lost_reply() else {
+        panic!("a send is repaired by its record");
+    };
+    let text = lost.text().as_str();
+    let meta = json!({ "op": "repeat", "args": { "lost": whole(text.as_bytes()) } });
+    let call = AppCall::read(WireCall {
+        meta: serde_json::to_vec(&meta).expect("the metadata writes"),
+        values: text.as_bytes().to_vec(),
+    });
+    let full = FullCallQueue {
+        holder: CallHolder::EventLoop,
+        limit: 65_536,
+    };
+
+    let record = refused(refuse_app_call(&call, ClientFamily::Python, full));
+
+    assert_eq!(record["class"], "OutcomeUnknown", "{record}");
+    assert_eq!(record["retry"], "ONLY_AS_REPEAT", "{record}");
+    assert_eq!(record["lost_call"]["text"], text, "{record}");
+    let detail = record["detail"].as_str().expect("a detail");
+    assert!(detail.contains("65536 calls in flight"), "{detail}");
 }
 
 fn send_args(item: Value) -> Value {

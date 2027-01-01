@@ -19,6 +19,7 @@ use perennial_core::host::{
     TestRunPlace,
 };
 use perennial_core::operations::wire::families::attempts::refuse_attempt_call;
+use perennial_core::operations::wire::run::OnFullQueue;
 use perennial_core::operations::wire::{WireCall, WireReply};
 use perennial_core::operations::CallOrigin;
 use perennial_core::refusal::RunId;
@@ -437,12 +438,9 @@ impl CoreAttempt {
             core,
             "CoreAttempt.run_wire_async",
             (CallKind::Write, call),
-            |call, limit| {
-                PyWireReply(refuse_attempt_call(
-                    call,
-                    ClientFamily::Python,
-                    full_loop(limit),
-                ))
+            |call, limit| match refuse_attempt_call(call, ClientFamily::Python, full_loop(limit)) {
+                OnFullQueue::Refused(reply) => Some(PyWireReply(reply)),
+                OnFullQueue::Starts => None,
             },
             move |call| async move { PyWireReply(handle.run_wire(call, ClientFamily::Python).await) },
         )
