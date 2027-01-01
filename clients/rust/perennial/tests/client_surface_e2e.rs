@@ -306,24 +306,23 @@ async fn health_of(app: &perennial::Client) -> (u16, Vec<String>) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_health_route_answers_503_with_its_checks_when_one_fails() {
     let database = ScratchDatabase::create("surface_health");
-    let installed: Result<(), TestRuntimeReason> = TestRuntime::run(
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
         defs(),
         TestSettings::new(database.url.clone()),
-        async |_runtime| {},
+        async |runtime| {
+            let app = runtime.app();
+            assert_eq!(health_of(app).await, (200, Vec::new()));
+            let _waits = sent(
+                app.send(EchoTask::call("waits".to_owned())).await,
+                "send EchoTask",
+            );
+            let failing = vec!["UNSERVED_ROUTES".to_owned()];
+            assert_eq!(health_of(app).await, (503, failing));
+            Ok(())
+        },
     )
     .await;
-    installed.expect("the schema is installed");
-    let config = Config::new(Database::new(database.url.clone()));
-    let app = perennial::Client::create(defs(), config).expect("a client");
-
-    assert_eq!(health_of(&app).await, (200, Vec::new()));
-    let _waits = sent(
-        app.send(EchoTask::call("waits".to_owned())).await,
-        "send EchoTask",
-    );
-    let failing = vec!["UNSERVED_ROUTES".to_owned()];
-    assert_eq!(health_of(&app).await, (503, failing));
-    let _closed = app.close().await;
+    scope.expect("scope");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

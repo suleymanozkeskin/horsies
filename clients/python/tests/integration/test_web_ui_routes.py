@@ -361,13 +361,12 @@ async def test_the_empty_lists_of_schedules_queues_and_quarantines_answer_with_t
 @pytest.mark.asyncio
 async def test_the_health_route_answers_503_with_its_checks_when_one_fails(db_url: str) -> None:
     """A run waits and no worker serves it, so the check `UNSERVED_ROUTES` fails."""
-    async with await _open(db_url):
-        pass
-    app, web = await _web(db_url, allow_commands=False)
-    async with app:
-        before_status, _ = await web.get_object('/api/health')
-        sent = await app.send(_double, Num(1))
-        status, health = await web.get_object('/api/health')
+    async with await _open(db_url) as rt:
+        app, web = await _web(db_url, allow_commands=False)
+        async with app:
+            before_status, _ = await web.get_object('/api/health')
+            sent = await rt.app.send(_double, Num(1))
+            status, health = await web.get_object('/api/health')
     assert isinstance(sent, perennial.Sent), sent
     checks = [json_object(check) for check in json_list(health['checks'])]
     assert (before_status, status) == (200, 503), health
