@@ -1133,10 +1133,10 @@ marked **Breaking** below.
   call.** The core ran the call before, so its rows can be written. The client threw a
   `PerennialDefect`, but a body that caught it went on, and the transaction or the database
   step committed these rows.
-- **TypeScript: a batch with a hole is refused in a caller transaction.** An item that is
+- **TypeScript: a batch with a hole is refused.** In a caller transaction, an item that is
   `undefined` was skipped, so the `runs` of the outcome and the `item` of a refusal did not fit
-  the places in your array. The batch now answers `BATCH_ITEM_REFUSED` with the index of the
-  hole, and writes nothing.
+  the places in your array. The batch calls of `app` threw a `TypeError`. Each of them now
+  answers `BATCH_ITEM_REFUSED` with the index of the hole, and writes nothing.
 - **TypeScript: a boolean that the driver gives as text is read by its value.** With a type parser
   that keeps the text, a caller statement read `"f"` as `true`. It takes a boolean, or `t`,
   `f`, `true` or `false`; another value is a `PerennialDefect`. The default parsers of `pg` and

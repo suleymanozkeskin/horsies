@@ -4716,3 +4716,21 @@ replace = '''                    if entry.beat_count == beat_count =>'''
 command = 'cargo test -p perennial-core-worker --lib -- worker::recovery::owner_gone::tests::a_new_registration_with_the_number_of_a_lost_one_is_not_declared_dead_early --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-hole-in-a-send-batch-of-the-app-is-refused"
+file = "clients/typescript/perennial/src/engine/app.ts"
+find = '''        return record(itemNotWritten(buildSpec(), index, missingBatchItem("SEND_BATCH", index)));'''
+replace = '''        throw new TypeError("no item");'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json --timeout 120000 tests/integration/refused_batch_item.test.ts -t "names the index of a hole in app.sendBatch,"'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-hole-in-a-start-batch-of-the-app-is-refused"
+file = "clients/typescript/perennial/src/engine/app.ts"
+find = '''        return record(itemNotWritten(spec, index, missingBatchItem("START_BATCH", index)));'''
+replace = '''        throw new TypeError("no item");'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun run --cwd bridge build:dev && bun test --tsconfig-override ./tests/tsconfig.json --timeout 120000 tests/integration/refused_batch_item.test.ts -t "names the index of a hole in app.startBatch,"'''
+expect = "fail"
+timeout_minutes = 45

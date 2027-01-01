@@ -77,7 +77,7 @@ import type {
 import { makeOutcome } from "../api/outcomes.ts";
 import type { LedgerSlot } from "../api/outcomes.ts";
 import { DatabaseStatementFailed } from "../statement_failure.ts";
-import { PerennialDefect, makeBatchItemRefused, makeInvalidCall, refusalFromWireMeta } from "./results.ts";
+import { PerennialDefect, makeBatchItemRefused, makeInvalidCall, missingBatchItem, refusalFromWireMeta } from "./results.ts";
 import { encodeRefusalCode, encodeSchemaBytes, schemaOk } from "./schema.ts";
 import type { SchemaResult } from "./schema.ts";
 import type {
@@ -1171,12 +1171,6 @@ function callNameOfSubject(subject: string): CallName {
     default:
       throw new PerennialDefect(subject, "the subject of a transaction call names no call");
   }
-}
-
-/** The refusal of a batch array that has no item at the index `item`: a hole, or `undefined`. A skipped item would move
- * the index of every later run and refusal. */
-function missingBatchItem(call: "SEND_BATCH" | "START_BATCH", item: number): InvalidCall {
-  return makeInvalidCall("INPUT_REFUSED", call, `the batch has no item at index ${String(item)}`, "input");
 }
 
 /** Builds, dispatches and answers the calls of one transaction. The public objects `tx.now` and `tx.afterCommit` give each
