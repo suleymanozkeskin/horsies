@@ -1340,7 +1340,6 @@ jobs:
   # client with no default features, its derive crate, the extension module crate
   # and the generators. No PostgreSQL major can change them, so they run once.
   rust-serverless-tests:
-    if: ${{ !inputs.fast }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
