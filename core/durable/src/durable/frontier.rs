@@ -6209,7 +6209,11 @@ pub async fn drive_hosted_wake_up(
         begun,
         options,
         CodeAccess::Hosted(Arc::new(hosted)),
-        Box::new(|handle| body.run(handle)),
+        Box::new(|handle| {
+            // The core hands the wake-up to the body of the workflow.
+            perennial_core_model::core::body_in_process::note_a_body_began();
+            body.run(handle)
+        }),
     )
     .await
 }

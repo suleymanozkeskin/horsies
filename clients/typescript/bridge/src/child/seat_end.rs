@@ -23,7 +23,7 @@
 //! held, by the core's one reading of the exit of a lost child.
 
 use napi_derive::napi;
-use perennial_core::frame_protocol::ChildExitCode;
+use perennial_core::frame_protocol::{body_in_process, ChildExitCode, DefectExit};
 use perennial_core::telemetry::logs::write_line;
 
 use crate::child::exit::child_process_exit;
@@ -37,13 +37,37 @@ fn seat_loss_line(cause: &str) -> String {
     )
 }
 
-/// The line of the end at a defect of the seat protocol: the cause and the
-/// code. Pure.
-fn seat_defect_line(cause: &str) -> String {
+/// The line of the end at a defect of the seat protocol: the cause, the code,
+/// and whether a run is blamed: after a body began in this child (`CORE_STOPPED`)
+/// a lone run of a fresh child is blamed, before (`DEFECT_BEFORE_ANY_BODY`) no
+/// run is. Pure.
+fn seat_defect_line(cause: &str, code: ChildExitCode) -> String {
+    let (name, blame) = match code {
+        ChildExitCode::DefectBeforeAnyBody => (
+            "DEFECT_BEFORE_ANY_BODY",
+            "before any body began, and no run is blamed",
+        ),
+        ChildExitCode::CoreStopped
+        | ChildExitCode::ParentGone
+        | ChildExitCode::BadParentFrame
+        | ChildExitCode::BadArguments
+        | ChildExitCode::StoppedWithExecutorThreads
+        | ChildExitCode::BootFailed
+        | ChildExitCode::ReparentFailed
+        | ChildExitCode::ProtocolMismatch
+        | ChildExitCode::MemoryLimit
+        | ChildExitCode::RunLeaseEnded
+        | ChildExitCode::EnginePanicked
+        | ChildExitCode::SeatLost
+        | ChildExitCode::ChildHookFailed => (
+            "CORE_STOPPED",
+            "after a body began, so a lone run of a fresh child is blamed",
+        ),
+    };
     format!(
-        "perennial child: {cause}; the child process ends with exit code {} (CORE_STOPPED): a \
-         defect of the seat protocol ended its runs, and no run is blamed",
-        ChildExitCode::CoreStopped.code(),
+        "perennial child: {cause}; the child process ends with exit code {} ({name}): a \
+         defect of the seat protocol ended its runs {blame}",
+        code.code(),
     )
 }
 
@@ -86,7 +110,8 @@ pub fn end_at_seat_loss(cause: String) {
     reason = "napi-rs passes the arguments of a JavaScript call by value"
 )]
 pub fn end_at_seat_defect(cause: String) {
-    end_child_with(&seat_defect_line(&cause), ChildExitCode::CoreStopped)
+    let code = DefectExit::CoreStopped.exit_code_given(body_in_process());
+    end_child_with(&seat_defect_line(&cause, code), code)
 }
 
 /// End this child process before it is ready because its seats cannot start:
@@ -120,14 +145,26 @@ mod tests {
     }
 
     #[test]
-    fn the_seat_defect_line_names_the_cause_and_the_code_80() {
-        let line = seat_defect_line("the seat worker sent an unreadable message");
-
-        assert!(
-            line.contains("the seat worker sent an unreadable message"),
-            "{line}"
+    fn the_seat_defect_line_names_the_cause_and_the_code_80_or_86() {
+        let after = seat_defect_line(
+            "the seat worker sent an unreadable message",
+            ChildExitCode::CoreStopped,
         );
-        assert!(line.contains("exit code 80 (CORE_STOPPED)"), "{line}");
+        assert!(
+            after.contains("the seat worker sent an unreadable message"),
+            "{after}"
+        );
+        assert!(after.contains("exit code 80 (CORE_STOPPED)"), "{after}");
+        assert!(after.contains("is blamed"), "{after}");
+        let before = seat_defect_line(
+            "the metadata of the attempt failed",
+            ChildExitCode::DefectBeforeAnyBody,
+        );
+        assert!(
+            before.contains("exit code 86 (DEFECT_BEFORE_ANY_BODY)"),
+            "{before}"
+        );
+        assert!(before.contains("no run is blamed"), "{before}");
     }
 
     #[test]

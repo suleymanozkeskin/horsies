@@ -17,6 +17,7 @@
     clippy::unused_result_ok
 )]
 
+use perennial_core_model::core::body_in_process::note_a_body_began;
 use std::time::Duration;
 
 use super::run_work::RunCancelSignal;
@@ -86,9 +87,13 @@ pub fn take_host_seat<'a>(
     tell: impl Fn(HostSeatReport),
 ) -> HostSeatStage<'a> {
     let start = match task.take_host_seat() {
-        HostSeat::NotNeeded | HostSeat::Ready => {
-            return HostSeatStage::Taken(TakenHostSeat { task })
+        // The core hands the run to its body itself. On a seat of the host, the
+        // host notes the body when it posts the run to the seat.
+        HostSeat::NotNeeded => {
+            note_a_body_began();
+            return HostSeatStage::Taken(TakenHostSeat { task });
         }
+        HostSeat::Ready => return HostSeatStage::Taken(TakenHostSeat { task }),
         HostSeat::Starting(start) => start,
     };
     tell(HostSeatReport::Starting);

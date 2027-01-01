@@ -23,8 +23,8 @@ use tokio::sync::mpsc;
 use super::relay::ReplyIntake;
 use super::run_lease::RunLeaseClock;
 use crate::worker::executor::protocol::{
-    decode_parent_frame, encode_child_frame, ChildFrame, FrameOverBound, FrameReader, ParentFrame,
-    RawFrame, RunLease, BAD_PARENT_FRAME_EXIT_CODE, PARENT_GONE_EXIT_CODE,
+    decode_parent_frame, encode_child_frame, ChildFrame, DefectExit, FrameOverBound, FrameReader,
+    ParentFrame, RawFrame, RunLease, PARENT_GONE_EXIT_CODE,
 };
 use perennial_core_model::process_exit::ProcessExit;
 
@@ -166,7 +166,7 @@ pub(super) fn start_control_thread(
                             error = %over,
                             "Parent sent a frame over the bounds: {over}",
                         );
-                        exit.end(BAD_PARENT_FRAME_EXIT_CODE)
+                        exit.end(DefectExit::BadParentFrame.exit_code_here())
                     }
                 };
                 match decode_parent_frame(&raw.meta, raw.body) {
@@ -176,7 +176,7 @@ pub(super) fn start_control_thread(
                             tracing::error!(
                                 "Parent sent an attempt reply to a child that makes no relayed call"
                             );
-                            exit.end(BAD_PARENT_FRAME_EXIT_CODE)
+                            exit.end(DefectExit::BadParentFrame.exit_code_here())
                         }
                     },
                     Ok(frame) => match take_lease(&lease, frame, Instant::now()) {
@@ -190,7 +190,7 @@ pub(super) fn start_control_thread(
                     },
                     Err(refusal) => {
                         tracing::error!(error = %refusal, "Parent sent a bad frame: {refusal}");
-                        exit.end(BAD_PARENT_FRAME_EXIT_CODE)
+                        exit.end(DefectExit::BadParentFrame.exit_code_here())
                     }
                 }
             }

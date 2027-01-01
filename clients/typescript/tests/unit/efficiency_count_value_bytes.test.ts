@@ -15,7 +15,7 @@ import { decodeEncodedValue, encodeSchemaBytes, unwrapStoredValueBytes } from ".
 import type { SeatTarget } from "../../perennial/src/engine/seat_marker.ts";
 import { createSeatRunner } from "../../perennial/src/engine/seat_pool.ts";
 import type { SeatWorkerStarter } from "../../perennial/src/engine/seat_pool.ts";
-import { base64Text, readBase64 } from "../../perennial/src/engine/value_kinds.ts";
+import { base64Text, readBase64, readBase64Trusted } from "../../perennial/src/engine/value_kinds.ts";
 import {
   Definitions,
   Duration,
@@ -375,17 +375,17 @@ describe("Exact counts of the work for each value byte", () => {
     );
   });
 
-  test("h.bytes() base64Text and readBase64 avoid double byte copies", async () => {
+  test("h.bytes() base64Text, readBase64 and readBase64Trusted avoid double byte copies", async () => {
     const raw = new Uint8Array(65_536);
 
     raw.fill(0x5a);
 
     const origBufferFrom = Buffer.from;
     let copyingBufferFromCalls = 0;
-    let lastDecodedBuf: Buffer | undefined;
+    const decodedBuffers: Buffer[] = [];
 
     let b64 = "";
-    let decoded: Uint8Array | null = null;
+    let decoded: readonly (Uint8Array | null)[] = [];
 
     await withSpies(
       [
@@ -397,7 +397,7 @@ describe("Exact counts of the work for each value byte", () => {
           const out = (origBufferFrom as (...a: unknown[]) => Buffer)(...args);
 
           if (args.length === 2 && args[1] === "base64") {
-            lastDecodedBuf = out;
+            decodedBuffers.push(out);
           }
 
           return out;
@@ -405,23 +405,34 @@ describe("Exact counts of the work for each value byte", () => {
       ],
       () => {
         b64 = base64Text(raw);
-        decoded = readBase64(b64);
+        decoded = [readBase64(b64), readBase64Trusted(b64)];
       },
     );
 
-    assert.ok(decoded !== null);
-    assert.equal((decoded as Uint8Array).byteLength, 65_536);
     assert.equal(
       copyingBufferFromCalls,
       0,
       `encode: expected 0 copying Buffer.from(uint8Array) calls, observed ${copyingBufferFromCalls}`,
     );
-    assert.ok(lastDecodedBuf !== undefined);
-    assert.strictEqual(
-      (decoded as Uint8Array).buffer,
-      lastDecodedBuf.buffer,
-      `decode: expected readBase64 to reuse standalone 65536-byte decoded ArrayBuffer (0 extra copies), observed a second ArrayBuffer copy`,
-    );
+    assert.equal(decodedBuffers.length, 2);
+
+    for (const [index, reader] of ["readBase64", "readBase64Trusted"].entries()) {
+      assert.equal(decoded[index]?.byteLength, 65_536);
+      assert.strictEqual(
+        decoded[index]?.buffer,
+        decodedBuffers[index]?.buffer,
+        `decode: expected ${reader} to reuse standalone 65536-byte decoded ArrayBuffer (0 extra copies), observed a second ArrayBuffer copy`,
+      );
+    }
+  });
+
+  test("the bytes of a short base64 text share their memory with no other buffer", () => {
+    for (const read of [readBase64, readBase64Trusted]) {
+      const bytes = read("AQID");
+
+      assert.deepEqual(bytes, new Uint8Array([1, 2, 3]));
+      assert.equal(bytes?.buffer.byteLength, 3);
+    }
   });
 
   test("events.ts readList does not call TextEncoder.encode solely to check byte length", async () => {

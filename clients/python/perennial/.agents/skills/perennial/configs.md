@@ -69,7 +69,7 @@ def build_app() -> Ok[AsyncPerennial] | Err[InvalidConfig]:
 - For a database that is not on the same machine, set `sslmode=verify-full` in the URL, with `sslrootcert=system` or the file of the authority. The default `prefer` can go on in plain text. `require` does not check the host name, and checks the certificate only when a root certificate file exists. `channel_binding=require` proves the server too. For a remote server with neither, the live check gives the finding `DATABASE_SERVER_IDENTITY_NOT_VERIFIED`, and a worker logs it at its start. Neither reads the session URL of a `RelayWake`: give it `sslmode=verify-full` too.
   A refused certificate (an unknown authority, another host name, a time outside its validity) gives the deploy error `DATABASE_SERVER_CERTIFICATE_REFUSED`. No retry repairs it: `worker` and `check --live` exit with 3.
 - Other `create` arguments: `scheduler=`, `app_databases=(...)`, `telemetry=`, `value_codec=`, `refuse_sends_and_starts=` (a rolling deploy), `give_up_after=` (5 s).
-- `async with app:` closes the connections at the end of the block. `await app.close()` does it by hand. A call after close is a defect.
+- `async with app:` closes the connections at the end of the block. `await app.close()` does it by hand. It waits up to 5 seconds for the calls in flight that write, and returns a `CloseOutcome`: `NeverConnected`, `AlreadyClosed`, `Closed` or `ClosedWithWritesUnfinished(unfinished)`. After the last one nobody knows whether these writes committed: read the state of their runs before you make them again. A call after close is a defect.
 - `perennial.Perennial.create(...)` is the blocking twin with the same arguments (`with app:`, `app.serve()`).
 
 ## Worker and execution modes

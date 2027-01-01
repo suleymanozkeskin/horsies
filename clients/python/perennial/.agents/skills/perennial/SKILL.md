@@ -25,7 +25,7 @@ All names import from the top level (`from perennial import ...`), except the na
 
 ## The model in six rules
 
-1. Every call gives its outcome as a value. A call never raises. Only a defect of the program raises `PerennialDefect`. More than 65,536 calls in flight on one event loop are a defect: bound the concurrency, or use `send_batch`.
+1. Every call gives its outcome as a value. A call never raises. Only a defect of the program raises `PerennialDefect`. The async call past 65,536 in flight on one event loop is refused with the transient code `CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED`, and nothing was sent: bound the concurrency, or use `send_batch`.
    Do not wrap Perennial calls in `try`. Match the outcome.
 2. A write has three facts: it happened (`Sent`, `Started`, `Signaled`, `Rerun`), it did not happen (`NotSent`, ...: nothing was written and nothing will be),
    or it may have happened (`MaybeSent`, ...: the reply was lost). A `Maybe...` is repaired, never repeated blind.

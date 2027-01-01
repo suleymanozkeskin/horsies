@@ -400,8 +400,8 @@ for (const runtime of RUNTIMES) {
         assert.equal(ended.kind, "NOT_COMPLETED", JSON.stringify(ended));
         assert.equal(
           ended.reason?.code,
-          "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
-          `a failure of our bridge blamed the body: ${JSON.stringify(ended)}; stderr: ${stderr().slice(-1500)}`,
+          "ATTEMPT_LOST_SEAT_DEFECT",
+          `a failure of our bridge is a defect of the seat and blames no body: ${JSON.stringify(ended)}; stderr: ${stderr().slice(-1500)}`,
         );
         assert.ok(stderr().includes("the metadata of the attempt failed"), stderr().slice(-2000));
 
