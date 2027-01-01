@@ -57,5 +57,6 @@ parts = [
 "the public surface of the core" = ["@core"]
 "the snapshot of the metric catalog" = ["@core"]
 "the contract snapshot" = ["@core", "tools/contract-check/**"]
-"the build of the web UI" = ["webui/**", "core/webui-dist/**", ".gitignore"]
+"the build of the web UI" = ["webui/**", "core/webui-dist/**", "core/THIRD_PARTY_LICENSES", "licences/**", ".gitignore"]
+"the licences of third-party code" = ["Cargo.lock", "**/Cargo.toml", "core/THIRD_PARTY_LICENSES", "licences/**", "scripts/third_party_licences.py", ".github/release-platforms.json", "clients/python/THIRD_PARTY_LICENSES", "clients/typescript/bridge/THIRD_PARTY_LICENSES"]
 "the outcomes of the wire answers" = ["@core", "clients/python/bridge/**", "clients/python/perennial/**/*.py", "clients/python/tests/*.py", "clients/python/pyproject.toml", "clients/python/uv.lock", "spec/model/**"]

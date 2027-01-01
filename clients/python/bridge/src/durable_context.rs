@@ -20,7 +20,7 @@ use perennial_core::operations::wire::{WireCall, WireReply};
 use perennial_core::refusal::{CoreComponent, RunId};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
@@ -148,40 +148,43 @@ pub(crate) fn workflow_origin_to_py<'py>(
     let d = PyDict::new(py);
     match origin {
         WorkflowRunOrigin::SentByCaller => {
-            d.set_item("kind", "SENT_BY_CALLER")?;
+            d.set_item(pyo3::intern!(py, "kind"), "SENT_BY_CALLER")?;
         }
         WorkflowRunOrigin::ScheduledFire {
             schedule,
             fire_time,
         } => {
-            d.set_item("kind", "SCHEDULED_FIRE")?;
-            d.set_item("schedule", schedule)?;
-            d.set_item("fire_time_us", fire_time.timestamp_micros())?;
+            d.set_item(pyo3::intern!(py, "kind"), "SCHEDULED_FIRE")?;
+            d.set_item(pyo3::intern!(py, "schedule"), schedule)?;
+            d.set_item(
+                pyo3::intern!(py, "fire_time_us"),
+                fire_time.timestamp_micros(),
+            )?;
         }
         WorkflowRunOrigin::SentByRun { run, step } => {
-            d.set_item("kind", "SENT_BY_RUN")?;
-            d.set_item("run_id", run.uuid().to_string())?;
+            d.set_item(pyo3::intern!(py, "kind"), "SENT_BY_RUN")?;
+            d.set_item(pyo3::intern!(py, "run_id"), run.uuid().to_string())?;
             let run_kind = match run {
                 RunId::Task(_) => "TASK",
                 RunId::Workflow(_) => "WORKFLOW",
             };
-            d.set_item("run_kind", run_kind)?;
-            d.set_item("step", *step)?;
+            d.set_item(pyo3::intern!(py, "run_kind"), run_kind)?;
+            d.set_item(pyo3::intern!(py, "step"), *step)?;
         }
         // The source of a workflow run's rerun (origin 4) is a workflow run:
         // its column is `rerun_of_workflow_run_id`.
         WorkflowRunOrigin::RerunOf { source } => {
-            d.set_item("kind", "RERUN_OF")?;
-            d.set_item("source_id", source.to_string())?;
+            d.set_item(pyo3::intern!(py, "kind"), "RERUN_OF")?;
+            d.set_item(pyo3::intern!(py, "source_id"), source.to_string())?;
             // A workflow run is rerun from a workflow run: the origin of a run of a durable function names no run kind.
-            d.set_item("source_kind", "WORKFLOW")?;
+            d.set_item(pyo3::intern!(py, "source_kind"), "WORKFLOW")?;
         }
         WorkflowRunOrigin::EndHookOf { run, subject } => {
-            d.set_item("kind", "END_HOOK_OF")?;
-            d.set_item("run_id", run.to_string())?;
+            d.set_item(pyo3::intern!(py, "kind"), "END_HOOK_OF")?;
+            d.set_item(pyo3::intern!(py, "run_id"), run.to_string())?;
             match subject {
-                HookSubject::RunEnd => d.set_item("step", py.None())?,
-                HookSubject::StepEnd { step } => d.set_item("step", *step)?,
+                HookSubject::RunEnd => d.set_item(pyo3::intern!(py, "step"), py.None())?,
+                HookSubject::StepEnd { step } => d.set_item(pyo3::intern!(py, "step"), *step)?,
             }
         }
     }
@@ -389,9 +392,13 @@ fn parse_step_params(list: &Bound<'_, PyList>) -> PyResult<Vec<StepParam>> {
         if pair.len() != 2 {
             return Err(PyValueError::new_err("step param tuple must have length 2"));
         }
-        let kind: String = pair.get_item(0)?.extract()?;
+        let kind_item = pair.get_item(0)?;
+        let kind_str = kind_item
+            .cast::<PyString>()
+            .map_err(|_| PyValueError::new_err("step param kind must be str"))?;
+        let kind = kind_str.to_str()?;
         let val = pair.get_item(1)?;
-        let param = match kind.as_str() {
+        let param = match kind {
             "NULL" => StepParam::Null,
             "TEXT" => StepParam::Text(val.extract()?),
             "BYTES" => {
@@ -424,35 +431,37 @@ fn step_outcome_to_py<'py>(
     let d = PyDict::new(py);
     match outcome {
         StepStatementOutcome::Rows { rows, count } => {
-            d.set_item("kind", "ROWS")?;
+            d.set_item(pyo3::intern!(py, "kind"), "ROWS")?;
             let row_count = match count {
                 CommandCount::Rows(rows) => Some(rows),
                 CommandCount::NoCount => None,
             };
-            d.set_item("row_count", row_count)?;
-            d.set_item("rows", step_rows_to_py(py, rows)?)?;
+            d.set_item(pyo3::intern!(py, "row_count"), row_count)?;
+            let (py_rows, has_json) = step_rows_to_py_with_flag(py, rows)?;
+            d.set_item(pyo3::intern!(py, "rows"), py_rows)?;
+            d.set_item(pyo3::intern!(py, "has_json"), has_json)?;
         }
         StepStatementOutcome::Failed(failure) => {
-            d.set_item("kind", "FAILED")?;
+            d.set_item(pyo3::intern!(py, "kind"), "FAILED")?;
             match failure {
                 StepStatementFailure::ServerRefused { sqlstate, message } => {
-                    d.set_item("failure", "SERVER_REFUSED")?;
-                    d.set_item("sqlstate", sqlstate)?;
-                    d.set_item("message", message)?;
+                    d.set_item(pyo3::intern!(py, "failure"), "SERVER_REFUSED")?;
+                    d.set_item(pyo3::intern!(py, "sqlstate"), sqlstate)?;
+                    d.set_item(pyo3::intern!(py, "message"), message)?;
                 }
                 StepStatementFailure::NotSent { message } => {
-                    d.set_item("failure", "NOT_SENT")?;
-                    d.set_item("message", message)?;
+                    d.set_item(pyo3::intern!(py, "failure"), "NOT_SENT")?;
+                    d.set_item(pyo3::intern!(py, "message"), message)?;
                 }
                 StepStatementFailure::OutcomeUnknown { message } => {
-                    d.set_item("failure", "OUTCOME_UNKNOWN")?;
-                    d.set_item("message", message)?;
+                    d.set_item(pyo3::intern!(py, "failure"), "OUTCOME_UNKNOWN")?;
+                    d.set_item(pyo3::intern!(py, "message"), message)?;
                 }
             }
         }
         StepStatementOutcome::Refused(refusal) => {
-            d.set_item("kind", "REFUSED")?;
-            d.set_item("message", refusal.to_string())?;
+            d.set_item(pyo3::intern!(py, "kind"), "REFUSED")?;
+            d.set_item(pyo3::intern!(py, "message"), refusal.to_string())?;
             let code = match refusal {
                 StepStatementRefusal::NoOpenStep => "NO_OPEN_STEP",
                 StepStatementRefusal::TransactionControl { .. } => "TRANSACTION_CONTROL",
@@ -465,16 +474,27 @@ fn step_outcome_to_py<'py>(
                 StepStatementRefusal::AnswerTooLarge { .. } => "ANSWER_TOO_LARGE",
                 StepStatementRefusal::ColumnTypeNotSupported { .. } => "COLUMN_TYPE_NOT_SUPPORTED",
             };
-            d.set_item("refusal", code)?;
+            d.set_item(pyo3::intern!(py, "refusal"), code)?;
         }
     }
     Ok(d)
 }
 
-fn step_rows_to_py<'py>(py: Python<'py>, rows: Vec<StepRow>) -> PyResult<Bound<'py, PyList>> {
-    let out = PyList::empty(py);
+#[cfg(test)]
+fn step_rows_to_py<'py>(py: Python<'py>, rows: Vec<StepRow>) -> PyResult<Bound<'py, PyTuple>> {
+    step_rows_to_py_with_flag(py, rows).map(|(py_rows, _)| py_rows)
+}
+
+fn step_rows_to_py_with_flag<'py>(
+    py: Python<'py>,
+    rows: Vec<StepRow>,
+) -> PyResult<(Bound<'py, PyTuple>, bool)> {
+    let mut py_rows: Vec<Bound<'py, PyTuple>> = Vec::with_capacity(rows.len());
+    let mut cell_buf: Vec<Bound<'py, PyAny>> = Vec::new();
+    let mut has_json = false;
     for row in rows {
-        let py_row = PyList::empty(py);
+        cell_buf.clear();
+        cell_buf.reserve(row.values.len());
         for cell in row.values {
             let py_cell: Bound<'py, PyAny> = match cell {
                 StepValue::Null => py.None().into_bound(py),
@@ -483,15 +503,18 @@ fn step_rows_to_py<'py>(py: Python<'py>, rows: Vec<StepRow>) -> PyResult<Bound<'
                 StepValue::Int64(n) => n.into_pyobject(py)?.into_any(),
                 StepValue::Float64(f) => f.into_pyobject(py)?.into_any(),
                 StepValue::Bool(b) => b.into_pyobject(py)?.to_owned().into_any(),
-                StepValue::Json(j) => ("JSON", j).into_pyobject(py)?.into_any(),
+                StepValue::Json(j) => {
+                    has_json = true;
+                    (pyo3::intern!(py, "JSON"), j).into_pyobject(py)?.into_any()
+                }
                 StepValue::Timestamp(dt) => dt.into_pyobject(py)?.into_any(),
                 StepValue::Uuid(u) => u.into_pyobject(py)?.into_any(),
             };
-            py_row.append(py_cell)?;
+            cell_buf.push(py_cell);
         }
-        out.append(py_row)?;
+        py_rows.push(PyTuple::new(py, cell_buf.drain(..))?);
     }
-    Ok(out)
+    Ok((PyTuple::new(py, py_rows)?, has_json))
 }
 
 #[cfg(test)]
@@ -544,5 +567,42 @@ mod tests {
             outcome,
             StepStatementOutcome::Refused(StepStatementRefusal::NoOpenStep)
         ));
+    }
+
+    #[test]
+    fn parse_step_params_allocates_no_kind_strings() {
+        Python::initialize();
+        Python::attach(|py| {
+            const PARAMS: usize = 20;
+            let list = PyList::empty(py);
+            for i in 0..PARAMS {
+                list.append(("INT64", i as i64)).expect("append param");
+            }
+            let (parsed, stats) =
+                crate::efficiency_counts::measure_allocs(|| parse_step_params(&list));
+            assert_eq!(parsed.expect("parse params").len(), PARAMS);
+            // Only 1 Vec<StepParam> allocation is needed; extracting kind: String adds 20 heap allocs.
+            assert!(
+                stats.allocs <= 2,
+                "parse_step_params made {} Rust heap allocs for {} INT64 params (expected <= 2)",
+                stats.allocs,
+                PARAMS
+            );
+        });
+    }
+
+    #[test]
+    fn step_rows_to_py_builds_tuples_not_lists() {
+        Python::initialize();
+        Python::attach(|py| {
+            let rows = vec![StepRow {
+                values: vec![StepValue::Int64(1), StepValue::Bool(true)],
+            }];
+            let py_rows = step_rows_to_py(py, rows).expect("convert rows");
+            assert!(
+                py_rows.as_any().is_instance_of::<PyTuple>(),
+                "step_rows_to_py returns PyList instead of PyTuple (forces Python copy in _unwrap_step_outcome)"
+            );
+        });
     }
 }

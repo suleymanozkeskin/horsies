@@ -48,12 +48,14 @@ def test_a_check_names_an_existing_file_and_a_find_text_that_occurs_once(check_f
 
 @cache
 def _root_file_of(package: str, integration_test: str | None) -> Path | None:
-    """The file in which the module paths of a package start: its library, or one of its integration tests."""
-    for manifest in REPOSITORY.rglob('Cargo.toml'):
-        if {'target', 'node_modules', '.venv'} & set(manifest.parts):
-            continue
-        if tomllib.loads(manifest.read_text(encoding='utf-8')).get('package', {}).get('name') == package:
-            folder = manifest.parent
+    """The file in which the module paths of a package start: its library, or one of its integration tests.
+
+    Only a member of the root workspace counts, as for `cargo test -p`. The stubs in spec/rust have the names of the real crates.
+    """
+    workspace = tomllib.loads((REPOSITORY / 'Cargo.toml').read_text(encoding='utf-8'))['workspace']
+    for folder in (folder for member in workspace['members'] for folder in sorted(REPOSITORY.glob(member))):
+        manifest = tomllib.loads((folder / 'Cargo.toml').read_text(encoding='utf-8'))
+        if manifest['package']['name'] == package:
             return folder / 'src' / 'lib.rs' if integration_test is None else folder / 'tests' / f'{integration_test}.rs'
     return None
 
@@ -107,3 +109,17 @@ def _missing_tests(command: str) -> list[str]:
 def test_a_check_names_tests_that_exist(check_file: str, check: dict[str, object]) -> None:
     missing = _missing_tests(str(check['command']))
     assert missing == [], f'{check_file}: {check["id"]} runs tests that do not exist: {missing}'
+
+
+def test_the_search_starts_in_the_crate_of_the_workspace_and_not_in_the_stub_with_its_name() -> None:
+    assert (REPOSITORY / 'spec/rust/perennial/Cargo.toml').is_file()
+    assert _root_file_of('perennial-engine', None) == REPOSITORY / 'clients/rust/perennial/src/lib.rs'
+
+
+def test_a_test_that_is_not_there_is_missing() -> None:
+    assert _missing_tests('cargo test -p perennial-engine --lib -- config_data::tests::no_such_test --exact') == ['config_data::tests::no_such_test']
+
+
+def test_a_package_outside_the_workspace_has_no_test() -> None:
+    command = 'cargo test -p no-such-package --lib -- tests::a_test --exact'
+    assert _missing_tests(command) == ['tests::a_test']

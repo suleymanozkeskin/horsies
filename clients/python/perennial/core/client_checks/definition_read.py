@@ -40,12 +40,16 @@ def _check_wire_types_for(
     for label, tp in types_list:
         place = f'{subject}.{label}'
         without_wire_form = check_wire_type(tp, subject=place)
-        for sub, detail in without_wire_form:
-            problems.append(host_problem(CheckProblemCode.TYPE_CANNOT_CROSS_WIRE, subject, f'{sub}: {detail}', site))
+        problems.extend(
+            host_problem(CheckProblemCode.TYPE_CANNOT_CROSS_WIRE, subject, f'{sub}: {detail}', site)
+            for sub, detail in without_wire_form
+        )
         if without_wire_form:
             continue
-        for shared in shared_json_forms(tp, subject=place):
-            problems.append(host_problem(CheckProblemCode.UNION_MEMBERS_SHARE_JSON_FORM, subject, f'{shared.place}: {shared.detail}', site))
+        problems.extend(
+            host_problem(CheckProblemCode.UNION_MEMBERS_SHARE_JSON_FORM, subject, f'{shared.place}: {shared.detail}', site)
+            for shared in shared_json_forms(tp, subject=place)
+        )
 
 
 # SAFETY: `input_type` is the declared input type of a definition, in any annotation form; `_input_that_lacks` reads the form and ignores one it cannot read.
