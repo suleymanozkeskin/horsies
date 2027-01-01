@@ -104,27 +104,41 @@ describe("a caller transaction that is not open", () => {
   });
 });
 
+/** The two ways of a send in the transaction of an app, each with the statement that writes its run. */
+const WAYS_OF_A_SEND: readonly { readonly way: string; readonly priority: number; readonly write: RegExp }[] = [
+  { way: "one call of the schema function", priority: 50, write: /perennial\.perennial_send_one_task_run\(/u },
+  // The function writes nothing for a priority that the route of the task never had, and several statements follow.
+  { way: "several statements", priority: 77, write: /INSERT INTO perennial\.perennial_task_runs/u },
+];
+
 describe("a statement of the driver that fails inside the transaction", () => {
-  test("a write that the server fails with an unclassified SQLSTATE ends the transaction as an outcome, not as a core panic", async () => {
-    await withRuntime("oldtx3", async (rt, pg) => {
-      const failing: CallerConnection = {
-        async query(text: string, params?: readonly unknown[]): Promise<unknown> {
-          if (/INSERT INTO perennial\.perennial_task_runs/u.test(text)) {
-            throw Object.assign(new Error("internal error"), { code: "XX000" });
-          }
+  for (const { way, priority, write } of WAYS_OF_A_SEND) {
+    test(`a write that the server fails with an unclassified SQLSTATE ends the transaction as an outcome, not as a core panic: ${way}`, async () => {
+      await withRuntime("oldtx3", async (rt, pg) => {
+        let failedWrites = 0;
+        const failing: CallerConnection = {
+          async query(text: string, params?: readonly unknown[]): Promise<unknown> {
+            if (write.test(text)) {
+              failedWrites += 1;
 
-          return pg.query(text, params === undefined ? undefined : [...params]);
-        },
-      };
+              throw Object.assign(new Error("internal error"), { code: "XX000" });
+            }
 
-      const outcome = await rt.app.inTransaction(failing, async (tx) => {
-        const sent = await tx.now.send(WORK, { label: "never written" });
+            return pg.query(text, params === undefined ? undefined : [...params]);
+          },
+        };
 
-        return sent.kind;
+        const outcome = await rt.app.inTransaction(failing, async (tx) => {
+          const sent = await tx.now.send(WORK, { label: "never written" }, { priority });
+
+          return sent.kind;
+        });
+
+        assert.equal(failedWrites, 1, "the write of the send failed once");
+        assert.equal(outcome.kind, "ROLLED_BACK");
+        assert.equal(outcome.kind === "ROLLED_BACK" ? outcome.value : undefined, "NOT_SENT");
+        assert.equal(await taskRunCount(pg), 0);
       });
-
-      assert.ok(outcome.kind === "ROLLED_BACK" || outcome.kind === "NOT_COMMITTED", outcome.kind);
-      assert.equal(await taskRunCount(pg), 0);
     });
-  });
+  }
 });

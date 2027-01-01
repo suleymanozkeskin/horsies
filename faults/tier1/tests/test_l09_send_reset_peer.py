@@ -7,6 +7,7 @@ proxy targeting ``postgres:5432`` that injects a real TCP ``RST``
 after ``INSERT INTO perennial.perennial_task_runs`` commits (in 0.9.0, a cold send
 issues read-only lookups such as ``wire_retention_period_class`` before the
 write, so an untargeted Toxiproxy RST drops a read instead of the commit reply).
+A case in which the proxy cut no reply has no fault, so it fails at once.
 
 Each subcase uses its own distinct task name (``fault_l9_echo_9a``,
 ``fault_l9_echo_9b``, ``fault_l9_echo_9c``) so all pre-RST commit proofs and
@@ -232,6 +233,13 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
 
     tracked_task_ids: list[str] = []
 
+    def _assert_cuts(case: str, cuts: int) -> None:
+        """Fails when the proxy did not cut the reply of the write of `case`: `cuts` is the count with that one."""
+        assert proxy.rst_count == cuts, (
+            f'{case}: the proxy cut {proxy.rst_count} replies of a write, not {cuts}. '
+            f'It knows the write of a send by {_WRITE_MARKER!r}'
+        )
+
     async def _warmup(tag: str) -> None:
         fault_env.clear_fault_injected()
         proxy.disarm()
@@ -261,6 +269,7 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         )
         proxy.disarm()
 
+        _assert_cuts('9A', 1)
         assert isinstance(res_9a_1, perennial.MaybeKeyedSent), (
             f'Expected MaybeKeyedSent on downstream RST (9A), got {res_9a_1!r}'
         )
@@ -318,6 +327,7 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         res_9b_1 = await l9_app.send(instance.fault_l9_echo_9b, {'label': label_9b})
         proxy.disarm()
 
+        _assert_cuts('9B', 2)
         assert isinstance(res_9b_1, perennial.MaybeSent), (
             f'Expected MaybeSent on downstream RST (9B), got {res_9b_1!r}'
         )
@@ -345,6 +355,7 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         res_9c_1 = await l9_app.send(instance.fault_l9_echo_9c, {'label': label_9c})
         proxy.disarm()
 
+        _assert_cuts('9C', 3)
         assert isinstance(res_9c_1, perennial.MaybeSent), (
             f'Expected MaybeSent on downstream RST (9C), got {res_9c_1!r}'
         )
