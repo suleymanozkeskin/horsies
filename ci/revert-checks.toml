@@ -3630,8 +3630,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-child-that-ends-at-a-defect-of-perennial-blames-no-run"
 file = "core/worker/src/worker/executor/slots/child_exit.rs"
-find = "            LossReading::EngineDefect => ChildExitTrigger::SeatDefect { exit_facts },"
-replace = "            LossReading::EngineDefect => ChildExitTrigger::UnexpectedDeath { exit_facts },"
+find = "            LossReading::DefectBeforeAnyBody => ChildExitTrigger::SeatDefect { exit_facts },"
+replace = "            LossReading::DefectBeforeAnyBody => ChildExitTrigger::UnexpectedDeath { exit_facts },"
 command = 'cargo test -p perennial-core-worker --lib -- worker::executor::slots::child_exit::tests::a_child_that_ended_itself_is_read_by_its_exit_code --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -4122,19 +4122,46 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-group-takes-the-call-lock-of-each-of-its-sends"
-file = "core/store/src/broker/send_in_one_statement/group.rs"
-find = "    let locked = values.items.ids.as_slice();"
-replace = "    let locked = &values.items.ids[..1];"
+file = "core/store/src/broker/send_in_one_statement.rs"
+find = "CASE WHEN $32::boolean THEN $1::uuid[] ELSE ($1::uuid[])[1:1] END"
+replace = "CASE WHEN $32::boolean THEN ($1::uuid[])[1:1] ELSE ($1::uuid[])[1:1] END"
 command = 'cargo test -p perennial-core-store --lib -- broker::waiting_sends::tests::a_repeat_of_each_send_of_a_running_group_hears_that_the_first_copy_runs --exact'
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "the-value-limit-of-a-group-holds-for-its-largest-send"
+id = "the-value-limit-of-a-group-holds-for-each-of-its-sends"
 file = "core/store/src/broker/send_in_one_statement/group.rs"
-find = "    let largest = members.iter().map(|member| member.stored_bytes).max();"
-replace = "    let largest = Some(members.iter().map(|member| member.stored_bytes).sum());"
+find = "        mode: WriteMode::EachOnItsOwn.parameters(),"
+replace = "        mode: WriteMode::AllOrNothing { total_bytes: members.iter().map(|member| member.stored_bytes).sum() }.parameters(),"
 command = 'cargo test -p perennial-core-store --lib -- broker::waiting_sends::tests::the_value_limit_holds_for_each_send_of_a_group_and_not_for_their_sum --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-group-leaves-out-a-send-that-a-rule-refuses"
+file = "core/store/src/broker/send_in_one_statement.rs"
+find = "         WHERE NOT $32::boolean "
+replace = "         WHERE NOT $32::boolean OR true "
+command = 'cargo test -p perennial-core-store --lib -- broker::waiting_sends::tests::a_group_leaves_out_a_send_that_a_rule_refuses_and_writes_the_others --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-that-a-group-leaves-out-asks-for-no-id-range"
+file = "core/store/src/broker/send_in_one_statement.rs"
+find = "         JOIN target t ON t.target = u.target "
+replace = "         LEFT JOIN target t ON t.target = u.target "
+command = 'cargo test -p perennial-core-store --lib -- broker::waiting_sends::tests::a_send_that_a_group_leaves_out_asks_for_no_id_range --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-after-its-group-waits-only-for-the-rest-of-its-time"
+file = "core/store/src/broker/waiting_sends.rs"
+find = "pool.checkout_within(CheckoutClass::Batch, time.wait_left())"
+replace = "pool.checkout_within(CheckoutClass::Batch, time.longest_wait)"
+command = 'cargo test -p perennial-core-store --lib -- broker::waiting_sends::tests::a_send_that_goes_alone_after_its_group_waits_only_for_the_rest_of_its_time --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -4153,5 +4180,67 @@ file = "core/store/src/broker/waiting_sends.rs"
 find = "    tell(call, GroupAnswer::AloneOn(Box::new(connection)));"
 replace = "    drop(connection);\n    tell(call, GroupAnswer::GoesAlone);"
 command = 'cargo test -p perennial-core-store --lib -- broker::waiting_sends::tests::a_send_that_waited_with_no_other_goes_before_a_checkout_that_waits_behind_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-registration-counts-no-claim-that-was-given-back"
+file = "core/store/src/broker/registries/permit_pools.rs"
+find = "           AND {is_claimed} \\"
+replace = "           AND ({is_claimed} OR true) \\"
+command = 'cargo test -p perennial-core-store --lib -- broker::registries::permit_pools::tests::an_added_cap_does_not_count_a_claim_that_was_given_back_during_its_wait --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-time-limit-has-the-phase-of-its-moment"
+file = "core/durable/src/host/running_body/wake_up_host/turn.rs"
+find = "                let fired_in = self.phase.at_the_time_limit();"
+replace = "                let fired_in = self.phase.current();"
+command = 'cargo test -p perennial-core-durable --lib -- host::running_body::wake_up_host::tests::a_time_limit_has_the_cause_of_its_moment_when_the_host_wakes_later --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-frame-violation-of-a-child-blames-its-lone-run"
+file = "core/worker/src/worker/executor/slots/child_exit.rs"
+find = '''
+        LossCause::ProtocolViolation => ChildExitTrigger::UnexpectedDeath { exit_facts },
+'''
+replace = '''
+        LossCause::ProtocolViolation => ChildExitTrigger::SeatDefect { exit_facts },
+'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::executor::slots::child_exit::tests::each_loss_cause_gives_the_trigger_of_its_row --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-defect-exit-before-any-body-is-its-own-code"
+file = "core/worker/src/worker/executor/protocol/exit_codes.rs"
+find = '''
+            (BodyInProcess::NoneBegan, _) => ChildExitCode::DefectBeforeAnyBody,
+'''
+replace = '''
+            (BodyInProcess::NoneBegan, Self::CoreStopped) => ChildExitCode::CoreStopped,
+            (BodyInProcess::NoneBegan, _) => ChildExitCode::DefectBeforeAnyBody,
+'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::executor::protocol::tests::a_defect_exit_is_86_before_any_body_began_and_its_own_code_after --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-defect-exit-after-a-body-began-blames-its-lone-run"
+file = "core/worker/src/worker/executor/supervisor/exit.rs"
+find = '''
+            ExitMeaning::Protocol(ChildExitCode::DefectBeforeAnyBody) => {
+                LossReading::DefectBeforeAnyBody
+            }
+'''
+replace = '''
+            ExitMeaning::Protocol(
+                ChildExitCode::DefectBeforeAnyBody | ChildExitCode::CoreStopped,
+            ) => LossReading::DefectBeforeAnyBody,
+'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::executor::slots::child_exit::tests::a_child_that_ended_itself_is_read_by_its_exit_code --exact'
 expect = "fail"
 timeout_minutes = 45

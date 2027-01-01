@@ -285,23 +285,25 @@ pub fn exit_facts_of(lost: &ChildLost) -> ExitFacts {
 
 /// The trigger of the exit of a lost child, for a loss that no named kill
 /// of its slot caused. A child that ended itself is read by its exit
-/// ([`LossReading`]): a lease end, a defect of Perennial (a seat defect), a
-/// memory limit that it passed, or an unexplained death. A frame that breaks
-/// the protocol is a seat defect too. A slot defect is a seat defect; a kill
-/// of the worker that its slot did not send (the liveness self-stop) and the
-/// end of the spawner are the stop of the worker. Pure.
+/// ([`LossReading`]): a lease end, a defect of Perennial before any body began
+/// (a seat defect), a memory limit that it passed, or an unexplained death.
+/// A frame that breaks the protocol is an unexplained death: a body can cause
+/// it, and the worker cannot see whether one began, so it blames a lone run of
+/// a fresh child. A frame of another protocol version is a seat defect: no
+/// code of a run makes it. A slot defect is a seat defect; a kill of the worker
+/// that its slot did not send (the liveness self-stop) and the end of the
+/// spawner are the stop of the worker. Pure.
 pub fn trigger_of_loss(lost: &ChildLost) -> ChildExitTrigger {
     let exit_facts = exit_facts_of(lost);
     match lost.cause {
         LossCause::ChildDied | LossCause::ChannelLost => match lost.exit.loss_reading() {
             LossReading::SeatLeaseExpired => ChildExitTrigger::SeatLeaseExpired { exit_facts },
-            LossReading::EngineDefect => ChildExitTrigger::SeatDefect { exit_facts },
+            LossReading::DefectBeforeAnyBody => ChildExitTrigger::SeatDefect { exit_facts },
             LossReading::MemoryLimitPassed => ChildExitTrigger::MemoryLimitPassed { exit_facts },
             LossReading::Unexplained => ChildExitTrigger::UnexpectedDeath { exit_facts },
         },
-        LossCause::ProtocolViolation | LossCause::ProtocolMismatch(_) => {
-            ChildExitTrigger::SeatDefect { exit_facts }
-        }
+        LossCause::ProtocolViolation => ChildExitTrigger::UnexpectedDeath { exit_facts },
+        LossCause::ProtocolMismatch(_) => ChildExitTrigger::SeatDefect { exit_facts },
         LossCause::SlotDefect => ChildExitTrigger::SeatDefect { exit_facts },
         LossCause::KilledByParent | LossCause::SpawnerStopped => {
             ChildExitTrigger::WorkerShutdown { exit_facts }
@@ -341,7 +343,7 @@ impl LossTrigger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::worker::executor::protocol::ProcessId;
+    use crate::worker::executor::protocol::{ProcessId, ReceivedProtocol};
     use crate::worker::executor::supervisor::{ChildExit, PartialFrame, ReapedExit};
 
     fn lost(cause: LossCause, exit: ChildExit) -> ChildLost {
@@ -355,9 +357,10 @@ mod tests {
 
     /// A child that died by a signal is an unexplained death with the
     /// signal; one that exited with the seat occupant lease code is a lease
-    /// end; a protocol violation is a seat defect of its own exit kind; a
-    /// defect is a seat defect; a kill that the slot did not send is the stop
-    /// of the worker.
+    /// end; a protocol violation is an unexplained death of its own exit kind,
+    /// which blames a lone run of a fresh child; a frame of another protocol
+    /// version and a slot defect are seat defects; a kill that the slot did not
+    /// send is the stop of the worker.
     #[test]
     fn each_loss_cause_gives_the_trigger_of_its_row() {
         let signal = ChildExit::Reaped(ReapedExit::KilledBySignal(9));
@@ -378,13 +381,20 @@ mod tests {
         ));
         assert_eq!(
             trigger_of_loss(&lost(LossCause::ProtocolViolation, signal)),
-            ChildExitTrigger::SeatDefect {
+            ChildExitTrigger::UnexpectedDeath {
                 exit_facts: ExitFacts {
                     kind: ChildProcessExitKind::ProtocolViolation,
                     value: None,
                 },
             }
         );
+        assert!(matches!(
+            trigger_of_loss(&lost(
+                LossCause::ProtocolMismatch(ReceivedProtocol::NotNamed),
+                signal
+            )),
+            ChildExitTrigger::SeatDefect { .. }
+        ));
         assert!(matches!(
             trigger_of_loss(&lost(LossCause::SlotDefect, signal)),
             ChildExitTrigger::SeatDefect { .. }
@@ -396,11 +406,11 @@ mod tests {
     }
 
     /// A child that ended itself with a code of the protocol is read by that
-    /// code: a defect of Perennial (80, 84, 72) is a seat defect, the memory
-    /// limit (81) is its own trigger, and a lost seat (85), an exit code
-    /// outside the protocol and an exit that was not seen are unexplained
-    /// deaths. Before, every one of them was an unexplained death, and an
-    /// occupant alone in a fresh child was blamed for it.
+    /// code: a defect of Perennial before any body began (86) is a seat
+    /// defect, the memory limit (81) is its own trigger, and a defect after a
+    /// body began (80, 84, 72), a lost seat (85), an exit code outside the
+    /// protocol and an exit that was not seen are unexplained deaths, which
+    /// blame a lone run of a fresh child: its body can have caused them.
     #[test]
     fn a_child_that_ended_itself_is_read_by_its_exit_code() {
         let exited = |code| {
@@ -409,12 +419,15 @@ mod tests {
                 ChildExit::Reaped(ReapedExit::ExitedWith(code)),
             ))
         };
-        for defect in [80, 84, 72] {
-            assert!(
-                matches!(exited(defect), ChildExitTrigger::SeatDefect { .. }),
-                "exit code {defect}"
-            );
-        }
+        assert_eq!(
+            exited(86),
+            ChildExitTrigger::SeatDefect {
+                exit_facts: ExitFacts {
+                    kind: ChildProcessExitKind::ExitCode,
+                    value: Some(86),
+                },
+            }
+        );
         assert_eq!(
             exited(81),
             ChildExitTrigger::MemoryLimitPassed {
@@ -424,7 +437,7 @@ mod tests {
                 },
             }
         );
-        for unexplained in [85, 1, 71] {
+        for unexplained in [80, 84, 72, 85, 1, 71] {
             assert!(
                 matches!(
                     exited(unexplained),

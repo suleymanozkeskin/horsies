@@ -69,6 +69,14 @@ marked **Breaking** below.
   the new case. The sets of codes that each call can give, in
   `perennial.sets` (TypeScript: `perennial-engine/sets`, Rust: `perennial::sets`),
   have it too.
+- **Breaking: the code `CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED`**, a new member of
+  `TransientCode` in the Python and TypeScript clients. A client has at most 65,536 calls
+  in flight: for each event loop in Python, for the process in TypeScript. A call past the
+  limit now answers with its own refusal, for example `NotSent(TransientError)`: nothing was
+  sent, and a later call can work. Before, Python raised `TooManyPendingCalls`, which no
+  public module had, and TypeScript threw a `PerennialDefect`. A match over every member of
+  `TransientCode` needs the new case. A call in a caller transaction, `close` and `serve` are
+  never refused by this limit. The Rust client has no such limit.
 - **Breaking: the error code `ATTEMPT_LOST_NOT_HELD_BY_WORKER`**, a new member of
   `BuiltInCode` in the Python, TypeScript and Rust clients. The database shows
   the attempt begun, and its worker lives and does not hold it. The body has
@@ -119,6 +127,13 @@ marked **Breaking** below.
   package, and the crate `perennial-core` for the web UI build.
 
 ### Changed
+- **Breaking: `app.close()` returns a `CloseOutcome`**, in the Python, TypeScript and Rust
+  clients: `NeverConnected`, `AlreadyClosed`, `Closed`, or `ClosedWithWritesUnfinished` with
+  the count of the calls that write and did not end within 5 seconds. Nobody knows whether
+  these committed. Before, `close` returned nothing in each case. The app logs the last case
+  as a warning, also at the end of `async with`, `with` and `await using`. A close that comes
+  while another one runs waits for it and gives the same answer; before, it returned at once.
+  The union has its name in `perennial.sets` and `perennial-engine/sets`.
 - **Python: a typed read of a value takes less time.** A record of a dataclass or a
   `TypedDict` makes no Rust allocation of its own, and a `datetime`, a `UUID` and a
   `Decimal` are made with fewer calls into Python. A decode of 100 KB took 18 to
@@ -222,6 +237,12 @@ marked **Breaking** below.
   tasks with no work, the reading took about 2 microseconds of processor time in place of
   about 14 (release build, AMD EPYC Milan under load). The number is the same; a read that
   ends inside the number is refused, as an unreadable file is.
+- **The worker process and its child processes read the metadata of a frame in about a
+  third of the time.** They read its text one time and copy none of its names and texts. The
+  frame of a task run, with 645 bytes of metadata, takes 2.9 microseconds in place of 9.6,
+  and 13 allocations in place of 83. The frame of a small result takes 0.7 microseconds in
+  place of 2.8 (medians of 15 rounds, release build, AMD EPYC Milan). The frames do not
+  change.
 - **A small result of a shared async task ends on the thread that ran its body.** Before, a
   child process handed the thread of its runtime over for each result, and a Rust child also
   for the encode of each output. A hand-over takes about 0.04 ms of processor time. A Rust
@@ -235,6 +256,14 @@ marked **Breaking** below.
   allocates no memory for a usual value. It reads 1.4 to 1.9 GiB in a second, in place
   of 0.4 to 0.6 (values of 1 KB to 8 MiB, release build, AMD EPYC Milan). The rules,
   the refusals and the places that they name do not change.
+- **Python: an async child process with many seats runs about twice as many tasks.** The
+  end of a body finds the asyncio tasks that the body left with no look at the tasks of
+  the other bodies. Before, it read each live task of the child, so the cost of a task grew
+  with the seats. With 1,000 seats and bodies that wait 100 ms, one child process runs 5,300
+  to 7,100 tasks in a second in place of 3,050, and takes 130 to 158 microseconds of
+  processor time for a task in place of 315 to 323 (release build, Python 3.13, AMD EPYC
+  Milan under load). From Python 3.14 on, asyncio is still asked for its tasks at the end of
+  each body, and the child reads only the ones that it does not know.
 - **Breaking: a task attempt or an inline step that the database shows as
   begun, while its worker lives and does not hold it, ends with
   `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.** 0.9.0 ended it with
@@ -507,6 +536,11 @@ marked **Breaking** below.
   compile.
 
 ### Fixed
+- **A wake-up that passes its time limit in a step always gets the cause of that
+  moment.** The step and the wake-up have a timer each for the same limit. When the step
+  had written its end before the other timer woke, the wake-up ended with
+  `TIME_LIMIT_IN_DATABASE_CALL` in place of `TIME_LIMIT_ON_SHARED_SEAT`. Nobody was
+  blamed for it, but the run missed its one turn in an isolated child.
 - **A begin of several attempts, and a stop that cancels steps and asks running ones, take
   their locks in one order with the other writers.** So they no longer end in a deadlock
   that the server breaks (an error in the log and a retry).
@@ -560,9 +594,14 @@ marked **Breaking** below.
     (`ended_how` 32), a new member of `WakeUpEndCode`. `PROCESS_LOSS_CODES` does not hold
     the code, and `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` refuses a policy that names it
     without them;
-  - a child that ends at a defect of Perennial (exit 80, 84 or 72, or a frame that breaks
-    the protocol) ends each run in it with `ATTEMPT_LOST_SEAT_DEFECT`, and blames none.
-    That code is in `PROCESS_LOSS_CODES`, so a policy with that set now retries these runs;
+  - a child that ends at a defect of Perennial before any body of a run began in it ends
+    with the new child exit code 86 (`DEFECT_BEFORE_ANY_BODY`), and each run in it ends
+    with `ATTEMPT_LOST_SEAT_DEFECT`, blamed to none. That code is in `PROCESS_LOSS_CODES`,
+    so a policy with that set now retries these runs. After a body began, a defect exit
+    (80, 84 or 72) and a frame that breaks the protocol stay a death of the child that
+    blames a run alone in a fresh child, because the body can have caused them, so the
+    crash limit finds a body that causes it each time; a frame of another protocol
+    version is a seat defect;
   - TypeScript: a thread seat that cannot start, or ends before it is ready, ends its run
     with `ATTEMPT_LOST_SEAT_START_FAILED`, and the child goes on. A fault of the messages of
     a seat that holds a run ends the child with exit 80.

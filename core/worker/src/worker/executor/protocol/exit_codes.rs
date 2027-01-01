@@ -5,6 +5,8 @@
 //! [`crate::worker::liveness::LIVENESS_LOCK_LOST_EXIT_CODE`]); no child uses
 //! them. Code 82 is kept for the worker process too.
 
+use perennial_core_model::core::body_in_process::{body_in_process, BodyInProcess};
+
 /// The parent is gone: the socket reached EOF, or the parent-death check
 /// found another parent. A parent that lives can see this code too: a body that
 /// closes every descriptor of its process closes the socket of the child. The
@@ -50,6 +52,12 @@ pub const ENGINE_PANICKED_EXIT_CODE: i32 = 84;
 /// Its own code, not [`CORE_STOPPED_EXIT_CODE`] and not
 /// [`RUN_LEASE_ENDED_EXIT_CODE`]: the causes never share one code.
 pub const SEAT_LOST_EXIT_CODE: i32 = 85;
+/// A defect of Perennial that ends the child with 80, 84 or 72 came before any
+/// body of a run began in the child ([`DefectExit`]): no code of a run can have
+/// caused it, so the worker blames no run. Its own code: after a body began, the
+/// child ends with the code of the defect, and the worker blames a lone run of a
+/// fresh child.
+pub const DEFECT_BEFORE_ANY_BODY_EXIT_CODE: i32 = 86;
 /// A start hook of the child failed or hung.
 pub const CHILD_HOOK_FAILED_EXIT_CODE: i32 = 173;
 
@@ -68,12 +76,13 @@ pub enum ChildExitCode {
     RunLeaseEnded,
     EnginePanicked,
     SeatLost,
+    DefectBeforeAnyBody,
     ChildHookFailed,
 }
 
 impl ChildExitCode {
     /// Every code of the protocol, for checks over the whole set.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::ParentGone,
         Self::BadParentFrame,
         Self::BadArguments,
@@ -86,6 +95,7 @@ impl ChildExitCode {
         Self::RunLeaseEnded,
         Self::EnginePanicked,
         Self::SeatLost,
+        Self::DefectBeforeAnyBody,
         Self::ChildHookFailed,
     ];
 
@@ -103,6 +113,7 @@ impl ChildExitCode {
             Self::RunLeaseEnded => RUN_LEASE_ENDED_EXIT_CODE,
             Self::EnginePanicked => ENGINE_PANICKED_EXIT_CODE,
             Self::SeatLost => SEAT_LOST_EXIT_CODE,
+            Self::DefectBeforeAnyBody => DEFECT_BEFORE_ANY_BODY_EXIT_CODE,
             Self::ChildHookFailed => CHILD_HOOK_FAILED_EXIT_CODE,
         }
     }
@@ -110,5 +121,34 @@ impl ChildExitCode {
     /// The meaning of `code`, or `None` for a code outside the protocol.
     pub fn from_code(code: i32) -> Option<Self> {
         Self::ALL.into_iter().find(|known| known.code() == code)
+    }
+}
+
+/// A defect of Perennial that ends a child: its core stopped, the engine of a
+/// wake-up panicked, or the parent sent a frame that breaks the protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefectExit {
+    CoreStopped,
+    EnginePanicked,
+    BadParentFrame,
+}
+
+impl DefectExit {
+    /// The exit code of a child that ends at this defect when `body` says
+    /// whether a body of a run began in it: the code of the defect after a body
+    /// began, and [`ChildExitCode::DefectBeforeAnyBody`] before. Pure.
+    pub fn exit_code_given(self, body: BodyInProcess) -> ChildExitCode {
+        match (body, self) {
+            (BodyInProcess::NoneBegan, _) => ChildExitCode::DefectBeforeAnyBody,
+            (BodyInProcess::OneBegan, Self::CoreStopped) => ChildExitCode::CoreStopped,
+            (BodyInProcess::OneBegan, Self::EnginePanicked) => ChildExitCode::EnginePanicked,
+            (BodyInProcess::OneBegan, Self::BadParentFrame) => ChildExitCode::BadParentFrame,
+        }
+    }
+
+    /// The exit code of this process when it ends at this defect now
+    /// ([`Self::exit_code_given`] with [`body_in_process`]).
+    pub fn exit_code_here(self) -> i32 {
+        self.exit_code_given(body_in_process()).code()
     }
 }

@@ -48,7 +48,10 @@ use crate::test_support::round_trip_ceilings::send_item;
 use perennial_core_model::catalog::AttemptEndedBy;
 
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::test_support::queue_plans::{fill_wake_up_queue, plan_in_a_core_session, reads_index};
+use crate::test_support::queue_plans::{
+    fill_attempt_queue, fill_wake_up_queue, plan_in_a_core_session, reads_index,
+    whole_relation_reads,
+};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
 use perennial_core_model::core::config::bounded::ClaimLimit;
@@ -554,19 +557,73 @@ fn a_plan_with_no_permit_in_use_is_the_even_share_of_the_limit() {
     assert_eq!(planned_stripes(cap, &InUse::new()), even);
 }
 
-/// The lock of the entries for a new pool finds the claimed wake-ups by their index, not in the
-/// whole wake-up queue.
+/// The lock of the entries for a new pool reads the claimed entries of `table` by `index`, which
+/// holds only those, and then each one by its id. It reads no other part of the queue.
+async fn assert_lock_reads_only(client: &Client, table: QueueTable, index: &str) {
+    let plan = plan_in_a_core_session(client, &lock_running_sql(table)).await;
+    assert!(reads_index(&plan, index), "{plan:#?}");
+    let queue = table.names().table;
+    let other_reads: Vec<&str> = whole_relation_reads(&plan)
+        .into_iter()
+        .filter(|line| line.contains(queue) && !line.contains(index))
+        .collect();
+    assert_eq!(other_reads, Vec::<&str>::new(), "{plan:#?}");
+}
+
 #[tokio::test]
 async fn the_lock_for_a_new_pool_reads_the_claimed_wake_ups_by_their_index() {
     let fx = TaskSendFixture::new().await;
     let client = connect(&fx).await;
     fill_wake_up_queue(&client).await;
+    let index = "perennial_wake_up_queue_claimed_by_worker";
+    assert_lock_reads_only(&client, QueueTable::WakeUps, index).await;
+}
 
-    let sql = lock_running_sql(QueueTable::WakeUps);
-    let plan = plan_in_a_core_session(&client, &sql).await;
-    assert!(
-        reads_index(&plan, "perennial_wake_up_queue_claimed_by_worker"),
-        "{plan:#?}"
+#[tokio::test]
+async fn the_lock_for_a_new_pool_reads_the_claimed_attempts_by_their_index() {
+    let fx = TaskSendFixture::new().await;
+    let client = connect(&fx).await;
+    fill_attempt_queue(&client).await;
+    let index = "perennial_attempt_queue_lease";
+    assert_lock_reads_only(&client, QueueTable::Attempts, index).await;
+}
+
+/// A worker gives its claim back while a registration that adds a cap waits for the entry. The
+/// entry holds no permit then, so the new pool does not count it.
+#[tokio::test]
+async fn an_added_cap_does_not_count_a_claim_that_was_given_back_during_its_wait() {
+    let fx = TaskSendFixture::new().await;
+    send(&fx, UNCAPPED, 1).await;
+    let running = claim(&fx, UNCAPPED).await;
+    assert_eq!(running.len(), 1);
+    let observer = connect(&fx).await;
+    let mut holder = connect(&fx).await;
+    let first = holder.transaction().await.expect("a transaction");
+    let held = first
+        .execute(
+            "SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
+            &[&running[0].task_run_id],
+        )
+        .await
+        .expect("the claimed entry");
+    assert_eq!(held, 1);
+
+    let registration = async {
+        until_sessions_wait(&observer, 1).await;
+        register(&fx, UNCAPPED, Bounded::Queue, Some(2)).await
+    };
+    let release = async {
+        until_sessions_wait(&observer, 2).await;
+        first.commit().await.expect("the release");
+    };
+    let ((), _registered, ()) = tokio::join!(give_back(&fx, &running), registration, release);
+
+    send(&fx, UNCAPPED, 2).await;
+    let beside_none = claim(&fx, UNCAPPED).await;
+    assert_eq!(
+        beside_none.len(),
+        2,
+        "no run is claimed, the added cap is 2"
     );
 }
 

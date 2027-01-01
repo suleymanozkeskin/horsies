@@ -10,6 +10,7 @@ task copies the context of the code that creates it, so the mark reaches all tha
   lookup) is work of the run or of the wake-up until the call ended: the seat stays held, and no retry and no later wake-up
   starts beside a call of the body before it. A thread cannot be cancelled, so a call that goes on after the cancel of its run
   makes the run stuck, and the worker ends the child.
+- The bridge knows each task that the factory makes, so the end of a body finds the tasks that it left and asks no other task.
 
 Not seen: a thread or an executor that a body makes itself, `anyio.to_thread`, which has threads of its own, and the steps of
 a task that `asyncio.Task(...)` makes and not the loop.
@@ -93,7 +94,7 @@ def _asyncio_task[T](
 @final
 class HeldStepsTaskFactory:
     """The task factory of the loop of a child: `inner` builds each task, and the steps of a task that a run or a wake-up
-    starts mark it as the holder of the loop."""
+    starts mark it as the holder of the loop. The bridge is told each task."""
 
     __slots__ = ('_inner',)
 
@@ -105,10 +106,12 @@ class HeldStepsTaskFactory:
         self, loop: asyncio.AbstractEventLoop, coro: Coroutine[Any, Any, T], /, **kwargs: Any
     ) -> asyncio.Future[T]:
         occupant = _core.loop_occupant(kwargs.get('context'))
-        if occupant is None or not asyncio.iscoroutine(coro):
-            # asyncio itself refuses what is no coroutine, with the `TypeError` that names it.
-            return self._inner(loop, coro, **kwargs)
-        return self._inner(loop, occupant.steps_of(coro), **kwargs)
+        # asyncio itself refuses what is no coroutine, with the `TypeError` that names it.
+        if occupant is not None and asyncio.iscoroutine(coro):
+            coro = occupant.steps_of(coro)
+        task = self._inner(loop, coro, **kwargs)
+        _core.know_asyncio_task(task)
+        return task
 
 
 def set_executor_and_task_factory(loop: asyncio.AbstractEventLoop) -> None:

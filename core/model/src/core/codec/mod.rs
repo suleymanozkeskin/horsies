@@ -3,6 +3,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use crate::core::task::result::TaskResult;
 
 mod any_format_text;
+mod borrowed_json;
 mod exact_number;
 mod json_text;
 pub mod object_members;
@@ -13,6 +14,7 @@ mod strict_read;
 pub mod type_plan;
 pub mod user_value;
 pub(crate) use any_format_text::optional_json_text_of_any_format;
+pub use borrowed_json::{read_borrowed_json, BorrowedJson, BorrowedNumber, BorrowedObject};
 pub use exact_number::ExactNumber;
 pub use json_text::{JsonText, JsonTextRefused};
 pub use object_members::array_items;

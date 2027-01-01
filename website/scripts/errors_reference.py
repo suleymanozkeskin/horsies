@@ -74,7 +74,7 @@ BUILT_IN = {
     "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT": "An inline step on the seat of a wake-up was stopped because the time limit of the wake-up passed before the timeout of the step.",
     "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE": "The end of an inline step was not written, because its wake-up ended first: a database call failed, the database refused a statement, a stored record could not be read, or the value codec refused the result. A retry helps after the first cause. The others stay until you repair them.",
     "STEP_TRANSACTION_ABORTED": "The body of a database step went on after a refused call or a failed statement of its transaction, so its writes could only roll back.",
-    "ATTEMPT_CRASHED_ITS_CHILD_PROCESS": "The attempt was alone in a fresh child process, and the child died for no cause that Perennial names: a signal, such as a native crash or an out-of-memory kill, or an exit code of the body. The body ran, and it can have had its effects, so a retry can repeat them. The attempt is blamed. With the default `suspected_tasks`, each later attempt of a shared task runs alone in an isolated child until 100 attempts in a row end without a crash, or until `app.tasks.share_again`.",
+    "ATTEMPT_CRASHED_ITS_CHILD_PROCESS": "The attempt was alone in a fresh child process, and the child died for a cause that its body can have caused: a signal, such as a native crash or an out-of-memory kill, an exit code of the body, a frame that breaks the protocol, or a defect of Perennial after a body began in the child (exit 80, 84 or 72; the end keeps the exit). The body ran, and it can have had its effects, so a retry can repeat them. The attempt is blamed. With the default `suspected_tasks`, each later attempt of a shared task runs alone in an isolated child until 100 attempts in a row end without a crash, or until `app.tasks.share_again`.",
     "ATTEMPT_PASSED_CHILD_MEMORY_LIMIT": "The attempt was alone in a fresh child process, and the child went above its memory limit (`recycle_above_memory_bytes`) and ended itself. The body ran. The attempt is blamed, so its next attempt runs alone in an isolated child. The task runs alone as for a crash, with the cause `PASSED_MEMORY_LIMIT_ALONE`. A policy retries it only when it names this code.",
     "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS": "A shared child process died with several runs in it. No run is blamed. The run runs again, alone in an isolated child process, only if its retry policy lists this code. Each shared task with a run in the child is on test: its next attempts, of new runs too, run alone.",
     "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED": "A reused child process died with this one run in it. The run is not blamed.",
@@ -82,7 +82,7 @@ BUILT_IN = {
     "ATTEMPT_LOST_NOT_HELD_BY_WORKER": "The database shows the attempt begun, and its worker lives and does not hold it: a failover lost the record of its end. The body has normally run to its end, so `PROCESS_LOSS_CODES` does not hold this code, and a retry policy retries it only when it names the code itself.",
     "ATTEMPT_LOST_AT_WORKER_SHUTDOWN": "The drain of the worker at its stop ended the attempt.",
     "ATTEMPT_LOST_SEAT_LEASE_EXPIRED": "The seat lease of the attempt expired.",
-    "ATTEMPT_LOST_SEAT_DEFECT": "A defect of Perennial ended the attempt: of the seat in the worker, or of the child process (its core stopped, the engine of a wake-up panicked, the worker sent it a frame that it cannot read, or it sent a frame that breaks the protocol). The attempt is not blamed.",
+    "ATTEMPT_LOST_SEAT_DEFECT": "A defect of Perennial ended the attempt where no code of a run can have caused it: of the seat in the worker, a frame of another protocol version, or a defect of the child process before any body of a run began in it (exit 86, `DEFECT_BEFORE_ANY_BODY`). The attempt is not blamed.",
     "ATTEMPT_LOST_SEAT_START_TIMED_OUT": "TypeScript: the thread seat of the run did not start within 30 seconds. No body ran, and the attempt is not blamed.",
     "ATTEMPT_LOST_SEAT_START_FAILED": "TypeScript: the thread seat of the run cannot start. No body ran, and the attempt is not blamed.",
     "ATTEMPT_LOST_BEFORE_BODY_START": "The client process could not begin the body: its runtime was ending, or the run could not be handed to the body. No body ran, and the attempt is not blamed.",
@@ -228,7 +228,7 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 
 The codes of 0.8 that 0.9.0 does not write are not in `BuiltInCode`. The [migration page](/perennial/migrations/migration-to-0-9-0/#codes-of-a-retry-policy) maps each of them to the code of 0.9.0.
 
-A child process is also lost when it sends the worker a frame that does not read: for example, a result whose bytes are not the bytes that the child checked. The worker kills that child, stores nothing of the result, and gives the exit of the child the kind `PROTOCOL_VIOLATION`. Each attempt in that child ends with `ATTEMPT_LOST_SEAT_DEFECT`, and no attempt is blamed.
+A child process is also lost when it sends the worker a frame that does not read: for example, a result whose bytes are not the bytes that the child checked. The worker kills that child, stores nothing of the result, and gives the exit of the child the kind `PROTOCOL_VIOLATION`. The worker reads it as any other death of the child, because a body can have caused it (it shares the socket of the child): a run alone in a fresh child ends `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` and is blamed; the runs of a shared child end `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`.
 
 {process_loss_text([code.value for code in PROCESS_LOSS_CODES], [code.value for code in r.BuiltInCode], '/perennial/tasks/retry-policy/')}
 
@@ -321,6 +321,8 @@ A `signal_or_start` with a `dedup_key` has `retry` `SAME_CALL_AGAIN`: after an a
 ### The Coded Reasons
 
 `TransientError`, `DeployError` and `InvalidCall` carry a `code` from a closed set. Each call lists the exact subset that it can give; the `detail` of a reason names the cause in words.
+
+`CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED` is a `TransientError` that does not come from the database. One event loop has at most 65,536 async calls of Perennial in flight. The call that passes the limit is refused at once: nothing was sent, and the same call works when calls in flight have ended. Bound the calls that you start together, for example with an `asyncio.Semaphore`, or send many tasks with one `send_batch`. A call in a caller transaction, `close` and `serve` are never refused by this limit. The Rust client has no such limit, because a call is a future of your own program: your program bounds how many it starts.
 
 - `TransientError` ({len(r.TransientCode)} codes, retry `LATER`): {code_list(r.TransientCode)}.
 - `DeployError` ({len(r.DeployCode)} codes, retry `AFTER_DEPLOYMENT_CHANGE`): {code_list(r.DeployCode)}.

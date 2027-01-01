@@ -134,22 +134,23 @@ After the exit code 3, change the deployment: a restart alone ends in the same w
 
 ### Exit Codes of a Child Process
 
-A child process of a worker exits with a code that the worker reads to name how the child ended. The values come from the protocol of the core.
+A child process of a worker exits with a code that the worker reads to name how the child ended. The values come from the protocol of the core. After 72, 80 and 84 the worker blames a run alone in a fresh child, because its body can have caused the defect; after 86 it blames none.
 
 | Code | Meaning |
 |------|---------|
 | 71 | The parent worker is gone, or a body closed the socket of its child process to the worker. |
-| 72 | The parent sent a malformed frame, or a frame over the bounds. |
+| 72 | The parent sent a malformed frame, or a frame over the bounds, after a body began in the child. |
 | 73 | The child arguments cannot be used. |
 | 74 | After a stop frame, executor threads were still running when the child left. No child of this version gives it. |
 | 75 | The child start failed, after a report that names the cause. |
 | 76 | A child that the preload process forked did not get the worker as its parent. The worker starts another child. |
 | 78 | The worker speaks another protocol version. The worker and its children come from different builds. |
-| 80 | The core of the child stopped. |
+| 80 | The core of the child stopped, after a body began in it. |
 | 81 | A shared thread child exceeded its memory limit and exited itself. |
 | 83 | The run lease of the child ended while it held a run. |
-| 84 | The workflow engine panicked outside the body. |
+| 84 | The workflow engine panicked outside the body, after a body began in the child. |
 | 85 | A seat of a thread child was lost while holding runs. |
+| 86 | A defect of Perennial (the cause of 72, 80 or 84) came before any body of a run began in the child. No code of a run can have caused it, so the worker blames no run. |
 | 173 | A child start hook failed or ran past its bound. |
 
 ## `perennial check`

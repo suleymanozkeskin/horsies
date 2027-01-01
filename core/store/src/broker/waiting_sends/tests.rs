@@ -22,14 +22,19 @@ use crate::broker::repeat::{repeat_task_send, RepeatOutcome, RepeatWrite};
 use crate::broker::round_trip_ceilings::{
     SEND_OF_A_GROUP, SEND_OF_A_GROUP_STATEMENTS, SEND_OF_ONE_ITEM_STATEMENTS,
 };
-use crate::broker::send_in_one_statement::NotWritten;
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::broker::send_in_one_statement::send_in_one_statement;
+use crate::history::enqueue::{
+    prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendItem,
+};
 use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::test_support::route_doorbells::RouteDoorbells;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use perennial_core_db::db::{ConnectionEnvironment, TypedStatement, UnknownOutcomeCause};
+use perennial_core_db::db::{
+    ConnectionEnvironment, NotSentCause, TypedStatement, UnknownOutcomeCause,
+};
 use perennial_core_model::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS;
 use perennial_core_model::core::defaults::LOCK_NS_CALL;
+use perennial_core_model::core::task::DeadlineScope;
 use perennial_core_model::core::PostgresConfig;
 use perennial_core_model::manifest::WholeMicroseconds;
 
@@ -111,14 +116,72 @@ fn plain_of(fx: &TaskSendFixture, bytes: usize) -> Arc<PreparedTaskSend> {
 
 type Answer = Result<OneStatementSend, SendOfOneItemError>;
 
+/// What a call hears when the server wrote no run of its send.
+const NOT_WRITTEN: OneStatementSend = OneStatementSend::NotWritten(NotWritten::AtTheServer);
+
 /// The send of `item` by a call of its own.
 async fn call(pools: &Arc<OpenPools>, item: &Arc<PreparedTaskSend>) -> Answer {
+    call_with(pools, item, None).await
+}
+
+/// The send of `item`, which was made with the remembered options `made_with`.
+async fn call_with(
+    pools: &Arc<OpenPools>,
+    item: &Arc<PreparedTaskSend>,
+    made_with: Option<&TaskSendDefaults>,
+) -> Answer {
     let send = SendOfOneItem {
         item,
-        made_with: None,
+        made_with,
         lineage: None,
     };
     send_one_item(pools, LOG, send).await
+}
+
+/// A send that a rule of the server refuses.
+struct RefusedSend {
+    rule: &'static str,
+    item: Arc<PreparedTaskSend>,
+    made_with: Option<TaskSendDefaults>,
+}
+
+/// One send for each rule that holds for a send alone. The client sees none of them before it
+/// asks the server.
+fn refused_sends(fx: &TaskSendFixture) -> [RefusedSend; 5] {
+    let refused = |rule, item| RefusedSend {
+        rule,
+        item,
+        made_with: None,
+    };
+    let mut late = TaskSendItem::new("plain_task", fx.period_14d_class, b"1".to_vec());
+    late.deadline = Some(TaskSendDeadline::At {
+        instant: chrono::Utc::now() - chrono::Duration::hours(1),
+        scope: DeadlineScope::BeforeFirstAttempt,
+    });
+    let of_an_old_deploy = TaskSendDefaults {
+        options_id: i32::MAX,
+        max_attempts: 1,
+        task_queue_priority: 50,
+        named_queues: std::collections::HashMap::new(),
+        retention_class_id: Some(fx.period_14d_class),
+    };
+    [
+        refused(
+            "the task is not registered",
+            send_of(fx, "no_such_task", b"1"),
+        ),
+        refused(
+            "the task has a run limit",
+            send_of(fx, "capped_limited_task", b"1"),
+        ),
+        refused("the deadline has passed", prepared(&late)),
+        refused("the value is over the limit", plain_of(fx, 1_048_600)),
+        RefusedSend {
+            rule: "the registry has other options",
+            item: plain(fx),
+            made_with: Some(of_an_old_deploy),
+        },
+    ]
 }
 
 /// `item` as a member of a group.
@@ -152,10 +215,22 @@ async fn sent_after_a_wait(
     connections: u32,
     items: &[Arc<PreparedTaskSend>],
 ) -> Vec<Answer> {
+    let calls = items.iter().map(|item| call(pools, item)).collect();
+    answered_after_a_wait(pools, connections, calls).await
+}
+
+/// Runs `calls` at once while the test holds every connection of `pools`, and gives the
+/// connections back when the send of each call waits.
+async fn answered_after_a_wait<C: Future<Output = Answer>>(
+    pools: &OpenPools,
+    connections: u32,
+    calls: Vec<C>,
+) -> Vec<Answer> {
     let held = hold(pools, connections).await;
-    let mut calls = Box::pin(join_all(items.iter().map(|item| call(pools, item))));
+    let sends = calls.len();
+    let mut calls = Box::pin(join_all(calls));
     starts(calls.as_mut()).await;
-    assert_eq!(waiting(pools), items.len(), "every send waits in the line");
+    assert_eq!(waiting(pools), sends, "every send waits in the line");
     drop(held);
     calls.await
 }
@@ -262,28 +337,201 @@ async fn a_send_that_finds_a_connection_goes_alone() {
     assert_eq!(statements.of(SEND_TOGETHER), 0);
 }
 
-/// One send of a group names a task that nobody registered. The group writes nothing, and
-/// each send goes alone: the others are written, and that one gets the answer that it gets
-/// alone.
+/// A rule refuses one send of a group of 32, for each such rule in turn. The statement of the
+/// group writes the 31 others. The call of the refused one hears that nothing is written, and no
+/// send needs a second statement.
 #[tokio::test]
-async fn a_send_that_the_server_does_not_write_stops_no_other_send_of_its_group() {
+async fn a_group_leaves_out_a_send_that_a_rule_refuses_and_writes_the_others() {
     let fx = TaskSendFixture::new().await;
     let pools = warm_pools(&fx, 1).await;
-    let mut items: Vec<_> = (0..4).map(|_| plain(&fx)).collect();
-    items.insert(2, send_of(&fx, "no_such_task", b"1"));
+    for RefusedSend {
+        rule,
+        item: refused,
+        made_with,
+    } in refused_sends(&fx)
+    {
+        let good: Vec<_> = (0..31).map(|_| plain(&fx)).collect();
+        let mut calls: Vec<_> = good
+            .iter()
+            .map(|item| call_with(&pools, item, None))
+            .collect();
+        calls.insert(2, call_with(&pools, &refused, made_with.as_ref()));
+        let statements = Statements::from_now(&pools);
+
+        let mut answers = answered_after_a_wait(&pools, 1, calls).await;
+
+        let of_the_refused = answers.remove(2).expect("the statement answers");
+        assert_eq!(of_the_refused, NOT_WRITTEN, "{rule}");
+        let runs: Vec<Uuid> = answers.iter().map(written).collect();
+        assert_eq!(runs, ids_of(&good), "{rule}: each call hears of its run");
+        assert_eq!(stored(&fx, &runs).await, (31, 31), "{rule}");
+        assert_eq!(stored(&fx, &[refused.task_run_id]).await, (0, 0), "{rule}");
+        assert_eq!(statements.of(SEND_TOGETHER), 1, "{rule}");
+        assert_eq!(statements.of(SEND_ALONE), 0, "{rule}");
+    }
+}
+
+/// A batch is one call. When a rule refuses one of its 32 items, for each such rule in turn, its
+/// statement writes no item.
+#[tokio::test]
+async fn a_batch_with_one_item_that_a_rule_refuses_writes_nothing() {
+    let fx = TaskSendFixture::new().await;
+    let pools = warm_pools(&fx, 1).await;
+    for RefusedSend {
+        rule,
+        item: refused,
+        made_with,
+    } in refused_sends(&fx)
+    {
+        let mut items: Vec<_> = (0..31).map(|_| (*plain(&fx)).clone()).collect();
+        items.insert(2, (*refused).clone());
+        let request = OneStatementRequest {
+            items: &items,
+            made_with: made_with.as_ref(),
+            lineage: None,
+            mode: SendMode::Fresh,
+            form: StatementForm::ByCount,
+        };
+
+        let drain = NoticeDrain::LeaveInOutbox;
+        let answer = send_in_one_statement(pools.main(), LOG, drain, request).await;
+
+        assert_eq!(
+            answer.expect("the statement answers"),
+            NOT_WRITTEN,
+            "{rule}"
+        );
+        let ids: Vec<Uuid> = items.iter().map(|item| item.task_run_id).collect();
+        assert_eq!(stored(&fx, &ids).await, (0, 0), "{rule}");
+    }
+}
+
+/// A send that the group leaves out takes its id range with it. The class of that send has no
+/// open range, and the good send beside it is written.
+#[tokio::test]
+async fn a_send_that_a_group_leaves_out_asks_for_no_id_range() {
+    let fx = TaskSendFixture::new().await;
+    let pools = warm_pools(&fx, 1).await;
+    let of_another_class = |task| {
+        let item = TaskSendItem::new(task, fx.period_30d_class, b"1".to_vec());
+        prepared(&item)
+    };
+    let drain = NoticeDrain::LeaveInOutbox;
+    let known = of_another_class("plain_task");
+    let _knows_the_class = send_task(pools.main(), LOG, drain, &known, SendMode::Fresh)
+        .await
+        .expect("the transaction sends");
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let closed = client
+        .execute(
+            "UPDATE perennial.perennial_partition_ranges \
+             SET state = 2, closed_at = perennial.perennial_now() WHERE retention_class_id = $1",
+            &[&fx.period_30d_class],
+        )
+        .await
+        .expect("close the ranges of the class");
+    assert!(closed > 0, "the class has ranges");
+    let items = [plain(&fx), of_another_class("no_such_task")];
     let statements = Statements::from_now(&pools);
 
     let mut answers = sent_after_a_wait(&pools, 1, &items).await;
 
-    let unknown = answers.remove(2);
-    let nothing = OneStatementSend::NotWritten(NotWritten::AtTheServer);
-    assert_eq!(unknown.expect("the statement answers"), nothing);
+    let of_the_refused = answers.remove(1).expect("the statement answers");
+    assert_eq!(of_the_refused, NOT_WRITTEN);
+    assert_eq!(written(&answers[0]), items[0].task_run_id);
+    assert_eq!(statements.of(SEND_TOGETHER), 1);
+    assert_eq!(
+        statements.of(SEND_ALONE),
+        0,
+        "the group wrote the good send"
+    );
+}
+
+/// A session that holds the call lock of `id`, as a first copy of its send that still runs.
+async fn holder_of_the_call_lock(fx: &TaskSendFixture, id: Uuid) -> tokio_postgres::Client {
+    let session = crate::test_support::connect(fx.pool.url()).await;
+    session
+        .execute(
+            "SELECT pg_advisory_lock($1::integer, hashtext($2::uuid::text))",
+            &[&LOCK_NS_CALL, &id],
+        )
+        .await
+        .expect("take the call lock");
+    session
+}
+
+/// The call lock of one send of a group is not free: a rule of the whole group. The group writes
+/// nothing, and each send goes alone: the others are written, and that one gets the answer that
+/// it gets alone.
+#[tokio::test]
+async fn each_send_of_a_group_that_writes_nothing_goes_alone() {
+    let fx = TaskSendFixture::new().await;
+    let pools = warm_pools(&fx, 1).await;
+    let mut items: Vec<_> = (0..5).map(|_| plain(&fx)).collect();
+    let _first_copy = holder_of_the_call_lock(&fx, items[2].task_run_id).await;
+    let statements = Statements::from_now(&pools);
+
+    let mut answers = sent_after_a_wait(&pools, 1, &items).await;
+
+    let running = answers.remove(2).expect("the statement answers");
+    assert_eq!(running, NOT_WRITTEN);
     items.remove(2);
     let runs: Vec<Uuid> = answers.iter().map(written).collect();
     assert_eq!(runs, ids_of(&items));
     assert_eq!(stored(&fx, &runs).await, (4, 4));
     assert_eq!(statements.of(SEND_TOGETHER), 1);
     assert_eq!(statements.of(SEND_ALONE), 5);
+}
+
+/// Two sends wait for a connection for half of the longest wait, and then their group writes
+/// nothing. Another user has the connection after it, so each send waits again, alone. It waits
+/// only for the rest: both waits together are as long as the one wait of a send that goes alone.
+#[tokio::test]
+async fn a_send_that_goes_alone_after_its_group_waits_only_for_the_rest_of_its_time() {
+    let fx = TaskSendFixture::new().await;
+    let longest_wait = Duration::from_secs(4);
+    let mut config = config_of(fx.pool.url(), 1);
+    config.pool_timeout = WholeMicroseconds::from_secs(4);
+    let pools = pools_on(&config);
+    warm(&fx, &pools).await;
+    let items = [plain(&fx), plain(&fx)];
+    let _first_copy = holder_of_the_call_lock(&fx, items[0].task_run_id).await;
+    let statements = Statements::from_now(&pools);
+    let held = hold(&pools, 1).await;
+    let mut runner = runner_of_the_test(&pools);
+    let mut calls = Box::pin(join_all(items.iter().map(|item| call(&pools, item))));
+    let started = Instant::now();
+    starts(calls.as_mut()).await;
+    starts(runner.as_mut()).await;
+    let mut next_user = Box::pin(pools.main().checkout(CheckoutClass::Batch));
+    starts(next_user.as_mut()).await;
+
+    tokio::time::sleep(longest_wait / 2).await;
+    drop(held);
+    let (answers, (), _connection) = tokio::join!(calls, runner, next_user);
+    let waited_in_all = started.elapsed();
+
+    assert_eq!(statements.of(SEND_TOGETHER), 1, "the group had its turn");
+    let with_a_second_whole_wait = longest_wait / 2 + longest_wait;
+    assert!(
+        waited_in_all < with_a_second_whole_wait,
+        "{waited_in_all:?}"
+    );
+    for answer in &answers {
+        let Err(SendOfOneItemError::Send(SendTaskError::Broker(BrokerError::Statement(
+            StatementFailure::NotSent {
+                cause: NotSentCause::Checkout(CheckoutFailure::TimedOut { waited, .. }),
+                ..
+            },
+        )))) = answer
+        else {
+            panic!("no connection came for the send alone: {answer:?}");
+        };
+        assert!(
+            *waited >= longest_wait,
+            "the whole wait is told: {waited:?}"
+        );
+    }
 }
 
 /// The value limit of the fixture is 1 MiB. Three values of 400,000 bytes are together above
@@ -302,26 +550,6 @@ async fn the_value_limit_holds_for_each_send_of_a_group_and_not_for_their_sum() 
     assert_eq!(runs, ids_of(&items));
     assert_eq!(statements.of(SEND_TOGETHER), 1);
     assert_eq!(statements.of(SEND_ALONE), 0);
-}
-
-/// A value above the limit beside two small ones: the small ones are written, and the large
-/// one is refused as it is alone.
-#[tokio::test]
-async fn a_value_above_the_limit_stops_only_its_own_send() {
-    let fx = TaskSendFixture::new().await;
-    let pools = warm_pools(&fx, 1).await;
-    let items = [plain(&fx), plain_of(&fx, 1_048_600), plain(&fx)];
-
-    let answers = sent_after_a_wait(&pools, 1, &items).await;
-
-    assert_eq!(written(&answers[0]), items[0].task_run_id);
-    assert_eq!(written(&answers[2]), items[2].task_run_id);
-    let nothing = OneStatementSend::NotWritten(NotWritten::AtTheServer);
-    assert!(
-        matches!(&answers[1], Ok(answer) if *answer == nothing),
-        "{:?}",
-        answers[1]
-    );
 }
 
 /// Eight values of 1,000,000 bytes: four of them stay within the bytes of a group, and the
@@ -371,7 +599,10 @@ async fn a_call_stops_at_its_own_deadline_and_its_group_goes_on() {
     let held = HeldPriority::take(&fx).await;
     let connection = hold(&pools, 1).await;
     let own = Duration::from_secs(3);
-    let wait = |item, deadline| wait_in_the_line(&pools, LOG, member_of(&pools, item), deadline);
+    let wait = |item, deadline| {
+        let time = TimeOfACall::from_now(pools.main(), deadline);
+        wait_in_the_line(&pools, LOG, member_of(&pools, item), time)
+    };
     let mut first = Box::pin(wait(&items[0], WorkDeadline::caller_work(own)));
     let mut second = Box::pin(wait(&items[1], pools.main().caller_work_deadline()));
     starts(first.as_mut()).await;
@@ -522,8 +753,10 @@ async fn a_send_that_waited_alone_and_is_not_written_gives_its_connection_back()
 
     let mut answers = sent_after_a_wait(&pools, 1, &items).await;
 
-    let nothing = OneStatementSend::NotWritten(NotWritten::AtTheServer);
-    assert_eq!(answers.remove(0).expect("the statement answers"), nothing);
+    assert_eq!(
+        answers.remove(0).expect("the statement answers"),
+        NOT_WRITTEN
+    );
     assert_eq!(statements.of(SEND_ALONE), 1);
     assert!(pools.main().has_room(CheckoutClass::Batch));
 }

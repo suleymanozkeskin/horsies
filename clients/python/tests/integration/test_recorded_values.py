@@ -40,6 +40,11 @@ def make_quote() -> Quote:
     return Quote(amount=3, parts=(1, 2))
 
 
+def make_quote_of_a_later_deployment() -> int:
+    """`make_quote` as a later deployment has it: it records in the same place, and it returns another type."""
+    return 3
+
+
 # SAFETY: the test records values of several types; the answers are only compared.
 COMPUTES: dict[str, Callable[[], object]] = {
     'typed': make_quote,
@@ -182,7 +187,7 @@ async def test_a_recorded_value_that_does_not_fit_the_return_type_of_its_functio
         assert isinstance(started, perennial.Started), started
         await run_idle(runtime)
         with pytest.MonkeyPatch.context() as deployed:
-            deployed.setitem(make_quote.__annotations__, 'return', int)
+            deployed.setitem(COMPUTES, 'typed', make_quote_of_a_later_deployment)
             moved = await runtime.clock.advance(timedelta(minutes=2))
             assert isinstance(moved, perennial.Ok), moved
             await run_idle(runtime)

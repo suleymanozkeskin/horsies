@@ -525,9 +525,9 @@ CREATE UNIQUE INDEX perennial_claim_routes_wake_up_identity ON perennial_claim_r
 
 -- The priorities present on a claim route. Every writer of an attempt entry makes its (route, priority) pair exist
 -- before its entry insert: from its process cache of pairs, or with an insert ON CONFLICT DO NOTHING in (route_id,
--- priority) order. Registration inserts the wake-up priority of each wake-up route. Rows are never updated or
--- deleted. At most 100 rows per route (the priority CHECK). The claim reads these rows instead of a probe of the
--- claim index that has no due_at bound.
+-- priority) order. Registration inserts the wake-up priority of each wake-up route, and the priority of the queue for
+-- the route of each task. Rows are never updated or deleted. At most 100 rows per route (the priority CHECK). The claim
+-- reads these rows instead of a probe of the claim index that has no due_at bound.
 CREATE TABLE perennial_route_priorities (
     route_id integer NOT NULL,
     priority smallint NOT NULL,

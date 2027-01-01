@@ -55,15 +55,16 @@ describe("the child host entry of the addon", () => {
     assert.equal(raised.stdout, "threw PerennialDefect", raised.stderr);
   });
 
-  test("a background panic after the first read of the core stops it, and a core call ends the child with 80", () => {
+  // No body began in the child, so the defect is one of Perennial alone: 86, not 80.
+  test("a background panic after the first read of the core stops it, and a core call ends the child with 86 before any body", () => {
     const ended = runChildCase(SCRIPT, "task-child-panic-after-read", CHILD_CASE_BOUND_MS);
 
-    assert.equal(ended.status, 80, ended.stderr);
+    assert.equal(ended.status, 86, ended.stderr);
     assert.equal(ended.stdout, "");
     assert.match(ended.stderr, /perennial: the core stopped in process \d+: panic in thread perennial-log-forwarder: planned forwarder panic/u);
     assert.match(
       ended.stderr,
-      /perennial: At a core call of this child: the core of this child stopped after a panic in a core background task \(thread perennial-log-forwarder: planned forwarder panic.*; the child ends itself with exit code 80/u,
+      /perennial: At a core call of this child: the core of this child stopped after a panic in a core background task \(thread perennial-log-forwarder: planned forwarder panic.*; the child ends itself with exit code 86/u,
     );
   });
 });

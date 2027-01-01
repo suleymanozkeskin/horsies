@@ -3,7 +3,7 @@
 // and wraps JS callbacks with settleCallbackReturned / settleCallbackThrew.
 
 import { loadAddon } from "../native/load.ts";
-import type { LoggerName, LogLevel, LogThreshold } from "../api/types.ts";
+import type { CloseOutcome, LoggerName, LogLevel, LogThreshold } from "../api/types.ts";
 import type { NativeEnvelope, NativeThrown } from "../native/call/envelope.ts";
 import { thrownFacts } from "../thrown-facts.ts";
 import type { PanicRule } from "../thrown-errors.ts";
@@ -483,7 +483,7 @@ export interface NativeCoreClient {
   oldestTransactionLine(): Promise<NativeEnvelope<string>>;
   configFindings(): NativeEnvelope<ReadonlyArray<NativeCheckProblem>>;
   serve(stopSignal: NativeCoreStopSignal): Promise<NativeEnvelope<NativeServeOutcome>>;
-  close(): Promise<NativeEnvelope<string>>;
+  close(): Promise<NativeEnvelope<CloseOutcome>>;
 }
 
 export interface NativeClientCreateOutcome {
@@ -783,6 +783,10 @@ export interface BridgeAddon {
   endAtSeatDefect(cause: string): never;
   /** Takes a lost idle seat out of the count of the ready seats. */
   idleSeatLost(): NativeEnvelope<undefined>;
+  /** Notes that a run is posted to a seat of this child, so a body begins here: a later defect of Perennial ends the
+   * child with its own code and blames a lone run of a fresh child; before it, the child ends with
+   * `DEFECT_BEFORE_ANY_BODY` (86) and blames none. */
+  noteABodyBegan(): NativeEnvelope<undefined>;
   /** Ends this child at once, before it is ready, with the core's code `BAD_ARGUMENTS` (73): its seats cannot start. */
   endAtSeatSetupRefused(cause: string): never;
   /** Shared compiled type plan and byte checker in the core. */
@@ -931,8 +935,6 @@ function defectFromThrown(thrown: NativeThrown): PerennialDefect {
       return new PerennialDefect(thrown.subject, `core stopped: ${thrown.cause}`);
     case "RUNTIME_START_FAILED":
       return new PerennialDefect("perennial.runtime", thrown.cause);
-    case "TOO_MANY_PENDING_CALLS":
-      return new PerennialDefect(thrown.subject, `too many pending calls (bound ${thrown.bound})`);
     case "FORKED_AFTER_CORE_START":
       return new PerennialDefect(
         "perennial.process",

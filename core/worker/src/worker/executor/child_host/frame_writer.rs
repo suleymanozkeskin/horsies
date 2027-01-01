@@ -53,7 +53,7 @@ use tokio::sync::{oneshot, Notify};
 
 use super::link::write_frame;
 use crate::worker::executor::protocol::{
-    ChildFrame, DeadlineMovedFrame, EndProgressFrame, IsolatedEndPathFrame, CORE_STOPPED_EXIT_CODE,
+    ChildFrame, DeadlineMovedFrame, DefectExit, EndProgressFrame, IsolatedEndPathFrame,
     PARENT_GONE_EXIT_CODE,
 };
 use perennial_core_durable::host::running_body::end_path::EndWork;
@@ -567,12 +567,13 @@ fn write_frames(
 /// The writer is a part of the core of the child.
 fn end_after_panic(payload: &(dyn Any + Send), exit: &ProcessExit) -> ! {
     let Panicked(cause) = Panicked::of_payload(payload);
+    let exit_code = DefectExit::CoreStopped.exit_code_here();
     tracing::error!(
-        exit_code = CORE_STOPPED_EXIT_CODE,
+        exit_code,
         "the frame writer of this child panicked ({cause}): the child can send nothing, so it \
-         ends itself with exit code {CORE_STOPPED_EXIT_CODE}",
+         ends itself with exit code {exit_code}",
     );
-    exit.end(CORE_STOPPED_EXIT_CODE)
+    exit.end(exit_code)
 }
 
 /// The sender of child frames. One writer thread writes them in the order

@@ -4,17 +4,19 @@
 //! A group is one run of the statement for a list ([`SEND_ITEMS`]) and one commit, but each
 //! of its sends is a call of its own, with an answer of its own:
 //!
+//! - It leaves out a send that it cannot write and writes the others
+//!   ([`WriteMode::EachOnItsOwn`]): a send whose deadline has passed, one with a value over the
+//!   limit, and one whose registry rows differ from what it remembers. The statement for one
+//!   item has the same rules, so such a send has its answer, as it gets it alone.
 //! - The statement takes the call lock of every id. A repeat of one send asks for the lock of
 //!   that send, so it knows that the group still runs ([`crate::broker::repeat::first_copy`]).
-//! - The value limit holds for each value, so the statement compares the largest one. A batch
-//!   is one call, and the limit holds for its sum.
 //! - A target is a task and a queue with the facts that a send compares: two sends of one task
 //!   can remember different facts.
 //! - The commit owes no notice. A second statement rings each route once after the commit, in
 //!   the round trip of the group, as for a send of one item.
 //!
-//! The statement writes every send of the group, or none. It does not say which send stopped
-//! it, so each send goes alone then and gets the answer that it gets alone.
+//! A few rules hold for the whole group ([`WriteMode`]). When one of them refuses it, or when
+//! the server refuses the statement, no send is written and each one goes alone.
 
 #![deny(
     clippy::too_many_lines,
@@ -29,12 +31,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use uuid::Uuid;
 
 use super::{
     call_facts, distinct_targets, sent_of_row, times_of, CallFacts, DistinctTargets, ItemColumns,
-    ItemTimes, ListValues, NotAsked, TargetColumns, TimeColumns, SEND_ITEMS,
+    ItemTimes, ListValues, NotAsked, TargetColumns, TimeColumns, WriteMode, SEND_ITEMS,
 };
-use crate::broker::core_rows::{query_with_follower_on, StatementLog};
+use crate::broker::core_rows::{column, query_with_follower_on, StatementLog};
 use crate::broker::doorbells::ROUTE_DOORBELL_PREFIX;
 use crate::broker::enqueue_task::{SendItemOutcome, SEND_DOORBELL_PAYLOAD};
 use crate::broker::error::BrokerError;
@@ -42,7 +45,7 @@ use crate::broker::waiting_sends::SendOfOneItem;
 use crate::history::enqueue::PreparedTaskSend;
 use perennial_core_db::db::send_defaults_cache::ComparedFacts;
 use perennial_core_db::db::{
-    CheckoutFailure, CorePool, Followed, FollowerEnd, NotSentCause, ParameterType, PoolRole,
+    CheckoutFailure, CorePool, Followed, FollowerEnd, NotSentCause, ParameterType,
     PooledConnection, Row, StatementFailure, TypedStatement, UnknownOutcomeCause, WorkDeadline,
 };
 use perennial_core_model::core::declarations::RetentionFamily;
@@ -80,7 +83,7 @@ static RING_DOORBELLS_OF_A_GROUP: TypedStatement = TypedStatement::new(
 
 /// One send of a group, with the facts of its call.
 pub(crate) struct GroupMember {
-    /// Shared with the call: it sends the item alone when the group does not write it.
+    /// Shared with the call: it sends the item alone when no group wrote or refused it.
     item: Arc<PreparedTaskSend>,
     times: ItemTimes,
     has_range: bool,
@@ -142,23 +145,31 @@ impl GroupMember {
     }
 }
 
+/// What the statement of a group did with one of its sends.
+pub(crate) enum EndOfMember {
+    Written(SendItemOutcome),
+    /// The send is written, and its row does not decode.
+    Unreadable(BrokerError),
+    /// A rule refuses the send, or its registry rows differ. Nothing of it is written, and no
+    /// copy of it can write later.
+    LeftOut,
+}
+
 /// What the statement of a group did.
 pub(crate) enum GroupEnd {
-    /// It wrote every send. One answer for each send, in their order; an answer that does not
-    /// decode is an error of that send only.
-    Written(Vec<Result<SendItemOutcome, BrokerError>>),
-    /// It wrote no send, and no copy of it can write later.
+    /// It wrote one send or more. One end for each send of the group, in their order.
+    Written(Vec<EndOfMember>),
+    /// It wrote no send, and no copy of it can write later. It does not say why.
     NotWritten,
     /// Its reply was lost: each send may be written.
     ReplyLost(StatementFailure),
 }
 
-/// The failure of a send that waited `waited` for a connection of the pool `role` and got none.
-/// Nothing was sent. Pure.
-pub(crate) fn no_connection(role: PoolRole, waited: Duration) -> StatementFailure {
+/// The failure of a send that got no connection, for the cause `why`. Nothing was sent. Pure.
+pub(crate) fn no_connection(why: CheckoutFailure) -> StatementFailure {
     StatementFailure::NotSent {
         statement: SEND_ITEMS.name(),
-        cause: NotSentCause::Checkout(CheckoutFailure::TimedOut { role, waited }),
+        cause: NotSentCause::Checkout(why),
     }
 }
 
@@ -188,13 +199,12 @@ fn values_of(members: &[GroupMember]) -> ListValues<'_> {
         (item.task_name.as_str(), queue, member.compared)
     });
     let DistinctTargets { targets, of_item } = distinct_targets(targets);
-    let largest = members.iter().map(|member| member.stored_bytes).max();
     ListValues {
         items: ItemColumns::of(members.iter().map(|member| member.item.as_ref())),
         times: TimeColumns::of(members.iter().map(|member| &member.times)),
         has_range: members.iter().map(|member| member.has_range).collect(),
         targets: TargetColumns::of_targets(of_item, targets.into_iter()),
-        limited_bytes: largest.unwrap_or(0),
+        mode: WriteMode::EachOnItsOwn.parameters(),
         oldest_id: members.iter().map(|member| member.id_time).min(),
         newest_id: members.iter().map(|member| member.id_time).max(),
         owes: false,
@@ -213,8 +223,7 @@ pub(crate) async fn send_group(
     deadline: WorkDeadline,
 ) -> GroupEnd {
     let values = values_of(members);
-    let locked = values.items.ids.as_slice();
-    let send = values.bind(&locked);
+    let send = values.bind();
     let ring = RING_DOORBELLS_OF_A_GROUP
         .bind()
         .value(&ROUTE_DOORBELL_PREFIX)
@@ -246,30 +255,41 @@ pub(crate) async fn send_group(
     }
     match rows.as_slice() {
         [] => GroupEnd::NotWritten,
-        rows => GroupEnd::Written(answers_of(rows, members)),
+        rows => GroupEnd::Written(ends_of(rows, members)),
     }
 }
 
-/// The answer of each send of `members`, from the rows of a statement that wrote the group.
+/// The end of each send of `members`, from the rows of the statement: one row for each send
+/// that it wrote, in the order of the sends.
 ///
-/// Panics when the rows are not those of the sends, one for each and in their order: the
-/// statement gives them so, and another answer would tell a call about the run of another one.
-fn answers_of(rows: &[Row], members: &[GroupMember]) -> Vec<Result<SendItemOutcome, BrokerError>> {
-    assert_eq!(
-        rows.len(),
-        members.len(),
-        "the statement of a group answers each of its sends"
+/// Panics when a row names no send of the group or comes in another order. The statement gives
+/// no such row, and an answer from it would tell a call about the run of another one.
+fn ends_of(rows: &[Row], members: &[GroupMember]) -> Vec<EndOfMember> {
+    let mut rows = rows.iter().map(|row| (run_of_row(row), row)).peekable();
+    let end_of =
+        |member: &GroupMember| match rows.next_if(|(run, _row)| *run == member.item.task_run_id) {
+            None => EndOfMember::LeftOut,
+            Some((_run, row)) => match sent_of_row(&SEND_ITEMS, row) {
+                Ok(outcome) => EndOfMember::Written(outcome),
+                Err(error) => EndOfMember::Unreadable(error),
+            },
+        };
+    let ends = members.iter().map(end_of).collect();
+    assert!(
+        rows.next().is_none(),
+        "the statement of a group answers its sends in their order"
     );
-    let answer_of = |(row, member): (&Row, &GroupMember)| {
-        let outcome = sent_of_row(&SEND_ITEMS, row)?;
-        assert_eq!(
-            outcome.task_run_id(),
-            member.item.task_run_id,
-            "the statement of a group answers its sends in their order"
-        );
-        Ok(outcome)
-    };
-    rows.iter().zip(members).map(answer_of).collect()
+    ends
+}
+
+/// The run that `row` of the statement is about.
+///
+/// Panics when the row names none: the statement selects the id that the client gave.
+fn run_of_row(row: &Row) -> Uuid {
+    match column(row, &SEND_ITEMS, "id") {
+        Ok(run) => run,
+        Err(error) => panic!("the statement of a group names each run that it wrote: {error}"),
+    }
 }
 
 #[cfg(test)]
