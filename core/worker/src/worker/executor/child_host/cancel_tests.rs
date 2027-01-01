@@ -40,9 +40,9 @@ use super::seats::{
 };
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
-    decode_child_frame, CancelGraceMicros, CancelRunCause, CancelTarget, CancelledBody,
-    CancelledLoop, ChildFrame, FrameReader, IsolatedWork, LeftWorkEnd, NoLeftWork, ParentFrame,
-    RunEnd, RunFrame, RunRef, SeatEnd, SharedRunFrame, SharedWork, TaskInputText,
+    decode_child_frame, BodyInProcess, CancelGraceMicros, CancelRunCause, CancelTarget,
+    CancelledBody, CancelledLoop, ChildFrame, FrameReader, IsolatedWork, LeftWorkEnd, NoLeftWork,
+    ParentFrame, RunEnd, RunFrame, RunRef, SeatEnd, SharedRunFrame, SharedWork, TaskInputText,
     TaskTimeoutMicros,
 };
 use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
@@ -2196,7 +2196,11 @@ async fn a_stopped_host_core_refuses_the_start(kind: ServedKind) {
     let log = BodyLog::default();
     let (end, reported, _task_id) = serve_with_core(kind, CoreStop::BeforeTheStart, &log).await;
 
-    assert_eq!(end, TaskServeEnd::CoreStopped, "{kind:?}");
+    // Another test of this process can have begun a body.
+    assert!(
+        matches!(end, TaskServeEnd::CoreStopped(_)),
+        "{kind:?}: {end:?}"
+    );
     assert!(
         matches!(reported.end, RunEnd::WorkerFailure(_)),
         "{kind:?}: {reported:?}"
@@ -2215,7 +2219,11 @@ async fn a_host_core_stopped_in_the_body_keeps_the_result(kind: ServedKind) {
     let log = BodyLog::default();
     let (end, reported, _task_id) = serve_with_core(kind, CoreStop::DuringTheBody, &log).await;
 
-    assert_eq!(end, TaskServeEnd::CoreStopped, "{kind:?}");
+    assert_eq!(
+        end,
+        TaskServeEnd::CoreStopped(BodyInProcess::OneBegan),
+        "{kind:?}"
+    );
     assert!(
         matches!(reported.end, RunEnd::Result(_)),
         "{kind:?}: {reported:?}"
@@ -2336,7 +2344,7 @@ async fn an_isolated_child_ends_after_its_left_work_when_its_host_core_stopped()
     };
     let (end, (returned, ended)) = tokio::join!(serve, script);
 
-    assert_eq!(end, TaskServeEnd::CoreStopped);
+    assert_eq!(end, TaskServeEnd::CoreStopped(BodyInProcess::OneBegan));
     match returned {
         ChildFrame::BodyReturned(frame) => assert_eq!(frame.task_id, task_id),
         other => panic!("expected body_returned, got {other:?}"),

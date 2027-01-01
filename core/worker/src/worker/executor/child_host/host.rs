@@ -30,10 +30,11 @@ use super::stop_signals::keep_running_at_stop_signals;
 use super::wake_up_seat::{open_wake_up_database, StepConnections, WakeUpDatabase};
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
-    decode_parent_frame, BootDetail, BootErrorName, BootFailedFrame, ChildConnection,
-    ChildExitCode, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DefectExit,
-    FrameReader, InitFrame, IsolatedChild, ParentFrame, ParentFrameRefusal, ProcessId, ReadyFrame,
-    ReportedBootCause, ServerSessions, SharedAsyncChild, SharedThreadChild, StartHookLimit,
+    decode_parent_frame, BodyInProcess, BootDetail, BootErrorName, BootFailedFrame,
+    ChildConnection, ChildExitCode, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram,
+    DefectExit, FrameReader, InitFrame, IsolatedChild, ParentFrame, ParentFrameRefusal, ProcessId,
+    ReadyFrame, ReportedBootCause, ServerSessions, SharedAsyncChild, SharedThreadChild,
+    StartHookLimit,
 };
 use crate::worker::executor::supervisor::MailboxBound;
 use crate::worker::otlp::OtlpTraceError;
@@ -198,11 +199,13 @@ pub enum ChildHostExit {
     ChildHookFailed,
     /// The core of the child stopped: a run met the stopped host core
     /// ([`HostCoreWatch`]), or the seat of a run panicked outside its body; the
-    /// frames queued before are written: exit 80.
-    CoreStopped,
+    /// frames queued before are written: exit 80, or 86 when no body of a run
+    /// began in the child before.
+    CoreStopped(BodyInProcess),
     /// The workflow engine of a wake-up panicked outside its body; the
-    /// frames queued before are written: exit 84.
-    EnginePanicked,
+    /// frames queued before are written: exit 84, or 86 when no body of a run
+    /// began in the child before.
+    EnginePanicked(BodyInProcess),
     /// The resident memory of the child went above its `recycle_above`
     /// limit: exit 81. The worker recycles the child.
     MemoryLimit,
@@ -219,8 +222,8 @@ impl ChildHostExit {
             Self::BootFailed => ChildExitCode::BootFailed.code(),
             Self::ProtocolMismatch => ChildExitCode::ProtocolMismatch.code(),
             Self::ChildHookFailed => ChildExitCode::ChildHookFailed.code(),
-            Self::CoreStopped => DefectExit::CoreStopped.exit_code_here(),
-            Self::EnginePanicked => DefectExit::EnginePanicked.exit_code_here(),
+            Self::CoreStopped(body) => DefectExit::CoreStopped.exit_code_given(body).code(),
+            Self::EnginePanicked(body) => DefectExit::EnginePanicked.exit_code_given(body).code(),
             Self::MemoryLimit => ChildExitCode::MemoryLimit.code(),
         }
     }
@@ -1290,8 +1293,8 @@ pub(super) fn exit_of_serve(end: TaskServeEnd) -> ChildHostExit {
         TaskServeEnd::Stopped => ChildHostExit::Stopped,
         TaskServeEnd::BadParentFrame => ChildHostExit::BadParentFrame,
         TaskServeEnd::ParentGone => ChildHostExit::ParentGone,
-        TaskServeEnd::CoreStopped => ChildHostExit::CoreStopped,
-        TaskServeEnd::EnginePanicked => ChildHostExit::EnginePanicked,
+        TaskServeEnd::CoreStopped(body) => ChildHostExit::CoreStopped(body),
+        TaskServeEnd::EnginePanicked(body) => ChildHostExit::EnginePanicked(body),
     }
 }
 

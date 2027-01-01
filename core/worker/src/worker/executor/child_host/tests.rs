@@ -105,9 +105,8 @@ fn child_mode_arguments_that_cannot_be_used_are_named() {
 }
 
 /// The code of each end of a child. An end at a defect of Perennial has its
-/// own code after a body of a run began in the process, and 86 before. Each of
-/// these ends runs in a process of its own, because another test of this
-/// process can begin a body.
+/// own code when a body of a run began in the child before, and 86 when none
+/// did.
 #[test]
 fn every_end_has_its_protocol_code() {
     assert_eq!(ChildHostExit::Stopped.exit_code(), 0);
@@ -117,20 +116,20 @@ fn every_end_has_its_protocol_code() {
     assert_eq!(ChildHostExit::ProtocolMismatch.exit_code(), 78);
     assert_eq!(ChildHostExit::MemoryLimit.exit_code(), 81);
     assert_eq!(ChildHostExit::ChildHookFailed.exit_code(), 173);
-    for (case, own_code) in [
-        ("end-bad-parent-frame", 72),
-        ("end-core-stopped", 80),
-        ("end-engine-panicked", 84),
+    for (body, core_stopped, engine_panicked, bad_parent_frame) in [
+        (BodyInProcess::OneBegan, 80, 84, 72),
+        (BodyInProcess::NoneBegan, 86, 86, 86),
     ] {
+        assert_eq!(ChildHostExit::CoreStopped(body).exit_code(), core_stopped);
         assert_eq!(
-            child_exit_code(case, BodyInProcess::OneBegan),
-            Some(own_code),
-            "{case}"
+            ChildHostExit::EnginePanicked(body).exit_code(),
+            engine_panicked
         );
+        // This end reads whether a body began from its process, and another test
+        // of this process can begin one: a process of its own.
         assert_eq!(
-            child_exit_code(case, BodyInProcess::NoneBegan),
-            Some(86),
-            "{case}"
+            child_exit_code("end-bad-parent-frame", body),
+            Some(bad_parent_frame)
         );
     }
 }
@@ -1009,9 +1008,9 @@ const CHILD_EXIT_PROBE_WAIT: Duration = Duration::from_secs(20);
 /// the parent's side or write a bad frame. The case `write-fails` starts the
 /// writer thread only, ends the parent's side, and queues a frame: no
 /// control thread reads the end, so only a writer that ends the process at
-/// the failed write gives the code. The cases `end-...` start no thread of
-/// the child and exit with the code of that end. Without the variable this
-/// test returns at once.
+/// the failed write gives the code. The case `end-bad-parent-frame` starts no
+/// thread of the child and exits with the code of that end. Without the
+/// variable this test returns at once.
 #[test]
 fn child_exit_probe() {
     let Some(case) = std::env::var_os(CHILD_EXIT_PROBE_ENV) else {
@@ -1058,10 +1057,6 @@ fn child_exit_probe() {
         }
         Some("end-bad-parent-frame") => {
             std::process::exit(ChildHostExit::BadParentFrame.exit_code());
-        }
-        Some("end-core-stopped") => std::process::exit(ChildHostExit::CoreStopped.exit_code()),
-        Some("end-engine-panicked") => {
-            std::process::exit(ChildHostExit::EnginePanicked.exit_code());
         }
         other => panic!("unknown probe case {other:?}"),
     }
