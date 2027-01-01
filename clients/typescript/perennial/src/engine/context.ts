@@ -2248,12 +2248,17 @@ function refusalText(thrown: unknown): string {
 }
 
 /** The defect of `call` that `thrown` ended. A shared part of a call names itself or another call, and an argument of another
- * type throws an error of JavaScript: the defect names the call in each case. Pure. */
+ * type throws an error of JavaScript: the defect names the call in each case. It never throws: a value that only looks like
+ * a defect, with no readable subject or cause, gives the text that can be read of it. */
 function refusalOfCall(call: `ctx.${string}`, thrown: unknown): PerennialDefect {
-  // The subject of an item of a list goes on after the call: `ctx.startSteps, item 3`.
-  return isThrown(thrown, PerennialDefect) && (thrown.subject === call || thrown.subject.startsWith(`${call},`))
-    ? thrown
-    : new PerennialDefect(call, refusalText(thrown));
+  try {
+    // The subject of an item of a list goes on after the call: `ctx.startSteps, item 3`.
+    return isThrown(thrown, PerennialDefect) && (thrown.subject === call || thrown.subject.startsWith(`${call},`))
+      ? thrown
+      : new PerennialDefect(call, refusalText(thrown));
+  } catch {
+    return new PerennialDefect(call, readThrown(thrown).message);
+  }
 }
 
 class DurableWorkflowContext implements WorkflowContextWithLedger {

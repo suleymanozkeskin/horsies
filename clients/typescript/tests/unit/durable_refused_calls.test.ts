@@ -118,11 +118,12 @@ function revoked(): unknown {
   return proxy;
 }
 
-describe("a value that is no Error", () => {
+describe("a thrown value that is no usual Error", () => {
   const thrownValues: readonly (readonly [string, () => unknown])[] = [
     ["undefined", () => undefined],
     ["null", () => null],
     ["a revoked Proxy", revoked],
+    ["an object with the prototype of a defect and no facts", () => Object.create(PerennialDefect.prototype) as unknown],
   ];
 
   for (const [name, make] of thrownValues) {
