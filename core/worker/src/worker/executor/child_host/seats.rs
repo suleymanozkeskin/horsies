@@ -124,13 +124,13 @@ use super::shared_wake_ups::{SeatStart, SeatWakeUpHosts, SharedSeatKind};
 use super::wake_up_seat::{serve_isolated_wake_up, WakeUpServed};
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
-    AttemptOccupant, BodyEnd, BodyInProcess, BodyReturnedFrame, CancelGraceMicros, CancelRunCause,
-    CancelTarget, CancelledBody, CancelledLoop, ChildFrame, DeadlineMovedFrame, FailureDetail,
-    IsolatedWork, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame,
-    LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ParentFrame, ResultFrame,
-    RunCancelledFrame, RunEnd, RunFrame, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame,
-    SharedRunFrame, SharedWork, StoredOptionsRefusal, TaskInputText, TaskTimeoutMicros,
-    TimeLeftMicros, LOOP_BLOCK_LIMIT,
+    body_in_process, AttemptOccupant, BodyEnd, BodyInProcess, BodyReturnedFrame, CancelGraceMicros,
+    CancelRunCause, CancelTarget, CancelledBody, CancelledLoop, ChildFrame, DeadlineMovedFrame,
+    FailureDetail, IsolatedWork, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame,
+    LeftoverCancelFrame, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork,
+    ParentFrame, ResultFrame, RunCancelledFrame, RunEnd, RunFrame, RunRef, RunStuckFrame, SeatEnd,
+    SharedResultFrame, SharedRunFrame, SharedWork, StoredOptionsRefusal, TaskInputText,
+    TaskTimeoutMicros, TimeLeftMicros, LOOP_BLOCK_LIMIT,
 };
 use perennial_core_durable::host::running_body::body_time::{BodyTimeLimit, LimitStep};
 use perennial_core_durable::host::running_body::end_path::{BlockingLatch, EndPathEntry};
@@ -192,8 +192,9 @@ pub(super) enum ServeEnd {
 pub(super) enum TaskServeEnd {
     /// The stop frame came with no task in flight.
     Stopped,
-    /// A frame that does not fit the child kind or its state.
-    BadParentFrame,
+    /// A frame that does not fit the child kind or its state. With it: whether a
+    /// body of a run began in the child before the frame.
+    BadParentFrame(BodyInProcess),
     /// The control thread ended.
     ParentGone,
     /// The core of the child stopped ([`CoreStopCause::HostCore`]): a run
@@ -207,6 +208,13 @@ pub(super) enum TaskServeEnd {
     /// written (or the flush reached its bound), and the panic is logged. With
     /// it: whether a body of a run began in the child before.
     EnginePanicked(BodyInProcess),
+}
+
+/// The end of the serve loop at a frame that does not fit. The fact of its payload is
+/// read here, with the frame: the bodies on the other seats go on until the process
+/// ends, and one of them can begin in that time.
+fn end_at_a_bad_frame() -> TaskServeEnd {
+    TaskServeEnd::BadParentFrame(body_in_process())
 }
 
 /// The end of the serve loop of a child that ends itself for `cause`, when
@@ -300,7 +308,7 @@ pub(super) async fn serve_isolated(
                     WakeUpServed::ReadOn => {}
                     WakeUpServed::Held(frame) => held = Some(*frame),
                     WakeUpServed::ParentGone => return TaskServeEnd::ParentGone,
-                    WakeUpServed::NoDatabase => return TaskServeEnd::BadParentFrame,
+                    WakeUpServed::NoDatabase => return end_at_a_bad_frame(),
                     WakeUpServed::EnginePanicked(panic) => {
                         let cause = CoreStopCause::WakeUpEngine(panic);
                         return end_after_core_stop(&context.writer, &cause).await;
@@ -351,7 +359,7 @@ pub(super) async fn serve_isolated(
                 | ParentFrame::Events(_)
                 | ParentFrame::AttemptReply(_)
                 | ParentFrame::WorkerEndedSpan(_),
-            ) => return TaskServeEnd::BadParentFrame,
+            ) => return end_at_a_bad_frame(),
         }
     }
 }
@@ -883,10 +891,10 @@ pub(super) fn take_seat(in_flight: &AtomicUsize, seats: usize) -> bool {
 /// The stop frame is valid only with no run in flight. A seat frees its run
 /// before the end of the run is queued ([`end_seat_run`]), so a stop that the
 /// parent sends after it read the last end finds no run in flight.
-fn stop_end(in_flight: &AtomicUsize) -> TaskServeEnd {
+pub(super) fn stop_end(in_flight: &AtomicUsize) -> TaskServeEnd {
     match in_flight.load(Ordering::Acquire) {
         0 => TaskServeEnd::Stopped,
-        _ => TaskServeEnd::BadParentFrame,
+        _ => end_at_a_bad_frame(),
     }
 }
 
@@ -1154,7 +1162,7 @@ pub(super) async fn serve_shared_async(
                 dispatch, wake_up, ..
             }) => match wake_ups.start(&context, &in_flight, seats, dispatch, wake_up) {
                 SeatStart::Started => continue,
-                SeatStart::Refused => return TaskServeEnd::BadParentFrame,
+                SeatStart::Refused => return end_at_a_bad_frame(),
             },
             Some(ParentFrame::WakeUpLingerWake {
                 workflow_run_id,
@@ -1202,7 +1210,7 @@ pub(super) async fn serve_shared_async(
                 | ParentFrame::Events(_)
                 | ParentFrame::AttemptReply(_)
                 | ParentFrame::WorkerEndedSpan(_),
-            ) => return TaskServeEnd::BadParentFrame,
+            ) => return end_at_a_bad_frame(),
         };
         let work = match run.work.clone() {
             SharedWork::AsyncTask {
@@ -1213,10 +1221,10 @@ pub(super) async fn serve_shared_async(
                 grace: cancel_grace_micros,
             },
             SharedWork::Refusal(refusal) => AsyncSeatWork::Refusal(refusal),
-            SharedWork::ThreadTask { .. } => return TaskServeEnd::BadParentFrame,
+            SharedWork::ThreadTask { .. } => return end_at_a_bad_frame(),
         };
         if !take_seat(&in_flight, seats) {
-            return TaskServeEnd::BadParentFrame;
+            return end_at_a_bad_frame();
         }
         // The signal exists before the start write, so a cancel that comes
         // before the body starts reaches the run.
@@ -2089,7 +2097,7 @@ pub(super) async fn serve_shared_thread(
                 dispatch, wake_up, ..
             }) => match wake_ups.start(&context, &in_flight, seats, dispatch, wake_up) {
                 SeatStart::Started => continue,
-                SeatStart::Refused => return TaskServeEnd::BadParentFrame,
+                SeatStart::Refused => return end_at_a_bad_frame(),
             },
             Some(ParentFrame::WakeUpLingerWake {
                 workflow_run_id,
@@ -2137,17 +2145,17 @@ pub(super) async fn serve_shared_thread(
                 | ParentFrame::Events(_)
                 | ParentFrame::AttemptReply(_)
                 | ParentFrame::WorkerEndedSpan(_),
-            ) => return TaskServeEnd::BadParentFrame,
+            ) => return end_at_a_bad_frame(),
         };
         let work = match run.work.clone() {
             SharedWork::ThreadTask { timeout_micros } => ThreadSeatWork::Task {
                 timeout: timeout_micros,
             },
             SharedWork::Refusal(refusal) => ThreadSeatWork::Refusal(refusal),
-            SharedWork::AsyncTask { .. } => return TaskServeEnd::BadParentFrame,
+            SharedWork::AsyncTask { .. } => return end_at_a_bad_frame(),
         };
         if !take_seat(&in_flight, seats) {
-            return TaskServeEnd::BadParentFrame;
+            return end_at_a_bad_frame();
         }
         let run_ref = run_ref_of(&run);
         let seat_cancel = ThreadSeatCancel::new();

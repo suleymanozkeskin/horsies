@@ -189,7 +189,9 @@ pub enum ChildHostExit {
     /// The stop frame came: exit 0.
     Stopped,
     ParentGone,
-    BadParentFrame,
+    /// The worker sent a frame that does not fit: exit 72, or 86 when no body of a
+    /// run began in the child before the frame.
+    BadParentFrame(BodyInProcess),
     BadArguments,
     /// After a `boot_failed` frame that names the cause.
     BootFailed,
@@ -212,12 +214,12 @@ pub enum ChildHostExit {
 }
 
 impl ChildHostExit {
-    /// The exit status of the child process.
+    /// The exit status of the child process. Pure.
     pub fn exit_code(self) -> i32 {
         match self {
             Self::Stopped => 0,
             Self::ParentGone => ChildExitCode::ParentGone.code(),
-            Self::BadParentFrame => DefectExit::BadParentFrame.exit_code_here(),
+            Self::BadParentFrame(body) => DefectExit::BadParentFrame.exit_code_given(body).code(),
             Self::BadArguments => ChildExitCode::BadArguments.code(),
             Self::BootFailed => ChildExitCode::BootFailed.code(),
             Self::ProtocolMismatch => ChildExitCode::ProtocolMismatch.code(),
@@ -342,6 +344,9 @@ fn open_socket(fd: RawFd) -> io::Result<UnixStream> {
     Ok(unsafe { UnixStream::from_raw_fd(fd) })
 }
 
+/// The end at a first frame that does not fit: no body of a run began before it.
+const BAD_FIRST_FRAME: ChildHostExit = ChildHostExit::BadParentFrame(BodyInProcess::NoneBegan);
+
 /// Read the first frame, bounded: it must be the init frame of this
 /// protocol version, for a Rust child of any kind.
 fn read_init(socket: &UnixStream, reader: &mut FrameReader) -> Result<InitFrame, ChildHostExit> {
@@ -354,7 +359,7 @@ fn read_init(socket: &UnixStream, reader: &mut FrameReader) -> Result<InitFrame,
         Err(ReadEnd::Eof | ReadEnd::Failed) => return Err(ChildHostExit::ParentGone),
         Err(ReadEnd::OverBound(over)) => {
             tracing::error!(error = %over, "Parent sent a frame over the bounds: {over}");
-            return Err(ChildHostExit::BadParentFrame);
+            return Err(BAD_FIRST_FRAME);
         }
     };
     socket
@@ -378,7 +383,7 @@ fn read_init(socket: &UnixStream, reader: &mut FrameReader) -> Result<InitFrame,
             | ParentFrame::Stop,
         ) => {
             tracing::error!("the first parent frame was not an init frame");
-            return Err(ChildHostExit::BadParentFrame);
+            return Err(BAD_FIRST_FRAME);
         }
         Err(ParentFrameRefusal::ProtocolMismatch(mismatch)) => {
             tracing::error!(
@@ -389,14 +394,14 @@ fn read_init(socket: &UnixStream, reader: &mut FrameReader) -> Result<InitFrame,
         }
         Err(ParentFrameRefusal::Malformed(malformed)) => {
             tracing::error!(error = %malformed, "Parent sent a bad frame: {malformed}");
-            return Err(ChildHostExit::BadParentFrame);
+            return Err(BAD_FIRST_FRAME);
         }
     };
     match init.program {
         ChildProgram::Host => Ok(init),
         ChildProgram::Python(_) => {
             tracing::error!("a host child got the init frame of a Python child");
-            Err(ChildHostExit::BadParentFrame)
+            Err(BAD_FIRST_FRAME)
         }
     }
 }
@@ -1291,7 +1296,7 @@ fn boot_and_serve_tasks(
 pub(super) fn exit_of_serve(end: TaskServeEnd) -> ChildHostExit {
     match end {
         TaskServeEnd::Stopped => ChildHostExit::Stopped,
-        TaskServeEnd::BadParentFrame => ChildHostExit::BadParentFrame,
+        TaskServeEnd::BadParentFrame(body) => ChildHostExit::BadParentFrame(body),
         TaskServeEnd::ParentGone => ChildHostExit::ParentGone,
         TaskServeEnd::CoreStopped(body) => ChildHostExit::CoreStopped(body),
         TaskServeEnd::EnginePanicked(body) => ChildHostExit::EnginePanicked(body),
@@ -2303,7 +2308,7 @@ mod tests {
         header.extend_from_slice(&7_u64.to_be_bytes());
         assert_eq!(header.len(), HEADER_BYTES);
         let (exit, lines) = init_read_of(&header);
-        assert_eq!(exit, Some(ChildHostExit::BadParentFrame));
+        assert_eq!(exit, Some(BAD_FIRST_FRAME));
         let named = format!(
             "declares {} bytes of metadata and 7 bytes of body",
             MAX_META_BYTES + 1
@@ -2326,7 +2331,7 @@ mod tests {
             r#""worker_id":1,"claim_generation":7}"#,
         );
         let (exit, lines) = init_read_of(&frame_bytes(meta, b"{}"));
-        assert_eq!(exit, Some(ChildHostExit::BadParentFrame));
+        assert_eq!(exit, Some(BAD_FIRST_FRAME));
         assert!(
             lines
                 .iter()
@@ -2363,14 +2368,14 @@ mod tests {
     #[test]
     fn a_frame_of_an_unknown_kind_ends_the_child_at_a_bad_frame() {
         let (exit, lines) = init_read_of(&frame_bytes(r#"{"kind":"dance"}"#, b""));
-        assert_eq!(exit, Some(ChildHostExit::BadParentFrame));
+        assert_eq!(exit, Some(BAD_FIRST_FRAME));
         assert!(lines.iter().any(|line| line.contains("dance")), "{lines:?}");
     }
 
     #[test]
     fn a_stop_frame_before_the_init_frame_ends_the_child_at_a_bad_frame() {
         let (exit, lines) = init_read_of(&frame_bytes(r#"{"kind":"stop"}"#, b""));
-        assert_eq!(exit, Some(ChildHostExit::BadParentFrame));
+        assert_eq!(exit, Some(BAD_FIRST_FRAME));
         assert!(
             lines
                 .iter()

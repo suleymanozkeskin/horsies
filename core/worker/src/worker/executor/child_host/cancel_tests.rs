@@ -917,7 +917,7 @@ async fn an_isolated_child_ignores_a_late_cancel_and_refuses_a_shared_target() {
             .expect("the serve loop reads");
     };
     let (end, ()) = tokio::join!(serve, script);
-    assert_eq!(end, TaskServeEnd::BadParentFrame);
+    assert!(matches!(end, TaskServeEnd::BadParentFrame(_)), "{end:?}");
 }
 
 /// A shared async body gets the operator cancel: `cancel_fired`, then the
@@ -1906,7 +1906,7 @@ async fn an_events_frame_ends_the_serve_of_an_isolated_task_child_as_a_bad_paren
             .expect("the serve loop reads");
     };
     let (end, ()) = tokio::join!(serve, script);
-    assert_eq!(end, TaskServeEnd::BadParentFrame);
+    assert!(matches!(end, TaskServeEnd::BadParentFrame(_)), "{end:?}");
 }
 
 /// A shared async child ignores a cancel of a dispatch that it does not run,
