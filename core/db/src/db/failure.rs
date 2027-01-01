@@ -1531,7 +1531,7 @@ mod tests {
 
     /// The driver error of a statement that the server refused with `code`, on
     /// `database`.
-    async fn refused_with(
+    async fn driver_error_refused_with(
         database: &crate::db_test_support::databases::TestDatabase,
         code: &str,
     ) -> tokio_postgres::Error {
@@ -1553,9 +1553,9 @@ mod tests {
     ) {
         let database = crate::db_test_support::databases::TestDatabase::create_empty().await;
         for (code, expected) in DRIVER_ERROR_CASES {
-            let one = refused_with(&database, code).await;
+            let one = driver_error_refused_with(&database, code).await;
             assert_eq!(driver_error_transience(&one), expected, "{code}: the table");
-            let held = refused_with(&database, code).await;
+            let held = driver_error_refused_with(&database, code).await;
             assert_eq!(reading(held), expected, "{code}: {place}");
         }
         database.drop().await;
