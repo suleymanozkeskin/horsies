@@ -2345,6 +2345,16 @@ cell = "S23/clients"
 guarantee = "S23"
 client = "typescript"
 runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_flt_08_lost_replies.test.ts::flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_one_run"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "FLT-08, TypeScript twin: a reply lost once is repaired in the call and each call makes one run."
+
+[[entry]]
+cell = "S23/clients"
+guarantee = "S23"
+client = "typescript"
+runner = "ts-e2e"
 id = "clients/typescript/tests/e2e/scenarios/test_flt_08_lost_replies.test.ts::flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_the_repair_keeps_the_run"
 requires = ["postgres-createdb"]
 kind = "LINK"
