@@ -46,6 +46,15 @@ struct Shared {
     alone: ClaimRouteInput,
 }
 
+/// The id of the server process of `client`.
+async fn pid_of(client: &tokio_postgres::Client) -> i32 {
+    client
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .expect("the process of the session")
+        .get(0)
+}
+
 /// How an attempt of a test ends.
 #[derive(Clone, Copy)]
 enum End {
@@ -273,6 +282,29 @@ impl Shared {
     async fn until_one_waits(&self) {
         let observer = crate::test_support::connect(self.fx.pool.url()).await;
         until_a_session_waits_for_a_lock(&observer).await;
+    }
+
+    /// Waits until a session of this database waits for a lock of the session `pid`.
+    async fn until_one_waits_for(&self, pid: i32) {
+        let started = tokio::time::Instant::now();
+        loop {
+            let is_waited_for: bool = sql::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                     WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(pid)
+            .fetch_one(&self.fx.pool)
+            .await
+            .expect("read the sessions that wait");
+            if is_waited_for {
+                return;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "no session waited for the session {pid} within 30 s"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     /// Waits until `count` sessions of this database wait for a lock.
@@ -1077,9 +1109,10 @@ async fn the_ends_of_a_begin_batch_lock_the_task_names_in_the_order_of_their_ids
     assert_eq!(left, 0, "both ended");
 }
 
-/// A begin batch settles two attempts, and only the first one was sent alone. Another writer
-/// holds the entry of the second one. The begin waits for that entry before it holds the task
-/// name: a writer that has the entry can lock the name next.
+/// A begin batch settles two attempts, and only the first one was sent alone. Its update has
+/// committed, and another writer takes the entry of the second attempt before the transaction
+/// that settles them. That transaction waits for the entry before it holds the task name: a
+/// writer that has the entry can lock the name next.
 #[tokio::test]
 async fn a_begin_batch_locks_its_entries_before_the_task_name_of_one_attempt() {
     let shared = Shared::new().await;
@@ -1105,22 +1138,33 @@ async fn a_begin_batch_locks_its_entries_before_the_task_name_of_one_attempt() {
              WHERE name = 'plain_task'",
         )
         .await;
-    let mut holder = crate::test_support::connect(shared.fx.pool.url()).await;
-    let holder = holder.transaction().await.expect("a transaction");
-    let _held = holder
-        .execute(
-            "SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
-            &[&plain.task_run_id],
-        )
+    // The transaction that settles the attempts reads this table first, so it stops there.
+    let mut gate = crate::test_support::connect(shared.fx.pool.url()).await;
+    let gate_pid = pid_of(&gate).await;
+    let gate = gate.transaction().await.expect("a transaction");
+    gate.batch_execute("LOCK TABLE perennial.perennial_retention_classes IN ACCESS EXCLUSIVE MODE")
         .await
-        .expect("the entry");
+        .expect("the gate");
+    let mut holder = crate::test_support::connect(shared.fx.pool.url()).await;
+    let holder_pid = pid_of(&holder).await;
+    let holder = holder.transaction().await.expect("a transaction");
     let items = [begin_item(alone), begin_item(plain)];
     let worker_id = shared.fx.ids.worker_id;
     let drain = NoticeDrain::LeaveInOutbox;
     let (begun, ()) = tokio::join!(
         begin_attempt_batch(&shared.fx.core, LOG, worker_id, &items, drain),
         async {
-            shared.until_one_waits().await;
+            shared.until_one_waits_for(gate_pid).await;
+            let _taken_after_the_update = holder
+                .execute(
+                    "SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 \
+                     FOR UPDATE NOWAIT",
+                    &[&plain.task_run_id],
+                )
+                .await
+                .expect("the update of the begin has committed, so its entries are free");
+            gate.commit().await.expect("the release of the gate");
+            shared.until_one_waits_for(holder_pid).await;
             let is_free = shared.is_free(TASK).await;
             holder.commit().await.expect("the release of the entry");
             assert!(
