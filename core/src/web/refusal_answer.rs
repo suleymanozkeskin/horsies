@@ -236,6 +236,7 @@ macro_rules! deploy_answer_arms {
             | DeployCode::DatabaseConnectionVariableRefused
             | DeployCode::DatabasePasswordMissing
             | DeployCode::DatabaseAuthenticationFailedInClient
+            | DeployCode::DatabaseServerCertificateRefused
             | DeployCode::SessionUrlKeepsNoSessionState
             | DeployCode::AppDatabaseRelayListenNotDelivered
             | DeployCode::DatabaseDataCorrupted
