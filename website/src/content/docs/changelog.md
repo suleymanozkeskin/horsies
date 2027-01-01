@@ -143,6 +143,20 @@ marked **Breaking** below.
   as a warning, also at the end of `async with`, `with` and `await using`. A close that comes
   while another one runs waits for it and gives the same answer; before, it returned at once.
   The union has its name in `perennial.sets` and `perennial-engine/sets`.
+- **Breaking: a worker waits 25 s for its running work at a stop, not 300 s.** This is the
+  default of `shutdown_wait_limit` (TypeScript `shutdownWaitLimit`) in the three clients. A
+  body that runs longer ends with `ATTEMPT_LOST_AT_WORKER_SHUTDOWN` at each deploy. An app
+  with longer bodies must set the limit, and the stop time of its deploy tool above it. The
+  stop now fits into the 30 s that Kubernetes and a Kamal role wait before they kill a
+  worker. Before, they killed it first, and the ends of its running work came 185 s to 310 s
+  later. Docker waits only 10 s: raise that to 30 s. The longest stop, with a database that
+  does not answer, is 287 s in place of 562 s. The page
+  [Rolling Deploys](https://suleymanozkeskin.github.io/perennial/operations/rolling-deploys/)
+  has the settings of each tool.
+- **Breaking: `GET /api/health` of the web UI answers 503 when a check fails**, in the
+  Python, TypeScript and Rust clients. It answered 200, so an uptime checker that reads only
+  the status saw nothing. The body is the same: each check with `PASSING` or `FAILING`. A 503
+  with a `code` and no `checks` is a read that failed, as before.
 - **Python: a graph builds faster when its nodes have inputs with fields.** The static
   fields of a node input are encoded once. Before, each field was encoded, read back and
   encoded again with the others. A graph of 10 nodes, each with an input of 50 rows, built
@@ -591,6 +605,10 @@ marked **Breaking** below.
   compile.
 
 ### Fixed
+- **`perennial worker` and the other commands end at a `SIGTERM` that comes before the app is
+  loaded**, in Python and TypeScript, with the exit code 143. Such a signal did nothing when
+  the command was the first process of a container: the worker started, and the container was
+  killed at the end of its stop time.
 - **Python: a database step parameter that a statement cannot hold is the documented refusal.**
   An integer outside 64 bits, or a JSON value nested deeper than `json.dumps` can walk, gives
   `DatabaseStatementFailed` with `StatementRefusedByEngine(PARAMETER_REFUSED)`. Before, the
@@ -1081,7 +1099,7 @@ marked **Breaking** below.
   and for workflow runs on a paused queue.
 - **The stop grace that a worker logs at its start is long enough.** It counted
   one of the two waits for killed children that end a drain. With the default
-  times it is 562 s, not 557 s: give the process supervisor at least that.
+  times of 0.9.0 it is 562 s, not 557 s. With the default times of 0.10.0 it is 287 s.
 - **TypeScript: on Linux with musl, the load error says what to do.** The release
   has no platform package for musl, for example Alpine Linux. The error named the
   package `perennial-engine-linux-x64-musl`, which a user cannot install. It now

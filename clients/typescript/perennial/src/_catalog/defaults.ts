@@ -26,7 +26,7 @@ export const CLIENT_DEFAULTS = {
     beatIntervalSeconds: 30,
     selfStopAfterSeconds: 120,
     livenessMarginSeconds: 30,
-    shutdownWaitLimitSeconds: 300,
+    shutdownWaitLimitSeconds: 25,
   },
   scheduler: {
     checkIntervalSeconds: 1,
@@ -75,7 +75,7 @@ export const WORKER_SELF_STOP_AFTER_SECONDS = 120;
 
 export const WORKER_LIVENESS_MARGIN_SECONDS = 30;
 
-export const WORKER_SHUTDOWN_WAIT_LIMIT_SECONDS = 300;
+export const WORKER_SHUTDOWN_WAIT_LIMIT_SECONDS = 25;
 
 export const SCHEDULER_CHECK_INTERVAL_SECONDS = 1;
 
