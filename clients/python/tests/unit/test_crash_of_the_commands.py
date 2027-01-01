@@ -58,5 +58,5 @@ def test_an_exception_of_the_worker_exits_70_with_its_traceback(
 def test_the_status_of_a_worker_that_a_defect_ended_is_the_one_of_the_core() -> None:
     # The core's table names it (`WorkerExitCode::WorkerDefect`); before, the client wrote 70 itself.
     assert WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.WORKER_DEFECT] == _core.worker_exit_code_named('WORKER_DEFECT') == 70
-    with pytest.raises(ValueError, match="unknown worker exit code 'DEFECT'"):
+    with pytest.raises(ValueError, match='unknown worker exit code "DEFECT"'):
         _core.worker_exit_code_named('DEFECT')

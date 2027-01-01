@@ -17,6 +17,7 @@ fn exit_code_number(code: WorkerExitCode) -> u8 {
         WorkerExitCode::ModuleImportFailed => 6,
         WorkerExitCode::DeploymentProblemMayClear => 9,
         WorkerExitCode::UsageInvalid => 64,
+        WorkerExitCode::WorkerDefect => 70,
     }
 }
 
