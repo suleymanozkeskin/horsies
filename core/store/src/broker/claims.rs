@@ -56,7 +56,7 @@ use crate::history::periods::aligned_range_for_date;
 use perennial_core_db::db::retention_class_cache::CachedClass;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{
-    CorePool, IsolationLevel, ParameterType, PooledConnection, RefusalCause, StatementFailure,
+    CorePool, IsolationLevel, ParameterType, PooledConnection, RefusalCause, Row, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::catalog::SeatEndCode;
@@ -1488,6 +1488,28 @@ pub(crate) fn retention_meta_of(
         }
         .into()),
     }
+}
+
+/// Keeps in the cache of `pool` the retention class `class_id` of `family`, as `row` of
+/// `statement` gives it in the columns `class_kind` and `class_leaf_days`.
+///
+/// Each read of the registry that gives a call its class gives these columns too. Without them
+/// the first send or start of a process does not know whether its class has id ranges, and a
+/// transaction writes it in the place of one statement.
+///
+/// Errors: a kind or a leaf width that no class has.
+pub fn remember_class_of_row(
+    pool: &CorePool,
+    statement: &TypedStatement,
+    row: &Row,
+    (family, class_id): (RetentionFamily, i16),
+) -> Result<(), BrokerError> {
+    let kind: i16 = column(row, statement, "class_kind")?;
+    let leaf_days: Option<i16> = column(row, statement, "class_leaf_days")?;
+    let meta = retention_meta_of(statement.name(), class_id, kind, leaf_days)?;
+    pool.retention_class_cache()
+        .remember(&[(class_id, CachedClass { family, meta })]);
+    Ok(())
 }
 
 /// The microseconds of the `label` (a lease or a delay) as an `int8`. Pure.

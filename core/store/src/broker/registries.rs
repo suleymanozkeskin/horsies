@@ -2151,7 +2151,8 @@ async fn write_tasks_in_tx(
     tasks: &[&TaskDeclaration],
     ids: &mut RegisteredIds,
 ) -> Result<(), RegistrationError> {
-    // 9. Task options, task names, attempt routes, and task published value names.
+    // 9. Task options, task names, attempt routes, the priority of the queue for the route of
+    //    each task, and task published value names.
     if tasks.is_empty() {
         return Ok(());
     }
@@ -2172,6 +2173,9 @@ async fn write_tasks_in_tx(
     }
     batched_rows::write_task_rows(tx, &rows, &stored, ids).await?;
     batched_rows::ensure_attempt_routes(tx, &routes, ids).await?;
+    let names = tasks.iter().map(|task| ids.task_names[&task.name]);
+    let task_name_ids: Vec<i32> = names.collect();
+    batched_rows::ensure_priorities_of_task_routes(tx, &task_name_ids).await?;
 
     for task in tasks {
         let task_name_id = ids.task_names[&task.name];

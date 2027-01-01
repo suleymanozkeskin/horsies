@@ -244,9 +244,15 @@ marked **Breaking** below.
   The two statements for one item read the priority of the route and do not insert it
   again. The rules of `perennial_attempt_queue` and `perennial_task_runs` begin with
   one short test for the row that a send writes. A row that fails it goes on to every
-  rule, so the rules refuse the same rows with the same errors. The first send with a
-  priority that its route never had goes through the transaction, 12 round trips
+  rule, so the rules refuse the same rows with the same errors. The first send that
+  names a priority that its route never had goes through the transaction, 12 round trips
   more, once in the life of the database.
+- **The first send and the first start of a client process take one statement more than
+  each later one.** Before, a transaction wrote them: 13 statements for the send, and 12
+  for the start. A new process did not know what kind of retention class the task has,
+  and a new database had no priority for the route of the task. The read of the options
+  brings the kind of the class along now, and a registration writes the priority of the
+  queue for the route of each task.
 - **A claim, a begin and the rows of a workflow step take less CPU of the server.** The
   rules of `perennial_attempt_queue` and `perennial_task_runs` now have a short test for
   each kind of row that the engine writes most: the task run of a send and of a step,

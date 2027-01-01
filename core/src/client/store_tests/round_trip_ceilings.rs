@@ -23,9 +23,10 @@ use perennial_core_store::broker::enqueue_task::NoticeDrain;
 use perennial_core_store::broker::owed_notices::PumpPool;
 use perennial_core_store::broker::pools::transaction_mode_core_pool_for_test_url;
 use perennial_core_store::broker::round_trip_ceilings::{
-    RoundTrips, FIRST_SEND_OF_A_ROUTE_PRIORITY, SEND_AFTER_A_DEPLOY, SEND_IN_A_CALLER_TRANSACTION,
-    SEND_OF_AN_ATTEMPT, SEND_OF_A_WARM_CLIENT, SEND_WHOSE_KEY_EXISTS, START_AFTER_A_DEPLOY,
-    START_OF_A_WARM_CLIENT, START_OF_ONE_RUN_STATEMENTS, WORKFLOW_START_ONE_RUN,
+    RoundTrips, FIRST_SEND_OF_A_CLIENT, FIRST_SEND_OF_A_ROUTE_PRIORITY, FIRST_START_OF_A_CLIENT,
+    SEND_AFTER_A_DEPLOY, SEND_IN_A_CALLER_TRANSACTION, SEND_OF_AN_ATTEMPT, SEND_OF_A_WARM_CLIENT,
+    SEND_WHOSE_KEY_EXISTS, START_AFTER_A_DEPLOY, START_OF_A_WARM_CLIENT,
+    START_OF_ONE_RUN_STATEMENTS, WORKFLOW_START_ONE_RUN,
 };
 use perennial_core_store::history::enqueue::TaskSendItem;
 use perennial_core_store::history::rerun::{CallerResult, CallerStatement, CallerTransaction};
@@ -47,7 +48,7 @@ async fn a_send_of_one_item_starts_a_drain_only_when_its_commit_owes() {
     let fx = TaskSendFixture::new().await;
     let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
     let client = wire::client_on(fx.pool.url());
-    // The first send of a client goes by the transaction, and its pool then knows the class.
+    // The first send reads the options of the task, and its pool then knows the class.
     for _warm in 0..2 {
         let args = json!({
             "task": wire::task("plain_task"),
@@ -107,7 +108,7 @@ async fn a_warm_client_sends_with_one_round_trip_and_no_drain() {
             }
         }
     };
-    // The first send goes by the transaction, and its commit starts a drain on the main pool.
+    // The first send reads the options of the task.
     send().await;
     let on = client.connected_in_test();
     let pools = on.open_pools().expect("the pools of the client");
@@ -176,6 +177,67 @@ async fn queue_priority_of_the_plain_task(fx: &TaskSendFixture) -> i16 {
         .await
         .expect("the queue of the task")
         .get(0)
+}
+
+/// A new client on `url` that made one call, the read of the state of a queue. So it is connected,
+/// and it has read neither the options of a task nor a retention class: the next send or start
+/// is its first one.
+async fn connected_client(url: &str) -> crate::client::ClientCore {
+    let client = wire::client_on(url);
+    let _any_answer = wire::call(
+        &client,
+        "read_queue_state",
+        json!({ "name": "default" }),
+        &[],
+    )
+    .await;
+    client
+}
+
+/// The first send of a new client after the registration of its task is the read of the
+/// options, and then the statements of each later send. No transaction goes, and no read of the
+/// retention class.
+#[tokio::test]
+async fn the_first_send_of_a_new_client_reads_the_options_and_is_then_as_each_later_one() {
+    let fx = TaskSendFixture::new().await;
+    let client = connected_client(fx.pool.url()).await;
+    let on = client.connected_in_test();
+    let pools = on.open_pools().expect("the pools of the client");
+    let send = || send_with_left_out_options(&client);
+
+    let (first, ()) =
+        statements_of_a_send("first send of a new client", pools.main(), send()).await;
+    let (next, ()) = statements_of_a_send("next send", pools.main(), send()).await;
+
+    assert_eq!(first, BTreeMap::from(FIRST_SEND_OF_A_CLIENT));
+    assert_eq!(next, BTreeMap::from(SEND_OF_A_WARM_CLIENT));
+}
+
+/// A first send that names its retention reads that class too, in one statement more.
+#[tokio::test]
+async fn the_first_send_that_names_its_retention_reads_the_class_and_takes_no_transaction() {
+    let fx = TaskSendFixture::new().await;
+    let client = connected_client(fx.pool.url()).await;
+    let on = client.connected_in_test();
+    let pools = on.open_pools().expect("the pools of the client");
+    let send = || async {
+        let args = json!({
+            "task": wire::task("plain_task"),
+            "item": {
+                "input": wire::whole(b"1"),
+                "due": { "kind": "now" },
+                "retention": { "kind": "days", "days": 30 },
+            },
+        });
+        let reply = wire::call(&client, "send_task", args, b"1").await;
+        assert!(matches!(reply, WireReply::Answered { .. }), "{reply:?}");
+    };
+
+    let (first, ()) = statements_of_a_send("first send in a class", pools.main(), send()).await;
+
+    let mut expected = BTreeMap::from(FIRST_SEND_OF_A_CLIENT);
+    assert_eq!(expected.insert("wire_retention_period_class", 1), None);
+    assert_eq!(first, expected);
 }
 
 /// The first send of a route with a new priority takes the statement, which writes nothing,
@@ -398,7 +460,9 @@ async fn sent_in_a_caller_transaction(
 }
 
 /// A send of a warm client in the transaction of its caller is one statement on the connection
-/// of the caller, and none on the own pool.
+/// of the caller, and none on the own pool. The commit of the caller owes a notice, so a task
+/// beside the send watches it: its reads are no part of the send, and the first one can come
+/// before or after the counts.
 #[tokio::test]
 async fn a_warm_client_sends_in_a_caller_transaction_with_one_statement() {
     let fx = TaskSendFixture::new().await;
@@ -407,9 +471,10 @@ async fn a_warm_client_sends_in_a_caller_transaction_with_one_statement() {
     let on = client.connected_in_test();
     let pools = on.open_pools().expect("the pools of the client");
 
-    let (on_the_caller, on_the_pool) =
+    let (on_the_caller, mut on_the_pool) =
         sent_in_a_caller_transaction(&client, pools.main(), fx.pool.url()).await;
 
+    let _reads_of_the_watch = on_the_pool.remove("caller_transaction_status");
     assert_eq!(on_the_caller, SEND_IN_A_CALLER_TRANSACTION);
     assert_eq!(on_the_pool, BTreeMap::new());
 }
@@ -453,7 +518,7 @@ async fn a_warm_client_starts_runs_with_one_round_trip_each_and_no_drain() {
     let h = graph_harness().await;
     let client = wire::client_on(h.db.url());
     let start = || start_with_retention(&client, serde_json::Value::Null);
-    // The first start goes by the transaction, and its commit starts a drain on the main pool.
+    // The first start reads the retention class of the version.
     start().await;
     let on = client.connected_in_test();
     let pools = on.open_pools().expect("the pools of the client");
@@ -576,14 +641,29 @@ async fn a_warm_client_starts_a_run_that_names_no_retention_with_one_statement()
     h.teardown().await;
 }
 
+/// The first start of a new client is the read of the retention class of the version, and then
+/// the statements of each later start. No transaction goes.
+#[tokio::test]
+async fn the_first_start_of_a_new_client_reads_the_class_and_is_then_as_each_later_one() {
+    let h = graph_harness().await;
+    let client = connected_client(h.db.url()).await;
+    let on = client.connected_in_test();
+    let pools = on.open_pools().expect("the pools of the client");
+    let start = || start_with_retention(&client, serde_json::Value::Null);
+
+    let first = statements_of_a_start("first start of a new client", pools.main(), start()).await;
+    let next = statements_of_a_start("next start", pools.main(), start()).await;
+
+    assert_eq!(first, BTreeMap::from(FIRST_START_OF_A_CLIENT));
+    assert_eq!(next, BTreeMap::from(START_OF_A_WARM_CLIENT));
+    h.teardown().await;
+}
+
 /// A deploy changes the retention class of the version that the pool of a client
 /// remembers. The first start after it asks the statement, which writes nothing. A read
 /// shows the other class, so the call builds the start again with a read of the registry,
-/// and the statement writes that start. No statement of a transaction goes. The next start
-/// takes one statement.
-///
-/// The counts hold only when the pool has read the new class before, so the test makes one
-/// start in that class first.
+/// and the statement writes that start. No statement of a transaction goes, although the pool
+/// has never read the new class. The next start takes one statement.
 #[tokio::test]
 async fn the_first_start_of_a_client_after_a_deploy_builds_again_and_the_next_takes_one_statement()
 {
@@ -593,8 +673,6 @@ async fn the_first_start_of_a_client_after_a_deploy_builds_again_and_the_next_ta
     });
     let h = GraphTestHarness::new(config).await;
     let client = wire::client_on(h.db.url());
-    let new_class = json!({ "kind": "days", "days": DAYS_OF_THE_DEPLOY });
-    start_with_retention(&client, new_class).await;
     let start = || start_with_retention(&client, serde_json::Value::Null);
     for _warm in 0..2 {
         start().await;
