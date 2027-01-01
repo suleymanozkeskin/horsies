@@ -101,5 +101,5 @@ fn one_more_record_of_a_decode_allocates_nothing() {
         assert_eq!(count_of("many")?, count_of("few")?);
         Ok(())
     })
-    .unwrap();
+    .expect("the plan is made and both texts are decoded");
 }
