@@ -65,7 +65,8 @@ No client sets the doorbell bound or the poll interval.
 A send of one item goes alone when its pool has a free connection or may open one. When every connection is busy, the send waits. All sends that wait when a connection comes back go together: one statement, one round trip and one commit. No timer holds a send back to collect others, and a send that waits with no other goes alone.
 
 - A group holds sends of one item with no key and no run limit, that an app makes itself. They can name different tasks and queues. Every other send waits for a connection alone.
-- Each call gets the answer of its own send. When the statement cannot write one send of a group, it writes none of them, and each one goes alone. So a refused send stops no other send.
+- Each call gets the answer of its own send. The statement leaves out a send that the rules refuse, such as one whose deadline has passed or whose value is over the limit, and it writes the others. So a refused send stops no other send.
+- A call waits for a connection no longer than it waits alone: at most `acquire_timeout` of the app, also when its send goes alone after a group.
 - When the reply of a group is lost, each of its calls answers `MaybeSent` with its own run, and `app.repeat` repairs each one. When Perennial itself ends its work on a group before the answer, each of its calls answers `MaybeSent` too, with the reason `WorkEndedWithNoAnswer`: the repair is the same, and the log has the cause.
 - A pool for a transaction pooler makes no groups.
 

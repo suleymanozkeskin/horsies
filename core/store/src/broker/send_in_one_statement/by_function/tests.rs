@@ -9,7 +9,7 @@ use perennial_core_model::core::defaults::LOCK_NS_ID_RANGE;
 
 /// The arguments of a send of the plain task that the function writes, as SQL. `$1` is the
 /// retention class, and `$2` the id of the run.
-const WRITTEN: [(&str, &str); 33] = [
+const WRITTEN: [(&str, &str); 32] = [
     ("p_id", "$2::uuid"),
     ("p_request_digest", "gen_random_uuid()"),
     ("p_trace_id", "NULL"),
@@ -41,7 +41,6 @@ const WRITTEN: [(&str, &str); 33] = [
     ("p_claim_worker_id", "NULL"),
     ("p_claim_generation", "NULL"),
     ("p_claim_attempt", "NULL"),
-    ("p_doorbell_prefix", "'perennial_route_'"),
     ("p_doorbell_payload", "'send'"),
 ];
 
