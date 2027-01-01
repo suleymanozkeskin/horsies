@@ -4,7 +4,12 @@
 // The runtime hands all of these over in one turn. The bodies would then hold the loop together for the sum of their times:
 // timers, cancels and other answers wait, and after 5 s the worker counts the loop as blocked and kills the child with every run
 // in it. So each start of a body, and each answer to a call of a body, waits here for a turn of its own.
+//
+// A turn that code of one run asks for goes to code of any run. So each later turn runs outside the async context of the code
+// that asked for it: what one run keeps in an `AsyncLocalStorage` reaches no other run, and the marks of the loop name no run for
+// code of another one (`loop_marks.ts`).
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import timers from "node:timers";
 
 import { PerennialDefect } from "../defect.ts";
@@ -17,7 +22,17 @@ export type LoopStep = () => TurnUse;
 
 /** The `setImmediate` of the runtime, not the global one: a body or the fake timers of a test runner can replace that, and the
  * timers of a body count as its own work. */
-const nextTurn = timers.setImmediate;
+const setNextTurn = timers.setImmediate;
+
+/** Calls a function in the async context in which this module was loaded: no run has begun then. */
+const outsideEachRun = AsyncLocalStorage.snapshot();
+
+/** Runs `turn` in the next turn of the loop, outside each run. */
+function nextTurn(turn: () => void): void {
+  outsideEachRun(() => {
+    setNextTurn(turn);
+  });
+}
 
 /** While bodies wait for a turn, one piece of the work on returned values runs in this time. Engine tuning: a piece holds the loop
  * for about 5 ms, so all of this work together takes about a quarter of a busy loop. A smaller value ends large values sooner and

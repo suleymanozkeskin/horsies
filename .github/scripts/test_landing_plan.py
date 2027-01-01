@@ -53,7 +53,11 @@ def checked(tests: object, repository: Path, *crates: object) -> object:
         (['webui/package.json'], {'webui'}),
         (['core/webui-dist/index.html'], {'webui', 'rust', 'generated', 'fault_harness', 'typescript_codegen'}),
         (['a_new_folder/x'], {'outside_crates', 'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness', 'typescript_codegen'}),
-        (['.github/workflows/tests.yml'], {'outside_crates', 'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness', 'typescript_codegen'}),
+        (['.github/scripts/test_run_scopes.py', '.github/workflows/tests-full.yml'], set[str]()),
+        (['.github/scripts/check-outside-crates.sh'], {'outside_crates'}),
+        (['.github/scripts/core_crates.py'], {'rust', 'generated'}),
+        (['.github/scripts/a_new_script.sh'], {'outside_crates', 'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness', 'typescript_codegen'}),
+        (['.github/workflows/tests.yml'], {'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness', 'typescript_codegen'}),
         (['core/store/src/broker/pools.rs'], {'rust', 'generated', 'fault_harness', 'typescript_codegen'}),
         (['core/model/src/lib.rs'], {'outside_crates', 'rust', 'generated', 'fault_harness', 'typescript_codegen'}),
         (['spec/rust/perennial/src/lib.rs'], {'outside_crates', 'generated'}),
@@ -72,6 +76,27 @@ def test_each_folder_of_the_repository_is_known() -> None:
     unknown = {path.split('/')[0] for path in listed if path and not any(landing_plan.covers(pattern, path) for pattern in known)}
     # A change of these starts every check. A new entry here is a decision: give it a check, or let it start all.
     assert unknown <= {'.gitattributes', '.github', '.gitignore', 'LICENSE'}
+
+
+def test_each_file_of_the_ci_folder_has_its_place() -> None:
+    listed = subprocess.run(['git', 'ls-files', '.github'], cwd=REPOSITORY, capture_output=True, text=True, check=True).stdout.split()
+    unknown = [path for path in listed if any('no check knows' in cause for cause in landing_plan.checks_of([path]).values())]
+    assert not unknown, 'give each of these a check that reads it, or a place in READ_BY_NO_CHECK'
+
+
+def test_a_ci_script_that_a_crate_outside_the_workspace_uses_starts_their_check() -> None:
+    """Each file of .github that the script of that check, a crate of it, or a folder that such a crate compiles names."""
+    listed = subprocess.run(
+        ['bash', '.github/scripts/check-outside-crates.sh', '--list'], cwd=REPOSITORY, capture_output=True, text=True, check=True
+    ).stdout.split()
+    found = subprocess.run(
+        ['git', 'grep', '-hoE', r'(\.github|\$here)/(scripts/)?[A-Za-z_.-]+\.(sh|py|json|txt)', '--', '.github/scripts/check-outside-crates.sh', *listed],
+        cwd=REPOSITORY, capture_output=True, text=True,
+    ).stdout.split()
+    assert '.github/scripts/surface-cargo.sh' in found
+    for path in sorted(set(found)):
+        assert 'outside_crates' in landing_plan.checks_of([path]), path
+
 
 
 def test_each_name_goes_to_its_runner() -> None:

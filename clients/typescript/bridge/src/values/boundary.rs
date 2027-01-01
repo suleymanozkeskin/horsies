@@ -31,7 +31,6 @@
 
 use chrono::{DateTime, Utc};
 use napi::bindgen_prelude::BigInt;
-use uuid::Uuid;
 
 /// The rule of a `BigInt` that must hold a `u64`.
 const U64_RULE: &str = "an integer from 0 to 18446744073709551615";
@@ -43,10 +42,6 @@ const I64_RULE: &str = "an integer from -9223372036854775808 to 9223372036854775
 #[cfg(test)]
 const INSTANT_RULE: &str =
     "epoch microseconds of an instant from year -262143 to year 262142 (UTC)";
-
-/// The rule of a UUID text.
-const UUID_RULE: &str = "a UUID in lower-case hyphenated form, for example \
-                         01890a5d-ac96-774b-bcce-b302099a8057";
 
 /// The rule of a number that must hold a `u32`.
 #[cfg(test)]
@@ -159,29 +154,6 @@ pub fn instant_of_epoch_micros(
         .ok_or_else(|| BoundaryRefusal::new(subject, INSTANT_RULE))
 }
 
-/// The UUID of a lower-case hyphenated text, or the refusal of `subject`.
-/// Another form of the same UUID (upper case, braces, no hyphens) is
-/// refused: the package sends one form. Pure.
-pub fn uuid_of_text(subject: &str, text: &str) -> Result<Uuid, BoundaryRefusal> {
-    match Uuid::try_parse(text) {
-        Ok(id) => {
-            let mut written = [0u8; uuid::fmt::Hyphenated::LENGTH];
-            if id.hyphenated().encode_lower(&mut written) == text {
-                Ok(id)
-            } else {
-                Err(BoundaryRefusal::new(subject, UUID_RULE))
-            }
-        }
-        Err(_) => Err(BoundaryRefusal::new(subject, UUID_RULE)),
-    }
-}
-
-/// `id` as lower-case hyphenated text. Pure.
-#[cfg(test)]
-pub fn text_of_uuid(id: Uuid) -> String {
-    id.hyphenated().to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use chrono::TimeZone;
@@ -287,42 +259,5 @@ mod tests {
                 "{refused}"
             );
         }
-    }
-
-    #[test]
-    fn a_lower_case_hyphenated_uuid_is_read() {
-        let text = "01890a5d-ac96-774b-bcce-b302099a8057";
-        let id = uuid_of_text("taskId", text).expect("the text is a UUID");
-        assert_eq!(text_of_uuid(id), text);
-    }
-
-    #[test]
-    fn another_form_of_a_uuid_is_refused() {
-        for refused in [
-            "01890A5D-AC96-774B-BCCE-B302099A8057",
-            "01890a5dac96774bbcceb302099a8057",
-            "{01890a5d-ac96-774b-bcce-b302099a8057}",
-            "not a uuid",
-        ] {
-            assert_eq!(
-                uuid_of_text("taskId", refused),
-                Err(BoundaryRefusal::new("taskId", UUID_RULE)),
-                "{refused}"
-            );
-        }
-    }
-
-    #[cfg(not(target_env = "musl"))]
-    #[test]
-    fn uuid_of_text_makes_no_heap_allocation() {
-        let text = "01890a5d-ac96-774b-bcce-b302099a8057";
-        let (parsed, counts) =
-            crate::efficiency_alloc::measure_allocs(|| uuid_of_text("taskId", text));
-        assert!(parsed.is_ok());
-        assert_eq!(
-            counts.allocs, 0,
-            "expected 0 heap allocations in uuid_of_text, observed {} ({} bytes)",
-            counts.allocs, counts.bytes
-        );
     }
 }

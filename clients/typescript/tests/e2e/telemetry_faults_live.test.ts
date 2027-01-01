@@ -439,26 +439,54 @@ describe("telemetry faults on live workers", () => {
   }, TEST_TIMEOUT_MS);
 
   test("tasks complete and the worker stops in time when the trace collector is absent", async () => {
-    const endpoint = `http://127.0.0.1:${String(await freePort())}/v1/traces`;
+    let attempts = 0;
 
-    await withTelemetryWorker("telemetry_absent_collector", { PERENNIAL_E2E_OTLP_ENDPOINT: endpoint }, async (client, worker) => {
-      const outs: number[] = [];
-
-      for (let input = 0; input < 3; input += 1) {
-        outs.push(await waitQuick(client, input));
-      }
-
-      assert.deepEqual(outs, [1, 2, 3]);
-
-      const started = Date.now();
-
-      worker.child.kill("SIGTERM");
-      const ended = await endedWithin(worker.ended, 40_000, "absent collector worker stop");
-      const stopMs = Date.now() - started;
-
-      assert.equal(ended.code, 0, JSON.stringify(ended));
-      assert.ok(stopMs <= STOP_BOUND_MS, `the worker stopped after ${String(stopMs)}ms`);
+    const collector = createNetServer((socket) => {
+      socket.on("error", () => undefined);
+      attempts += 1;
+      socket.destroy();
     });
+
+    await listenServer(collector, 0, "127.0.0.1");
+    const address = collector.address();
+
+    if (address === null || typeof address === "string") {
+      await closeServer(collector);
+      throw new Error("the absent collector has no address");
+    }
+
+    const endpoint = `http://127.0.0.1:${String(address.port)}/v1/traces`;
+
+    try {
+      await withTelemetryWorker("telemetry_absent_collector", { PERENNIAL_E2E_OTLP_ENDPOINT: endpoint }, async (client, worker) => {
+        const outs: number[] = [];
+
+        for (let input = 0; input < 3; input += 1) {
+          outs.push(await waitQuick(client, input));
+        }
+
+        assert.deepEqual(outs, [1, 2, 3]);
+
+        const acceptDeadline = Date.now() + 15_000;
+
+        while (attempts === 0 && Date.now() < acceptDeadline) {
+          await sleep(100);
+        }
+
+        assert.ok(attempts > 0, "the exporter did not attempt to connect to the absent collector");
+
+        const started = Date.now();
+
+        worker.child.kill("SIGTERM");
+        const ended = await endedWithin(worker.ended, 40_000, "absent collector worker stop");
+        const stopMs = Date.now() - started;
+
+        assert.equal(ended.code, 0, JSON.stringify(ended));
+        assert.ok(stopMs <= STOP_BOUND_MS, `the worker stopped after ${String(stopMs)}ms`);
+      });
+    } finally {
+      await closeServer(collector);
+    }
   }, TEST_TIMEOUT_MS);
 
   test("tasks complete and the worker stops in time when the trace collector never answers", async () => {
