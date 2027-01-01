@@ -20,18 +20,17 @@ import sys
 import tracemalloc
 import typing
 import uuid
-from collections.abc import Callable, Iterator, MutableMapping, Sequence
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType
-from typing import ClassVar, cast, overload
+from typing import ClassVar, cast
 
 import pytest
 
 import perennial
 import perennial._app_calls as app_calls
 import perennial._blocking_calls as blocking_calls
-import perennial._catalog.events as catalog_events
 import perennial._catalog.wire_common as wire_common
 import perennial._catalog.wire_context as wire_context
 import perennial._context as perennial_context
@@ -43,15 +42,12 @@ import perennial.core.codec as codec
 import perennial.core.compile as compile_mod
 import perennial.core.declared_members as declared_members
 import perennial.core.durable as durable
-import perennial.core.events_conv as events_conv
 import perennial.core.graph as graph_mod
 import perennial.core.held_calls as held_calls
 import perennial.core.lost_calls as lost_calls
 import perennial.core.refusals as refusals
 import perennial.core.run_limit_key as run_limit_key
 import perennial.core.text_refusal as text_refusal
-import perennial.core.web as web_mod
-import perennial.core.wire_reads as wire_reads
 import perennial.core.wire_sends as wire_sends
 from perennial._outcomes import Ok
 from perennial._runs import ChangeToken, EncodedValue, TaskRunId
@@ -159,19 +155,6 @@ async def _sample_df(ctx: perennial.AsyncWorkflowContext, payload: int) -> peren
     return Ok(payload)
 
 
-@perennial.durable_function(
-    'eff_limited_df',
-    version=1,
-    execution=perennial.Execution.SHARED,
-    deadline=perennial.RunDeadline.NO_DEADLINE,
-    retention=perennial.Retention.days(1),
-    run_limit=_SAMPLE_LIMIT.per_key(field='k'),
-)
-async def _limited_df(ctx: perennial.AsyncWorkflowContext, payload: _WidePayload) -> perennial.WorkflowResult[int]:
-    _ = ctx
-    return Ok(payload.f01)
-
-
 @perennial.task(
     'eff_retrying_task',
     execution=perennial.Execution.SHARED,
@@ -199,16 +182,6 @@ async def _sample_db_step(
 
 def _sample_origin_dict() -> BridgeDict:
     return {'kind': 'SENT_BY_CALLER'}
-
-
-def _sent_item_dict(run_int: int) -> BridgeDict:
-    return {
-        'kind': 'sent',
-        'run': str(uuid.UUID(int=run_int)),
-        'due_at': 1_700_000_000_000_000,
-        'route_id': 0,
-        'limit': {'kind': 'unlimited'},
-    }
 
 
 # ---------------------------------------------------------------------------
@@ -348,13 +321,6 @@ def test_has_lone_surrogate_does_not_yield_per_character() -> None:
 # ---------------------------------------------------------------------------
 # Per item / row / event / coroutine step
 # ---------------------------------------------------------------------------
-
-
-def _sample_feed_notice_wire() -> list[object]:
-    return [
-        'FeedNotice',
-        ['ScheduleFireRefused', 'eff_sched', 1_700_000_000_123_456_789, 'STORED_INPUT_UNREADABLE', 1_700_000_000_123_456_789, 1],
-    ]
 
 
 def test_wire_decoder_expect_slot_formats_no_paths_on_success(monkeypatch: pytest.MonkeyPatch) -> None:
