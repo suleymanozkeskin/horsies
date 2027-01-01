@@ -202,6 +202,12 @@ const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
   },
   {
     file: "engine/caller_tx.ts",
+    function: "#answerRead",
+    reason:
+      "rethrows the defect of an answer that the client cannot read, after it marked the transaction as one that can only roll back.",
+  },
+  {
+    file: "engine/caller_tx.ts",
     function: "commitTransaction",
     reason:
       "rethrows the error of the user's driver for a COMMIT that the database refused, after the rollback.",
