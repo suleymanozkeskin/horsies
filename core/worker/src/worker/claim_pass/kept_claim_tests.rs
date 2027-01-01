@@ -54,7 +54,6 @@ use perennial_core_store::broker::claims::{
 };
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::expiry_and_orphans::run_lease_expiry_pass;
-use perennial_core_store::test_support::partitions::covered_workflow_range;
 use perennial_core_store::test_support::registries::registration_of;
 use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -219,29 +218,23 @@ pub(super) async fn claim_waiting_attempts(
         .claimed
 }
 
-/// Holds, in an open transaction of `blocker`, the end row that the end of
-/// the step task `task` of `run` writes. The end waits for this transaction
-/// after it deleted the entry of the attempt and before it arms the run.
-async fn hold_the_end_row_of(h: &GraphTestHarness, blocker: &Client, run: Uuid, task: Uuid) {
-    // The row has the id of a run that the harness started now: its leaf is the one of this day.
-    let _covered = covered_workflow_range(&h.pool, h.workflow_class_id, chrono::Utc::now()).await;
+/// Holds, in an open transaction of `blocker`, the number of the next item of the inbox of
+/// `run`. The end of a step of `run` writes that item, so it waits for this transaction
+/// after it deleted the entry of the attempt and before it arms the run. A permit that it
+/// returned in between would be a lock that it holds in this wait.
+async fn hold_the_next_inbox_item_of(blocker: &Client, run: Uuid) {
     blocker.batch_execute("BEGIN").await.expect("begin");
     let held = blocker
         .execute(
-            "INSERT INTO perennial.perennial_task_run_ends ( \
-                 task_run_id, xact_id, ended_at, claimed_at, began_at, claim_generation, \
-                 worker_id, task_name_id, final_attempt, claims, ended_how, outcome, ended_by, \
-                 retention_class_id, origin, result) \
-             SELECT t.id, pg_current_xact_id()::text::bigint, t.sent_at, t.sent_at, t.sent_at, 1, \
-                    $4, t.task_name_id, 1, 1, 19, 1, 1, t.retention_class_id, 4, \
-                    '\\x006e756c6c'::bytea \
-             FROM perennial.perennial_task_runs t \
-             WHERE t.workflow_run_id = $1 AND t.id = $2 AND t.retention_class_id = $3",
-            &[&run, &task, &h.workflow_class_id, &h.ids.worker_id],
+            "INSERT INTO perennial.perennial_workflow_run_inbox ( \
+                 workflow_run_id, seq, step_seq, kind, outcome_kind) \
+             SELECT $1, n.last_value + n.is_called::integer, 1, 1, 1 \
+             FROM perennial.perennial_workflow_run_inbox_seq n",
+            &[&run],
         )
         .await
-        .expect("the blocker holds the end row");
-    assert_eq!(held, 1, "the step of the task run");
+        .expect("the blocker holds the next item");
+    assert_eq!(held, 1, "the next item of the inbox");
 }
 
 /// One stripe of the cluster cap holds the permit of a begun step task and the
@@ -263,7 +256,7 @@ async fn the_end_of_a_step_and_the_give_back_of_its_runs_wake_up_do_not_wait_for
 
     let watcher = h.db.connect().await;
     let blocker = h.db.connect().await;
-    hold_the_end_row_of(&h, &blocker, run, second.claimed.task_run_id).await;
+    hold_the_next_inbox_item_of(&blocker, run).await;
     let step_end = h.finish_running_attempt(&second, done, None);
     let give_back = async {
         wait_for_a_lock_wait_in(&watcher, "perennial_end_task_run_batch").await;
@@ -448,7 +441,7 @@ async fn the_end_of_a_step_and_the_expiry_of_its_runs_wake_up_claim_do_not_wait_
 
     let watcher = h.db.connect().await;
     let blocker = h.db.connect().await;
-    hold_the_end_row_of(&h, &blocker, run, second.claimed.task_run_id).await;
+    hold_the_next_inbox_item_of(&blocker, run).await;
     let step_end = h.finish_running_attempt(&second, done, None);
     let expiry = async {
         wait_for_a_lock_wait_in(&watcher, "perennial_end_task_run_batch").await;
