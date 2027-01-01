@@ -289,9 +289,8 @@ mod tests {
 
     #[test]
     fn a_for_before_impl_is_refused_without_panicking() {
-        let text = expanded(
-            "for impl Task { async fn run(attempt: Attempt, value: In) -> Out { } }",
-        );
+        let text =
+            expanded("for impl Task { async fn run(attempt: Attempt, value: In) -> Out { } }");
         assert!(
             text.contains("goes on `impl Task` or `impl BlockingTask`"),
             "{text}"

@@ -574,6 +574,8 @@ marked **Breaking** below.
 - **Rust: `#[perennial::task]` and `#[perennial::workflow]` read an impl with a `for<'a>`
   bound.** An impl such as `impl<F: for<'a> Fn(&'a str)> Task for Render<F>` was refused with
   a message that did not fit.
+- **Rust: a call in a workflow body can have type arguments.** `X::step_call::<>(..)` gave
+  code that is not Rust, and `X::<fn() -> u8>::step_call(..)` was not read as a call of `X`.
 - **Python: a closed event loop leaves the memory also when a call on it had no answer.** The
   future of a call holds its loop. The close of the loop now drops the futures that have no
   answer, and a read ends with its future. Before, one call that nobody awaited kept the

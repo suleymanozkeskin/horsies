@@ -2,6 +2,7 @@
 //! run (an isolated task, a task of the other shared mode, a task with a run limit, a task that publishes values), and a
 //! patch that the spec does not list. No database.
 
+use std::marker::PhantomData;
 use std::time::Duration;
 
 use perennial::{
@@ -134,6 +135,66 @@ fn an_inline_step_of_a_task_that_an_inline_step_cannot_run_is_a_problem() {
             vec!["InlineStepTaskPublishesValue".to_owned()],
         ]
     );
+}
+
+/// Modules of the program with the names of database crates.
+mod own_modules {
+    pub mod postgres {
+        pub fn format_id(id: &str) -> String {
+            format!("id-{id}")
+        }
+    }
+}
+
+/// A task whose impl has a `for<'a>` before the `for` of the impl.
+struct GenericTask<F>(PhantomData<F>);
+
+#[perennial::task]
+impl<F: for<'a> Fn(&'a str) -> String + Send + Sync + 'static> Task for GenericTask<F> {
+    const NAME: &'static str = "body_checks_generic";
+    type Input = String;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        spec(Execution::Shared)
+    }
+    async fn run(_attempt: Attempt, input: String) -> Result<String, AttemptStop<NoError>> {
+        Ok(input)
+    }
+}
+
+/// A durable function with such an impl. Its body calls a helper in an own module `postgres`, and writes the calls of its
+/// steps with type arguments.
+struct GenericFlow<F>(PhantomData<F>);
+
+#[perennial::workflow]
+impl<F: for<'a> Fn(&'a str) -> String + Send + Sync + 'static> DurableFunction for GenericFlow<F> {
+    const NAME: &'static str = "body_checks_generic_flow";
+    const VERSION: u16 = 1;
+    type Input = String;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
+    }
+    // The formatter removes the empty `::<>`.
+    #[rustfmt::skip]
+    async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
+        let id = own_modules::postgres::format_id(&input);
+        let plain: Result<String, StepError<NoError>> = ctx.run_inline_step(Plain::inline_call::<>(id)).await;
+        let generic: Result<String, StepError<NoError>> =
+            ctx.run_step(GenericTask::<fn(&str) -> String>::step_call::<>(plain?)).await;
+        Ok(generic?)
+    }
+}
+
+#[test]
+fn a_generic_definition_with_calls_that_have_type_arguments_passes() {
+    let definitions = Definitions::new()
+        .task::<Plain>()
+        .task::<GenericTask<fn(&str) -> String>>()
+        .durable_function::<GenericFlow<fn(&str) -> String>>();
+    assert_eq!(problem_codes(&definitions), Vec::<String>::new());
 }
 
 struct Blocking;

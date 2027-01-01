@@ -4436,3 +4436,12 @@ replace = "        } else if ident_text(head.get(at)).is_some_and(|text| text ==
 command = 'cargo test -p perennial-derive --lib -- workflow::tests::a_higher_ranked_bound_in_impl_generics_does_not_shadow_the_impl_for --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-call-with-type-arguments-keeps-its-type-path"
+file = "clients/rust/macros/src/workflow.rs"
+find = "    Some(tokens[..sep].iter().cloned().collect())"
+replace = "    Some(tokens[..read.end - 3].iter().cloned().collect())"
+command = 'cargo test -p perennial-derive --lib -- workflow::tests::a_turbofish_in_a_call_path_keeps_the_type_path --exact'
+expect = "fail"
+timeout_minutes = 45
