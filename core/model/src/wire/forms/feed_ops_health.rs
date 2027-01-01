@@ -7,7 +7,7 @@ use crate::core::lifecycle::attempt::ExitFacts;
 use crate::wire::forms::feed_ops_kit::{raise_unwritable, SignedNumber};
 use crate::wire::forms::sends_answers::int4_of;
 use crate::wire::read::{ReadFailure, ReadWire, Reader};
-use crate::wire::scalars::{Int, Text};
+use crate::wire::scalars::Int;
 use crate::wire::shape::{WireShape, WireType};
 use crate::wire::write::{WireOut, WriteWire};
 use crate::{catalog_choice, wire_answer_rw};
@@ -23,8 +23,7 @@ impl ReadWire for WorkerIdText {
     /// The text form of a worker id. Errors: the code of the text form
     /// refusal.
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let text = Text::<TEXT_FORM_MAX_WORKER_ID>::read(from)?;
-        WorkerIdText::parse(&text.0)
+        WorkerIdText::parse(from.text()?)
             .map_err(|error| from.refuse(error.invalid_call_code(), error.to_string()))
     }
 }

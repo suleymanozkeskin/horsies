@@ -3935,3 +3935,22 @@ replace = ""
 command = 'cargo test -p perennial-core-store --lib -- workflow_engine::args_merge::tests::the_last_brace_of_a_codec_input_counts_for_the_plain_maximum --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-newer-text-format-is-named-before-the-size-bound"
+file = "core/model/src/core/id_texts/envelope.rs"
+find = 'Ordering::Greater => Err(TextFormError::NewerFormat { expected, version }),'
+replace = '''Ordering::Greater if text.len() > expected.max_bytes() => Err(malformed("above the bound")),
+        Ordering::Greater => Err(TextFormError::NewerFormat { expected, version }),'''
+command = 'cargo test -p perennial-core-model --lib -- core::id_texts::envelope::tests::text_form_newer_version_longer_than_cap_gives_newer_format --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-reader-of-a-cursor-leaves-the-size-bound-to-the-text-form"
+file = "core/store/src/broker/wire_forms/commands_fires.rs"
+find = 'ScheduleFiresCursor::parse(from.text()?)'
+replace = 'ScheduleFiresCursor::parse(&Text::<TEXT_FORM_MAX_PAGE_CURSOR>::read(from)?.0)'
+command = 'cargo test -p perennial-core-operations --lib -- operations::wire::text_form_bound_tests::a_reader_names_a_newer_format_before_the_size_bound_of_the_present_format --exact'
+expect = "fail"
+timeout_minutes = 45

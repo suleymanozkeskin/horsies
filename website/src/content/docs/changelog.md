@@ -819,6 +819,10 @@ marked **Breaking** below.
   of the first copy existed all the same. A refused repeat now waits until the first copy has
   ended, looks for its record again, and answers with that run. This holds for `app.repeat` and
   for the repeats that a call makes by itself.
+- **A text from a newer version is named as such at each size.** An id, a cursor, a held call or
+  a lost call that a newer Perennial wrote can be longer than the bound that this version knows.
+  Its refusal was then `TEXT_FORM_MALFORMED` or `TEXT_SIZE_OUT_OF_RANGE`. It is now
+  `TEXT_FROM_NEWER_FORMAT`: the process that reads the text is too old for it.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and

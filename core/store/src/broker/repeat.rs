@@ -3780,7 +3780,7 @@ mod tests {
             None
         );
 
-        // Pre-decode UTF-8 byte cap enforcement across all small & medium kinds.
+        // The bound of the present format, for each small and medium kind.
         for kind in [
             TextFormKind::TaskRunId,
             TextFormKind::WorkflowRunId,
@@ -3792,7 +3792,8 @@ mod tests {
             TextFormKind::HeldCall,
             TextFormKind::ChildProcessIncidentId,
         ] {
-            let oversized = format!("{}{}", kind.prefix(), "A".repeat(kind.max_bytes()));
+            let header = encode_base64url_nopad(&[kind.format_version(), kind.kind_byte(), 0]);
+            let oversized = format!("{}{header}{}", kind.prefix(), "A".repeat(kind.max_bytes()));
             assert!(oversized.len() > kind.max_bytes());
             let err = decode_text_form(kind, &oversized).unwrap_err();
             assert!(matches!(err, TextFormError::TooLarge { .. }));
