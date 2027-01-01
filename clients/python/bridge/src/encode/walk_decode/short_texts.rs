@@ -163,11 +163,11 @@ mod tests {
             let mut texts = reuses();
             for text in ["ab", "EUR", "OPEN", "shipped", "\u{9ad8}\u{8010}", "a\0"] {
                 let first = texts.text(py, text);
-                assert!(first.is(&texts.text(py, text)), "{text:?}");
+                assert!(first.is(texts.text(py, text)), "{text:?}");
                 assert_eq!(first.bind(py).to_str().expect("UTF-8"), text);
             }
             let long = "delivery";
-            assert!(!texts.text(py, long).is(&texts.text(py, long)));
+            assert!(!texts.text(py, long).is(texts.text(py, long)));
         });
     }
 
@@ -176,7 +176,7 @@ mod tests {
         Python::initialize();
         Python::attach(|py| {
             let mut texts = ShortTexts::for_input(LEAST_INPUT_BYTES - 1);
-            assert!(!texts.text(py, "EUR").is(&texts.text(py, "EUR")));
+            assert!(!texts.text(py, "EUR").is(texts.text(py, "EUR")));
         });
     }
 

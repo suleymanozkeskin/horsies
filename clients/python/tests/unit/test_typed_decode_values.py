@@ -10,7 +10,7 @@ import weakref
 from dataclasses import dataclass, field, make_dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import NotRequired, TypedDict
+from typing import NotRequired, TypedDict, cast
 from uuid import UUID, SafeUUID
 
 import pydantic
@@ -225,15 +225,15 @@ def _sales() -> tuple[bytes, list[_Sale]]:
 
 def test_a_short_text_that_repeats_is_one_object_of_its_decode() -> None:
     encoded, sales = _sales()
-    decoded = decode_bytes(encoded, list[_Sale])
-    again = decode_bytes(encoded, list[_Sale])
+    # SAFETY: `decode_bytes` with `list[_Sale]` gives a list of `_Sale`, and the comparison shows it.
+    decoded, again = (cast('list[_Sale]', decode_bytes(encoded, list[_Sale])) for _ in range(2))
     assert decoded == sales
     assert again == sales
-    assert isinstance(decoded, list) and isinstance(again, list)
-    first, later, other = decoded[0], decoded[3], again[0]
+    first, card, later, other = decoded[0], decoded[1].payment, decoded[3], again[0]
     assert first.state is later.state
     assert next(iter(first.labels)) is next(iter(later.labels)), 'the key of a map'
-    assert first.payment.provider is decoded[1].payment.brand, 'two members of a union'
+    assert isinstance(first.payment, _Wallet) and isinstance(card, _Card)
+    assert first.payment.provider is card.brand, 'two members of a union'
     assert first.state is not other.state, 'a decode keeps nothing for the next one'
 
 
