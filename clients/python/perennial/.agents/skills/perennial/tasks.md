@@ -86,7 +86,7 @@ List every task in `Definitions` (see `configs.md`). A definition that refers to
 | `Execution.SHARED` | `def` | A thread seat of a shared child process. Many runs share one process. |
 | `Execution.ISOLATED` | `async def` or `def` | In a child process that runs one attempt at a time. The process stays for the next attempt, and so does its global state. `recycle_after_count=1` on the isolated group gives each attempt a new process. |
 
-By default, a shared task that had a run in a crashed shared child process runs its next attempts alone in an isolated child process, until its tests clear it or `app.tasks.share_again` is called. A worker with no `IsolatedProcesses` runs one such attempt at a time. `Cluster(suspected_tasks=SuspectedTasks.KEEP_SHARED)` turns this off.
+By default, a shared task that had a run in a crashed shared child process is on test: next attempts of it run alone in an isolated child process, until they clear it or `app.tasks.share_again` is called. A task that is found as the cause runs alone in each attempt (see `monitoring.md`). A worker with no `IsolatedProcesses` runs one such attempt at a time. `Cluster(suspected_tasks=SuspectedTasks.KEEP_SHARED)` turns this off.
 
 The worker profile must have a group of the mode of each task that it serves, or isolated children. Isolated children also serve the shared modes. Workflow wake-ups count too (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
 See `configs.md`, `Worker`.
@@ -125,7 +125,7 @@ async def render_report(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult
   An isolated run that leaves such work costs its child process.
 - A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`. With one run in it, the attempt ends with `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` when the child ran nothing before, and else with `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`.
   The task runs again, alone in an isolated child, only if its retry policy lists the code. `PROCESS_LOSS_CODES` has both `ATTEMPT_LOST_...` codes of this rule and not the crash code. Otherwise the run ends failed.
-After a crash, a retry and the next wake-up of a workflow run in an isolated child. A worker with no isolated group starts one for them, in the place of one shared seat. After such a crash, each task that had a run in the process is on test (default `SuspectedTasks.TEST_ALONE`): the next attempts of its other runs also run alone in an isolated child. See `monitoring.md`, `app.tasks.state`.
+- After a crash, a retry and the next wake-up of a workflow run in an isolated child. A worker with no isolated group starts one for them, in the place of one shared seat. After such a crash, each task that had a run in the process is on test (default `SuspectedTasks.TEST_ALONE`): next attempts of its other runs also run alone in an isolated child. See `monitoring.md`, `app.tasks.state`.
 
 ## Retry
 
@@ -201,7 +201,7 @@ The first argument of a body is the attempt. It is `AsyncAttempt` for `async def
 | `attempt.origin` | What made this run (`SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
 | `attempt.root_origin` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree: every attempt in it reads `RerunOf` with the direct source of the rerun. |
 | `attempt.app` | The calls that a body may make. They never wait for another run. In a worker child, call only `attempt.app`: a call on the module-level app raises `PerennialDefect`. The test runtime does not show this. A call that writes commits only while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written. |
-| `attempt.output` | Live output chunks (`await attempt.output.write(b'...')`, 1 to 65,536 bytes each). One attempt stores at most 1 GiB of live output by default. The output is cut there, and the body goes on. `output_limit=` sets another limit: `OutputLimit.at_most_bytes(bytes)` or `OutputLimit.UNLIMITED`. |
+| `attempt.output` | Live output chunks (`await attempt.output.write(b'...')`, 1 to 65,536 bytes each). One attempt stores at most 1 GiB of live output by default. Each chunk counts its bytes and 112 more. The output is cut there, and the body goes on. `output_limit=` sets another limit: `OutputLimit.at_most_bytes(bytes)` or `OutputLimit.UNLIMITED`. |
 | `attempt.publish(value_decl, value)` | Publish a named value that readers see (see below). `await attempt.read_published(value_decl)` reads the latest value that this run published, also from an earlier attempt. |
 | `attempt.stop_request()` | `StopRequested` or `NoStopRequest`. |
 | `await attempt.wait_stop_request()` | Waits for a stop request and gives its `StopRequested` (`async def` only). |
@@ -260,8 +260,8 @@ async def send_charge(app: AsyncPerennial) -> str:
 - `MaybeSent(reason)`: the reply was lost and the write may have committed. Never call `send` again. See `Lost replies`.
 - Options: `delay=timedelta | datetime`, `start_by=FirstAttempt(...)` or `EveryAttempt(...)`, `priority=`, `retention=`, `queue=`.
   `retention=` must be one that a registered definition uses. Another one gives `NotSent` with the deploy error `RETENTION_CLASS_NOT_REGISTERED`.
-- The library repeats a lost write inside the call, within `give_up_after` (5 s by default), always with the same run id.
-  Only after that does a call give `Not...` or `Maybe...`.
+- A call of the app repeats a lost write and retries a passing fault inside the call, within `give_up_after` (5 s by default), always with the same run id.
+  Only after that does it give `Maybe...`, or `Not...` for the passing fault. A call of `attempt.app` is one try: it gives the `Not...` or the `Maybe...` at once. Repair its `Maybe...` with `attempt.app.repeat(maybe)`.
 
 ### Keyed send: one run per key
 
@@ -328,7 +328,7 @@ async def wait_for_charge(app: AsyncPerennial, run: TaskRunRef[ChargeInput, Rece
 - A declared error of the task comes back as itself, not wrapped. A match on `CardDeclined(...)` is proven by the type checker.
 - `wait` reads the end of the run. `max_wait=timedelta(0)` reads the current answer once.
 - `StillOpen(state)` means `max_wait` passed. It is not a failure.
-- The end time of a run is the `ended_at` of each ended attempt (`app.attempts`) and of `BuiltInFailure`, `FailedOutcomeReturned`, `Cancelled` and `DeadlinePassed`. `Completed`, a declared error and `TaskRunFacts` carry none (issue #3121): read the last attempt.
+- The end time of a run is the `ended_at` of each ended attempt (`app.attempts`) and of `BuiltInFailure`, `FailedOutcomeReturned`, `Cancelled` and `DeadlinePassed`. `Completed`, a declared error and `TaskRunFacts` carry none: read the last attempt.
 - Do not wait inside a task body. `attempt.app` has no waits.
 - Reads: `app.state(run)`, `app.input(run)`, `app.attempts(run)`. See `monitoring.md`.
 - A stored id: `TaskRunId.parse(text)` gives `Ok(id)` or `Err(InvalidCall)`, and `charge_card.ref(id)` makes the typed ref for `app.wait` and the reads.
@@ -393,6 +393,7 @@ async def cancel_then_rerun(app: AsyncPerennial, run: TaskRunRef[ChargeInput, Re
 - `app.rerun(run, reason=...)` makes a new run from a failed, cancelled or deadline-passed run. The new run has `Origin` `RerunOf`.
   `rerun_keyed` takes a `Once`. A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now. A rerun of a workflow run keeps the version and the run limit of its source.
 - A cancel of a run of a workflow step is refused (`TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`): cancel the workflow run.
+- A cancel of a run that is not there gives the reason: `RUN_NOT_FOUND_MAY_STILL_COMMIT` (the transaction that sends it can still commit: cancel again later), `RUN_NOT_FOUND` (it never will), `RUN_DROPPED_BY_RETENTION` or `RUN_DROPPED_OUTSIDE_RETENTION`. Each other command on a run gives the same four.
 
 ## Caller transactions
 
@@ -410,6 +411,8 @@ A new run with no key is written in that transaction; every other call is held. 
 
 The transaction has no call of its own.
 Perennial never commits or rolls back for the caller.
+
+The connection is one of psycopg 3, asyncpg or SQLAlchemy 2. A connection in autocommit with no open transaction is refused before any write: `InvalidCall` with `CALLER_TRANSACTION_NOT_OPEN`. Perennial does not check a connection of another driver or an ORM session of SQLAlchemy: a call on one in autocommit commits at once. For a session, pass `session.connection()` (`await` it on an `AsyncSession`).
 
 <!-- check: skip partial -- the block needs a psycopg connection to a live database -->
 ```python
@@ -430,7 +433,7 @@ async def send_with_the_order(app: AsyncPerennial, order_id: str) -> None:
                     raise RuntimeError(f'send refused: {reason.code}')
 ```
 
-- `tx.now.send` gives `SentOnCommit`, `NotSent(CallerTransactionFailed)`, `NotSent(InvalidCall)` or `NotSent(DeployError)`. A call in a caller transaction gives no `Maybe...`. The types are `AsyncCallerTransaction` and `CallerTransaction` (blocking).
+- `tx.now.send` gives `SentOnCommit`, `NotSent(CallerTransactionFailed)`, `NotSent(InvalidCall)` or `NotSent(DeployError)`. A call in a caller transaction gives no `Maybe...`. After `CallerTransactionFailed` the transaction can only roll back: a statement on your connection failed, or the transaction was already aborted. `reason.cause` and `reason.detail` say why. Two causes have no more exact code: `SQLSTATE_NOT_CLASSIFIED` (`detail` has the SQLSTATE and the text of the server) and `CALLER_DRIVER_FAILED` (the driver gave no SQLSTATE). Roll back, and run the whole transaction again when the cause can clear. The types are `AsyncCallerTransaction` and `CallerTransaction` (blocking).
 - `tx.now.start` gives `StartedOnCommit(run)`, and `tx.now.start_batch` gives `BatchStartedOnCommit(runs)`. Nothing of a workflow runs at the start: a worker builds the graph, or runs the function for the first time, after the commit. A start in the transaction does not read a run limit: at a full limit that refuses, its run ends `REFUSED_BY_RUN_LIMIT` after the commit.
 - A call of `tx.after_commit` gives a held outcome (`SendHeld`, `StartHeld`, `SignalHeld`, ...). Read its answer with `app.held_answer(call)`. Import a type name of these calls from `perennial.sets` (`TxKeyedSendOutcome`, `HeldKeyedSendAnswer`), not from the root. A refusal at the apply also writes a `HeldCallRefusedEvent` to the feed and to `app.ops.on_notice`. Its `call_id` equals `held.call.id`.
 - `app.transaction(connection, database='name')` wraps a connection to a separate app database declared in `AppDatabase`.
