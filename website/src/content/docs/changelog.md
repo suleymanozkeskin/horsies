@@ -604,6 +604,11 @@ marked **Breaking** below.
   link, failed to remove the old link and ended with exit code 1. The command now changes
   nothing and names the link. A FIFO in the folder stopped the command with no end. A FIFO, a
   link or a file above 1 MiB in the installed copy now counts as a changed file.
+- **TypeScript: `perennial skills install` does not replace a link, and opens regular files
+  only.** With `--force`, a symbolic link at `<target>/perennial` was replaced by a folder. The
+  command now changes nothing and names the link, as the Python command does. A FIFO in the
+  folder stopped the command with no end. A FIFO or a link in the installed copy now counts
+  as a changed file.
 - **Python: a child names a report of a failed start that it wrote only in part.** A write
   that took no byte counted as the end of the report. The child now writes a line to stderr
   with the bytes that it wrote.
