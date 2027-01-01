@@ -284,20 +284,16 @@ impl Shared {
         until_a_session_waits_for_a_lock(&observer).await;
     }
 
-    /// Waits until a client of this database waits for a lock of the session `pid` with a statement
-    /// that names `table`. Another session can wait for the same lock: the server analyzes tables
-    /// by itself.
-    async fn until_one_waits_for(&self, pid: i32, table: &str) {
+    /// Waits until a client of this database waits for a lock of the session `pid`.
+    async fn until_one_waits_for(&self, pid: i32) {
         let started = tokio::time::Instant::now();
         loop {
             let is_waited_for: bool = sql::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
                      WHERE datname = current_database() AND backend_type = 'client backend' \
-                       AND wait_event_type = 'Lock' AND strpos(query, $2) > 0 \
-                       AND $1 = ANY(pg_blocking_pids(pid)))",
+                       AND wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid)))",
             )
             .bind(pid)
-            .bind(table)
             .fetch_one(&self.fx.pool)
             .await
             .expect("read the sessions that wait");
@@ -1161,9 +1157,7 @@ async fn a_begin_batch_locks_its_entries_before_the_task_name_of_one_attempt() {
     let (begun, ()) = tokio::join!(
         begin_attempt_batch(&pool, LOG, worker_id, &items, drain),
         async {
-            shared
-                .until_one_waits_for(gate_pid, "perennial_retention_classes")
-                .await;
+            shared.until_one_waits_for(gate_pid).await;
             let _taken_after_the_update = holder
                 .execute(
                     "SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 \
@@ -1173,9 +1167,7 @@ async fn a_begin_batch_locks_its_entries_before_the_task_name_of_one_attempt() {
                 .await
                 .expect("the update of the begin has committed, so its entries are free");
             gate.commit().await.expect("the release of the gate");
-            shared
-                .until_one_waits_for(holder_pid, "perennial_attempt_queue")
-                .await;
+            shared.until_one_waits_for(holder_pid).await;
             let is_free = shared.is_free(TASK).await;
             holder.commit().await.expect("the release of the entry");
             assert!(
