@@ -43,23 +43,10 @@ impl<'c, C: CallerConnection> CoreCallerTransaction for ConnectionAdapter<'c, C>
             }
             RowShape::One => {
                 let raw_rows = self.0.query(&sql, &param_refs).await.map_err(DriverError)?;
-                if raw_rows.len() != 1 {
-                    let bound = perennial_core::operations::caller::RowBound::new(1)
-                        .unwrap_or_else(|_| {
-                            crate::link::defect(
-                                "caller_transaction".to_owned(),
-                                "row bound of one refused".to_owned(),
-                            )
-                        });
-                    let bounded = BoundedRows::new(statement.name(), bound, Vec::new())
-                        .unwrap_or_else(|e| {
-                            crate::link::defect("caller_transaction".to_owned(), e.to_string())
-                        });
-                    return Ok(CallerResult::Rows(bounded));
-                }
-                let mut parsed = parse_rows(statement, raw_rows).map_err(DriverError)?;
-                let row = parsed.remove(0);
-                Ok(CallerResult::One(row))
+                CallerResult::of_one_row_statement(raw_rows, |raw_row| {
+                    parse_row(statement, raw_row)
+                })
+                .map_err(DriverError)
             }
             RowShape::AtMost(bound) => {
                 let raw_rows = self.0.query(&sql, &param_refs).await.map_err(DriverError)?;
@@ -323,34 +310,45 @@ fn parse_rows(
     statement: &CallerStatement,
     raw_rows: Vec<Vec<Option<String>>>,
 ) -> Result<Vec<CallerRow>, CallerStatementError> {
-    let columns = statement.columns();
     let mut rows = Vec::with_capacity(raw_rows.len());
     for raw_row in raw_rows {
-        let mut values = Vec::with_capacity(raw_row.len());
-        for (i, cell) in raw_row.into_iter().enumerate() {
-            let Some(col) = columns.get(i) else {
-                return Err(CallerStatementError {
-                    cause: DriverFailureCause::DriverFailed,
-                    message: format!(
-                        "statement `{}` returned more than {} columns",
-                        statement.name(),
-                        columns.len()
-                    ),
-                });
-            };
-            let parsed = parse_cell(col.value_type, cell).map_err(|msg| CallerStatementError {
-                cause: DriverFailureCause::DriverFailed,
-                message: format!(
-                    "statement `{}` column `{}` decode error: {msg}",
-                    statement.name(),
-                    col.name
-                ),
-            })?;
-            values.push(parsed);
-        }
-        rows.push(CallerRow::new(values));
+        rows.push(parse_row(statement, raw_row)?);
     }
     Ok(rows)
+}
+
+/// One row of text cells, read by the column types of `statement`.
+///
+/// Errors: a [`DriverFailureCause::DriverFailed`] error for more cells than
+/// columns, and for a cell that its column type does not read.
+fn parse_row(
+    statement: &CallerStatement,
+    raw_row: Vec<Option<String>>,
+) -> Result<CallerRow, CallerStatementError> {
+    let columns = statement.columns();
+    let mut values = Vec::with_capacity(raw_row.len());
+    for (i, cell) in raw_row.into_iter().enumerate() {
+        let Some(col) = columns.get(i) else {
+            return Err(CallerStatementError {
+                cause: DriverFailureCause::DriverFailed,
+                message: format!(
+                    "statement `{}` returned more than {} columns",
+                    statement.name(),
+                    columns.len()
+                ),
+            });
+        };
+        let parsed = parse_cell(col.value_type, cell).map_err(|msg| CallerStatementError {
+            cause: DriverFailureCause::DriverFailed,
+            message: format!(
+                "statement `{}` column `{}` decode error: {msg}",
+                statement.name(),
+                col.name
+            ),
+        })?;
+        values.push(parsed);
+    }
+    Ok(CallerRow::new(values))
 }
 
 fn parse_cell(ty: CallerType, cell: Option<String>) -> Result<StatementValue, String> {

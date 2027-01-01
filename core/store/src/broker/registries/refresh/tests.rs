@@ -493,6 +493,42 @@ async fn a_task_that_the_last_writer_does_not_declare_goes_to_the_newest_live_wo
     db.drop().await;
 }
 
+/// The digest that the registry stores, and the digest of its rows.
+async fn digests(client: &Client) -> (Uuid, Uuid) {
+    let row = client
+        .query_one(
+            "SELECT registry_digest, perennial.perennial_registry_digest() \
+             FROM perennial.perennial_cluster_settings",
+            &[],
+        )
+        .await
+        .expect("read the digests");
+    (row.get(0), row.get(1))
+}
+
+/// A refresh that writes only the row of a task gives the task another queue. It is no whole
+/// declaration, so it writes no settings, and it stores the digest of the rows all the same.
+#[tokio::test]
+async fn a_refresh_that_writes_the_rows_of_tasks_stores_the_digest_of_the_registry() {
+    let db = crate::test_support::installed_database().await;
+    let mut client = db.connect().await;
+    let new = register(&mut client, &new_build()).await;
+    let late_old = register(&mut client, &old_build()).await;
+    let _other = register(&mut client, &other_service()).await;
+    stopped(&client, late_old, Duration::ZERO).await;
+    let (before, of_the_rows) = digests(&client).await;
+    assert_eq!(before, of_the_rows, "the last registration");
+
+    let by_the_new = refresh(&mut client, new, &new_build()).await;
+
+    assert_eq!(by_the_new, wrote(tasks(&[TASK]), Some("test-set")));
+    assert_eq!(registry(&client).await.queue_of_the_task, CARDS);
+    let (after, of_the_rows) = digests(&client).await;
+    assert_eq!(after, of_the_rows, "the refresh");
+    assert_ne!(after, before, "the task has another queue");
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn two_workers_that_write_at_the_same_time_leave_the_registry_to_the_newer_one() {
     let db = crate::test_support::installed_database().await;
@@ -550,7 +586,8 @@ async fn repeatable_read_session(db: &TestDatabase) -> Client {
 
 /// The registration that waited for the other one reads what that one wrote, so
 /// both take their own ids, also when the default of the server keeps one
-/// snapshot for a transaction.
+/// snapshot for a transaction. The digest that the later one stores is the digest of what both
+/// wrote.
 #[tokio::test]
 async fn two_registrations_at_once_pass_with_repeatable_read_as_the_default_of_the_server() {
     let db = crate::test_support::installed_database().await;
@@ -579,6 +616,8 @@ async fn two_registrations_at_once_pass_with_repeatable_read_as_the_default_of_t
 
     assert!(old.is_ok(), "{old:?}");
     assert!(new.is_ok(), "{new:?}");
+    let (stored, of_the_rows) = digests(&observer).await;
+    assert_eq!(stored, of_the_rows);
     db.drop().await;
 }
 

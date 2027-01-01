@@ -2,7 +2,9 @@
 
 use chrono::{DateTime, TimeZone, Utc};
 use futures::future::join_all;
-use perennial_core_db::db::send_defaults_cache::TaskSendDefaults;
+use perennial_core_db::db::send_defaults_cache::{
+    NoTarget, QueueOfTask, RouteOnQueue, RunLimitOfTask, TaskSendDefaults,
+};
 use perennial_core_db::db::{CheckoutClass, CorePool};
 use perennial_core_model::core::task::DeadlineScope;
 use perennial_core_model::core::SendOnce;
@@ -29,11 +31,13 @@ use perennial_core_store::history::enqueue::{
     TaskSendTrace,
 };
 use perennial_core_store::test_support::owed_notices::send_every_owed_notice;
+use perennial_core_store::test_support::registry_reads::{
+    defaults_of, of_an_older_registry, END_OF_A_REGISTRATION_SQL,
+};
 use perennial_core_store::test_support::route_doorbells::RouteDoorbells;
 use perennial_core_store::test_support::schema_rules::short_test_of;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_store::test_support::ReceivedNotice;
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -75,8 +79,8 @@ async fn send(
     batch: &PreparedTaskSendBatch,
 ) -> Vec<SendItemOutcome> {
     match way {
-        Way::OneStatement => sent(try_statement(fx, batch, None, None).await),
-        Way::ListForm => sent(try_form(fx, batch, None, StatementForm::List).await),
+        Way::OneStatement => sent(try_statement(fx, batch, &fx.plain_task, None).await),
+        Way::ListForm => sent(try_form(fx, batch, &fx.plain_task, StatementForm::List).await),
         Way::Transaction => {
             send_task_batch_with_lineage(&fx.core, LOG, DRAIN, batch, None, SendMode::Fresh)
                 .await
@@ -92,10 +96,12 @@ async fn asked(fx: &TaskSendFixture, request: OneStatementRequest<'_>) -> OneSta
         .expect("the statement answers")
 }
 
+/// Sends `batch`, runs of `plain_task`, with the statement. `made_with` is what a read of the
+/// registry gave for that task.
 async fn try_statement(
     fx: &TaskSendFixture,
     batch: &PreparedTaskSendBatch,
-    made_with: Option<&TaskSendDefaults>,
+    made_with: &TaskSendDefaults,
     lineage: Option<SendTaskLineage>,
 ) -> OneStatementSend {
     let request = OneStatementRequest {
@@ -111,7 +117,7 @@ async fn try_statement(
 async fn try_form(
     fx: &TaskSendFixture,
     batch: &PreparedTaskSendBatch,
-    made_with: Option<&TaskSendDefaults>,
+    made_with: &TaskSendDefaults,
     form: StatementForm,
 ) -> OneStatementSend {
     let request = OneStatementRequest {
@@ -396,13 +402,12 @@ async fn a_send_of_one_item_that_writes_nothing_rings_no_doorbell() {
     let fx = TaskSendFixture::new().await;
     warm(&fx).await;
     let mut doorbells = listen_to_the_doorbells(&fx).await;
-    let (_right, changed) = changed_defaults(&fx).await;
-    let made_with = changed.first().expect("a changed fact");
+    let made_with = of_an_older_registry(&fx.plain_task);
     let nothing = OneStatementSend::NotWritten(NotWritten::AtTheServer);
 
     for (form, round_trips) in [("in sequence", 2), ("in one round trip", 1)] {
         let before = fx.core.statements_sent();
-        let answer = try_statement(&fx, &prepared(vec![plain(&fx)]), Some(made_with), None).await;
+        let answer = try_statement(&fx, &prepared(vec![plain(&fx)]), &made_with, None).await;
 
         assert_eq!(answer, nothing, "{form}");
         assert_eq!(fx.core.statements_sent() - before, round_trips, "{form}");
@@ -447,7 +452,7 @@ async fn the_form_for_one_item_writes_only_when_the_route_has_its_priority() {
             ..item.clone()
         }]);
 
-        let answer = try_statement(&fx, &first, None, None).await;
+        let answer = try_statement(&fx, &first, &fx.plain_task, None).await;
 
         assert_eq!(answer, nothing, "priority {priority}");
         assert_eq!(rows_of(&fx, &[first.items[0].task_run_id]).await, "");
@@ -503,84 +508,104 @@ async fn each_row_of_a_send_passes_the_short_test_of_its_table() {
     }
 }
 
-/// The defaults that the registry has for `plain_task`, with each fact changed once.
-async fn changed_defaults(fx: &TaskSendFixture) -> (TaskSendDefaults, Vec<TaskSendDefaults>) {
-    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
-    let row = client
-        .query_one(
-            "SELECT t.options_id, q.priority, t.retention_class_id \
-             FROM perennial.perennial_task_names t \
-             JOIN perennial.perennial_queues q ON q.queue_id = t.queue_id WHERE t.name = 'plain_task'",
-            &[],
-        )
-        .await
-        .expect("the registration");
-    let right = TaskSendDefaults {
-        options_id: row.get(0),
-        max_attempts: 1,
-        task_queue_priority: row.get(1),
-        named_queues: HashMap::new(),
-        retention_class_id: row.get(2),
-    };
-    let wrong = vec![
-        TaskSendDefaults {
-            options_id: right.options_id + 1_000,
-            ..right.clone()
-        },
-        TaskSendDefaults {
-            task_queue_priority: right.task_queue_priority + 1,
-            ..right.clone()
-        },
-        TaskSendDefaults {
-            retention_class_id: Some(fx.forever_class),
-            ..right.clone()
-        },
-    ];
-    (right, wrong)
+/// A change of the registry by a registration: what it changes, and the SQL of it.
+const CHANGES: [(&str, &str); 3] = [
+    (
+        "the priority of the queue",
+        "UPDATE perennial.perennial_queues SET priority = priority + 1",
+    ),
+    (
+        "the retention class of the task",
+        "UPDATE perennial.perennial_task_names t SET retention_class_id = c.retention_class_id \
+         FROM perennial.perennial_retention_classes c \
+         WHERE t.name = 'plain_task' AND c.family = 1 AND c.kind = 2",
+    ),
+    (
+        "the stored options of the task",
+        "WITH copy AS ( \
+             INSERT INTO perennial.perennial_task_options (options_id, options_digest, options) \
+             SELECT max(options_id) + 1, gen_random_uuid(), '{}' FROM perennial.perennial_task_options \
+             RETURNING options_id \
+         ) UPDATE perennial.perennial_task_names t SET options_id = copy.options_id \
+         FROM copy WHERE t.name = 'plain_task'",
+    ),
+];
+
+/// Sends one `plain_task` in each form with the ids of `read`, which the registry does not give
+/// any more: nothing is written.
+async fn assert_each_form_writes_nothing(fx: &TaskSendFixture, read: &TaskSendDefaults, why: &str) {
+    for form in FORMS {
+        let batch = prepared(vec![plain(fx)]);
+        let before = events_and_notices(fx).await;
+        let answer = try_form(fx, &batch, read, form).await;
+        let nothing = OneStatementSend::NotWritten(NotWritten::AtTheServer);
+        assert_eq!(answer, nothing, "{why}, {form:?}");
+        assert_eq!(rows_of(fx, &[batch.items[0].task_run_id]).await, "");
+        assert_eq!(events_and_notices(fx).await, before);
+    }
 }
 
+/// A registration changed the registry after the read that made the send: each form writes
+/// nothing. A send that is made with a read after the change is written.
 #[tokio::test]
-async fn a_changed_fact_of_the_registry_writes_nothing() {
+async fn a_change_of_the_registry_after_its_read_writes_nothing() {
     let fx = TaskSendFixture::new().await;
     warm(&fx).await;
-    let (right, wrong) = changed_defaults(&fx).await;
-    for (made_with, form) in wrong
-        .iter()
-        .flat_map(|wrong| FORMS.map(|form| (wrong, form)))
-    {
-        let batch = prepared(vec![plain(&fx)]);
-        let before = events_and_notices(&fx).await;
-        let answer = try_form(&fx, &batch, Some(made_with), form).await;
-        assert_eq!(
-            answer,
-            OneStatementSend::NotWritten(NotWritten::AtTheServer),
-            "{form:?}, {made_with:?}"
-        );
-        assert_eq!(rows_of(&fx, &[batch.items[0].task_run_id]).await, "");
-        assert_eq!(events_and_notices(&fx).await, before);
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
+    let mut read = fx.plain_task.clone();
+    for (changed, sql) in CHANGES {
+        client
+            .batch_execute(&format!("{sql}; {END_OF_A_REGISTRATION_SQL}"))
+            .await
+            .expect("the change of a registration");
+        assert_each_form_writes_nothing(&fx, &read, changed).await;
+
+        read = defaults_of(&client, "plain_task").await;
+        for form in FORMS {
+            let batch = prepared(vec![plain(&fx)]);
+            let answer = try_form(&fx, &batch, &read, form).await;
+            assert!(
+                matches!(answer, OneStatementSend::Sent(_)),
+                "{changed}, {form:?}: {answer:?}"
+            );
+        }
     }
-    let batch = prepared(vec![plain(&fx)]);
-    let answer = try_statement(&fx, &batch, Some(&right), None).await;
-    assert!(matches!(answer, OneStatementSend::Sent(_)), "{answer:?}");
+}
+
+/// A failover lost the last registration, and the next one gave the ids of its task to another
+/// task. A process that read the lost registration sends nothing: the ids, the options and the
+/// route are the same numbers, and the digest is another one.
+#[tokio::test]
+async fn a_send_writes_no_id_that_another_task_has_after_a_failover() {
+    let fx = TaskSendFixture::new().await;
+    warm(&fx).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
+    client
+        .batch_execute(&format!(
+            "UPDATE perennial.perennial_task_names SET name = 'another_task' \
+             WHERE name = 'plain_task'; {END_OF_A_REGISTRATION_SQL}"
+        ))
+        .await
+        .expect("another task has the ids");
+    let now = defaults_of(&client, "another_task").await;
+    let the_same_numbers = TaskSendDefaults {
+        registry: fx.plain_task.registry,
+        task_name: Arc::clone(&fx.plain_task.task_name),
+        ..now.clone()
+    };
+    assert_eq!(the_same_numbers, fx.plain_task);
+    assert_ne!(now.registry, fx.plain_task.registry);
+
+    assert_each_form_writes_nothing(&fx, &fx.plain_task, "another task has the ids").await;
 }
 
 /// A send that the server must not write: the reason, and the items.
 fn refused_at_the_server(fx: &TaskSendFixture) -> Vec<(&'static str, Vec<TaskSendItem>)> {
-    let of = |task: &str| TaskSendItem::new(task, fx.period_14d_class, b"1".to_vec());
     let past = TaskSendDeadline::At {
         instant: Utc::now() - chrono::Duration::hours(1),
         scope: DeadlineScope::BeforeFirstAttempt,
     };
     vec![
-        ("a task that is not registered", vec![of("no_such_task")]),
-        ("a task without a queue", vec![of("db_step_task")]),
-        (
-            "a queue that is not registered",
-            vec![TaskSendItem {
-                queue_override: Some("no_such_queue".to_owned()),
-                ..plain(fx)
-            }],
-        ),
         (
             "a deadline that passed, beside a good item",
             vec![
@@ -616,7 +641,7 @@ async fn a_send_that_the_rules_refuse_writes_nothing_and_goes_to_the_transaction
         let batch = prepared(items);
         let ids: Vec<Uuid> = batch.items.iter().map(|item| item.task_run_id).collect();
         for form in FORMS {
-            let answer = try_form(&fx, &batch, None, form).await;
+            let answer = try_form(&fx, &batch, &fx.plain_task, form).await;
             let refused = OneStatementSend::NotWritten(NotWritten::AtTheServer);
             assert_eq!(answer, refused, "{name}, {form:?}");
         }
@@ -640,7 +665,7 @@ async fn a_key_that_exists_writes_nothing_and_the_transaction_answers_the_replay
     let first = send(&fx, Way::OneStatement, &keyed()).await;
     let again = keyed();
     for form in FORMS {
-        let answer = try_form(&fx, &again, None, form).await;
+        let answer = try_form(&fx, &again, &fx.plain_task, form).await;
         let refused = OneStatementSend::NotWritten(NotWritten::AtTheServer);
         assert_eq!(answer, refused, "{form:?}");
     }
@@ -665,7 +690,7 @@ async fn the_client_asks_no_server_for_a_send_that_the_statement_cannot_write() 
     let fx = TaskSendFixture::new().await;
     let not_asked = |why| OneStatementSend::NotWritten(NotWritten::NotAsked(why));
     let batch = prepared(vec![plain(&fx)]);
-    let cold = try_statement(&fx, &batch, None, None).await;
+    let cold = try_statement(&fx, &batch, &fx.plain_task, None).await;
     assert_eq!(cold, not_asked(NotAsked::ClassNotRead));
     warm(&fx).await;
     let keyed = |key: &str| TaskSendItem {
@@ -680,19 +705,47 @@ async fn the_client_asks_no_server_for_a_send_that_the_statement_cannot_write() 
         due: TaskSendDue::AfterDelay(Duration::from_secs(400 * 366 * 86_400)),
         ..plain(&fx)
     };
+    let read = || fx.plain_task.clone();
+    let of_a_limited_task = TaskSendDefaults {
+        run_limit: RunLimitOfTask::Limited,
+        ..read()
+    };
+    let with_no_route = TaskSendDefaults {
+        own_queue: QueueOfTask {
+            route: RouteOnQueue::NotRegistered,
+            ..fx.plain_task.own_queue
+        },
+        ..read()
+    };
+    let no_target = NotAsked::NoTarget;
     let cases = [
-        (NotAsked::SeveralKeys, vec![keyed("a"), keyed("b")]),
-        (NotAsked::RunLimit, vec![limited]),
-        (NotAsked::OutOfRange, vec![far]),
+        (NotAsked::SeveralKeys, read(), vec![keyed("a"), keyed("b")]),
+        (NotAsked::RunLimit, read(), vec![limited]),
+        (NotAsked::OutOfRange, read(), vec![far]),
+        (
+            no_target(NoTarget::TaskHasARunLimit),
+            of_a_limited_task,
+            vec![plain(&fx)],
+        ),
+        (
+            no_target(NoTarget::NoRouteOnTheQueue),
+            with_no_route.clone(),
+            vec![plain(&fx)],
+        ),
+        (
+            no_target(NoTarget::NoRouteOnTheQueue),
+            with_no_route,
+            vec![plain(&fx), plain(&fx)],
+        ),
     ];
     let by_a_run = SendTaskLineage::SentByTaskRun {
         task_run_id: batch.items[0].task_run_id,
     };
-    let answer = try_statement(&fx, &batch, None, Some(by_a_run)).await;
+    let answer = try_statement(&fx, &batch, &fx.plain_task, Some(by_a_run)).await;
     assert_eq!(answer, not_asked(NotAsked::OtherOrigin));
-    for (why, items) in cases {
+    for (why, made_with, items) in cases {
         let before = fx.core.statements_sent();
-        let answer = try_statement(&fx, &prepared(items), None, None).await;
+        let answer = try_statement(&fx, &prepared(items), &made_with, None).await;
         assert_eq!(answer, not_asked(why));
         assert_eq!(fx.core.statements_sent(), before, "{why:?}");
     }
@@ -784,7 +837,7 @@ async fn a_send_with_a_time_that_not_every_client_reads_is_refused_on_each_way()
         for (key, item) in [("no key", item), ("a key", keyed)] {
             let batch = prepared(vec![item]);
             for form in FORMS {
-                let answer = try_form(&fx, &batch, None, form).await;
+                let answer = try_form(&fx, &batch, &fx.plain_task, form).await;
                 if answer != nothing {
                     written.push((given_by, key, form, answer));
                 }
@@ -840,7 +893,7 @@ async fn a_send_up_to_the_latest_time_that_every_client_reads_is_written_in_each
                 ..plain(&fx)
             };
 
-            let items = sent(try_form(&fx, &prepared(vec![item]), None, form).await);
+            let items = sent(try_form(&fx, &prepared(vec![item]), &fx.plain_task, form).await);
 
             let [SendItemOutcome::Sent {
                 due_at, deadline, ..
@@ -903,7 +956,7 @@ async fn assert_the_form_writes_only_at_read_committed(form: StatementForm, coun
         let ids: Vec<Uuid> = batch.items.iter().map(|item| item.task_run_id).collect();
         let request = OneStatementRequest {
             items: &batch.items,
-            made_with: None,
+            made_with: &fx.plain_task,
             lineage: None,
             mode: SendMode::Fresh,
             form,
@@ -957,7 +1010,7 @@ async fn a_send_of_one_item_on_a_pool_for_a_transaction_pooler_owes_its_notice()
     let batch = prepared(vec![plain(&fx)]);
     let request = OneStatementRequest {
         items: &batch.items,
-        made_with: None,
+        made_with: &fx.plain_task,
         lineage: None,
         mode: SendMode::Fresh,
         form: StatementForm::ByCount,
@@ -1037,7 +1090,7 @@ async fn each_send_of_a_group_leaves_the_rows_that_it_leaves_alone() {
     let mut calls = Box::pin(join_all(together.iter().map(|item| {
         let send = SendOfOneItem {
             item,
-            made_with: None,
+            made_with: &fx.plain_task,
             lineage: None,
         };
         send_one_item(&pools, LOG, send)

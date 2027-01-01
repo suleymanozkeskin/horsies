@@ -410,6 +410,7 @@ class ProtocolNumbers:
 
 
 def protocol_numbers() -> ProtocolNumbers: ...
+def host_defect_exit_code() -> int: ...
 
 
 @final

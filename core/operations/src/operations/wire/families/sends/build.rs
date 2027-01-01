@@ -243,7 +243,7 @@ pub(crate) async fn task_send(
     );
     let config = send_config(context);
     let send = match origin {
-        DefaultsOrigin::ReadForThisCall => SendTask::prepare(&item, &config),
+        DefaultsOrigin::ReadForThisCall => SendTask::prepare_read(&item, &config, defaults),
         DefaultsOrigin::Remembered => {
             SendTask::prepare_remembered(&item, &config, MadeWith::of([&item], defaults))
         }
@@ -291,11 +291,13 @@ pub(crate) async fn task_send_batch(
             run,
         ));
     }
-    let made_with = MadeWith::of(&items, defaults);
     let (batch, config) = (TaskSendBatch::new(items), send_config(context));
     let prepared = match origin {
-        DefaultsOrigin::ReadForThisCall => SendTaskBatch::prepare(&batch, &config),
-        DefaultsOrigin::Remembered => SendTaskBatch::prepare_remembered(&batch, &config, made_with),
+        DefaultsOrigin::ReadForThisCall => SendTaskBatch::prepare_read(&batch, &config, defaults),
+        DefaultsOrigin::Remembered => {
+            let made_with = MadeWith::of(&batch.items, defaults);
+            SendTaskBatch::prepare_remembered(&batch, &config, made_with)
+        }
     };
     prepared.map_err(BuildFailure::Refused)
 }

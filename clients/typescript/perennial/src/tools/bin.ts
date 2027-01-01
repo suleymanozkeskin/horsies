@@ -154,9 +154,6 @@ const MODULE_IMPORT_FAILED_EXIT_STATUS = 6;
  * the addon that has the statuses of the core can be the part that failed. */
 const CHECK_CRASHED_EXIT_STATUS = 70;
 
-/** The exit status of a child that cannot serve, when its failure was reported before. */
-const CHILD_NOT_SERVED_EXIT_STATUS = 1;
-
 type CommandArguments =
   | { readonly kind: "PARSED"; readonly modulePath: string | undefined; readonly flags: readonly string[] }
   | { readonly kind: "UNKNOWN_FLAG"; readonly flag: string }
@@ -331,7 +328,7 @@ async function run(): Promise<number | CommandEnd> {
       return childMode.badArgumentsExitCode;
     }
 
-    const { reportRefusedAtBoot, reportThrownAtBoot } = await import("../engine/child_boot_failure.ts");
+    const { bootFailedExitCode, reportRefusedAtBoot, reportThrownAtBoot } = await import("../engine/child_boot_failure.ts");
     const child = { socketFd: childMode.socketFd, workerPid: childMode.workerPid };
     let imported: ImportedModule;
 
@@ -339,7 +336,7 @@ async function run(): Promise<number | CommandEnd> {
       // The look at the export reads the definitions, and code of the user can throw there too.
       imported = await importModuleOf(modulePath);
     } catch (error) {
-      return reportThrownAtBoot(child, error instanceof Error ? error : String(error)) ?? CHILD_NOT_SERVED_EXIT_STATUS;
+      return reportThrownAtBoot(child, error instanceof Error ? error : String(error)) ?? bootFailedExitCode();
     }
 
     const { loaded, locator } = imported;
@@ -347,7 +344,7 @@ async function run(): Promise<number | CommandEnd> {
     if (loaded.kind !== "APP") {
       const [name, detail] = refusalOfTheChild(loaded, modulePath);
 
-      return reportRefusedAtBoot(child, name, detail) ?? CHILD_NOT_SERVED_EXIT_STATUS;
+      return reportRefusedAtBoot(child, name, detail) ?? bootFailedExitCode();
     }
 
     const { served } = loaded;

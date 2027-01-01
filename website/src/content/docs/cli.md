@@ -146,7 +146,7 @@ A child process of a worker exits with a code that the worker reads to name how 
 | 76 | A child that the preload process forked did not get the worker as its parent. The worker starts another child. |
 | 78 | The worker speaks another protocol version. The worker and its children come from different builds. |
 | 80 | The core of the child stopped, after a body began in it. |
-| 81 | A shared thread child exceeded its memory limit and exited itself. |
+| 81 | A child ended itself above its memory limit. No client of 0.10.0 does this: the worker replaces such a child after its runs end. |
 | 83 | The run lease of the child ended while it held a run. |
 | 84 | The workflow engine panicked outside the body, after a body began in the child. |
 | 85 | A seat of a thread child was lost while holding runs. |

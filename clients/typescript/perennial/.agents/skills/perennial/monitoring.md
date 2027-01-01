@@ -70,7 +70,7 @@ async function describe(app: Perennial, run: RunRefOf<typeof checkedJob>): Promi
 | `app.runForKey(definition, "key")` | The run that a `Once` key names, open or ended (`FOUND`), or `NO_RUN_FOR_KEY`. |
 
 States: a task run is `OPEN` with code `WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING`, `CANCELLING`, or `ENDED` with `end`.
-A workflow run is `OPEN` (`ACTIVE`, `ENDING`), `PAUSED`, `QUARANTINED`, `QUARANTINED_WHILE_PAUSED` or `ENDED`.
+A workflow run is `OPEN` (`ACTIVE`, `ENDING`), `PAUSED`, `QUARANTINED` (its `code` is `QUARANTINED_WHILE_ENDING` when the run was ending), `QUARANTINED_WHILE_PAUSED` or `ENDED`.
 `end` is `COMPLETED`, `FAILED`, `CANCELLED` or `DEADLINE_PASSED`.
 
 Waits that read changes: `app.wait(run, { maxWait })` (the end), `app.waitChange(run, { after, maxWait })` (workflow state),
@@ -171,7 +171,7 @@ async function drainFeed(app: Perennial, saved: FeedPosition | undefined): Promi
 
 - `maxWait` of `acknowledgeAndRead` can be zero: the read then gives what is there now.
 - `read` gives at most 1,000 events. Every event has its own `position`: save one, and a restart resumes at the next event.
-- `NOT_READ` with `FEED_GAP`: the reader lagged past `maxLag` and events were lost (`lowestPosition` says where to resume). `FEED_READER_NOT_REGISTERED`: register first.
+- `NOT_READ` with `FEED_GAP`: the reader lagged past `maxLag` and events were lost (read on from `lowestPosition`). `FEED_READER_NOT_REGISTERED`: register first.
 - `app.ops.onNotice(handler)` registers a handler for the events that this worker writes. It is best effort. The handler runs in a child process of the worker, not in the program that called `app.serve()`: a counter or another variable of that program does not change. Send the result out of the process, for example as a log line or to a metrics service. Use the feed for durable delivery.
   It is a defect with no `worker`, after `serve()` started, or past the 32nd handler.
 
@@ -179,7 +179,8 @@ async function drainFeed(app: Perennial, saved: FeedPosition | undefined): Promi
 
 - `app.queues.state("name")` gives `FOUND` with `{ state, waiting, claimed }`. `app.queues.pause("name", { reason })` stops new claims; running attempts go on. `resume` reverses it.
   A run that waits in a paused queue can pass its deadline (`DEADLINE_PASSED_WHILE_QUEUE_PAUSED`).
-- A task that crashes shared child processes is found by its name. After a crash, the next attempt of each suspected task runs alone; a task that crashes or passes its memory limit there, blocks its event loop or does not stop runs alone until 100 attempts in a row end without a crash.
+- Exit codes of a child process, in the log of the worker: 71 the worker is gone, 72 a broken frame of the worker, 73 wrong arguments, 75 the start failed, 78 another protocol version, 80 the core stopped and 84 the engine panicked (both after a body began), 83 the lease of its runs ended, 85 a thread seat was lost, 86 a defect of Perennial before any body began (it blames no run), 173 a start hook failed.
+- A task that crashes shared child processes is found by its name. After a crash, the next attempt of each suspected task runs alone; a task that crashes there, blocks its event loop or does not stop runs alone until 100 attempts in a row end without a crash.
   `app.tasks.state("name")` gives `FOUND` with `SHARES_PROCESS`, `ON_TEST` (`runsLeft`, `since`) or `RUNS_ALONE` (`cause`, `since`, `runsWithoutCrash`).
   After a repair call `app.tasks.shareAgain("name", { reason })`. `app.tasks.runAlone("name", { reason })` lets each new attempt run alone until then.
   The live check names such a task as `TASK_RUNS_ALONE`. A worker without isolated processes runs one such attempt at a time.
@@ -265,7 +266,7 @@ It needs an app from `Perennial.create`: the app of a test runtime has no web UI
 
 `telemetry: { logs: "JSON", metrics: { port: 9464 }, otlpTraceEndpoint: "http://collector:4318/v1/traces" }` goes in `Perennial.create(..., { telemetry })`.
 Logs are text by default. A worker and its child processes write the records of INFO and above to stderr, and a process that only sends writes WARNING and above. `configureLogging({ levels, sink })` sets other thresholds and a sink function; call it where the program loads. The metrics endpoint listens on `localhost` by default: only the same container or pod reaches it. For a Prometheus on another host or a Kubernetes `httpGet` probe (`/livez`, `/readyz`), give the host: `metrics: { port: 9464, host: "0.0.0.0" }`. The endpoint has no authentication. A task attempt runs inside a span; the `traceId` of a run is captured from the active OpenTelemetry span at the send (it needs the optional peer `@opentelemetry/api`).
-The endpoint of each worker (`/metrics`) has the worker metrics, for example `perennial_task_attempts_total`, `perennial_tasks_not_shared` (tasks that run alone), `perennial_recovery_runs_waiting_for_partition` and `perennial_schedule_fires_deferred_total`. The fleet metrics are at `/metrics` of the web UI.
+The endpoint of each worker (`/metrics`) has the worker metrics, for example `perennial_task_attempts_total`, `perennial_tasks_not_shared` (tasks on test and tasks that run alone, by the label `placement`; take the maximum over the workers), `perennial_recovery_runs_waiting_for_partition` and `perennial_schedule_fires_deferred_total`. The fleet metrics are at `/metrics` of the web UI.
 Alert rules for both are in `deploy/prometheus/perennial-alerts.yaml` of the repository. Remove `PerennialFleetSeriesAbsent` when you run no web UI. Each rule: https://suleymanozkeskin.github.io/perennial/observability/dashboards-and-alerts/ .
 `app.ops.onNotice(handler)` and the feed carry run events for your own metrics. A handler sends its numbers out of its own process (see `Event feed`).
 

@@ -55,18 +55,19 @@ pub async fn rows_and_entries(client: &tokio_postgres::Client, table: &'static s
     (*rows, entries.iter().sum())
 }
 
-/// One send of the item `item` with the statement for one item on `pool`, with `drain`.
+/// One send of the item `item`, a run of `plain_task` of `fx`, with the statement for one item on
+/// `pool`, with `drain`.
 pub async fn send_one_with_the_statement(
     pool: &CorePool,
     drain: NoticeDrain<'_>,
-    item: &TaskSendItem,
+    (fx, item): (&TaskSendFixture, &TaskSendItem),
 ) -> (RoundTrips, Vec<String>) {
     let config = PrepareSendConfig::default();
     let batch =
         prepare_task_send_batch(&TaskSendBatch::new(vec![item.clone()]), &config).expect("a send");
     let request = OneStatementRequest {
         items: &batch.items,
-        made_with: None,
+        made_with: &fx.plain_task,
         lineage: None,
         mode: SendMode::Fresh,
         form: StatementForm::ByCount,

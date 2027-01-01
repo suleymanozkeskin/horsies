@@ -327,8 +327,8 @@ def test_a_child_reaches_its_program_where_time_sleep_is_refused(tmp_path: pathl
 
 
 @linux_only
-def test_a_child_that_fails_before_its_program_ends_with_1_and_names_the_cause(tmp_path: pathlib.Path) -> None:
+def test_a_child_that_fails_before_its_program_is_a_failed_boot_and_names_the_cause(tmp_path: pathlib.Path) -> None:
     exit_code, errors = _exit_code_and_errors_of_a_child(tmp_path, _PROGRAM_WHOSE_CHILD_CANNOT_START)
-    assert exit_code == 1
+    assert exit_code == _core.protocol_numbers().boot_failed_exit_code
     assert 'OSError: the first step of the child failed' in errors
     assert not list(tmp_path.glob('*.json'))

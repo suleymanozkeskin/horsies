@@ -225,7 +225,7 @@ The first crash of `fetch_then_die` was alone in a fresh child, so the task runs
 | A fresh isolated child dies while it runs a task | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | One run was in the child, and the child had run nothing before: the run is the culprit. |
 | A reused isolated child dies while it runs a task | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | An earlier run could have left the cause. No run is blamed. |
 | A shared child that has run nothing yet dies with one run in it | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | A fresh child with one run: the run is the culprit. |
-| A fresh child with one run goes above its memory limit and ends itself | `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT` | A fresh child with one run: the run is the culprit, as for a crash. |
+| A child goes above its memory limit | None: its runs end as usual | The worker reads the memory after a run ends, gives the child no new run and replaces it. No client of 0.10.0 gives `ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`. |
 | A child ends at a defect of Perennial before any body began in it (exit 86), or sends a frame of another protocol version | `ATTEMPT_LOST_SEAT_DEFECT` for every run | Perennial is the cause. No run is blamed, and the runs do not leave their seats. |
 | A child ends at a defect of Perennial after a body began in it (its core stopped, 80; the engine of a wake-up panicked, 84; a frame of the worker does not read, 72), or sends a frame that breaks the protocol | As a death of the child: `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` for a run alone in a fresh child | A body can have caused it, so the lone run of a fresh child is blamed, and the end keeps the exit. |
 | A shared child that already ran work dies with one run in it | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | An earlier run could have left the cause. No run is blamed. |
@@ -262,7 +262,7 @@ A crash of a shared child process with two or more runs in it does not name its 
 2. A task that crashes there is the cause. Each of its attempts runs alone from then on.
 3. A task that ends its tests without a crash shares a process as before. A task that was in several crashes must pass more tests: 1, 2, 4, up to 32. After 32 passed tests it starts again at 1. A crash in a process that did not run the task changes nothing for it.
 
-A task is known as the cause at once when its run crashes a fresh child process alone (`ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, the cause `CRASHED_ALONE`), takes a fresh child process alone above its memory limit (`ATTEMPT_PASSED_CHILD_MEMORY_LIMIT`, the cause `PASSED_MEMORY_LIMIT_ALONE`), blocks the event loop of its child process (`TASK_BLOCKED_EVENT_LOOP`), or does not stop (`TASK_STUCK`).
+A task is known as the cause at once when its run crashes a fresh child process alone (`ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, the cause `CRASHED_ALONE`), blocks the event loop of its child process (`TASK_BLOCKED_EVENT_LOOP`), or does not stop (`TASK_STUCK`).
 
 A task that runs alone shares a process again after 100 attempts in a row that end without a crash. After a repair, you do not have to wait for them:
 

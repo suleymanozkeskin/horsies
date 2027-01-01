@@ -57,8 +57,9 @@ use perennial_core_store::broker::send_in_one_statement::{
 use perennial_core_store::history::enqueue::{
     prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
 };
+use perennial_core_store::test_support::registry_reads::defaults_of;
 use perennial_core_store::test_support::route_doorbells::RouteDoorbells;
-use perennial_core_store::test_support::TestDatabase;
+use perennial_core_store::test_support::{connect, TestDatabase};
 
 const OWN_PROCESS: OwnProcess =
     OwnProcess::of_module("worker::from_manifest::claim_count_tests", "cc_");
@@ -466,9 +467,11 @@ impl OneSeat {
             &PrepareSendConfig::default(),
         )
         .expect("prepare the send");
+        let client = connect(self.database.url()).await;
+        let read = defaults_of(&client, TASK_NAME).await;
         let request = OneStatementRequest {
             items: &batch.items,
-            made_with: None,
+            made_with: &read,
             lineage: None,
             mode: SendMode::Fresh,
             form: StatementForm::ByCount,

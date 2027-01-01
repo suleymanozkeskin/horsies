@@ -507,7 +507,8 @@ async fn assert_a_statement_with_40001_leaves_the_transaction_open(
     failing: &'static str,
 ) {
     let on = connected(fixture).await;
-    let send = SendTask::prepare(item, &config()).expect("prepares");
+    let read = fixture.plain_task.clone();
+    let send = SendTask::prepare_read(item, &config(), read).expect("prepares");
     let mut caller = FailsOn {
         inner: TestCallerTransaction::begin(fixture.pool.url()).await,
         failing,
