@@ -217,6 +217,7 @@ core/durable/src/host/running_body/run_work.rs	HOST_SEAT_READY	u8	2	no
 core/durable/src/host/running_body/run_work.rs	HOST_SEAT_STARTING	u8	1	no
 core/durable/src/host/running_body/run_work.rs	MAX_RUN_WORK	usize	10_000	no
 core/durable/src/host/running_body/run_work.rs	NO_POLL_IN_PROGRESS	u64	0	no
+core/durable/src/host/running_body/run_work.rs	SHORT_END_PATH_BYTES	usize	1 << 16	no
 core/durable/src/host/running_body/run_work.rs	SIGNAL_CLAIM_LOST	u64	3	no
 core/durable/src/host/running_body/run_work.rs	SIGNAL_DEADLINE	u64	1	no
 core/durable/src/host/running_body/run_work.rs	SIGNAL_END_PATH	u64	4	no

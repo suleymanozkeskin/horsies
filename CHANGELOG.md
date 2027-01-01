@@ -189,6 +189,12 @@ marked **Breaking** below.
   tasks with no work, the reading took about 2 microseconds of processor time in place of
   about 14 (release build, AMD EPYC Milan under load). The number is the same; a read that
   ends inside the number is refused, as an unreadable file is.
+- **A small result of a shared async task ends on the thread that ran its body.** Before, a
+  child process handed the thread of its runtime over for each result, and a Rust child also
+  for the encode of each output. A hand-over takes about 0.04 ms of processor time. A Rust
+  child process takes 54 to 60 microseconds of processor time for a task with no work, in
+  place of 130 to 136, and about 4 MiB of private memory in place of 15 to 18 (100 seats,
+  release build, AMD EPYC Milan). A result above 64 KiB leaves the runtime, as before.
 - **The check of a JSON value takes about a third of its processor time.** The
   worker and its child processes check the inputs and the results of tasks and steps
   against the rules of a stored value. The check now looks at 16 bytes in one step and
