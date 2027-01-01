@@ -1660,12 +1660,12 @@ timeout_minutes = 45
 [[check]]
 id = "a-repeat-looks-for-its-first-copy-before-it-reads-the-registry"
 file = "core/operations/src/operations/sends/task_send/made_with.rs"
-find = '''    let looked = look_for_first_copy_of_sends(pool, log, batch)
+find = '''    let looked = look_for_first_copy_of_send_items(pool, log, items)
         .await
         .map_err(|error| error.failure(site))?;
 '''
-replace = '''    let _read_first = repeat_write(on, site, &batch.items, options).await?;
-    let looked = look_for_first_copy_of_sends(pool, log, batch)
+replace = '''    let _read_first = repeat_write(on, site, items, options).await?;
+    let looked = look_for_first_copy_of_send_items(pool, log, items)
         .await
         .map_err(|error| error.failure(site))?;
 '''
