@@ -115,7 +115,7 @@ The Python names are in the first column. For the TypeScript and Rust forms, see
 | `beat_interval` | 30 s | 1 s to 2 min |
 | `self_stop_after` | 120 s | 2 s to 1 h, above `beat_interval` |
 | `liveness_margin` | 30 s | 1 s to 10 min |
-| `shutdown_wait_limit` | 300 s | 1 s to 1 h |
+| `shutdown_wait_limit` | 25 s | 1 s to 1 h |
 
 Shorter times find a dead worker sooner and make a slow database more likely to stop a healthy worker. Set `self_stop_after` to at least the longest outage of the database that the worker must ride through, plus `beat_interval`, plus 5 s, plus the time to connect. See [The Outage That a Worker Rides Through](#the-outage-that-a-worker-rides-through).
 

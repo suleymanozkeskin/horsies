@@ -155,7 +155,7 @@ Example: the `Definitions` hold a workflow, and the worker has 2 shared async ch
 | `beat_interval` | 30 s | The interval of the heartbeat. |
 | `self_stop_after` | 120 s | A worker that has not confirmed a beat for this time stops itself. It is greater than `beat_interval`. |
 | `liveness_margin` | 30 s | The reaper waits this extra time before it declares a worker dead. |
-| `shutdown_wait_limit` | 300 s | The longest wait of a stopping worker for its running work. |
+| `shutdown_wait_limit` | 25 s | The longest wait of a stopping worker for its running work. |
 
 | Python | TypeScript (key of `worker`) | Rust (method of `Worker`) |
 |--------|------------------------------|---------------------------|
