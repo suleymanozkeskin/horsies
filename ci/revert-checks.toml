@@ -4402,10 +4402,19 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "an-early-time-bound-of-the-app-is-not-the-limit"
+id = "a-cancel-of-a-database-step-is-not-the-limit"
 file = "core/durable/src/durable/database_step.rs"
 find = "    if matches!(end, BodyEnd::StoppedByWakeUp) && budget_is_spent(call) {"
 replace = "    if matches!(end, BodyEnd::StoppedByWakeUp) {"
-command = 'cargo test -p perennial-core-durable --lib -- durable::step_pool_tests::a_database_step_that_its_own_lock_timeout_stops_is_not_the_phase_of_the_limit --exact'
+command = 'cargo test -p perennial-core-durable --lib -- durable::step_pool_tests::a_database_step_that_a_cancel_stops_is_not_the_phase_of_the_limit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-lock-timeout-of-the-app-is-the-error-of-its-step"
+file = "core/durable/src/durable/database_step.rs"
+find = "            false => Self::TimeLeft,"
+replace = "            false => Self::Spent,"
+command = 'cargo test -p perennial-core-durable --lib -- durable::step_pool_tests::a_lock_timeout_of_the_app_at_a_deferred_constraint_is_the_error_of_its_step --exact'
 expect = "fail"
 timeout_minutes = 45
