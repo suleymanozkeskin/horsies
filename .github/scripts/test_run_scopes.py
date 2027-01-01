@@ -104,6 +104,16 @@ def test_the_caller_names_the_scope_and_the_release_gets_every_job() -> None:
     assert called['postgres_majors'] == """${{ inputs.fast && '["18"]' || '["16", "17", "18"]' }}"""
 
 
+def test_a_red_native_test_does_not_hide_the_jobs_that_need_only_the_addon() -> None:
+    addon = JOBS['typescript-addon']
+    (upload,) = [step for step in addon['steps'] if step.get('id') == 'upload']
+    assert upload['with']['name'] == 'typescript-dev-addon'
+    assert addon['outputs'] == {'built': "${{ steps.upload.outputs.artifact-id != '' }}"}
+    for name in ('typescript', 'typescript-e2e'):
+        # Without a status function in its condition, a job is skipped after a red job that it needs.
+        assert JOBS[name]['if'].endswith(" && !cancelled() && needs.typescript-addon.outputs.built == 'true'"), name
+
+
 def test_a_fast_rehearsal_has_its_jobs_and_the_jobs_that_they_need() -> None:
     fast = {name for name, job in FULL_SUITE['jobs'].items() if 'if' not in job}
     assert fast == {'wheel', 'tests', 'count-tests', 'python-scenarios', 'typescript-addon', 'typescript-live'}
