@@ -352,14 +352,28 @@ async fn refuse_updates(client: &tokio_postgres::Client, table: &str, row: &str)
         .expect("install the refusing trigger");
 }
 
-/// The live worker `worker_id` with the beat count `beat_count` and a death span
-/// of 10 s.
+/// The start time of the registrations of the tracker tests.
+const BOOTED_AT: DateTime<Utc> = DateTime::UNIX_EPOCH;
+
+/// The live worker `worker_id`, registered at [`BOOTED_AT`], with the beat count
+/// `beat_count` and a death span of 10 s.
 fn live(worker_id: i32, beat_count: i64) -> LiveWorker {
     LiveWorker {
-        worker_id,
+        registration: WorkerRegistration {
+            worker_id,
+            booted_at: BOOTED_AT,
+        },
         beat_count,
         death_span: Duration::from_secs(10),
     }
+}
+
+/// The worker number and the beat count of each stalled worker, in order.
+fn pairs(stalled: Vec<StalledWorker>) -> Vec<(i32, i64)> {
+    stalled
+        .into_iter()
+        .map(|worker| (worker.registration.worker_id, worker.beat_count))
+        .collect()
 }
 
 /// The settings of the reaping worker play no part: a worker with slow beats is
@@ -375,13 +389,173 @@ fn each_worker_is_judged_by_the_death_span_that_it_registered() {
     let t0 = Instant::now();
     let mut stalled_at = |seconds: u64| {
         let now = t0 + Duration::from_secs(seconds);
-        tracker.observe_live_workers(&[live(1, 0), slow_beats, fast_beats], now, Some(1))
+        pairs(tracker.observe_live_workers(&[live(1, 0), slow_beats, fast_beats], now, Some(1)))
     };
     assert_eq!(stalled_at(0), vec![]);
     assert_eq!(stalled_at(9), vec![]);
     assert_eq!(stalled_at(10), vec![(3, 7)]);
     assert_eq!(stalled_at(184), vec![(3, 7)]);
     assert_eq!(stalled_at(185), vec![(2, 5), (3, 7)]);
+}
+
+/// A failover can lose a registration and give its number to another process,
+/// which starts at beat count 0 again. The tracker counts the silence of the new
+/// registration from its own first reading.
+#[test]
+fn a_new_registration_under_a_number_starts_its_own_silence() {
+    let lost = live(2, 0);
+    let new = LiveWorker {
+        registration: WorkerRegistration {
+            worker_id: 2,
+            booted_at: BOOTED_AT + chrono::TimeDelta::seconds(1),
+        },
+        ..lost
+    };
+    let mut tracker = OwnerDeathTracker::new();
+    let t0 = Instant::now();
+    let at = |seconds: u64| t0 + Duration::from_secs(seconds);
+
+    assert!(tracker
+        .observe_live_workers(&[lost], at(0), None)
+        .is_empty());
+    assert!(tracker
+        .observe_live_workers(&[new], at(10), None)
+        .is_empty());
+    assert!(tracker
+        .observe_live_workers(&[new], at(19), None)
+        .is_empty());
+    assert_eq!(
+        tracker.observe_live_workers(&[new], at(20), None),
+        vec![StalledWorker {
+            registration: new.registration,
+            beat_count: 0
+        }]
+    );
+}
+
+/// The start time of the registration of worker `worker_id`.
+async fn booted_at_of(client: &tokio_postgres::Client, worker_id: i32) -> DateTime<Utc> {
+    client
+        .query_one(
+            "SELECT booted_at FROM perennial.perennial_workers WHERE worker_id = $1",
+            &[&worker_id],
+        )
+        .await
+        .expect("read the start time")
+        .get(0)
+}
+
+/// The registration of worker `worker_id` is lost, and another process registers
+/// with its number: another start time, and beat count 0 again.
+async fn give_the_number_to_another_registration(client: &tokio_postgres::Client, worker_id: i32) {
+    let changed = client
+        .execute(
+            "UPDATE perennial.perennial_workers \
+             SET booted_at = booted_at + interval '1 second', beat_count = 0 \
+             WHERE worker_id = $1",
+            &[&worker_id],
+        )
+        .await
+        .expect("give the number to another registration");
+    assert_eq!(changed, 1);
+}
+
+/// A failover can give the number of a lost registration to another process. The
+/// silence of the new one counts from its own first reading, not from the time
+/// when the reaper first saw the lost one.
+#[tokio::test]
+async fn a_new_registration_with_the_number_of_a_lost_one_is_not_declared_dead_early() {
+    let db = perennial_core_store::test_support::installed_database().await;
+    let mut client = db.connect().await;
+    let pool = core_pool_for(db.url());
+    let with_span = |name: &str| {
+        let mut request = minimal_worker_request(name);
+        request.worker.death_span = Duration::from_secs(10);
+        request
+    };
+    let reaper = register_worker(&mut client, &with_span("reaper-of-a-given-number"))
+        .await
+        .expect("register the reaper");
+    let peer = register_worker(&mut client, &with_span("peer-whose-registration-is-lost"))
+        .await
+        .expect("register the peer");
+    let mut tracker = OwnerDeathTracker::new();
+    let t0 = Instant::now();
+    let itself = Some(reaper.worker_id);
+
+    let first = declare_stalled_workers_dead(&pool, StatementLog::Off, &mut tracker, t0, itself)
+        .await
+        .expect("the first pass");
+    assert!(first.is_empty(), "{first:?}");
+    give_the_number_to_another_registration(&client, peer.worker_id).await;
+    let at_the_span = declare_stalled_workers_dead(
+        &pool,
+        StatementLog::Off,
+        &mut tracker,
+        t0 + Duration::from_secs(11),
+        itself,
+    )
+    .await
+    .expect("the pass at the span of the lost registration");
+    assert!(at_the_span.is_empty(), "{at_the_span:?}");
+    let a_span_later = declare_stalled_workers_dead(
+        &pool,
+        StatementLog::Off,
+        &mut tracker,
+        t0 + Duration::from_secs(22),
+        itself,
+    )
+    .await
+    .expect("the pass a span after the new registration was first read");
+    assert_eq!(
+        a_span_later
+            .iter()
+            .map(|dead| dead.worker_id)
+            .collect::<Vec<i32>>(),
+        vec![peer.worker_id]
+    );
+}
+
+/// The declaration names the registration that the reaper saw stand still: a
+/// later registration with its number stays live.
+#[tokio::test]
+async fn the_declaration_of_a_lost_registration_leaves_the_new_one_live() {
+    let db = perennial_core_store::test_support::installed_database().await;
+    let mut client = db.connect().await;
+    let pool = core_pool_for(db.url());
+    let peer = register_worker(
+        &mut client,
+        &minimal_worker_request("peer-with-a-given-number"),
+    )
+    .await
+    .expect("register the peer");
+    let lost = WorkerRegistration {
+        worker_id: peer.worker_id,
+        booted_at: booted_at_of(&client, peer.worker_id).await,
+    };
+    give_the_number_to_another_registration(&client, peer.worker_id).await;
+
+    let declared = declare_dead(
+        &pool,
+        StatementLog::Off,
+        StalledWorker {
+            registration: lost,
+            beat_count: 0,
+        },
+    )
+    .await
+    .expect("the declaration");
+
+    assert_eq!(declared, None);
+    let dead_at: Option<DateTime<Utc>> = client
+        .query_one(
+            "SELECT dead_at FROM perennial.perennial_workers WHERE worker_id = $1",
+            &[&peer.worker_id],
+        )
+        .await
+        .expect("read the row")
+        .get(0);
+    assert_eq!(dead_at, None);
 }
 
 /// The span that a worker registered reaches the reaper through its row.
@@ -445,11 +619,11 @@ fn owner_death_tracker_judges_strictly_on_local_monotonic_clock() {
     // At t0 + 10s: worker 2 stayed at beat_count 5 for 10s (stalled);
     // worker 3 advanced to 8 at t0 + 9s so only 1s has elapsed.
     assert_eq!(
-        tracker.observe_live_workers(
+        pairs(tracker.observe_live_workers(
             &[live(1, 0), live(2, 5), live(3, 8)],
             t0 + Duration::from_secs(10),
             Some(1)
-        ),
+        )),
         vec![(2, 5)]
     );
 
@@ -1840,7 +2014,7 @@ fn owner_death_tracker_clears_observations_past_max_tracked_workers_and_delays_j
         .observe_live_workers(&[with_30_s(1)], t0 + Duration::from_secs(60), None)
         .is_empty());
     assert_eq!(
-        tracker.observe_live_workers(&[with_30_s(1)], t0 + Duration::from_secs(75), None),
+        pairs(tracker.observe_live_workers(&[with_30_s(1)], t0 + Duration::from_secs(75), None)),
         vec![(1, 10)]
     );
 }
@@ -1955,7 +2129,14 @@ async fn a_declaration_owes_the_notice_to_the_dead_worker() {
     let ids = register_worker(&mut client, &minimal_worker_request("told-worker"))
         .await
         .expect("register the worker");
-    let declared = declare_dead(&pool, StatementLog::Off, ids.worker_id, 0)
+    let stalled = StalledWorker {
+        registration: WorkerRegistration {
+            worker_id: ids.worker_id,
+            booted_at: booted_at_of(&client, ids.worker_id).await,
+        },
+        beat_count: 0,
+    };
+    let declared = declare_dead(&pool, StatementLog::Off, stalled)
         .await
         .expect("the declaration");
     assert!(declared.is_some());
@@ -1971,7 +2152,7 @@ async fn a_declaration_owes_the_notice_to_the_dead_worker() {
         .collect();
     let channel = format!("perennial_worker_{}", ids.worker_id);
     assert_eq!(owed, [(channel, "declared_dead".to_owned())]);
-    let again = declare_dead(&pool, StatementLog::Off, ids.worker_id, 0)
+    let again = declare_dead(&pool, StatementLog::Off, stalled)
         .await
         .expect("a second declaration");
     assert_eq!(again, None, "a dead worker is not declared again");

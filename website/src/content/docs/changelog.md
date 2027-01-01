@@ -607,6 +607,13 @@ marked **Breaking** below.
   a message that did not fit.
 - **Rust: a call in a workflow body can have type arguments.** `X::step_call::<>(..)` gave
   code that is not Rust, and `X::<fn() -> u8>::step_call(..)` was not read as a call of `X`.
+- **A worker that gets the number of a lost registration is not declared dead too early.**
+  A failover to a standby that lacks the last registrations can give the number of one
+  of them to another worker, which starts at beat count 0 again. A worker that watched
+  the lost one counted the silence of the new one from the time when it first saw the
+  lost one, and could declare the new worker dead while it still ran its work. The watch
+  and the declaration of a death now name the registration (the number and its start
+  time), so the silence of a new registration counts from its own first reading.
 - **Python: a closed event loop leaves the memory also when a call on it had no answer.** The
   future of a call holds its loop. The close of the loop now drops the futures that have no
   answer, and a read ends with its future. Before, one call that nobody awaited kept the
