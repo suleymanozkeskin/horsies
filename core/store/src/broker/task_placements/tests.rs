@@ -1143,7 +1143,9 @@ async fn a_begin_batch_locks_its_entries_before_the_task_name_of_one_attempt() {
              WHERE name = 'plain_task'",
         )
         .await;
-    // The transaction that settles the attempts reads this table first, so it stops there.
+    // A pool that has read no retention class yet: the transaction that settles the attempts
+    // reads them first, so it stops at the gate before it reads or locks an entry.
+    let pool = transaction_mode_core_pool_for_test_url(shared.fx.pool.url(), 2);
     let mut gate = crate::test_support::connect(shared.fx.pool.url()).await;
     let gate_pid = pid_of(&gate).await;
     let gate = gate.transaction().await.expect("a transaction");
@@ -1157,7 +1159,7 @@ async fn a_begin_batch_locks_its_entries_before_the_task_name_of_one_attempt() {
     let worker_id = shared.fx.ids.worker_id;
     let drain = NoticeDrain::LeaveInOutbox;
     let (begun, ()) = tokio::join!(
-        begin_attempt_batch(&shared.fx.core, LOG, worker_id, &items, drain),
+        begin_attempt_batch(&pool, LOG, worker_id, &items, drain),
         async {
             shared
                 .until_one_waits_for(gate_pid, "perennial_retention_classes")
