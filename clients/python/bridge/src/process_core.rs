@@ -328,7 +328,7 @@ fn abort_after_background_panic(report: &PanicReport) -> ! {
 fn flush_log_before_abort(core: &Core, report: &PanicReport) {
     core.log().push_bridge_record(
         RecordLevel::Error,
-        format!(
+        format_args!(
             "panic in core background task {}: {}; the worker process aborts",
             report.subject, report.cause
         ),

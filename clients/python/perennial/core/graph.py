@@ -198,6 +198,7 @@ class GraphBuildState:
         'builder_id',
         'origin',
         'root_origin',
+        'collect_sites',
         'nodes',
         'step_by_node_id',
         'node_targets',
@@ -207,16 +208,24 @@ class GraphBuildState:
     builder_id: int
     origin: Origin
     root_origin: Origin
+    collect_sites: bool
     nodes: list[BridgeDict]
     step_by_node_id: dict[str, int]
     node_targets: list[NodeTarget]
     node_sites: dict[int, SourceSite | None]
     final_end: BridgeDict | None
 
-    def __init__(self, *, origin: Origin | None = None, root_origin: Origin | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        origin: Origin | None = None,
+        root_origin: Origin | None = None,
+        collect_sites: bool = True,
+    ) -> None:
         self.builder_id = next(_BUILDER_IDS)
         self.origin = origin if origin is not None else SentByCaller()
         self.root_origin = root_origin if root_origin is not None else SentByCaller()
+        self.collect_sites = collect_sites
         self.nodes = []
         self.step_by_node_id = {}
         self.node_targets = []
@@ -360,7 +369,9 @@ class GraphBuildState:
             input_val, task._run_limit
         )
         seq = self._next_step_seq()
-        self.node_sites[seq] = caller_site()
+        site = caller_site() if self.collect_sites else None
+        if self.collect_sites:
+            self.node_sites[seq] = site
         if node_id not in self.step_by_node_id:
             self.step_by_node_id[node_id] = seq
         self.nodes.append(
@@ -397,7 +408,7 @@ class GraphBuildState:
                 input_value=input_val,
                 input_type=task._input_type,
                 end_hooks=tuple(end_hooks),
-                site=self.node_sites[seq],
+                site=site,
             )
         )
         return seq
@@ -420,7 +431,9 @@ class GraphBuildState:
             input_val, workflow._run_limit
         )
         seq = self._next_step_seq()
-        self.node_sites[seq] = caller_site()
+        site = caller_site() if self.collect_sites else None
+        if self.collect_sites:
+            self.node_sites[seq] = site
         if node_id not in self.step_by_node_id:
             self.step_by_node_id[node_id] = seq
         self.nodes.append(
@@ -458,7 +471,7 @@ class GraphBuildState:
                 input_value=input_val,
                 input_type=workflow._input_type,
                 end_hooks=tuple(end_hooks),
-                site=self.node_sites[seq],
+                site=site,
             )
         )
         return seq
@@ -477,7 +490,8 @@ class GraphBuildState:
             raise PerennialDefect('GraphBuilder', f'signal class {signal_cls.__name__} is not decorated with @perennial.signal')
         join_tree = self._compile_waits_for(waits_for)
         seq = self._next_step_seq()
-        self.node_sites[seq] = caller_site()
+        if self.collect_sites:
+            self.node_sites[seq] = caller_site()
         if node_id not in self.step_by_node_id:
             self.step_by_node_id[node_id] = seq
         self.nodes.append(
@@ -506,7 +520,8 @@ class GraphBuildState:
     ) -> int:
         join_tree = self._compile_waits_for(waits_for)
         seq = self._next_step_seq()
-        self.node_sites[seq] = caller_site()
+        if self.collect_sites:
+            self.node_sites[seq] = caller_site()
         if node_id not in self.step_by_node_id:
             self.step_by_node_id[node_id] = seq
         self.nodes.append(
@@ -522,7 +537,8 @@ class GraphBuildState:
     def add_join(self, node_id: str, join: Join) -> int:
         join_tree = self._compile_join_tree(join)
         seq = self._next_step_seq()
-        self.node_sites[seq] = caller_site()
+        if self.collect_sites:
+            self.node_sites[seq] = caller_site()
         if node_id not in self.step_by_node_id:
             self.step_by_node_id[node_id] = seq
         self.nodes.append(

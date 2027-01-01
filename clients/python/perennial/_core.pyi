@@ -162,8 +162,6 @@ LostWorkflowCallName = Literal['WORKFLOW_START', 'WORKFLOW_START_BATCH', 'WORKFL
 LostCallName = Literal[LostTaskCallName, LostWorkflowCallName, 'SIGNAL', 'SIGNAL_OR_START']
 
 
-def lost_call_subtag(text: str) -> LostCallName: ...
-def lost_call_key(text: str) -> Literal['KEYED', 'UNKEYED']: ...
 LostTaskRuns = TypedDict('LostTaskRuns', {'kind': Literal['TASK'], 'runs': list[uuid.UUID], 'task_name': str})
 LostWorkflowRuns = TypedDict(
     'LostWorkflowRuns',
@@ -178,7 +176,9 @@ LostWorkflowRuns = TypedDict(
 LostSignalRuns = TypedDict('LostSignalRuns', {'kind': Literal['SIGNAL_TARGET'], 'runs': list[uuid.UUID]})
 
 
-def lost_call_runs(text: str) -> LostTaskRuns | LostWorkflowRuns | LostSignalRuns: ...
+def lost_call_parse(
+    text: str,
+) -> tuple[LostCallName, Literal['KEYED', 'UNKEYED'], LostTaskRuns | LostWorkflowRuns | LostSignalRuns]: ...
 def schedule_fire_times(
     pattern_json: str,
     time_zone: str,

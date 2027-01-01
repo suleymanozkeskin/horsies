@@ -869,15 +869,17 @@ class FeedPosition:
 class ChangeToken:
     """Opaque version token of a change wait (`Seen.token`); pass it as `after` to the next wait."""
 
-    __slots__ = ('_text',)
+    __slots__ = ('_text', '_count')
     _text: str
+    _count: int | None
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, *, _count: int | None = None) -> None:
         self._text = text
+        self._count = _count
 
     @classmethod
-    def _from_raw(cls, text: str) -> ChangeToken:
-        return cls(text)
+    def _from_raw(cls, text: str, *, count: int | None = None) -> ChangeToken:
+        return cls(text, _count=count)
 
     def to_text(self) -> str:
         return self._text
