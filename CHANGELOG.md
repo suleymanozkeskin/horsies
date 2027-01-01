@@ -538,6 +538,12 @@ marked **Breaking** below.
   compile.
 
 ### Fixed
+- **A start with a time that not every client can read is refused each time.** The latest
+  time that the three clients read is in the year 2255. A later due time or a later deadline
+  gives `NotStarted(InvalidCall)` with the code `DUE_TIME_OVER_MAXIMUM`. In 0.9.0 only the
+  first start of a process was refused. A later one was stored, and the TypeScript client
+  could not read its answer. This holds also for the run deadline that the version of the
+  workflow adds to a late due time.
 - **Rust: a panic in the `Serialize` of a returned value ends the run
   `RESULT_ENCODE_RAISED`**, as a raise in the encode of a Python or TypeScript task does,
   with the same detail form (`the encode of the returned value raised <text>`). Before, the
