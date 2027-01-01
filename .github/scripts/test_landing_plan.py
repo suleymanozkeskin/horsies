@@ -459,17 +459,18 @@ def test_the_plan_names_each_filter_that_the_source_does_not_decide(tmp_path: Pa
 @pytest.mark.parametrize(
     ('path', 'words'),
     [
-        ('core/model/src/events/feed_codes.rs', ['metric labels']),
-        ('core/telemetry/src/telemetry/catalog_snapshot.txt', ['metric labels', 'alerts']),
+        ('core/model/src/events/feed_codes.rs', ['metric labels', 'scans of the source']),
+        ('core/telemetry/src/telemetry/catalog_snapshot.txt', ['metric labels', 'alerts', 'scans of the source']),
         ('deploy/prometheus/perennial-alerts.yaml', ['alerts']),
-        ('clients/python/perennial/core/docs_fetcher.py', ['may raise']),
+        ('clients/python/perennial/core/docs_fetcher.py', ['may raise', 'types of the Python client']),
+        ('clients/python/tests/unit/test_codec.py', ['types of the Python client']),
         ('spec/rust/perennial/src/runs.rs', ['exhaustive']),
         (
             'clients/typescript/tests/integration/run_ref_from_id.test.ts',
             ['lint of the TypeScript client', 'Oxlint on the TypeScript client', 'types of the TypeScript client'],
         ),
-        ('core/store/baseline/0001_schema.sql', ['row rules', 'contract of the schema']),
-        ('core/contract/contract.snapshot', ['contract of the schema']),
+        ('core/store/baseline/0001_schema.sql', ['row rules', 'scans of the source', 'contract of the schema']),
+        ('core/contract/contract.snapshot', ['scans of the source', 'contract of the schema']),
         ('README.md', []),
     ],
 )
@@ -485,7 +486,7 @@ def test_each_guard_reads_files_and_starts_a_test_that_exist() -> None:
         for pattern in guard.reads:
             assert any(landing_plan.covers(pattern, path) for path in listed), (guard.name, pattern)
         for word in guard.command:
-            if word.startswith('clients/') and word.endswith(('.py', '.toml', '.ts')):
+            if word.startswith(('clients/', 'scripts/')) and word.endswith(('.py', '.toml', '.ts', '.sh')):
                 assert word in listed, (guard.name, word)
         filters = [word for word in guard.command if '::' in word]
         assert all(landing_plan.read_crate(REPOSITORY / 'core/src/lib.rs').match(name) is landing_plan.Match.RUNS for name in filters), guard.name

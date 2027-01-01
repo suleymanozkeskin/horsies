@@ -143,6 +143,9 @@ GUARDS_OF_FILES: Final[tuple[GuardOfFiles, ...]] = (
         (*PYTEST, 'clients/python/tests/unit/test_raise_discipline.py'), False,
     ),
     GuardOfFiles(
+        'the types of the Python client, its tools and its tests', ('clients/python/',), ('clients/python/tools/typecheck.sh',), False,
+    ),
+    GuardOfFiles(
         'the public enums of the Rust client are exhaustive',
         ('clients/rust/perennial/src/', 'spec/rust/perennial/src/', 'clients/rust/tests/surface/'),
         ('cargo', 'test', '--offline', '--manifest-path', 'clients/rust/tests/surface/Cargo.toml', '--test', 'exhaustive_enums'), False,
@@ -165,6 +168,10 @@ GUARDS_OF_FILES: Final[tuple[GuardOfFiles, ...]] = (
             'cargo', 'test', '--offline', '-p', 'perennial-core', '--features', 'web,metrics-endpoint', '--lib', '--',
             'sql_tests::v57::v57_ddl_checks', 'sql_tests::v57::v57_row_rules_equivalence_proof',
         ), True,
+    ),
+    # They read every source file of the core. The generators of the same landing have compiled the program.
+    GuardOfFiles(
+        'the scans of the source of the core, and its statement layer', ('core/',), ('scripts/core_integration_tests.sh',), True,
     ),
     # Builds of two versions work on one database, so the tests pin what both must name in the same way.
     GuardOfFiles(
