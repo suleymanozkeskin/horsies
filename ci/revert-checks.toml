@@ -4182,3 +4182,12 @@ replace = "    drop(connection);\n    tell(call, GroupAnswer::GoesAlone);"
 command = 'cargo test -p perennial-core-store --lib -- broker::waiting_sends::tests::a_send_that_waited_with_no_other_goes_before_a_checkout_that_waits_behind_it --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-registration-counts-no-claim-that-was-given-back"
+file = "core/store/src/broker/registries/permit_pools.rs"
+find = "           AND {is_claimed} \\"
+replace = "           AND ({is_claimed} OR true) \\"
+command = 'cargo test -p perennial-core-store --lib -- broker::registries::permit_pools::tests::an_added_cap_does_not_count_a_claim_that_was_given_back_during_its_wait --exact'
+expect = "fail"
+timeout_minutes = 45
