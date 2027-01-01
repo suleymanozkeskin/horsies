@@ -4409,3 +4409,12 @@ replace = "    if matches!(end, BodyEnd::StoppedByWakeUp) {"
 command = 'cargo test -p perennial-core-durable --lib -- durable::step_pool_tests::a_database_step_that_its_own_lock_timeout_stops_is_not_the_phase_of_the_limit --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-missing-step-row-is-no-decided-node"
+file = "core/durable/src/durable/graph_steps/run_steps.rs"
+find = "            return Err(ContractBreach::row_missing(step, \"the steps of the run\"));"
+replace = "            let _step = step;\n            return Ok(EndCounted::InADecidedNode);"
+command = 'cargo test -p perennial-core-durable --lib -- durable::graph_steps::run_steps::tests::a_missing_step_row_after_an_end_is_a_contract_breach --exact'
+expect = "fail"
+timeout_minutes = 45
