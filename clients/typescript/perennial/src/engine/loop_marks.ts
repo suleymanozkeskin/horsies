@@ -9,6 +9,7 @@
 //   test runtime and the worker process have no loop (`OFF`).
 // - A body holds its occupant around the synchronous part of its call: from the call of the body to the promise that
 //   it gives back. A block before the first `await` of the body names the occupant.
+// - The callback of a timer that the code of an occupant made holds that occupant (`left_work.ts` wraps these callbacks).
 // - On Node, the culprit method marks the occupant at each continuation of its code (`continuation_hooks.ts`, and an
 //   `AsyncLocalStorage` that holds the occupant): a block after an `await` names the occupant. It starts at the first body
 //   with the execution kind `SHARED_ASYNC` in the process (only a shared async child watches its loop). Bun announces no
@@ -40,6 +41,9 @@ export function runtimeCulpritMethod(): CulpritMethod {
   return "bun" in process.versions ? { kind: "NONE" } : { kind: "CONTINUATION_HOOKS", start: hookContinuations };
 }
 
+/** Runs a callback that the event loop calls, and gives what the callback gives. */
+export type CallbackRunner = <T>(callback: () => T) => T;
+
 /** The marks of a served child. */
 export interface LoopMarksOn {
   readonly kind: "ON";
@@ -47,8 +51,10 @@ export interface LoopMarksOn {
    * Runs `call` (the call of a body) with `occupant` held for its synchronous part and as the occupant of the Promises
    * that its code makes. `sharedAsync`: the body is declared for a shared async seat; its first call starts the culprit
    * method of the runtime. Gives what `call` gives.
+   *
+   * `call` gets the runner of the callbacks that its code leaves to the event loop: it holds `occupant` while one runs.
    */
-  heldCall<T>(occupant: NativeLoopOccupant, sharedAsync: boolean, call: () => T): T;
+  heldCall<T>(occupant: NativeLoopOccupant, sharedAsync: boolean, call: (runCallback: CallbackRunner) => T): T;
 }
 
 /** The marks of a process with no loop: the test runtime and the worker process. */
@@ -99,7 +105,7 @@ export function loopMarksOn(native: LoopMarkNative, method: CulpritMethod): Loop
 
   return {
     kind: "ON",
-    heldCall<T>(occupant: NativeLoopOccupant, sharedAsync: boolean, call: () => T): T {
+    heldCall<T>(occupant: NativeLoopOccupant, sharedAsync: boolean, call: (runCallback: CallbackRunner) => T): T {
       const holder = (holderOfLoop ??= new LoopHolder(unwrapSync("loopHolder", () => native.loopHolder())));
 
       if (sharedAsync && !culpritStarted) {
@@ -109,15 +115,17 @@ export function loopMarksOn(native: LoopMarkNative, method: CulpritMethod): Loop
 
       const mark = holder.markOf(occupant);
 
-      return occupantOfCode.run(mark, () => {
+      const whileHeld: CallbackRunner = (callback) => {
         const before = holder.mark(mark);
 
         try {
-          return call();
+          return callback();
         } finally {
           holder.mark(before);
         }
-      });
+      };
+
+      return occupantOfCode.run(mark, () => whileHeld(() => call(whileHeld)));
     },
   };
 }

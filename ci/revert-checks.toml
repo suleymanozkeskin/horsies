@@ -4595,3 +4595,14 @@ replace = ""
 command = "cargo build --locked -p perennial-typescript --features perennial-typescript/test-probes && cp \"${CARGO_TARGET_DIR:-target}/debug/libperennial_native.so\" /tmp/perennial_web_access.node && cd clients/typescript && bun install --frozen-lockfile && PERENNIAL_NATIVE_ADDON_PATH=/tmp/perennial_web_access.node bun test --tsconfig-override ./tests/tsconfig.json tests/unit/web_access.test.ts"
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "the-callbacks-that-a-body-leaves-hold-its-run"
+file = "clients/typescript/perennial/src/engine/loop_marks.ts"
+find = '''      return occupantOfCode.run(mark, () => whileHeld(() => call(whileHeld)));
+'''
+replace = '''      return occupantOfCode.run(mark, () => whileHeld(() => call((callback) => callback())));
+'''
+command = 'node --test --test-name-pattern "holds the occupant while a callback that its code left runs" clients/typescript/tests/unit/loop_marks.test.ts'
+expect = "fail"
+timeout_minutes = 15

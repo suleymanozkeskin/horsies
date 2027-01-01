@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { PerennialDefect } from "../../perennial/src/defect.ts";
 import type { NativeLoopOccupant } from "../../perennial/src/engine/bridge.ts";
 import type { ContinuationCalls } from "../../perennial/src/engine/continuation_hooks.ts";
+import { withLeftWork } from "../../perennial/src/engine/left_work.ts";
 import { loopMarksOn, runtimeCulpritMethod } from "../../perennial/src/engine/loop_marks.ts";
 import type { CulpritMethod } from "../../perennial/src/engine/loop_marks.ts";
 import type { ContinuationMarksSeen } from "../support/continuation_marks_case.ts";
@@ -74,6 +75,49 @@ describe("the occupant of a body call", () => {
     const seen = loop.heldCall(RUN, true, () => [loop.heldCall(WAKE_UP, true, () => memory.holder()), memory.holder()]);
 
     assert.deepEqual(seen, [IS_WAKE_UP, IS_RUN]);
+    assert.equal(memory.holder(), "nobody");
+  });
+
+  it("holds the occupant while a callback that its code left runs, also when it throws", () => {
+    const memory = holderMemory();
+    const loop = loopMarksOn(memory.native, { kind: "NONE" });
+    const runCallback = loop.heldCall(RUN, true, (runner) => runner);
+
+    assert.equal(memory.holder(), "nobody");
+    assert.equal(runCallback(() => memory.holder()), IS_RUN);
+    assert.throws(
+      () =>
+        runCallback(() => {
+          throw new Error(memory.holder());
+        }),
+      { message: IS_RUN },
+    );
+    assert.equal(memory.holder(), "nobody");
+  });
+
+  it("holds the run in the callbacks of the timers that its body makes", async () => {
+    const memory = holderMemory();
+    const loop = loopMarksOn(memory.native, { kind: "NONE" });
+
+    const inEachTimer = (): Promise<readonly string[]> =>
+      Promise.all([
+        new Promise<string>((resolve) => {
+          setTimeout(() => resolve(memory.holder()), 1);
+        }),
+        new Promise<string>((resolve) => {
+          setImmediate(() => resolve(memory.holder()));
+        }),
+        new Promise<string>((resolve) => {
+          const interval = setInterval(() => {
+            clearInterval(interval);
+            resolve(memory.holder());
+          }, 1);
+        }),
+      ]);
+
+    const seen = await loop.heldCall(RUN, true, (runCallback) => withLeftWork(9100n, inEachTimer, runCallback));
+
+    assert.deepEqual(seen, [IS_RUN, IS_RUN, IS_RUN]);
     assert.equal(memory.holder(), "nobody");
   });
 
