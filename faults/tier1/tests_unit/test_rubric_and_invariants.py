@@ -5796,6 +5796,10 @@ def test_l22_l23_constants_pinned_to_core() -> None:
     assert l22_l23_mod.RUNNER_BEAT_SQL_FRAGMENT in liveness_rs
     catalog_rs = (repo_root / 'core/telemetry/src/telemetry/catalog.rs').read_text(encoding='utf-8')
     assert 'name: "perennial.worker.beats.failed"' in catalog_rs
+    recovery_rs = (repo_root / 'core/model/src/core/config/recovery.rs').read_text(encoding='utf-8')
+    interval = re.search(r'fn default_worker_state_snapshot_interval_micros\(\) -> u64 \{\s*([0-9_]+)\s*\}', recovery_rs)
+    assert interval is not None
+    assert int(interval[1].replace('_', '')) / 1_000_000 == l22_l23_mod.STATE_SNAPSHOT_INTERVAL_S
 
     # The fault app keeps the profile outage tolerance without an obsolete env override.
     fast_cfg = cfg.build_app_config(profile_name='fast')

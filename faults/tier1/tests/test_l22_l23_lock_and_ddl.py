@@ -148,11 +148,12 @@ L22_PRE_FAULT_BEATS_FAST: Final = 2
 L22_PRE_FAULT_BEATS_DEFAULT: Final = 1
 L22_POST_FAULT_BEATS_FAST: Final = 2
 L22_POST_FAULT_BEATS_DEFAULT: Final = 1
-# The worker has one connection for its beats, and a beat with no answer keeps it. So on fast the next beats get no
-# connection within their deadline of 1s, and the worker counts each of them too.
-L22_MIN_MISSED_BEATS_FAST: Final = 2
-L22_MIN_MISSED_BEATS_DEFAULT: Final = 1
-# The worker writes the count of failed beats to its metrics once in each interval of its state snapshot.
+# The worker has one connection for its beats, and a beat with no answer keeps it. So one missed answer is sure in a
+# lock that is longer than a beat interval, and how many later beats miss their connection is not.
+L22_MIN_MISSED_BEATS: Final = 1
+# The worker writes the count of failed beats to its metrics at each state snapshot. No setting of a worker changes that
+# interval, so it is the default of the core on both profiles.
+STATE_SNAPSHOT_INTERVAL_S: Final = 30.0
 L22_MISSED_BEATS_READ_MARGIN_S: Final = 10.0
 L22_PRE_BEAT_WAIT_EXTRA_S: Final = 20.0
 L22_POST_BEAT_WAIT_EXTRA_S: Final = 10.0
@@ -380,7 +381,6 @@ async def _run_l22_lock_subcase(
     lock_target_s = L22_FAULT_DEFAULT_S if is_default else L22_FAULT_FAST_S
     min_pre_beats = L22_PRE_FAULT_BEATS_DEFAULT if is_default else L22_PRE_FAULT_BEATS_FAST
     min_post_beats = L22_POST_FAULT_BEATS_DEFAULT if is_default else L22_POST_FAULT_BEATS_FAST
-    min_missed = L22_MIN_MISSED_BEATS_DEFAULT if is_default else L22_MIN_MISSED_BEATS_FAST
     resume_margin_s = (
         L22_LOCK_RESUME_MARGIN_DEFAULT_S if is_default else L22_LOCK_RESUME_MARGIN_FAST_S
     )
@@ -564,8 +564,8 @@ async def _run_l22_lock_subcase(
     missed_beats = await _wait_missed_beats(
         metrics_client,
         before=failed_beats_before,
-        min_count=min_missed,
-        timeout_s=timing.worker_state_snapshot_interval_ms / 1_000.0 + L22_MISSED_BEATS_READ_MARGIN_S,
+        min_count=L22_MIN_MISSED_BEATS,
+        timeout_s=STATE_SNAPSHOT_INTERVAL_S + L22_MISSED_BEATS_READ_MARGIN_S,
     )
 
     # Release task gate and verify clean single-attempt completion.
@@ -611,7 +611,7 @@ async def _run_l22_lock_subcase(
         post_unlock_beats_count=post_unlock_beats_count,
         min_post_unlock_beats=min_post_beats,
         missed_beats_count=missed_beats,
-        min_missed_beats=min_missed,
+        min_missed_beats=L22_MIN_MISSED_BEATS,
         longest_beat_wait_s=longest_beat_wait_s,
         beats_gone_in_lock=beats_gone_in_lock,
         first_beat_after_unlock_s=first_beat_after_unlock_s,
