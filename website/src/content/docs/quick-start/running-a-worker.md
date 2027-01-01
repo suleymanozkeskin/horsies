@@ -125,7 +125,7 @@ These parameters of `Worker` have defaults. Change them only for a reason that y
 | `beat_interval` | 30 s | 1 s to 2 min | The heartbeat cadence. |
 | `self_stop_after` | 120 s | 2 s to 1 h | The time after the send of the last confirmed beat at which the worker stops itself and kills its children, before other workers can declare it dead. |
 | `liveness_margin` | 30 s | 1 s to 10 min | The last part of the death span (`self_stop_after + beat_interval + 5 s + liveness_margin`), after the self-stop and the kill of the children. |
-| `shutdown_wait_limit` | 300 s | 1 s to 1 h | The drain timeout of the worker. |
+| `shutdown_wait_limit` | 25 s | 1 s to 1 h | The drain timeout of the worker. |
 
 See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/) for what these times do to a crashed worker.
 
