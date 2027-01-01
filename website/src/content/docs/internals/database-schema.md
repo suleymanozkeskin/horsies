@@ -1830,7 +1830,7 @@ A tried lock never waits, so it stays outside this order. One of them is the cla
 
 ## Functions
 
-The schema has 204 functions. A function that a client calls is part of the install, not an API. 118 of them are the row rule functions: two for each table that has a CHECK constraint, with the names `<table>_row_rules` and `<table>_refuse_row`. The names of the other 86 are:
+The schema has 205 functions. A function that a client calls is part of the install, not an API. 118 of them are the row rule functions: two for each table that has a CHECK constraint, with the names `<table>_row_rules` and `<table>_refuse_row`. The names of the other 87 are:
 
 - `perennial_active_wake_up_span_id`
 - `perennial_arm_wake_up`

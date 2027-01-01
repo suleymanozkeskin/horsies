@@ -1786,7 +1786,7 @@ find = '''            OptionsOfLostSend::RememberedNotCompared(filled) => {
                 Self::RememberedByTheLostCall(filled)
             }
 '''
-replace = '''            OptionsOfLostSend::RememberedNotCompared(_) => Self::ReadForTheCall,
+replace = '''            OptionsOfLostSend::RememberedNotCompared(_) => Self::GivenByTheMaker,
 '''
 command = 'cargo test -p perennial-core --lib -- client::operation_tests::sends_remembered_options::the_repeat_of_a_lost_send_writes_no_option_that_the_registry_has_no_more --exact'
 expect = "fail"
