@@ -27,22 +27,23 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use perennial_core::check::{CheckText, DeclaredNumber};
 use perennial_core::client::{AttemptHandle, ClientFamily, HeldFence};
 use perennial_core::events::{encode_event, AnyEvent, FeedNotice};
+use perennial_core::frame_protocol::note_a_body_began;
 use perennial_core::host::step_statements::run_step_statement;
 use perennial_core::host::HostLoop;
 use perennial_core::host::{
     current_attempt, current_run, refused_return, returned_step_output, returned_workflow_output,
     run_cancel_signal, run_task_attempt, with_host_callback_mark, AppCodeParts, AppCodec,
-    AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartFacts, ChildStartFuture,
-    ChildStartHook, ClientEnd, CustomCode, DatabaseStepBody, DatabaseStepBodyError,
-    DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult,
-    DurableContextHandle, EndAboveStoredMaximum, EndRunCancelled, EventHandlerRefused,
-    EventHandlerSet, GraphBuildContext, GraphBuildUserError, GraphInputUnreadable,
-    GraphTextBuilder, GraphTextFailure, GraphTextFuture, HandlerError, HostBodyEnd, HostWait,
-    HostWork, HostWorkRefused, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask,
-    ResultBlocks, ReturnedFailedOutcome, RunHandleRefused, StoredValueOwner, StoredValueTypeCheck,
-    TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
-    TextGraphBuilder, TypeMismatch, UnhandledFailedOutcome, UnhandledMaybeOutcome,
-    UnreadableRecord, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
+    AsyncBodyStart, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartFacts,
+    ChildStartFuture, ChildStartHook, ClientEnd, CustomCode, DatabaseStepBody,
+    DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture,
+    DurableBodyResult, DurableContextHandle, EndAboveStoredMaximum, EndRunCancelled,
+    EventHandlerRefused, EventHandlerSet, GraphBuildContext, GraphBuildUserError,
+    GraphInputUnreadable, GraphTextBuilder, GraphTextFailure, GraphTextFuture, HandlerError,
+    HostBodyEnd, HostWait, HostWork, HostWorkRefused, NamedChildStartHook, OperationalCode,
+    RawTaskResult, RegisteredTask, ResultBlocks, ReturnedFailedOutcome, RunHandleRefused,
+    StoredValueOwner, StoredValueTypeCheck, TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata,
+    TaskRegistrationRefused, TaskRegistry, TextGraphBuilder, TypeMismatch, UnhandledFailedOutcome,
+    UnhandledMaybeOutcome, UnreadableRecord, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
 };
 use perennial_core::operations::CallOrigin;
 use perennial_core::refusal::{BoundedText, RegisteredName, RegisteredNameRefused};
@@ -574,6 +575,12 @@ impl PyAsyncTask {
 }
 
 impl AsyncTaskFn for PyAsyncTask {
+    /// The start of the body waits in the queue of the `asyncio` loop, and the
+    /// loop begins it ([`crate::loop_occupant`] notes it at its first step).
+    fn body_start(&self) -> AsyncBodyStart {
+        AsyncBodyStart::OnTheHostLoop
+    }
+
     fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             // Before the first use of the interpreter: another body can hold it for
@@ -1377,6 +1384,17 @@ impl PyCoroStart {
             if let Err(err) = task.call_method0(pyo3::intern!(py, "cancel")) {
                 err.write_unraisable(py, Some(&task));
             }
+            return TurnUse::Taken;
+        }
+        // A body whose coroutine no held step begins (no occupant) begins with
+        // its task; the wait of a held body went to its coroutine.
+        let holds_the_wait = self
+            .host_wait
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some();
+        if holds_the_wait {
+            note_a_body_began();
         }
         TurnUse::Taken
     }

@@ -17,10 +17,10 @@ use perennial_core::host::step_statements::run_step_statement;
 use perennial_core::host::{
     current_attempt, end_path_latch, refused_return, returned_step_output,
     returned_workflow_output, run_cancel_signal, run_task_attempt, AppCodeParts, AppCodec,
-    AsyncTaskFn, BlockingTaskFn, BuiltInTaskCode, ChildHookFailure, ChildStartFacts,
-    ChildStartFuture, ChildStartHook, ClientEnd, CodeRegistrationRefused, CustomCode,
-    DatabaseStepBody, DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody,
-    DurableBodyFuture, DurableBodyResult, DurableContextHandle, EndAboveStoredMaximum,
+    AsyncBodyStart, AsyncTaskFn, BlockingTaskFn, BuiltInTaskCode, ChildHookFailure,
+    ChildStartFacts, ChildStartFuture, ChildStartHook, ClientEnd, CodeRegistrationRefused,
+    CustomCode, DatabaseStepBody, DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx,
+    DurableBody, DurableBodyFuture, DurableBodyResult, DurableContextHandle, EndAboveStoredMaximum,
     EndRunCancelled, EventHandlerRefused, EventHandlerSet, GraphBuildContext, GraphBuildUserError,
     GraphInputUnreadable, GraphTextBuilder, GraphTextFailure, GraphTextFuture, HandlerError,
     HostBodyEnd, HostSeat, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask,
@@ -779,6 +779,12 @@ struct JsAsyncTask {
 }
 
 impl AsyncTaskFn for JsAsyncTask {
+    /// The call of the body waits in the queue of the JavaScript thread, and the
+    /// thread begins it ([`crate::call::callback`] notes it at the take of the call).
+    fn body_start(&self) -> AsyncBodyStart {
+        AsyncBodyStart::OnTheHostLoop
+    }
+
     fn execute(&self, args: Vec<u8>) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async move {
             let Ok(attempt_handle) = current_attempt() else {

@@ -4784,7 +4784,7 @@ timeout_minutes = 45
 id = "a-rust-child-with-refused-arguments-ends-with-the-core-code"
 file = "clients/rust/perennial/src/child.rs"
 find = 'std::process::exit(ChildHostExit::BadArguments.exit_code())'
-replace = 'std::process::exit(CHILD_HOST_NOT_RUN_EXIT_CODE)'
+replace = 'std::process::exit(2)'
 command = 'cargo test -p perennial-engine --test child_boot_failure_live -- a_child_whose_arguments_are_refused_ends_with_the_code_of_the_core_for_them'
 expect = "fail"
 timeout_minutes = 45
@@ -4877,5 +4877,66 @@ replace = '''
              vacuum_truncate = on"
 '''
 command = 'cargo test -p perennial-core-store --lib -- history::purge::upkeep_tests::a_pass_keeps_the_empty_pages_of_a_leaf_that_a_live_run_writes --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-core-notes-no-async-body-that-the-host-loop-begins"
+file = "core/worker/src/worker/executor/child_host/run.rs"
+find = '''
+                AsyncBodyStart::OnTheHostLoop => {}
+'''
+replace = '''
+                AsyncBodyStart::OnTheHostLoop => {
+                    perennial_core_model::core::body_in_process::note_a_body_began();
+                }
+'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::executor::child_host::run::async_body_in_tests::the_core_notes_an_async_body_only_where_it_begins_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-first-send-of-a-held-python-body-notes-it"
+file = "clients/python/bridge/src/loop_occupant.rs"
+find = '''
+            (true, StepKind::Send) => note_a_body_began(),
+'''
+replace = '''
+            (true, StepKind::Send) => {}
+'''
+command = 'PYO3_PYTHON="$(readlink -f "$(uv python find 3.13)")" LD_LIBRARY_PATH="$(dirname "$(dirname "$(readlink -f "$(uv python find 3.13)")")")/lib" cargo test -p perennial-python --lib -- loop_occupant::tests::a_held_body_is_noted_at_its_first_send_and_not_at_a_first_throw_or_close --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-take-of-a-typescript-body-call-notes-it"
+file = "clients/typescript/bridge/src/call/callback.rs"
+find = '''
+    if host_wait.is_some() {
+        note_a_body_began();
+    }
+'''
+replace = '''
+    let _no_note = host_wait.is_some();
+'''
+command = 'cargo test -p perennial-typescript --lib -- call::callback::tests::the_take_of_the_call_of_a_body_notes_a_body_in_the_child --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-rust-child-with-no-host-thread-ends-with-boot-failed"
+file = "clients/rust/perennial/src/child.rs"
+find = 'Self::ThreadRefused | Self::ProcessEnds => ChildHostExit::BootFailed.exit_code(),'
+replace = 'Self::ThreadRefused | Self::ProcessEnds => 2,'
+command = 'cargo test -p perennial-engine --test child_boot_failure_live -- a_child_whose_host_thread_is_refused_ends_with_boot_failed'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-rust-child-whose-host-panics-ends-with-the-code-of-a-defect"
+file = "clients/rust/perennial/src/child.rs"
+find = 'Self::Panicked(body) => ChildHostExit::CoreStopped(body).exit_code(),'
+replace = 'Self::Panicked(_) => 2,'
+command = 'cargo test -p perennial-engine --test child_boot_failure_live -- a_child_whose_host_panics_before_any_body_ends_with_the_code_of_such_a_defect'
 expect = "fail"
 timeout_minutes = 45

@@ -256,3 +256,86 @@ extra_live_bytes = max(0, held_delta - bare_delta)
         "HeldCoroutine::send held {extra_live} extra live Python bytes on stack per step (PyTuple + un-interned 'send' PyString)"
     );
 }
+
+const BODY_NOTE_PROBE_ENV: &str = "PERENNIAL_TEST_PYTHON_BODY_NOTE_PROBE";
+const BODY_NOTE_PROBE_TEST: &str = "loop_occupant::tests::body_note_probe";
+/// The exit of the probe when its process noted a body.
+const PROBE_BODY_NOTED: i32 = 10;
+/// The exit of the probe when its process noted no body.
+const PROBE_NO_BODY_NOTED: i32 = 11;
+
+/// The body of the probe: a coroutine that returns at once.
+const A_BODY: &CStr = c"
+async def body():
+    return 1
+";
+
+/// The body of the body note probe: in a process of its own, in which no body
+/// began, the held coroutine of a body with the wait of its run takes one first
+/// step of the case of the variable, then an exit whose code says whether the
+/// process noted a body. Without the variable this test returns at once.
+#[test]
+fn body_note_probe() {
+    use perennial_core::frame_protocol::{body_in_process, BodyInProcess};
+    let Some(case) = std::env::var_os(BODY_NOTE_PROBE_ENV) else {
+        return;
+    };
+    Python::initialize();
+    Python::attach(|py| -> PyResult<()> {
+        let globals = PyDict::new(py);
+        py.run(A_BODY, Some(&globals), None)?;
+        let coroutine = globals
+            .get_item("body")?
+            .expect("the probe defines its body")
+            .call0()?;
+        let watch = LoopWatch::Watched(Arc::new(HostLoop::new()));
+        let occupant = LoopOccupant::new(LoopHolder::WakeUp(Uuid::from_u128(1)), watch, None);
+        let wait = perennial_core::host::RunCancelSignal::default().waits_for_its_host();
+        let held = occupant.steps_of_body(coroutine, Some(wait))?;
+        // Each step ends the coroutine: a send with StopIteration, a throw with the
+        // error that it throws in, a close with nothing.
+        let _ended = match case.to_str() {
+            Some("send") => held.call_method1("send", (py.None(),)),
+            Some("throw") => {
+                let error = py.get_type::<pyo3::exceptions::PyRuntimeError>();
+                held.call_method1("throw", (error,))
+            }
+            Some("close") => held.call_method0("close"),
+            other => panic!("unknown probe case {other:?}"),
+        };
+        Ok(())
+    })
+    .expect("the probe steps its body");
+    std::process::exit(match body_in_process() {
+        BodyInProcess::OneBegan => PROBE_BODY_NOTED,
+        BodyInProcess::NoneBegan => PROBE_NO_BODY_NOTED,
+    });
+}
+
+/// The exit code of the body note probe for `case`.
+fn body_note_probe_exit(case: &str) -> Option<i32> {
+    std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "--exact",
+            BODY_NOTE_PROBE_TEST,
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(BODY_NOTE_PROBE_ENV, case)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("the probe process runs")
+        .code()
+}
+
+/// The loop of the host begins a body at the first send into its coroutine, and
+/// that step notes the body in the child. A first throw or close (a task that
+/// is cancelled before its first step) runs no line of the body and notes none.
+/// Before, the core noted the body when it queued its start.
+#[test]
+fn a_held_body_is_noted_at_its_first_send_and_not_at_a_first_throw_or_close() {
+    assert_eq!(body_note_probe_exit("send"), Some(PROBE_BODY_NOTED));
+    assert_eq!(body_note_probe_exit("throw"), Some(PROBE_NO_BODY_NOTED));
+    assert_eq!(body_note_probe_exit("close"), Some(PROBE_NO_BODY_NOTED));
+}
