@@ -4409,3 +4409,12 @@ replace = "    if matches!(end, BodyEnd::StoppedByWakeUp) {"
 command = 'cargo test -p perennial-core-durable --lib -- durable::step_pool_tests::a_database_step_that_its_own_lock_timeout_stops_is_not_the_phase_of_the_limit --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-dropped-serve-ends-the-wait-for-the-stop-signal"
+file = "clients/rust/perennial/src/calls.rs"
+find = "    let _waiting = StopSignalTask(tokio::spawn(wait(stop.clone())));"
+replace = "    let _waiting = tokio::spawn(wait(stop.clone()));"
+command = 'cargo test -p perennial-engine --lib -- calls::tests::a_dropped_serve_ends_the_task_that_waits_for_the_stop_signal --exact'
+expect = "fail"
+timeout_minutes = 45
