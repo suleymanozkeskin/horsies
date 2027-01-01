@@ -538,6 +538,17 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "the-callbacks-that-a-body-leaves-hold-its-run"
+file = "clients/typescript/perennial/src/engine/loop_marks.ts"
+find = '''      return occupantOfCode.run(mark, () => whileHeld(() => call(whileHeld)));
+'''
+replace = '''      return occupantOfCode.run(mark, () => whileHeld(() => call((callback) => callback())));
+'''
+command = 'node --test --test-name-pattern "holds the occupant while a callback that its code left runs" clients/typescript/tests/unit/loop_marks.test.ts'
+expect = "fail"
+timeout_minutes = 15
+
+[[check]]
 id = "typescript-log-bridge-writes-id-fields-in-the-api-text-form"
 file = "clients/typescript/bridge/src/logging/subscriber.rs"
 find = '''

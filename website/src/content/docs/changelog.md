@@ -788,6 +788,11 @@ marked **Breaking** below.
   and the standard library allows that only for an open descriptor. The child now asks
   the OS for the duplicate (`F_DUPFD_CLOEXEC`), which refuses a number with no
   descriptor.
+- **TypeScript: a body that blocks the event loop in the callback of a timer is named.** Its
+  attempt ends with `TASK_BLOCKED_EVENT_LOOP`, and the runs beside it in the child process
+  with `NEIGHBOUR_BLOCKED_LOOP`. Before, every run of that process ended with
+  `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, as after a crash with no known cause. This holds
+  for `setTimeout`, `setInterval` and `setImmediate`, on Node and on Bun.
 - **TypeScript: a child whose program fails before its child host tells the worker
   within 2 seconds, or not at all.** The report of the cause waited with no bound
   when the socket to the worker took no byte, so the process did not end. It now
