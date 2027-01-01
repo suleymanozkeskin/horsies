@@ -3,11 +3,10 @@
 //!
 //! - The package's timer calls `loopTurned()` every `HOST_LOOP_TURN_TICK`
 //!   (100 ms).
-//! - Before the synchronous part of each body call, the package marks the
-//!   [`LoopOccupant`] of the body: `loopHold(taskId)` for a task run,
-//!   `loopHoldWakeUp(workflowRunId)` for code of a wake-up. After it comes
-//!   `loopRelease()`. On Node the culprit method of the package also marks the
-//!   occupant at each continuation after an `await`.
+//! - The package marks the [`LoopOccupant`] whose code the loop runs: around
+//!   the synchronous part of each body call, and on Node also around each
+//!   continuation after an `await`. A mark is no call: the package writes it
+//!   into the [`HolderCell`] of the loop, whose memory `loopHolder()` gives.
 //! - The encode of a returned value counts toward the block: it runs code of
 //!   the program (a getter), and the package opens no span around it.
 //! - `endPathEnter()` and `endPathLeave()` bracket work of the library alone:
@@ -19,17 +18,18 @@
 //!   `LOOP_BLOCK_LIMIT` (5 s), the child sends one `loop_blocked` frame and
 //!   the parent kills it. An isolated child and a handler child watch no
 //!   loop; their marks are written and not read.
-//! - Each mark is a short write, safe from the JavaScript thread. A mark
+//! - Each call here is a short write, safe from the JavaScript thread. A call
 //!   before the serve is a defect of the package: the serve makes the loop.
 
+use std::ptr;
 use std::sync::{Arc, OnceLock};
 
+use napi::bindgen_prelude::{check_status, sys, ToNapiValue};
 use napi_derive::napi;
-use perennial_core::host::{HostLoop, LoopSpanDefect};
+use perennial_core::host::{HolderCell, HolderCode, HostLoop, LoopSpanDefect, HOLDER_VERSION_STEP};
 
 use crate::call::guard::sync_call;
 use crate::call::thrown::{Envelope, NativeThrown};
-use crate::values::boundary::uuid_of_text;
 
 /// Whose code a body is on the event loop. The core names it when that code
 /// blocks the loop.
@@ -63,18 +63,92 @@ pub fn make_host_loop() -> Result<Arc<HostLoop>, LoopMadeAlready> {
         .map_err(|_made_before| LoopMadeAlready)
 }
 
-/// Run `mark` on the loop of this process; before the serve it is
-/// `CLIENT_DEFECT`.
-fn with_loop(subject: &'static str, mark: impl FnOnce(&HostLoop)) -> Envelope<()> {
-    sync_call(subject, || match HOST_LOOP.get() {
-        Some(host_loop) => {
-            mark(host_loop);
-            Envelope::Value(())
+/// The mark of whose code the loop runs, as the package writes it: the memory
+/// and the numbers of a [`HolderCell`], with the rule of its writer. The
+/// JavaScript thread is the one writer.
+#[napi(object, object_from_js = false)]
+pub struct NativeLoopHolderCell {
+    /// Words of 32 bits: the state, then the id of the run or the wake-up in
+    /// four words.
+    #[napi(ts_type = "ArrayBuffer")]
+    pub memory: HolderMemory,
+    /// The codes of a state.
+    pub no_run: u32,
+    pub run: u32,
+    pub wake_up: u32,
+    pub being_written: u32,
+    /// What a state grows by for each new id.
+    pub version_step: u32,
+}
+
+impl NativeLoopHolderCell {
+    fn of(cell: &'static HolderCell) -> Self {
+        Self {
+            memory: HolderMemory(cell),
+            no_run: HolderCode::NoRun.number(),
+            run: HolderCode::Run.number(),
+            wake_up: HolderCode::WakeUp.number(),
+            being_written: HolderCode::BeingWritten.number(),
+            version_step: HOLDER_VERSION_STEP,
         }
-        None => Envelope::Thrown(NativeThrown::ClientDefect {
-            subject: subject.to_owned(),
-            rule: "the loop marks start after the serve of the child".to_owned(),
-        }),
+    }
+}
+
+/// The memory of the cell of the loop of this process, which lives until the
+/// process ends.
+///
+/// JavaScript gets it as an `ArrayBuffer` that is not shared: Node-API makes no
+/// `SharedArrayBuffer` on memory that it is given. The standard of JavaScript gives
+/// `Atomics.store` an order that other threads see only in a shared buffer. The
+/// engines make the same store in each buffer, and the cell relies on that: V8 has
+/// one built-in function for it, which stores with the order `SeqCst`, and
+/// JavaScriptCore makes an atomic exchange. Another engine needs a look at its store.
+pub struct HolderMemory(&'static HolderCell);
+
+impl ToNapiValue for HolderMemory {
+    /// An `ArrayBuffer` on the memory of the cell itself: what JavaScript
+    /// writes there, the watch thread reads.
+    ///
+    /// Errors: the status of a runtime that makes no `ArrayBuffer` on memory
+    /// outside of its heap. Node and Bun make one.
+    unsafe fn to_napi_value(env: sys::napi_env, memory: Self) -> napi::Result<sys::napi_value> {
+        let mut buffer = ptr::null_mut();
+        check_status!(
+            // SAFETY: the caller gives the live `env` of its JavaScript
+            // thread. The memory is `HolderCell::BYTES` long and is never
+            // freed, so no finalizer is needed. Its words are atomic, so a
+            // write of JavaScript beside a read of the watch is no data race.
+            unsafe {
+                sys::napi_create_external_arraybuffer(
+                    env,
+                    memory.0.as_ptr().cast(),
+                    HolderCell::BYTES,
+                    None,
+                    ptr::null_mut(),
+                    &mut buffer,
+                )
+            },
+            "the runtime makes no ArrayBuffer on the memory of the loop holder"
+        )?;
+        Ok(buffer)
+    }
+}
+
+/// `CLIENT_DEFECT` for a call before the serve, which makes the loop.
+fn before_the_serve(subject: &'static str) -> NativeThrown {
+    NativeThrown::ClientDefect {
+        subject: subject.to_owned(),
+        rule: "the loop marks start after the serve of the child".to_owned(),
+    }
+}
+
+/// The cell in which the package marks whose code the loop runs. The package
+/// takes it once.
+#[napi(ts_return_type = "NativeEnvelope<NativeLoopHolderCell>")]
+pub fn loop_holder() -> Envelope<NativeLoopHolderCell> {
+    sync_call("loop_holder", || match HOST_LOOP.get() {
+        Some(host_loop) => Envelope::Value(NativeLoopHolderCell::of(host_loop.holder_cell())),
+        None => Envelope::Thrown(before_the_serve("loop_holder")),
     })
 }
 
@@ -97,10 +171,7 @@ fn with_span(
             Ok(()) => Envelope::Value(()),
             Err(defect) => Envelope::Thrown(refused_span(subject, defect)),
         },
-        None => Envelope::Thrown(NativeThrown::ClientDefect {
-            subject: subject.to_owned(),
-            rule: "the loop marks start after the serve of the child".to_owned(),
-        }),
+        None => Envelope::Thrown(before_the_serve(subject)),
     })
 }
 
@@ -135,39 +206,4 @@ pub fn user_code_enter() -> Envelope<()> {
 #[napi(ts_return_type = "NativeEnvelope<undefined>")]
 pub fn user_code_leave() -> Envelope<()> {
     with_span("user_code_leave", HostLoop::leave_user_code)
-}
-
-/// The loop runs code of the run of task `taskId` now. A task id that is not
-/// a UUID text is `CLIENT_DEFECT`: the package gives the ids of its runs.
-#[napi(ts_return_type = "NativeEnvelope<undefined>")]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "napi-rs passes the arguments of a JavaScript call by value"
-)]
-pub fn loop_hold(task_id: String) -> Envelope<()> {
-    match uuid_of_text("taskId", &task_id) {
-        Ok(task_id) => with_loop("loop_hold", |host_loop| host_loop.hold(task_id)),
-        Err(refusal) => Envelope::Thrown(refusal.into()),
-    }
-}
-
-/// The loop runs code of the wake-up of the workflow run `workflowRunId` now
-/// ([`LoopOccupant::WakeUp`]). An id that is not a UUID text is
-/// `CLIENT_DEFECT`: the bridge gave the package the id.
-#[napi(ts_return_type = "NativeEnvelope<undefined>")]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "napi-rs passes the arguments of a JavaScript call by value"
-)]
-pub fn loop_hold_wake_up(workflow_run_id: String) -> Envelope<()> {
-    match uuid_of_text("workflowRunId", &workflow_run_id) {
-        Ok(run) => with_loop("loop_hold_wake_up", |host_loop| host_loop.hold_wake_up(run)),
-        Err(refusal) => Envelope::Thrown(refusal.into()),
-    }
-}
-
-/// The loop runs code of no run and of no wake-up now.
-#[napi(ts_return_type = "NativeEnvelope<undefined>")]
-pub fn loop_release() -> Envelope<()> {
-    with_loop("loop_release", HostLoop::release)
 }
