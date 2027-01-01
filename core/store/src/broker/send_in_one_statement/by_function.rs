@@ -22,12 +22,12 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::{send_failure, sent_of_row, times_of, ItemTimes, CLOCK_SKEW_MICROS};
+use super::{send_failure, sent_of_row, times_of, ConnectionOfSend, ItemTimes, CLOCK_SKEW_MICROS};
 use crate::broker::caller_transaction::runner::{CallerRun, CallerTxError};
 use crate::broker::caller_transaction::values::{
     at_most_batch, column, param, param_opt, read, read_opt,
 };
-use crate::broker::core_rows::{checkout_batch, StatementLog};
+use crate::broker::core_rows::StatementLog;
 use crate::broker::doorbells::ROUTE_DOORBELL_PREFIX;
 use crate::broker::enqueue_task::{
     DurableSendLineage, SendItemOutcome, SendLimitDisposition, SendTaskError, SEND_DOORBELL_PAYLOAD,
@@ -41,9 +41,7 @@ use crate::history::rerun::{
 };
 use perennial_core_db::db::claim_of_call::ClaimOfCall;
 use perennial_core_db::db::send_defaults_cache::{ComparedFacts, TaskSendDefaults};
-use perennial_core_db::db::{
-    BoundStatement, CorePool, ParameterType, TypedStatement, WorkDeadline,
-};
+use perennial_core_db::db::{BoundStatement, ParameterType, TypedStatement, WorkDeadline};
 use perennial_core_model::core::defaults::{LOCK_NS_CALL, STORED_VALUE_MAXIMUM};
 use perennial_core_model::core::lifecycle::AttemptFence;
 
@@ -392,7 +390,7 @@ pub(crate) async fn send_in_caller_by_function<T: CallerTransaction>(
 /// Errors: as [`super::send_in_one_statement`]; a refused statement whose claim is gone
 /// (`perennial_core_db::db::claim_of_call::is_claim_of_call_lost`), and then nothing is written.
 pub(super) async fn send_for_attempt(
-    pool: &CorePool,
+    connection: ConnectionOfSend<'_>,
     log: StatementLog,
     (item, known): (&PreparedTaskSend, KnownOfRegistry<'_>),
     fence: AttemptFence,
@@ -412,7 +410,9 @@ pub(super) async fn send_for_attempt(
     values.claim_generation = Some(fence.claim_generation);
     values.claim_attempt = Some(fence.attempt);
     let statement = values.bind();
-    let mut connection = checkout_batch(pool, &SEND_ONE_ITEM_BY_FUNCTION, deadline).await?;
+    let mut connection = connection
+        .checked_out(&SEND_ONE_ITEM_BY_FUNCTION, deadline)
+        .await?;
     log.log(&SEND_ONE_ITEM_BY_FUNCTION);
     let written = connection
         .query_that_holds_the_claim(&statement, ClaimOfCall::Attempt(fence), deadline)
@@ -435,3 +435,6 @@ pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
             .unwrap_or_else(|refused| panic!("statement `{}` builds: {refused}", statement.name()));
     vec![built]
 }
+
+#[cfg(test)]
+mod tests;

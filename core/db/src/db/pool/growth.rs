@@ -286,6 +286,15 @@ impl Places {
         }
     }
 
+    /// Whether a checkout that starts now gets a place without a wait. A pool that grows at once has
+    /// a place for every checkout.
+    pub(super) fn has_a_free_one(&self) -> bool {
+        match self {
+            Self::NotCounted => true,
+            Self::Counted(places) => !places.state().is_full(),
+        }
+    }
+
     /// Counts a connection of the pool as opening until the answer is dropped. `None` for a pool
     /// that grows at once: it has no use for the count.
     pub(super) fn opening(&self) -> Option<OpeningConnection> {

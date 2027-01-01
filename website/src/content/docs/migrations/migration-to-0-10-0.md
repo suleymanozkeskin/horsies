@@ -95,6 +95,10 @@ The wake-up end code `NOT_HELD_BY_WORKER` says the same of a turn of a workflow 
 
 The three calls of `app.tasks` add `TASK_STATE`, `RUN_TASK_ALONE` and `SHARE_TASK_AGAIN` to `CallName` in the three clients (Rust: `CallName::TaskState`, `CallName::RunTaskAlone`, `CallName::ShareTaskAgain`). A match over every call name needs the new cases.
 
+### The Reason of a Send Whose Work Ended with No Answer
+
+`WorkEndedWithNoAnswer` is a new member of `WhyUnknown` in the three clients (its `kind` in TypeScript: `WORK_ENDED_WITH_NO_ANSWER`). In 0.10.0, sends that wait for a connection go together ([Groups of Sends](/perennial/internals/performance/#groups-of-sends)). When Perennial ends its work on such a group before it has the answer, each call of the group gives `MaybeSent` with this reason, and the log of the process has the cause. The repair is that of a lost reply: `app.repeat`. A match over every member needs the new case. See [When a Repeat Is Refused](/perennial/tasks/errors/#when-a-repeat-is-refused).
+
 ### Four New Findings of `perennial check --live`
 
 `STATEMENT_TIMEOUT_OFF`, `POOLED_SESSION_LACKS_PLANNER_SETTINGS`, `TASK_RUNS_ALONE` and `DATABASE_SERVER_IDENTITY_NOT_VERIFIED` are new members of `CheckProblemCode` in the three clients. A match over every member needs the new cases. They are findings, so a check that ended with the exit code 0 on 0.9.0 can end with 7 now. Repair what the finding names, or let the CI job accept 7. The exit numbers do not change. See [Exit Codes](/perennial/cli/#exit-codes).
@@ -230,6 +234,7 @@ These items of `perennial-core` and `perennial-core-derive` changed or are gone:
 - The field `CallerWireRequest.core` is a `&ClientCalls` in place of a `&ClientCore`.
 - Removed from `perennial-core`: `client::RegisteredNameCache`, `client::RegistryId`, `client::Remembered`, `client::AnyAnswer` and `Connected::names`. Nothing wrote into that cache, and no hook of the test runtime takes an `AnyAnswer` any more.
 - The re-export `refusal::RefusalOf` is gone. Use `refusal::convert::RefusalOf`.
+- `db::UnknownOutcomeCause` and `refusal::WhyUnknown` have the new member `WorkEndedWithNoAnswer`. A `match` that names every member needs it.
 - Removed from the worker manifest: `partition_maintenance_interval_seconds`, `retention_sweep_interval_seconds` and `retention_delete_batch_size`, and their types `worker_manifest::MaintenanceIntervalSeconds`, `SweepIntervalSeconds` and `DeleteBatchSize`. No code read them. A manifest that sets one is refused, as with each unknown key.
 - Removed from `perennial-core-derive`: the derives `ErrorCatalog` and `ErrorClassValues`, with their attributes `error_catalog`, `error_class` and `error_slot`. Their output named a private module of `perennial-core`, so no other crate could use them.
 

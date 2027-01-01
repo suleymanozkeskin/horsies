@@ -30,8 +30,9 @@ fn rows_refused_by_joins(node: &Value) -> f64 {
             .sum::<f64>()
 }
 
-/// The values of a send of [`ITEMS`] items of `plain_task`, which go to the queues
-/// `queues` in turn; `NULL` is the queue of the task.
+/// The values of a batch of [`ITEMS`] items of `plain_task`, which go to the queues
+/// `queues` in turn; `NULL` is the queue of the task. The batch takes the lock of one id and
+/// owes its notices.
 fn send_values(class: i16, queues: &[&str]) -> String {
     let new_ids = || {
         let ids: Vec<String> = (0..ITEMS)
@@ -77,6 +78,8 @@ fn send_values(class: i16, queues: &[&str]) -> String {
         "'perennial_route_'".to_owned(),
         "'send'".to_owned(),
         LOCK_NS_CALL.to_string(),
+        "ARRAY[gen_random_uuid()]".to_owned(),
+        "true".to_owned(),
     ]
     .join(", ")
 }
@@ -91,7 +94,7 @@ async fn plan_of_a_send(client: &tokio_postgres::Client, planner: &str, values: 
                  timestamptz[], bigint[], timestamptz[], bigint[], smallint[], smallint[], \
                  smallint[], smallint[], bytea[], text[], bytea[], bigint[], boolean[], \
                  text[], text[], integer[], smallint[], smallint[], bigint, timestamptz, \
-                 timestamptz, bigint, text, text, int) AS {}",
+                 timestamptz, bigint, text, text, int, uuid[], boolean) AS {}",
             SEND_ITEMS.sql()
         ))
         .await

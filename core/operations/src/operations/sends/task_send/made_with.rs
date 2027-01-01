@@ -29,6 +29,7 @@
 )]
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::operation::Tried;
@@ -49,6 +50,7 @@ use perennial_core_store::broker::repeat::{
 use perennial_core_store::broker::send_in_one_statement::{
     send_in_one_statement, OneStatementRequest, OneStatementSend, StatementForm,
 };
+use perennial_core_store::broker::waiting_sends::{send_one_item, SendOfOneItem};
 use perennial_core_store::history::enqueue::{
     OptionSource, PreparedTaskSend, PreparedTaskSendBatch, TaskSendItem,
 };
@@ -200,6 +202,25 @@ fn holds_the_options_of(
     items.len() == filled.len() && made_with_defaults(items, filled, defaults) == items
 }
 
+/// The items of the first copy of a send.
+#[derive(Clone, Copy)]
+pub(super) enum ItemsOfFirstCopy<'a> {
+    /// One item, which can go with the sends of other calls that wait for a connection. It is
+    /// shared with them, and the call keeps it for its transaction and its lost call record.
+    One(&'a Arc<PreparedTaskSend>),
+    /// The items of one batch: they go alone.
+    Batch(&'a [PreparedTaskSend]),
+}
+
+impl<'a> ItemsOfFirstCopy<'a> {
+    fn as_slice(self) -> &'a [PreparedTaskSend] {
+        match self {
+            Self::One(item) => std::slice::from_ref(item.as_ref()),
+            Self::Batch(items) => items,
+        }
+    }
+}
+
 /// `item` made again with the defaults that the registry gives now, when `options` are
 /// remembered ones: a statement compared them with the registry and wrote nothing. Options
 /// that the call read stay as they are. The pool remembers what the read gave, and it forgets
@@ -251,22 +272,36 @@ pub(super) enum FirstStatement {
 pub(super) async fn first_statement(
     on: &Connected,
     site: &CallSite,
-    items: &[PreparedTaskSend],
+    items: ItemsOfFirstCopy<'_>,
     compared: Option<&TaskSendDefaults>,
     lineage: Option<SendTaskLineage>,
 ) -> Result<FirstStatement, Failure> {
     let pools = on.open_pools().map_err(|error| error.failure(site))?;
-    let request = OneStatementRequest {
-        items,
-        made_with: compared,
-        lineage,
-        mode: SendMode::Fresh,
-        form: StatementForm::ByCount,
+    let sent = match items {
+        ItemsOfFirstCopy::One(item) => {
+            let send = SendOfOneItem {
+                item,
+                made_with: compared,
+                lineage,
+            };
+            send_one_item(&pools, on.statement_log(), send)
+                .await
+                .map_err(|error| error.failure(site))?
+        }
+        ItemsOfFirstCopy::Batch(items) => {
+            let request = OneStatementRequest {
+                items,
+                made_with: compared,
+                lineage,
+                mode: SendMode::Fresh,
+                form: StatementForm::ByCount,
+            };
+            let drain = NoticeDrain::Pump(&pools);
+            send_in_one_statement(pools.main(), on.statement_log(), drain, request)
+                .await
+                .map_err(|error| error.failure(site))?
+        }
     };
-    let drain = NoticeDrain::Pump(&pools);
-    let sent = send_in_one_statement(pools.main(), on.statement_log(), drain, request)
-        .await
-        .map_err(|error| error.failure(site))?;
     match sent {
         OneStatementSend::Sent(answer) => Ok(FirstStatement::Sent(answer)),
         OneStatementSend::NotWritten(why) => {
@@ -319,7 +354,7 @@ pub(crate) enum AfterFirstStatement<A> {
 pub(super) async fn first_copy_statement(
     on: &Connected,
     site: &CallSite,
-    items: &[PreparedTaskSend],
+    items: ItemsOfFirstCopy<'_>,
     first_copy: FirstCopy<'_>,
     lineage: Option<SendTaskLineage>,
 ) -> Result<AfterFirstStatement<SendTaskBatchAnswer>, Failure> {
@@ -335,6 +370,7 @@ pub(super) async fn first_copy_statement(
     let Some(made_with) = remembered else {
         return Ok(AfterFirstStatement::Transaction);
     };
+    let items = items.as_slice();
     let compared = ComparedWith::TheRememberedDefaults(made_with);
     match registry_now(on, site, items, compared).await? {
         RegistryNow::GivesTheOptions => Ok(AfterFirstStatement::Transaction),

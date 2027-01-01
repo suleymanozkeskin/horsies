@@ -90,8 +90,8 @@ TYPESCRIPT_MEANING: Final[dict[str, tuple[str, str]]] = {
         'The database could not serve the call within giveUpAfter, and no try can have written.',
     ),
     'LostReply': (
-        'The reply of a write was lost after every repeat inside give_up_after; the write may have happened. SAME_CALL_AGAIN when the call had a key (a key, a dedup key, a feed reader name); ONLY_AS_REPEAT for a send, a start, a signal, a signal_or_start or a rerun with none; SAME_CALL_READS_THE_STATE for a command, a schedule create and a schedule fire.',
-        'The reply of a write was lost after every repeat inside giveUpAfter; the write may have happened. SAME_CALL_AGAIN when the call had a key (a key, a dedup key, a feed reader name); ONLY_AS_REPEAT for a send, a start, a signal, a signalOrStart or a rerun with none; SAME_CALL_READS_THE_STATE for a command, a schedule write and a schedule fire.',
+        'The outcome of a write is unknown after every repeat inside give_up_after: its reply was lost, or Perennial ended its work on the call before it had the answer. The write may have happened. SAME_CALL_AGAIN when the call had a key (a key, a dedup key, a feed reader name); ONLY_AS_REPEAT for a send, a start, a signal, a signal_or_start or a rerun with none; SAME_CALL_READS_THE_STATE for a command, a schedule create and a schedule fire.',
+        'The outcome of a write is unknown after every repeat inside giveUpAfter: its reply was lost, or Perennial ended its work on the call before it had the answer. The write may have happened. SAME_CALL_AGAIN when the call had a key (a key, a dedup key, a feed reader name); ONLY_AS_REPEAT for a send, a start, a signal, a signalOrStart or a rerun with none; SAME_CALL_READS_THE_STATE for a command, a schedule write and a schedule fire.',
     ),
     'OutcomeUnknowable': (
         'Retention removed the record of the first call, so no call can tell whether it committed. From app.repeat, app.held_answer and a repeated command. run_ids is empty for a command that names no run: read the state of its target.',
