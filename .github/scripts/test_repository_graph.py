@@ -1,0 +1,242 @@
+"""The dependency graph: each file has an owner and a target, and a change of one reaches what depends on it."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts'))
+
+import repository_graph  # noqa: E402
+
+GRAPH = repository_graph.read_graph(ROOT)
+
+
+def generators_of_the_script() -> list[str]:
+    parts = subprocess.run(['bash', 'scripts/write_generated_files.sh', '--list'], cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines()
+    always = tomllib.loads((ROOT / 'scripts/generated_files.toml').read_text(encoding='utf-8'))['always']['parts']
+    return [part for part in parts if part not in always]
+
+
+def test_the_rules_fit_the_files_of_the_repository() -> None:
+    tracked = subprocess.run(['git', 'ls-files'], cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines()
+    assert len(tracked) > 6000
+    assert GRAPH.faults(tracked, generators_of_the_script()) == []
+
+
+def test_a_file_with_no_owner_starts_every_target() -> None:
+    chosen = GRAPH.select(['a_new_folder/x'])
+    assert chosen.start_everything == ('a_new_folder/x',)
+    assert set(chosen.targets) == set(GRAPH.targets)
+
+
+@pytest.mark.parametrize(
+    ('change', 'named'),
+    [
+        ({'targets': {'a test': {'reads': ['a part that is gone']}}}, 'a part that is gone'),
+        ({'targets': {'a test': {}}}, 'a test'),
+        ({'targets': {'a test': {'reads': ['texts'], 'in_a_landing': ['texts']}}}, 'a rule by hand without why'),
+        ({'packages': {'a-package-that-is-gone': {'uses': ['build']}}}, 'a-package-that-is-gone'),
+    ],
+)
+def test_a_declared_file_with_a_name_that_leads_nowhere_is_refused(change: dict[str, object], named: str) -> None:
+    declared = {**tomllib.loads(repository_graph.DECLARED.read_text(encoding='utf-8')), **change}
+    with pytest.raises(repository_graph.GraphRefused, match=named):
+        repository_graph.Graph(ROOT, GRAPH.packages.values(), declared)
+
+
+def test_a_file_that_a_crate_includes_reaches_what_uses_the_crate() -> None:
+    assert 'schema' in GRAPH.with_all_uses(['perennial-core-store'])
+    assert 'metric-snapshot' in GRAPH.included['perennial-core-telemetry']
+
+
+def test_a_rule_by_hand_counts_in_a_landing_and_not_in_the_release_run() -> None:
+    name = 'the crates outside the workspace'
+    assert name not in GRAPH.select(['core/worker/src/worker/claim_pass.rs'], repository_graph.Run.LANDING).targets
+    assert name in GRAPH.select(['core/worker/src/worker/claim_pass.rs'], repository_graph.Run.RELEASE).targets
+    for target, facts in GRAPH.targets.items():
+        if 'in_a_landing' in facts:
+            outer = GRAPH.nodes_of(target, repository_graph.Run.RELEASE)
+            assert GRAPH.nodes_of(target, repository_graph.Run.LANDING) <= outer | {'rust-scripts', 'perennial-engine:tests', 'perennial-core-derive'}, target
+
+
+@pytest.mark.parametrize(
+    ('path', 'reached', 'not_reached'),
+    [
+        # A file that only the tests of its crate compile changes no other program.
+        ('core/durable/src/durable/step_pool_tests.rs', 'perennial-core-durable: unit tests', 'the catalogs of the clients'),
+        ('core/worker/src/worker/claim_pass.rs', 'the outcomes of the wire answers', 'the event fixtures'),
+        ('core/worker/src/worker/claim_pass.rs', 'perennial-core: unit tests', 'perennial-core-store: unit tests'),
+        ('clients/python/bridge/src/lib.rs', 'perennial-python: unit tests', 'TypeScript unit tests'),
+        ('clients/typescript/bridge/src/lib.rs', 'perennial-typescript: unit tests', 'Python live tests'),
+        ('clients/python/perennial/core/compile.py', 'Python live tests', 'TypeScript live tests'),
+        # The unit tests of Python compare the versions and the error pages of every client.
+        ('clients/typescript/perennial/src/index.ts', 'Python unit tests', 'Python live tests'),
+        ('core/store/baseline/0001_schema.sql', 'TypeScript live tests', 'the tests of the scripts'),
+    ],
+)
+def test_a_change_reaches_what_depends_on_it(path: str, reached: str, not_reached: str) -> None:
+    chosen = GRAPH.select([path]).targets
+    assert reached in chosen
+    assert not_reached not in chosen
+
+
+def test_a_module_behind_cfg_test_and_all_below_it_is_a_test_file(tmp_path: Path) -> None:
+    for name, text in {
+        'lib.rs': '#[cfg(test)]\nmod checks;\nmod shared;\n#[cfg(test)]\n#[path = "odd_name.rs"]\nmod odd;\n', 'checks.rs': 'mod deeper;\nuse crate::shared;\n',
+        'checks/deeper.rs': '', 'shared.rs': '', 'odd_name.rs': '', 'in_no_module.rs': '',
+    }.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding='utf-8')
+    found = {path.relative_to(tmp_path.resolve()).as_posix() for path in repository_graph.files_of_the_tests(tmp_path.resolve())}
+    # A file that the walk does not find counts as production code.
+    assert found == {'checks.rs', 'checks/deeper.rs', 'odd_name.rs'}
+
+
+@pytest.mark.parametrize(
+    ('path', 'asked'),
+    [
+        ('README.md', set()),
+        ('.github/scripts/test_run_scopes.py', set()),
+        ('CHANGELOG.md', set()),
+        ('website/src/content/docs/cli.md', {'the Python examples of the docs'}),
+        ('spec/model/catalog.toml', {'the Python surface against the model', 'the Rust surface against the model'}),
+        ('faults/tier1/harness/verdicts.py', {'the calls in the fault harness'}),
+    ],
+)
+def test_a_change_asks_for_the_checks_of_the_first_stage_that_read_it(path: str, asked: set[str]) -> None:
+    assert {GRAPH.targets[name]['first_stage'] for name in GRAPH.select([path]).targets if 'first_stage' in GRAPH.targets[name]} == asked
+
+
+# --- A change of made-up trees --------------------------------------------------------------------------------------------------
+
+RULES = '''every_package_uses = []
+packages = {}
+[parts]
+root = { files = ["Cargo.toml", "rust-toolchain.toml", "scripts/"] }
+pages = { files = ["pages/"] }
+texts = { files = ["README.md"], reaches_no_target = "A text." }
+[targets."the program"]
+runs = ["upper"]
+[targets."the pages"]
+reads = ["pages"]
+[targets."the workspace"]
+reads = ["@workspace", "root"]
+'''
+
+
+def package(name: str, *uses: str) -> dict[str, str]:
+    needed = ''.join(f'{one} = {{ path = "../{one}" }}\n' for one in uses)
+    return {f'{name}/Cargo.toml': f'[package]\nname = "{name}"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\n{needed}', f'{name}/src/lib.rs': ''}
+
+
+class Trees:
+    """A repository in which each commit is one whole tree."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self.git('init', '-q')
+
+    def git(self, *arguments: str) -> str:
+        author = ['-c', 'user.name=test', '-c', 'user.email=test@localhost', '-c', 'commit.gpgsign=false']
+        return subprocess.run(['git', *author, *arguments], cwd=self.folder, capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(self, files: dict[str, str]) -> str:
+        for old in self.git('ls-files').splitlines():
+            (self.folder / old).unlink()
+        members = sorted(path.split('/')[0] for path in files if path.endswith('/Cargo.toml'))
+        for path, text in {'Cargo.toml': f'[workspace]\nresolver = "2"\nmembers = {members}\n'.replace("'", '"'), 'scripts/repository_graph.toml': RULES, 'rust-toolchain.toml': (ROOT / 'rust-toolchain.toml').read_text(), **files}.items():
+            (self.folder / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.folder / path).write_text(text, encoding='utf-8')
+        self.git('add', '-A')
+        self.git('commit', '-q', '-m', 'a tree')
+        return self.git('rev-parse', 'HEAD')
+
+
+BASE = {**package('lower'), **package('upper', 'lower'), 'pages/one.md': 'one', 'README.md': 'text'}
+
+
+@pytest.fixture
+def trees(tmp_path: Path) -> Trees:
+    return Trees(tmp_path)
+
+
+def chosen_between(trees: Trees, before: dict[str, str], after: dict[str, str]) -> repository_graph.Selection:
+    return repository_graph.select_change(trees.folder, trees.commit(before), trees.commit(after))
+
+
+def test_a_file_added_to_a_known_folder_has_its_owner_at_once(trees: Trees) -> None:
+    chosen = chosen_between(trees, BASE, {**BASE, 'pages/deep/two.md': 'two'})
+    assert dict(chosen.targets) == {'the pages': 'pages/deep/two.md'}
+
+
+def test_a_file_that_no_rule_owns_starts_everything_and_the_fault_names_its_rule(trees: Trees) -> None:
+    after = {**BASE, 'somewhere/new.txt': 'x'}
+    chosen = chosen_between(trees, BASE, after)
+    assert chosen.start_everything == ('somewhere/new.txt',)
+    assert {'the program', 'the pages', 'the workspace', 'lower: unit tests', 'upper: unit tests'} == set(chosen.targets)
+    faults = repository_graph.read_graph(trees.folder).faults(trees.git('ls-files').splitlines())
+    assert faults == ['somewhere/new.txt: no rule owns it. Add its folder to a part of repository_graph.toml']
+
+
+def test_a_removed_file_selects_by_its_owner_in_the_base(trees: Trees) -> None:
+    before = {**BASE, 'lower/src/extra.rs': '', 'lower/src/lib.rs': 'mod extra;'}
+    chosen = chosen_between(trees, before, {**BASE, 'lower/src/lib.rs': 'mod extra;'})
+    assert {'the program', 'lower: unit tests', 'upper: unit tests', 'the workspace'} == set(chosen.targets)
+
+
+def test_a_removed_crate_still_runs_what_depended_on_it(trees: Trees) -> None:
+    after = {path: text for path, text in {**BASE, **package('upper')}.items() if not path.startswith('lower/')}
+    chosen = chosen_between(trees, BASE, after)
+    assert 'the program' in chosen.targets
+    assert chosen.start_everything == ()
+
+
+def test_a_removed_folder_with_a_rule_leaves_a_stale_rule_that_is_named(trees: Trees) -> None:
+    after = {path: text for path, text in BASE.items() if not path.startswith('pages/')}
+    assert 'the pages' in chosen_between(trees, BASE, after).targets
+    faults = repository_graph.read_graph(trees.folder).faults(trees.git('ls-files').splitlines())
+    assert faults == ['[parts.pages] pages/: no file matches it any more. Take it away']
+
+
+def test_an_added_crate_needs_no_rule(trees: Trees) -> None:
+    after = {**BASE, **package('new', 'lower'), **package('upper', 'lower', 'new')}
+    chosen = chosen_between(trees, BASE, after)
+    assert {'new: unit tests', 'the program', 'the workspace'} <= set(chosen.targets)
+    assert chosen.start_everything == ()
+    graph = repository_graph.read_graph(trees.folder)
+    assert graph.faults(trees.git('ls-files').splitlines()) == []
+    assert 'the program' in graph.select(['new/src/lib.rs']).targets
+
+
+def test_a_renamed_file_selects_by_both_of_its_places(trees: Trees) -> None:
+    after = {path: text for path, text in BASE.items() if path != 'pages/one.md'} | {'lower/one.md': 'one', 'pages/two.md': 'two'}
+    assert {'the pages', 'the program'} <= set(chosen_between(trees, {**BASE, 'pages/two.md': 'two'}, after).targets)
+
+
+def test_a_rule_that_names_a_crate_that_is_gone_is_refused(trees: Trees) -> None:
+    after = {path: text for path, text in BASE.items() if not path.startswith('upper/')}
+    with pytest.raises(repository_graph.GraphRefused, match='upper'):
+        chosen_between(trees, BASE, after)
+
+
+@pytest.mark.parametrize('rules', ['parts = {}\n', RULES.replace('["upper"]', '["a crate that is gone"]')])
+def test_a_base_whose_rules_cannot_be_read_gives_the_graph_of_the_head_and_each_removed_file_everything(trees: Trees, rules: str) -> None:
+    before = {**BASE, 'pages/two.md': 'two', 'scripts/repository_graph.toml': rules}
+    changed = chosen_between(trees, before, {**BASE, 'pages/two.md': 'another', 'scripts/repository_graph.toml': RULES})
+    assert set(changed.targets) == {'the pages', 'the workspace'}
+    removed = chosen_between(trees, before, {**BASE, 'scripts/repository_graph.toml': RULES})
+    assert removed.start_everything == ('pages/two.md',)
+
+
+def test_a_new_generator_with_no_target_is_named() -> None:
+    assert GRAPH.faults([], ['a new generator'])[-1].startswith('a new generator: a generator with no target.')
+
+
+def test_a_text_that_nothing_reads_starts_nothing(trees: Trees) -> None:
+    assert dict(chosen_between(trees, BASE, {**BASE, 'README.md': 'another'}).targets) == {}
