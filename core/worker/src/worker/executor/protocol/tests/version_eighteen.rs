@@ -11,7 +11,7 @@ use super::*;
 use crate::worker::executor::protocol::RunWorkflow;
 use perennial_core_model::events::StepNumber;
 
-fn in_workflow() -> RunWorkflow {
+pub(super) fn in_workflow() -> RunWorkflow {
     RunWorkflow::InWorkflow {
         workflow_id: Uuid::from_u128(0x61),
         step_seq: StepNumber::try_from(3).unwrap(),
@@ -56,7 +56,7 @@ fn run_frame(workflow: RunWorkflow) -> ParentFrame {
     }
 }
 
-fn shared_run_frame(workflow: RunWorkflow) -> ParentFrame {
+pub(super) fn shared_run_frame(workflow: RunWorkflow) -> ParentFrame {
     ParentFrame::SharedRun {
         run: SharedRunFrame {
             dispatch: DispatchNumber::new(4).unwrap(),
@@ -84,7 +84,7 @@ fn shared_run_frame(workflow: RunWorkflow) -> ParentFrame {
     }
 }
 
-fn meta_text(frame: &ParentFrame) -> String {
+pub(super) fn meta_text(frame: &ParentFrame) -> String {
     let bytes = encode_parent_frame(frame).unwrap().to_bytes();
     String::from_utf8(split(&bytes).0).unwrap()
 }

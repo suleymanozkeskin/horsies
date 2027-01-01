@@ -55,13 +55,14 @@ const LOOKS_WITH_THE_LOCK: [&str; 10] = [
     "frontier/step_batch.rs::write_group_in",
 ];
 
-/// The functions that look before the call. A recorded send and a recorded start begin no
-/// step of this run; the refusal of an input and a step without a body write no step that a
-/// stop could meet between the look and a lock.
-const LOOKS_BEFORE_THE_CALL: [&str; 4] = [
-    "recorded_calls/send_start.rs::send",
-    "recorded_calls/send_start.rs::start",
-    "recorded_calls/signal_or_start.rs::refuse_input",
+/// The functions that look before the call. `refused_before_the_call` is the refusal of an
+/// input of a recorded send, start or signal_or_start: it looks only when the call ends
+/// unrecorded, and that look writes nothing (its transaction rolls back) and only chooses the
+/// error of the call; a refusal that is recorded is written under the run lock of
+/// `fence_with_run_locks`, whose fence refuses a paused or ending run. A step without a body
+/// writes no step that a stop could meet between the look and a lock.
+const LOOKS_BEFORE_THE_CALL: [&str; 2] = [
+    "recorded_calls/send_start.rs::refused_before_the_call",
     "step_without_body.rs::step_without_body",
 ];
 

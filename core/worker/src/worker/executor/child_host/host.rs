@@ -31,8 +31,8 @@ use super::wake_up_seat::{open_wake_up_database, StepConnections, WakeUpDatabase
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
     decode_parent_frame, BootDetail, BootErrorName, BootFailedFrame, ChildConnection,
-    ChildExitCode, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, FrameReader,
-    InitFrame, IsolatedChild, ParentFrame, ParentFrameRefusal, ProcessId, ReadyFrame,
+    ChildExitCode, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DefectExit,
+    FrameReader, InitFrame, IsolatedChild, ParentFrame, ParentFrameRefusal, ProcessId, ReadyFrame,
     ReportedBootCause, ServerSessions, SharedAsyncChild, SharedThreadChild, StartHookLimit,
 };
 use crate::worker::executor::supervisor::MailboxBound;
@@ -214,13 +214,13 @@ impl ChildHostExit {
         match self {
             Self::Stopped => 0,
             Self::ParentGone => ChildExitCode::ParentGone.code(),
-            Self::BadParentFrame => ChildExitCode::BadParentFrame.code(),
+            Self::BadParentFrame => DefectExit::BadParentFrame.exit_code_here(),
             Self::BadArguments => ChildExitCode::BadArguments.code(),
             Self::BootFailed => ChildExitCode::BootFailed.code(),
             Self::ProtocolMismatch => ChildExitCode::ProtocolMismatch.code(),
             Self::ChildHookFailed => ChildExitCode::ChildHookFailed.code(),
-            Self::CoreStopped => ChildExitCode::CoreStopped.code(),
-            Self::EnginePanicked => ChildExitCode::EnginePanicked.code(),
+            Self::CoreStopped => DefectExit::CoreStopped.exit_code_here(),
+            Self::EnginePanicked => DefectExit::EnginePanicked.exit_code_here(),
             Self::MemoryLimit => ChildExitCode::MemoryLimit.code(),
         }
     }

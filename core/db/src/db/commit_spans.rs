@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{ParameterType, Row, SqlScript, StatementFailure, Transaction, WorkDeadline};
+use perennial_core_model::catalog::WakeUpEndCode;
 use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_telemetry::telemetry::hierarchy::id_attribute;
 use perennial_core_telemetry::telemetry::hierarchy::{SpanEvent, SpanRecord, SPAN_EVENT_MAXIMUM};
@@ -345,40 +346,91 @@ fn is_wait_kind(kind: i16) -> bool {
     matches!(kind, 5 | 6 | 13 | 14 | 15)
 }
 
-fn wake_up_end_text(ended_how: i16) -> &'static str {
-    match ended_how {
-        1 => "suspended",
-        2 => "re_armed",
-        3 => "yielded",
-        4 => "run_ended",
-        5 => "quarantined",
-        6 => "new_segment",
-        7 => "stopped_at_drain",
-        8 => "crashed_alone",
-        9 => "time_limit_alone",
-        10 => "worker_lost",
-        11 => "lost_with_shared_child",
-        12 => "neighbour_blocked_loop",
-        13 => "held_event_loop",
-        14 => "stuck",
-        15 => "end_not_recorded",
-        16 => "lost_in_reused_child",
-        17 => "time_limit_shared",
-        18 => "time_limit_database_call",
-        21 => "neighbour_stuck",
-        24 => "seat_lease_expired",
-        25 => "seat_defect",
-        26 => "database_call_failed",
-        28 => "database_statement_refused",
-        29 => "record_unreadable",
-        30 => "result_refused_by_value_codec",
-        31 => "not_held_by_worker",
-        _ => "unknown",
+/// How a wake-up ended, as its span says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WakeUpEnd {
+    text: &'static str,
+    is_error: bool,
+}
+
+/// The end of a wake-up whose row holds the number `ended_how`. A number that is no code of
+/// [`WakeUpEndCode`] is an error that the span names: a worker of a newer version can have
+/// written the row. Pure.
+fn wake_up_end_of(ended_how: i16) -> WakeUpEnd {
+    match WakeUpEndCode::from_db_code(ended_how) {
+        Some(code) => WakeUpEnd {
+            text: wake_up_end_text(code),
+            is_error: wake_up_is_error(code),
+        },
+        None => WakeUpEnd {
+            text: "not_in_catalog",
+            is_error: true,
+        },
     }
 }
 
-fn wake_up_is_error(ended_how: i16) -> bool {
-    !matches!(ended_how, 1 | 2 | 3 | 4 | 6)
+fn wake_up_end_text(code: WakeUpEndCode) -> &'static str {
+    match code {
+        WakeUpEndCode::Suspended => "suspended",
+        WakeUpEndCode::ReArmed => "re_armed",
+        WakeUpEndCode::Yielded => "yielded",
+        WakeUpEndCode::WorkflowRunEnded => "run_ended",
+        WakeUpEndCode::QuarantinedWorkflowRun => "quarantined",
+        WakeUpEndCode::NewSegment => "new_segment",
+        WakeUpEndCode::WorkerShutdownDrainBound => "stopped_at_drain",
+        WakeUpEndCode::CrashedAloneInFreshChildProcess => "crashed_alone",
+        WakeUpEndCode::TimeLimitAloneInOwnCode => "time_limit_alone",
+        WakeUpEndCode::WorkerLost => "worker_lost",
+        WakeUpEndCode::LostWithSharedChildProcess => "lost_with_shared_child",
+        WakeUpEndCode::KilledAsNeighbourOfBlockedLoop => "neighbour_blocked_loop",
+        WakeUpEndCode::BlockedSharedEventLoop => "held_event_loop",
+        WakeUpEndCode::StuckChildKilled => "stuck",
+        WakeUpEndCode::EndNotRecorded => "end_not_recorded",
+        WakeUpEndCode::LostInReusedChildProcess => "lost_in_reused_child",
+        WakeUpEndCode::TimeLimitOnSharedSeat => "time_limit_shared",
+        WakeUpEndCode::TimeLimitInDatabaseCall => "time_limit_database_call",
+        WakeUpEndCode::KilledAsNeighbourOfStuckOccupant => "neighbour_stuck",
+        WakeUpEndCode::SeatOccupantLeaseExpired => "seat_lease_expired",
+        WakeUpEndCode::SeatDefect => "seat_defect",
+        WakeUpEndCode::DatabaseCallFailed => "database_call_failed",
+        WakeUpEndCode::DatabaseStatementRefused => "database_statement_refused",
+        WakeUpEndCode::RecordUnreadable => "record_unreadable",
+        WakeUpEndCode::ResultRefusedByValueCodec => "result_refused_by_value_codec",
+        WakeUpEndCode::NotHeldByWorker => "not_held_by_worker",
+        WakeUpEndCode::MemoryLimitAloneInFreshChildProcess => "memory_limit_alone",
+    }
+}
+
+fn wake_up_is_error(code: WakeUpEndCode) -> bool {
+    match code {
+        WakeUpEndCode::Suspended
+        | WakeUpEndCode::ReArmed
+        | WakeUpEndCode::Yielded
+        | WakeUpEndCode::WorkflowRunEnded
+        | WakeUpEndCode::NewSegment => false,
+        WakeUpEndCode::QuarantinedWorkflowRun
+        | WakeUpEndCode::WorkerShutdownDrainBound
+        | WakeUpEndCode::CrashedAloneInFreshChildProcess
+        | WakeUpEndCode::TimeLimitAloneInOwnCode
+        | WakeUpEndCode::WorkerLost
+        | WakeUpEndCode::LostWithSharedChildProcess
+        | WakeUpEndCode::KilledAsNeighbourOfBlockedLoop
+        | WakeUpEndCode::BlockedSharedEventLoop
+        | WakeUpEndCode::StuckChildKilled
+        | WakeUpEndCode::EndNotRecorded
+        | WakeUpEndCode::LostInReusedChildProcess
+        | WakeUpEndCode::TimeLimitOnSharedSeat
+        | WakeUpEndCode::TimeLimitInDatabaseCall
+        | WakeUpEndCode::KilledAsNeighbourOfStuckOccupant
+        | WakeUpEndCode::SeatOccupantLeaseExpired
+        | WakeUpEndCode::SeatDefect
+        | WakeUpEndCode::DatabaseCallFailed
+        | WakeUpEndCode::DatabaseStatementRefused
+        | WakeUpEndCode::RecordUnreadable
+        | WakeUpEndCode::ResultRefusedByValueCodec
+        | WakeUpEndCode::NotHeldByWorker
+        | WakeUpEndCode::MemoryLimitAloneInFreshChildProcess => true,
+    }
 }
 
 fn build_run_span(run_row: &Row, signal_rows: &[Row]) -> Result<SpanRecord, CommitSpanFailure> {
@@ -510,7 +562,7 @@ fn build_wake_up_span(row: &Row) -> Result<SpanRecord, CommitSpanFailure> {
     let worker_id: i32 = get(row, "worker_id")?;
     let steps_recorded: i32 = get(row, "steps_recorded")?;
     let ended_how: i16 = get(row, "ended_how")?;
-    let end_text = wake_up_end_text(ended_how);
+    let wake_up_end = wake_up_end_of(ended_how);
     let mut attributes = vec![
         run_attribute("perennial.workflow.id", run_id),
         run_attribute("perennial.workflow.root_id", root_id),
@@ -520,15 +572,15 @@ fn build_wake_up_span(row: &Row) -> Result<SpanRecord, CommitSpanFailure> {
             IdField::Worker,
             &FieldForm::Signed(i64::from(worker_id)),
         ),
-        KeyValue::new("perennial.wake_up.end", end_text.to_owned()),
+        KeyValue::new("perennial.wake_up.end", wake_up_end.text.to_owned()),
         KeyValue::new(
             "perennial.wake_up.steps_recorded",
             i64::from(steps_recorded),
         ),
     ];
-    let status = if wake_up_is_error(ended_how) {
-        attributes.push(KeyValue::new("error.type", end_text.to_owned()));
-        Status::error(end_text.to_owned())
+    let status = if wake_up_end.is_error {
+        attributes.push(KeyValue::new("error.type", wake_up_end.text.to_owned()));
+        Status::error(wake_up_end.text.to_owned())
     } else {
         Status::Unset
     };
@@ -685,9 +737,9 @@ pub(crate) fn submit_commit_spans(rows: &CommitSpanRows) {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{wake_up_end_text, wake_up_is_error};
+    use super::{wake_up_end_of, WakeUpEnd};
     use crate::db_test_support::databases::TestDatabase;
-    use perennial_core_model::catalog::WakeUpEndCode;
+    use perennial_core_model::catalog::{SeatEndCode, WakeUpEndCode};
 
     /// Every row of a catalog table, with the id of its writer as a server gives
     /// it in the first three epochs of 2^32 transactions, and with the next id.
@@ -728,16 +780,33 @@ mod tests {
     fn the_span_of_a_wake_up_names_each_end_code_of_the_catalog() {
         let mut texts = HashSet::new();
         for code in WakeUpEndCode::ALL {
-            let text = wake_up_end_text(code.to_db_code());
-            assert_ne!(text, "unknown", "{code}");
+            let text = wake_up_end_of(code.to_db_code()).text;
+            assert_ne!(text, "not_in_catalog", "{code}");
             assert!(texts.insert(text), "{code} has the text {text} of another");
         }
     }
 
     #[test]
     fn the_span_of_a_wake_up_that_a_failed_database_call_ended_is_an_error() {
-        let failed = WakeUpEndCode::DatabaseCallFailed.to_db_code();
-        assert_eq!(wake_up_end_text(failed), "database_call_failed");
-        assert!(wake_up_is_error(failed));
+        let end = WakeUpEnd {
+            text: "database_call_failed",
+            is_error: true,
+        };
+        assert_eq!(
+            wake_up_end_of(WakeUpEndCode::DatabaseCallFailed.to_db_code()),
+            end
+        );
+    }
+
+    /// A number that no catalog has, and one that ends attempts only.
+    #[test]
+    fn the_span_of_a_wake_up_names_a_number_outside_the_catalog_as_such() {
+        let end = WakeUpEnd {
+            text: "not_in_catalog",
+            is_error: true,
+        };
+        for number in [i16::MAX, SeatEndCode::BodyEnded.to_db_code()] {
+            assert_eq!(wake_up_end_of(number), end, "{number}");
+        }
     }
 }

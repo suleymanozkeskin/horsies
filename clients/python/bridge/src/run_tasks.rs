@@ -21,7 +21,7 @@
 //! - When the body's coroutine ends, [`RunTasks::adopt_alive`] registers one
 //!   piece of host-held work for each task that is alive and carries the
 //!   mark, before the body's answer reaches the core. The core then sees the
-//!   left work when the body returns.
+//!   left work when the body returns. [`KnownTasks`] finds these tasks.
 //! - A registered task that ends registers the tasks that it started first,
 //!   then ends its own piece. The run's work set is never empty between a
 //!   task and the tasks that it started.
@@ -67,7 +67,7 @@ use perennial_core::host::{
 use pyo3::prelude::*;
 use tokio::sync::oneshot;
 
-use crate::loop_occupant::loop_occupant;
+use crate::known_tasks::KnownTasks;
 use crate::thread_state::attach;
 
 /// A piece of host-held work of a run. It ends when the last holder drops it:
@@ -186,16 +186,10 @@ impl RunTasks {
         event_loop: &Bound<'_, PyAny>,
         under: &Weak<HostWork>,
     ) -> PyResult<()> {
-        let alive = py
-            .import("asyncio")?
-            .call_method1(pyo3::intern!(py, "all_tasks"), (event_loop,))?;
-        for task in alive.try_iter()? {
-            let task = task?;
-            let context = task.call_method0(pyo3::intern!(py, "get_context"))?;
-            let occupant = loop_occupant(py, Some(&context))?;
-            if occupant.is_some_and(|occupant| occupant.get().is_of_run(self)) {
-                self.adopt(&task, event_loop, under)?;
-            }
+        let alive = KnownTasks::of_process(py)?
+            .live_tasks(event_loop, |occupant| occupant.is_of_run(self))?;
+        for task in alive {
+            self.adopt(&task, event_loop, under)?;
         }
         Ok(())
     }

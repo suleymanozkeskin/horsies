@@ -380,17 +380,21 @@ export function base64Text(bytes: Uint8Array): string {
   return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
 }
 
+/** The bytes that `Buffer` read, in memory of their own: that of `read` when it is its alone, else a copy. Node reads a
+ * short text into memory that other buffers use too. */
+function ownBytes(read: Buffer): Uint8Array {
+  return read.byteOffset === 0 && read.byteLength === read.buffer.byteLength
+    ? new Uint8Array(read.buffer, 0, read.byteLength)
+    : new Uint8Array(read);
+}
+
 /** The bytes of padded base64 text, or `null` when the text is no base64 (the rule of Python's `b64decode(validate=True)`). */
 export function readBase64(text: string): Uint8Array | null {
   if (text.length % BASE64_GROUP_LETTERS !== 0 || !BASE64_LETTERS.test(text)) {
     return null;
   }
 
-  const decoded = Buffer.from(text, "base64");
-
-  return decoded.byteOffset === 0 && decoded.byteLength === decoded.buffer.byteLength
-    ? new Uint8Array(decoded.buffer, 0, decoded.byteLength)
-    : new Uint8Array(decoded);
+  return ownBytes(Buffer.from(text, "base64"));
 }
 
 // ----------------------------------------------------------------------------------------------------------------
@@ -484,5 +488,5 @@ export function readInstantTrusted(text: string): InstantType {
 
 /** Fast base64 bytes from text already validated by the core byte checker. */
 export function readBase64Trusted(text: string): Uint8Array {
-  return text.length === 0 ? new Uint8Array(0) : new Uint8Array(Buffer.from(text, "base64"));
+  return text.length === 0 ? new Uint8Array(0) : ownBytes(Buffer.from(text, "base64"));
 }

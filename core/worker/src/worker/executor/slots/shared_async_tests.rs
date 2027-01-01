@@ -1219,7 +1219,7 @@ async fn a_stuck_run_drains_its_child_beside_a_replacement_that_serves_the_next_
     let replacement = serving_pid(&board, 0).expect("the replacement serves");
     assert_ne!(replacement, first_child);
     assert_eq!(shared_capacity(&pool.service()), 4);
-    assert_eq!(pool.taken().taken, 2);
+    assert_eq!(pool.taken(), 2);
     assert_eq!(pool.free_seats(), 0, "the drained child holds both seats");
 
     assert_eq!(
@@ -1242,7 +1242,7 @@ async fn a_stuck_run_drains_its_child_beside_a_replacement_that_serves_the_next_
     )
     .await;
     assert_eq!(served_by(&board), Some(replacement));
-    assert_eq!(pool.taken().taken, 0);
+    assert_eq!(pool.taken(), 0);
     assert_eq!(pool.free_seats(), 2);
     assert_eq!(tickets(&dir), 2);
     stop_shared(pool, spawner).await;

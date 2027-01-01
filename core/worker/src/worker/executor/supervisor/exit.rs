@@ -3,7 +3,8 @@
 use std::fmt;
 
 use crate::worker::executor::protocol::{
-    ChildExitCode, ProcessId, CORE_STOPPED_EXIT_CODE, PARENT_GONE_EXIT_CODE,
+    ChildExitCode, ProcessId, CORE_STOPPED_EXIT_CODE, DEFECT_BEFORE_ANY_BODY_EXIT_CODE,
+    PARENT_GONE_EXIT_CODE,
 };
 use perennial_core_model::catalog::ChildProcessExitKind;
 use perennial_core_model::core::lifecycle::ExitFacts;
@@ -141,14 +142,17 @@ impl ChildExit {
         };
         match reaped.meaning() {
             ExitMeaning::Protocol(ChildExitCode::RunLeaseEnded) => LossReading::SeatLeaseExpired,
+            ExitMeaning::Protocol(ChildExitCode::DefectBeforeAnyBody) => {
+                LossReading::DefectBeforeAnyBody
+            }
+            ExitMeaning::Protocol(ChildExitCode::MemoryLimit) => LossReading::MemoryLimitPassed,
+            // A defect exit after a body began: the body can have caused it, so
+            // it is read as any other death, and blames a lone run of a fresh child.
             ExitMeaning::Protocol(
                 ChildExitCode::CoreStopped
                 | ChildExitCode::EnginePanicked
-                | ChildExitCode::BadParentFrame,
-            ) => LossReading::EngineDefect,
-            ExitMeaning::Protocol(ChildExitCode::MemoryLimit) => LossReading::MemoryLimitPassed,
-            ExitMeaning::Protocol(
-                ChildExitCode::ParentGone
+                | ChildExitCode::BadParentFrame
+                | ChildExitCode::ParentGone
                 | ChildExitCode::BadArguments
                 | ChildExitCode::StoppedWithExecutorThreads
                 | ChildExitCode::BootFailed
@@ -171,17 +175,18 @@ pub enum LossReading {
     /// Exit code [`ChildExitCode::RunLeaseEnded`]: the seat occupant lease of
     /// the child expired.
     SeatLeaseExpired,
-    /// A defect of Perennial ended the child: its core stopped
-    /// ([`ChildExitCode::CoreStopped`]), the engine of a wake-up panicked
-    /// ([`ChildExitCode::EnginePanicked`]), or the worker sent it a frame that
-    /// it cannot read ([`ChildExitCode::BadParentFrame`]). No occupant caused it.
-    EngineDefect,
+    /// Exit code [`ChildExitCode::DefectBeforeAnyBody`]: a defect of Perennial
+    /// ended the child before any body of a run began in it. No occupant
+    /// caused it.
+    DefectBeforeAnyBody,
     /// Exit code [`ChildExitCode::MemoryLimit`]: the child went above its
     /// memory limit and ended itself.
     MemoryLimitPassed,
     /// A signal, an exit code outside the protocol, a code of the protocol that
     /// names no cause outside the occupants (a lost seat, a parent gone while it
-    /// lives), or an exit that was not seen.
+    /// lives, a defect of Perennial after a body began: its core stopped, the
+    /// engine of a wake-up panicked, or a frame of the parent broke the
+    /// protocol), or an exit that was not seen.
     Unexplained,
 }
 
@@ -198,9 +203,10 @@ impl fmt::Display for ChildExit {
 /// How a child that held no task ended by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EndWithoutTask {
-    /// Exit code [`ChildExitCode::CoreStopped`]: the core of the child
-    /// stopped, and the child ended itself after it reported any start it
-    /// refused. The slot logs it at error level and boots a new child.
+    /// Exit code [`ChildExitCode::CoreStopped`], or
+    /// [`ChildExitCode::DefectBeforeAnyBody`] for a child in which no body
+    /// began: a defect of Perennial ended the child after it reported any
+    /// start it refused. The slot logs it at error level and boots a new child.
     CoreStopped,
     /// Exit code [`ChildExitCode::MemoryLimit`]: the child went above its
     /// memory limit and ended itself. The slot replaces it as a memory
@@ -218,7 +224,9 @@ impl EndWithoutTask {
             ChildExit::ReapedElsewhere | ChildExit::ExitUnknown => return Self::Other,
         };
         match reaped.meaning() {
-            ExitMeaning::Protocol(ChildExitCode::CoreStopped) => Self::CoreStopped,
+            ExitMeaning::Protocol(
+                ChildExitCode::CoreStopped | ChildExitCode::DefectBeforeAnyBody,
+            ) => Self::CoreStopped,
             ExitMeaning::Protocol(ChildExitCode::MemoryLimit) => Self::MemoryLimit,
             ExitMeaning::Protocol(
                 ChildExitCode::ParentGone
@@ -245,10 +253,10 @@ impl EndWithoutTask {
 pub fn log_core_stopped_child(pid: ProcessId) {
     tracing::error!(
         pid = pid.get(),
-        exit_code = CORE_STOPPED_EXIT_CODE,
-        "child {} ended itself with exit code {CORE_STOPPED_EXIT_CODE}: its core stopped (a panic \
-         in a core background task of the child, or a fork after its core started; the last \
-         log line of the child names the cause). It held no task; a new child replaces it",
+        "child {} ended itself at a defect of Perennial, with exit code {CORE_STOPPED_EXIT_CODE} \
+         or {DEFECT_BEFORE_ANY_BODY_EXIT_CODE} before any body began in it: its core stopped (a \
+         panic in a core background task of the child, or a fork after its core started; the \
+         last log line of the child names the cause). It held no task; a new child replaces it",
         pid.get(),
     );
 }

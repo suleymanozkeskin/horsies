@@ -295,7 +295,7 @@ These events end the running attempts of a task with no retry by default:
 | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` | A shared child process died with several runs in it. |
 | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | A child process that had run other work before died with this one run in it. |
 | `ATTEMPT_LOST_SEAT_LEASE_EXPIRED` | The child process got no confirmed beat of its worker in time, and ended itself. |
-| `ATTEMPT_LOST_SEAT_DEFECT` | A defect of Perennial ended the attempt: of the seat, or of the child process (its core stopped, or a frame broke the protocol). |
+| `ATTEMPT_LOST_SEAT_DEFECT` | A defect of Perennial ended the attempt where no code of a run can have caused it: of the seat, a frame of another protocol version, or a defect of the child process before any body began in it (exit 86). |
 | `ATTEMPT_LOST_SEAT_START_TIMED_OUT` | TypeScript: the thread seat did not start within 30 seconds. No body ran. |
 | `ATTEMPT_LOST_SEAT_START_FAILED` | TypeScript: the thread seat cannot start. No body ran. |
 | `ATTEMPT_LOST_BEFORE_BODY_START` | The client process could not begin the body: its runtime was ending, or the run could not be handed to the body. No body ran. |

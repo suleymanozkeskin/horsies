@@ -40,6 +40,7 @@ mod efficiency_counts;
 mod encode;
 mod errors;
 mod frames;
+mod known_tasks;
 mod logging;
 mod loop_occupant;
 mod loop_turns;
@@ -161,6 +162,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(client::render_live_check_report, module)?)?;
     module.add_function(wrap_pyfunction!(client::schedule_pattern_problems, module)?)?;
     module.add_function(wrap_pyfunction!(client::stored_step_options, module)?)?;
+    module.add_function(wrap_pyfunction!(known_tasks::know_asyncio_task, module)?)?;
     module.add_function(wrap_pyfunction!(loop_occupant::loop_occupant, module)?)?;
     module.add_function(wrap_pyfunction!(loop_turns::later_loop_turn, module)?)?;
     module.add_function(wrap_pyfunction!(child::serve_child_blocking, module)?)?;

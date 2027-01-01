@@ -28,7 +28,7 @@ Importing starts no thread and no connection.
 ## The model in six rules
 
 1. Every call gives its outcome as a value. No call throws for an expected failure. A defect of the program throws `PerennialDefect`. `inTransaction` throws again an exception of your body.
-   More than 65,536 calls in flight in one process throw `PerennialDefect`: bound the concurrency, or use `sendBatch`.
+   The call past 65,536 in flight in one process is refused with the transient code `CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED`, and nothing was sent: bound the concurrency, or use `sendBatch`.
    Do not wrap Perennial calls in `try`. Switch on the `kind` of the outcome, and end the `switch` with `default: return outcome satisfies never` so that the type checker proves every outcome is handled.
 2. A write has three facts: it happened (`SENT`, `STARTED`, `SIGNALED`, `RERUN`), it did not happen (`NOT_SENT`, ...: nothing was written and nothing will be),
    or it may have happened (`MAYBE_SENT`, ...: the reply was lost). A `MAYBE_...` is repaired, never repeated blind.

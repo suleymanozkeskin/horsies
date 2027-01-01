@@ -69,7 +69,9 @@ class TheMap(unittest.TestCase):
 
     def test_a_change_of_the_script_or_of_the_map_starts_every_part(self) -> None:
         every = {part for part, row in self.rows.items() if isinstance(row, files_map.Reads)}
-        for path in ('scripts/write_generated_files.sh', 'scripts/generated_files.toml', 'scripts/generated_files_map.py'):
+        for path in (
+            'scripts/write_generated_files.sh', 'scripts/one_core_build.sh', 'scripts/generated_files.toml', 'scripts/generated_files_map.py',
+        ):
             with self.subTest(path):
                 self.assertEqual(self.started_by(path), every)
 
@@ -211,13 +213,13 @@ class TheScript(unittest.TestCase):
     """The functions of the script, with small programs in the place of the real ones."""
 
     def run_parts(self, body: str, changed: str | None) -> subprocess.CompletedProcess[str]:
-        """Runs `body` behind the functions of the script, in a copy that has the map and no other file."""
+        """Runs `body` behind the functions of the script, in a copy that has the files that the script reads for itself."""
         text = SCRIPT.read_text()
         functions = text[: text.index('# The model gives the code sets')]
         with tempfile.TemporaryDirectory() as made:
             tree = Path(made) / 'tree'
             (tree / 'scripts').mkdir(parents=True)
-            for name in ('generated_files_map.py', 'generated_files.toml'):
+            for name in ('generated_files_map.py', 'generated_files.toml', 'one_core_build.sh'):
                 (tree / 'scripts' / name).write_text((ROOT / 'scripts' / name).read_text())
             (tree / 'scripts/write.sh').write_text(functions + body)
             arguments = []
