@@ -39,7 +39,7 @@ use perennial_core_model::core::sql_state::SqlStateCode;
 use perennial_core_model::refusal::WhyUnknown;
 use perennial_core_model::refusal::{
     CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject,
-    PerennialDefect, RefusalKind, UnclassifiedSqlState,
+    PerennialDefect, RefusalDetail, RefusalKind, UnclassifiedSqlState,
 };
 
 /// What the database answered, as far as the call can tell.
@@ -112,7 +112,9 @@ fn not_sent_failure(cause: &NotSentCause, site: &CallSite, detail: &str) -> Fail
         NotSentCause::TransactionAborted { .. } => match site.access {
             // A call in the transaction of a database step, after a statement
             // of the body failed or an earlier call was refused.
-            StatementAccess::CallerTransaction => transaction_already_aborted(detail),
+            StatementAccess::CallerTransaction => {
+                transaction_already_aborted(RefusalDetail::new(detail))
+            }
             StatementAccess::ReadOnly | StatementAccess::Writes => defect(
                 DefectCause::ContractBroken {
                     what: ContractDefect::StatementOnAbortedTransaction,
@@ -297,7 +299,7 @@ fn classified(reach: Reach<'_>, site: &CallSite, detail: &str) -> Failure {
     if site.access == StatementAccess::CallerTransaction
         && sqlstate == Some(IN_FAILED_SQL_TRANSACTION)
     {
-        return transaction_already_aborted(detail);
+        return transaction_already_aborted(RefusalDetail::new(detail));
     }
     // A server that answers `40003` or `08007` to a statement of a write says
     // that it does not know if the statement completed: the reply of the write
@@ -324,8 +326,8 @@ fn classified(reach: Reach<'_>, site: &CallSite, detail: &str) -> Failure {
 /// The refusal of a call that meets a caller transaction that is aborted
 /// already. The call changed nothing; the caller's transaction can only roll
 /// back. Pure.
-pub(crate) fn transaction_already_aborted(detail: &str) -> Failure {
-    Failure::refused(
+pub(crate) fn transaction_already_aborted(detail: RefusalDetail) -> Failure {
+    Failure::refused_with_detail(
         RefusalKind::CallerTransactionFailed {
             cause: CallerStatementCause::TransactionAlreadyAborted,
         },
