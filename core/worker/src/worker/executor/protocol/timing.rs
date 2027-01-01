@@ -7,8 +7,8 @@ use std::time::Duration;
 /// A loop that has not turned, or a runtime thread held in one poll, for
 /// this long is blocked: the child reports it, and the parent kills the
 /// child (Python `LOOP_BLOCK_LIMIT_MICROS`). A Rust child does not time the
-/// poll in which a body's result is encoded: that work is Perennial's own, and
-/// runs under `block_in_place` (`in_end_path`).
+/// poll in which a body's result is encoded: that work is Perennial's own
+/// (`in_end_path`).
 pub const LOOP_BLOCK_LIMIT: Duration = Duration::from_millis(5_000);
 
 /// A thread or a slot that looks at the clock at least once per second, and

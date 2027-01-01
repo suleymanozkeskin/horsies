@@ -2324,7 +2324,7 @@ pub(in crate::worker) async fn write_own_stop_past_lost_ends(
                 );
                 0
             }),
-        ReleasesAtTheStop::WaitedForALock => 0,
+        ReleasesAtTheStop::TimeUsedUp => 0,
     };
     match (ended, released) {
         (0, 0) => first,
@@ -2332,15 +2332,14 @@ pub(in crate::worker) async fn write_own_stop_past_lost_ends(
     }
 }
 
-/// Whether the stop of a worker may still release claimed wake-ups. A release waits for
-/// the session that holds its run, up to its deadline, and a stop waits for such a lock
-/// once.
+/// Whether the stop of a worker may still release claimed wake-ups. The releases of one
+/// reconcile have one bound of time together, and the stop uses it once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::worker) enum ReleasesAtTheStop {
-    /// No release of this stop waited in the server until its end.
+    /// The reconcile of this stop, if there was one, did not use up its time.
     MayTry,
-    /// One did. The reaper releases what is left, once the worker is declared dead.
-    WaitedForALock,
+    /// It did: a release waited until its end, or a claim had no turn. The reaper releases what is left, once the worker is declared dead.
+    TimeUsedUp,
 }
 
 /// Reconciles the wake-ups that an error of a claim pass, a begin or an end
@@ -2365,7 +2364,10 @@ pub(in crate::worker) async fn reconcile_claimed_wake_ups_at_the_stop(
                 skipped = reconciled.skipped,
                 "the claimed wake-ups of the worker were reconciled at its stop"
             );
-            ReleasesAtTheStop::MayTry
+            match reconciled.not_tried {
+                0 => ReleasesAtTheStop::MayTry,
+                _ => ReleasesAtTheStop::TimeUsedUp,
+            }
         }
         Err(error) => {
             tracing::warn!(
@@ -2374,7 +2376,7 @@ pub(in crate::worker) async fn reconcile_claimed_wake_ups_at_the_stop(
                  the reaper releases them once the worker is declared dead"
             );
             match error.waited_in_the_server() {
-                true => ReleasesAtTheStop::WaitedForALock,
+                true => ReleasesAtTheStop::TimeUsedUp,
                 false => ReleasesAtTheStop::MayTry,
             }
         }

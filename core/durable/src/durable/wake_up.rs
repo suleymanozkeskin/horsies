@@ -24,7 +24,7 @@
 //!   increment `wake_up_crash_count`.
 
 use std::collections::{BTreeSet, HashSet, VecDeque};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -46,7 +46,9 @@ use perennial_core_store::broker::run_limits::run_workflow_arrival_pass;
 use perennial_core_store::test_support::registries::registration_of;
 
 use perennial_core_db::db::row_decode::RowDecodeError;
-use perennial_core_db::db::{CorePool, IsolationLevel, ParameterType, Row, TypedStatement};
+use perennial_core_db::db::{
+    CorePool, IsolationLevel, ParameterType, Row, TypedStatement, WorkDeadline,
+};
 use perennial_core_model::catalog::{SeatEndCode, WorkflowRunState};
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_store::broker::claims::{
@@ -572,6 +574,9 @@ pub struct ReconciledWorkerWakeUps {
     pub released_unhosted: usize,
     /// Unhosted claimed wake-up rows that had already changed before release.
     pub skipped: usize,
+    /// Unhosted claimed wake-up rows that had no turn before the time of the reconcile
+    /// ended. They stay claimed.
+    pub not_tried: usize,
     /// The claims of the rows in `released_unhosted`. One that had begun has a
     /// wake-up record, whose steps the server counted.
     pub released: Vec<WakeUpRecordKey>,
@@ -587,9 +592,10 @@ pub struct ReleasedUnheldWakeUps {
 /// How the releases of [`release_unheld_wake_ups`] ended.
 #[derive(Debug)]
 pub enum ReleasesEnd {
-    EveryClaimTried,
-    /// A release failed, or waited for a lock to the end of the shared time. At least its
-    /// claim stays.
+    /// No release failed. The time can have ended before each claim had its turn
+    /// ([`ReconciledWorkerWakeUps::not_tried`]).
+    WithoutAFailure,
+    /// A release failed, or waited for a lock to its bound. At least its claim stays.
     StoppedBy(BrokerError),
 }
 
@@ -614,10 +620,10 @@ impl ReconciledWorkerWakeUps {
         }
     }
 
-    const fn with_every_claim_tried(self) -> ReleasedUnheldWakeUps {
+    const fn without_a_failure(self) -> ReleasedUnheldWakeUps {
         ReleasedUnheldWakeUps {
             reconciled: self,
-            end: ReleasesEnd::EveryClaimTried,
+            end: ReleasesEnd::WithoutAFailure,
         }
     }
 
@@ -1520,9 +1526,19 @@ pub async fn read_recorded_steps(
 /// with the seat end of `cause` (recording it if begun, or
 /// releasing permits with no wake-up fact if never begun).
 ///
-/// A release waits for the session that holds its run or its entry. All releases wait at
-/// most one runner heartbeat interval together ([`LockWaits`]). A claim that no session
-/// holds is released also when others wait, unless their first waits took the whole time.
+/// A release waits for the session that holds its run or its entry. The whole call, with
+/// every wait that ends well or not, ends at one deadline: one runner heartbeat interval
+/// from its start. A claim that no session holds is released also when others wait, unless
+/// the time ends before its turn. The claims without a turn stay claimed and are counted
+/// ([`ReconciledWorkerWakeUps::not_tried`]).
+///
+/// At the deadline the core sends a cancel request for the statement that still runs, and
+/// the server ends it with 57014, also when it waits for its second or third lock. The
+/// transaction of that release rolls back: the claim, the run and the permits stay as they
+/// were, and a later release can take them. A `COMMIT` gets no cancel request. When its
+/// answer does not come, the outcome is unknown: the claim is released or as it was, and a
+/// later release finds which ([`WakeUpReleaseOutcome::LostClaim`]). The releases before it
+/// are committed.
 ///
 /// Errors: the read of the claims failed, and nothing is released. A release that failed is
 /// in the answer ([`ReleasesEnd::StoppedBy`]), beside what was released before it.
@@ -1571,27 +1587,32 @@ pub async fn release_unheld_wake_ups(
         }
     }
 
-    let mut waits = LockWaits::of(deadline.bound(), to_release.len());
+    let releases = ReleasesOfOneReconcile {
+        pool,
+        log,
+        worker_id,
+        cause,
+        deadline,
+    };
+    let first_wait = match to_release.len() {
+        0 | 1 => LockWait::UntilTheDeadline,
+        _ => LockWait::AtMost(FIRST_LOCK_WAIT),
+    };
     let mut behind_a_lock: VecDeque<(ClaimOfNoHolder, BrokerError)> = VecDeque::new();
     for claim in to_release {
-        let Some(wait) = waits.of_a_first_try() else {
-            break;
-        };
-        match waits
-            .release(pool, log, worker_id, claim, cause, wait)
-            .await
-        {
+        if deadline.left().is_none() {
+            summary.not_tried += 1;
+            continue;
+        }
+        match releases.release(claim, first_wait).await {
             Ok(outcome) => summary.note(claim, outcome),
             Err(error) if error.waited_in_the_server() => behind_a_lock.push_back((claim, error)),
             Err(error) => return Ok(summary.stopped_by(error)),
         }
     }
-    while let (Some(wait), Some((claim, _))) = (waits.of_a_second_try(), behind_a_lock.front()) {
+    while let (Some(left), Some((claim, _))) = (deadline.left(), behind_a_lock.front()) {
         let claim = *claim;
-        match waits
-            .release(pool, log, worker_id, claim, cause, wait)
-            .await
-        {
+        match releases.release(claim, LockWait::AtMost(left)).await {
             Ok(outcome) => {
                 let _released = behind_a_lock.pop_front();
                 summary.note(claim, outcome);
@@ -1600,7 +1621,7 @@ pub async fn release_unheld_wake_ups(
         }
     }
     Ok(match behind_a_lock.pop_front() {
-        None => summary.with_every_claim_tried(),
+        None => summary.without_a_failure(),
         Some((_, error)) => summary.stopped_by(error),
     })
 }
@@ -1612,66 +1633,45 @@ struct ClaimOfNoHolder {
     claim_generation: i64,
 }
 
-/// The longest first wait of one release for a lock, when others wait for their turn.
-/// Engine tuning: a larger one leaves less of the shared time for the others. No result
-/// depends on it, because a second try takes the time that is left.
+/// The longest first wait of one release for each of its locks, when others wait for their
+/// turn. Engine tuning: a larger one leaves less of the shared time for the others. No
+/// result depends on it, because a second try takes the time that is left.
 const FIRST_LOCK_WAIT: Duration = Duration::from_secs(1);
 
-/// The time that all releases of one reconcile wait for locks of other sessions together:
-/// the bound of one database step of the worker. The claim loop and the stop of the
-/// worker wait for the reconcile, and the stop grace counts one step for it.
-struct LockWaits {
-    left: Duration,
-    claims: usize,
+/// The releases of one reconcile. The claim loop and the stop of the worker wait for all of
+/// them, and the stop grace counts one database step for it, so they share one deadline.
+struct ReleasesOfOneReconcile<'a> {
+    pool: &'a CorePool,
+    log: StatementLog,
+    worker_id: i32,
+    cause: LostWorkCause,
+    deadline: WorkDeadline,
 }
 
-impl LockWaits {
-    const fn of(all: Duration, claims: usize) -> Self {
-        Self { left: all, claims }
-    }
-
-    /// The wait of the first try of a claim; `None` when no time is left. One claim alone
-    /// takes the whole time.
-    fn of_a_first_try(&self) -> Option<LockWait> {
-        match self.claims {
-            _ if self.left.is_zero() => None,
-            0 | 1 => Some(LockWait::UntilTheDeadline),
-            _ => Some(LockWait::AtMost(self.left.min(FIRST_LOCK_WAIT))),
-        }
-    }
-
-    /// The wait of the second try of a claim behind a lock: the time that is left. `None`
-    /// when none is.
-    fn of_a_second_try(&self) -> Option<LockWait> {
-        match self.claims {
-            _ if self.left.is_zero() => None,
-            0 | 1 => None,
-            _ => Some(LockWait::AtMost(self.left)),
-        }
-    }
-
-    /// Releases `claim`, and takes the time of a release that waited in the server to its
-    /// end from the time that is left.
+impl ReleasesOfOneReconcile<'_> {
+    /// Releases `claim`, and waits for a lock as `lock_wait` says, but never past the
+    /// deadline of the reconcile.
     ///
     /// Errors: as [`invoke_release_wake_up_waiting`].
     async fn release(
-        &mut self,
-        pool: &CorePool,
-        log: StatementLog,
-        worker_id: i32,
+        &self,
         claim: ClaimOfNoHolder,
-        cause: LostWorkCause,
         lock_wait: LockWait,
     ) -> Result<WakeUpReleaseOutcome, BrokerError> {
-        let began = Instant::now();
-        let released = invoke_release_wake_up_waiting(
-            pool,
-            log,
+        let lock_wait = match (lock_wait, self.deadline.left()) {
+            (LockWait::AtMost(wait), Some(left)) => LockWait::AtMost(wait.min(left)),
+            (LockWait::AtMost(_), None) | (LockWait::UntilTheDeadline, _) => {
+                LockWait::UntilTheDeadline
+            }
+        };
+        invoke_release_wake_up_waiting(
+            self.pool,
+            self.log,
             claim.run.workflow_run_id,
             claim.run.retention_class_id,
-            worker_id,
+            self.worker_id,
             claim.claim_generation,
-            cause.seat_end(),
+            self.cause.seat_end(),
             None,
             StepsRecorded::CountFromJournal,
             None,
@@ -1679,15 +1679,9 @@ impl LockWaits {
             OwedWork::MakesTheRunDueNow,
             CrashCountRule::ByTheEnd,
             lock_wait,
+            self.deadline,
         )
-        .await;
-        if released
-            .as_ref()
-            .is_err_and(BrokerError::waited_in_the_server)
-        {
-            self.left = self.left.saturating_sub(began.elapsed());
-        }
-        released
+        .await
     }
 }
 
@@ -3254,7 +3248,7 @@ mod tests {
         .await
         .unwrap();
         assert!(
-            matches!(recon.end, ReleasesEnd::EveryClaimTried),
+            matches!(recon.end, ReleasesEnd::WithoutAFailure),
             "{recon:?}"
         );
         let recon = recon.reconciled;

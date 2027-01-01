@@ -1111,6 +1111,7 @@ pub const fn deploy_code_number(code: DeployCode) -> u8 {
         DeployCode::DatabaseAuthenticationFailedInClient => 78,
         DeployCode::DatabasePartitionMissing => 79,
         DeployCode::DatabaseSchemaHasNoUpgradePath => 80,
+        DeployCode::DatabaseServerCertificateRefused => 81,
     }
 }
 

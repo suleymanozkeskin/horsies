@@ -1232,10 +1232,10 @@ timeout_minutes = 45
 [[check]]
 id = "no-code-of-a-future-runs-under-the-lock-of-the-stop-waits"
 file = "clients/python/bridge/src/stop_waits.rs"
-find = '''        let ended: Vec<&Py<PyAny>> = known.iter().filter(|one| is_done(one.bind(py))).collect();
+find = '''        known.retain(|one| is_done(one.bind(py)));
 '''
 replace = '''        let held = self.lock();
-        let ended: Vec<&Py<PyAny>> = known.iter().filter(|one| is_done(one.bind(py))).collect();
+        known.retain(|one| is_done(one.bind(py)));
         drop(held);
 '''
 command = 'cargo test -p perennial-python --lib -- stop_waits::tests::no_code_of_a_future_runs_while_the_list_is_locked --exact'
@@ -3640,7 +3640,7 @@ timeout_minutes = 45
 [[check]]
 id = "a-stop-waits-for-one-lock-once"
 file = "core/worker/src/worker/from_manifest/serve.rs"
-find = "                true => ReleasesAtTheStop::WaitedForALock,"
+find = "                true => ReleasesAtTheStop::TimeUsedUp,"
 replace = "                true => ReleasesAtTheStop::MayTry,"
 command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::a_lock_of_another_session_costs_the_stop_one_wait_and_the_claim_passes_one --exact'
 expect = "fail"
@@ -3676,8 +3676,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-begin-in-one-transaction-locks-its-entries-first"
 file = "core/store/src/broker/claims.rs"
-find = "    match items.len() > 1 {\n        true => items.iter().map(|item| item.task_run_id).collect(),"
-replace = "    match items.is_empty() {\n        true => items.iter().map(|item| item.task_run_id).collect(),"
+find = "        true => &BEGIN_UPDATE_BATCH_LOCKED,"
+replace = "        true => &BEGIN_UPDATE_BATCH,"
 command = 'cargo test -p perennial-core-store --lib -- broker::task_placements::tests::a_begin_in_one_transaction_locks_its_entries_in_the_order_of_their_ids --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3766,8 +3766,8 @@ timeout_minutes = 45
 [[check]]
 id = "the-releases-of-one-reconcile-share-one-wait"
 file = "core/durable/src/durable/wake_up.rs"
-find = "            _ => Some(LockWait::AtMost(self.left.min(FIRST_LOCK_WAIT))),"
-replace = "            _ => Some(LockWait::UntilTheDeadline),"
+find = "        _ => LockWait::AtMost(FIRST_LOCK_WAIT),"
+replace = "        _ => LockWait::UntilTheDeadline,"
 command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::the_releases_of_one_reconcile_share_one_wait_and_count_what_they_released --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3775,8 +3775,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-reconcile-behind-a-lock-counts-its-releases"
 file = "core/worker/src/worker/worker.rs"
-find = "        self.count_recorded_steps(&reconciled.released).await;\n        match end {"
-replace = "        match end {"
+find = "        self.count_recorded_steps(&reconciled.released).await;\n        // Each such"
+replace = "        // Each such"
 command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::the_releases_of_one_reconcile_share_one_wait_and_count_what_they_released --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -3879,5 +3879,41 @@ file = "core/store/src/workflow_engine/args_merge.rs"
 find = "            (Some(_), size) if size > self.plain_maximum => {"
 replace = "            (Some(_), size) if size > usize::MAX - 1 => {"
 command = 'cargo test -p perennial-core-store --lib -- workflow_engine::args_merge::tests::a_codec_input_above_the_plain_maximum_is_refused_at_the_source_that_passes_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-begin-behind-a-pooler-locks-its-entries-first"
+file = "core/store/src/broker/claims.rs"
+find = "        true => &BEGIN_UPDATE_BATCH_LOCKED,"
+replace = "        true => &BEGIN_UPDATE_BATCH,"
+command = 'cargo test -p perennial-core-store --lib -- broker::task_placements::tests::a_begin_behind_a_pooler_locks_its_entries_in_the_order_of_their_ids --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-stop-lets-a-call-of-a-body-go-on"
+file = "core/store/src/broker/terminalization.rs"
+find = "         FOR NO KEY UPDATE \\\n     ) \\\n     SELECT tn.task_name_id"
+replace = "         FOR UPDATE \\\n     ) \\\n     SELECT tn.task_name_id"
+command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::stop_notices::an_ending_graph_lets_a_call_of_a_running_step_go_on --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-reconcile-ends-at-one-deadline"
+file = "core/durable/src/durable/wake_up.rs"
+find = "    let deadline = pool.worker_parent_work_deadline();\n    let mut conn = checkout_batch(pool, list, deadline).await?;"
+replace = "    let deadline = WorkDeadline::caller_work(Duration::from_secs(60));\n    let mut conn = checkout_batch(pool, list, deadline).await?;"
+command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::releases_that_wait_and_then_succeed_end_at_the_one_bound_of_the_reconcile --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-next-claim-pass-goes-on-with-claims-without-a-turn"
+file = "core/worker/src/worker/worker.rs"
+find = "        if reconciled.not_tried > 0 && reconciled.released_unhosted > 0 {"
+replace = "        if false {"
+command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::releases_that_wait_and_then_succeed_end_at_the_one_bound_of_the_reconcile --exact'
 expect = "fail"
 timeout_minutes = 45

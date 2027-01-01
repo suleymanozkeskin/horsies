@@ -25,7 +25,7 @@ use perennial_core::web::{
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyList};
 
 use crate::bridge::completion_queue::call_async;
 use crate::bridge::CallKind;
@@ -185,8 +185,13 @@ impl WebResponse {
     }
 
     #[getter]
-    fn headers(&self) -> Vec<(String, String)> {
-        self.headers.clone()
+    fn headers<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        PyList::new(
+            py,
+            self.headers
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        )
     }
 
     #[getter]
@@ -335,5 +340,30 @@ mod tests {
             assert_eq!(parse_verdict("view", verdict_text(v)), Ok(v));
         }
         assert!(parse_verdict("act", "allowed").is_err());
+    }
+
+    #[test]
+    fn web_response_headers_avoids_vec_clone() {
+        Python::initialize();
+        Python::attach(|py| {
+            let resp = WebResponse {
+                status: 200,
+                headers: vec![
+                    ("content-type".to_owned(), "text/html".to_owned()),
+                    ("cache-control".to_owned(), "no-store".to_owned()),
+                    ("x-frame-options".to_owned(), "DENY".to_owned()),
+                ],
+                body: Bytes::from_static(b"ok"),
+            };
+            let (hdrs, stats) = crate::efficiency_counts::measure_allocs(|| {
+                resp.headers(py).expect("headers list")
+            });
+            assert_eq!(hdrs.len(), 3);
+            assert_eq!(
+                stats.allocs, 0,
+                "WebResponse::headers made {} Rust heap allocations cloning Vec<(String, String)>",
+                stats.allocs
+            );
+        });
     }
 }

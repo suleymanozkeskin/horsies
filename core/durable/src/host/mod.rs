@@ -124,7 +124,7 @@ pub use perennial_core_model::core::child_command::ChildCommand;
 pub use perennial_core_model::core::served_app::{ServedApp, ServedDefinitions};
 pub use running_body::end_path::{EndPathEntry, EndPathRefused, EndPathStep};
 pub use running_body::run_work::{
-    end_path_latch, end_path_step, enter_end_path, in_end_path, EndPathLatch,
+    end_path_latch, end_path_step, enter_end_path, in_end_path, EndPathLatch, EndPathWork,
 };
 // The fencing token of an attempt (`run_fencing_token`) and the failure of a
 // child workflow that a task error carries.

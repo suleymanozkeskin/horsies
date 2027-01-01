@@ -1309,17 +1309,48 @@ pub mod entry_counts {
     }
 }
 
+/// The most bytes that a [`EndPathWork::Short`] end path reads or writes: 64 KiB. The check of a
+/// text of this size takes 0.03 to 0.05 ms, as much processor time as one hand-over of a thread
+/// (0.04 ms; release build, AMD EPYC Milan). Engine tuning: a larger value lets the other runs of
+/// a thread wait longer for one end path, and a smaller one hands more threads over. No result
+/// changes, because the work is the same on each thread.
+pub const SHORT_END_PATH_BYTES: usize = 1 << 16;
+
+/// How long the work of an end path holds its thread, as far as its caller knows.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndPathWork {
+    /// It reads or writes at most [`SHORT_END_PATH_BYTES`] bytes.
+    Short,
+    /// It reads or writes more, or nobody knows how much.
+    MayBeLong,
+}
+
+impl EndPathWork {
+    /// The kind of a work that reads or writes `bytes` bytes. Pure.
+    pub const fn on_bytes(bytes: usize) -> Self {
+        if bytes <= SHORT_END_PATH_BYTES {
+            Self::Short
+        } else {
+            Self::MayBeLong
+        }
+    }
+}
+
 /// Run `work`, the end path of a body that returned: its encode, or the
 /// envelope of its result. The end path is Perennial's own work, not task
-/// code, so for its length:
+/// code, so the poll that the calling thread is in is not timed for its
+/// length: the poll watch reports no `loop_blocked` for it, and the poll is
+/// timed again from the end of `work`.
 ///
-/// - the poll that the calling thread is in is not timed: the poll watch
-///   reports no `loop_blocked` for it, and the poll is timed again from the
-///   end of `work`; and
-/// - on a multi-thread runtime the thread leaves the runtime's workers with
-///   `tokio::task::block_in_place`: the other tasks of the worker, the
-///   timers and the deadlines of the other runs move to another thread and
-///   do not wait for `work`.
+/// `length` decides the thread:
+///
+/// - [`EndPathWork::Short`]: `work` runs in place. A hand-over of the thread
+///   would cost more than the other runs wait for it.
+/// - [`EndPathWork::MayBeLong`]: on a multi-thread runtime the thread leaves
+///   the runtime's workers with `tokio::task::block_in_place`: the other
+///   tasks of the worker, the timers and the deadlines of the other runs move
+///   to another thread and do not wait for `work`.
 ///
 /// On a current-thread runtime, on a runtime of any other flavor, and
 /// outside a runtime, `work` runs in place (`block_in_place` panics there).
@@ -1331,9 +1362,9 @@ pub mod entry_counts {
 /// Not done: no deadline, cancel or stop is checked here, and `work` is not
 /// bounded. Pure apart from `work`.
 #[doc(hidden)]
-pub fn in_end_path<R>(work: impl FnOnce() -> R) -> R {
+pub fn in_end_path<R>(length: EndPathWork, work: impl FnOnce() -> R) -> R {
     let _mark = EndPathMark::enter();
-    if in_a_test_run() {
+    if length == EndPathWork::Short || in_a_test_run() {
         return work();
     }
     match tokio::runtime::Handle::try_current() {

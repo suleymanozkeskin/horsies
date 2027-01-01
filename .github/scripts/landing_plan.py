@@ -68,7 +68,7 @@ CHECKS: Final[dict[str, tuple[str, ...]]] = {
         'crossclient/', 'faults/tier1/clients/typescript/',
     ),
     # The page and its committed build, which the core embeds.
-    'webui': ('webui/', 'core/webui-dist/'),
+    'webui': ('webui/', 'core/webui-dist/', 'core/THIRD_PARTY_LICENSES', 'licences/'),
     # The inputs of perennial-typescript-codegen: the core crates that it depends on, its own crate with its model, the
     # version in package.json, and the files that it writes (a hand edit of one).
     'typescript_codegen': (
