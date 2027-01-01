@@ -127,10 +127,14 @@ fn exit_codes_are_read_in_the_protocol() {
 /// replaced with an error log; every other end keeps its path.
 #[test]
 fn an_end_without_a_task_names_a_stopped_core_only() {
-    assert_eq!(
-        EndWithoutTask::of(exited(ChildExitCode::CoreStopped.code())),
-        EndWithoutTask::CoreStopped
-    );
+    // A child with no task in which no body began ends at the same defect with 86.
+    for defect in [ChildExitCode::CoreStopped, ChildExitCode::DefectBeforeAnyBody] {
+        assert_eq!(
+            EndWithoutTask::of(exited(defect.code())),
+            EndWithoutTask::CoreStopped,
+            "{defect:?}"
+        );
+    }
     let others = [
         exited(0),
         exited(1),
