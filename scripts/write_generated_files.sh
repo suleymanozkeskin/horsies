@@ -51,7 +51,7 @@ part() { # [--after <preparation>] <what is written> <command> [arguments]
   fi
   [ -z "$after" ] || prepared "$after"
   timed "$@"
-  python3 -I scripts/generated_files_map.py ran "$state"
+  python3 -I scripts/generated_files_map.py ran "$state" "$what"
 }
 made=" "
 prepared() { # <preparation>
@@ -127,11 +127,12 @@ part "the texts of the Python client" python3 clients/python/tools/doc_texts.py 
 part --after core "the catalogs of the Python client" "$BUILT/perennial-codegen" write clients/python/perennial
 part --after core "the catalogs of the TypeScript client" "$BUILT/perennial-typescript-codegen" write clients/typescript/perennial
 part_of_a_test "the wire answers and the refusals" "${CORE_TESTS[@]}" --lib -- --ignored write_the_fixtures_of_the_wire_answers
-part_of_a_test "the event fixtures" "${CORE_TESTS[@]}" --lib -- --ignored write_the_event_fixtures_of_the_contract_version
+# The next two are tests of a crate low in the core, so each builds that crate and not the whole core.
+part "the event fixtures" ran_a_test cargo test --locked -p perennial-core-model --lib -- --ignored write_the_event_fixtures_of_the_contract_version
 part_of_a_test "the contract of the web pages" env PERENNIAL_UPDATE_PAGE_CONTRACT=1 "${CORE_TESTS[@]}" --lib -- web::page_contract_tests::the_page_holds
 # It reads the source text, and its program holds no crate of the core.
 part "the public surface of the core" ran_a_test env PERENNIAL_UPDATE_PUBLIC_SURFACE=1 cargo test --locked -p perennial-core-source-scans --test source_scans -- public_surface::
-part_of_a_test "the snapshot of the metric catalog" env PERENNIAL_UPDATE_METRIC_CATALOG=1 "${CORE_TESTS[@]}" --lib -- telemetry::catalog::tests::the_catalog_is_its_snapshot
+part "the snapshot of the metric catalog" ran_a_test env PERENNIAL_UPDATE_METRIC_CATALOG=1 cargo test --locked -p perennial-core-telemetry --features metrics-endpoint --lib -- telemetry::catalog::tests::the_catalog_is_its_snapshot
 part "the inventory of the numeric constants" into_file crossclient/bounds_core_inventory.tsv python3 -I crossclient/list_rust_constants.py
 
 prepare_contract_database() {
