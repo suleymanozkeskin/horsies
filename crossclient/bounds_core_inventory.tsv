@@ -246,6 +246,7 @@ core/durable/src/host/running_body/wake_up_host.rs	PHASE_PERENNIAL_DB_CALL	u8	3	
 core/durable/src/host/running_body/wake_up_host.rs	PHASE_REPLAY_OR_USER_CODE	u8	0	no
 core/durable/src/host/step_statements.rs	INLINE_STEP_PARAMS	usize	6	no
 core/durable/src/host/step_statements.rs	STEP_STATEMENT_ROWS_MAXIMUM	usize	10_000	no
+core/model/src/check_words/exit_code.rs	EX_SOFTWARE	u8	70	no
 core/model/src/check_words/generated_defaults.rs	DEFAULT_DEFINITION_RETENTION_DAYS	i64	7	yes
 core/model/src/check_words/inputs.rs	BODY_SCAN_DEPTH_MAXIMUM	u32	256	yes
 core/model/src/check_words/inputs.rs	BODY_SCAN_SOURCE_MAXIMUM_BYTES	usize	1_048_576	yes
@@ -1303,6 +1304,7 @@ core/worker/src/worker/recovery/owner_gone.rs	MAX_TRACKED_WORKERS	usize	100_000	
 core/worker/src/worker/recovery/step.rs	RECOVERY_STEP_COUNT	usize	18	no
 core/worker/src/worker/relay/pass.rs	RELAY_LOCK_WAIT	Duration	Duration::from_secs(2)	no
 core/worker/src/worker/relay/start_of_run.rs	START_BATCHES_SEARCHED	i64	64	no
+core/worker/src/worker/run_end.rs	WORKER_DEFECT_EXIT_CODE	i32	EX_SOFTWARE as i32	no
 core/worker/src/worker/runner_beats.rs	BEAT_FAILURE_LOG_INTERVAL	Duration	Duration::from_secs(60)	no
 core/worker/src/worker/runner_beats.rs	BEAT_RETRY_DOUBLINGS_MAX	u32	5	no
 core/worker/src/worker/runner_beats.rs	BEAT_RETRY_FIRST_DELAY	Duration	Duration::from_millis(250)	no
