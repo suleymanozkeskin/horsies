@@ -1134,7 +1134,7 @@ def _read_never(value: object, errors: Mapping[str, type] | None) -> Never:
 
 
 class _Sentinel:
-    pass
+    __slots__ = ()
 
 
 _NOT_HANDLED: Final[_Sentinel] = _Sentinel()
@@ -3692,11 +3692,26 @@ class ValueCodecBridgeAdapter:
     def __init__(self, codec: ValueCodec) -> None:
         self._codec = codec
 
-    # SAFETY: the dict is the codec context that `bridge/src/value_codec.rs` builds with the fixed keys `role` and `root`; both are converted with `str` and parsed into closed types.
+    # SAFETY: the dict is the codec context that `bridge/src/value_codec.rs` builds with `role` and either `root_kind`/`root_bytes` or `root`.
     def _build_context(self, raw_ctx: dict[str, object]) -> CodecContext:
-        from perennial._app import CodecContext, CodecRole
+        from perennial._app import CodecContext, CodecHeldCallRoot, CodecRole, CodecScheduleRoot
 
         role = CodecRole(str(raw_ctx['role']))
+        root_kind = raw_ctx.get('root_kind')
+        root_bytes = raw_ctx.get('root_bytes')
+        if isinstance(root_kind, str) and isinstance(root_bytes, bytes) and len(root_bytes) == 16:
+            raw_uuid = uuid.UUID(bytes=root_bytes)
+            match root_kind:
+                case 'TASK_RUN':
+                    return CodecContext(role=role, root=TaskRunId._from_uuid(raw_uuid))
+                case 'WORKFLOW_RUN':
+                    return CodecContext(role=role, root=WorkflowRunId._from_uuid(raw_uuid))
+                case 'SCHEDULE':
+                    return CodecContext(role=role, root=CodecScheduleRoot(raw_uuid))
+                case 'HELD_CALL':
+                    return CodecContext(role=role, root=CodecHeldCallRoot(raw_uuid))
+                case _:
+                    raise PerennialDefect('ValueCodec', f'the codec root kind {root_kind!r} of the core is unknown')
         return CodecContext(role=role, root=_codec_root_of_text(str(raw_ctx['root'])))
 
     # SAFETY: the dict is the codec context that `bridge/src/value_codec.rs` builds with the fixed keys `role` and `root`; `_build_context` parses it.
