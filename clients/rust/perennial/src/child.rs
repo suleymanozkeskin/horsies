@@ -7,6 +7,7 @@
 //! until `serve()` or `cli::run` starts the child host with any registered notice handlers. A program that ends before
 //! that reports its failed boot ([`child_boot`](crate::child_boot)).
 
+use perennial_core::frame_protocol::{BodyInProcess, body_in_process};
 use perennial_core::host::{
     AppCode, AppCodeParts, BodyScopeSource, ChildApp, ChildArgs, ChildArgsError, ChildHostExit,
     ChildHostFacts, ChildLogSetup, ChildMode, ChildStartHook, EventHandlerSet, EventLoopWatch,
@@ -21,9 +22,26 @@ use crate::client::Config;
 use crate::compile::{PanicStrategy, compile};
 use crate::registry::Registry;
 
-/// The exit status of a child process whose child host did not run to its end: the end of the process began before, its
-/// thread did not start, or it panicked. Refused arguments have a code of the core ([`end_with_refused_arguments`]).
-const CHILD_HOST_NOT_RUN_EXIT_CODE: i32 = 2;
+/// Why the child host of this process gave no exit of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostLoss {
+    /// The system refused the thread of the host. The exit handler sends the worker the cause.
+    ThreadRefused,
+    /// The end of the process began before the host started, and the exit handler has the socket.
+    ProcessEnds,
+    /// The host panicked, with or without a body of a run before it.
+    Panicked(BodyInProcess),
+}
+
+impl HostLoss {
+    /// The exit status of the child: a boot that failed, or the stop of the core at its panic. Pure.
+    fn exit_code(self) -> i32 {
+        match self {
+            Self::ThreadRefused | Self::ProcessEnds => ChildHostExit::BootFailed.exit_code(),
+            Self::Panicked(body) => ChildHostExit::CoreStopped(body).exit_code(),
+        }
+    }
+}
 
 /// Child host state captured during `Client::create` when the process was started in child mode,
 /// ready to run when `Client::serve()` or `cli::run` is called (after any `ops().on_notice(...)` registrations).
@@ -107,19 +125,37 @@ pub(crate) fn serve_child(
             // descriptor of a number, and `start_host` let only this host take
             // the socket: the exit handler of `child_boot` no longer writes to it.
             HostStart::MayStart => unsafe { run_child_host(app, args) }.exit_code(),
-            HostStart::ProcessEnds => CHILD_HOST_NOT_RUN_EXIT_CODE,
+            HostStart::ProcessEnds => HostLoss::ProcessEnds.exit_code(),
         });
     let code = match served.map(std::thread::JoinHandle::join) {
         Ok(Ok(code)) => code,
-        Ok(Err(_panicked)) => CHILD_HOST_NOT_RUN_EXIT_CODE,
+        Ok(Err(_panicked)) => HostLoss::Panicked(body_in_process()).exit_code(),
         Err(spawn_failed) => {
             let _write_refused = write_line(
                 &mut std::io::stderr(),
                 format!("the child host does not start: {spawn_failed}"),
             );
             crate::child_boot::note_host_thread_refused(&spawn_failed);
-            CHILD_HOST_NOT_RUN_EXIT_CODE
+            HostLoss::ThreadRefused.exit_code()
         }
     };
     std::process::exit(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_host_that_gave_no_exit_ends_the_child_with_a_code_of_the_child_protocol() {
+        let codes = [
+            (HostLoss::ThreadRefused, 75),
+            (HostLoss::ProcessEnds, 75),
+            (HostLoss::Panicked(BodyInProcess::NoneBegan), 86),
+            (HostLoss::Panicked(BodyInProcess::OneBegan), 80),
+        ];
+        for (loss, code) in codes {
+            assert_eq!(loss.exit_code(), code, "{loss:?}");
+        }
+    }
 }
