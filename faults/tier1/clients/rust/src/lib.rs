@@ -1011,7 +1011,7 @@ fn build_config(
 
     if let Some(profile) = worker_profile {
         let drain = if is_default_bounds {
-            Duration::from_secs(300)
+            Duration::from_secs(25)
         } else {
             Duration::from_secs(10)
         };
