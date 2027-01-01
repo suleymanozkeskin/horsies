@@ -164,6 +164,25 @@ fn embedded_baseline_files_match_core_baseline_directory() {
     }
 }
 
+/// The checksum of the baseline that 0.10.0 installs. Each database of 0.10.0 holds it.
+const BASELINE_CHECKSUM_OF_0_10_0: &str = "22e408ec038b4f0cfe3f250fdcf01f4797ae217cdc18907f\
+     c9073f936d6e5e8e4aa0aa1abe7dc903b67176c440416078";
+
+/// A build with another baseline text refuses every database of 0.10.0. So no byte of the
+/// files in `core/store/baseline/` changes after the release, not even in a comment: a change
+/// of the schema is a new entry of [`LATER_MIGRATIONS`].
+#[test]
+fn the_released_baseline_keeps_its_checksum() {
+    let checksum: String = baseline_checksum(BaselineForm::RowRules)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(
+        checksum, BASELINE_CHECKSUM_OF_0_10_0,
+        "a baseline file changed after the release: undo it, and write a migration in LATER_MIGRATIONS"
+    );
+}
+
 #[test]
 fn readable_form_omits_the_row_rules_and_has_a_distinct_checksum() {
     let readable_names: Vec<&str> = READABLE_BASELINE_SQL_FILE_TEXTS
