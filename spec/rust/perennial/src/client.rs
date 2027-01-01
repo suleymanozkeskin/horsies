@@ -17,7 +17,7 @@ use crate::definitions::{
 };
 use crate::outcomes::{
     BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, BatchStartedOnCommit, ChangeWaitAnswer,
-    CommandOutcome, EncodedWorkflowRunRef, EndHooksReadAnswer, FeedReadOutcome,
+    CloseOutcome, CommandOutcome, EncodedWorkflowRunRef, EndHooksReadAnswer, FeedReadOutcome,
     FeedRegisterOutcome, FeedUnregisterOutcome, HeldAnswer, HeldCall, HeldKeyedBatchSend,
     HeldKeyedBatchStart, HeldKeyedRerun, HeldKeyedSend, HeldKeyedStart, KeyedBatchSendOutcome,
     KeyedBatchStartOutcome, KeyedRerunOutcome, KeyedSendOutcome, KeyedStartOutcome,
@@ -1959,8 +1959,10 @@ impl Client {
     /// Closes the connections of the client. It waits up to 5 seconds for the calls in flight that write. A call after
     /// it is a defect, and a call that is still in flight then can be one. There is no close on drop (a drop cannot wait
     /// for I/O).
+    /// When the only caller drops the future, the close rests: the next close of a client that shares the connections
+    /// goes on with it, and the drop of the last such client closes the connections with no wait for the writes.
     /// A worker of the client that still drains has connections of its own: the calls of its running attempts go on.
-    pub async fn close(self) {
+    pub async fn close(self) -> CloseOutcome {
         unimplemented!("API design crate")
     }
     /// The same client with another `give_up_after`: how long its calls repeat a lost or failed database call (zero is

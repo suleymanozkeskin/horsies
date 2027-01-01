@@ -20,18 +20,17 @@ import sys
 import tracemalloc
 import typing
 import uuid
-from collections.abc import Callable, Iterator, MutableMapping, Sequence
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType
-from typing import ClassVar, cast, overload
+from typing import ClassVar, cast
 
 import pytest
 
 import perennial
 import perennial._app_calls as app_calls
 import perennial._blocking_calls as blocking_calls
-import perennial._catalog.events as catalog_events
 import perennial._catalog.wire_common as wire_common
 import perennial._catalog.wire_context as wire_context
 import perennial._context as perennial_context
@@ -43,15 +42,12 @@ import perennial.core.codec as codec
 import perennial.core.compile as compile_mod
 import perennial.core.declared_members as declared_members
 import perennial.core.durable as durable
-import perennial.core.events_conv as events_conv
 import perennial.core.graph as graph_mod
 import perennial.core.held_calls as held_calls
 import perennial.core.lost_calls as lost_calls
 import perennial.core.refusals as refusals
 import perennial.core.run_limit_key as run_limit_key
 import perennial.core.text_refusal as text_refusal
-import perennial.core.web as web_mod
-import perennial.core.wire_reads as wire_reads
 import perennial.core.wire_sends as wire_sends
 from perennial._outcomes import Ok
 from perennial._runs import ChangeToken, EncodedValue, TaskRunId
@@ -159,19 +155,6 @@ async def _sample_df(ctx: perennial.AsyncWorkflowContext, payload: int) -> peren
     return Ok(payload)
 
 
-@perennial.durable_function(
-    'eff_limited_df',
-    version=1,
-    execution=perennial.Execution.SHARED,
-    deadline=perennial.RunDeadline.NO_DEADLINE,
-    retention=perennial.Retention.days(1),
-    run_limit=_SAMPLE_LIMIT.per_key(field='k'),
-)
-async def _limited_df(ctx: perennial.AsyncWorkflowContext, payload: _WidePayload) -> perennial.WorkflowResult[int]:
-    _ = ctx
-    return Ok(payload.f01)
-
-
 @perennial.task(
     'eff_retrying_task',
     execution=perennial.Execution.SHARED,
@@ -199,16 +182,6 @@ async def _sample_db_step(
 
 def _sample_origin_dict() -> BridgeDict:
     return {'kind': 'SENT_BY_CALLER'}
-
-
-def _sent_item_dict(run_int: int) -> BridgeDict:
-    return {
-        'kind': 'sent',
-        'run': str(uuid.UUID(int=run_int)),
-        'due_at': 1_700_000_000_000_000,
-        'route_id': 0,
-        'limit': {'kind': 'unlimited'},
-    }
 
 
 # ---------------------------------------------------------------------------
@@ -348,13 +321,6 @@ def test_has_lone_surrogate_does_not_yield_per_character() -> None:
 # ---------------------------------------------------------------------------
 # Per item / row / event / coroutine step
 # ---------------------------------------------------------------------------
-
-
-def _sample_feed_notice_wire() -> list[object]:
-    return [
-        'FeedNotice',
-        ['ScheduleFireRefused', 'eff_sched', 1_700_000_000_123_456_789, 'STORED_INPUT_UNREADABLE', 1_700_000_000_123_456_789, 1],
-    ]
 
 
 def test_wire_decoder_expect_slot_formats_no_paths_on_success(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -664,6 +630,26 @@ def test_record_return_type_caches_type_hints(monkeypatch: pytest.MonkeyPatch) -
     for _ in range(5):
         assert context_calls._record_return_type(compute) is int
     assert calls[0] <= 1, f'_record_return_type called typing.get_type_hints {calls[0]} times for the same function'
+
+
+def test_record_return_type_keeps_no_answer_of_a_failed_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A return type whose name is not defined yet reads as `object`, and the next record reads it again: once the name
+    is defined, the record gets the type, and that found type is kept."""
+    spy, calls = _count_calls(typing.get_type_hints)
+    monkeypatch.setattr(typing, 'get_type_hints', spy)
+    # SAFETY: the globals mapping of `exec` holds names of any type; Python types it as a mapping from str to any value.
+    namespace: dict[str, typing.Any] = {}
+    exec("def compute() -> 'Later':\n    return Later()\n", namespace)  # noqa: S102
+    compute = namespace['compute']
+    assert context_calls._record_return_type(compute) is object
+
+    class Later:
+        """The return type that the record function names before the name is defined."""
+
+    namespace['Later'] = Later
+    assert context_calls._record_return_type(compute) is Later
+    assert context_calls._record_return_type(compute) is Later
+    assert calls[0] == 2, f'expected a failed read, then a found type that is kept; typing.get_type_hints ran {calls[0]} times'
 
 
 def test_value_codec_context_avoids_task_run_id_parse_ffi(monkeypatch: pytest.MonkeyPatch) -> None:

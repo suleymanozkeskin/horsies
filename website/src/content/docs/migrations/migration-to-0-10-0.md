@@ -117,6 +117,10 @@ The wake-up end code `NOT_HELD_BY_WORKER` says the same of a turn of a workflow 
 
 `VALUE_OVER_REGISTERED_LIMIT` is a new member of the deployment codes of `serve` and of the creation of a test runtime: `ServeDeploy` and `TestCreateDeploy` of `perennial.sets` in Python, of `perennial-engine/sets` in TypeScript and of `perennial::sets` in Rust. A worker gives it when a value codec makes the stored input of a code schedule larger than the stored value limit (see the third rule of [Definitions That the Check Now Refuses](#definitions-that-the-check-now-refuses)). A match over every member needs the new case.
 
+### The Code of a Full Client
+
+`CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED` is a new member of `TransientCode` in the Python and TypeScript clients. A client has at most 65,536 calls in flight: for each event loop in Python, for the process in TypeScript. In 0.9.0 the call past the limit raised `TooManyPendingCalls` in Python and threw a `PerennialDefect` in TypeScript. Now it answers with its own refusal, for example `NotSent(TransientError)`. Nothing was sent, and a later call can work. A match over every member needs the new case.
+
 ### The Deployment Code of a Refused Server Certificate
 
 `DATABASE_SERVER_CERTIFICATE_REFUSED` is a new deployment code. A call or a worker gives it when it refuses the certificate of the database server: an unknown authority, a certificate for another host name, or a time outside its validity. In 0.9.0 the code was `DATABASE_UNREACHABLE`, a passing fault, and a worker tried again for minutes before it ended with exit status 4. It now ends at once with exit status 3. A match over every deployment code needs the new case. See [Database TLS and Rights](/perennial/configuration/database-tls-and-rights/#tls).
@@ -232,6 +236,21 @@ A definition names the kind of its deadline, in the same words in the three clie
 - In Python, leave `deadline` out of a start where you wrote `deadline=None`. The value `None` is refused: it gave the deadline of the version, and could be read as no deadline.
 - No start can ask for no deadline. A Rust program that wrote `.deadline(RunDeadline::NoDeadline)` declares the workflow with `RunDeadline::NoDeadline` instead.
 
+## The Answer of `close`
+
+`app.close()` returns a `CloseOutcome` in the three clients; in 0.9.0 it returned nothing. Code that does not read the answer needs no change, unless a type names the old return, such as `Promise<void>` or a Rust function that ends with `client.close().await`.
+
+| Outcome | Meaning |
+|---------|---------|
+| `NeverConnected` | The app made no call that needs the database. |
+| `AlreadyClosed` | The app was closed before. |
+| `Closed` | The connections are closed, and every call that writes ended before. |
+| `ClosedWithWritesUnfinished(unfinished)` | The connections are closed. `unfinished` calls that write did not end within 5 seconds, and nobody knows whether they committed. The app logs a warning. |
+
+A close that comes while another one runs waits for the end of that one and gives the same answer.
+
+TypeScript gives an object with the `kind` `"NEVER_CONNECTED"`, `"ALREADY_CLOSED"`, `"CLOSED"` or `"CLOSED_WITH_WRITES_UNFINISHED"`.
+
 ## The Access of the Web UI
 
 In 0.9.0 the web UI served every request that reached it. In 0.10.0 the mount needs the argument `access`. A mount without it does not compile in Rust and TypeScript, and fails where it is made in Python and in JavaScript.
@@ -293,13 +312,17 @@ CallerStatementError {
 
 A `ctx` call with no `InvalidCall` outcome can be refused by the client before the call reaches the core: an `until` with no time zone (`ctx.sleep(datetime.now())`), an argument of another type, a member list that the wait does not take, a `ctx.cancel` with no `scope=` or `running_steps=`. In 0.9.0 an `except` around some of these calls hid the refusal: the sleep or the step did not run, and the run could end completed. Such a run is now quarantined with `WORKFLOW_CODE_RAISED`, and the detail names the call and the cause. Such an argument raises `PerennialDefect` now, also where Python raised `TypeError` or `AttributeError` before. Correct the call.
 
+## Python: Thread Locals of a `def` Body
+
+In 0.9.0 each `def` body began with no `threading.local` value, also when a body before it ran on the same thread. In 0.10.0 the values stay on the thread, as in every thread pool: a client that your program keeps in a thread local is made once for each thread. The same holds for the other code of your app that Perennial calls on a thread of its own: a graph builder, a value codec, an event handler. A context variable that a body sets still ends with the body. When a later body must not see a value, remove it at the end of the body.
+
 ## Rust: `with_give_up_after` Gives a `Result`
 
 `Client::with_give_up_after(bound)` returns `Result<Client, InvalidConfig>`, also in the blocking client. Add `?`, or match on the result. 0.9.0 panicked for a bound with a part below a microsecond, and for a bound above the maximum. Now the method gives the same problem as `Config::give_up_after` for the same bound. A bound with a part below a microsecond has the code `DURATION_NOT_WHOLE_MICROSECONDS`; the config gave `VALUE_OUT_OF_BOUND` for it.
 
 ## TypeScript: A Refused Call That a Durable Body Catches
 
-A `ctx` call with no `InvalidCall` outcome can be refused by the client before the call reaches the core: an option that the call does not take, a length with a part below one microsecond, an `until` that is no time, a member list that the wait does not take. In 0.9.0 a `catch` around the call hid the refusal, the step or the sleep did not run, and the run could end `COMPLETED`. Such a run is now quarantined with `WORKFLOW_CODE_RAISED`, and the detail names the call and the cause. Correct the call.
+A `ctx` call with no `InvalidCall` outcome can be refused by the client before the call reaches the core: an option that the call does not take, a length with a part below one microsecond, an `until` that is no time, a member list that the wait does not take. In 0.9.0 a `catch` around the call hid the refusal, the step or the sleep did not run, and the run could end `COMPLETED`. Such a run is now quarantined with `WORKFLOW_CODE_RAISED`, and the detail names the call and the cause. The same holds for a call that has an `InvalidCall` outcome, for example `ctx.signal`, when it gets an argument of another type, such as `undefined` in place of the run. Correct the call.
 
 ## TypeScript: A Connection with an Open Transaction
 

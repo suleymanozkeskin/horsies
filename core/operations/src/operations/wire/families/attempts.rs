@@ -49,7 +49,8 @@ use crate::operations::wire::operation::{
     built, BuildContext, BuildFuture, ReachedFrom, WireAnswer, WireCallKind, WireOperation,
 };
 use crate::operations::wire::run::{
-    encode_answer, parse_meta, raise_shape, read_request, reply_of, WireHost, WireRequest,
+    encode_answer, parse_meta, raise_shape, read_request, reply_of, FullCallQueue, UnsentCause,
+    WireHost, WireRequest,
 };
 use crate::operations::wire::schema::OperationSchema;
 use crate::operations::wire::{WireCall, WireReply};
@@ -173,11 +174,30 @@ const _: () = assert!(
 /// A metadata that is no call of an attempt raises the defect
 /// `CallShapeRefused`, as in [`run_attempt_wire`].
 pub(crate) fn refuse_large_call(call: &WireCall, family: ClientFamily) -> WireReply {
+    refuse_call_without_run(call, family, UnsentCause::ValuesTooLarge)
+}
+
+/// The refusal of the attempt call `call` of a client that has the most calls
+/// in flight that it may have, in the argument texts of the client family
+/// `family`. Nothing is sent to the worker parent, and no database is read.
+///
+/// A metadata that is no call of an attempt raises the defect
+/// `CallShapeRefused`, as in [`run_attempt_wire`].
+pub fn refuse_attempt_call(
+    call: &WireCall,
+    family: ClientFamily,
+    full: FullCallQueue,
+) -> WireReply {
+    refuse_call_without_run(call, family, UnsentCause::CallQueueFull(full))
+}
+
+/// The body of [`refuse_large_call`] and [`refuse_attempt_call`].
+fn refuse_call_without_run(call: &WireCall, family: ClientFamily, cause: UnsentCause) -> WireReply {
     let meta = parse_meta(&call.meta, ATTEMPT_CALL_META_MAXIMUM);
     let (op, args) = meta.op_and_args();
     let refusal = match (Name::of_text(op), client_operation_of(op)) {
-        (Some(name), _) => refuse_large_values(name, args, &call.values),
-        (None, Some(operation)) => operation.refuse_large_values(args, &call.values),
+        (Some(name), _) => refuse_without_run(name, args, &call.values, cause),
+        (None, Some(operation)) => operation.refuse_without_run(args, &call.values, cause),
         (None, None) => raise_shape(
             None,
             &ShapeRefused {

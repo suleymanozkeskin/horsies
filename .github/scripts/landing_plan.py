@@ -166,6 +166,12 @@ GUARDS_OF_FILES: Final[tuple[GuardOfFiles, ...]] = (
             'sql_tests::v57::v57_ddl_checks', 'sql_tests::v57::v57_row_rules_equivalence_proof',
         ), True,
     ),
+    # Builds of two versions work on one database, so the tests pin what both must name in the same way.
+    GuardOfFiles(
+        'the contract of the schema: the notice channels, the functions and the stored forms',
+        ('core/store/baseline/', 'core/contract/', 'tools/contract-check/'),
+        ('cargo', 'test', '--offline', '-p', 'perennial-contract-check', '--lib'), False,
+    ),
 )
 
 

@@ -1,7 +1,7 @@
 //! `PyValueCodec`: adapts a synchronous Python `ValueCodec` object to
 //! `perennial_core::values::ValueCodec`.
 //!
-//! Runs synchronously via `Python::try_attach` inside
+//! Runs synchronously, attached by [`crate::thread_state`], inside
 //! `perennial_core::host::with_host_callback_mark` so that any client call made
 //! inside a codec callback raises `ClientCallInsideHostCallback`. A Python
 //! exception unwinds from the codec boundary with the name of its type
@@ -23,7 +23,9 @@ use std::sync::Arc;
 use perennial_core::host::with_host_callback_mark;
 use perennial_core::values::{CodecContext, CodecRaised, CodecRoot, ValueCodec};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict};
+use pyo3::types::{PyBytes, PyDict, PyTuple};
+
+use crate::thread_state::{attach, call_app_code};
 
 /// Python `ValueCodec` wrapper implementing `perennial_core::values::ValueCodec`.
 pub struct PyValueCodec {
@@ -41,13 +43,9 @@ impl PyValueCodec {
 impl ValueCodec for PyValueCodec {
     fn encode(&self, plain: &[u8], ctx: &CodecContext) -> Vec<u8> {
         with_host_callback_mark(|| {
-            let outcome = Python::try_attach(|py| -> PyResult<Vec<u8>> {
-                let context_dict = build_context_dict(py, ctx)?;
-                let bytes_arg = PyBytes::new(py, plain);
-                let result = self
-                    .codec
-                    .bind(py)
-                    .call_method1(pyo3::intern!(py, "encode"), (bytes_arg, context_dict))?;
+            let outcome = attach(|py| -> PyResult<Vec<u8>> {
+                let encode = self.codec.bind(py).getattr(pyo3::intern!(py, "encode"))?;
+                let result = call_app_code(&encode, arguments(py, plain, ctx)?)?;
                 let out = result.cast::<PyBytes>()?;
                 Ok(out.as_bytes().to_vec())
             });
@@ -61,13 +59,9 @@ impl ValueCodec for PyValueCodec {
 
     fn decode(&self, stored: &[u8], ctx: &CodecContext) -> Option<Vec<u8>> {
         with_host_callback_mark(|| {
-            let outcome = Python::try_attach(|py| -> PyResult<Option<Vec<u8>>> {
-                let context_dict = build_context_dict(py, ctx)?;
-                let bytes_arg = PyBytes::new(py, stored);
-                let result = self
-                    .codec
-                    .bind(py)
-                    .call_method1(pyo3::intern!(py, "decode"), (bytes_arg, context_dict))?;
+            let outcome = attach(|py| -> PyResult<Option<Vec<u8>>> {
+                let decode = self.codec.bind(py).getattr(pyo3::intern!(py, "decode"))?;
+                let result = call_app_code(&decode, arguments(py, stored, ctx)?)?;
                 if let Ok(out) = result.cast::<PyBytes>() {
                     return Ok(Some(out.as_bytes().to_vec()));
                 }
@@ -105,6 +99,15 @@ fn is_value_erased(value: &Bound<'_, PyAny>) -> bool {
     module_str.starts_with("perennial")
 }
 
+/// What `encode` and `decode` get: the bytes, and the context of the value.
+fn arguments<'py>(
+    py: Python<'py>,
+    bytes: &[u8],
+    ctx: &CodecContext,
+) -> PyResult<Bound<'py, PyTuple>> {
+    (PyBytes::new(py, bytes), build_context_dict(py, ctx)?).into_pyobject(py)
+}
+
 fn build_context_dict<'py>(py: Python<'py>, ctx: &CodecContext) -> PyResult<Bound<'py, PyDict>> {
     let dict = PyDict::new(py);
     dict.set_item(pyo3::intern!(py, "role"), ctx.role.as_str())?;
@@ -125,7 +128,7 @@ fn build_context_dict<'py>(py: Python<'py>, ctx: &CodecContext) -> PyResult<Boun
 /// Unwinds to the codec boundary of the core with the type of the exception.
 /// No panic hook runs: the Python side has logged the exception.
 fn raised(error: &PyErr) -> ! {
-    let error_type = Python::try_attach(|py| {
+    let error_type = attach(|py| {
         error
             .get_type(py)
             .name()

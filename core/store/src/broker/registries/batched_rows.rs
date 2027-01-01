@@ -17,6 +17,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use tokio_postgres::types::Type;
 use tokio_postgres::Transaction;
 use uuid::Uuid;
 
@@ -334,6 +335,36 @@ pub(super) async fn ensure_attempt_routes(
     )
     .await?;
     ids.attempt_routes.extend(missing.into_iter().zip(made));
+    Ok(())
+}
+
+/// Gives the route that a send of each task of `task_name_ids` takes the priority of its queue,
+/// when the route does not have it. A send that names no priority has that one, and the
+/// statement that sends one item writes only to a route that has the priority of the item. So
+/// the first send of a task needs no transaction. One statement, which is not prepared: one
+/// round trip.
+///
+/// The other route of a task, which it takes while it runs alone, gets no priority here: each
+/// claim looks at every priority of a route.
+///
+/// Errors: [`RegistrationError::Statement`].
+pub(super) async fn ensure_priorities_of_task_routes(
+    tx: &Transaction<'_>,
+    task_name_ids: &[i32],
+) -> Result<(), RegistrationError> {
+    tx.execute_typed(
+        "INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
+         SELECT DISTINCT r.route_id, q.priority \
+         FROM perennial.perennial_task_names t \
+         JOIN perennial.perennial_queues q ON q.queue_id = t.queue_id \
+         JOIN perennial.perennial_claim_routes r \
+           ON r.kind = 1 AND r.queue_id = t.queue_id AND r.execution_mode = t.execution_mode \
+         WHERE t.task_name_id = ANY ($1::integer[]) \
+         ORDER BY r.route_id \
+         ON CONFLICT (route_id, priority) DO NOTHING",
+        &[(&task_name_ids, Type::INT4_ARRAY)],
+    )
+    .await?;
     Ok(())
 }
 

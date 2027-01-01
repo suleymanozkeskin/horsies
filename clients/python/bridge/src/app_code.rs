@@ -4,9 +4,9 @@
 //! `perennial-core`.
 //!
 //! Async Python bodies are dispatched onto the host's `asyncio` event loop via
-//! `loop.call_soon_threadsafe` and started in a fresh `contextvars.copy_context()`
-//! (`loop.create_task(coro, context=copy_context())`). Blocking Python bodies
-//! run directly on the core seat / blocking thread under `Python::try_attach`
+//! `loop.call_soon_threadsafe` and started in a new `contextvars.Context`, so a
+//! body sees no context variable of other code of the loop. Blocking Python bodies
+//! run directly on the core seat / blocking thread, attached by [`thread_state`]
 //! and release the GIL around every core call.
 
 #![deny(
@@ -51,8 +51,7 @@ use perennial_core::testing::{
 use perennial_core::values::JsonText;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBytes, PyDict, PyList, PyString};
+use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -64,6 +63,7 @@ use crate::parse_config::{req_bool, req_dict, req_item, req_list, req_str};
 use crate::parse_definitions::req_number;
 use crate::run_tasks::{cancel_on_loop, Piece, RunTasks};
 use crate::shared_object::replace_shared;
+use crate::thread_state::{attach, call_app_code, new_context};
 use crate::value_codec::PyValueCodec;
 
 /// Shared slot holding the active `asyncio` event loop of the host thread.
@@ -210,10 +210,10 @@ pub fn add_py_notice_handler(
             .map_err(|e| HandlerError::new(format!("encode FeedNotice failed: {e}")))?;
         let json_text = serde_json::to_string(&wire)
             .map_err(|e| HandlerError::new(format!("serialize FeedNotice failed: {e}")))?;
-        let outcome = Python::try_attach(|py| -> Result<(), String> {
-            handler
-                .bind(py)
-                .call1((json_text,))
+        let outcome = attach(|py| -> Result<(), String> {
+            (json_text,)
+                .into_pyobject(py)
+                .and_then(|arguments| call_app_code(handler.bind(py), arguments))
                 .map(|_| ())
                 .map_err(|e| format_py_err(py, &e))
         });
@@ -228,7 +228,7 @@ pub fn add_py_notice_handler(
 /// Build an `AsyncStandIn` for `TestRuntime.with_body`.
 pub fn make_async_stand_in(callable: Py<PyAny>, loop_slot: EventLoopSlot) -> AsyncStandIn {
     Arc::new(move |handle: AttemptHandle, view: AttemptView| {
-        let callable = Python::try_attach(|py| callable.clone_ref(py));
+        let callable = attach(|py| callable.clone_ref(py));
         let loop_slot = loop_slot.clone();
         Box::pin(async move {
             let Some(callable) = callable else {
@@ -246,7 +246,7 @@ pub fn make_async_stand_in(callable: Py<PyAny>, loop_slot: EventLoopSlot) -> Asy
             })
             .await
             {
-                Ok(result_obj) => Python::try_attach(|py| decode_stand_in_result(py, &result_obj))
+                Ok(result_obj) => attach(|py| decode_stand_in_result(py, &result_obj))
                     .unwrap_or_else(|| {
                         stand_in_client_end(
                             ClientEnd::AfterBodyReturned,
@@ -264,7 +264,7 @@ pub fn make_blocking_stand_in(callable: Py<PyAny>) -> BlockingStandIn {
     Arc::new(move |handle: AttemptHandle, view: AttemptView| {
         let input = view.input.clone();
         let attempt = CoreAttempt::from_view(handle, &view);
-        Python::try_attach(|py| {
+        attach(|py| {
             let Ok(py_attempt) = Py::new(py, attempt) else {
                 return stand_in_client_end(
                     ClientEnd::BeforeBodyStart,
@@ -272,7 +272,10 @@ pub fn make_blocking_stand_in(callable: Py<PyAny>) -> BlockingStandIn {
                 );
             };
             let py_input = PyBytes::new(py, &input);
-            match callable.bind(py).call1((py_attempt, py_input)) {
+            let returned = (py_attempt, py_input)
+                .into_pyobject(py)
+                .and_then(|arguments| call_app_code(callable.bind(py), arguments));
+            match returned {
                 Ok(result_obj) => decode_stand_in_result(py, &result_obj.unbind()),
                 Err(err) => stand_in_unhandled(&format_py_err(py, &err)),
             }
@@ -512,10 +515,10 @@ fn run_child_start_hook(
     if is_blocking {
         return Box::pin(async move {
             let joined = tokio::task::spawn_blocking(move || {
-                Python::try_attach(|py| {
-                    callable
-                        .bind(py)
-                        .call1((kind_str,))
+                attach(|py| {
+                    (kind_str,)
+                        .into_pyobject(py)
+                        .and_then(|arguments| call_app_code(callable.bind(py), arguments))
                         .map(|_| ())
                         .map_err(|e| format_py_err(py, &e))
                 })
@@ -593,7 +596,7 @@ impl AsyncTaskFn for PyAsyncTask {
                 run_cancel_signal().ok(),
                 run_tasks.clone(),
             );
-            let Some(callable) = Python::try_attach(|py| self.callable.clone_ref(py)) else {
+            let Some(callable) = attach(|py| self.callable.clone_ref(py)) else {
                 return task_client_end(
                     ClientEnd::BeforeBodyStart,
                     "Python interpreter shutting down",
@@ -613,13 +616,12 @@ impl AsyncTaskFn for PyAsyncTask {
             )
             .await;
             match outcome {
-                Ok(obj) => Python::try_attach(|py| decode_raw_task_result(py, &obj))
-                    .unwrap_or_else(|| {
-                        task_client_end(
-                            ClientEnd::AfterBodyReturned,
-                            "Python interpreter shut down after the body returned",
-                        )
-                    }),
+                Ok(obj) => attach(|py| decode_raw_task_result(py, &obj)).unwrap_or_else(|| {
+                    task_client_end(
+                        ClientEnd::AfterBodyReturned,
+                        "Python interpreter shut down after the body returned",
+                    )
+                }),
                 Err(failure) => task_end_of_coro_failure(&failure),
             }
         })
@@ -644,7 +646,7 @@ impl BlockingTaskFn for PyBlockingTask {
             run_cancel_signal().ok(),
             None,
         );
-        Python::try_attach(|py| {
+        attach(|py| {
             let Ok(py_attempt) = Py::new(py, attempt) else {
                 return task_client_end(
                     ClientEnd::BeforeBodyStart,
@@ -652,7 +654,10 @@ impl BlockingTaskFn for PyBlockingTask {
                 );
             };
             let py_input = PyBytes::new(py, &args);
-            match self.callable.bind(py).call1((py_attempt, py_input)) {
+            let returned = (py_attempt, py_input)
+                .into_pyobject(py)
+                .and_then(|arguments| call_app_code(self.callable.bind(py), arguments));
+            match returned {
                 Ok(obj) => decode_raw_task_result(py, &obj.unbind()),
                 Err(err) => task_unhandled(&format_py_err(py, &err)),
             }
@@ -680,7 +685,7 @@ impl DatabaseStepBody for PyDatabaseStepBody {
     ) -> DatabaseStepFuture<'a> {
         // Before the first use of the interpreter: another body can hold it for seconds.
         let host_wait = tx.waits_for_its_host();
-        let callable = Python::try_attach(|py| self.callable.clone_ref(py));
+        let callable = attach(|py| self.callable.clone_ref(py));
         let is_blocking = self.is_blocking;
         let loop_slot = self.loop_slot.clone();
         let workflow_run_id = tx.workflow_run_id();
@@ -705,7 +710,10 @@ impl DatabaseStepBody for PyDatabaseStepBody {
                     workflow_run_id,
                     DATABASE_STEP_BODY,
                     CoroBegin::AtOnce(Some(host_wait)),
-                    move |py| call_step_body(py, &callable, step_tx, &plain_input),
+                    move |py| {
+                        let arguments = step_arguments(py, step_tx, &plain_input)?;
+                        callable.bind(py).call1(arguments)
+                    },
                 ))
             };
             let mut host_fut = host_fut;
@@ -752,10 +760,11 @@ async fn blocking_step_answer(
     let joined = tokio::task::spawn_blocking(move || {
         // Ends with the body, also when its call panics.
         let _held = held;
-        Python::try_attach(|py| {
+        attach(|py| {
             // The body has its thread and the interpreter: it begins.
             drop(host_wait);
-            call_step_body(py, &callable, step_tx, &plain_input)
+            step_arguments(py, step_tx, &plain_input)
+                .and_then(|arguments| call_app_code(callable.bind(py), arguments))
                 .map(Bound::unbind)
                 .map_err(|e| CoroFailure::Raised(format_py_err(py, &e)))
         })
@@ -775,24 +784,20 @@ async fn blocking_step_answer(
     }
 }
 
-/// Call the body of a database step with its transaction and its stored input.
-fn call_step_body<'py>(
+/// What the body of a database step gets: its transaction and its stored input.
+fn step_arguments<'py>(
     py: Python<'py>,
-    callable: &Py<PyAny>,
     step_tx: CoreStepTx,
     plain_input: &[u8],
-) -> PyResult<Bound<'py, PyAny>> {
-    let py_tx = Py::new(py, step_tx)?;
-    callable
-        .bind(py)
-        .call1((py_tx, PyBytes::new(py, plain_input)))
+) -> PyResult<Bound<'py, PyTuple>> {
+    (Py::new(py, step_tx)?, PyBytes::new(py, plain_input)).into_pyobject(py)
 }
 
 /// The end of a database step whose Python body ended with `raw_outcome`: the
 /// decoded result, or the failure that the call of the body gave.
 fn database_step_end(raw_outcome: CoroAnswer) -> Result<Vec<u8>, DatabaseStepBodyError> {
     match raw_outcome {
-        Ok(obj) => Python::try_attach(|py| decode_db_step_result(py, &obj)).unwrap_or_else(|| {
+        Ok(obj) => attach(|py| decode_db_step_result(py, &obj)).unwrap_or_else(|| {
             Err(step_client_end(
                 ClientEnd::AfterBodyReturned,
                 "Python interpreter shut down after the body returned",
@@ -854,7 +859,7 @@ struct PyDurableBody {
 
 impl DurableBody for PyDurableBody {
     fn run(&self, context: DurableContextHandle) -> DurableBodyFuture {
-        let callable = Python::try_attach(|py| self.callable.clone_ref(py));
+        let callable = attach(|py| self.callable.clone_ref(py));
         let is_blocking = self.is_blocking;
         let loop_slot = self.loop_slot.clone();
         Box::pin(async move {
@@ -903,14 +908,17 @@ async fn end_of_blocking_durable_body(
     let joined = tokio::task::spawn_blocking(move || {
         // Ends with the body, also when its call panics.
         let _held = held;
-        Python::try_attach(|py| {
+        attach(|py| {
             let Ok(ctx_obj) = Py::new(py, py_ctx) else {
                 return durable_body_not_run(
                     "RuntimeError",
                     "failed to allocate CoreDurableContext",
                 );
             };
-            match callable.bind(py).call1((ctx_obj,)) {
+            let returned = (ctx_obj,)
+                .into_pyobject(py)
+                .and_then(|arguments| call_app_code(callable.bind(py), arguments));
+            match returned {
                 Ok(obj) => decode_durable_body_end(py, &obj.unbind()),
                 Err(err) => classify_durable_py_err(py, &err),
             }
@@ -941,11 +949,9 @@ async fn end_of_async_durable_body(
     )
     .await;
     match answer {
-        Ok(obj) => {
-            Python::try_attach(|py| decode_durable_body_end(py, &obj)).unwrap_or_else(|| {
-                durable_body_not_run("RuntimeError", "Python interpreter shutting down")
-            })
-        }
+        Ok(obj) => attach(|py| decode_durable_body_end(py, &obj)).unwrap_or_else(|| {
+            durable_body_not_run("RuntimeError", "Python interpreter shutting down")
+        }),
         Err(failure) => durable_body_not_run("Exception", &failure.to_string()),
     }
 }
@@ -984,7 +990,7 @@ impl GraphTextBuilder for PyGraphTextBuilder {
         let version = ctx.version;
         let origin = ctx.origin.clone();
         let root_origin = ctx.root_origin.clone();
-        let callable = Python::try_attach(|py| self.callable.clone_ref(py));
+        let callable = attach(|py| self.callable.clone_ref(py));
         let loop_slot = self.loop_slot.clone();
         Box::pin(async move {
             let Some(callable) = callable else {
@@ -997,15 +1003,15 @@ impl GraphTextBuilder for PyGraphTextBuilder {
                 .into());
             };
             let joined = tokio::task::spawn_blocking(move || {
-                Python::try_attach(|py| {
+                attach(|py| {
                     let py_input = PyBytes::new(py, &plain_bytes);
                     let raised = |e: PyErr| GraphBuildUserError::new(format_py_err(py, &e));
                     let origin_to_py = crate::durable_context::workflow_origin_to_py;
                     let py_origin = origin_to_py(py, &origin).map_err(raised)?;
                     let py_root_origin = origin_to_py(py, &root_origin).map_err(raised)?;
-                    let answer = callable
-                        .bind(py)
-                        .call1((workflow_name, version, py_input, py_origin, py_root_origin))
+                    let answer = (workflow_name, version, py_input, py_origin, py_root_origin)
+                        .into_pyobject(py)
+                        .and_then(|arguments| call_app_code(callable.bind(py), arguments))
                         .map_err(raised)?;
                     decode_graph_answer(&answer)
                 })
@@ -1076,12 +1082,10 @@ struct PyStoredValueTypeCheck {
 impl StoredValueTypeCheck for PyStoredValueTypeCheck {
     fn check(&self, stored: &[u8]) -> Result<(), TypeMismatch> {
         with_host_callback_mark(|| {
-            let outcome = Python::try_attach(|py| -> Result<(), String> {
-                let bytes_arg = PyBytes::new(py, stored);
-                let res = self
-                    .checker
-                    .bind(py)
-                    .call1((bytes_arg,))
+            let outcome = attach(|py| -> Result<(), String> {
+                let res = (PyBytes::new(py, stored),)
+                    .into_pyobject(py)
+                    .and_then(|arguments| call_app_code(self.checker.bind(py), arguments))
                     .map_err(|e| format_py_err(py, &e))?;
                 if res.is_none() {
                     return Ok(());
@@ -1279,7 +1283,7 @@ impl PyCoroArrival {
     }
 }
 
-/// The start of a coroutine inside a fresh `contextvars.copy_context()` on the
+/// The start of a coroutine inside a new `contextvars.Context` on the
 /// host asyncio event loop.
 struct PyCoroStart {
     event_loop: Py<PyAny>,
@@ -1354,7 +1358,7 @@ impl PyCoroStart {
         TurnUse::Taken
     }
 
-    /// The asyncio task of the coroutine, in a fresh context that carries the
+    /// The asyncio task of the coroutine, in a new context that carries the
     /// mark of its occupant; `None` when the coroutine was started before.
     fn create_task<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
         let Some(make) = self
@@ -1366,15 +1370,9 @@ impl PyCoroStart {
             return Ok(None);
         };
         let coro = make(py)?;
-        static COPY_CONTEXT: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
-        let copy_context = COPY_CONTEXT.get_or_try_init(py, || {
-            Ok::<_, PyErr>(
-                py.import("contextvars")?
-                    .getattr(pyo3::intern!(py, "copy_context"))?
-                    .unbind(),
-            )
-        })?;
-        let fresh_ctx = copy_context.bind(py).call0()?;
+        // No copy of the current context: the callback that gives this turn can have
+        // the context of the body that asked for it.
+        let fresh_ctx = new_context(py)?;
         let coro = match &self.occupant {
             Some(occupant) => {
                 let occupant = occupant.bind(py);
@@ -1467,7 +1465,7 @@ impl Drop for CoroWait {
 }
 
 /// Schedule a coroutine factory onto `loop_slot`'s asyncio event loop inside a
-/// fresh `contextvars.copy_context()` and await its outcome.
+/// new `contextvars.Context` and await its outcome.
 async fn run_py_coro_on_loop<F>(loop_slot: &EventLoopSlot, make_coro: F) -> CoroAnswer
 where
     F: for<'py> FnOnce(Python<'py>) -> PyResult<Bound<'py, PyAny>> + Send + 'static,
@@ -1570,7 +1568,7 @@ async fn run_on_loop(
     let starter_place = Arc::clone(&place);
     // The starter holds the only sender: when it, or the done callback, ends
     // without an answer, the sender is dropped and the wait ends.
-    let scheduled = Python::try_attach(|py| -> Result<Option<Py<PyAny>>, CoroFailure> {
+    let scheduled = attach(|py| -> Result<Option<Py<PyAny>>, CoroFailure> {
         let Some(ev_loop) = loop_slot.get(py) else {
             return Ok(None);
         };

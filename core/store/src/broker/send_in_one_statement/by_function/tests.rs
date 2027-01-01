@@ -9,7 +9,7 @@ use perennial_core_model::core::defaults::LOCK_NS_ID_RANGE;
 
 /// The arguments of a send of the plain task that the function writes, as SQL. `$1` is the
 /// retention class, and `$2` the id of the run.
-const WRITTEN: [(&str, &str); 33] = [
+const WRITTEN: [(&str, &str); 32] = [
     ("p_id", "$2::uuid"),
     ("p_request_digest", "gen_random_uuid()"),
     ("p_trace_id", "NULL"),
@@ -41,7 +41,6 @@ const WRITTEN: [(&str, &str); 33] = [
     ("p_claim_worker_id", "NULL"),
     ("p_claim_generation", "NULL"),
     ("p_claim_attempt", "NULL"),
-    ("p_doorbell_prefix", "'perennial_route_'"),
     ("p_doorbell_payload", "'send'"),
 ];
 
@@ -96,13 +95,6 @@ async fn a_call_that_writes_nothing_holds_no_lock_of_an_id_range() {
     let fixture = TaskSendFixture::new().await;
     let session = crate::test_support::connect(fixture.pool.url()).await;
     let class = fixture.period_14d_class;
-    session
-        .batch_execute(
-            "INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
-             SELECT route_id, 50 FROM perennial.perennial_claim_routes WHERE kind = 1",
-        )
-        .await
-        .expect("give each route its priority");
 
     assert_eq!(called(&session, class, None).await, (1, 1), "the send");
     for changed in STOPPED {

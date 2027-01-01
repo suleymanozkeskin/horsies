@@ -71,6 +71,14 @@ marked **Breaking** below.
   the new case. The sets of codes that each call can give, in
   `perennial.sets` (TypeScript: `perennial-engine/sets`, Rust: `perennial::sets`),
   have it too.
+- **Breaking: the code `CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED`**, a new member of
+  `TransientCode` in the Python and TypeScript clients. A client has at most 65,536 calls
+  in flight: for each event loop in Python, for the process in TypeScript. A call past the
+  limit now answers with its own refusal, for example `NotSent(TransientError)`: nothing was
+  sent, and a later call can work. Before, Python raised `TooManyPendingCalls`, which no
+  public module had, and TypeScript threw a `PerennialDefect`. A match over every member of
+  `TransientCode` needs the new case. A call in a caller transaction, `close` and `serve` are
+  never refused by this limit. The Rust client has no such limit.
 - **Breaking: the error code `ATTEMPT_LOST_NOT_HELD_BY_WORKER`**, a new member of
   `BuiltInCode` in the Python, TypeScript and Rust clients. The database shows
   the attempt begun, and its worker lives and does not hold it. The body has
@@ -121,6 +129,13 @@ marked **Breaking** below.
   package, and the crate `perennial-core` for the web UI build.
 
 ### Changed
+- **Breaking: `app.close()` returns a `CloseOutcome`**, in the Python, TypeScript and Rust
+  clients: `NeverConnected`, `AlreadyClosed`, `Closed`, or `ClosedWithWritesUnfinished` with
+  the count of the calls that write and did not end within 5 seconds. Nobody knows whether
+  these committed. Before, `close` returned nothing in each case. The app logs the last case
+  as a warning, also at the end of `async with`, `with` and `await using`. A close that comes
+  while another one runs waits for it and gives the same answer; before, it returned at once.
+  The union has its name in `perennial.sets` and `perennial-engine/sets`.
 - **Python: a typed read of a value takes less time.** A record of a dataclass or a
   `TypedDict` makes no Rust allocation of its own, and a `datetime`, a `UUID` and a
   `Decimal` are made with fewer calls into Python. A decode of 100 KB took 18 to
@@ -144,7 +159,8 @@ marked **Breaking** below.
   call with an unknown option, with a length that has a part below one microsecond, or with
   another argument that it does not take quarantines the run with `WORKFLOW_CODE_RAISED`,
   also when the body catches the error. Before, the step or the sleep did not run, and the
-  run could end `COMPLETED`.
+  run could end `COMPLETED`. Each `ctx` call does this for every part of the call, and it
+  throws a `PerennialDefect` that names the call.
 - **Breaking: TypeScript: `app.inTransaction` refuses a connection that already has an open
   transaction**, with a `PerennialDefect` before `BEGIN`. Before, the call gave `COMMITTED`,
   and its `COMMIT` also committed what the program wrote on the connection before the call.
@@ -155,6 +171,12 @@ marked **Breaking** below.
   dropped the mark and read the value. A wait for such an output now gives `NOT_READ` with
   the code `RUN_VALUE_UNREADABLE`. Perennial writes no mark. Only the `decode` of a value
   codec of the app can give one: remove it there.
+- **Breaking: Python: a `threading.local` value that a `def` body sets stays on its thread
+  for later bodies**, as in every thread pool. Before, each body began with no value, so a
+  client that a program kept in a thread local was made again for each run. The same holds
+  for the other code of the app that Perennial calls on a thread of its own: a graph
+  builder, a value codec, an event handler. A context variable that a body sets still ends
+  with the body. When a later body must not see a value, remove it at the end of the body.
 - **Breaking: the web UI refuses a frame on another origin and scripts that are not
   its own.** Each answer has a content security policy, `X-Frame-Options:
   SAMEORIGIN`, `X-Content-Type-Options: nosniff` and `Referrer-Policy:
@@ -205,6 +227,12 @@ marked **Breaking** below.
   8.0 (release build, AMD EPYC Milan). A value of 64 KiB or more is read in pieces, so the
   event loop turns between them. The first read of a schema makes a plan of it, about 0.1 ms
   for 60 fields: define a schema one time, outside of a body.
+- **A Python child process takes about a third less processor time for a short async task.**
+  A thread of the core keeps its Python thread state from one call of Python to the next.
+  Before, each call made a state with its stack and dropped both: three times for an async
+  task and once for a blocking one. For a task with no work, a child with 100 async seats
+  takes 130 microseconds of processor time in place of 194 to 212, and one with 16 thread
+  seats 152 to 167 in place of 183 to 222 (release build, AMD EPYC Milan under load).
 - **A child process reads its memory use after each task from a file that it keeps open.**
   It opens `/proc/self/statm` once and reads it at its start after each task, in place of
   an open, two reads and a close for each task. In a Rust child process with 100 seats and
@@ -238,9 +266,15 @@ marked **Breaking** below.
   The two statements for one item read the priority of the route and do not insert it
   again. The rules of `perennial_attempt_queue` and `perennial_task_runs` begin with
   one short test for the row that a send writes. A row that fails it goes on to every
-  rule, so the rules refuse the same rows with the same errors. The first send with a
-  priority that its route never had goes through the transaction, 12 round trips
+  rule, so the rules refuse the same rows with the same errors. The first send that
+  names a priority that its route never had goes through the transaction, 12 round trips
   more, once in the life of the database.
+- **The first send and the first start of a client process take one statement more than
+  each later one.** Before, a transaction wrote them: 13 statements for the send, and 12
+  for the start. A new process did not know what kind of retention class the task has,
+  and a new database had no priority for the route of the task. The read of the options
+  brings the kind of the class along now, and a registration writes the priority of the
+  queue for the route of each task.
 - **A claim, a begin and the rows of a workflow step take less CPU of the server.** The
   rules of `perennial_attempt_queue` and `perennial_task_runs` now have a short test for
   each kind of row that the engine writes most: the task run of a send and of a step,

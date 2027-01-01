@@ -68,6 +68,7 @@ use pyo3::prelude::*;
 use tokio::sync::oneshot;
 
 use crate::loop_occupant::loop_occupant;
+use crate::thread_state::attach;
 
 /// A piece of host-held work of a run. It ends when the last holder drops it:
 /// the watcher of its task, and the watchers of the tasks that stay under it.
@@ -364,7 +365,7 @@ async fn watch_piece<T>(
 /// Cancel `task` on its loop's thread. A loop that is closed has no task to
 /// cancel: the error goes to the unraisable hook.
 pub(crate) fn cancel_on_loop(task: &Py<PyAny>, event_loop: &Py<PyAny>) {
-    let _interpreter_alive = Python::try_attach(|py| {
+    let _interpreter_alive = attach(|py| {
         let scheduled = task
             .bind(py)
             .getattr(pyo3::intern!(py, "cancel"))
