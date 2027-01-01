@@ -658,6 +658,11 @@ export interface TaskPlacementChangeNoticeStuck {
   readonly run: string;
 }
 
+export interface TaskPlacementChangeNoticePassedMemoryLimitAlone {
+  readonly tag: "PassedMemoryLimitAlone";
+  readonly run: string;
+}
+
 export interface TaskPlacementChangeNoticeSetAloneByOperator {
   readonly tag: "SetAloneByOperator";
   readonly reason: string;
@@ -676,6 +681,7 @@ export type TaskPlacementChangeNotice =
   | TaskPlacementChangeNoticeCrashedAlone
   | TaskPlacementChangeNoticeBlockedEventLoop
   | TaskPlacementChangeNoticeStuck
+  | TaskPlacementChangeNoticePassedMemoryLimitAlone
   | TaskPlacementChangeNoticeSetAloneByOperator
   | TaskPlacementChangeNoticeRanWithoutCrash
   | TaskPlacementChangeNoticeSharedAgainByOperator;
@@ -1134,6 +1140,7 @@ const VALUES_BUILT_IN_CODE: ReadonlySet<BuiltInCode> = new Set<BuiltInCode>([
   "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
   "STEP_TRANSACTION_ABORTED",
   "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
+  "ATTEMPT_PASSED_CHILD_MEMORY_LIMIT",
   "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",
   "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED",
   "ATTEMPT_LOST_WITH_WORKER",
@@ -1143,6 +1150,10 @@ const VALUES_BUILT_IN_CODE: ReadonlySet<BuiltInCode> = new Set<BuiltInCode>([
   "ATTEMPT_LOST_SEAT_DEFECT",
   "ATTEMPT_LOST_SEAT_START_TIMED_OUT",
   "ATTEMPT_LOST_SEAT_START_FAILED",
+  "ATTEMPT_LOST_BEFORE_BODY_START",
+  "ATTEMPT_LOST_AS_CHILD_PROCESS_ENDED",
+  "ATTEMPT_LOST_AFTER_BODY_RETURNED",
+  "ATTEMPT_LOST_CLIENT_DEFECT",
   "NEIGHBOUR_BLOCKED_LOOP",
   "NEIGHBOUR_STUCK",
   "TASK_BLOCKED_EVENT_LOOP",
@@ -1156,6 +1167,7 @@ const VALUES_BUILT_IN_CODE: ReadonlySet<BuiltInCode> = new Set<BuiltInCode>([
   "WORKER_RESOLUTION_ERROR",
   "RESULT_REFUSED_BY_VALUE_CODEC",
   "RESULT_REFUSED_BY_DATABASE",
+  "RESULT_ENCODE_RAISED",
   "TASK_CANCELLED",
   "VALUE_TOO_LARGE_TO_RECORD",
   "VALUE_TOO_LARGE_TO_PUBLISH",
@@ -1249,6 +1261,7 @@ const VALUES_SEAT_END_CODE: ReadonlySet<SeatEndCode> = new Set<SeatEndCode>([
   "RECORD_UNREADABLE",
   "RESULT_REFUSED_BY_VALUE_CODEC",
   "NOT_HELD_BY_WORKER",
+  "MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS",
 ]);
 
 function readSeatEndCode(value: EventWireValue | undefined): FieldResult<SeatEndCode> {
@@ -1282,6 +1295,7 @@ const VALUES_WAKE_UP_END_CODE: ReadonlySet<WakeUpEndCode> = new Set<WakeUpEndCod
   "RECORD_UNREADABLE",
   "RESULT_REFUSED_BY_VALUE_CODEC",
   "NOT_HELD_BY_WORKER",
+  "MEMORY_LIMIT_ALONE_IN_FRESH_CHILD_PROCESS",
 ]);
 
 function readWakeUpEndCode(value: EventWireValue | undefined): FieldResult<WakeUpEndCode> {
@@ -1435,7 +1449,6 @@ const VALUES_DEPLOY_CODE: ReadonlySet<DeployCode> = new Set<DeployCode>([
   "WORKER_THREAD_CPUS_REFUSED",
   "CHILD_START_HOOK_FAILED",
   "CHILD_BOOT_ATTEMPTS_EXHAUSTED",
-  "CHILD_SLOT_DEFECTS_REPEATED",
   "CHILD_BASELINE_OVER_LIMIT",
   "APP_PRELOAD_REFUSED",
   "SESSION_URL_KEEPS_NO_SESSION_STATE",
@@ -1452,7 +1465,6 @@ const VALUES_DEPLOY_CODE: ReadonlySet<DeployCode> = new Set<DeployCode>([
   "DATABASE_SCHEMA_MISSING",
   "DATABASE_INSTALLATION_NOT_RECORDED",
   "DATABASE_INSTALLATION_TABLE_MISSING",
-  "WORKER_STOPPED_DURING_CHECK",
   "DATABASE_SERVER_VERSION_UNSUPPORTED",
   "WAKE_UP_ROUTE_NOT_REGISTERED",
   "TASK_NOT_QUEUED",
@@ -1488,7 +1500,6 @@ const VALUES_INVALID_CALL_CODE: ReadonlySet<InvalidCallCode> = new Set<InvalidCa
   "NOT_A_FIRE_TIME_OF_PATTERN",
   "WORKER_CONFIG_MISSING",
   "TEST_DATABASE_IS_PRODUCTION",
-  "TEST_DATABASE_IN_USE",
   "DURATION_OVER_MAXIMUM",
   "STEP_OF_ANOTHER_DEFINITION",
   "NODE_ID_ON_DURABLE_FUNCTION_RUN",
@@ -3913,6 +3924,25 @@ function readTaskPlacementChangeNoticeStuck(wire: ReadonlyArray<EventWireValue>)
   });
 }
 
+function readTaskPlacementChangeNoticePassedMemoryLimitAlone(wire: ReadonlyArray<EventWireValue>): FieldResult<TaskPlacementChangeNoticePassedMemoryLimitAlone> {
+  const found = wire.length - 1;
+
+  if (found !== 1) {
+    return refuse(`expected 1 items, found ${found}`);
+  }
+
+  const decodedRun = readUuid(wire[1]);
+
+  if (!decodedRun.ok) {
+    return refuseInside("run", decodedRun);
+  }
+
+  return accept({
+    tag: "PassedMemoryLimitAlone",
+    run: decodedRun.value,
+  });
+}
+
 function readTaskPlacementChangeNoticeSetAloneByOperator(wire: ReadonlyArray<EventWireValue>): FieldResult<TaskPlacementChangeNoticeSetAloneByOperator> {
   const found = wire.length - 1;
 
@@ -3977,6 +4007,8 @@ function readTaskPlacementChangeNotice(value: EventWireValue | undefined): Field
       return within("BlockedEventLoop", readTaskPlacementChangeNoticeBlockedEventLoop(wire));
     case "Stuck":
       return within("Stuck", readTaskPlacementChangeNoticeStuck(wire));
+    case "PassedMemoryLimitAlone":
+      return within("PassedMemoryLimitAlone", readTaskPlacementChangeNoticePassedMemoryLimitAlone(wire));
     case "SetAloneByOperator":
       return within("SetAloneByOperator", readTaskPlacementChangeNoticeSetAloneByOperator(wire));
     case "RanWithoutCrash":

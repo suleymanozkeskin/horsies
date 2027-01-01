@@ -99,6 +99,53 @@ def test_a_body_that_asks_the_interpreter_to_end_ends_its_attempt_as_an_unhandle
     assert _ends_of_a_body_that_raises(raised) == (end, end)
 
 
+@dataclass(frozen=True)
+class _LabelThatRaises:
+    """A value whose read of `label`, which the encode makes, raises: code of the app that the encode runs."""
+
+    label: str
+
+    def __getattribute__(self, name: str) -> object:  # SAFETY: the signature of `object.__getattribute__`
+        if name == 'label':
+            raise RuntimeError('the label is gone')
+        return object.__getattribute__(self, name)
+
+
+@pytest.mark.parametrize('blocking', [False, True], ids=['async', 'blocking'])
+def test_a_raise_in_the_encode_of_the_returned_value_ends_the_attempt_result_encode_raised(blocking: bool) -> None:
+    async def async_body(attempt: object, value: object) -> object:  # SAFETY: the body takes the attempt and the value as the runner passes them: the test does not read them
+        return Ok(_LabelThatRaises('a'))
+
+    def body(attempt: object, value: object) -> object:  # SAFETY: the body takes the attempt and the value as the runner passes them: the test does not read them
+        return Ok(_LabelThatRaises('a'))
+
+    task = SimpleNamespace(_body=body if blocking else async_body, _input_type=type(None), _ok_type=_LabelThatRaises)
+    runner, _ = wrap_task_body(cast('Any', task))  # SAFETY: a `SimpleNamespace` with the members that `wrap_task_body` reads stands in for a task definition
+    given = cast('Any', _core_attempt())  # SAFETY: a `SimpleNamespace` with the members that the runner reads stands in for the core attempt
+    end = runner(given, b'null') if blocking else asyncio.run(runner(given, b'null'))
+    assert end == {'kind': 'ENCODE_RAISED', 'message': 'the encode of the returned value raised RuntimeError: the label is gone'}
+
+
+def _end_path_that_raises() -> str:
+    raise RuntimeError('the end path broke')
+
+
+@pytest.mark.parametrize('blocking', [False, True], ids=['async', 'blocking'])
+def test_a_raise_in_the_wrapper_after_the_body_returned_is_a_defect_of_the_client(blocking: bool) -> None:
+    async def async_body(attempt: object, value: object) -> object:  # SAFETY: the body takes the attempt and the value as the runner passes them: the test does not read them
+        return Ok(1)
+
+    def body(attempt: object, value: object) -> object:  # SAFETY: the body takes the attempt and the value as the runner passes them: the test does not read them
+        return Ok(1)
+
+    task = SimpleNamespace(_body=body if blocking else async_body, _input_type=type(None), _ok_type=int)
+    runner, _ = wrap_task_body(cast('Any', task))  # SAFETY: a `SimpleNamespace` with the members that `wrap_task_body` reads stands in for a task definition
+    given = cast('Any', _core_attempt())  # SAFETY: a `SimpleNamespace` with the members that the runner reads stands in for the core attempt
+    given.enter_end_path = _end_path_that_raises
+    end = runner(given, b'null') if blocking else asyncio.run(runner(given, b'null'))
+    assert end == {'kind': 'CLIENT_DEFECT', 'message': 'the wrapper after the body returned raised RuntimeError: the end path broke'}
+
+
 _SECRET = 'secret-marker'
 
 

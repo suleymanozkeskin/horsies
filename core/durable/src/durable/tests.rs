@@ -4532,6 +4532,8 @@ async fn a_run_with_every_recorded_call_and_both_waits_reads_back_step_by_step()
 
 /// Sends a task with a deadline that is not after its due time, so the send
 /// is a recorded refusal, then sleeps so its next wake-up replays the refusal.
+/// The first call and the replay both give the code and the field of the
+/// refusal (`DEADLINE_NOT_AFTER_DUE_TIME` at `start_by`).
 async fn send_with_refused_deadline(
     ctx: &mut DurableContext,
     task_class_id: i16,
@@ -4548,9 +4550,13 @@ async fn send_with_refused_deadline(
     assert!(
         matches!(
             sent,
-            RecordedSend::Refused(RecordedRunRefusal::InputRefused { .. })
+            RecordedSend::Refused(RecordedRunRefusal::InvalidCall {
+                code: InvalidCallCode::DeadlineNotAfterDueTime,
+                field: CallField::StartBy,
+                ..
+            })
         ),
-        "the send is a recorded refusal, got {sent:?}"
+        "the send is a recorded refusal of its start_by, got {sent:?}"
     );
     ctx.sleep(DurableSleepRequest::after(Duration::from_secs(60)))
         .await?;

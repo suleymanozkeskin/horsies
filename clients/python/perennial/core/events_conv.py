@@ -53,6 +53,7 @@ from perennial._runs import (
     HeldCallWorkflow,
     HeldCallWorkflowOfAnyVersion,
     Origin,
+    PassedMemoryLimitAlone,
     QuarantineId,
     RanWithoutCrash,
     RerunOf,
@@ -268,6 +269,8 @@ def _placement_change(
             return TaskPlacementCode.RUNS_ALONE, BlockedEventLoop(TaskRunId._from_uuid(change.run))
         case ev.TaskPlacementChangeNoticeStuck():
             return TaskPlacementCode.RUNS_ALONE, Stuck(TaskRunId._from_uuid(change.run))
+        case ev.TaskPlacementChangeNoticePassedMemoryLimitAlone():
+            return TaskPlacementCode.RUNS_ALONE, PassedMemoryLimitAlone(TaskRunId._from_uuid(change.run))
         case ev.TaskPlacementChangeNoticeSetAloneByOperator():
             return TaskPlacementCode.RUNS_ALONE, SetByOperator(change.reason)
         case ev.TaskPlacementChangeNoticeRanWithoutCrash():

@@ -213,13 +213,18 @@ def test_cli_check_live_exit_codes(
         pytest.param(Ok(WorkerStopped(cause=WorkerStopCause.STOP_SIGNAL, stopped_at=datetime(2026, 6, 1, tzinfo=timezone.utc))), cli_mod.EXIT_OK, id='worker_stopped_ok'),
         pytest.param(
             Err(TransientError(code=TransientCode.DATABASE_UNREACHABLE, subject=ReasonSubject(call=CallName.SERVE, target=None), detail='down')),
-            WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.DATABASE_UNREACHABLE],
+            WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.TRANSIENT_ERROR],
             id='worker_transient',
         ),
         pytest.param(
             Err(DeployError(code=DeployCode.DATABASE_SCHEMA_NEWER_THAN_CLIENT, subject=ReasonSubject(call=CallName.SERVE, target=None), detail='newer')),
             WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.DEPLOYMENT_PROBLEM],
             id='worker_deploy_problem',
+        ),
+        pytest.param(
+            Err(DeployError(code=DeployCode.CHILD_START_HOOK_FAILED, subject=ReasonSubject(call=CallName.SERVE, target=None), detail='the hook failed')),
+            WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.DEPLOYMENT_PROBLEM_MAY_CLEAR],
+            id='worker_deploy_problem_that_may_clear',
         ),
         pytest.param(
             Err(InvalidCall(code=InvalidCallCode.NAME_INVALID, field='worker', subject=ReasonSubject(call=CallName.SERVE, target=None), detail='bad name')),

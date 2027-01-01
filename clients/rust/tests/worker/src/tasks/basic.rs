@@ -380,6 +380,8 @@ const CRASH_AND_LOSS_CODES: &[BuiltInCode] = &[
     BuiltInCode::AttemptLostSeatDefect,
     BuiltInCode::AttemptLostSeatStartTimedOut,
     BuiltInCode::AttemptLostSeatStartFailed,
+    BuiltInCode::AttemptLostBeforeBodyStart,
+    BuiltInCode::AttemptLostAsChildProcessEnded,
     BuiltInCode::NeighbourBlockedLoop,
     BuiltInCode::NeighbourStuck,
 ];

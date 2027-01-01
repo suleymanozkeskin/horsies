@@ -138,6 +138,7 @@ use perennial_core_model::core::crash_points::{crash_site, CrashPoint};
 use perennial_core_model::core::defaults::{LOCK_NS_DATABASE_STEP, LOCK_NS_WORKFLOW_RUN};
 use perennial_core_model::core::sql_state::SqlStateOf;
 use perennial_core_model::core::task::error::{ErrorCodeText, ErrorCodeTextRefusal};
+use perennial_core_model::core::task::ClientEnd;
 use perennial_core_model::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
@@ -813,6 +814,12 @@ pub enum DatabaseStepBodyError {
     /// with `UNHANDLED_EXCEPTION`.
     #[error("database step unhandled error: {0}")]
     Unhandled(String),
+    /// The client ended the attempt as `end`, because the body did not end it
+    /// itself: no body ran, the result was lost after the return, the encode
+    /// of the result raised, or a defect of the client. The attempt ends with
+    /// the code of `end`.
+    #[error("database step ended by the client ({end:?}): {message}")]
+    ClientEnd { end: ClientEnd, message: String },
 }
 
 /// Result of [`execute_database_step`].
@@ -1706,6 +1713,7 @@ where
             result,
             fired: limit_passed(watched.fired, ran, budget),
             aborted_by: tx.aborted_by(),
+            connection: StepConnection::of(tx),
         },
         budget.bound,
         call.cancel.is_cancelled(),
@@ -1740,12 +1748,43 @@ fn limit_passed(fired: WatchdogFire, ran: Duration, budget: StepBudget) -> Watch
     }
 }
 
-/// The body's result with the limit that passed while it ran, and what made its
-/// transaction able only to roll back.
+/// The body's result with the limit that passed while it ran, what made its
+/// transaction able only to roll back, and whether its connection is still
+/// there.
 struct BodyRun {
     result: Result<Vec<u8>, DatabaseStepBodyError>,
     fired: WatchdogFire,
     aborted_by: Option<AbortedBy>,
+    connection: StepConnection,
+}
+
+/// The connection of the transaction of a step when its body ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepConnection {
+    /// The connection is there: the end of the body decides.
+    Kept,
+    /// The connection was discarded, for example after a lost socket: the
+    /// transaction is lost whatever the body answered, as a body of any client
+    /// can catch the error of the loss or raise it again.
+    Lost,
+}
+
+impl StepConnection {
+    /// The connection of `tx`. Pure.
+    fn of(tx: &Transaction<'_>) -> Self {
+        match tx.is_broken() {
+            true => Self::Lost,
+            false => Self::Kept,
+        }
+    }
+}
+
+/// The loss of a transaction whose connection was discarded. Pure.
+fn lost_with_its_connection() -> BrokerError {
+    BrokerError::from(StatementFailure::NotSent {
+        statement: "durable_db_step_commit",
+        cause: NotSentCause::ConnectionDiscarded,
+    })
 }
 
 /// The loss of a transaction that the server aborted for a conflict with
@@ -1773,6 +1812,7 @@ fn classify_body_end(run: BodyRun, bound: StepBound, wake_up_cancelled: bool) ->
         result,
         fired,
         aborted_by,
+        connection,
     } = run;
     match (wake_up_cancelled, fired) {
         (true, _) | (false, WatchdogFire::WakeUpLimit) => return BodyEnd::StoppedByWakeUp,
@@ -1782,6 +1822,10 @@ fn classify_body_end(run: BodyRun, bound: StepBound, wake_up_cancelled: bool) ->
     }
     if let Some(lost) = lost_to_a_conflict(aborted_by) {
         return BodyEnd::TransactionLost(lost);
+    }
+    match connection {
+        StepConnection::Lost => return BodyEnd::TransactionLost(lost_with_its_connection()),
+        StepConnection::Kept => {}
     }
     match result {
         Ok(output) => BodyEnd::Returned(output),
@@ -1799,6 +1843,9 @@ fn classify_body_end(run: BodyRun, bound: StepBound, wake_up_cancelled: bool) ->
             Err(refusal) => BodyEnd::DeclaredCodeRefused(refusal),
         },
         Err(DatabaseStepBodyError::Unhandled(message)) => BodyEnd::Failed(unhandled(message)),
+        Err(DatabaseStepBodyError::ClientEnd { end, message }) => {
+            BodyEnd::Failed(client_end(end, message))
+        }
         Err(DatabaseStepBodyError::Sql(failure)) => classify_sql_failure(failure, bound),
         Err(DatabaseStepBodyError::Outbox(error)) => classify_outbox_failure(error),
         Err(DatabaseStepBodyError::CallerStatement(error)) => {
@@ -1934,6 +1981,16 @@ fn timed_out() -> AttemptFailure {
         seat_end: SeatEndCode::TimeLimitAloneInOwnCode,
         error_code: ErrorCodeText::engine_written(BuiltInCode::TaskTimeout.as_str()),
         error_message: Some("the database step passed its own timeout".to_owned()),
+        error_data: None,
+    }
+}
+
+/// The failure of an attempt that the client ended as `end`. Pure.
+fn client_end(end: ClientEnd, message: String) -> AttemptFailure {
+    AttemptFailure {
+        seat_end: SeatEndCode::BodyEnded,
+        error_code: ErrorCodeText::engine_written(end.code().as_str()),
+        error_message: Some(message),
         error_data: None,
     }
 }
@@ -3069,6 +3126,76 @@ mod pure_tests {
             result,
             fired,
             aborted_by: None,
+            connection: StepConnection::Kept,
+        }
+    }
+
+    /// A transaction whose connection was discarded is lost whatever the body
+    /// gave: a Python or TypeScript body that did not catch the error of the
+    /// loss, one that caught it and returned, and a declared error. Before, the
+    /// first ended `UNHANDLED_EXCEPTION` while the same loss in Rust ran the
+    /// step again. A passed limit still comes first.
+    #[test]
+    fn a_lost_connection_loses_the_transaction_whatever_the_body_gave() {
+        let lost = |result, fired| BodyRun {
+            connection: StepConnection::Lost,
+            ..run(result, fired)
+        };
+        for result in [
+            Ok(b"1".to_vec()),
+            Err(DatabaseStepBodyError::Unhandled(
+                "DatabaseStatementFailed: the connection was lost".to_owned(),
+            )),
+            Err(DatabaseStepBodyError::Declared {
+                error_code: "FLAKY".to_owned(),
+                error_message: None,
+                error_data: None,
+            }),
+        ] {
+            let end = classify_body_end(
+                lost(result, WatchdogFire::NotFired),
+                StepBound::StepTimeout,
+                false,
+            );
+            assert!(
+                matches!(&end, BodyEnd::TransactionLost(lost) if lost.is_retryable()),
+                "{end:?}"
+            );
+        }
+        let timed_out = classify_body_end(
+            lost(Ok(b"1".to_vec()), WatchdogFire::StepTimeout),
+            StepBound::StepTimeout,
+            false,
+        );
+        assert!(matches!(timed_out, BodyEnd::Failed(_)), "{timed_out:?}");
+    }
+
+    /// A step that the client ended as each client end fails with the code of
+    /// that end, not `UNHANDLED_EXCEPTION`.
+    #[test]
+    fn a_step_that_the_client_ends_fails_with_the_code_of_its_end() {
+        for end in [
+            ClientEnd::BeforeBodyStart,
+            ClientEnd::ChildProcessEnded,
+            ClientEnd::AfterBodyReturned,
+            ClientEnd::ResultEncodeRaised,
+            ClientEnd::ClientDefect,
+        ] {
+            let failed = classify_body_end(
+                run(
+                    Err(DatabaseStepBodyError::ClientEnd {
+                        end,
+                        message: "why".to_owned(),
+                    }),
+                    WatchdogFire::NotFired,
+                ),
+                StepBound::StepTimeout,
+                false,
+            );
+            let BodyEnd::Failed(failure) = failed else {
+                panic!("{end:?} fails the attempt: {failed:?}");
+            };
+            assert_eq!(failure.error_code.as_str(), end.code().as_str(), "{end:?}");
         }
     }
 

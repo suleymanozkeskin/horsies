@@ -886,6 +886,17 @@ impl<'conn> Transaction<'conn> {
         }
     }
 
+    /// Whether the connection of the transaction was discarded: nothing more
+    /// runs on it, and the server ends the transaction when the socket closes.
+    pub fn is_broken(&self) -> bool {
+        match self.state {
+            TransactionState::Broken => true,
+            TransactionState::Open | TransactionState::Aborted { .. } | TransactionState::Ended => {
+                false
+            }
+        }
+    }
+
     /// What made the transaction able only to roll back. `None` for a
     /// transaction whose statements may run, and for one whose connection is
     /// gone or that ended.

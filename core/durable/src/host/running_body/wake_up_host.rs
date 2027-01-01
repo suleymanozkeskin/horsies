@@ -374,6 +374,7 @@ impl PostgresWakeUpCommitter {
                     .await
             }
             SeatEndCode::CrashedAloneInFreshChildProcess
+            | SeatEndCode::MemoryLimitAloneInFreshChildProcess
             | SeatEndCode::TimeLimitAloneInOwnCode
             | SeatEndCode::BlockedSharedEventLoop
             | SeatEndCode::StuckChildKilled => self.record_blamed_crash(request).await,

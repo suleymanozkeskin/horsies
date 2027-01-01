@@ -89,10 +89,11 @@ The cause is `STOP_SIGNAL` or `DRAIN_REQUEST`.
 | 0 | `STOPPED` | The worker stopped by a stop signal or a drain request. The line above is on stdout. |
 | 1 | `CONFIG_INVALID` | The settings are invalid, or the object of the locator is not an app. The problems, `worker refused (<CODE>): <detail>` or the reason are on stderr. |
 | 2 | `WORKER_CONFIG_MISSING` | The app has no `Worker`. |
-| 3 | `DEPLOYMENT_PROBLEM` | The deployment refused the worker, for example a code schedule that conflicts with a data schedule, child processes that cannot start, or a stored schema that serves only newer builds, at start or while the worker runs. `worker refused (<CODE>): <detail>` is on stderr. |
-| 4 | `DATABASE_UNREACHABLE` | A transient cause stopped the start or the serve. The same command again can succeed. `worker transient error (<CODE>): <detail>` is on stderr. |
+| 3 | `DEPLOYMENT_PROBLEM` | The deployment refused the worker, for example a code schedule that conflicts with a data schedule, or a stored schema that serves only newer builds, at start or while the worker runs. `worker refused (<CODE>): <detail>` is on stderr. |
+| 4 | `TRANSIENT_ERROR` | Any transient cause stopped the start or the serve, for example an unreachable database, a deadlock or a serialization conflict. The code in the line tells which. The same command again can succeed. `worker transient error (<CODE>): <detail>` is on stderr. |
 | 5 | `SELF_STOPPED_BY_LIVENESS` | The worker stopped itself before its lease could expire, because its heartbeat failed for `self_stop_after`. |
 | 6 | `MODULE_IMPORT_FAILED` | The import of the app failed. `APP_IMPORT_RAISED: <cause>` is on stderr. |
+| 9 | `DEPLOYMENT_PROBLEM_MAY_CLEAR` | The deployment refused the worker for a cause that can pass with no change of the deployment: `CHILD_START_HOOK_FAILED`, `CHILD_BOOT_ATTEMPTS_EXHAUSTED`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD`, `DATABASE_READ_ONLY` and `DATABASE_SERVER_DISK_FULL`. The same command again can succeed. `worker refused (<CODE>): <detail>` is on stderr. |
 | 64 | `USAGE_INVALID` | The command line is wrong. |
 | 70 | `WORKER_DEFECT` | A defect ended the worker. The same command again can succeed. The traceback and `WORKER_DEFECT: <type>: <text>` are on stderr. |
 
@@ -102,7 +103,7 @@ An example of exit 3:
 worker refused (SCHEDULE_NAME_OWNED_BY_DATA): code schedule `digest_every_2s` conflicts with a data-owned schedule of the same name
 ```
 
-Run `perennial worker` under a supervisor that starts it again after the exit codes 4, 5 and 70, and after a crash. After 1, 2, 3, 6 and 64, a new start gives the same exit until you change the program or the deployment. One case is different: after 3, a new start can help when the output names a cause of the child processes, such as `CHILD_START_HOOK_FAILED`. See the Worker Architecture page of the docs.
+Run `perennial worker` under a supervisor that starts it again after the exit codes 4, 5, 9 and 70, and after a crash. After 1, 2, 3, 6 and 64, a new start gives the same exit until you change the program or the deployment. A cause that does not pass gives 9 at each start, for example a start hook with a defect. So put an alert on a worker that starts again and again: the code in its output names what to repair. The default start limit of systemd (5 starts in 10 s) does not end such restarts when one start takes longer than 2 s. See the Worker Architecture page of the docs.
 
 ### Exit Codes of a Child Process
 
@@ -184,7 +185,7 @@ installation id: 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f
 
 The `[TRANSACTION]` line is a fact, not a problem or a finding: it does not change the exit code. It names the oldest open transaction of the whole PostgreSQL server, also in another database, because an old transaction makes the claims slower. It has three other forms: no other transaction is open, the transaction is not visible for a database role that is no member of `pg_read_all_stats`, and the read failed, with its cause.
 
-A live check that cannot read the database prints the findings of the static check, if there are some, then one line on stderr, and no `installation id:` line: `transient error (<CODE>): <detail>` with the exit code 4, or `deploy error (<CODE>): <detail>` with the exit code 3.
+A live check that cannot read the database prints the findings of the static check, if there are some, then one line on stderr, and no `installation id:` line: `transient error (<CODE>): <detail>` with the exit code 4, or `deploy error (<CODE>): <detail>` with the exit code 3, or 9 when its cause can pass with no change of the deployment.
 
 | Exit code | Meaning |
 |-----------|---------|
@@ -194,6 +195,7 @@ A live check that cannot read the database prints the findings of the static che
 | 6 | The import of the app failed. |
 | 7 | Findings only. |
 | 8 | At least one problem. |
+| 9 | The database refused the live check for a cause that can pass: `DATABASE_SERVER_DISK_FULL`. |
 | 64 | The arguments are wrong, the object is not an app or a `Definitions`, or `--live` was given for a `Definitions` object. |
 | 70 | An exception stopped the check. The traceback and `CHECK_CRASHED: <type>: <text>` are on stderr. |
 

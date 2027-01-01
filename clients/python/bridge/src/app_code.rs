@@ -32,12 +32,12 @@ use perennial_core::host::{
     current_attempt, current_run, refused_return, returned_step_output, returned_workflow_output,
     run_cancel_signal, run_task_attempt, with_host_callback_mark, AppCodeParts, AppCodec,
     AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartFacts, ChildStartFuture,
-    ChildStartHook, CustomCode, DatabaseStepBody, DatabaseStepBodyError, DatabaseStepFuture,
-    DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult, DurableContextHandle,
-    EndAboveStoredMaximum, EndRunCancelled, EventHandlerRefused, EventHandlerSet,
-    GraphBuildContext, GraphBuildUserError, GraphInputUnreadable, GraphTextBuilder,
-    GraphTextFailure, GraphTextFuture, HandlerError, HostBodyEnd, HostWait, HostWork,
-    HostWorkRefused, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask,
+    ChildStartHook, ClientEnd, CustomCode, DatabaseStepBody, DatabaseStepBodyError,
+    DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult,
+    DurableContextHandle, EndAboveStoredMaximum, EndRunCancelled, EventHandlerRefused,
+    EventHandlerSet, GraphBuildContext, GraphBuildUserError, GraphInputUnreadable,
+    GraphTextBuilder, GraphTextFailure, GraphTextFuture, HandlerError, HostBodyEnd, HostWait,
+    HostWork, HostWorkRefused, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask,
     ResultBlocks, ReturnedFailedOutcome, RunHandleRefused, StoredValueOwner, StoredValueTypeCheck,
     TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
     TextGraphBuilder, TypeMismatch, UnhandledFailedOutcome, UnhandledMaybeOutcome,
@@ -232,11 +232,10 @@ pub fn make_async_stand_in(callable: Py<PyAny>, loop_slot: EventLoopSlot) -> Asy
         let loop_slot = loop_slot.clone();
         Box::pin(async move {
             let Some(callable) = callable else {
-                return StandInResult::Failed(StandInFailure {
-                    error_code: "UNHANDLED_EXCEPTION".to_owned(),
-                    error_message: Some("Python interpreter shutting down".to_owned()),
-                    error_data: None,
-                });
+                return stand_in_client_end(
+                    ClientEnd::BeforeBodyStart,
+                    "Python interpreter shutting down",
+                );
             };
             let input = view.input.clone();
             let attempt = CoreAttempt::from_view(handle, &view);
@@ -248,8 +247,13 @@ pub fn make_async_stand_in(callable: Py<PyAny>, loop_slot: EventLoopSlot) -> Asy
             .await
             {
                 Ok(result_obj) => Python::try_attach(|py| decode_stand_in_result(py, &result_obj))
-                    .unwrap_or_else(|| stand_in_unhandled("Python interpreter shutting down")),
-                Err(msg) => stand_in_unhandled(&msg),
+                    .unwrap_or_else(|| {
+                        stand_in_client_end(
+                            ClientEnd::AfterBodyReturned,
+                            "Python interpreter shut down after the body returned",
+                        )
+                    }),
+                Err(failure) => stand_in_end_of_coro_failure(&failure),
             }
         })
     })
@@ -262,7 +266,10 @@ pub fn make_blocking_stand_in(callable: Py<PyAny>) -> BlockingStandIn {
         let attempt = CoreAttempt::from_view(handle, &view);
         Python::try_attach(|py| {
             let Ok(py_attempt) = Py::new(py, attempt) else {
-                return stand_in_unhandled("failed to allocate CoreAttempt");
+                return stand_in_client_end(
+                    ClientEnd::BeforeBodyStart,
+                    "failed to allocate CoreAttempt",
+                );
             };
             let py_input = PyBytes::new(py, &input);
             match callable.bind(py).call1((py_attempt, py_input)) {
@@ -270,7 +277,12 @@ pub fn make_blocking_stand_in(callable: Py<PyAny>) -> BlockingStandIn {
                 Err(err) => stand_in_unhandled(&format_py_err(py, &err)),
             }
         })
-        .unwrap_or_else(|| stand_in_unhandled("Python interpreter shutting down"))
+        .unwrap_or_else(|| {
+            stand_in_client_end(
+                ClientEnd::BeforeBodyStart,
+                "Python interpreter shutting down",
+            )
+        })
     })
 }
 
@@ -523,7 +535,9 @@ fn run_child_start_hook(
         match run_py_coro_on_loop(&loop_slot, move |py| callable.bind(py).call1((kind_str,))).await
         {
             Ok(_) => Ok(()),
-            Err(cause) => Err(ChildHookFailure { cause }),
+            Err(failure) => Err(ChildHookFailure {
+                cause: failure.to_string(),
+            }),
         }
     })
 }
@@ -580,7 +594,10 @@ impl AsyncTaskFn for PyAsyncTask {
                 run_tasks.clone(),
             );
             let Some(callable) = Python::try_attach(|py| self.callable.clone_ref(py)) else {
-                return task_unhandled("Python interpreter shutting down");
+                return task_client_end(
+                    ClientEnd::BeforeBodyStart,
+                    "Python interpreter shutting down",
+                );
             };
             let outcome = run_body_on_loop(
                 &self.loop_slot,
@@ -597,8 +614,13 @@ impl AsyncTaskFn for PyAsyncTask {
             .await;
             match outcome {
                 Ok(obj) => Python::try_attach(|py| decode_raw_task_result(py, &obj))
-                    .unwrap_or_else(|| task_unhandled("Python interpreter shutting down")),
-                Err(msg) => task_unhandled(&msg),
+                    .unwrap_or_else(|| {
+                        task_client_end(
+                            ClientEnd::AfterBodyReturned,
+                            "Python interpreter shut down after the body returned",
+                        )
+                    }),
+                Err(failure) => task_end_of_coro_failure(&failure),
             }
         })
     }
@@ -624,7 +646,10 @@ impl BlockingTaskFn for PyBlockingTask {
         );
         Python::try_attach(|py| {
             let Ok(py_attempt) = Py::new(py, attempt) else {
-                return task_unhandled("failed to allocate CoreAttempt");
+                return task_client_end(
+                    ClientEnd::BeforeBodyStart,
+                    "failed to allocate CoreAttempt",
+                );
             };
             let py_input = PyBytes::new(py, &args);
             match self.callable.bind(py).call1((py_attempt, py_input)) {
@@ -632,7 +657,12 @@ impl BlockingTaskFn for PyBlockingTask {
                 Err(err) => task_unhandled(&format_py_err(py, &err)),
             }
         })
-        .unwrap_or_else(|| task_unhandled("Python interpreter shutting down"))
+        .unwrap_or_else(|| {
+            task_client_end(
+                ClientEnd::BeforeBodyStart,
+                "Python interpreter shutting down",
+            )
+        })
     }
 }
 
@@ -656,46 +686,28 @@ impl DatabaseStepBody for PyDatabaseStepBody {
         let workflow_run_id = tx.workflow_run_id();
         Box::pin(async move {
             let Some(callable) = callable else {
-                return Err(DatabaseStepBodyError::Unhandled(
-                    "Python interpreter shutting down".to_owned(),
+                return Err(step_client_end(
+                    ClientEnd::BeforeBodyStart,
+                    "Python interpreter shutting down",
                 ));
             };
             let (step_tx, mut stmt_rx) = CoreStepTx::pair();
-            let host_fut: Pin<Box<dyn Future<Output = Result<Py<PyAny>, String>> + Send>> =
-                if is_blocking {
-                    Box::pin(async move {
-                        // The thread is work of the wake-up until the body returned, as the thread of a
-                        // blocking durable body is.
-                        let held = hold_blocking_code(DATABASE_STEP_BODY).map_err(|refused| {
-                            format!("the body of the database step did not start: {refused}")
-                        })?;
-                        let joined = tokio::task::spawn_blocking(move || {
-                            // Ends with the body, also when its call panics.
-                            let _held = held;
-                            Python::try_attach(|py| {
-                                // The body has its thread and the interpreter: it begins.
-                                drop(host_wait);
-                                call_step_body(py, &callable, step_tx, &plain_input)
-                                    .map(Bound::unbind)
-                                    .map_err(|e| format_py_err(py, &e))
-                            })
-                            .unwrap_or_else(|| Err("Python interpreter shutting down".to_owned()))
-                        })
-                        .await;
-                        match joined {
-                            Ok(res) => res,
-                            Err(e) => Err(e.to_string()),
-                        }
-                    })
-                } else {
-                    Box::pin(run_wake_up_code_on_loop(
-                        &loop_slot,
-                        workflow_run_id,
-                        DATABASE_STEP_BODY,
-                        CoroBegin::AtOnce(Some(host_wait)),
-                        move |py| call_step_body(py, &callable, step_tx, &plain_input),
-                    ))
-                };
+            let host_fut: Pin<Box<dyn Future<Output = CoroAnswer> + Send>> = if is_blocking {
+                Box::pin(blocking_step_answer(
+                    callable,
+                    step_tx,
+                    plain_input,
+                    host_wait,
+                ))
+            } else {
+                Box::pin(run_wake_up_code_on_loop(
+                    &loop_slot,
+                    workflow_run_id,
+                    DATABASE_STEP_BODY,
+                    CoroBegin::AtOnce(Some(host_wait)),
+                    move |py| call_step_body(py, &callable, step_tx, &plain_input),
+                ))
+            };
             let mut host_fut = host_fut;
             let raw_outcome = loop {
                 tokio::select! {
@@ -720,6 +732,49 @@ impl DatabaseStepBody for PyDatabaseStepBody {
     }
 }
 
+/// Runs the blocking body `callable` of a database step on a thread of the
+/// runtime, with its transaction `step_tx` and its stored input, and gives what
+/// it returned or why it gave nothing. `host_wait` ends when the body has its
+/// thread and the interpreter.
+async fn blocking_step_answer(
+    callable: Py<PyAny>,
+    step_tx: CoreStepTx,
+    plain_input: Vec<u8>,
+    host_wait: HostWait,
+) -> CoroAnswer {
+    // The thread is work of the wake-up until the body returned, as the thread of a
+    // blocking durable body is.
+    let held = hold_blocking_code(DATABASE_STEP_BODY).map_err(|refused| {
+        CoroFailure::NotBegun(format!(
+            "the body of the database step did not start: {refused}"
+        ))
+    })?;
+    let joined = tokio::task::spawn_blocking(move || {
+        // Ends with the body, also when its call panics.
+        let _held = held;
+        Python::try_attach(|py| {
+            // The body has its thread and the interpreter: it begins.
+            drop(host_wait);
+            call_step_body(py, &callable, step_tx, &plain_input)
+                .map(Bound::unbind)
+                .map_err(|e| CoroFailure::Raised(format_py_err(py, &e)))
+        })
+        .unwrap_or_else(|| {
+            Err(CoroFailure::NotBegun(
+                "Python interpreter shutting down".to_owned(),
+            ))
+        })
+    })
+    .await;
+    // A blocking task is never cancelled once it runs: a cancel is a runtime that
+    // ended before the body began, and a panic is a defect of the call.
+    match joined {
+        Ok(res) => res,
+        Err(e) if e.is_panic() => Err(CoroFailure::Defect(e.to_string())),
+        Err(e) => Err(CoroFailure::NotBegun(e.to_string())),
+    }
+}
+
 /// Call the body of a database step with its transaction and its stored input.
 fn call_step_body<'py>(
     py: Python<'py>,
@@ -735,16 +790,59 @@ fn call_step_body<'py>(
 
 /// The end of a database step whose Python body ended with `raw_outcome`: the
 /// decoded result, or the failure that the call of the body gave.
-fn database_step_end(
-    raw_outcome: Result<Py<PyAny>, String>,
-) -> Result<Vec<u8>, DatabaseStepBodyError> {
+fn database_step_end(raw_outcome: CoroAnswer) -> Result<Vec<u8>, DatabaseStepBodyError> {
     match raw_outcome {
         Ok(obj) => Python::try_attach(|py| decode_db_step_result(py, &obj)).unwrap_or_else(|| {
-            Err(DatabaseStepBodyError::Unhandled(
-                "Python interpreter shutting down".to_owned(),
+            Err(step_client_end(
+                ClientEnd::AfterBodyReturned,
+                "Python interpreter shut down after the body returned",
             ))
         }),
-        Err(msg) => Err(DatabaseStepBodyError::Unhandled(msg)),
+        Err(failure) => Err(step_end_of_coro_failure(&failure)),
+    }
+}
+
+/// The end of a task attempt that the client gives as `end`, with `message`.
+fn task_client_end(end: ClientEnd, message: &str) -> RawTaskResult {
+    RawTaskResult::Err(TaskError::of_client_end(end, message))
+}
+
+/// The end of a database step that the client gives as `end`, with `message`.
+fn step_client_end(end: ClientEnd, message: &str) -> DatabaseStepBodyError {
+    DatabaseStepBodyError::ClientEnd {
+        end,
+        message: message.to_owned(),
+    }
+}
+
+/// The client end of a coroutine that gave no value for `failure`, or `None`
+/// for a raise or a cancel, which the body caused: a body ends unhandled then.
+/// Pure.
+fn client_end_of(failure: &CoroFailure) -> Option<ClientEnd> {
+    match failure {
+        CoroFailure::Raised(_) | CoroFailure::Cancelled => None,
+        CoroFailure::NotBegun(_) => Some(ClientEnd::BeforeBodyStart),
+        CoroFailure::AnswerLost => Some(ClientEnd::ChildProcessEnded),
+        CoroFailure::Defect(_) => Some(ClientEnd::ClientDefect),
+    }
+}
+
+/// The end of a task attempt whose coroutine gave no value for `failure`. Pure.
+fn task_end_of_coro_failure(failure: &CoroFailure) -> RawTaskResult {
+    let text = failure.to_string();
+    match client_end_of(failure) {
+        Some(end) => task_client_end(end, &text),
+        None => task_unhandled(&text),
+    }
+}
+
+/// The end of a database step whose coroutine gave no value for `failure`.
+/// Pure.
+fn step_end_of_coro_failure(failure: &CoroFailure) -> DatabaseStepBodyError {
+    let text = failure.to_string();
+    match client_end_of(failure) {
+        Some(end) => step_client_end(end, &text),
+        None => DatabaseStepBodyError::Unhandled(text),
     }
 }
 
@@ -848,7 +946,7 @@ async fn end_of_async_durable_body(
                 durable_body_not_run("RuntimeError", "Python interpreter shutting down")
             })
         }
-        Err(msg) => durable_body_not_run("Exception", &msg),
+        Err(failure) => durable_body_not_run("Exception", &failure.to_string()),
     }
 }
 
@@ -1006,8 +1104,37 @@ impl StoredValueTypeCheck for PyStoredValueTypeCheck {
     }
 }
 
-/// What a coroutine gave: its value, or the text of its failure.
-type CoroAnswer = Result<Py<PyAny>, String>;
+/// What a coroutine gave: its value, or why it gave none.
+type CoroAnswer = Result<Py<PyAny>, CoroFailure>;
+
+/// Why a coroutine of a host call gave no value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CoroFailure {
+    /// The coroutine raised, or its asyncio task ended with an exception: the
+    /// text of the exception. The wrapper of a body catches the exceptions of
+    /// the body, so a raise here passed the wrapper.
+    Raised(String),
+    /// The asyncio task of the coroutine was cancelled.
+    Cancelled,
+    /// The coroutine never began: its run ended first, the loop did not take
+    /// it, or the interpreter is ending. The text names which.
+    NotBegun(String),
+    /// The coroutine began, and its answer never came: the loop ended with it.
+    AnswerLost,
+    /// A defect of the bridge: the coroutine could not be made or watched, or
+    /// its factory panicked. The text names the defect.
+    Defect(String),
+}
+
+impl std::fmt::Display for CoroFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Raised(text) | Self::NotBegun(text) | Self::Defect(text) => f.write_str(text),
+            Self::Cancelled => f.write_str("CancelledError: task cancelled"),
+            Self::AnswerLost => f.write_str("asyncio task channel dropped without result"),
+        }
+    }
+}
 type PyReplySlot = Arc<Mutex<Option<oneshot::Sender<CoroAnswer>>>>;
 type CoroFactory = Box<dyn for<'py> FnOnce(Python<'py>) -> PyResult<Bound<'py, PyAny>> + Send>;
 
@@ -1071,17 +1198,17 @@ impl PyCoroDone {
             .and_then(|v| v.is_truthy())
             .unwrap_or(false)
         {
-            let _ignored = tx.send(Err("CancelledError: task cancelled".to_owned()));
+            let _ignored = tx.send(Err(CoroFailure::Cancelled));
             return Ok(());
         }
         match task.call_method0(pyo3::intern!(py, "exception")) {
             Ok(exc) if !exc.is_none() => {
-                let _ignored = tx.send(Err(format_py_exception(&exc)));
+                let _ignored = tx.send(Err(CoroFailure::Raised(format_py_exception(&exc))));
                 return Ok(());
             }
             Ok(_) => {}
             Err(err) => {
-                let _ignored = tx.send(Err(format_py_err(py, &err)));
+                let _ignored = tx.send(Err(CoroFailure::Defect(format_py_err(py, &err))));
                 return Ok(());
             }
         }
@@ -1090,7 +1217,7 @@ impl PyCoroDone {
                 let _ignored = tx.send(Ok(val.unbind()));
             }
             Err(err) => {
-                let _ignored = tx.send(Err(format_py_err(py, &err)));
+                let _ignored = tx.send(Err(CoroFailure::Raised(format_py_err(py, &err))));
             }
         }
         Ok(())
@@ -1182,11 +1309,11 @@ impl LoopStep for PyCoroStart {
                 );
                 finish_coro_err(
                     &self.reply,
-                    format!(
+                    CoroFailure::Defect(format!(
                         "PerennialDefect: {}: {}",
                         defect.subject.text(),
                         defect.cause.text()
-                    ),
+                    )),
                 );
                 TurnUse::NotTaken
             }
@@ -1206,7 +1333,7 @@ impl PyCoroStart {
             Ok(Some(task)) => task,
             Ok(None) => return TurnUse::NotTaken,
             Err(err) => {
-                finish_coro_err(&self.reply, format_py_err(py, &err));
+                finish_coro_err(&self.reply, CoroFailure::Defect(format_py_err(py, &err)));
                 return TurnUse::NotTaken;
             }
         };
@@ -1215,7 +1342,7 @@ impl PyCoroStart {
             body_run: self.body_run.clone(),
         };
         if let Err(err) = task.call_method1(pyo3::intern!(py, "add_done_callback"), (done,)) {
-            finish_coro_err(&self.reply, format_py_err(py, &err));
+            finish_coro_err(&self.reply, CoroFailure::Defect(format_py_err(py, &err)));
         }
         if self.is_abandoned_with(&task) {
             // The waiter left while the task was made: the task ends before
@@ -1312,9 +1439,7 @@ impl CoroWait {
         };
         let answer = (&mut open.answer).await;
         self.open = None;
-        answer.unwrap_or_else(|_callbacks_gone| {
-            Err("asyncio task channel dropped without result".to_owned())
-        })
+        answer.unwrap_or_else(|_callbacks_gone| Err(CoroFailure::AnswerLost))
     }
 }
 
@@ -1408,7 +1533,11 @@ where
         Some(tasks) => match tasks.hold_body(body_name) {
             Ok(piece) => Some((tasks, piece)),
             // The run ended before its body started: the core drops this future.
-            Err(refused) => return Err(format!("the body did not start: {refused}")),
+            Err(refused) => {
+                return Err(CoroFailure::NotBegun(format!(
+                    "the body did not start: {refused}"
+                )))
+            }
         },
     };
     run_on_loop(loop_slot, Box::new(make_coro), occupant, body, begin).await
@@ -1441,14 +1570,14 @@ async fn run_on_loop(
     let starter_place = Arc::clone(&place);
     // The starter holds the only sender: when it, or the done callback, ends
     // without an answer, the sender is dropped and the wait ends.
-    let scheduled = Python::try_attach(|py| -> Result<Option<Py<PyAny>>, String> {
+    let scheduled = Python::try_attach(|py| -> Result<Option<Py<PyAny>>, CoroFailure> {
         let Some(ev_loop) = loop_slot.get(py) else {
             return Ok(None);
         };
         let occupant = occupant
             .map(|occupant| Py::new(py, occupant))
             .transpose()
-            .map_err(|e| format_py_err(py, &e))?;
+            .map_err(|e| CoroFailure::NotBegun(format_py_err(py, &e)))?;
         let starter = PyCoroStart {
             event_loop: ev_loop.clone_ref(py),
             make_coro: Mutex::new(Some(make_coro)),
@@ -1462,10 +1591,11 @@ async fn run_on_loop(
             arrives,
             start: Mutex::new(Some(starter)),
         };
+        // A loop that refuses work is closed: the child ends.
         ev_loop
             .bind(py)
             .call_method1(pyo3::intern!(py, "call_soon_threadsafe"), (arrival,))
-            .map_err(|e| format_py_err(py, &e))?;
+            .map_err(|e| CoroFailure::NotBegun(format_py_err(py, &e)))?;
         Ok(Some(ev_loop))
     });
     match scheduled {
@@ -1480,15 +1610,19 @@ async fn run_on_loop(
             };
             wait.answered().await
         }
-        Some(Ok(None)) => Err("no asyncio event loop registered for async host body".to_owned()),
-        Some(Err(msg)) => Err(msg),
-        None => Err("Python interpreter shutting down".to_owned()),
+        Some(Ok(None)) => Err(CoroFailure::Defect(
+            "no asyncio event loop registered for async host body".to_owned(),
+        )),
+        Some(Err(failure)) => Err(failure),
+        None => Err(CoroFailure::NotBegun(
+            "Python interpreter shutting down".to_owned(),
+        )),
     }
 }
 
-fn finish_coro_err(reply: &PyReplySlot, msg: String) {
+fn finish_coro_err(reply: &PyReplySlot, failure: CoroFailure) {
     if let Some(tx) = reply.lock().unwrap_or_else(PoisonError::into_inner).take() {
-        let _ignored = tx.send(Err(msg));
+        let _ignored = tx.send(Err(failure));
     }
 }
 
@@ -1699,21 +1833,24 @@ fn parse_body_outcome_end(kind: &str, d: &Bound<'_, PyDict>) -> Result<BodyOutco
     }
 }
 
+/// The end of a task attempt from the answer `obj` of the wrapper of its body.
+/// An answer of a shape that the bridge cannot read is a defect of the client.
 fn decode_raw_task_result(py: Python<'_>, obj: &Py<PyAny>) -> RawTaskResult {
+    let defect = |message: &str| task_client_end(ClientEnd::ClientDefect, message);
     let bound = obj.bind(py);
     let Ok(d) = bound.cast::<PyDict>() else {
-        return task_unhandled("task runner wrapper must return dict");
+        return defect("task runner wrapper must return dict");
     };
     let Ok(kind) = req_str(d, "kind") else {
-        return task_unhandled("task runner result missing 'kind'");
+        return defect("task runner result missing 'kind'");
     };
     match kind.as_str() {
         "OK" => match d.get_item(pyo3::intern!(py, "output")).ok().flatten() {
             Some(val) => match extract_result_blocks(&val) {
                 Some(blocks) => RawTaskResult::Ok(blocks),
-                None => task_unhandled("task runner OK output must be bytes"),
+                None => defect("task runner OK output must be bytes"),
             },
-            None => task_unhandled("task runner OK missing 'output'"),
+            None => defect("task runner OK missing 'output'"),
         },
         "DECLARED_ERROR" => {
             let subject = "task runner result DECLARED_ERROR";
@@ -1741,33 +1878,43 @@ fn decode_raw_task_result(py: Python<'_>, obj: &Py<PyAny>) -> RawTaskResult {
             let msg = required_text(d, "message", "task runner result UNHANDLED");
             task_unhandled(&msg)
         }
+        "ENCODE_RAISED" => task_client_end(
+            ClientEnd::ResultEncodeRaised,
+            &required_text(d, "message", "task runner result ENCODE_RAISED"),
+        ),
+        "CLIENT_DEFECT" => task_client_end(
+            ClientEnd::ClientDefect,
+            &required_text(d, "message", "task runner result CLIENT_DEFECT"),
+        ),
         failed_outcome @ ("UNHANDLED_FAILED_OUTCOME"
         | "UNHANDLED_MAYBE_OUTCOME"
         | "FAILED_OUTCOME_RETURNED"
         | "RETURNED_CAUSE_ABOVE_STORED_MAXIMUM") => match parse_body_outcome_end(failed_outcome, d)
         {
             Ok(end) => RawTaskResult::Err(end.into_task_error()),
-            Err(refused) => task_unhandled(&refused),
+            Err(refused) => defect(&refused),
         },
-        other => task_unhandled(&format!("unknown task runner result kind {other:?}")),
+        other => defect(&format!("unknown task runner result kind {other:?}")),
     }
 }
 
 fn decode_stand_in_result(py: Python<'_>, obj: &Py<PyAny>) -> StandInResult {
     let bound = obj.bind(py);
     let Ok(d) = bound.cast::<PyDict>() else {
-        return stand_in_unhandled("stand-in wrapper must return dict");
+        return stand_in_client_end(ClientEnd::ClientDefect, "stand-in wrapper must return dict");
     };
     let Ok(kind) = req_str(d, "kind") else {
-        return stand_in_unhandled("stand-in result missing 'kind'");
+        return stand_in_client_end(ClientEnd::ClientDefect, "stand-in result missing 'kind'");
     };
     match kind.as_str() {
         "OK" => match d.get_item(pyo3::intern!(py, "output")).ok().flatten() {
             Some(val) => match extract_output_vec(&val) {
                 Some(bytes) => StandInResult::Completed(bytes),
-                None => stand_in_unhandled("stand-in OK output must be bytes"),
+                None => {
+                    stand_in_client_end(ClientEnd::ClientDefect, "stand-in OK output must be bytes")
+                }
             },
-            None => stand_in_unhandled("stand-in OK missing 'output'"),
+            None => stand_in_client_end(ClientEnd::ClientDefect, "stand-in OK missing 'output'"),
         },
         "DECLARED_ERROR" => StandInResult::Failed(StandInFailure {
             error_code: required_text(d, "error_code", "stand-in result DECLARED_ERROR"),
@@ -1778,6 +1925,14 @@ fn decode_stand_in_result(py: Python<'_>, obj: &Py<PyAny>) -> StandInResult {
             let msg = required_text(d, "message", "stand-in result UNHANDLED");
             stand_in_unhandled(&msg)
         }
+        "ENCODE_RAISED" => stand_in_client_end(
+            ClientEnd::ResultEncodeRaised,
+            &required_text(d, "message", "stand-in result ENCODE_RAISED"),
+        ),
+        "CLIENT_DEFECT" => stand_in_client_end(
+            ClientEnd::ClientDefect,
+            &required_text(d, "message", "stand-in result CLIENT_DEFECT"),
+        ),
         failed_outcome @ ("UNHANDLED_FAILED_OUTCOME"
         | "UNHANDLED_MAYBE_OUTCOME"
         | "FAILED_OUTCOME_RETURNED"
@@ -1788,10 +1943,13 @@ fn decode_stand_in_result(py: Python<'_>, obj: &Py<PyAny>) -> StandInResult {
                 error_message: Some(end.message()),
                 error_data: end.error_data().map(|b| b.to_vec()),
             }),
-            Err(refused) => stand_in_unhandled(&refused),
+            Err(refused) => stand_in_client_end(ClientEnd::ClientDefect, &refused),
         },
         "STOP_REQUESTED" => StandInResult::StopRequested,
-        other => stand_in_unhandled(&format!("unknown stand-in result kind {other:?}")),
+        other => stand_in_client_end(
+            ClientEnd::ClientDefect,
+            &format!("unknown stand-in result kind {other:?}"),
+        ),
     }
 }
 
@@ -1799,28 +1957,21 @@ fn decode_db_step_result(
     py: Python<'_>,
     obj: &Py<PyAny>,
 ) -> Result<Vec<u8>, DatabaseStepBodyError> {
+    let defect = |message: &str| Err(step_client_end(ClientEnd::ClientDefect, message));
     let bound = obj.bind(py);
     let Ok(d) = bound.cast::<PyDict>() else {
-        return Err(DatabaseStepBodyError::Unhandled(
-            "database step wrapper must return dict".to_owned(),
-        ));
+        return defect("database step wrapper must return dict");
     };
     let Ok(kind) = req_str(d, "kind") else {
-        return Err(DatabaseStepBodyError::Unhandled(
-            "database step result missing 'kind'".to_owned(),
-        ));
+        return defect("database step result missing 'kind'");
     };
     match kind.as_str() {
         "OK" => match d.get_item(pyo3::intern!(py, "output")).ok().flatten() {
             Some(val) => match extract_output_vec(&val) {
                 Some(bytes) => returned_step_output(bytes),
-                None => Err(DatabaseStepBodyError::Unhandled(
-                    "database step OK output must be bytes".to_owned(),
-                )),
+                None => defect("database step OK output must be bytes"),
             },
-            None => Err(DatabaseStepBodyError::Unhandled(
-                "database step OK missing 'output'".to_owned(),
-            )),
+            None => defect("database step OK missing 'output'"),
         },
         "DECLARED_ERROR" => Err(DatabaseStepBodyError::Declared {
             error_code: required_text(d, "error_code", "database step result DECLARED_ERROR"),
@@ -1832,6 +1983,14 @@ fn decode_db_step_result(
             "message",
             "database step result UNHANDLED",
         ))),
+        "ENCODE_RAISED" => Err(step_client_end(
+            ClientEnd::ResultEncodeRaised,
+            &required_text(d, "message", "database step result ENCODE_RAISED"),
+        )),
+        "CLIENT_DEFECT" => Err(step_client_end(
+            ClientEnd::ClientDefect,
+            &required_text(d, "message", "database step result CLIENT_DEFECT"),
+        )),
         failed_outcome @ ("UNHANDLED_FAILED_OUTCOME"
         | "UNHANDLED_MAYBE_OUTCOME"
         | "FAILED_OUTCOME_RETURNED"
@@ -1842,16 +2001,13 @@ fn decode_db_step_result(
                 error_message: Some(end.message()),
                 error_data: end.error_data().map(|b| b.to_vec()),
             }),
-            Err(refused) => Err(DatabaseStepBodyError::Unhandled(refused)),
+            Err(refused) => defect(&refused),
         },
-        "STOP_REQUESTED" => Err(DatabaseStepBodyError::Unhandled(
+        "STOP_REQUESTED" => defect(
             "a database step body returned StopRequested: only the body of a task attempt can \
-             stop at a stop request"
-                .to_owned(),
-        )),
-        other => Err(DatabaseStepBodyError::Unhandled(format!(
-            "unknown database step result kind {other:?}"
-        ))),
+             stop at a stop request",
+        ),
+        other => defect(&format!("unknown database step result kind {other:?}")),
     }
 }
 
@@ -2037,6 +2193,26 @@ fn stand_in_unhandled(message: &str) -> StandInResult {
     })
 }
 
+/// The answer of a stand-in whose coroutine gave no value for `failure`, as
+/// [`task_end_of_coro_failure`] gives it for a task body. Pure.
+fn stand_in_end_of_coro_failure(failure: &CoroFailure) -> StandInResult {
+    let text = failure.to_string();
+    match client_end_of(failure) {
+        Some(end) => stand_in_client_end(end, &text),
+        None => stand_in_unhandled(&text),
+    }
+}
+
+/// The answer of a stand-in that the client ended as `end`, with `message`:
+/// the encode of its value raised, or the client met a defect. Pure.
+fn stand_in_client_end(end: ClientEnd, message: &str) -> StandInResult {
+    StandInResult::Failed(StandInFailure {
+        error_code: end.code().as_str().to_owned(),
+        error_message: Some(message.to_owned()),
+        error_data: None,
+    })
+}
+
 fn format_py_exception(exc: &Bound<'_, PyAny>) -> String {
     let msg = match exc.str() {
         Ok(message) => message.to_string_lossy().into_owned(),
@@ -2078,6 +2254,130 @@ mod tests {
             );
             assert!(formatted.contains("boom"), "{formatted}");
         });
+    }
+
+    /// The code of the end of a task answer. Pure.
+    fn code_of(end: &RawTaskResult) -> Option<perennial_core::catalog::BuiltInCode> {
+        match end {
+            RawTaskResult::Err(error) => error.error_code.as_built_in_code(),
+            RawTaskResult::Ok(_) | RawTaskResult::OverBound(_) | RawTaskResult::StopRequested => {
+                None
+            }
+        }
+    }
+
+    /// The end of a wrapper answer `dict`, built from `entries`.
+    fn task_end_of(entries: &[(&str, &str)]) -> RawTaskResult {
+        Python::initialize();
+        Python::attach(|py| {
+            let dict = PyDict::new(py);
+            for (key, value) in entries {
+                dict.set_item(key, value).expect("set an entry");
+            }
+            decode_raw_task_result(py, &dict.into_any().unbind())
+        })
+    }
+
+    /// The raise of the encode and a raise in the wrapper itself give their own
+    /// codes, and so does an answer that the bridge cannot read: each ended
+    /// `UNHANDLED_EXCEPTION` before.
+    #[test]
+    fn each_client_end_of_a_wrapper_answer_gives_its_own_code() {
+        use perennial_core::catalog::BuiltInCode;
+        for (kind, code) in [
+            ("UNHANDLED", BuiltInCode::UnhandledException),
+            ("ENCODE_RAISED", BuiltInCode::ResultEncodeRaised),
+            ("CLIENT_DEFECT", BuiltInCode::AttemptLostClientDefect),
+            ("NOT_A_KIND", BuiltInCode::AttemptLostClientDefect),
+        ] {
+            let end = task_end_of(&[("kind", kind), ("message", "why")]);
+            assert_eq!(code_of(&end), Some(code), "{kind}");
+        }
+        assert_eq!(
+            code_of(&task_end_of(&[("message", "no kind")])),
+            Some(BuiltInCode::AttemptLostClientDefect)
+        );
+    }
+
+    /// A stand-in of a TestRuntime answers as a body does: the raise of the
+    /// encode and a raise in the wrapper keep their own codes, and an answer
+    /// that the bridge cannot read is a defect of the client. Before, each of
+    /// them ended `UNHANDLED_EXCEPTION`.
+    #[test]
+    fn each_client_end_of_a_stand_in_answer_gives_its_own_code() {
+        let code_of = |entries: &[(&str, &str)]| {
+            Python::initialize();
+            Python::attach(|py| {
+                let dict = PyDict::new(py);
+                for (key, value) in entries {
+                    dict.set_item(key, value).expect("set an entry");
+                }
+                match decode_stand_in_result(py, &dict.into_any().unbind()) {
+                    StandInResult::Failed(failure) => Some(failure.error_code),
+                    StandInResult::Completed(_) | StandInResult::StopRequested => None,
+                }
+            })
+        };
+        for (kind, code) in [
+            ("UNHANDLED", "UNHANDLED_EXCEPTION"),
+            ("ENCODE_RAISED", "RESULT_ENCODE_RAISED"),
+            ("CLIENT_DEFECT", "ATTEMPT_LOST_CLIENT_DEFECT"),
+            ("NOT_A_KIND", "ATTEMPT_LOST_CLIENT_DEFECT"),
+        ] {
+            assert_eq!(
+                code_of(&[("kind", kind), ("message", "why")]).as_deref(),
+                Some(code),
+                "{kind}"
+            );
+        }
+        assert_eq!(
+            code_of(&[("message", "no kind")]).as_deref(),
+            Some("ATTEMPT_LOST_CLIENT_DEFECT")
+        );
+    }
+
+    /// A coroutine that never began ran no body, one whose answer was lost
+    /// ended with its loop, and a failure of the bridge is a defect of the
+    /// client. A raise and a cancel come from the body.
+    #[test]
+    fn a_coroutine_that_gave_no_value_ends_by_its_cause() {
+        use perennial_core::catalog::BuiltInCode;
+        for (failure, code) in [
+            (
+                CoroFailure::Raised("ValueError: no".to_owned()),
+                BuiltInCode::UnhandledException,
+            ),
+            (CoroFailure::Cancelled, BuiltInCode::UnhandledException),
+            (
+                CoroFailure::NotBegun("the loop is closed".to_owned()),
+                BuiltInCode::AttemptLostBeforeBodyStart,
+            ),
+            (
+                CoroFailure::AnswerLost,
+                BuiltInCode::AttemptLostAsChildProcessEnded,
+            ),
+            (
+                CoroFailure::Defect("the factory panicked".to_owned()),
+                BuiltInCode::AttemptLostClientDefect,
+            ),
+        ] {
+            let text = failure.to_string();
+            let end = task_end_of_coro_failure(&failure);
+            assert_eq!(code_of(&end), Some(code), "{failure:?}");
+            let (step_code, message) = match step_end_of_coro_failure(&failure) {
+                DatabaseStepBodyError::ClientEnd { end, message } => (end.code(), message),
+                DatabaseStepBodyError::Unhandled(message) => {
+                    (BuiltInCode::UnhandledException, message)
+                }
+                other @ (DatabaseStepBodyError::Declared { .. }
+                | DatabaseStepBodyError::Sql(_)
+                | DatabaseStepBodyError::Outbox(_)
+                | DatabaseStepBodyError::CallerStatement(_)) => {
+                    panic!("an end that no coroutine failure gives: {other:?}")
+                }
+            };
+            assert_eq!((step_code, message), (code, text));
+        }
     }
 
     #[test]
