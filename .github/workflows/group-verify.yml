@@ -48,9 +48,13 @@ on:
         description: The commit or branch that scope changed compares with; empty means the merge base of the tested commit and origin/0.9.1
         type: string
         default: ''
+      evidence:
+        description: The proofs of the guarantees page to run (evidence.yml), "all" or names joined by "," for a trial; empty runs none
+        type: string
+        default: ''
 
 concurrency:
-  group: group-verify-${{ inputs.ref }}-${{ inputs.scope }}-${{ inputs.only_faults && 'faults-only' || 'full' }}-${{ inputs.fault_rows != '' && inputs.fault_profile || 'std' }}
+  group: group-verify-${{ inputs.ref }}-${{ inputs.scope }}-${{ inputs.only_faults && 'faults-only' || 'full' }}-${{ inputs.fault_rows != '' && inputs.fault_profile || 'std' }}${{ inputs.evidence != '' && '-evidence' || '' }}
   cancel-in-progress: true
 
 permissions: {}
@@ -1792,6 +1796,21 @@ jobs:
         env:
           FAULT_TIER: ${{ matrix.tier }}
         run: docker compose -f "faults/${FAULT_TIER}/compose.yaml" down -v --remove-orphans
+
+  # The evidence of the guarantees page for the tested commit. It judges itself: `summary` does not read it, and a run
+  # without the input `evidence` skips it.
+  evidence:
+    needs: resolve
+    if: ${{ inputs.evidence != '' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/evidence.yml
+    with:
+      commit: ${{ needs.resolve.outputs.sha }}
+      proofs: ${{ inputs.evidence }}
+      uv_version: ${{ needs.resolve.outputs.uv_version }}
+      typescript_node_version: ${{ needs.resolve.outputs.typescript_node_version }}
+      typescript_bun_version: ${{ needs.resolve.outputs.typescript_bun_version }}
 
   # One table of every job, every revert check and every fault row, in the run
   # summary and in the artifact group-verify-summary. The job fails when the
