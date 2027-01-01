@@ -16,7 +16,9 @@ import pytest
 import perennial
 import perennial.core.graph as graph_mod
 from perennial import AllOf, GraphBuilder, GraphEnd
+from perennial._outcomes import Err, Ok
 from perennial.core.bridge_dict import BridgeDict
+from perennial.core.codec_failures import BytesNotJson, EncodeFailure
 from perennial.core.graph import GraphBuildState
 
 _Q = perennial.Queue('gie_main', priority=1)
@@ -80,6 +82,14 @@ def _former_static_json(fields: BridgeDict) -> str:
     return graph_mod._encoded_or_defect(native, 'the input').decode('utf-8')  # pyright: ignore[reportPrivateUsage]
 
 
+def _nested_lists(depth: int) -> list[object]:
+    """A list inside a list, `depth` times."""
+    value: list[object] = []
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
 # SAFETY: the values are of many types on purpose; each one is only encoded and compared.
 _VALUES: list[tuple[str, Any]] = [
     ('int', 7),
@@ -102,6 +112,9 @@ _VALUES: list[tuple[str, Any]] = [
     ('str enum', _Colour.RED),
     ('int enum', _Size.LARGE),
     ('bytes', b'\x00\x01'),
+    ('an integer past the digit limit of Python', 10**5000),
+    ('a nesting past the depth bound', _nested_lists(305)),
+    ('a value of no wire form', object()),
 ]
 
 
@@ -113,8 +126,8 @@ def _json_or_defect(make: Callable[[BridgeDict], str], fields: BridgeDict) -> st
         return f'defect: {defect}'
 
 
-# SAFETY: `value` is one of `_VALUES`, of many types on purpose; it is only encoded and compared.
 @pytest.mark.parametrize(('kind', 'value'), _VALUES, ids=[kind for kind, _ in _VALUES])
+# SAFETY: `value` is one of `_VALUES`, of many types on purpose; it is only encoded and compared.
 def test_static_fields_have_the_json_of_the_former_three_walks(kind: str, value: Any) -> None:
     fields: BridgeDict = {'first': 1, 'value': value, 'last': 'z'}
     former = _json_or_defect(_former_static_json, fields)
@@ -129,12 +142,12 @@ def test_a_node_input_of_three_fields_is_encoded_once_and_never_read_back(monkey
     parse_json_bytes = graph_mod.parse_json_bytes
 
     # SAFETY: the spy takes what the builder gives `encode_value`, a user value of any type, and passes it on unchanged.
-    def counted_encode(value: object) -> Any:
+    def counted_encode(value: object) -> Ok[bytes] | Err[EncodeFailure]:
         calls['encode'] += 1
         return encode_value(value)
 
     # SAFETY: the spy returns what `parse_json_bytes` returns, unchanged.
-    def counted_parse(raw: bytes) -> Any:
+    def counted_parse(raw: bytes) -> Ok[object] | Err[BytesNotJson]:
         calls['read back'] += 1
         return parse_json_bytes(raw)
 
