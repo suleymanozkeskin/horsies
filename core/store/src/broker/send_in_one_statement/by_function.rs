@@ -43,6 +43,7 @@ use perennial_core_db::db::send_defaults_cache::{ComparedFacts, TaskSendDefaults
 use perennial_core_db::db::{BoundStatement, ParameterType, TypedStatement, WorkDeadline};
 use perennial_core_model::core::defaults::{LOCK_NS_CALL, STORED_VALUE_MAXIMUM};
 use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::wire::scalars::latest_readable_time;
 
 /// The origin of a task run that an app sends.
 const ORIGIN_SEND: i16 = 1;
@@ -63,7 +64,7 @@ static SEND_ONE_ITEM_BY_FUNCTION: TypedStatement = TypedStatement::new(
          $13::boolean, $14::bytea, $15::text, $16::bigint, $17::text, $18::text, $19::integer, \
          $20::smallint, $21::smallint, $22::uuid, $23::integer, $24::timestamptz, $25::bigint, \
          $26::smallint, $27::uuid, $28::integer, $29::integer, $30::bigint, $31::smallint, \
-         $32::text)",
+         $32::text, $33::timestamptz)",
     &[
         ParameterType::Uuid,        // $1 id
         ParameterType::Uuid,        // $2 request_digest
@@ -97,6 +98,7 @@ static SEND_ONE_ITEM_BY_FUNCTION: TypedStatement = TypedStatement::new(
         ParameterType::Int8,        // $30 the generation of the claim
         ParameterType::Int2,        // $31 the attempt of the claim
         ParameterType::Text,        // $32 the payload of the doorbell
+        ParameterType::Timestamptz, // $33 the latest time that every client reads
     ],
 );
 
@@ -189,6 +191,7 @@ struct CallValues<'a> {
     claim_worker_id: Option<i32>,
     claim_generation: Option<i64>,
     claim_attempt: Option<i16>,
+    latest_time: DateTime<Utc>,
 }
 
 /// What a sender knows of the registry: whether the retention class of the item has id ranges,
@@ -231,6 +234,7 @@ impl<'a> CallValues<'a> {
             claim_worker_id: None,
             claim_generation: None,
             claim_attempt: None,
+            latest_time: latest_readable_time(),
         }
     }
 
@@ -270,6 +274,7 @@ impl<'a> CallValues<'a> {
             .value(&self.claim_generation)
             .value(&self.claim_attempt)
             .value(&SEND_DOORBELL_PAYLOAD)
+            .value(&self.latest_time)
             .finish()
     }
 
@@ -309,6 +314,7 @@ impl<'a> CallValues<'a> {
             param_opt(self.claim_generation),
             param_opt(self.claim_attempt),
             param(SEND_DOORBELL_PAYLOAD.to_owned()),
+            param(self.latest_time),
         ]
     }
 }

@@ -315,6 +315,11 @@ marked **Breaking** below.
   write the send it writes nothing, and the statements of 0.9.0 answer it, so each
   refusal keeps its code. A batch, a keyed send and a send of a task with a run
   limit take the statements of 0.9.0.
+- **The server compares the times of a send with the latest time that every client
+  reads**, in the year 2255. Before, the client sent a delay of more than 100 years with
+  the statements of a transaction. Such a send takes one statement now, as every other
+  send. A later due time or a later deadline is refused with `DUE_TIME_OVER_MAXIMUM`, as
+  before.
 - **Sends that wait for a connection go together.** When every connection of the
   pool of an app is busy, the sends of one item that wait go in one statement and
   one commit, up to 32 at a time. Before, each of them took a connection and a
