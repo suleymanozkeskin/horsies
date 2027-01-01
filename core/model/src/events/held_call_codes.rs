@@ -64,7 +64,7 @@ pub const REASON_CODES: [(HeldCallReasonNotice, &str); 21] = [
 ];
 
 /// The deploy codes of `ApplyRefused`.
-pub const DEPLOY_CODES: [DeployCode; 30] = [
+pub const DEPLOY_CODES: [DeployCode; 31] = [
     DeployCode::DatabaseAuthenticationRefused,
     DeployCode::DatabaseSchemaNewerThanClient,
     DeployCode::DatabaseSchemaOlderThanClient,
@@ -95,6 +95,7 @@ pub const DEPLOY_CODES: [DeployCode; 30] = [
     DeployCode::SessionUrlKeepsNoSessionState,
     DeployCode::DatabasePasswordMissing,
     DeployCode::DatabaseAuthenticationFailedInClient,
+    DeployCode::DatabaseServerCertificateRefused,
 ];
 
 /// The invalid call codes of `ApplyRefused`. `TEXT_NOT_UTF8` of the model is

@@ -1790,6 +1790,7 @@ dependencies = [
  "perennial-core-model",
  "perennial-core-store",
  "rand 0.10.4",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",

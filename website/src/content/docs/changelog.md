@@ -123,6 +123,11 @@ marked **Breaking** below.
   crate awaits, so that its body is compiled in one crate only.
 
 ### Changed
+- **Breaking: a refused server certificate has its own code**, the deployment code
+  `DATABASE_SERVER_CERTIFICATE_REFUSED`, in the three clients. Before, an unknown authority
+  or a wrong host name gave the passing fault `DATABASE_UNREACHABLE`: a worker tried again
+  for minutes and ended with exit status 4. It now ends at once with exit status 3. A match
+  over every deployment code needs the new case.
 - **Breaking: Python: a durable body cannot hide a call that the client refuses.** A
   `ctx.sleep` or a wait with an `until` that has no time zone, a `ctx.cancel` with no scope,
   or a call with an argument of another type quarantines the run with `WORKFLOW_CODE_RAISED`,
