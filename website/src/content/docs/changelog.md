@@ -249,6 +249,15 @@ marked **Breaking** below.
   8.0 (release build, AMD EPYC Milan). A value of 64 KiB or more is read in pieces, so the
   event loop turns between them. The first read of a schema makes a plan of it, about 0.1 ms
   for 60 fields: define a schema one time, outside of a body.
+- **TypeScript on Node: an `await` in a shared async body costs much less.** At each
+  continuation of a body the client marks whose code the event loop runs, so that a blocked
+  loop names its run. A mark is now a write into memory that the client and the core share.
+  Before, it was a call into the native module, two times for each continuation. A body with
+  200 awaits that are ready at once takes 141 to 143 microseconds of processor time of its
+  child process in place of 766 to 875, and one child process runs 6,700 of these tasks in a
+  second in place of 1,300 to 1,600 (release build, Node 26, AMD EPYC Milan, 100 seats, both
+  builds in turns). A task with no work takes about 4 % less. Bun marks no continuation, so
+  nothing changes there.
 - **A Python child process takes about a third less processor time for a short async task.**
   A thread of the core keeps its Python thread state from one call of Python to the next.
   Before, each call made a state with its stack and dropped both: three times for an async

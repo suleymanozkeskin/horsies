@@ -65,6 +65,7 @@ pub mod event_loop;
 mod frame_writer;
 mod handler_host;
 pub mod handlers;
+pub mod holder_cell;
 pub mod host;
 pub mod host_core;
 mod host_seat;
@@ -144,6 +145,7 @@ pub use handlers::{
     HANDLER_ERROR_LOG_EVERY, HANDLER_LAST_STATS_BOUND, HANDLER_QUEUE_EVENTS,
     HANDLER_STATISTICS_INTERVAL,
 };
+pub use holder_cell::{HolderCell, HolderCode, HOLDER_VERSION_STEP};
 pub(crate) use host::CHILD_POOL_CHECKOUT_WAIT_SECONDS;
 pub use host::{
     child_command, child_runtime_shape, default_child_runtime_shape, run_child_host, ChildApp,
