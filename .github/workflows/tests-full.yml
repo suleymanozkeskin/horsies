@@ -1063,9 +1063,10 @@ jobs:
           cargo "+$MIRI_TOOLCHAIN" miri test --locked -p perennial-core-model --lib compiled_once:: | tee miri.txt
           grep -E '^test result: ok\. [1-9][0-9]* passed' miri.txt
 
-  # The scan of the strings of a JSON text has a form of its own for each processor (`plain_bytes.rs` of the model crate). Each
-  # other job of this workflow runs on x86_64, so this one runs the codec tests on aarch64.
-  codec-on-aarch64:
+  # Two parts of the model crate run other code on each processor: the scan of the strings of a JSON text (`plain_bytes.rs`), and
+  # the SHA-256 of the stored digests (the crate `sha2`). Each other job of this workflow that runs tests of the core runs on
+  # x86_64, so this one runs the unit tests of the crate on aarch64. They compare digests with stored ones.
+  model-tests-on-aarch64:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     permissions:
@@ -1075,13 +1076,14 @@ jobs:
         with:
           persist-credentials: false
 
-      # A filter that finds no test passes, so the step asks for at least one.
-      - name: Run the codec tests of the model crate
+      # The names of two tests stand for the two parts: without one of them the job proves nothing about it.
+      - name: Run the unit tests of the model crate
         shell: bash
         run: |
           set -o pipefail
-          cargo test --locked -p perennial-core-model --lib core::codec:: | tee codec.txt
-          grep -E '^test result: ok\. [1-9][0-9]* passed' codec.txt
+          cargo test --locked -p perennial-core-model --lib | tee model.txt
+          grep -F 'core::codec::plain_bytes::tests::each_byte_value_ends_the_plain_bytes_by_the_rule_at_each_place ... ok' model.txt
+          grep -F 'core::schedule_digest::tests::the_digest_of_each_vector_pattern_is_its_stored_digest ... ok' model.txt
 
   # The native module of the Python client in a debug build of CPython (`--with-pydebug`). That interpreter ends the
   # process at a reference count below zero, at a call without the GIL, at an exception that a call left behind, and
