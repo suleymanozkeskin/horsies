@@ -1,16 +1,20 @@
 //! The operation spawn: how an async bridge function runs a core operation.
 //!
 //! 1. The sync `#[napi]` function takes the core for the call
-//!    (`core_for_call`), reserves one of [`MAX_CALLS_IN_FLIGHT`] slots, and
-//!    creates a deferred and its Promise.
+//!    (`core_for_call`), takes a slot of the calls in flight, and creates a
+//!    deferred and its Promise.
 //! 2. It spawns the operation inside [`guard`] on the core runtime and
 //!    returns the Promise.
 //! 3. The spawned task frees the slot and resolves the deferred from the
 //!    core thread with the envelope.
 //!
-//! - A refusal (the core cannot start, is stopped, or the bound is reached)
-//!   resolves the Promise at once with its thrown code; the operation does
-//!   not start.
+//! - A refusal of the core (it cannot start, or it is stopped) resolves the
+//!   Promise at once with its thrown code; the operation does not start.
+//! - A program can start app calls in any number. Past
+//!   [`MAX_CALLS_IN_FLIGHT`] the Promise of an app call resolves at once with
+//!   the refusal of the call ([`spawn_operation_unless_full`]). The other
+//!   operations always start: a connection, the step limit of a segment or the
+//!   program itself bounds each of them.
 //! - Steps 1 and 2 after the deferred run on the JavaScript thread inside
 //!   `catch_unwind`: a panic there (in the start of the core, or in the
 //!   area's build of the operation) resolves the Promise with
@@ -27,7 +31,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use napi::bindgen_prelude::{Object, ToNapiValue};
 use napi::{Env, JsDeferred};
 
-use perennial_core::operations::wire::{AppCall, WireCall};
+use perennial_core::operations::wire::run::{CallHolder, FullCallQueue};
 
 use crate::call::guard::{guard, panic_subject_and_cause, CallKind};
 use crate::call::thrown::{Envelope, NativeThrown};
@@ -44,7 +48,7 @@ static CALLS_IN_FLIGHT: AtomicU32 = AtomicU32::new(0);
 /// thread and gives the envelope.
 pub type EnvelopeResolver<T> = Box<dyn FnOnce(Env) -> napi::Result<Envelope<T>> + Send>;
 
-/// One reserved slot of [`MAX_CALLS_IN_FLIGHT`]; the drop frees it.
+/// One operation in flight; the drop ends its count.
 pub struct CallSlot(());
 
 impl Drop for CallSlot {
@@ -53,8 +57,14 @@ impl Drop for CallSlot {
     }
 }
 
-/// Reserve one slot, or refuse `subject` with `TOO_MANY_PENDING_CALLS`.
-pub fn reserve_slot(subject: &'static str) -> Result<CallSlot, NativeThrown> {
+/// Count one more operation, also past the bound.
+fn take_slot() -> CallSlot {
+    let _previous = CALLS_IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
+    CallSlot(())
+}
+
+/// Count one more operation, or give the full queue of the process.
+fn reserve_slot() -> Result<CallSlot, FullCallQueue> {
     CALLS_IN_FLIGHT
         .fetch_update(Ordering::AcqRel, Ordering::Acquire, |in_flight| {
             match in_flight < MAX_CALLS_IN_FLIGHT {
@@ -63,10 +73,22 @@ pub fn reserve_slot(subject: &'static str) -> Result<CallSlot, NativeThrown> {
             }
         })
         .map(|_previous| CallSlot(()))
-        .map_err(|_at_the_bound| NativeThrown::TooManyPendingCalls {
-            subject: subject.to_owned(),
-            bound: MAX_CALLS_IN_FLIGHT,
+        .map_err(|_at_the_bound| FullCallQueue {
+            holder: CallHolder::Process,
+            limit: MAX_CALLS_IN_FLIGHT as usize,
         })
+}
+
+/// What the JavaScript-thread steps of a call prepared.
+enum Prepared<T, Build> {
+    /// The operation may start.
+    Runs {
+        kind: CallKind,
+        slot: CallSlot,
+        build: Build,
+    },
+    /// The call has its answer, and nothing starts.
+    Answered(T),
 }
 
 /// Run the operation that `build` makes from the core on the core runtime,
@@ -85,37 +107,48 @@ where
     Build: FnOnce(&'static Core) -> Operation,
     Operation: Future<Output = T> + Send + 'static,
 {
-    spawn_operation_prepared(env, subject, || (kind, build))
-}
-
-/// [`spawn_operation`] for a wire call: the kind is the one of the operation
-/// that `call` names. The core reads the metadata here and not again when it
-/// runs the call. A metadata that is not a call of the app is the defect
-/// `CallShapeRefused`, which resolves the Promise with `CORE_PANIC`.
-pub fn spawn_wire_operation<'env, T, Build, Operation>(
-    env: &'env Env,
-    subject: &'static str,
-    call: WireCall,
-    build: Build,
-) -> napi::Result<Object<'env>>
-where
-    T: ToNapiValue + Send + 'static,
-    Build: FnOnce(&'static Core, AppCall) -> Operation,
-    Operation: Future<Output = T> + Send + 'static,
-{
-    spawn_operation_prepared(env, subject, move || {
-        let call = AppCall::read(call);
-        let kind = CallKind::from(call.kind());
-        (kind, move |core| build(core, call))
+    spawn_operation_prepared(env, subject, || Prepared::Runs {
+        kind,
+        slot: take_slot(),
+        build,
     })
 }
 
-/// [`spawn_operation`] where `prepare` gives the kind and the build on the
-/// JavaScript thread, inside the same panic guard as the start.
+/// [`spawn_operation`] for a call that a program can start in any number.
+/// `read` gives the kind of the call and its input on the JavaScript thread; a
+/// panic of it (the defect `CallShapeRefused`) resolves the Promise with
+/// `CORE_PANIC`. When the process has the most calls in flight, nothing starts:
+/// the Promise resolves with the answer that `refuse` makes from the input.
+pub fn spawn_operation_unless_full<'env, T, Input, Operation>(
+    env: &'env Env,
+    subject: &'static str,
+    read: impl FnOnce() -> (CallKind, Input),
+    refuse: impl FnOnce(&Input, FullCallQueue) -> T,
+    run: impl FnOnce(Input) -> Operation,
+) -> napi::Result<Object<'env>>
+where
+    T: ToNapiValue + Send + 'static,
+    Operation: Future<Output = T> + Send + 'static,
+{
+    spawn_operation_prepared(env, subject, move || {
+        let (kind, input) = read();
+        match reserve_slot() {
+            Ok(slot) => Prepared::Runs {
+                kind,
+                slot,
+                build: move |_core| run(input),
+            },
+            Err(full) => Prepared::Answered(refuse(&input, full)),
+        }
+    })
+}
+
+/// [`spawn_operation`] where `prepare` runs on the JavaScript thread, inside the
+/// same panic guard as the start.
 fn spawn_operation_prepared<'env, T, Build, Operation>(
     env: &'env Env,
     subject: &'static str,
-    prepare: impl FnOnce() -> (CallKind, Build),
+    prepare: impl FnOnce() -> Prepared<T, Build>,
 ) -> napi::Result<Object<'env>>
 where
     T: ToNapiValue + Send + 'static,
@@ -123,20 +156,28 @@ where
     Operation: Future<Output = T> + Send + 'static,
 {
     let (deferred, promise) = env.create_deferred::<Envelope<T>, EnvelopeResolver<T>>()?;
-    let started = guarded_start(subject, || {
-        let (kind, build) = prepare();
-        start_operation(subject, build).map(|started| (kind, started))
-    });
-    match started {
-        Err(thrown) => resolve(deferred, Envelope::Thrown(thrown)),
-        Ok((
-            kind,
-            Started {
+    let started = guarded_start(subject, || match prepare() {
+        Prepared::Answered(answer) => Ok(Started::Answered(answer)),
+        Prepared::Runs { kind, slot, build } => {
+            let core = core_for_call().map_err(|refusal| refusal.thrown())?;
+            let operation = build(core);
+            Ok(Started::Runs {
+                kind,
                 core,
                 slot,
                 operation,
-            },
-        )) => {
+            })
+        }
+    });
+    match started {
+        Err(thrown) => resolve(deferred, Envelope::Thrown(thrown)),
+        Ok(Started::Answered(answer)) => resolve(deferred, Envelope::Value(answer)),
+        Ok(Started::Runs {
+            kind,
+            core,
+            slot,
+            operation,
+        }) => {
             let _detached = core.runtime_handle().spawn(async move {
                 let guarded = guard(core, subject, operation).await;
                 drop(slot);
@@ -147,30 +188,17 @@ where
     Ok(promise)
 }
 
-/// An operation that may run: its core, its slot, and its future.
-struct Started<Operation> {
-    core: &'static Core,
-    slot: CallSlot,
-    operation: Operation,
-}
-
-/// The steps of an operation on the JavaScript thread: the core, a slot, and
-/// the area's build of the future.
-fn start_operation<Build, Operation>(
-    subject: &'static str,
-    build: Build,
-) -> Result<Started<Operation>, NativeThrown>
-where
-    Build: FnOnce(&'static Core) -> Operation,
-{
-    let core = core_for_call().map_err(|refusal| refusal.thrown())?;
-    let slot = reserve_slot(subject)?;
-    let operation = build(core);
-    Ok(Started {
-        core,
-        slot,
-        operation,
-    })
+/// A call after its steps on the JavaScript thread.
+enum Started<T, Operation> {
+    /// The operation runs next, on `core`.
+    Runs {
+        kind: CallKind,
+        core: &'static Core,
+        slot: CallSlot,
+        operation: Operation,
+    },
+    /// The call has its answer.
+    Answered(T),
 }
 
 /// Run the JavaScript-thread steps of a call inside `catch_unwind`: a panic
@@ -204,7 +232,7 @@ mod tests {
     #[test]
     fn a_slot_is_reserved_below_the_bound_and_freed_at_its_drop() {
         let before = CALLS_IN_FLIGHT.load(Ordering::Acquire);
-        let slot = reserve_slot("ping_database").expect("a slot below the bound");
+        let slot = reserve_slot().expect("a slot below the bound");
         assert_eq!(CALLS_IN_FLIGHT.load(Ordering::Acquire), before + 1);
         drop(slot);
         assert_eq!(CALLS_IN_FLIGHT.load(Ordering::Acquire), before);
@@ -267,7 +295,7 @@ mod tests {
             return;
         }
         let ended = guarded_start::<u32>("ping_database", || {
-            let _slot = reserve_slot("ping_database")?;
+            let _slot = reserve_slot().expect("a slot below the bound");
             panic!("planned panic after the slot")
         });
         assert!(matches!(ended, Err(NativeThrown::CorePanic { .. })));
@@ -285,21 +313,27 @@ mod tests {
             return;
         }
         let slots: Vec<CallSlot> = (0..MAX_CALLS_IN_FLIGHT)
-            .map(|_| reserve_slot("ping_database").expect("a slot below the bound"))
+            .map(|_| reserve_slot().expect("a slot below the bound"))
             .collect();
         assert_eq!(
-            reserve_slot("ping_database").err(),
-            Some(NativeThrown::TooManyPendingCalls {
-                subject: "ping_database".to_owned(),
-                bound: MAX_CALLS_IN_FLIGHT,
+            reserve_slot().err(),
+            Some(FullCallQueue {
+                holder: CallHolder::Process,
+                limit: 65_536,
             })
         );
+        let past_the_bound = take_slot();
+        assert_eq!(
+            CALLS_IN_FLIGHT.load(Ordering::Acquire),
+            MAX_CALLS_IN_FLIGHT + 1
+        );
+        drop(past_the_bound);
         drop(slots);
-        assert!(reserve_slot("ping_database").is_ok());
+        assert!(reserve_slot().is_ok());
     }
 
     #[test]
-    fn the_slot_past_the_bound_is_refused_with_too_many_pending_calls() {
+    fn the_slot_past_the_bound_is_refused_and_an_operation_that_always_starts_is_counted() {
         assert_child_passed("call::operation::tests::slot_bound_child");
     }
 }
