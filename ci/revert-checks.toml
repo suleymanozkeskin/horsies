@@ -1689,6 +1689,18 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "a-repeat-of-a-batch-looks-for-its-first-copy-first"
+file = "core/operations/src/operations/sends/task_send/made_with.rs"
+find = '''    let looked = look_for_first_copy_of_sends(pool, log, batch)
+'''
+replace = '''    let _read_first = repeat_write(on, site, &batch.items, options).await?;
+    let looked = look_for_first_copy_of_sends(pool, log, batch)
+'''
+command = 'cargo test -p perennial-core --lib -- client::operation_tests::sends_remembered_options::the_repeat_of_a_lost_send_batch_finds_its_first_copy_before_it_reads_the_registry --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "a-send-of-an-attempt-is-built-with-a-read-of-the-registry"
 file = "core/operations/src/operations/wire/run.rs"
 find = '''        WireHost::Attempt { handle, facts },
@@ -1778,6 +1790,21 @@ replace = '''        RepeatWrite::OptionsOfDefinitionDiffer => {
         }
 '''
 command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_sends::a_repeat_whose_options_differ_says_that_a_first_copy_with_a_young_id_may_arrive --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-repeat-of-one-send-whose-options-differ-sends-nothing"
+file = "core/store/src/broker/repeat.rs"
+find = '''        RepeatWrite::OptionsOfDefinitionDiffer => Err(SendTaskError::OptionsOfDefinitionDiffer {
+            task_name: item.task_name.clone(),
+        }),
+'''
+replace = '''        RepeatWrite::OptionsOfDefinitionDiffer => {
+            send_task_with_lineage(pool, log, drain, item, lineage, SendMode::Repeat).await
+        }
+'''
+command = 'cargo test -p perennial-core --lib -- client::operation_tests::sends_remembered_options::the_repeat_of_a_lost_send_writes_no_option_that_the_registry_has_no_more --exact'
 expect = "fail"
 timeout_minutes = 45
 
