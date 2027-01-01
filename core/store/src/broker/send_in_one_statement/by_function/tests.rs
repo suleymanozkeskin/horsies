@@ -96,13 +96,6 @@ async fn a_call_that_writes_nothing_holds_no_lock_of_an_id_range() {
     let fixture = TaskSendFixture::new().await;
     let session = crate::test_support::connect(fixture.pool.url()).await;
     let class = fixture.period_14d_class;
-    session
-        .batch_execute(
-            "INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
-             SELECT route_id, 50 FROM perennial.perennial_claim_routes WHERE kind = 1",
-        )
-        .await
-        .expect("give each route its priority");
 
     assert_eq!(called(&session, class, None).await, (1, 1), "the send");
     for changed in STOPPED {

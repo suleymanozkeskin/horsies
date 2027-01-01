@@ -33,6 +33,7 @@ use perennial_core_model::core::task::retry::stored_max_retries;
 use perennial_core_model::refusal::{
     CoreComponent, DefectCause, Failure, RefusalKind, StoredWhat, WorkflowRunId,
 };
+use perennial_core_store::broker::claims::remember_class_of_row;
 use perennial_core_store::broker::connected::Connected;
 use perennial_core_store::broker::core_rows::{
     checkout_batch, column, first_row, read_on, StatementLog,
@@ -53,10 +54,11 @@ use perennial_core_store::history::reads::TaskReadOutcome;
 use perennial_core_store::history::rerun::{end_kind_of, retention_class_of_rerun, TaskRerunError};
 use perennial_core_store::workflow_engine::start::PrepareWorkflowStartConfig;
 
-/// The class of a period retention of a family.
+/// The class of a period retention of a family, with what [`remember_class_of_row`] keeps of it.
 pub(crate) static PERIOD_CLASS: TypedStatement = TypedStatement::new(
     "wire_retention_period_class",
-    "SELECT retention_class_id FROM perennial.perennial_retention_classes \
+    "SELECT retention_class_id, kind AS class_kind, leaf_days AS class_leaf_days \
+     FROM perennial.perennial_retention_classes \
      WHERE family = $1 AND kind = $2 AND period_days = $3",
     &[
         ParameterType::Int2,
@@ -65,10 +67,11 @@ pub(crate) static PERIOD_CLASS: TypedStatement = TypedStatement::new(
     ],
 );
 
-/// The forever class of a family.
+/// The forever class of a family, with what [`remember_class_of_row`] keeps of it.
 pub(crate) static FOREVER_CLASS: TypedStatement = TypedStatement::new(
     "wire_retention_forever_class",
-    "SELECT retention_class_id FROM perennial.perennial_retention_classes \
+    "SELECT retention_class_id, kind AS class_kind, leaf_days AS class_leaf_days \
+     FROM perennial.perennial_retention_classes \
      WHERE family = $1 AND kind = $2",
     &[ParameterType::Int2, ParameterType::Int2],
 );
@@ -162,29 +165,38 @@ pub(crate) async fn retention_class_id(
     };
     let class_id: i16 =
         column(&row, statement, "retention_class_id").map_err(|error| error.failure(&site))?;
+    remember_class_of_row(pool, statement, &row, (family, class_id))
+        .map_err(|error| error.failure(&site))?;
     pool.send_defaults().remember_class(family, kind, class_id);
     Ok(class_id)
 }
 
-/// The queue priority and the stored options of a registered task, and the
-/// priority of the queue that the task is registered on.
+/// The stored options of a registered task, the priority of the queue that the task is
+/// registered on, and its retention class with what [`remember_class_of_row`] keeps of it.
+/// A task that no queue runs has no queue and no class.
 pub(crate) static TASK_DEFAULTS: TypedStatement = TypedStatement::new(
     "wire_task_send_defaults",
     "SELECT t.options_id, q.priority AS queue_priority, o.options AS task_options, \
-            t.retention_class_id AS retention_class_id \
+            t.retention_class_id AS retention_class_id, \
+            c.kind AS class_kind, c.leaf_days AS class_leaf_days \
      FROM perennial.perennial_task_names t \
      JOIN perennial.perennial_task_options o ON o.options_id = t.options_id \
      LEFT JOIN perennial.perennial_queues q ON q.queue_id = t.queue_id \
+     LEFT JOIN perennial.perennial_retention_classes c \
+       ON c.retention_class_id = t.retention_class_id \
      WHERE t.name = $1",
     &[ParameterType::Text],
 );
 
-/// The registered retention class of a workflow version.
+/// The registered retention class of a workflow version, with what
+/// [`remember_class_of_row`] keeps of it.
 pub(crate) static WORKFLOW_DEFAULT_RETENTION: TypedStatement = TypedStatement::new(
     "wire_workflow_default_retention",
-    "SELECT v.retention_class_id \
+    "SELECT v.retention_class_id, c.kind AS class_kind, c.leaf_days AS class_leaf_days \
      FROM perennial.perennial_workflow_versions v \
      JOIN perennial.perennial_workflows w ON w.workflow_id = v.workflow_id \
+     JOIN perennial.perennial_retention_classes c \
+       ON c.retention_class_id = v.retention_class_id \
      WHERE w.name = $1 AND v.version = $2",
     &[ParameterType::Text, ParameterType::Int2],
 );
@@ -249,6 +261,9 @@ pub async fn workflow_default_retention_class_id(
         return Err(workflow_version_not_registered(workflow_name, version));
     };
     let class_id: i16 = column(&row, &WORKFLOW_DEFAULT_RETENTION, "retention_class_id")
+        .map_err(|error| error.failure(&site))?;
+    let class = (RetentionFamily::Workflow, class_id);
+    remember_class_of_row(pool, &WORKFLOW_DEFAULT_RETENTION, &row, class)
         .map_err(|error| error.failure(&site))?;
     pool.send_defaults()
         .remember_workflow_class(workflow_name, version, class_id);
@@ -387,6 +402,15 @@ pub async fn task_send_defaults(
         column(&row, &TASK_DEFAULTS, "task_options").map_err(|error| error.failure(&site))?;
     let retention_class_id: Option<i16> =
         column(&row, &TASK_DEFAULTS, "retention_class_id").map_err(|error| error.failure(&site))?;
+    if let Some(class_id) = retention_class_id {
+        remember_class_of_row(
+            pool,
+            &TASK_DEFAULTS,
+            &row,
+            (RetentionFamily::Task, class_id),
+        )
+        .map_err(|error| error.failure(&site))?;
+    }
     let max_attempts = max_attempts_of_options(&options)?;
     let mut named_queues = HashMap::new();
     for queue in queues {
