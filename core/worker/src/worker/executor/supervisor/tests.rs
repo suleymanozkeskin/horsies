@@ -128,7 +128,10 @@ fn exit_codes_are_read_in_the_protocol() {
 #[test]
 fn an_end_without_a_task_names_a_stopped_core_only() {
     // A child with no task in which no body began ends at the same defect with 86.
-    for defect in [ChildExitCode::CoreStopped, ChildExitCode::DefectBeforeAnyBody] {
+    for defect in [
+        ChildExitCode::CoreStopped,
+        ChildExitCode::DefectBeforeAnyBody,
+    ] {
         assert_eq!(
             EndWithoutTask::of(exited(defect.code())),
             EndWithoutTask::CoreStopped,
