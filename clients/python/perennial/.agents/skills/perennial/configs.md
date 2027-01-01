@@ -208,7 +208,7 @@ Each problem and finding is three lines on stderr. The third line is the suggest
 A problem with no place in the code prints `--> no source:` and its cause, for example `a setting of the database server`.
 Exit codes of `worker`: 0 stopped, 1 config invalid (the problems are on stderr) or the locator gives no app, 2 no worker profile (`WORKER_CONFIG_MISSING`), 3 deployment problem (change the deployment), 4 any transient cause, 9 a deployment problem that may clear (`DEPLOYMENT_PROBLEM_MAY_CLEAR`),
 5 the worker stopped itself by liveness, 6 the import of the locator raised or the module has no such attribute, 64 usage invalid, 70 a defect ended the worker (start it again; when it ends the same way again, a restart does not repair it: read the log).
-Let the supervisor start the worker again after 4, 5 and 70. After 1, 2, 3, 6 and 64, first change the configuration, the code or the deployment.
+Let the supervisor start the worker again after 4, 5, 9 and 70. After 1, 2, 3, 6 and 64, first change the configuration, the code or the deployment.
 
 ## Checks
 

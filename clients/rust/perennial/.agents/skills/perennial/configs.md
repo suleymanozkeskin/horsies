@@ -156,7 +156,7 @@ fn main() -> ExitCode {
 Exit codes of `worker` (`WorkerExitCode::number()`): 0 `Stopped`, 1 `ConfigInvalid`, 2 `WorkerConfigMissing`, 3 `DeploymentProblem`, 4 `TransientError`, 5 `SelfStoppedByLiveness`, 9 `DeploymentProblemMayClear`,
 64 `UsageInvalid`. Code 6 (`ModuleImportFailed`) is for the Python and TypeScript commands.
 Exit codes of `check`: 0 nothing listed, 7 findings only, 8 a problem. `check --live` adds 4 for a transient fault, 3 when the deployment refused the live check, and 9 when the cause of the refusal can pass. `worker` takes no flag.
-Let the supervisor start the worker again after 4, 5, 9 and 70. After 1, 2, 3 and 64, first change the configuration, the code or the deployment.
+Let the supervisor start the worker again after 4, 5 and 9, and after a crash. After 1, 2, 3 and 64, first change the configuration, the code or the deployment.
 Each problem and finding of `check` is three lines on stderr: the code with its subject and detail, the place in the code (`--> src/tasks.rs:18:1`) and a suggested fix (`= fix: ...`). A problem with no place in the code prints `--> no source:` and its cause.
 
 The `main` of form 2:
@@ -337,7 +337,7 @@ pub fn definitions_pass_the_check() -> Result<(), String> {
 
 - `Ok(CheckPassed)` holds `definitions`, `builders_run`, `findings` and `defaults` (the options that took their default; the command prints each as a `[DEFAULT]` line). A finding is advice: it does not stop the app. Examples: `BODY_SCAN_BOUND_REACHED` (the scan could not read a body to its end), `WAIT_TARGET_NOT_NAMED` and `STOP_REQUEST_NOT_READ`. The command `check` also reads the config and adds `WORKER_HAS_NO_SCHEDULER`. A finding never refuses `create`, and the command exits with 7.
 - `Err(InvalidConfig)` lists every problem in `problems`. A `ConfigProblem` has `code` (`CheckProblemCode`), `severity` (`Problem` or `Finding`), `subject`, `detail` and `location`: `ProblemLocation::AtSource(SourceLocation { file, line, column })` or `ProblemLocation::NoSource(cause)`.
-- Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `AttemptCrashedItsChildProcess` must also name `PROCESS_LOSS_CODES`),
+- Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `AttemptCrashedItsChildProcess` or `AttemptPassedChildMemoryLimit` must also name `PROCESS_LOSS_CODES`),
   `RETRY_POLICY_HAS_NO_CODES`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`, `WAIT_TARGETS_NOT_DECLARED`, `ERROR_CODE_RESERVED`, `SCHEDULE_OPTION_NOT_FOR_TARGET`,
   `PANIC_STRATEGY_IS_ABORT` (a build with `panic = "abort"`) and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` (each blocking durable function under it).
   These two follow the panic strategy of the build that runs the check: a test build always unwinds, so this test does not report them; `Client::create` and the `check` command of the program's own binary do.
@@ -354,7 +354,7 @@ pub fn definitions_pass_the_check() -> Result<(), String> {
 `TestRuntime::run` runs the engine in the test process on a real PostgreSQL test database. It has a clock that the test moves and fault switches.
 A task body has the timeout, the stop request and the cancel grace that a worker gives it. These times pass in real time, not on the test clock.
 Use a database that holds nothing else: `run` makes a fresh schema, refuses a production schema (`TEST_DATABASE_IS_PRODUCTION`)
-and a database that another live runtime holds (`TEST_DATABASE_IN_USE`). The runtime exists only inside the scope: `run` drops the schema after the body ends, also after an early `?`.
+and a database that another live runtime holds (`TEST_DATABASE_IN_USE`, a `TransientError`: wait until that runtime ends, or use another database). The runtime exists only inside the scope: `run` drops the schema after the body ends, also after an early `?`.
 Registered task bodies run in the test process, with no child process.
 
 | Call | Meaning |
