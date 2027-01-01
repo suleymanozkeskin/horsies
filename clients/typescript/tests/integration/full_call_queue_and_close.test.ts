@@ -27,6 +27,9 @@ import { withTempDatabase } from "../support/pg.ts";
 /** The bound of a process (`MAX_CALLS_IN_FLIGHT` of the native module). */
 const MOST_CALLS_IN_FLIGHT = 65_536;
 
+/** How long the app waits for a connection: longer than the calls that fill the queue need to start. */
+const PATIENCE = Duration.seconds(300);
+
 const QUEUE = Queue("full_queue", { priority: 1 });
 
 const Work = defineTask({
@@ -44,7 +47,7 @@ const Work = defineTask({
 const DEFINITIONS = Definitions({ tasks: [implement(Work, async (_attempt, input) => ok(input.n))] });
 
 function appOn(url: string, giveUpAfter: Duration = Duration.seconds(30)): Perennial {
-  return assertOk(Perennial.create(DEFINITIONS, { database: { url }, giveUpAfter }));
+  return assertOk(Perennial.create(DEFINITIONS, { database: { url, acquireTimeout: PATIENCE }, giveUpAfter }));
 }
 
 /** Runs `body` with the URL of a server that takes each connection and never answers, and with the call that ends the
@@ -71,7 +74,7 @@ async function withSilentServer(body: (url: string, hangUp: () => void) => Promi
     // SAFETY: the server listens on a TCP port, so its address is an `AddressInfo`.
     const { port } = server.address() as AddressInfo;
 
-    await body(`postgresql://postgres@127.0.0.1:${port}/never_answers?sslmode=disable`, hangUp);
+    await body(`postgresql://postgres@127.0.0.1:${port}/never_answers?sslmode=disable&connect_timeout=300`, hangUp);
   } finally {
     hangUp();
   }
@@ -143,6 +146,7 @@ describe("app.close", () => {
 
         ignore(assertKind(await writing.send(Work, { n: 1 }), "SENT"));
         await other.query("BEGIN");
+        await other.query("SET LOCAL idle_in_transaction_session_timeout = 0");
         await other.query("LOCK TABLE perennial.perennial_task_runs IN ACCESS EXCLUSIVE MODE");
 
         const held = Promise.allSettled([writing.send(Work, { n: 2 })]);

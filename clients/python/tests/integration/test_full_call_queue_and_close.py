@@ -17,6 +17,9 @@ import perennial
 _MOST_CALLS_IN_FLIGHT: Final = 65_536
 """The bound of one event loop (`MAX_CALLS_IN_FLIGHT_PER_LOOP` of the native module)."""
 
+_PATIENCE: Final = timedelta(minutes=5)
+"""How long an app waits for a connection: longer than the calls that fill the queue need to start."""
+
 _QUEUE = perennial.Queue('fq_q', priority=1)
 
 
@@ -38,7 +41,7 @@ _DEFINITIONS = perennial.Definitions(tasks=(_task,))
 
 
 def _app(url: str, *, give_up_after: timedelta = timedelta(seconds=30)) -> perennial.AsyncPerennial:
-    created = perennial.AsyncPerennial.create(_DEFINITIONS, database=perennial.Database(url=url), give_up_after=give_up_after)
+    created = perennial.AsyncPerennial.create(_DEFINITIONS, database=perennial.Database(url=url, acquire_timeout=_PATIENCE), give_up_after=give_up_after)
     assert isinstance(created, perennial.Ok), created
     return created.value
 
@@ -53,7 +56,7 @@ async def _server_that_never_answers() -> AsyncGenerator[str]:
 
     server = await asyncio.start_server(hold, '127.0.0.1', 0)
     try:
-        yield f'postgresql://postgres@127.0.0.1:{server.sockets[0].getsockname()[1]}/never_answers?sslmode=disable'
+        yield f'postgresql://postgres@127.0.0.1:{server.sockets[0].getsockname()[1]}/never_answers?sslmode=disable&connect_timeout=300'
     finally:
         ended.set()
         server.close()
