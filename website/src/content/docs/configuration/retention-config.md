@@ -85,7 +85,8 @@ Retention counts only time that a worker saw go by. Each partition pass and each
 
 - When more than one hour lies between two passes, the clock of the server stepped ahead, or no worker ran. Perennial does not count this time, so the records live longer by it.
 - A step ahead of up to one hour counts as time. A record can go before its retention ends by at most that.
-- A clock that is set back deletes nothing early, also when it is set ahead again later. Records then live longer by each step ahead.
+- A clock that is set back deletes nothing early, also when it is set ahead again after the next pass. Records then live longer by each step ahead.
+- A clock that is set back and ahead again between two passes is not seen. A run that ends in that time gets an end time that is too early, so its record can go before its retention ends. The partition pass runs in every recovery turn, so this time is short while a worker runs.
 
 The worker logs one warning for each such gap, and one when the clock steps back. The gauge `perennial.retention.clock.not_counted` shows the time that does not count now. A gap leaves it when the longest retention of the database has passed after it.
 
