@@ -46,7 +46,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::body_task::{BodyEnd, BodyTask};
 use super::{
-    commit_with_reconciliation, linger_after_suspend, linger_window_of,
+    commit_with_reconciliation, linger_after_suspend, linger_window_of, now_of_the_timers,
     resolve_wake_up_time_limit_code, stop_body_within, BodyDropSentinel, HostedWakeUp, LingerEnd,
     LingerStart, PendingLinger, StoppedBody, SuspendLinger, WakeUpBodyDecision,
     WakeUpCommitRequest, WakeUpCommitter, WakeUpControlSignal, WakeUpEnginePanic, WakeUpHostError,
@@ -202,7 +202,7 @@ fn stuck_frame(hosted: &HostedWakeUp, phase: WakeUpPhase) -> WakeUpStuckFrame {
 
 impl<'a> Turn<'a> {
     fn new(hosted: &'a HostedWakeUp) -> Self {
-        let started = Instant::now();
+        let started = now_of_the_timers();
         let deadline = started + hosted.policy.wake_up_time_limit;
         Self {
             hosted,
@@ -220,7 +220,7 @@ impl<'a> Turn<'a> {
         self.hosted
             .policy
             .wake_up_time_limit
-            .saturating_sub(self.started.elapsed())
+            .saturating_sub(now_of_the_timers().saturating_duration_since(self.started))
     }
 
     /// Starts the body through `body_factory`, with its cancel and its drop

@@ -113,10 +113,11 @@ fn decode_phase(raw: u8) -> WakeUpPhase {
     }
 }
 
-/// The time before the limit that counts as the limit: one millisecond, the unit of
-/// `statement_timeout`. The budget of a database step is rounded down to it, so the server
-/// can end the step that much before the limit of its wake-up.
-const LIMIT_RESOLUTION: Duration = Duration::from_millis(1);
+/// The time on the clock of the timers that stop a body. Each reader of the limit of a turn
+/// reads this one. A test can stop and move it, apart from [`Instant::now`].
+pub(crate) fn now_of_the_timers() -> Instant {
+    tokio::time::Instant::now().into_std()
+}
 
 /// The time limit of the turn that a [`WakeUpPhaseTracker`] follows.
 #[derive(Debug, Clone, Copy)]
@@ -149,18 +150,19 @@ impl TrackedPhases {
     /// Changes the phase to `next`, and gives the one before it.
     fn change(&self, next: u8) -> u8 {
         let limit_is_here = match self.limit {
-            // The clock of the steps: a test can move it.
-            TurnLimit::At(limit) => {
-                tokio::time::Instant::now().into_std() + LIMIT_RESOLUTION >= limit
-            }
+            TurnLimit::At(limit) => now_of_the_timers() >= limit,
             TurnLimit::NoHost => false,
         };
         if limit_is_here {
             // Before the change: a reader that sees the next phase sees this one too.
-            let left = decode_phase(self.current.load(Ordering::SeqCst));
-            let _first_change_decides = self.at_the_limit.set(left);
+            self.keep(decode_phase(self.current.load(Ordering::SeqCst)));
         }
         self.current.swap(next, Ordering::SeqCst)
+    }
+
+    /// Keeps `phase` as the one in which the limit passed, when none is kept yet.
+    fn keep(&self, phase: WakeUpPhase) {
+        let _the_first_one_stays = self.at_the_limit.set(phase);
     }
 }
 
@@ -201,6 +203,13 @@ impl WakeUpPhaseTracker {
         // The current phase first: a change keeps the phase that it leaves before it.
         let current = self.current();
         self.phases.at_the_limit.get().copied().unwrap_or(current)
+    }
+
+    /// Keeps `phase` as the one in which the limit passed: the limit stopped the work of this
+    /// phase. For a step whose own bound is the limit rounded down, so that it stops a moment
+    /// before. The step names its phase, because another call of the body can run beside it.
+    pub fn stopped_by_the_limit(&self, phase: WakeUpPhase) {
+        self.phases.keep(phase);
     }
 
     /// Enters `phase` and restores the previous phase when the returned guard drops.
@@ -678,7 +687,7 @@ impl WakeUpTurnContext {
     /// Remaining wall-clock budget before `WAKE_UP_TIME_LIMIT` fires.
     pub fn remaining_wake_up_time(&self) -> Duration {
         self.wake_up_deadline
-            .saturating_duration_since(Instant::now())
+            .saturating_duration_since(now_of_the_timers())
     }
 }
 
@@ -1189,26 +1198,57 @@ mod tests {
         }
     }
 
-    /// A change of the phase far from the limit keeps nothing. One in the last millisecond
-    /// keeps the phase that it leaves, and a later change does not take its place.
-    #[test]
-    fn a_tracker_keeps_the_phase_that_its_turn_leaves_at_the_limit() {
+    /// A change before the limit keeps nothing, however near the limit is: the phase that
+    /// it enters can be the one in which the limit passes. The first change at the limit
+    /// keeps the phase that it leaves, and a later one does not take its place.
+    #[tokio::test(start_paused = true)]
+    async fn a_tracker_keeps_the_phase_that_its_turn_leaves_at_the_limit() {
         let (code, step, call) = (
             WakeUpPhase::ReplayOrUserCode,
             WakeUpPhase::InlineStep,
             WakeUpPhase::PerennialDbCall,
         );
-        let far = WakeUpPhaseTracker::with_limit(code, Instant::now() + Duration::from_secs(3_600));
-        drop(far.enter(step));
-        let _call = far.enter(call);
-        assert_eq!((far.current(), far.at_the_time_limit()), (call, call));
+        let a_moment = Duration::from_micros(500);
+        let phases = WakeUpPhaseTracker::with_limit(code, now_of_the_timers() + a_moment);
+        let in_the_call = phases.enter(call);
+        assert_eq!(phases.at_the_time_limit(), call);
 
-        let here = WakeUpPhaseTracker::with_limit(step, Instant::now() + LIMIT_RESOLUTION);
-        let in_the_call = here.enter(call);
-        assert_eq!((here.current(), here.at_the_time_limit()), (call, step));
+        tokio::time::advance(a_moment).await;
         drop(in_the_call);
-        let _code = here.enter(code);
-        assert_eq!((here.current(), here.at_the_time_limit()), (code, step));
+        assert_eq!((phases.current(), phases.at_the_time_limit()), (code, call));
+        let _step = phases.enter(step);
+        assert_eq!((phases.current(), phases.at_the_time_limit()), (step, call));
+    }
+
+    /// The clock of the timers is 10 s ahead of the clock of the machine, and the limit is
+    /// 5 s. The turn reads one clock, so its first change of the phase is not at the limit:
+    /// the limit passes in the database call after it.
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_reads_its_limit_on_the_clock_of_the_timers() {
+        tokio::time::advance(Duration::from_secs(10)).await;
+        let body_dropped = Arc::new(AtomicBool::new(false));
+        let observed = Arc::new(AtomicBool::new(false));
+        let committer = committer_that_notes_the_drop(&body_dropped, &observed);
+        let hosted = test_hosted(WakeUpSeatKind::Alone, 5_000, 0, 1_000);
+        let (_tx, mut rx) = mpsc::channel(4);
+        let out = WakeUpHost::run_turn(&hosted, &committer, &mut rx, move |ctx| {
+            let recorder = DropRecorder(Arc::clone(&body_dropped));
+            async move {
+                let _recorder = recorder;
+                assert_eq!(ctx.remaining_wake_up_time(), Duration::from_secs(5));
+                drop(ctx.phase.enter(WakeUpPhase::InlineStep));
+                let _call = ctx.phase.enter(WakeUpPhase::PerennialDbCall);
+                ctx.cancel.cancelled().await;
+                WakeUpBodyDecision::Yield { steps_recorded: 0 }
+            }
+        })
+        .await
+        .expect("the turn ends in its grace");
+        let (frame, _linger_wakes) = ended(out);
+        assert_eq!(
+            frame.ended_how,
+            SeatEndCode::TimeLimitInDatabaseCall.to_db_code()
+        );
     }
 
     /// The timer of the host comes after the change of the phase: the body holds the one
