@@ -171,11 +171,12 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: object) -> int:
 
     try:
         loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        set_executor_and_task_factory(loop)
+        # On this thread and before the loop runs: it opens the queue that brings the bodies to the loop.
+        host_loop = _core.CoreHostLoop(LoopOfTheChild(loop, threading.get_ident()))
     except BaseException as error:
         report_boot_failure(socket_fd, error, 'TASK_LOOP_CREATE_FAILED')
-    asyncio.set_event_loop(loop)
-    set_executor_and_task_factory(loop)
-    host_loop = _core.CoreHostLoop(LoopOfTheChild(loop, threading.get_ident()))
     code_dict = compile_app_code(
         definitions,
         worker=worker,

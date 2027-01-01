@@ -269,7 +269,7 @@ impl CoreTestRuntime {
         give_up_after_micros: Option<u64>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let loop_slot = EventLoopSlot::default();
-        loop_slot.capture_running(py);
+        loop_slot.capture_running(py)?;
         let rt_inputs = parse_test_runtime_inputs(py, inputs, &loop_slot)?;
         let core = core_for_call(py).map_err(refusal_error)?;
         call_async(
@@ -302,7 +302,7 @@ impl CoreTestRuntime {
         meta: &[u8],
         values: &[u8],
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.loop_slot.capture_running(py);
+        self.loop_slot.capture_running(py)?;
         let core = core_for_call(py).map_err(refusal_error)?;
         let slot = Arc::clone(&self.slot);
         let call = WireCall {
@@ -390,7 +390,7 @@ impl CoreTestRuntime {
     }
 
     fn with_body(&self, py: Python<'_>, task_name: &str, body: Py<PyAny>) -> PyResult<()> {
-        self.loop_slot.capture_running(py);
+        self.loop_slot.capture_running(py)?;
         catch_defect(py, CoreComponent::TestRuntime, || {
             let guard = self
                 .slot
@@ -428,7 +428,7 @@ impl CoreTestRuntime {
         body: Py<PyAny>,
         is_blocking: bool,
     ) -> PyResult<()> {
-        self.loop_slot.capture_running(py);
+        self.loop_slot.capture_running(py)?;
         catch_defect(py, CoreComponent::TestRuntime, || {
             let guard = self
                 .slot
@@ -448,7 +448,7 @@ impl CoreTestRuntime {
         py: Python<'py>,
         max_runs: u32,
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.loop_slot.capture_running(py);
+        self.loop_slot.capture_running(py)?;
         let core = core_for_call(py).map_err(refusal_error)?;
         let slot = Arc::clone(&self.slot);
         call_async(
@@ -467,7 +467,7 @@ impl CoreTestRuntime {
     }
 
     fn deploy(&self, py: Python<'_>, workflows: &Bound<'_, PyDict>) -> PyResult<()> {
-        self.loop_slot.capture_running(py);
+        self.loop_slot.capture_running(py)?;
         catch_defect(py, CoreComponent::TestRuntime, || {
             let wf_code = parse_workflow_code(workflows, &self.loop_slot)?;
             let guard = self
