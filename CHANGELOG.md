@@ -538,6 +538,9 @@ marked **Breaking** below.
   compile.
 
 ### Fixed
+- **TypeScript: a refused `ctx.signal` records no step.** A call with no run recorded its
+  request id first and was refused after it. The run was quarantined, and after an unblock
+  the corrected code met that step and was quarantined again with `JOURNAL_MISMATCH`.
 - **A start with a time that not every client can read is refused each time.** The latest
   time that the three clients read is in the year 2255. A later due time or a later deadline
   gives `NotStarted(InvalidCall)` with the code `DUE_TIME_OVER_MAXIMUM`. In 0.9.0 only the
