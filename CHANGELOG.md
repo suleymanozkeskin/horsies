@@ -8,7 +8,7 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
-## [0.10.0] - 2027-01-01
+## [0.10.0] - 2027-01-02
 
 ### Upgrade
 - **Breaking: 0.10.0 needs a new database.** It does not upgrade a database that
