@@ -45,7 +45,8 @@ def _status(claim: Claim) -> str:
                 parts.append(f'{CLIENT_NAMES[client]}: no proof.')
             continue
         word = 'proven' if proof.not_covered == '' else 'partly proven'
-        parts.append(f'{CLIENT_NAMES[client]}: {word}, {len(proof.tests)} {"test" if len(proof.tests) == 1 else "tests"}.')
+        count = len(proof.tests) + len(proof.rows)
+        parts.append(f'{CLIENT_NAMES[client]}: {word}, {count} {"test" if count == 1 else "tests"}.')
     return f'{" ".join(parts)} [Index](#proof-{claim.id})'
 
 
@@ -76,7 +77,7 @@ def _proof_index(claims: Claims) -> str:
         parts.append(f'### Proof: {claim.id}\n\n<a id="proof-{claim.id}"></a>\n')
         for client in PROOF_CLIENTS:
             if proof := claim.proofs.get(client):
-                parts.append('\n'.join([f'{CLIENT_NAMES[client]}:', '', *(f'- `{test}`: passed' for test in proof.tests), '']))
+                parts.append('\n'.join([f'{CLIENT_NAMES[client]}:', '', *(f'- `{test}`: passed' for test in (*proof.tests, *proof.rows)), '']))
     return '\n'.join(parts).rstrip('\n')
 
 
