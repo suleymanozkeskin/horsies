@@ -178,3 +178,24 @@ def test_check_generated_files_and_full_unit_job_run_the_generator() -> None:
     assert 'clients/rust/scripts/gen_skill_table.py --check' in script
     workflow = (REPOSITORY / '.github/workflows/tests.yml').read_text(encoding='utf-8')
     assert '.github/scripts/test_rust_skill_table.py' in workflow
+
+
+def test_api_dir_equals_points_rust_gen_code_sets_model_module_at_fixture(tmp_path: Path) -> None:
+    spec_copy = _copy_spec(tmp_path)
+    gen = _load_generator()
+    model_mod, rust_gcs = gen._load_modules(spec_copy)
+    assert rust_gcs.API_DIR == spec_copy
+    assert rust_gcs.model_module is model_mod
+    assert Path(rust_gcs.model_module.__file__).resolve() == (spec_copy / 'tools' / 'model.py').resolve()
+    assert Path(rust_gcs.model_module.MODEL_DIR).resolve() == (spec_copy / 'model').resolve()
+
+
+def test_key_input_branch_checks_rust_repeatable_and_fails_closed(tmp_path: Path) -> None:
+    outcomes_copy = tmp_path / 'outcomes.rs'
+    text = OUTCOMES.read_text(encoding='utf-8')
+    needle = 'impl<R: Send + \'static> Repeatable for MaybeSignaled<R, LostReply> {'
+    assert needle in text
+    outcomes_copy.write_text(text.replace(needle, 'impl<R: Send + \'static> NotRepeatable for MaybeSignaled<R, LostReply> {', 1), encoding='utf-8')
+    result = _run('--outcomes', str(outcomes_copy), '--skill', str(_empty_skill(tmp_path)))
+    assert result.returncode != 0
+    assert 'lacks Repeatable impl' in result.stderr and 'MaybeSignaled' in result.stderr

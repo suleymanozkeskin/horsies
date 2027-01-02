@@ -73,6 +73,7 @@ def _load_modules(api_dir: Path):
     model_module = _load_python_module("skill_table_model", api_dir / "tools" / "model.py")
     rust_gen_code_sets = _load_python_module("rust_gen_code_sets", RUST_DIR / "scripts" / "gen_code_sets.py")
     rust_gen_code_sets.API_DIR = api_dir
+    rust_gen_code_sets.model_module = model_module
     return model_module, rust_gen_code_sets
 
 
@@ -223,9 +224,19 @@ def _repair_cell(call, rust_repeatable: dict[str, set[tuple[str, str]]]) -> str:
     if rule.key_input is not None:
         if rule.with_key != "SAME_CALL_AGAIN" or rule.without_key != "ONLY_AS_REPEAT":
             raise SystemExit(f"{call.id}: unexpected keyed lost_reply rule {rule!r}")
-        if "MaybeSignaledOrStarted" in maybes:
-            return f"no dedup key: {surface}; dedup key: same call again only"
-        return f"no dedup key: {surface}; dedup key: same call again, or {surface}"
+        trait = "NoWaitRepeatable" if call.id.startswith("no_wait_app.") else "Repeatable"
+        if len(maybes) == 1:
+            unkeyed_maybes, keyed_maybes = maybes, maybes
+        else:
+            unkeyed_maybes = [m for m in maybes if not m.startswith("MaybeKeyed")]
+            keyed_maybes = [m for m in maybes if m.startswith("MaybeKeyed")]
+            if not unkeyed_maybes or not keyed_maybes:
+                raise SystemExit(f"{call.id}: keyed lost_reply rule needs both unkeyed and keyed Maybe outcomes, got {maybes}")
+        if not all((m, "LostReply") in rust_repeatable[trait] for m in unkeyed_maybes):
+            raise SystemExit(f"{call.id}: model says without_key=ONLY_AS_REPEAT but outcomes.rs lacks {trait} impl for {unkeyed_maybes}")
+        if all((m, "LostReply<RepairBySameCall>") in rust_repeatable[trait] for m in keyed_maybes):
+            return f"no dedup key: {surface}; dedup key: same call again, or {surface}"
+        return f"no dedup key: {surface}; dedup key: same call again only"
     if rule.fixed == "ONLY_AS_REPEAT":
         if not all(_is_repeatable(call, m, rust_repeatable) for m in maybes):
             raise SystemExit(f"{call.id}: model says ONLY_AS_REPEAT but outcomes.rs lacks Repeatable impl for {maybes}")
