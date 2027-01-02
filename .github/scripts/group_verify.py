@@ -25,7 +25,7 @@
     group_verify.py scope --scope <changed|full> --since <ref> --sha <commit>
             --only-faults <true|false> --fault-rows <selector> [--repository <dir>]
         Maps the paths that changed since `since` (empty: the merge base of
-        --sha and origin/0.9.1) to the jobs of the run
+        --sha and origin/0.11.0) to the jobs of the run
         (below). Writes `scope_mode`, `scope_base` (the merge base commit),
         `changed_count`, `scope_jobs` (a JSON list), `unmatched_paths` (a JSON
         list) and one `run_<job>` (`true` or `false`, dashes as underscores)
@@ -2044,7 +2044,7 @@ SCOPED_JOB_NEEDS: Mapping[str, tuple[str, ...]] = {
     'fault-unit': ('python-wheel',),
 }
 
-BASE_REF = 'origin/0.9.1'
+BASE_REF = 'origin/0.11.0'
 MAX_CHANGED_PATHS = 100_000
 GIT_TIMEOUT = timedelta(minutes=2)
 

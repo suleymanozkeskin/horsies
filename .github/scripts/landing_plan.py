@@ -9,7 +9,7 @@ A name in `--tests` is one of these, with spaces or line ends between them:
   (tests/client_integration.rs stands for the program with all files that have none of their own)
 - a pytest file or node id:                 clients/python/tests/unit/test_codec.py::test_round_trip
 - a test file of the TypeScript client:     clients/typescript/tests/integration/lost_call_parse.test.ts
-- a test file or node id of the CI scripts: .github/scripts/test_run_scopes.py, ci/test_select_tests.py
+- a test file or node id of the CI scripts: .github/scripts/test_run_scopes.py
 or the one word `none`, for a change that no test can show, such as a text.
 
 A filter must have a test in the source of its crate that runs. For the core that is one of the crates of
@@ -45,7 +45,7 @@ from typing import Final
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[2] / 'scripts')]
 
 from core_crates import CoreCrate, CrateListRefused, read_core_crates, unit_test_arguments
-from repository_graph import Graph, Selection, command_of, read_graph, select_change
+from repository_graph import Graph, Selection, command_of, line_of_the_jobs, read_graph, select_change
 from rust_test_names import Match, read_crate
 
 REPOSITORY: Final[Path] = Path(__file__).resolve().parents[2]
@@ -64,6 +64,9 @@ SCRIPT_TESTS_OF_PATH: Final[dict[str, tuple[str, ...]]] = {
     '.github/scripts/test_landing_plan.py': PLANNER_TESTS,
 }
 CI_SCRIPT_TEST: Final[re.Pattern[str]] = re.compile(r'(?:\.github/scripts|ci)/test_\w+\.py')
+
+# The jobs of a full run that a landing run starts too, each for a check. Two more run in every landing run.
+JOBS_OF_A_CHECK: Final[dict[str, str]] = {'rust': 'rust-lint', 'generated': 'generated-files', 'webui': 'webui'}
 
 # The core tests that compare a generated or recorded file with the code. They run with every change of Rust code.
 GUARDS_OF_GENERATED_FILES: Final[tuple[str, ...]] = (
@@ -244,7 +247,7 @@ def outputs_of(checks: dict[str, str], tests: NamedTests, core: CoreRun) -> dict
         'run_generated': str('generated' in checks).lower(),
         'landing_python': str('python' in checks or bool(tests.python)).lower(),
         'landing_typescript': str('typescript' in checks or bool(tests.typescript)).lower(),
-        'run_webui': str('webui' in checks).lower(),
+        'jobs': line_of_the_jobs(['contract-check', 'rust-fmt', *(job for check, job in JOBS_OF_A_CHECK.items() if check in checks)]).removeprefix('jobs='),
         'run_typescript_codegen': str('typescript_codegen' in checks).lower(),
         'run_fault_harness': str('fault_harness' in checks).lower(),
         'core_tests': ' '.join(core.filters),

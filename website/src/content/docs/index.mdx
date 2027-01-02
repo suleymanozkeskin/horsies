@@ -83,7 +83,7 @@ paywalled recovery or retention, and no license trap.
 
 ## Execution & composition
 
-![One example program as a drawing beside its code. The graph fulfil has two nodes that are durable functions, and each one runs a graph of its own. The durable function checkout waits for a signal, starts the graph fulfil and a second function, and waits for both.](../../assets/readme/composition.png)
+![One example program as a drawing beside its code. The graph fulfil has two nodes that are durable functions, and each one runs a graph of its own. The durable function checkout waits for a signal, starts the graph fulfil and a second function, and waits for both.](../../../../docs/assets/readme/composition.png)
 
 - **First-class background tasks:** enqueue single tasks or batches
 directly without wrapping simple work inside a workflow.
@@ -107,7 +107,7 @@ queued work commit or roll back together; run atomic database steps
 inside PostgreSQL; or bridge a separate application database through the
 built-in outbox relay.
 
-![One transaction writes an order and starts its workflow, with the rows that PostgreSQL holds after it. Recommended, two databases: the transaction writes the order and the call into your database, and a relay moves the call from the outbox table to the Perennial database after COMMIT. After ROLLBACK, all tables have 0 rows. Also supported, one database: on COMMIT the order row and the run row have the same transaction id. After ROLLBACK, or a crash before COMMIT, both tables have 0 rows.](../../assets/readme/transaction.png)
+![One transaction writes an order and starts its workflow, with the rows that PostgreSQL holds after it. Recommended, two databases: the transaction writes the order and the call into your database, and a relay moves the call from the outbox table to the Perennial database after COMMIT. After ROLLBACK, all tables have 0 rows. Also supported, one database: on COMMIT the order row and the run row have the same transaction id. After ROLLBACK, or a crash before COMMIT, both tables have 0 rows.](../../../../docs/assets/readme/transaction.png)
 
 - **Built-in coordination primitives:** idempotency keys (same key and
 input returns the same run; different input is refused as a conflict),
@@ -117,7 +117,7 @@ hooks.
 
 ## Worker architecture & crash safety
 
-![Eighteen exports run in three isolated processes of one worker, in a container with a memory limit of 1 GB. One export is too large, and the kernel kills its process after 1.85 seconds. The two exports beside it complete, a new process takes the place of the killed one, and the worker goes on. The killed attempt is on record with signal 9. In 4 of 7 runs the kernel also ended a neighbour.](../../assets/readme/crash-containment.png)
+![Eighteen exports run in three isolated processes of one worker, in a container with a memory limit of 1 GB. One export is too large, and the kernel kills its process after 1.85 seconds. The two exports beside it complete, a new process takes the place of the killed one, and the worker goes on. The killed attempt is on record with signal 9. In 4 of 7 runs the kernel also ended a neighbour.](../../../../docs/assets/readme/crash-containment.png)
 
 - **Three execution modes inside one worker, chosen per task:**
   - **Isolated child processes:** one task per child process. A segfault or
@@ -130,7 +130,7 @@ hooks.
   - **Shared thread seats:** thread seats inside shared child processes
   for blocking or thread-safe work.
 
-![One worker declares three isolated processes, one shared async process with 64 seats and one shared thread process with 16 seats. Its process tree during a run: 67 tasks at once in 7 processes with 245 MiB of memory in total. 48 of the 64 async seats are busy, because the mail queue has a cap of 48.](../../assets/readme/execution-modes.png)
+![One worker declares three isolated processes, one shared async process with 64 seats and one shared thread process with 16 seats. Its process tree during a run: 67 tasks at once in 7 processes with 245 MiB of memory in total. 48 of the 64 async seats are busy, because the mail queue has a cap of 48.](../../../../docs/assets/readme/execution-modes.png)
 
 - **Fine-grained concurrency control:** configure child process counts,
 seats per process, per-queue caps, cluster caps, drain deadlines, and
@@ -155,7 +155,7 @@ advances while its previous wake-up still runs. That covers awaited work
 and child tasks on the seat; a detached thread or subprocess that user
 code spawns and does not wait for is outside that promise.
 
-![Worker A sends an UPDATE with token 1 and freezes while the request is on its way. Attempt 1 is declared lost, and worker B writes the row with token 2. Three seconds later the old request arrives, and PostgreSQL answers UPDATE 0: the row keeps token 2 and has one write.](../../assets/readme/fencing.png)
+![Worker A sends an UPDATE with token 1 and freezes while the request is on its way. Attempt 1 is declared lost, and worker B writes the row with token 2. Three seconds later the old request arrives, and PostgreSQL answers UPDATE 0: the row keeps token 2 and has one write.](../../../../docs/assets/readme/fencing.png)
 
 ## Doom, with every second on record
 
@@ -181,7 +181,7 @@ recorded twice.
 
 ## Contracts, failure model & verification
 
-![The network goes down after PostgreSQL committed the run of a send and before the reply arrives. After 5 seconds the app gets MaybeSent with the run id, calls app.repeat, and gets Sent with the same run id. The tables hold one run and one charge.](../../assets/readme/lost-reply.png)
+![The network goes down after PostgreSQL committed the run of a send and before the reply arrives. After 5 seconds the app gets MaybeSent with the run id, calls app.repeat, and gets Sent with the same run id. The tables hold one run and one charge.](../../../../docs/assets/readme/lost-reply.png)
 
 - **The signature is the wire contract:** input and return types are
 checked at definition, at send, at return, and on read. Wiring
@@ -207,7 +207,7 @@ against a real PostgreSQL instance in a single process with a virtual
 clock and injectable crash points, so you can test races, timeouts, and
 mid-step crashes without running a worker fleet.
 
-![A graph gives the task ship the value of the task charge, but ship does not wait for charge. perennial check refuses it with no worker and no database: the output names the code NODE_INPUT_NOT_A_DEPENDENCY, the place orders.py:39:15, which is marked in the code, and the fix.](../../assets/readme/static-check.png)
+![A graph gives the task ship the value of the task charge, but ship does not wait for charge. perennial check refuses it with no worker and no database: the output names the code NODE_INPUT_NOT_A_DEPENDENCY, the place orders.py:39:15, which is marked in the code, and the fix.](../../../../docs/assets/readme/static-check.png)
 
 ## Performance
 
@@ -297,9 +297,9 @@ and Rust share one Rust engine and one specification checked across all
 three clients. A database belongs to one client language; the core
 refuses a database installed by another.
 
-![The web UI shows a graph run: the child run of the shipping node completed, the capture_payment node failed with PAYMENT_ALREADY_CAPTURED, and the email node still ran.](../../assets/readme/web-ui-workflow-graph.png)
+![The web UI shows a graph run: the child run of the shipping node completed, the capture_payment node failed with PAYMENT_ALREADY_CAPTURED, and the email node still ran.](../../../../docs/assets/readme/web-ui-workflow-graph.png)
 
-![The web UI shows a durable function that waits for a person: its steps are on record, and it held a seat for 6 seconds of its first 1 minute 33 seconds.](../../assets/readme/web-ui-durable-function.png)
+![The web UI shows a durable function that waits for a person: its steps are on record, and it held a seat for 6 seconds of its first 1 minute 33 seconds.](../../../../docs/assets/readme/web-ui-durable-function.png)
 
 ## Free forever
 

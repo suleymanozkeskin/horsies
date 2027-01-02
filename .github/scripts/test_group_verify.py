@@ -1690,7 +1690,7 @@ def test_a_since_that_is_a_branch_of_origin_resolves(scoped_repository: tuple[Pa
 
 def test_an_empty_since_uses_the_integration_branch(scoped_repository: tuple[Path, str, str]) -> None:
     repository, first, second = scoped_repository
-    _git(repository, 'update-ref', 'refs/remotes/origin/0.9.1', first)
+    _git(repository, 'update-ref', 'refs/remotes/origin/0.11.0', first)
     assert group_verify.resolve_base(repository, '', second) == Ok(first)
 
 
@@ -1712,7 +1712,7 @@ def test_an_empty_since_without_the_integration_branch_fails(
     repository, _, second = scoped_repository
     match group_verify.resolve_base(repository, '', second):
         case Err(error=error):
-            assert error.subject == 'since origin/0.9.1'
+            assert error.subject == 'since origin/0.11.0'
         case Ok():
             pytest.fail('a missing integration branch resolved')
 

@@ -1,5 +1,5 @@
 //! The spawner thread: the one place that starts, signals and reaps child
-//! processes (Python executor design, section 2.5).
+//! processes.
 //!
 //! - Every `exec` of a child runs on this thread. Linux sends a child's
 //!   parent-death signal when the thread that forked it ends, and this

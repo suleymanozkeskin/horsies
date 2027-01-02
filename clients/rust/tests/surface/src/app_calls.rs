@@ -57,7 +57,7 @@ pub fn worker() -> Worker {
         seats_per_process: 8,
         max_drain_time: Duration::from_secs(10),
     };
-    let shared_async = SharedAsyncProcesses::new(spec.clone())
+    let shared_async = SharedAsyncProcesses::new(spec)
         .database_step_connections(2)
         .recycle_after_count(1_000)
         .recycle_above_memory_bytes(1 << 30);

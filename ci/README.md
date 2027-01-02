@@ -8,7 +8,7 @@ input selects the jobs and the revert checks (see "Scope").
 ## Start a run
 
 ```sh
-gh workflow run group-verify.yml --ref 0.9.1 -f ref=integration/group-N
+gh workflow run group-verify.yml --ref 0.11.0 -f ref=integration/group-N
 ```
 
 - `-f ref=...` is the branch, tag or commit to verify. The `resolve` job reads
@@ -38,7 +38,7 @@ The `scope` input selects the jobs and the revert checks of the run.
 | Input | Values | Effect |
 |---|---|---|
 | `scope` | `changed` (default), `full` | `changed` runs the jobs that read a changed path and the revert checks of a changed file or entry. `full` runs every job and every revert check. |
-| `since` | a commit id, a branch name, or empty (default) | The start of the change. Empty means the merge base of the tested commit and `origin/0.9.1`. A branch name is read as a branch of the repository. |
+| `since` | a commit id, a branch name, or empty (default) | The start of the change. Empty means the merge base of the tested commit and `origin/0.11.0`. A branch name is read as a branch of the repository. |
 
 When to use each scope:
 
@@ -143,7 +143,7 @@ Set `fault_rows` to run fault rows of `faults/tier1` and `faults/tier2`
 against the tested commit:
 
 ```sh
-gh workflow run group-verify.yml --ref 0.9.1 \
+gh workflow run group-verify.yml --ref 0.11.0 \
   -f ref=integration/group-N \
   -f fault_rows=all \
   -f fault_profile=default-bounds \
@@ -217,7 +217,7 @@ Run every row on both profiles from one dispatch, with no other run of the
 workflow at the same time:
 
 ```sh
-gh workflow run group-verify.yml --ref 0.9.1 \
+gh workflow run group-verify.yml --ref 0.11.0 \
   -f ref=<exit commit> \
   -f fault_rows=all \
   -f fault_profile=both \
@@ -235,7 +235,7 @@ do not fail. A second run at the same time makes all of them wait longer.
 Set `evidence` to run the proofs that `spec/model/guarantees.toml` claims, against the release build of the tested commit:
 
 ```sh
-gh workflow run group-verify.yml --ref 0.9.1 -f ref=<commit> -f since=<commit> -f evidence=all
+gh workflow run group-verify.yml --ref 0.11.0 -f ref=<commit> -f since=<commit> -f evidence=all
 ```
 
 `since` with the tested commit itself selects no suite, so the run has only the evidence. For a trial, `evidence` takes
@@ -245,6 +245,17 @@ names joined by `,`: a fault row (`L2`), a requirement of the manifest (`pgbounc
 A job is red when one of its proofs has no passed result. The job `page` joins the reports and uploads `results.json` and
 `guarantees.md` as the artifact `evidence-page`. The run writes nothing to the repository. `summary` does not read the
 evidence.
+
+A release tag needs evidence of its own commit, or of an earlier one that still holds. Before the tag, ask:
+
+```bash
+git show <proven>:.github/scripts/evidence_still_holds.py | python3 -I - <proven> <commit to tag> --run <id of the evidence run>
+```
+
+Every file of the repository is an input of every proof, except the files of a part with `read_by_no_proof` in
+`scripts/repository_graph.toml`. So a later commit may change the text of a docs page, and not a line of code. The program and
+the graph come from the proven commit, so a later commit cannot widen the rule for itself. Exit 1 names each input that changed:
+then run the evidence again on the new commit.
 
 ## The summary gate
 
@@ -262,7 +273,7 @@ The `summary` job fails when the run has one of these:
 
 ## The crate of a command
 
-A command of `ci/test-map.toml` or `ci/revert-checks.toml` that runs unit tests of the core names their crate with
+A command of `ci/revert-checks.toml` that runs unit tests of the core names their crate with
 `-p <package>`. `core/tests/fixtures/crates.toml` is the list of the crates of the core. `.github/scripts/test_core_crates.py`
 fails when a command names a crate that is not in the list, a feature that the crate does not have, or a test that it does not
 have. `scripts/move_core_module.py` writes the new crate into the commands when a module moves.

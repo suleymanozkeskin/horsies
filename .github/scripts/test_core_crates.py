@@ -207,9 +207,8 @@ def test_a_stop_signal_ends_the_program_and_starts_no_other_one(tmp_path: Path) 
 
 
 def commands() -> list[tuple[str, str]]:
-    """Each cargo command of the test map and of the revert checks, with its name."""
-    test_map = tomllib.loads((REPOSITORY / 'ci/test-map.toml').read_text(encoding='utf-8'))
-    found = [(f'test-map: {name}', group['command']) for name, group in test_map['groups'].items()]
+    """Each cargo command of the revert checks, with its name."""
+    found: list[tuple[str, str]] = []
     for file in ('revert-checks', 'revert-checks-merged'):
         document = tomllib.loads((REPOSITORY / f'ci/{file}.toml').read_text(encoding='utf-8'))
         found += [(f'{file}: {check["id"]}', check['command']) for check in document.get('check', [])]
