@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://suleymanozkeskin.github.io/perennial/galloping-horsie.svg" alt="Perennial Logo" width="200" style="border-radius: 20px" />
+  <img src="https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/hero.png" alt="Perennial" />
 </p>
 
 # Perennial
