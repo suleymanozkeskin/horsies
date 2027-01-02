@@ -696,7 +696,7 @@ jobs:
           shared-key: python-wheel
           save-if: false
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
@@ -769,7 +769,7 @@ jobs:
       - name: Put the step script on PATH
         run: echo "$GITHUB_WORKSPACE/.github/scripts" >> "$GITHUB_PATH"
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
@@ -863,7 +863,7 @@ jobs:
         run: echo "$GITHUB_WORKSPACE/.github/scripts" >> "$GITHUB_PATH"
 
       # No npm step runs, so the action caches no npm folder.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
           package-manager-cache: false
@@ -922,7 +922,7 @@ jobs:
       - name: Put the step script on PATH
         run: echo "$GITHUB_WORKSPACE/.github/scripts" >> "$GITHUB_PATH"
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
           package-manager-cache: false
@@ -1019,7 +1019,7 @@ jobs:
       - name: Put the step script on PATH
         run: echo "$GITHUB_WORKSPACE/.github/scripts" >> "$GITHUB_PATH"
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
           package-manager-cache: false
@@ -1118,7 +1118,7 @@ jobs:
           shared-key: rust-e2e
           save-if: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
           package-manager-cache: false
@@ -1127,7 +1127,7 @@ jobs:
         with:
           bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
@@ -1484,7 +1484,7 @@ jobs:
             exit "$missing"
           ' fault-folders "${paths[@]}"
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         if: ${{ steps.fault-folders.outputs.has_faults == 'true' }}
         with:
           version: ${{ env.UV_VERSION }}
