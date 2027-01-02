@@ -45,7 +45,8 @@ def checked(tests: object, repository: Path, *crates: object) -> object:
         (['clients/typescript/perennial/src/index.ts'], {'typescript', 'generated'}),
         (['CHANGELOG.md', 'website/src/content/docs/changelog.md'], {'generated'}),
         (['ci/README.md', 'README.md'], set[str]()),
-        (['faults/manifest.toml'], {'fault_harness'}),
+        # The traceability check in check-generated-files.sh reads faults/manifest.toml.
+        (['faults/manifest.toml'], {'fault_harness', 'generated'}),
         (['.github/workflows/fault-suite.yml'], {'fault_harness'}),
         (['.github/scripts/landing_plan.py', '.github/scripts/test_landing_plan.py'], set[str]()),
         (['faults/tier1/clients/typescript/package.json'], {'typescript', 'fault_harness'}),
