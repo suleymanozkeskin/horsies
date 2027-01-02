@@ -1,0 +1,1027 @@
+{
+ "version": 1,
+ "commit": "04471b62c88a",
+ "runs": [
+  {
+   "source": "faults/run 06ee74defbbb",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run 07d910f4b158",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run 1bdcb727d48a",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run 1c8378360ff4",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run 270d2eee117c",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run 3508e5302d3b",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run 359c6328aef3",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run 368692f10a32",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run 36c0955a5a99",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run 3d00c7762185",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run 4e59f3f71137",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run 4f7df8099d36",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run 55d3d0046287",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run 596998558f68",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run 5ad78a2ab007",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run 5cca68c9f95b",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run 5ed1e22aac3a",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run 618c21c94262",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run 6a250b32f36d",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run 71de6d2a4782",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run 78c58002db93",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run 804f261c49ac",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run 8cf08432dccd",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run 9d1f5d351064",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run a11fc0027b46",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run a34e79b353a5",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run b4c28b189faa",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run bbbaba76bdd8",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run bc9fc7731573",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run c1dd657403da",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run cd821228702d",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run d1c8f3392e25",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run d6fc2932953f",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run dd035f66c4ab",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run e54d764d3f57",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run e60e54c58144",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  },
+  {
+   "source": "faults/run f1872da88037",
+   "profile": "default-bounds",
+   "date": "2027-01-02"
+  }
+ ],
+ "verdicts": {
+  "B1": {
+   "default-bounds": "GREEN"
+  },
+  "B21": {
+   "default-bounds": "GREEN"
+  },
+  "B21-control": {
+   "default-bounds": "GREEN"
+  },
+  "L1-blackhole": {
+   "default-bounds": "GREEN"
+  },
+  "L1-modes": {
+   "default-bounds": "GREEN"
+  },
+  "L1-pause": {
+   "default-bounds": "GREEN"
+  },
+  "L1-refuse": {
+   "default-bounds": "GREEN"
+  },
+  "L10": {
+   "default-bounds": "GREEN"
+  },
+  "L13-data-disk": {
+   "default-bounds": "GREEN"
+  },
+  "L2": {
+   "default-bounds": "AMBER"
+  },
+  "L20": {
+   "default-bounds": "GREEN"
+  },
+  "L21": {
+   "default-bounds": "GREEN"
+  },
+  "L24-no-loss": {
+   "default-bounds": "GREEN"
+  },
+  "L24-regain": {
+   "default-bounds": "GREEN"
+  },
+  "L25-no-loss": {
+   "default-bounds": "GREEN"
+  },
+  "L25-past-bound": {
+   "default-bounds": "GREEN"
+  },
+  "L26": {
+   "default-bounds": "GREEN"
+  },
+  "L27-standby-lost": {
+   "default-bounds": "GREEN"
+  },
+  "L27-task-end": {
+   "default-bounds": "GREEN"
+  },
+  "L28-peered": {
+   "default-bounds": "GREEN"
+  },
+  "L28-unpeered": {
+   "default-bounds": "GREEN"
+  },
+  "L36": {
+   "default-bounds": "GREEN"
+  },
+  "L4": {
+   "default-bounds": "GREEN"
+  },
+  "L41": {
+   "default-bounds": "GREEN"
+  },
+  "L46": {
+   "default-bounds": "GREEN"
+  },
+  "L49-count-fill": {
+   "default-bounds": "GREEN"
+  },
+  "L49-past-span": {
+   "default-bounds": "GREEN"
+  },
+  "L50-signals": {
+   "default-bounds": "GREEN"
+  },
+  "L50-signals-async": {
+   "default-bounds": "GREEN"
+  },
+  "L51-two-primaries": {
+   "default-bounds": "GREEN"
+  },
+  "L52-server-kill": {
+   "default-bounds": "GREEN"
+  },
+  "L9": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_ctl_04_reviews.py::test_ctl_04_task_cancel_scopes_on_runs_that_a_durable_function_made": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_ctl_06_fleet.py::test_ctl_06_a_supervisor_commands_other_runs_through_recorded_calls_across_a_worker_kill": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_ctl_06_fleet.py::test_ctl_06_bug_the_worker_dies_while_the_checkpoint_is_an_inline_step": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_ctl_payouts.py::test_ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_operator_or_ended_by_the_deadline": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_dur_02_ledger.py::test_dur_02_a_connection_that_breaks_while_a_step_end_is_written_costs_only_that_wake_up": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_dur_02_ledger.py::test_dur_02_a_database_step_whose_connection_breaks_runs_again_in_the_next_wake_up_of_the_same_worker": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_dur_02_ledger.py::test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transaction": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_dur_02_ledger.py::test_dur_02_inline_steps_follow_their_retry_policies_through_two_worker_kills": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_faults.py::test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_the_same": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_flt_04_frozen_worker.py::test_flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_writes_are_fenced": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_flt_04_frozen_worker.py::test_flt_04_frozen_worker_holding_database_step_transaction_recovers_after_server_ends_its_session": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_flt_05_rolling_restart.py::test_flt_05_a_remote_drain_and_a_sigterm_drain_lose_no_step_and_no_effect": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_flt_06_poison_wake_up.py::test_flt_06_a_wake_up_that_kills_its_child_is_quarantined_at_the_crash_limit_and_spares_its_neighbour": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_flt_08_lost_replies.py::test_flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_the_repair_keeps_the_run": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_flt_08_lost_replies.py::test_flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_one_run": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_flt_10_fleet_churn.py::test_flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan_out_two_hundred_steps": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_flt_11_end_write_losses.py::test_flt_11_a_database_that_comes_back_around_the_self_stop_gives_one_of_the_two_ends": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_flt_11_end_write_losses.py::test_flt_11_a_recovery_that_loses_the_answer_to_its_own_write_ends_the_lost_attempt_once": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_flt_11_end_write_losses.py::test_flt_11_an_end_sent_again_beside_its_first_statement_that_still_runs_is_stored_once": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_flt_11_end_write_losses.py::test_flt_11_an_end_whose_answer_is_lost_twice_is_stored_once": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_mod_07_silent_end_write.py::test_mod_07_an_end_write_on_a_dead_connection_blames_nobody_and_the_step_runs_again": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_sch_02_fire_atomicity_and_clock.py::test_sch_02_a_worker_killed_mid_fire_leaves_no_partial_fire_write": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_sig_03_approvals.py::test_sig_03_a_sleep_node_that_fired_in_a_lost_wake_up_does_not_fire_again": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_sig_06_signal_at_suspend.py::test_sig_06_a_signal_that_commits_while_the_suspend_of_its_run_waits_starts_the_next_wake_up": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_sig_06_signal_at_suspend.py::test_sig_06_a_signal_that_waits_for_the_suspend_of_its_run_starts_the_next_wake_up": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_tok_01_rerun_tokens.py::test_tok_01_each_rerun_outranks_every_attempt_before_it_and_the_store_refuses_their_late_writes": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_tok_01_rerun_tokens.py::test_tok_01_the_late_write_of_a_frozen_attempt_is_refused_after_an_operator_rerun": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_transactions.py::test_txn_01_order_intake_in_the_applications_own_transaction": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_transactions.py::test_txn_02_storefront_on_its_own_database": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_tsk_01_capture.py::test_tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output_and_published_values_across_attempts": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_ver_01_loans.py::test_ver_01_a_patch_keeps_old_runs_on_the_old_path_and_new_runs_on_the_new_one": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_ver_02_claims.py::test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_and_an_unblock_restore_them": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/scenarios/test_ver_03_pricing.py::test_ver_03_workers_serve_the_versions_they_register_a_move_replays_first_and_a_child_takes_the_newest_version": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_caller_transactions_live.py::test_a_held_signal_or_start_is_applied_at_the_relay_notice_that_its_commit_sends": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_caller_transactions_live.py::test_a_keyed_send_in_two_transactions_runs_once": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_caller_transactions_live.py::test_install_outbox_on_a_fresh_app_database_is_idempotent_and_refuses_an_old_table": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_caller_transactions_live.py::test_signal_in_a_caller_transaction": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_caller_transactions_live.py::test_start_in_a_caller_transaction": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_cancel_running_live.py::test_a_cancel_that_refuses_a_running_body_leaves_it_running_and_a_cancel_that_stops_it_ends_the_run_cancelled": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_cluster_live.py::test_a_queue_cap_holds_the_number_of_running_tasks_of_that_queue_across_two_workers": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_cluster_live.py::test_a_second_worker_that_starts_while_the_first_holds_a_claim_ahead_does_not_run_the_body_again": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_cluster_live.py::test_a_task_claimed_ahead_by_a_worker_that_is_killed_is_taken_by_a_live_worker_and_runs_once": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_cluster_live.py::test_a_task_never_runs_twice_when_leases_are_short_and_two_workers_claim_ahead": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_cluster_live.py::test_a_task_that_a_killed_worker_was_running_completes_on_another_worker_when_the_loss_is_retried": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_cluster_live.py::test_a_task_that_ran_when_its_worker_was_killed_fails_as_a_lost_attempt": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_cluster_live.py::test_a_task_that_uses_its_retry_budget_on_two_workers_is_attempted_by_both": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_cluster_live.py::test_each_execution_seat_gives_the_fencing_token_of_the_first_attempt_of_its_run": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_cluster_live.py::test_the_cluster_cap_holds_the_number_of_running_tasks_across_two_workers": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_flow_live.py::test_a_paused_schedule_makes_no_run_while_a_running_schedule_of_the_same_scheduler_does": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_flow_live.py::test_a_scheduler_that_starts_again_keeps_the_fires_it_made_and_fires_on_with_later_times": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_live_worker_runtime_behaviours.py::test_live_worker_database_step_task_in_durable_workflow": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_live_worker_runtime_behaviours.py::test_live_worker_fencing_token_monotonic_and_task_timeout": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_second_set2_live.py::test_a_cancel_of_a_thread_run_that_waits_for_a_seat_ends_it_cancelled_and_its_body_never_starts": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_second_set2_live.py::test_the_timeout_gives_the_body_the_cause_timeout_passed_and_a_later_cancel_does_not_change_that_cause": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_second_set_live.py::test_a_worker_behind_a_transaction_pooler_with_a_direct_session_url_runs_a_task_and_a_graph_to_their_results": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_second_set_live.py::test_a_worker_whose_database_does_not_answer_keeps_running_logs_that_it_tries_again_and_stops_at_sigterm": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_six_programs_live_worker.py::test_live_worker_acme_billing_invoice_lifecycle": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_six_programs_live_worker.py::test_live_worker_durable_order_and_operator_repair": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_six_programs_live_worker.py::test_live_worker_graph_fanout": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_task_process_lifecycle_live.py::test_a_child_exits_at_once_when_its_parent_is_killed_while_the_task_runs": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_task_process_lifecycle_live.py::test_a_task_still_running_at_the_drain_deadline_fails_as_a_crash_that_the_worker_records_at_once": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_task_process_lifecycle_live.py::test_a_task_that_holds_the_gil_past_the_claim_lease_is_not_failed_as_stale": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_task_process_lifecycle_live.py::test_sigterm_to_every_process_of_the_worker_still_lets_the_running_task_finish": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_task_processes_live.py::test_a_crash_in_the_middle_of_a_body_gives_one_attempt_and_one_start": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_task_processes_live.py::test_a_storm_of_tasks_that_kill_their_own_child_fails_each_as_a_crash_and_the_worker_survives": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_task_processes_live.py::test_a_timeout_fails_the_task_without_a_retry_and_the_worker_then_completes_another_task": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_task_processes_live.py::test_a_timeout_kill_reaches_the_subprocesses_of_the_task": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_task_processes_live.py::test_a_timeout_leaves_the_healthy_sibling_children_running": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/e2e/test_task_shared_children_live.py::test_a_timed_out_thread_task_ends_when_its_body_returns_its_neighbour_is_not_lost_and_the_next_task_runs_on_a_new_child": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_caller_transaction_behaviours.py::test_a_committed_rerun_is_a_new_task_that_names_its_source_and_a_rolled_back_rerun_writes_nothing": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_caller_transaction_behaviours.py::test_a_second_send_under_one_key_with_another_input_is_a_key_conflict_that_names_the_first_run_and_writes_nothing": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_caller_transaction_behaviours.py::test_a_send_and_a_rerun_after_a_failed_statement_are_refused_as_an_aborted_transaction_and_write_nothing": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_client_behaviours_integration.py::test_blocking_caller_transaction_commit_and_rollback": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_client_behaviours_integration.py::test_database_step_send_batch_in_caller_transaction": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_inline_step_parallel_wait_all_and_stop_steps": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_lifecycle_commands": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_new_segment_and_segment_steps_left": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_refused_new_segment_gives_the_same_refusal_on_replay": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_replay_determinism_and_ops_replay_test": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_request_end_arrival_and_end_run_cancelled": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_second_reply_to_one_signal_is_a_defect_that_quarantines_the_run": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_signal_buffer_full_refusal": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_signal_reply_dedup_conflict": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_execution_class_and_key_storage.py::test_a_key_replays_inside_its_keep_after_the_run_ended_and_a_keep_of_zero_frees_the_key_at_the_end": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_flow_child_workflows.py::test_a_failure_in_a_nested_child_fails_every_parent_and_each_step_names_its_own_child_run": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_flow_recovery_and_commands.py::test_a_crash_after_a_task_failed_still_fails_the_graph_with_the_stored_error_and_skips_the_rest": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_flow_recovery_and_commands.py::test_a_crash_after_the_last_task_ended_still_completes_the_graph_with_its_result_and_runs_no_task_twice": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_flow_recovery_and_commands.py::test_a_lost_worker_while_a_child_is_open_lets_the_child_and_the_parent_complete_after_the_recovery": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_flow_recovery_and_commands.py::test_a_paused_graph_can_be_cancelled_and_the_task_that_was_still_waiting_is_skipped": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_flow_start_and_keys.py::test_a_second_keyed_start_with_the_same_input_gives_the_same_run_and_another_input_is_a_key_conflict": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_flow_start_and_keys.py::test_concurrent_starts_under_one_key_give_one_run_and_with_two_inputs_one_wins_and_the_other_conflicts": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_flow_start_and_keys.py::test_two_graphs_that_name_each_other_as_children_are_refused_at_create_as_unbounded_nesting": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_install_and_admission.py::test_a_later_migration_that_stays_compatible_with_this_build_admits_the_database_and_keeps_the_bookkeeping": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_install_and_admission.py::test_a_send_to_an_installed_database_that_is_in_another_state_is_refused_with_its_deploy_code_and_writes_nothing": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_spec_programs_test_runtime.py::test_program_3_durable_order_on_test_runtime": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_ss2_bounds_tokens_and_payloads.py": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_ss2_bounds_tokens_and_payloads.py::test_the_fencing_token_of_each_attempt_grows_with_the_attempt_number_and_the_run_id_stays_the_same": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_test_runtime_and_caller_tx.py::test_database_step_caller_tx_and_context_named_wire": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/integration/test_wait_edges_create.py::test_create_refuses_two_limited_durable_functions_that_run_each_other_with_run_limit_wait_cycle": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/unit/test_pu_config_checks.py": {
+   "default-bounds": "GREEN"
+  },
+  "clients/python/tests/unit/test_pu_definition_checks.py": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/caller_transactions_live.test.ts::rerun of a failed task run, unkeyed, on the perennial form: a commit makes one new run, a rollback none": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/caller_transactions_live.test.ts::send, unkeyed, on the perennial form: a commit runs once, a rollback never exists": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/cancel_per_mode_live.test.ts::an operator cancel refuses a running body with ONLY_IF_NOT_RUNNING and stops it with STOP_IF_RUNNING [ISOLATED]": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/cancel_per_mode_live.test.ts::an operator cancel refuses a running body with ONLY_IF_NOT_RUNNING and stops it with STOP_IF_RUNNING [SHARED_ASYNC]": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/cancel_per_mode_live.test.ts::an operator cancel refuses a running body with ONLY_IF_NOT_RUNNING and stops it with STOP_IF_RUNNING [SHARED_THREAD]": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/cluster_live.test.ts::a queue cap holds across two workers and two queues run at the same time each at its cap": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/cluster_live.test.ts::a task claimed ahead and a task with two workers and short leases never run a body twice": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/cluster_live.test.ts::a task claimed ahead by a killed worker is taken by a live worker and runs once": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/cluster_live.test.ts::a task that a killed worker was running completes on another worker when the loss is retried": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/cluster_live.test.ts::a task that ran when its worker was killed fails as a lost attempt": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/cluster_live.test.ts::a task that uses its retry budget on two workers is attempted by both": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/cluster_live.test.ts::each execution seat gives the fencing token of the first attempt of its run": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/cluster_live.test.ts::the cluster cap holds the number of running tasks across two workers": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/database_topologies_live.test.ts::a worker whose database does not answer keeps running, logs that it tries again, and stops at SIGTERM": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/pooler_smoke_live.test.ts::a worker behind a transaction pooler with a direct session URL runs a task and a graph to their results": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_ctl_02_03_payouts.test.ts::ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_operator_or_ended_by_the_deadline": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_ctl_06_fleet.test.ts::ctl_06_a_supervisor_commands_other_runs_through_recorded_calls_across_a_worker_kill": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_ctl_06_fleet.test.ts::ctl_06_bug_the_worker_dies_while_the_checkpoint_is_an_inline_step": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_dur_02_ledger.test.ts::dur_02_a_connection_that_breaks_while_a_step_end_is_written_costs_only_that_wake_up": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_dur_02_ledger.test.ts::dur_02_a_database_step_whose_connection_breaks_runs_again_in_the_next_wake_up_of_the_same_worker": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_dur_02_ledger.test.ts::dur_02_database_steps_survive_a_worker_kill_in_the_open_transaction": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_dur_02_ledger.test.ts::dur_02_inline_steps_follow_their_retry_policies_through_two_worker_kills": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_flt_04_frozen_worker.test.ts::flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_writes_are_fenced": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_flt_04_frozen_worker.test.ts::flt_04_frozen_worker_holding_database_step_transaction_recovers_after_server_ends_its_session": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_flt_05_rolling_restart.test.ts::flt_05_a_remote_drain_and_a_sigterm_drain_lose_no_step_and_no_effect": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_flt_06_poison_wake_up.test.ts::flt_06_a_wake_up_that_kills_its_child_is_quarantined_at_the_crash_limit_and_spares_its_neighbour": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_flt_08_lost_replies.test.ts::flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_the_repair_keeps_the_run": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_flt_08_lost_replies.test.ts::flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_one_run": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_flt_10_fleet_churn.test.ts::flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan_out_two_hundred_steps": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_lim_03_keys.test.ts::lim_03_once_keys_replay_conflict_expire_and_name_the_newest_run_on_a_task_a_graph_and_a_durable": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_sch_02_fire_atomicity_and_clock.test.ts::sch_02_a_worker_killed_mid_fire_leaves_no_partial_fire_write": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_sch_02_operations.test.ts::sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_through_its_life": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_sig_01_tickets.test.ts::sig_01_tickets_take_buffered_matched_deduplicated_and_offline_replies_in_order": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_sig_03_approvals.test.ts::sig_03_a_sleep_node_that_fired_in_a_lost_wake_up_does_not_fire_again": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_sig_03_approvals.test.ts::sig_03_signal_wait_nodes_take_buffered_signals_by_match_key_and_time_out": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_tok_01_rerun_tokens.test.ts::tok_01_each_rerun_outranks_every_attempt_before_it_and_the_store_refuses_their_late_writes": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_txn_01_order_intake.test.ts::txn_01_order_intake_in_the_applications_own_transaction": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_txn_02_storefront.test.ts::txn_02_storefront_on_its_own_database": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_ver_01_loans.test.ts::ver_01_a_patch_keeps_old_runs_on_the_old_path_and_new_runs_on_the_new_one": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_ver_02_claims.test.ts::ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_and_an_unblock_restores_them": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/scenarios/test_ver_03_pricing.test.ts::ver_03_workers_serve_the_versions_they_register_a_move_replays_first_and_a_child_takes_the_newest_version": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/spec_programs_live.test.ts::acme-billing: invoice_lifecycle takes a finance approval with a reply and cancels in its charge-notice sleep": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/spec_programs_live.test.ts::durable_order: the live worker takes the order to the payment wait, takes the signal and replies": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/spec_programs_live.test.ts::graph_fanout: a graph run of two good files and one corrupt file completes on the live worker": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/spec_programs_live.test.ts::operator_repair: the program's unblockRun and moveRunToVersion repair quarantined runs of a live worker": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/thread_seat_isolation_live.test.ts::a child of a CLI worker ends with its parent while a seat body runs": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/thread_seats_live.test.ts::a timed-out thread task ends when its body returns, its neighbour keeps its value, and the next task runs in a new child": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/worker_drain_deadline_live.test.ts::a running task finishes after SIGTERM to every process of its worker": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/e2e/worker_drain_deadline_live.test.ts::a task still running at the drain deadline fails as a crash that the worker records at once": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/integration/caller_tx_and_subsurfaces.test.ts::DatabaseStepTask: atomic app SQL + step record + tx.now.send commit, and savepoint rollback on declared error": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/integration/caller_tx_and_subsurfaces.test.ts::Ops (databaseTime, listRuns with all RunFilters, health, registeredWorkflow, checkLive, replayTest, webUi), Attempt (output.write + app.send), reads & commands": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/integration/concurrent_keyed_workflow_start.test.ts::concurrent keyed starts under one key give one run and with two inputs one wins and the other conflicts": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/integration/durable_and_graph.test.ts::durable function: newSegment, patchApplies, now/newId/record, EndRequest + app.requestEnd, declared workflow error": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/integration/durable_and_graph.test.ts::durable function: runStep (ok, declared error, retry, system failure), startStep, waitAll, stopSteps": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/integration/old_task_bodies_and_send_options.test.ts::attempt n has the number n and the fencing token n, and the run is the same in every attempt": {
+   "default-bounds": "GREEN"
+  },
+  "clients/typescript/tests/integration/wait_edges.test.ts::refuses two limited durable functions that run each other with RUN_LIMIT_WAIT_CYCLE": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core --exact client::operation_tests::wire_sends::a_rerun_takes_its_epoch_from_the_sequence_in_its_own_insert_and_a_send_takes_none": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core --exact sql_tests::v57::races::explore::pairs::end_reap::a_task_end_batch_and_the_reap_of_its_dead_worker_end_each_task_run_once": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core --exact sql_tests::v57::races::inline_begin::an_inline_attempt_whose_begin_lost_its_reply_runs_once_when_a_command_comes_before_the_next_try": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core --exact sql_tests::v57::races::late_calls::a_call_of_an_attempt_that_a_drain_gave_back_writes_nothing": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core --exact sql_tests::v57::races::late_calls::a_call_of_an_attempt_that_a_retry_replaced_writes_nothing": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core --exact sql_tests::v57::races::suspend::a_durable_suspend_that_waits_for_a_held_signal_is_released_and_the_signal_is_taken_once": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core --exact sql_tests::v57::races::suspend::a_signal_and_a_durable_suspend_that_run_at_once_lose_no_signal_in_two_hundred_rounds": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core --exact sql_tests::v57::races::suspend::a_signal_that_waits_for_a_held_durable_suspend_re_arms_the_wake_up_and_is_taken_once": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-durable --exact durable::claim_fence_tests::a_database_step_of_a_wake_up_that_lost_its_claim_rolls_back_its_sql_and_its_step": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-durable --exact durable::claim_fence_tests::an_inline_step_whose_wake_up_lost_its_claim_stops_at_its_next_check_and_writes_nothing": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-durable --exact durable::exactly_once_tests::a_graph_sleep_node_completes_once_when_its_due_wake_up_runs_twice": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-durable --exact durable::exactly_once_tests::a_sleep_whose_due_wake_up_runs_twice_completes_once": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-durable --exact durable::inline_end_rules_tests::an_inline_body_that_stops_at_a_worker_stop_runs_again_in_the_next_wake_up": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-durable --exact durable::return_settle_tests::a_return_whose_wake_up_lost_its_claim_writes_no_ending": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-durable --exact durable::store_call_tests::end_kind::ended_by_worker_ends_a_begun_attempt_and_refuses_a_stale_claim_generation": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-model --exact core::task::fencing::tests::a_rerun_of_a_chain_outranks_every_attempt_of_every_earlier_run": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-model --exact core::task::fencing::tests::the_token_of_a_rerun_attempt_outranks_every_attempt_before_it_in_the_chain": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-store --exact broker::outbox::tests::a_held_call_whose_commit_a_failover_lost_reads_not_committed": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-store --exact broker::task_contract_tests::a_publish_with_the_fence_of_a_lost_claim_is_refused_and_writes_nothing": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-store --exact history::retention_clock::tests::a_clock_that_is_set_back_opens_no_gap_and_deletes_nothing": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-store --exact history::retention_clock::tests::a_pause_of_an_hour_counts_and_a_longer_one_does_not": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-store --exact history::retention_clock::tests::a_server_clock_that_steps_ahead_drops_and_purges_nothing_early": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-store --exact history::retention_clock::tests::a_stop_of_all_workers_keeps_the_records_longer_by_its_length": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-store --exact history::retention_clock::tests::records_go_after_their_retention_when_no_worker_stopped": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-store --exact history::retention_clock::tests::two_passes_at_the_same_moment_record_one_gap": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-worker --exact worker::durable_tests::database_step_fault::a_database_step_whose_connection_is_cut_in_its_body_commits_nothing_and_runs_again_in_the_next_wake_up": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-worker --exact worker::durable_tests::database_step_fault::a_lost_commit_reply_keeps_the_committed_step_outcome_and_the_next_wake_up_does_not_run_the_body": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-worker --exact worker::durable_tests::step_attempt::an_inline_begin_that_lost_its_connection_is_sent_again_and_its_body_runs_once": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-worker --exact worker::durable_tests::step_attempt::an_inline_end_that_lost_its_connection_is_written_again_and_recorded_once": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-worker --exact worker::from_manifest::death_span_tests::a_worker_that_keeps_beating_is_not_declared_dead_at_the_short_wake_interval": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-worker --exact worker::from_manifest::death_span_tests::the_attempt_of_a_dead_worker_ends_within_the_death_span_and_a_few_beat_intervals": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-worker --exact worker::from_manifest::lingering_wait_tests::a_crash_during_a_lingering_signal_wait_loses_no_signal": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-worker --exact worker::from_manifest::loss_tests::a_durable_body_that_holds_its_thread_at_a_worker_stop_is_lost_at_the_shutdown": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-worker --exact worker::from_manifest::loss_tests::an_inline_step_lost_with_a_code_its_policy_does_not_name_ends_with_that_code_and_runs_once": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-worker --exact worker::from_manifest::loss_tests::an_inline_step_that_holds_its_thread_at_a_worker_stop_is_lost_at_the_shutdown": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-worker --exact worker::from_manifest::loss_tests::an_inline_step_that_holds_its_thread_on_a_shared_child_is_lost_at_the_shutdown": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-worker --exact worker::from_manifest::loss_tests::an_inline_step_whose_child_dies_is_recorded_lost_by_the_next_wake_up_with_the_code_of_the_loss": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-worker --exact worker::from_manifest::timer_tests::a_sleep_ends_at_its_time_on_a_worker_with_nothing_else_to_do": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-worker --exact worker::from_manifest::timer_tests::a_sleep_that_came_due_while_no_worker_ran_fires_once_when_a_worker_starts": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-worker --exact worker::liveness::tests::watchdog_self_stops_when_beats_blocked_while_main_pool_remains_healthy": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-worker --exact worker::relay::relay_lock_tests::a_relay_skips_a_held_relay_lock_without_waiting_and_a_crashed_holder_releases_it": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-worker --exact worker::reply_fault_tests::a_child_start_whose_commit_reply_is_lost_finds_the_same_minted_child_on_its_repeat": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-core-worker --exact worker::store_tests::task_contract::scheduler_tick_with_no_free_db_connection_fails_cleanly_and_writes_nothing": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_operator_or_ended_by_the_deadline_isolated": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact ctl_06_a_supervisor_commands_other_runs_through_recorded_calls_across_a_worker_kill_isolated": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact ctl_06_the_worker_dies_while_the_checkpoint_is_an_inline_step_isolated": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact dur_02_a_connection_that_breaks_while_a_step_end_is_written_costs_only_that_wake_up_as_many_as_the_crash_limit": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact dur_02_a_connection_that_breaks_while_a_step_end_is_written_costs_only_that_wake_up_one_lost": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact dur_02_a_database_step_whose_connection_breaks_runs_again_in_the_next_wake_up_of_the_same_worker_isolated": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact dur_02_ledger_posting_through_inline_and_database_steps_survives_three_kills_isolated": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_writes_are_fenced": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact flt_04_frozen_worker_holding_database_step_transaction_recovers_after_server_ends_its_session": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact flt_05_isolated": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact flt_06_isolated": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_the_repair_keeps_the_run": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_one_run": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan_out_two_hundred_steps": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact lim_03_once_keys_replay_conflict_expire_and_name_the_newest_run_on_a_task_a_graph_and_a_durable": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact sch_02_a_worker_killed_mid_fire_leaves_no_partial_fire_write": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_through_its_life": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact sig_01_tickets_take_buffered_matched_deduplicated_and_offline_replies_in_order_isolated": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact sig_03_a_sleep_node_that_fired_in_a_lost_wake_up_does_not_fire_again": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact sig_03_signal_wait_nodes_take_buffered_signals_by_match_key_and_time_out_isolated": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact txn_02_storefront_on_its_own_database": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact ver_01_isolated": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact ver_02_isolated": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-e2e --exact ver_03_workers_serve_the_versions_they_register_a_move_replays_first_and_a_child_takes_the_newest_version": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-engine --exact caller_transaction_e2e::a_send_on_a_healthy_caller_transaction_commits_with_the_caller": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-engine --exact caller_transaction_e2e::a_send_on_an_aborted_caller_transaction_is_refused_with_its_own_cause": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-engine --exact wait_edges_e2e::create_refuses_two_limited_durable_functions_that_run_each_other_with_run_limit_wait_cycle": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-test-worker --exact a_drain_past_its_timeout_ends_the_task_and_the_worker": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-test-worker --exact a_running_task_finishes_after_sigterm_to_every_process_of_its_worker": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-test-worker --exact a_shared_async_body_sees_the_cancel": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-test-worker --exact a_shared_thread_body_sees_the_cancel": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-test-worker --exact a_start_and_a_start_batch_in_a_transaction_run_after_its_commit_and_never_after_a_rollback": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-test-worker --exact a_worker_behind_a_transaction_pooler_starts_on_server_connections_that_hold_statements_of_another_process": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-test-worker --exact a_worker_behind_a_transaction_pooler_with_a_direct_session_url_runs_a_task_and_a_graph_to_their_results": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-test-worker --exact a_worker_whose_database_does_not_answer_tries_again_and_stops_at_sigterm": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-test-worker --exact an_isolated_async_body_sees_the_cancel": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-test-worker --exact an_isolated_blocking_body_sees_the_cancel": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-test-worker --exact crash_mid_body_fails_once_and_worker_stays_healthy": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-test-worker --exact test_a_killed_worker_loses_its_runs_and_a_retry_policy_recovers_them": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-test-worker --exact test_a_prefetched_claim_of_a_killed_worker_runs_once_on_the_other_worker": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-test-worker --exact test_cluster_cap_holds_across_two_workers": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-test-worker --exact test_fencing_tokens_across_execution_modes_and_retry": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-test-worker --exact the_children_of_a_worker_whose_parent_is_killed_while_a_task_runs_stop_within_the_bound": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-test-worker --exact the_fencing_token_of_a_rerun_is_above_every_attempt_before_it_in_the_chain": {
+   "default-bounds": "GREEN"
+  },
+  "perennial-test-worker --exact two_concurrent_starts_with_one_id_and_two_commands_write_one_workflow": {
+   "default-bounds": "GREEN"
+  },
+  "standard-programs --exact a_batch_runs_on_a_live_worker": {
+   "default-bounds": "GREEN"
+  }
+ }
+}
