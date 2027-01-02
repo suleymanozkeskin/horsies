@@ -69,12 +69,12 @@ def _collect(reports: Sequence[Path], results_path: Path) -> int:
 
 
 def _write(args: argparse.Namespace) -> int:
-    claims = load_claims(args.claims)
-    if isinstance(claims, Err):
-        return _refuse(str(claims.error))
     manifest = load_manifest(args.manifest)
     if isinstance(manifest, Err):
         return _refuse(manifest.error.message)
+    claims = load_claims(args.claims, manifest.value)
+    if isinstance(claims, Err):
+        return _refuse(str(claims.error))
     results = load_results(args.results)
     if isinstance(results, Err):
         return _refuse(str(results.error))
