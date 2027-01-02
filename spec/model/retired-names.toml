@@ -1,0 +1,63 @@
+# The public names that Perennial 0.10.0 retired. `spec/tools/retired_names.py` refuses each of them in the shipped
+# surface: the sources of the three clients, the specification, the pages, the skill files, the examples and the web UI.
+#
+# Under `[retired.<release>]`, each row is `old = "new"`. The check finds `old` as a whole word, in code and in text,
+# and requires the word after the last dot of `new` to appear in one of the three specifications.
+#
+# Under `[removed.<release>]`, each row is `old = "reason"` for a name removed with no replacement in the client
+# specifications.
+#
+# A name that is also a common word stands here in a longer form that only the old API had (for example
+# `WorkerExitCode.DATABASE_UNREACHABLE`, not `DATABASE_UNREACHABLE`, which is still a `TransientCode`).
+#
+# A new rename or removal adds its rows here in the same change.
+
+[retired."0.10.0"]
+stored_value_limit_bytes = "stored_value_limit"
+storedValueLimitBytes = "storedValueLimit"
+"OutputLimit.at_most" = "OutputLimit.at_most_bytes"
+"OutputLimit.atMost" = "OutputLimit.atMostBytes"
+"OutputLimit::AtMost" = "OutputLimit::AtMostBytes"
+"WorkerExitCode.DATABASE_UNREACHABLE" = "WorkerExitCode.TRANSIENT_ERROR"
+"WorkerExitCode::DatabaseUnreachable" = "WorkerExitCode::TransientError"
+WORKER_STOPPED_DURING_CHECK = "DATABASE_CONNECTION_LOST"
+TooManyPendingCalls = "CLIENT_CALLS_IN_FLIGHT_LIMIT_REACHED"
+
+[removed."0.10.0"]
+"client::RegisteredNameCache" = "Unused cache removed from perennial-core."
+"client::RegistryId" = "Unused cache removed from perennial-core."
+"client::Remembered" = "Unused cache removed from perennial-core."
+"client::AnyAnswer" = "Unused hook type removed from perennial-core."
+"Connected::names" = "Unused cache field removed from perennial-core."
+partition_maintenance_interval_seconds = "Unused worker manifest setting removed from perennial-core."
+retention_sweep_interval_seconds = "Unused worker manifest setting removed from perennial-core."
+retention_delete_batch_size = "Unused worker manifest setting removed from perennial-core."
+"worker_manifest::MaintenanceIntervalSeconds" = "Unused worker manifest type removed from perennial-core."
+"worker_manifest::SweepIntervalSeconds" = "Unused worker manifest type removed from perennial-core."
+"worker_manifest::DeleteBatchSize" = "Unused worker manifest type removed from perennial-core."
+ErrorCatalog = "Derive removed from perennial-core-derive."
+ErrorClassValues = "Derive removed from perennial-core-derive."
+"#[error_catalog" = "Derive attribute removed from perennial-core-derive."
+"#[error_class" = "Derive attribute removed from perennial-core-derive."
+"#[error_slot" = "Derive attribute removed from perennial-core-derive."
+"refusal::RefusalOf" = "Re-export removed from perennial-core; use perennial_core_operations::client_calls::refusal_of::RefusalOf."
+
+# The places that must hold a retired name, with the reason. `paths`: files or folders. `names`: the names that they
+# may hold; absent: every name. An entry that excuses nothing is refused.
+
+[[exception]]
+reason = "Historical changelog and migration guides document what older releases had."
+paths = [
+  "website/src/content/docs/changelog.md",
+  "website/src/content/docs/migrations",
+  "clients/rust/perennial/CHANGELOG.md",
+]
+
+[[exception]]
+reason = "Internal generated default catalog field name shared with perennial-core."
+paths = [
+  "clients/rust/perennial/src/client.rs",
+  "clients/typescript/perennial/src/_catalog/defaults.ts",
+  "clients/typescript/perennial/src/engine/serialize.ts",
+]
+names = ["stored_value_limit_bytes", "storedValueLimitBytes"]

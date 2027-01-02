@@ -39,6 +39,8 @@ compare "the capability table" python3 -I spec/tools/gen_capability_table.py --c
 compare "the code sets in the fixtures of the core" code_sets_of_the_core
 compare "the row rules of the schema" python3 tools/row-rules/generate.py --schema core/store/baseline/0001_schema.sql --out core/store/baseline/0002_row_rules.sql --check
 compare "the rules of the check of the surfaces" python3 -I spec/tools/test_check_parity_rules.py
+compare "the retired public names" python3 -I spec/tools/retired_names.py
+compare "the rules of the retired names check" python3 -I spec/tools/test_retired_names.py
 compare "the names of the sets in the specification" python3 -I spec/tools/set_names.py
 compare "the Python surface against the model" python3 -I spec/tools/check_parity.py --language python
 compare "the Rust surface against the model" python3 -I spec/tools/check_parity.py --language rust
