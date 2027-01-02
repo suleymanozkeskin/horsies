@@ -103,8 +103,8 @@ pooler-fixture = { files = ["clients/python/tests/fixtures/pgbouncer/pgbouncer-c
 fault-limit-pages = { files = ["website/src/content/docs/workers/heartbeats-recovery.md", "website/src/content/docs/workers/worker-architecture.md"], within = "website" }
 # Its marked blocks come from spec/model/guarantees.toml and faults/evidence/results.json.
 guarantees-page = { files = ["website/src/content/docs/concepts/guarantees.md"], within = "website" }
-# The agent skill of each client. It stands in the package, and it is a text: no lint, type check or generator of the client reads it.
-# Its readers: the checks of its code blocks, the examples that run, the tests of the skill folder in the package, the program of
+# The agent skill of each client. It stands in the package. The Rust SKILL.md names table is generated from spec/model.
+# Its other readers: the checks of its code blocks, the examples that run, the tests of the skill folder in the package, the program of
 # llms.txt, and a search of the Python unit tests through the texts of every client.
 python-skills = { files = ["clients/python/perennial/.agents/"], read_by_no_proof = "Instructions for a coding agent. The client copies them for a user, and no claimed proof does." }
 rust-skills = { files = ["clients/rust/perennial/.agents/"] }
@@ -183,7 +183,7 @@ reads = [
     "@workspace", "build", "lock-file", "lints", "core-root", "schema", "schema-tests", "metric-snapshot", "core-fixtures", "contract", "core-scans", "core-linked-tests",
     "webui-build", "licences", "rust-live-tests", "rust-surface", "rust-scripts", "python-client", "python-catalogs", "generated-defaults", "python-unit-tests", "python-live-tests", "raise-discipline-test", "deploy-checks", "typescript-client", "typescript-catalogs", "generated-defaults",
     "typescript-unit-tests", "typescript-live-tests", "build-texts", "spec-model", "spec-programs", "spec-rust", "spec-rust-client", "spec-python", "spec-typescript", "spec-tools", "spec", "crossclient",
-    "crossclient-rust", "changelog", "website", "python-skills", "rust-skills", "typescript-skills", "rust-docs-check", "rust-pages", "typescript-pages", "tools", "tools-rust", "scripts", "ci-platforms", "ci-generated", "ci-core-crates", "ci-commands",
+    "crossclient-rust", "faults", "changelog", "website", "python-skills", "rust-skills", "typescript-skills", "rust-docs-check", "rust-pages", "typescript-pages", "tools", "tools-rust", "scripts", "ci-platforms", "ci-generated", "ci-core-crates", "ci-commands",
 ]
 [targets."the files of the Python client"]
 check = "python"

@@ -127,6 +127,7 @@ part "the row rules" python3 tools/row-rules/generate.py --schema core/store/bas
 for script in gen_code_sets gen_mirror gen_blocking; do
   part "the Rust client: $script" in_folder clients/rust python3 -I "scripts/$script.py"
 done
+part "the Rust skill names table" python3 -I clients/rust/scripts/gen_skill_table.py
 for script in gen_outcome_types gen_app_calls gen_context_calls gen_init; do
   part "the Python client: $script" python3 "clients/python/tools/$script.py" spec/python/perennial clients/python/perennial
 done
