@@ -3,6 +3,7 @@ a signal answer with no target run."""
 
 from __future__ import annotations
 
+import typing
 import uuid
 from typing import Final
 
@@ -78,9 +79,9 @@ def test_each_answer_variant_is_the_record_of_its_kind(
 
 
 def test_the_cases_name_every_answer_variant_of_the_union() -> None:
-    names = {type(outcome).__name__ for _, outcome, _, _ in CASES}
-    assert names == {case[0] for case in CASES}
-    assert len(names) == 14
+    members = {(typing.get_origin(member) or member).__name__ for member in typing.get_args(CallOutcome.__value__)}
+    assert {type(outcome).__name__ for _, outcome, _, _ in CASES} == members
+    assert {case[0] for case in CASES} == members
 
 
 def test_a_signal_answer_with_no_target_run_is_a_defect_of_the_driver() -> None:

@@ -8,14 +8,10 @@ counts in no allowance of the checker.
 from __future__ import annotations
 
 import asyncio
-import os
 import random
-import signal
-from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
 
-import psutil
 import psycopg
 
 from faults.tier1.harness.statement_reply_reset import StatementReplyResetProxy
@@ -44,11 +40,8 @@ LOST_REPLY_WAIT: Final = timedelta(seconds=10)
 """How long an armed proxy waits for a committed answer to drop. Engine tuning: a shorter wait leaves more drops not
 fired when the calls are few; a drop that did not fire is recorded so and counts in no allowance."""
 
-CHILD_GONE_WAIT: Final = timedelta(seconds=5)
-"""How long the injector waits for a killed child process to leave the process table (or to be a zombie)."""
-
 POLL_S: Final = 0.05
-"""The pause between two reads of a proxy count or of a process. Engine tuning: it sets how soon a fault is seen."""
+"""The pause between two reads of a proxy count. Engine tuning: it sets how soon a fault is seen."""
 
 ACTIVE_PIDS_SQL: Final = (
     'SELECT DISTINCT s.pid FROM e2e_body_starts s'
@@ -62,73 +55,20 @@ def _active_pids(direct_url: str) -> set[int]:
         return {int(row[0]) for row in connection.execute(ACTIVE_PIDS_SQL).fetchall()}
 
 
-def _children(pid: int) -> set[int]:
-    try:
-        return {child.pid for child in psutil.Process(pid).children(recursive=True)}
-    except psutil.NoSuchProcess:
-        return set()
-
-
-@dataclass(frozen=True, slots=True)
-class Left:
-    """The process is not in the process table any more."""
-
-    cause: str
-
-
-@dataclass(frozen=True, slots=True)
-class Present:
-    """The process is in the process table; `status` is its state (a zombie has ended and waits for its parent)."""
-
-    status: str
-
-
-def _process_of(pid: int) -> Left | Present:
-    try:
-        return Present(psutil.Process(pid).status())
-    except psutil.NoSuchProcess as error:
-        return Left(str(error))
-
-
-def _signal_kill(pid: int) -> Left | None:
-    """SIGKILL to `pid`; a `Left` when the process had ended before the signal, None when the signal was sent."""
-    try:
-        os.kill(pid, signal.SIGKILL)
-    except ProcessLookupError as error:
-        return Left(str(error))
-    return None
-
-
-async def _kill_child(slot: Slot, direct_url: str) -> str | None:
-    """Kills one child of the worker of `slot` that holds a started body; gives the proof, or None when none holds one
-    or the chosen child ended before the signal."""
-    if slot.live is None:
-        return None
-    children = await asyncio.to_thread(_children, slot.live.process.pid)
-    holding = sorted(children & await asyncio.to_thread(_active_pids, direct_url))
-    if not holding or _signal_kill(holding[0]) is not None:
-        return None
-    pid = holding[0]
-    for _ in range(int(CHILD_GONE_WAIT.total_seconds() / POLL_S)):
-        match _process_of(pid):
-            case Left() | Present(status=psutil.STATUS_ZOMBIE):
-                return f'child pid {pid} of {slot.live.process.name} killed while it held a started body'
-            case Present():
-                await asyncio.sleep(POLL_S)
-    raise AssertionError(f'child pid {pid}: still runs {CHILD_GONE_WAIT} after SIGKILL')
-
-
 async def _lose_reply(proxy: StatementReplyResetProxy) -> str | None:
-    """Arms `proxy` for one drop; gives the proof, or None when no committed answer came inside the wait."""
+    """Arms `proxy` for one drop; gives the proof, or None when no committed answer came inside the wait. The count is
+    read again after the disarm, which runs on the thread of the proxy: a drop just before it is a drop."""
     before = proxy.reset_count
     proxy.arm(1)
     for _ in range(int(LOST_REPLY_WAIT.total_seconds() / POLL_S)):
         if proxy.reset_count > before:
-            marker = proxy.fired_markers[-1].decode('ascii')
-            return f'dropped the committed answer of a statement with {marker!r}; lost rows so far {proxy.lost_rows}'
+            break
         await asyncio.sleep(POLL_S)
     proxy.disarm()
-    return None
+    if proxy.reset_count == before:
+        return None
+    marker = proxy.fired_markers[-1].decode('ascii')
+    return f'dropped the committed answer of a statement with {marker!r}; lost rows so far {proxy.lost_rows}'
 
 
 async def _hold(slot: Slot, rng: random.Random) -> str | None:
@@ -152,7 +92,7 @@ async def act(
             code = await fleet.kill(slot, fault_id)
             return None if code is None else f'{slot.name} killed with exit code {code}'
         case FaultKind.KILL_CHILD:
-            return await _kill_child(slot, direct_url)
+            return await fleet.kill_child(slot, await asyncio.to_thread(_active_pids, direct_url))
         case FaultKind.CUT_WORKER:
             links = slot.proxy.cut_all()
             return None if links == 0 else f'reset {links} connections of {slot.name}'

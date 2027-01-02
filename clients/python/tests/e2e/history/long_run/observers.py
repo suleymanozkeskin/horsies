@@ -29,21 +29,25 @@ ABSENCES: Final[tuple[type[perennial.Reason], ...]] = (
 
 
 async def sight(app: perennial.AsyncPerennial, writer: HistoryWriter, op_id: int, observer: int, run: perennial.AnyRunRef) -> None:
-    """One sighting of `run`, written as the record of what the read answered."""
+    """One sighting of `run`, written as the record of what the read answered, with the time the read began and the time
+    it answered: two reads of two observers can overlap, and a read saw the run at some moment between its two times."""
+    started = now_ns()
     outcome = await app.wait(run, max_wait=NO_WAIT)
     run_id = run.id.to_text()
     match outcome:
         case perennial.StillOpen():
-            writer.answer(Source.LONG_RUN_SIGHTINGS, RunSeenOpen(op_id, observer, run_id, now_ns()))
+            writer.answer(Source.LONG_RUN_SIGHTINGS, RunSeenOpen(op_id, observer, run_id, started, now_ns()))
         case perennial.NotRead(reason=reason) if isinstance(reason, ABSENCES):
-            writer.answer(Source.LONG_RUN_SIGHTINGS, RunSeenMissing(op_id, observer, run_id, reason_code(reason), now_ns()))
+            detail = RunSeenMissing(op_id, observer, run_id, reason_code(reason), started, now_ns())
+            writer.answer(Source.LONG_RUN_SIGHTINGS, detail)
         case perennial.NotRead(reason=reason):
-            writer.answer(Source.LONG_RUN_SIGHTINGS, SightingFailed(op_id, observer, run_id, reason_code(reason), now_ns()))
+            writer.answer(Source.LONG_RUN_SIGHTINGS, SightingFailed(op_id, observer, run_id, reason_code(reason), started, now_ns()))
         case _:
             raw = wait_raw(outcome)
             end, outcome_class, code = raw['end'], raw['outcome_class'], raw['reason_code']
             assert isinstance(end, str) and isinstance(outcome_class, str) and (code is None or isinstance(code, str)), raw
-            writer.answer(Source.LONG_RUN_SIGHTINGS, RunSeenEnded(op_id, observer, run_id, end, outcome_class, code, now_ns()))
+            detail = RunSeenEnded(op_id, observer, run_id, end, outcome_class, code, started, now_ns())
+            writer.answer(Source.LONG_RUN_SIGHTINGS, detail)
 
 
 async def observe(
