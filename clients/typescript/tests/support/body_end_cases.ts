@@ -798,6 +798,11 @@ export function seatKindOf({ body }: BodyEndCase): ExecutionKind {
   }
 }
 
+/** Whether the isolated child process of a case stays. */
+export function keepsItsIsolatedProcess(bodyCase: BodyEndCase): boolean {
+  return seatKindOf(bodyCase) === "ISOLATED" && bodyCase.child === "STAYS";
+}
+
 /** The task of the runs that wait for a seat of the kind `kind`. More of them wait all the time than the worker has seats,
  * so one takes each seat as soon as it is free. */
 export function waitingTask(kind: ExecutionKind): TaskDefinition<Place, null, never> {

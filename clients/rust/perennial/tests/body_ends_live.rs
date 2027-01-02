@@ -96,8 +96,9 @@ const FOLLOWER_HOLDS: Duration = Duration::from_secs(1);
 /// How long a neighbour holds its seat: longer than a body beside it runs, which is 7 s at the most ([`SHORT_TIMEOUT`],
 /// [`GRACE`] and [`GOES_ON`]).
 const NEIGHBOUR_HOLDS: Duration = Duration::from_secs(12);
-/// The followers of each seat. So they wait for about 50 s, and the longest case has its first body for about 20 s.
-const FOLLOWERS_OF_A_SEAT: usize = 50;
+/// The followers of each seat. So they wait for about 60 s. The longest case has its first body for about 20 s, and the
+/// cases that start before it take about 10 s.
+const FOLLOWERS_OF_A_SEAT: usize = 60;
 /// The most runs of one batch.
 const BATCH: usize = 1_000;
 /// The priority of a follower: the last one.
@@ -2514,13 +2515,53 @@ fn needs_a_new_child(case: &Case) -> bool {
     case.does == Does::EndsItsProcess
 }
 
+/// Whether the isolated child of `case` stays. The worker ends an idle isolated child that ran something when a run waits
+/// that needs a new one, and the retry of a body that ended its process, got stuck or blocked its loop is such a run. So
+/// no such case runs beside this one. Pure.
+fn keeps_its_isolated_child(case: &Case) -> bool {
+    SeatKind::of(case.body) == SeatKind::Isolated && case.child == ChildAfter::Stays
+}
+
 type CaseResult = (String, Result<(), String>);
+
+/// The results of each task of `running`, when the last one ended.
+async fn results_of(mut running: JoinSet<Vec<CaseResult>>) -> Vec<CaseResult> {
+    let mut results: Vec<CaseResult> = Vec::new();
+    while let Some(joined) = running.join_next().await {
+        results.extend(joined.expect("the check of a case ends"));
+    }
+    results
+}
+
+/// Runs `cases` in `stage`, beside each other where `crew` allows it. The followers wait since `waiting_since`.
+async fn show_each(
+    stage: &Arc<Stage>,
+    crew: Crew,
+    cases: Vec<Case>,
+    waiting_since: u64,
+) -> Vec<CaseResult> {
+    let mut running: JoinSet<Vec<CaseResult>> = JoinSet::new();
+    for group in crew.groups(cases) {
+        let stage = Arc::clone(stage);
+        let _task = running.spawn(async move {
+            let mut results: Vec<CaseResult> = Vec::new();
+            for case in group {
+                let shown = stage.show(&case, waiting_since).await;
+                results.push((crew.name_of(&case), shown));
+            }
+            results
+        });
+    }
+    results_of(running).await
+}
 
 /// Runs `cases` on one worker with `crew`, beside each other where the crew allows it.
 async fn on_one_worker(crew: Crew, cases: Vec<Case>) -> Vec<CaseResult> {
     let stage = Arc::new(Stage::start(crew).await);
     // No child ran anything before the first cases.
     let (first, others): (Vec<Case>, Vec<Case>) = cases.into_iter().partition(needs_a_new_child);
+    let (keep_their_child, others): (Vec<Case>, Vec<Case>) =
+        others.into_iter().partition(keeps_its_isolated_child);
     let begun = stage.begin_each(first).await;
     let waiting_since = match stage.send_all_followers().await {
         Ok(since) => since,
@@ -2537,20 +2578,9 @@ async fn on_one_worker(crew: Crew, cases: Vec<Case>) -> Vec<CaseResult> {
             vec![(crew.name_of(&case), followed)]
         });
     }
-    for group in crew.groups(others) {
-        let stage = Arc::clone(&stage);
-        let _task = running.spawn(async move {
-            let mut results: Vec<CaseResult> = Vec::new();
-            for case in group {
-                let shown = stage.show(&case, waiting_since).await;
-                results.push((crew.name_of(&case), shown));
-            }
-            results
-        });
-    }
-    let mut results: Vec<CaseResult> = Vec::new();
-    while let Some(joined) = running.join_next().await {
-        results.extend(joined.expect("the check of a case ends"));
+    let mut results = results_of(running).await;
+    for step in [keep_their_child, others] {
+        results.extend(show_each(&stage, crew, step, waiting_since).await);
     }
     let mut stage = Arc::into_inner(stage).expect("the check of each case ended");
     results.push((
