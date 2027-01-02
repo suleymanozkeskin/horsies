@@ -127,7 +127,7 @@ def _fault(item: Mapping[str, Any]) -> FaultClaim:
 
 def _check_kinds(claims: tuple[Claim, ...], faults: tuple[FaultClaim, ...], manifest: Manifest) -> list[str]:
     row_ids = {entry.id for entry in manifest.entries if entry.runner is RunnerKind.HARNESS_ROW}
-    test_ids = {entry.id for entry in manifest.entries if entry.runner is not RunnerKind.HARNESS_ROW}
+    test_ids = {entry.id for entry in manifest.entries if entry.runner not in (RunnerKind.HARNESS_ROW, RunnerKind.MISSING)}
     wrong: list[str] = []
     for claim in claims:
         for client, proof in claim.proofs.items():

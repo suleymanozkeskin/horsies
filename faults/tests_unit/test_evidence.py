@@ -296,6 +296,24 @@ def test_a_proof_in_a_list_of_the_other_kind_is_refused(tmp_path: Path, text: st
     assert expected in refused.error.cause
 
 
+def test_a_missing_manifest_entry_is_not_treated_as_a_test_in_rows(tmp_path: Path) -> None:
+    manifest = Manifest(
+        version=1,
+        guarantees=('L2',),
+        entries=(*_manifest().entries, _entry('L99-planned', RunnerKind.MISSING)),
+    )
+    path = tmp_path / 'claims.toml'
+    path.write_text(
+        '[[claim]]\nid = "kept"\narea = "Tasks"\npromises = ["L2"]\nguarantee = "g"\nprecondition = "None."\n'
+        'python.rows = ["L99-planned"]\npython.not_covered = ""\n'
+        '[[fault]]\nsection = "Outage"\nfault = "f"\nresult = "r"\nrows = ["L99-planned"]\n',
+    )
+    loaded = load_claims(path, manifest)
+    assert isinstance(loaded, Ok)
+    assert loaded.value.claims[0].proofs[ClientKind.PYTHON].rows == (RowId('L99-planned'),)
+    assert loaded.value.faults[0].rows == (RowId('L99-planned'),)
+
+
 def test_a_claim_with_only_a_fault_row_passes_and_writes_to_the_page() -> None:
     claim = Claim('kept', 'Tasks', ('L2',), 'It is kept.', 'None.', {ClientKind.PYTHON: ClientProof(rows=(RowId('L1-refuse'),), not_covered='')})
     claims = Claims(claims=(claim,), faults=(FaultClaim('Outage', 'The database stops', 'Stored once', (RowId('L1-refuse'),)),))
