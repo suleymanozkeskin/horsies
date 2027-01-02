@@ -5,8 +5,8 @@
 use std::time::Duration;
 
 use perennial::{
-    DurableFunction, DurableFunctionSpec, EndHook, EndRequest, Execution, FirstOf2, Retention,
-    RunStop, StepError, Task, WorkflowContext, wait_first,
+    DurableFunction, DurableFunctionSpec, EndHook, EndRequest, Execution, Retention, RunStop,
+    StepError, Task, WorkflowContext, wait_first,
 };
 
 use crate::shared::{
