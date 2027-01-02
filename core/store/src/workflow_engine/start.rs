@@ -17,8 +17,9 @@ use uuid::Uuid;
 
 use crate::history::enqueue::{DeclaredRunLimitBinding, OptionSource};
 use crate::history::identity::keys::workflow_key_digest;
+use crate::history::identity::placement_group::IdPlacement;
 use crate::history::identity::uuid7::{
-    is_client_uuid7, mint_workflow_id, uuid7_birth_at, Uuid7Error,
+    is_client_uuid7, mint_workflow_id_placed, uuid7_birth_at, Uuid7Error,
 };
 use crate::workflow_engine::start_fingerprint::compute_workflow_start_digest;
 use perennial_core_model::catalog::{DeployCode, InvalidCallCode};
@@ -299,6 +300,89 @@ pub enum WorkflowStartValidationError {
     },
 }
 
+/// The idempotency key of a start after its checks, before the encoding of its
+/// text: the digest places the run id, and the encoding needs the run id.
+#[derive(Clone, Copy)]
+struct CheckedStartKey<'item> {
+    text: &'item str,
+    digest: Uuid,
+    keep: KeyKeepWindow,
+}
+
+/// Checks the key `once` of a start of `workflow_name` and makes its digest.
+/// Pure.
+///
+/// Errors: [`WorkflowStartValidationError::InvalidKey`] for an empty key or one
+/// above [`KEY_TEXT_PLAIN_MAXIMUM`] bytes;
+/// [`WorkflowStartValidationError::KeyWindowOutOfRange`] for a keep window that
+/// is not a whole number of microseconds or overflows.
+fn checked_start_key<'item>(
+    workflow_name: &str,
+    once: &'item SendOnce,
+) -> Result<CheckedStartKey<'item>, WorkflowStartValidationError> {
+    let plain_len = once.key.len();
+    if plain_len == 0 || plain_len > KEY_TEXT_PLAIN_MAXIMUM {
+        return Err(WorkflowStartValidationError::InvalidKey {
+            actual_bytes: plain_len,
+        });
+    }
+    let keep = KeyKeepWindow::from_send_once(once).map_err(|err| match err {
+        KeyKeepWindowError::MicrosOverflow | KeyKeepWindowError::NotWholeMicroseconds { .. } => {
+            WorkflowStartValidationError::KeyWindowOutOfRange {
+                keep_micros: once.keep_micros.unwrap_or(u64::MAX),
+            }
+        }
+    })?;
+    Ok(CheckedStartKey {
+        text: &once.key,
+        digest: workflow_key_digest(workflow_name, &once.key),
+        keep,
+    })
+}
+
+/// The stored form of the checked key `key` of item `item_index`: its text
+/// encoded with the run `workflow_run_id` as codec root.
+///
+/// Errors: [`WorkflowStartValidationError::InvalidKey`] for an encoded text above
+/// [`KEY_TEXT_STORED_MAXIMUM`]; [`WorkflowStartValidationError::ValueCodecRefused`]
+/// for a codec that refuses it.
+fn encoded_start_key(
+    config: &PrepareWorkflowStartConfig<'_>,
+    item_index: usize,
+    key: CheckedStartKey<'_>,
+    workflow_run_id: Uuid,
+) -> Result<PreparedOnceKey, WorkflowStartValidationError> {
+    let key_ctx = CodecContext::new(CodecRole::KeyText, CodecRoot::workflow_run(workflow_run_id));
+    let encoded_key_text = encode_stored_bytes(
+        config.codec,
+        key.text.as_bytes(),
+        &key_ctx,
+        Some(KEY_TEXT_STORED_MAXIMUM),
+    )
+    .map_err(|err| match err {
+        ValueCodecError::KeyTextTooLong { actual, .. } => {
+            WorkflowStartValidationError::InvalidKey {
+                actual_bytes: actual,
+            }
+        }
+        other @ (ValueCodecError::StoredSizeExceeded { .. }
+        | ValueCodecError::RecordedValueTooLarge { .. }
+        | ValueCodecError::CodecPanicked { .. }
+        | ValueCodecError::CodecReturnedFailure { .. }
+        | ValueCodecError::CodecMissingForEncodedValue { .. }
+        | ValueCodecError::MalformedHeader { .. }
+        | ValueCodecError::Erased(_)) => WorkflowStartValidationError::ValueCodecRefused {
+            item_index,
+            source: other,
+        },
+    })?;
+    Ok(PreparedOnceKey {
+        key_digest: key.digest,
+        encoded_key_text,
+        keep_micros: key.keep.micros_as_i64(),
+    })
+}
+
 fn prepare_single_item(
     item: &WorkflowStartItem,
     item_index: usize,
@@ -358,14 +442,20 @@ fn prepare_single_item(
         }
     }
 
-    let workflow_run_id = match item.workflow_run_id {
-        Some(id) => {
-            if !is_client_uuid7(id) {
-                return Err(WorkflowStartValidationError::InvalidWorkflowRunId { id });
-            }
-            id
-        }
-        None => mint_workflow_id()?,
+    let given_run_id = match item.workflow_run_id {
+        Some(id) if is_client_uuid7(id) => Some(id),
+        Some(id) => return Err(WorkflowStartValidationError::InvalidWorkflowRunId { id }),
+        None => None,
+    };
+    // The key is checked and digested before the run id: its digest places a
+    // new run id in the group of the key. A given run id stays as it is.
+    let key = match &item.once {
+        None => None,
+        Some(once) => Some(checked_start_key(&item.workflow_name, once)?),
+    };
+    let workflow_run_id = match given_run_id {
+        Some(id) => id,
+        None => mint_workflow_id_placed(IdPlacement::of_key(key.as_ref().map(|key| key.digest)))?,
     };
     let started_at = item
         .started_at
@@ -375,56 +465,10 @@ fn prepare_single_item(
     // 1. Compute request digest strictly on PLAIN canonical bytes BEFORE ValueCodec.
     let request_digest = compute_workflow_start_digest(item);
 
-    // 2. Validate and digest optional Once(key, keep) / Once.forever(key), then encode key_text.
-    let once = match &item.once {
+    // 2. Encode the checked key text: its codec root is the run id.
+    let once = match key {
         None => None,
-        Some(once) => {
-            let plain_len = once.key.len();
-            if plain_len == 0 || plain_len > KEY_TEXT_PLAIN_MAXIMUM {
-                return Err(WorkflowStartValidationError::InvalidKey {
-                    actual_bytes: plain_len,
-                });
-            }
-            let keep = KeyKeepWindow::from_send_once(once).map_err(|err| match err {
-                KeyKeepWindowError::MicrosOverflow
-                | KeyKeepWindowError::NotWholeMicroseconds { .. } => {
-                    WorkflowStartValidationError::KeyWindowOutOfRange {
-                        keep_micros: once.keep_micros.unwrap_or(u64::MAX),
-                    }
-                }
-            })?;
-            let key_digest = workflow_key_digest(&item.workflow_name, &once.key);
-            let key_ctx =
-                CodecContext::new(CodecRole::KeyText, CodecRoot::workflow_run(workflow_run_id));
-            let encoded_key_text = encode_stored_bytes(
-                config.codec,
-                once.key.as_bytes(),
-                &key_ctx,
-                Some(KEY_TEXT_STORED_MAXIMUM),
-            )
-            .map_err(|err| match err {
-                ValueCodecError::KeyTextTooLong { actual, .. } => {
-                    WorkflowStartValidationError::InvalidKey {
-                        actual_bytes: actual,
-                    }
-                }
-                other @ (ValueCodecError::StoredSizeExceeded { .. }
-                | ValueCodecError::RecordedValueTooLarge { .. }
-                | ValueCodecError::CodecPanicked { .. }
-                | ValueCodecError::CodecReturnedFailure { .. }
-                | ValueCodecError::CodecMissingForEncodedValue { .. }
-                | ValueCodecError::MalformedHeader { .. }
-                | ValueCodecError::Erased(_)) => WorkflowStartValidationError::ValueCodecRefused {
-                    item_index,
-                    source: other,
-                },
-            })?;
-            Some(PreparedOnceKey {
-                key_digest,
-                encoded_key_text,
-                keep_micros: keep.micros_as_i64(),
-            })
-        }
+        Some(key) => Some(encoded_start_key(config, item_index, key, workflow_run_id)?),
     };
 
     // 3. Encode input bytes through ValueCodec with role Input and root = workflow_run_id.
@@ -591,5 +635,85 @@ mod tests {
         item.due = WorkflowStartDue::AfterDelay(Duration::from_secs(86_400 * 365 * 5));
         let cfg = PrepareWorkflowStartConfig::default();
         assert!(prepare_workflow_start(&item, &cfg).is_ok());
+    }
+
+    use crate::history::identity::placement_group::PlacementGroup;
+
+    /// Keys and their groups, computed outside this crate from the framing of
+    /// `digest_plain_bytes` (SHA-256 with Python's `hashlib`): bits 50 to 61 of
+    /// the first 16 bytes of the digest.
+    const WORKFLOW_KEY_GROUPS: [(&str, &str, u16); 5] = [
+        ("checkout.order", "inv-42", 39),
+        ("checkout.order", "inv-43", 3_334),
+        ("checkout.order", "order-1", 3_969),
+        ("checkout.order", "tenant-7:invoice-9", 2_381),
+        ("checkout.order", "k\u{e9}y-\u{fc}", 1_587),
+    ];
+
+    fn keyed_start(workflow: &str, key: &str) -> WorkflowStartItem {
+        let mut item = WorkflowStartItem::new(workflow, Some(1), 2, b"{}".to_vec());
+        item.once = Some(SendOnce::forever(key).expect("a key"));
+        item
+    }
+
+    fn group_number(id: Uuid) -> u16 {
+        PlacementGroup::of_id(id).number()
+    }
+
+    #[test]
+    fn a_keyed_start_mints_its_run_id_in_the_group_of_its_key() {
+        let config = PrepareWorkflowStartConfig::default();
+        for (workflow, key, group) in WORKFLOW_KEY_GROUPS {
+            let first =
+                prepare_workflow_start(&keyed_start(workflow, key), &config).expect("a start");
+            let again =
+                prepare_workflow_start(&keyed_start(workflow, key), &config).expect("a start");
+            assert_ne!(
+                first.workflow_run_id, again.workflow_run_id,
+                "two mints, two ids"
+            );
+            for prepared in [&first, &again] {
+                assert_eq!(
+                    group_number(prepared.workflow_run_id),
+                    group,
+                    "the run id of key {key}"
+                );
+                let digest = prepared.once.as_ref().expect("a key").key_digest;
+                assert_eq!(group_number(digest), group, "the digest of key {key}");
+            }
+        }
+        let batch = WorkflowStartBatch {
+            items: WORKFLOW_KEY_GROUPS
+                .iter()
+                .map(|(workflow, key, _)| keyed_start(workflow, key))
+                .collect(),
+        };
+        let prepared = prepare_workflow_start_batch(&batch, &config).expect("a batch");
+        let groups: Vec<u16> = prepared
+            .items
+            .iter()
+            .map(|item| group_number(item.workflow_run_id))
+            .collect();
+        let expected: Vec<u16> = WORKFLOW_KEY_GROUPS
+            .iter()
+            .map(|(_, _, group)| *group)
+            .collect();
+        assert_eq!(
+            groups, expected,
+            "each item of a batch in the group of its own key"
+        );
+    }
+
+    #[test]
+    fn a_keyed_start_keeps_a_given_run_id() {
+        let config = PrepareWorkflowStartConfig::default();
+        let given = Uuid::from_u128(0x01a2_52f5_1640_7000_8000_0000_0000_0001);
+        let mut item = keyed_start("checkout.order", "inv-42");
+        item.workflow_run_id = Some(given);
+        let prepared = prepare_workflow_start(&item, &config).expect("a start");
+        assert_eq!(
+            prepared.workflow_run_id, given,
+            "a given run id stays as it is"
+        );
     }
 }

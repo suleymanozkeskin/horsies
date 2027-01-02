@@ -50,12 +50,12 @@ use crate::operations::wire::families::sends::build::{
 use crate::operations::wire::families::sends::requests::{
     RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest, SendTaskRequest,
     SignalOrStartWorkflowRequest, SignalWorkflowRequest, StartWorkflowBatchRequest,
-    StartWorkflowRequest,
+    StartWorkflowRequest, WorkflowItem, WorkflowTarget,
 };
 use crate::operations::wire::families::sends::resolve::{
     defaults_of_row, definition_of_read, mint_failure, task_default_retention_class_id,
-    task_not_registered, IdSource, FIRST_WORKFLOW_CLASS, FOREVER_CLASS, PERIOD_CLASS,
-    TASK_DEFAULTS, WORKFLOW_DEFAULT_RETENTION,
+    task_not_registered, task_run_placement, workflow_run_placement, IdSource,
+    FIRST_WORKFLOW_CLASS, FOREVER_CLASS, PERIOD_CLASS, TASK_DEFAULTS, WORKFLOW_DEFAULT_RETENTION,
 };
 use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::operation::BuildFailure;
@@ -81,6 +81,7 @@ use perennial_core_store::broker::workflow_reads::{
     WorkflowReadOutcome, WorkflowRunLocation,
 };
 use perennial_core_store::history::enqueue::{PrepareSendConfig, TaskSendBatch};
+use perennial_core_store::history::identity::placement_group::IdPlacement;
 use perennial_core_store::history::reads::{TaskReadOutcome, TaskRunDetail};
 use perennial_core_store::history::rerun::caller::OwnTransaction;
 use perennial_core_store::history::rerun::steps::{end_kind_of, rerun_retention, RerunRetention};
@@ -136,14 +137,28 @@ async fn id_source_in(step: &mut StepCall<'_, '_>, call: CallName) -> Result<IdS
 }
 
 /// The run id of an item: `given`, or none (the prepare step mints it from
-/// the wall clock), or one minted at the clock of the step.
+/// the wall clock), or one minted at the clock of the step and placed by
+/// `placement`.
 fn item_id_from(
     ids: IdSource,
     given: Option<uuid::Uuid>,
+    placement: impl FnOnce() -> IdPlacement,
     call: CallName,
 ) -> Result<Option<uuid::Uuid>, Failure> {
-    ids.item_id(given)
+    ids.item_id(given, placement)
         .map_err(|error| mint_failure(error, call))
+}
+
+/// The run id of the workflow item `item` of `workflow`: as [`item_id_from`],
+/// placed in the group of the item's key when `ids` mints it here.
+fn start_item_id(
+    ids: IdSource,
+    workflow: &WorkflowTarget,
+    item: &WorkflowItem,
+    call: CallName,
+) -> Result<Option<uuid::Uuid>, Failure> {
+    let placement = || workflow_run_placement(workflow.name.as_str(), item.key.as_ref());
+    item_id_from(ids, item.run.map(|run| run.uuid()), placement, call)
 }
 
 /// The site of a read on the transaction of the database step: the read ran on
@@ -477,8 +492,15 @@ pub(crate) async fn run_send(
         )
         .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?,
     };
-    let run = item_id_from(ids, request.call.item.run.map(|run| run.uuid()), call)
-        .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?;
+    let key = request.call.item.key.as_ref();
+    let placement = || task_run_placement(request.call.task.name.as_str(), key);
+    let run = item_id_from(
+        ids,
+        request.call.item.run.map(|run| run.uuid()),
+        placement,
+        call,
+    )
+    .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?;
     let item = task_send_item(
         &request.call.task,
         request.call.trace.as_ref(),
@@ -545,7 +567,8 @@ pub(crate) async fn run_send_batch(
     .map_err(|f| build_err::<SendTaskBatchInCaller>(f.into()))?;
     let mut items = Vec::with_capacity(classes.len());
     for (item, class) in request.call.items.0.into_iter().zip(classes) {
-        let run = item_id_from(ids, item.run.map(|run| run.uuid()), call)
+        let placement = || task_run_placement(request.call.task.name.as_str(), item.key.as_ref());
+        let run = item_id_from(ids, item.run.map(|run| run.uuid()), placement, call)
             .map_err(|f| build_err::<SendTaskBatchInCaller>(f.into()))?;
         items.push(task_send_item(
             &request.call.task,
@@ -602,12 +625,9 @@ pub(crate) async fn run_start(
         .await
         .map_err(|f| build_err::<StartWorkflowInCaller>(f.into()))?,
     };
-    let run = item_id_from(
-        ids,
-        request.call.item.run.map(|run| run.uuid()),
-        contract.call,
-    )
-    .map_err(|f| build_err::<StartWorkflowInCaller>(f.into()))?;
+    let (workflow, item) = (&request.call.workflow, &request.call.item);
+    let run = start_item_id(ids, workflow, item, contract.call)
+        .map_err(|f| build_err::<StartWorkflowInCaller>(f.into()))?;
     let item = workflow_start_item(
         &request.call.workflow,
         request.call.trace.as_ref(),
@@ -663,7 +683,7 @@ pub(crate) async fn run_start_batch(
     .map_err(|f| build_err::<StartWorkflowBatchInCaller>(f.into()))?;
     let mut items = Vec::with_capacity(classes.len());
     for (item, class) in request.call.items.0.into_iter().zip(classes) {
-        let run = item_id_from(ids, item.run.map(|run| run.uuid()), contract.call)
+        let run = start_item_id(ids, &request.call.workflow, &item, contract.call)
             .map_err(|f| build_err::<StartWorkflowBatchInCaller>(f.into()))?;
         items.push(workflow_start_item(
             &request.call.workflow,
@@ -736,9 +756,11 @@ pub(crate) async fn run_signal(
                 ))
             }
         };
-    let request_id = ids.required_id(request.call.request).map_err(|error| {
-        build_err::<SignalWorkflowInCaller>(mint_failure(error, contract.call).into())
-    })?;
+    let request_id = ids
+        .required_id(request.call.request, IdPlacement::AnyGroup)
+        .map_err(|error| {
+            build_err::<SignalWorkflowInCaller>(mint_failure(error, contract.call).into())
+        })?;
     let (match_key, dedup) = signal_keys(&request.call.signal);
     let signal = SignalSendRequest {
         target: location,
@@ -795,8 +817,8 @@ pub(crate) async fn run_signal_or_start(
         .await
         .map_err(|f| build_err::<SignalOrStartWorkflowInCaller>(f.into()))?,
     };
-    let given = request.call.item.run.map(|run| run.uuid());
-    let run = item_id_from(ids, given, contract.call)
+    let (workflow, item) = (&request.call.workflow, &request.call.item);
+    let run = start_item_id(ids, workflow, item, contract.call)
         .map_err(|f| build_err::<SignalOrStartWorkflowInCaller>(f.into()))?;
     let item = workflow_start_item(
         &request.call.workflow,
@@ -934,7 +956,8 @@ pub(crate) async fn run_task_rerun(
     let mut rerun =
         TaskRerunRequest::new(source_run.uuid(), class, request.call.reason.into_string());
     rerun.source_retention_class_id = Some(source.retention_class_id);
-    rerun.command_id = item_id_from(ids, request.call.run.map(|run| run.uuid()), call)
+    let placement = || IdPlacement::of_rerun_source(source_run.uuid());
+    rerun.command_id = item_id_from(ids, request.call.run.map(|run| run.uuid()), placement, call)
         .map_err(|f| build_err::<RerunTaskRunInCaller>(f.into()))?;
     rerun.once = request.call.key.map(|key| key.0);
     rerun.trace = request.call.trace.as_ref().map(task_trace);
@@ -972,7 +995,10 @@ pub(crate) async fn run_workflow_rerun(
         })
         .map_err(refused)?;
     let command_id = ids
-        .required_id(request.call.run.map(|run| run.uuid()))
+        .required_id(
+            request.call.run.map(|run| run.uuid()),
+            IdPlacement::of_rerun_source(request.call.source.uuid()),
+        )
         .map_err(|error| {
             build_err::<RerunWorkflowRunInCaller>(mint_failure(error, contract.call).into())
         })?;

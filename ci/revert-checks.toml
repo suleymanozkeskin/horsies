@@ -5113,3 +5113,57 @@ replace = "    let elapsed = Instant::now().saturating_duration_since(started);"
 command = 'cargo test -p perennial-core-durable --lib -- durable::step_pool_tests::a_database_step_that_the_limit_stops_early_is_the_phase_of_the_limit --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-new-millisecond-starts-its-counter-at-the-drawn-value"
+file = "core/store/src/history/identity/uuid7.rs"
+find = "            (false, _) => (now, self.counter_start()),"
+replace = "            (false, _) => (now, 0),"
+command = 'cargo test -p perennial-core-store --lib -- history::identity::uuid7::tests::a_new_millisecond_and_a_used_up_counter_start_the_counter_at_the_drawn_value --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-keyed-send-mints-its-run-id-in-the-group-of-its-key"
+file = "core/store/src/history/enqueue.rs"
+find = "        None => mint_task_id_placed(IdPlacement::of_key(key.as_ref().map(|key| key.digest)))?,"
+replace = "        None => mint_task_id_placed(IdPlacement::AnyGroup)?,"
+command = 'cargo test -p perennial-core-store --lib -- history::enqueue::tests::a_keyed_send_mints_its_run_id_in_the_group_of_its_key --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-keyed-start-mints-its-run-id-in-the-group-of-its-key"
+file = "core/store/src/workflow_engine/start.rs"
+find = "        None => mint_workflow_id_placed(IdPlacement::of_key(key.as_ref().map(|key| key.digest)))?,"
+replace = "        None => mint_workflow_id_placed(IdPlacement::AnyGroup)?,"
+command = 'cargo test -p perennial-core-store --lib -- workflow_engine::start::tests::a_keyed_start_mints_its_run_id_in_the_group_of_its_key --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-keyed-id-on-the-database-clock-takes-the-group-of-its-key"
+file = "core/operations/src/operations/wire/families/sends/resolve.rs"
+find = "                mint_task_id_at_placed(millis, placement()).map(Some)"
+replace = "                mint_task_id_at_placed(millis, IdPlacement::AnyGroup).map(Some)"
+command = 'cargo test -p perennial-core-operations --lib -- operations::wire::families::sends::resolve::id_source_tests::an_id_on_the_database_clock_takes_the_group_of_its_key_and_the_time_of_the_database --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-prepared-rerun-takes-the-group-of-its-source"
+file = "core/store/src/history/rerun/steps.rs"
+find = "        None => mint_task_id_placed(IdPlacement::of_rerun_source(request.source_task_run_id))"
+replace = "        None => mint_task_id_placed(IdPlacement::AnyGroup)"
+command = 'cargo test -p perennial-core-store --lib -- history::rerun::tests::a_rerun_takes_the_group_of_its_source_and_a_chain_keeps_one_group --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-rerun-operation-takes-the-group-of-its-source"
+file = "core/operations/src/operations/sends/task_send/rerun.rs"
+find = "        None => mint_task_id_placed(IdPlacement::of_rerun_source(request.source_task_run_id))"
+replace = "        None => mint_task_id_placed(IdPlacement::AnyGroup)"
+command = 'cargo test -p perennial-core-operations --lib -- operations::sends::task_send::tests::a_rerun_prepares_its_new_run_in_the_group_of_its_source --exact'
+expect = "fail"
+timeout_minutes = 45

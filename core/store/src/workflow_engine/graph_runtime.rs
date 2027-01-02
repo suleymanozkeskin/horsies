@@ -2000,6 +2000,30 @@ mod tests {
         }
     }
 
+    /// A tree that began under 0.10.0 must find its steps again under a later
+    /// release: the engine computes these ids again at each execution. The values
+    /// are computed outside this crate (SHA-256 with Python's `hashlib`, over the
+    /// framing of `try_mint_engine_v8_id`) for a root id of the form that 0.10.0
+    /// minted: counter 0 and 62 random bits, with no placement group.
+    #[test]
+    fn the_derived_ids_of_a_root_of_the_0_10_0_form_are_the_ids_that_0_10_0_made() {
+        let root = Uuid::parse_str("01a252f5-1640-7000-b3c1-9e2d47a5f0c8").unwrap();
+        assert_eq!(
+            mint_step_task_run_id(root, root, 1).unwrap().to_string(),
+            "01a252f5-1640-8792-8afb-e2e46c54eeb6"
+        );
+        assert_eq!(
+            mint_step_task_run_id(root, root, 2).unwrap().to_string(),
+            "01a252f5-1640-86b5-a173-2a31695228af"
+        );
+        assert_eq!(
+            mint_child_workflow_run_id(root, root, 3)
+                .unwrap()
+                .to_string(),
+            "01a252f5-1640-851f-aa0e-78772665c867"
+        );
+    }
+
     #[test]
     fn deterministic_step_and_child_ids_anchor_to_root_birth_time() {
         let root = mint_workflow_id().unwrap();

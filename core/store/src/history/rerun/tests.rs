@@ -459,3 +459,53 @@ fn prepare_supports_workflow_step_and_hook_origins_and_validates_reason_bounds()
         Err(TaskRerunError::InvalidOperatorReason { .. })
     ));
 }
+
+/// The rerun of `run` as the rerun prepare makes it, with a key when `key` is
+/// some: the new task run id.
+fn rerun_id_of(run: &TaskRunRecord, key: Option<&str>) -> Uuid {
+    let mut request = TaskRerunRequest::new(run.task_run_id, 1, "rerun in its group");
+    request.once = key.map(|key| SendOnce::forever(key).unwrap());
+    let outcome = prepare_task_rerun_from_source(
+        &request,
+        RerunSourceSnapshot::Ended {
+            run: Box::new(run.clone()),
+            end: Box::new(sample_end(run, RunEndKind::Failed)),
+            decoded_input: Some(DecodedValue::Decoded(b"{}".to_vec())),
+            definition: sample_definition(None),
+        },
+        &PrepareSendConfig::default(),
+    )
+    .unwrap();
+    let PrepareTaskRerunOutcome::Ready(prepared) = outcome else {
+        panic!("expected Ready, got {outcome:?}");
+    };
+    prepared.send.task_run_id
+}
+
+#[test]
+fn a_rerun_takes_the_group_of_its_source_and_a_chain_keeps_one_group() {
+    use crate::history::identity::placement_group::PlacementGroup;
+    let first = sample_run(TaskRunOrigin::Send, None);
+    let group = PlacementGroup::of_id(first.task_run_id);
+
+    let second_id = rerun_id_of(&first, None);
+    let mut second = sample_run(TaskRunOrigin::Rerun, Some(first.task_run_id));
+    second.task_run_id = second_id;
+    second.rerun_of_task_run_id = Some(first.task_run_id);
+    let third_id = rerun_id_of(&second, None);
+
+    for id in [second_id, third_id] {
+        assert_ne!(id, first.task_run_id);
+        assert_eq!(
+            PlacementGroup::of_id(id),
+            group,
+            "a rerun stays in the group of its chain"
+        );
+    }
+    // A key of the rerun does not move it: the key of a rerun is scoped by the
+    // chain, and the order of the fencing token depends on the group of the chain.
+    assert_eq!(
+        PlacementGroup::of_id(rerun_id_of(&first, Some("rerun-key-1"))),
+        group
+    );
+}

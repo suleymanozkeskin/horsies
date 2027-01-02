@@ -24,7 +24,8 @@ use super::identity::keys::{
     creating_run_limit_key_digest, input_field_limit_key_digest, no_creating_run_limit_key_digest,
     task_key_digest, whole_limit_key_digest, IdempotencyKeyError, ScopedIdempotencyKey,
 };
-use super::identity::uuid7::{is_client_uuid7, mint_task_id, uuid7_birth_at, Uuid7Error};
+use super::identity::placement_group::IdPlacement;
+use super::identity::uuid7::{is_client_uuid7, mint_task_id_placed, uuid7_birth_at, Uuid7Error};
 use super::rerun::input_envelope::{end_of_number, end_of_string};
 use perennial_core_model::catalog::{DeployCode, InvalidCallCode};
 use perennial_core_model::core::codec::{check_json_text, StrictJsonError};
@@ -559,6 +560,85 @@ pub(crate) fn encode_send_options_fingerprint(item: &TaskSendItem) -> SendOption
     )
 }
 
+/// The idempotency key of a send after its checks, before the encoding of its
+/// text: the digest places the run id, and the encoding needs the run id.
+#[derive(Clone, Copy)]
+struct CheckedSendKey<'item> {
+    text: &'item str,
+    digest: Uuid,
+    keep: KeyKeepWindow,
+}
+
+/// Checks the key `once` of a send of `task_name` and makes its digest. Pure.
+///
+/// Errors: [`SendValidationError::InvalidKey`] for an empty key or one above
+/// [`KEY_TEXT_PLAIN_MAXIMUM`] bytes; [`SendValidationError::KeyWindowOutOfRange`]
+/// for a keep window that is not a whole number of microseconds or overflows.
+fn checked_send_key<'item>(
+    task_name: &str,
+    once: &'item SendOnce,
+) -> Result<CheckedSendKey<'item>, SendValidationError> {
+    let plain_len = once.key.len();
+    if plain_len == 0 || plain_len > KEY_TEXT_PLAIN_MAXIMUM {
+        return Err(SendValidationError::InvalidKey {
+            actual_bytes: plain_len,
+        });
+    }
+    let keep = KeyKeepWindow::from_send_once(once).map_err(|err| match err {
+        KeyKeepWindowError::MicrosOverflow | KeyKeepWindowError::NotWholeMicroseconds { .. } => {
+            SendValidationError::KeyWindowOutOfRange {
+                keep_micros: once.keep_micros.unwrap_or(u64::MAX),
+            }
+        }
+    })?;
+    Ok(CheckedSendKey {
+        text: &once.key,
+        digest: task_key_digest(task_name, &once.key),
+        keep,
+    })
+}
+
+/// The stored form of the checked key `key` of item `item_index`: its text
+/// encoded with the run `task_run_id` as codec root.
+///
+/// Errors: [`SendValidationError::InvalidKey`] for an encoded text above
+/// [`KEY_TEXT_STORED_MAXIMUM`]; [`SendValidationError::ValueCodecRefused`] for a
+/// codec that refuses it.
+fn encoded_send_key(
+    config: &PrepareSendConfig<'_>,
+    item_index: usize,
+    key: CheckedSendKey<'_>,
+    task_run_id: Uuid,
+) -> Result<PreparedOnceKey, SendValidationError> {
+    let key_ctx = CodecContext::new(CodecRole::KeyText, value_tree_root(None, None, task_run_id));
+    let encoded_key_text = encode_stored_bytes(
+        config.codec,
+        key.text.as_bytes(),
+        &key_ctx,
+        Some(KEY_TEXT_STORED_MAXIMUM),
+    )
+    .map_err(|err| match err {
+        ValueCodecError::KeyTextTooLong { actual, .. } => SendValidationError::InvalidKey {
+            actual_bytes: actual,
+        },
+        other @ (ValueCodecError::StoredSizeExceeded { .. }
+        | ValueCodecError::RecordedValueTooLarge { .. }
+        | ValueCodecError::CodecPanicked { .. }
+        | ValueCodecError::CodecReturnedFailure { .. }
+        | ValueCodecError::CodecMissingForEncodedValue { .. }
+        | ValueCodecError::MalformedHeader { .. }
+        | ValueCodecError::Erased(_)) => SendValidationError::ValueCodecRefused {
+            item_index,
+            source: other,
+        },
+    })?;
+    Ok(PreparedOnceKey {
+        key_digest: key.digest,
+        encoded_key_text,
+        keep_micros: key.keep.micros_as_i64(),
+    })
+}
+
 fn prepare_single_item(
     item: &TaskSendItem,
     item_index: usize,
@@ -632,14 +712,20 @@ fn prepare_single_item(
         }
     }
 
-    let task_run_id = match item.task_run_id {
-        Some(id) => {
-            if !is_client_uuid7(id) {
-                return Err(SendValidationError::InvalidTaskRunId { id });
-            }
-            id
-        }
-        None => mint_task_id()?,
+    let given_run_id = match item.task_run_id {
+        Some(id) if is_client_uuid7(id) => Some(id),
+        Some(id) => return Err(SendValidationError::InvalidTaskRunId { id }),
+        None => None,
+    };
+    // The key is checked and digested before the run id: its digest places a
+    // new run id in the group of the key. A given run id stays as it is.
+    let key = match &item.once {
+        None => None,
+        Some(once) => Some(checked_send_key(&item.task_name, once)?),
+    };
+    let task_run_id = match given_run_id {
+        Some(id) => id,
+        None => mint_task_id_placed(IdPlacement::of_key(key.as_ref().map(|key| key.digest)))?,
     };
     let sent_at = item
         .sent_at
@@ -650,54 +736,10 @@ fn prepare_single_item(
     let options_fp = encode_send_options_fingerprint(item);
     let request_digest = task_request_digest(&item.task_name, &item.plain_input, &options_fp);
 
-    // 2. Validate and digest optional Once(key, keep) / Once.forever(key), then encode key_text.
-    let once = match &item.once {
+    // 2. Encode the checked key text: its codec root is the run id.
+    let once = match key {
         None => None,
-        Some(once) => {
-            let plain_len = once.key.len();
-            if plain_len == 0 || plain_len > KEY_TEXT_PLAIN_MAXIMUM {
-                return Err(SendValidationError::InvalidKey {
-                    actual_bytes: plain_len,
-                });
-            }
-            let keep = KeyKeepWindow::from_send_once(once).map_err(|err| match err {
-                KeyKeepWindowError::MicrosOverflow
-                | KeyKeepWindowError::NotWholeMicroseconds { .. } => {
-                    SendValidationError::KeyWindowOutOfRange {
-                        keep_micros: once.keep_micros.unwrap_or(u64::MAX),
-                    }
-                }
-            })?;
-            let key_digest = task_key_digest(&item.task_name, &once.key);
-            let key_ctx =
-                CodecContext::new(CodecRole::KeyText, value_tree_root(None, None, task_run_id));
-            let encoded_key_text = encode_stored_bytes(
-                config.codec,
-                once.key.as_bytes(),
-                &key_ctx,
-                Some(KEY_TEXT_STORED_MAXIMUM),
-            )
-            .map_err(|err| match err {
-                ValueCodecError::KeyTextTooLong { actual, .. } => SendValidationError::InvalidKey {
-                    actual_bytes: actual,
-                },
-                other @ (ValueCodecError::StoredSizeExceeded { .. }
-                | ValueCodecError::RecordedValueTooLarge { .. }
-                | ValueCodecError::CodecPanicked { .. }
-                | ValueCodecError::CodecReturnedFailure { .. }
-                | ValueCodecError::CodecMissingForEncodedValue { .. }
-                | ValueCodecError::MalformedHeader { .. }
-                | ValueCodecError::Erased(_)) => SendValidationError::ValueCodecRefused {
-                    item_index,
-                    source: other,
-                },
-            })?;
-            Some(PreparedOnceKey {
-                key_digest,
-                encoded_key_text,
-                keep_micros: keep.micros_as_i64(),
-            })
-        }
+        Some(key) => Some(encoded_send_key(config, item_index, key, task_run_id)?),
     };
 
     // 3. Encode input bytes through ValueCodec with role Input and effective stored limit.
@@ -1539,5 +1581,102 @@ mod tests {
             "encode_send_options_fingerprint must use stack storage with 0 heap allocs, got {allocs}"
         );
         assert!(!fp.is_empty());
+    }
+
+    /// Keys and their groups, computed outside this crate from the framing of
+    /// `digest_plain_bytes` (SHA-256 with Python's `hashlib`; the digest of
+    /// "inv-42" is the one that `keys.rs` pins): bits 50 to 61 of the first 16
+    /// bytes of the digest.
+    const TASK_KEY_GROUPS: [(&str, &str, u16); 5] = [
+        ("billing.charge", "inv-42", 623),
+        ("billing.charge", "inv-43", 1_021),
+        ("billing.charge", "order-1", 723),
+        ("billing.charge", "tenant-7:invoice-9", 2_640),
+        ("billing.charge", "k\u{e9}y-\u{fc}", 3_802),
+    ];
+
+    fn keyed_send(task: &str, key: &str) -> TaskSendItem {
+        let mut item = TaskSendItem::new(task, 1, b"{}".to_vec());
+        item.once = Some(SendOnce::forever(key).expect("a key"));
+        item
+    }
+
+    use crate::history::identity::placement_group::PlacementGroup;
+    use crate::history::identity::uuid7::mint_task_id_at_placed;
+
+    fn group_number(id: Uuid) -> u16 {
+        PlacementGroup::of_id(id).number()
+    }
+
+    #[test]
+    fn a_keyed_send_mints_its_run_id_in_the_group_of_its_key() {
+        let config = PrepareSendConfig::default();
+        for (task, key, group) in TASK_KEY_GROUPS {
+            let first = prepare_task_send(&keyed_send(task, key), &config).expect("a send");
+            let again = prepare_task_send(&keyed_send(task, key), &config).expect("a send");
+            assert_ne!(first.task_run_id, again.task_run_id, "two mints, two ids");
+            for prepared in [&first, &again] {
+                assert_eq!(
+                    group_number(prepared.task_run_id),
+                    group,
+                    "the run id of key {key}"
+                );
+                let digest = prepared.once.as_ref().expect("a key").key_digest;
+                assert_eq!(group_number(digest), group, "the digest of key {key}");
+            }
+        }
+        let batch = TaskSendBatch::new(
+            TASK_KEY_GROUPS
+                .iter()
+                .map(|(task, key, _)| keyed_send(task, key))
+                .collect(),
+        );
+        let prepared = prepare_task_send_batch(&batch, &config).expect("a batch");
+        let groups: Vec<u16> = prepared
+            .items
+            .iter()
+            .map(|item| group_number(item.task_run_id))
+            .collect();
+        let expected: Vec<u16> = TASK_KEY_GROUPS.iter().map(|(_, _, group)| *group).collect();
+        assert_eq!(
+            groups, expected,
+            "each item of a batch in the group of its own key"
+        );
+    }
+
+    #[test]
+    fn a_keyed_send_keeps_a_given_run_id_and_a_send_with_no_key_takes_any_group() {
+        let config = PrepareSendConfig::default();
+        let given =
+            mint_task_id_at_placed(1_796_688_123_456, IdPlacement::AnyGroup).expect("an id");
+        let mut item = keyed_send("billing.charge", "inv-42");
+        item.task_run_id = Some(given);
+        let prepared = prepare_task_send(&item, &config).expect("a send");
+        assert_eq!(prepared.task_run_id, given, "a given run id stays as it is");
+
+        let mut not_a_client_id = keyed_send("billing.charge", "inv-42");
+        not_a_client_id.task_run_id = Some(Uuid::from_u128(1));
+        assert!(matches!(
+            prepare_task_send(&not_a_client_id, &config),
+            Err(SendValidationError::InvalidTaskRunId { .. })
+        ));
+
+        let unkeyed = TaskSendItem::new("billing.charge", 1, b"{}".to_vec());
+        let prepared = prepare_task_send(&unkeyed, &config).expect("a send");
+        assert!(is_client_uuid7(prepared.task_run_id));
+    }
+
+    #[test]
+    fn a_refused_key_refuses_the_send_before_an_id_is_made() {
+        let config = PrepareSendConfig::default();
+        let mut empty = keyed_send("billing.charge", "inv-42");
+        empty.once = Some(SendOnce {
+            key: String::new(),
+            keep_micros: None,
+        });
+        assert!(matches!(
+            prepare_task_send(&empty, &config),
+            Err(SendValidationError::InvalidKey { actual_bytes: 0 })
+        ));
     }
 }

@@ -181,6 +181,7 @@ pub(crate) fn client_with_definitions(
         perennial_core_operations::client_calls::give_up::GiveUpAfter::default(),
         definitions,
         AppCodec::PlainValues,
+        IdClock::Wall,
     )
 }
 
@@ -198,6 +199,7 @@ pub(crate) fn client_with_definitions_and_codec(
         perennial_core_operations::client_calls::give_up::GiveUpAfter::default(),
         definitions,
         AppCodec::Codec(codec),
+        IdClock::Wall,
     )
 }
 
@@ -214,6 +216,7 @@ pub(crate) fn client_giving_up_after(
         give_up_after,
         empty_definitions(),
         AppCodec::PlainValues,
+        IdClock::Wall,
     )
 }
 
@@ -224,6 +227,7 @@ fn client_parts(
     give_up_after: perennial_core_operations::client_calls::give_up::GiveUpAfter,
     definitions: perennial_core_model::core::declarations::AppDefinitions,
     codec: AppCodec,
+    ids: IdClock,
 ) -> ClientCore {
     let config = small_config(url);
     let data = ClientConfigData {
@@ -255,7 +259,7 @@ fn client_parts(
             app_code(),
         ),
         faults,
-        IdClock::Wall,
+        ids,
     )
 }
 
@@ -266,6 +270,20 @@ pub(crate) fn client_under(url: &str, faults: FaultSeam) -> ClientCore {
         url,
         AppDatabasesManifest::try_from(BTreeMap::new()).expect("no app database is a valid set"),
         faults,
+    )
+}
+
+/// A client on the database `url` that declares no app database and mints its
+/// ids at the database clock.
+pub(crate) fn client_on_the_database_clock(url: &str) -> ClientCore {
+    client_parts(
+        url,
+        AppDatabasesManifest::try_from(BTreeMap::new()).expect("no app database is a valid set"),
+        FaultSeam::Production,
+        perennial_core_operations::client_calls::give_up::GiveUpAfter::default(),
+        empty_definitions(),
+        AppCodec::PlainValues,
+        IdClock::DatabaseClock,
     )
 }
 

@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use crate::client_calls::refusal_of::database::defect;
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::operations::wire::families::sends::values::RetentionWire;
+use crate::operations::wire::families::sends::values::{OnceWire, RetentionWire};
 use crate::operations::wire::operation::BuildContext;
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use perennial_core_db::db::row_decode::RowDecodeError;
@@ -51,8 +51,10 @@ use perennial_core_store::broker::workflow_reads::{
     WorkflowRunDefinition, WorkflowRunLocation,
 };
 use perennial_core_store::history::enqueue::{PrepareSendConfig, SendValidationError};
+use perennial_core_store::history::identity::keys::{task_key_digest, workflow_key_digest};
+use perennial_core_store::history::identity::placement_group::IdPlacement;
 use perennial_core_store::history::identity::uuid7::{
-    mint_task_id_at, mint_workflow_id, Uuid7Error,
+    mint_task_id_at_placed, mint_workflow_id_placed, Uuid7Error,
 };
 use perennial_core_store::history::reads::TaskReadOutcome;
 use perennial_core_store::history::rerun::{end_kind_of, retention_class_of_rerun, TaskRerunError};
@@ -788,28 +790,51 @@ pub(crate) async fn id_source(
 
 impl IdSource {
     /// The run id of an item: `given`, or none (the prepare step mints it from
-    /// the wall clock), or one minted at the database clock.
+    /// the wall clock and places it by the same rule), or one minted at the
+    /// database clock and placed by `placement`, which runs only then.
     ///
     /// Errors: [`Uuid7Error`] for a clock outside the range of an id.
-    pub(crate) fn item_id(self, given: Option<Uuid>) -> Result<Option<Uuid>, Uuid7Error> {
+    pub(crate) fn item_id(
+        self,
+        given: Option<Uuid>,
+        placement: impl FnOnce() -> IdPlacement,
+    ) -> Result<Option<Uuid>, Uuid7Error> {
         match (given, self) {
             (Some(id), IdSource::Wall | IdSource::DatabaseNow { .. }) => Ok(Some(id)),
             (None, IdSource::Wall) => Ok(None),
-            (None, IdSource::DatabaseNow { millis }) => mint_task_id_at(millis).map(Some),
+            (None, IdSource::DatabaseNow { millis }) => {
+                mint_task_id_at_placed(millis, placement()).map(Some)
+            }
         }
     }
 
     /// An id that the call needs before its prepare step: `given`, or one
-    /// minted from the clock of the client.
+    /// minted from the clock of the client and placed by `placement`.
     ///
     /// Errors: [`Uuid7Error`] for a clock outside the range of an id.
-    pub(crate) fn required_id(self, given: Option<Uuid>) -> Result<Uuid, Uuid7Error> {
+    pub(crate) fn required_id(
+        self,
+        given: Option<Uuid>,
+        placement: IdPlacement,
+    ) -> Result<Uuid, Uuid7Error> {
         match (given, self) {
             (Some(id), IdSource::Wall | IdSource::DatabaseNow { .. }) => Ok(id),
-            (None, IdSource::Wall) => mint_workflow_id(),
-            (None, IdSource::DatabaseNow { millis }) => mint_task_id_at(millis),
+            (None, IdSource::Wall) => mint_workflow_id_placed(placement),
+            (None, IdSource::DatabaseNow { millis }) => mint_task_id_at_placed(millis, placement),
         }
     }
+}
+
+/// The placement of a new run of the task `task_name` with the key `key`: the
+/// group of the key's digest, or any group with no key. Pure.
+pub(crate) fn task_run_placement(task_name: &str, key: Option<&OnceWire>) -> IdPlacement {
+    IdPlacement::of_key(key.map(|key| task_key_digest(task_name, &key.0.key)))
+}
+
+/// The placement of a new run of the workflow `workflow_name` with the key
+/// `key`: the group of the key's digest, or any group with no key. Pure.
+pub(crate) fn workflow_run_placement(workflow_name: &str, key: Option<&OnceWire>) -> IdPlacement {
+    IdPlacement::of_key(key.map(|key| workflow_key_digest(workflow_name, &key.0.key)))
 }
 
 /// The failure of an id that the clock could not mint.
@@ -842,5 +867,81 @@ pub(crate) fn start_config<'a>(context: &'a BuildContext<'a>) -> PrepareWorkflow
         codec: Some(context.connected.codec().as_ref()),
         stored_value_limit: context.facts.stored_value_limit_length(),
         sends_and_starts_enabled: sends_and_starts_enabled(context.facts.sends_and_starts),
+    }
+}
+
+#[cfg(test)]
+mod id_source_tests {
+    use super::*;
+    use perennial_core_model::core::SendOnce;
+    use perennial_core_store::history::identity::placement_group::PlacementGroup;
+    use perennial_core_store::history::identity::uuid7::{mint_task_id, uuid7_birth_at};
+
+    const MILLIS: i64 = 1_796_688_123_456;
+
+    fn key(text: &str) -> OnceWire {
+        OnceWire(SendOnce::forever(text).expect("a key"))
+    }
+
+    fn group_number(id: Uuid) -> u16 {
+        PlacementGroup::of_id(id).number()
+    }
+
+    /// The groups are of the fixed list of the prepare tests of the store
+    /// (`TASK_KEY_GROUPS`, `WORKFLOW_KEY_GROUPS`), computed outside the crates.
+    #[test]
+    fn an_id_on_the_database_clock_takes_the_group_of_its_key_and_the_time_of_the_database() {
+        let database = IdSource::DatabaseNow { millis: MILLIS };
+        let task_key = key("inv-42");
+        let task_run = database
+            .item_id(None, || {
+                task_run_placement("billing.charge", Some(&task_key))
+            })
+            .expect("an id")
+            .expect("minted here");
+        assert_eq!(group_number(task_run), 623);
+        assert_eq!(
+            uuid7_birth_at(task_run).map(|at| at.timestamp_millis()),
+            Some(MILLIS)
+        );
+
+        let workflow_key = key("tenant-7:invoice-9");
+        let placement = workflow_run_placement("checkout.order", Some(&workflow_key));
+        let workflow_run = database.required_id(None, placement).expect("an id");
+        assert_eq!(group_number(workflow_run), 2_381);
+        assert_eq!(
+            uuid7_birth_at(workflow_run).map(|at| at.timestamp_millis()),
+            Some(MILLIS)
+        );
+    }
+
+    #[test]
+    fn an_id_that_the_prepare_step_mints_or_the_call_gives_computes_no_placement() {
+        let no_placement = || -> IdPlacement { panic!("a placement that nothing mints with") };
+        assert_eq!(IdSource::Wall.item_id(None, no_placement), Ok(None));
+        let given = mint_task_id().expect("an id");
+        let database = IdSource::DatabaseNow { millis: MILLIS };
+        assert_eq!(database.item_id(Some(given), no_placement), Ok(Some(given)));
+        assert_eq!(
+            database.required_id(Some(given), IdPlacement::AnyGroup),
+            Ok(given)
+        );
+    }
+
+    #[test]
+    fn a_rerun_id_on_either_clock_takes_the_group_of_its_source() {
+        for _ in 0..8 {
+            let source = mint_task_id().expect("an id");
+            let placement = IdPlacement::of_rerun_source(source);
+            for ids in [IdSource::Wall, IdSource::DatabaseNow { millis: MILLIS }] {
+                let rerun = ids.required_id(None, placement).expect("an id");
+                assert_eq!(PlacementGroup::of_id(rerun), PlacementGroup::of_id(source));
+            }
+            let rerun = IdSource::DatabaseNow { millis: MILLIS }
+                .item_id(None, || placement)
+                .expect("an id")
+                .expect("minted here");
+            assert_eq!(PlacementGroup::of_id(rerun), PlacementGroup::of_id(source));
+        }
     }
 }

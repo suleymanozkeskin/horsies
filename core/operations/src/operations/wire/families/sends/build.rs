@@ -34,9 +34,9 @@ use crate::operations::wire::families::sends::resolve::{
     build_site, holding_class_of_workflow_calls, id_source, mint_failure,
     remembered_task_send_defaults, remembered_workflow_class, resolve_task_retention_classes,
     resolve_workflow_retention_classes, retention_class_id, send_config, start_config,
-    task_default_retention_class_id, task_rerun_source, task_send_defaults,
-    workflow_default_retention_class_id, workflow_definition, workflow_location, DefaultsOrigin,
-    IdSource,
+    task_default_retention_class_id, task_rerun_source, task_run_placement, task_send_defaults,
+    workflow_default_retention_class_id, workflow_definition, workflow_location,
+    workflow_run_placement, DefaultsOrigin, IdSource,
 };
 use crate::operations::wire::families::sends::values::{RetentionWire, TraceWire};
 use crate::operations::wire::operation::DefaultsFrom;
@@ -53,6 +53,7 @@ use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 use perennial_core_store::history::enqueue::{
     OptionSource, TaskSendBatch, TaskSendItem, TaskSendTrace,
 };
+use perennial_core_store::history::identity::placement_group::IdPlacement;
 use perennial_core_store::history::rerun::{RerunKey, TaskRerunRequest, WorkflowRerunRequest};
 use perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun;
 use perennial_core_store::workflow_engine::signals::{
@@ -176,9 +177,15 @@ pub(crate) fn narrow(value: i64) -> i16 {
     }
 }
 
-/// The run id of an item: the one the call names, or one from `ids`.
-fn item_id(ids: IdSource, given: Option<Uuid>, call: CallName) -> Result<Option<Uuid>, Failure> {
-    ids.item_id(given)
+/// The run id of an item: the one the call names, or one from `ids`, placed by
+/// `placement` when `ids` mints it here.
+fn item_id(
+    ids: IdSource,
+    given: Option<Uuid>,
+    placement: impl FnOnce() -> IdPlacement,
+    call: CallName,
+) -> Result<Option<Uuid>, Failure> {
+    ids.item_id(given, placement)
         .map_err(|error| mint_failure(error, call))
 }
 
@@ -231,7 +238,9 @@ pub(crate) async fn task_send(
             defaults.retention_class_id,
         )?,
     };
-    let run = item_id(ids, request.item.run.map(|run| run.uuid()), call)?;
+    let key = request.item.key.as_ref();
+    let placement = || task_run_placement(request.task.name.as_str(), key);
+    let run = item_id(ids, request.item.run.map(|run| run.uuid()), placement, call)?;
     let item = task_send_item(
         &request.task,
         request.trace.as_ref(),
@@ -280,7 +289,8 @@ pub(crate) async fn task_send_batch(
     .await?;
     let mut items = Vec::with_capacity(classes.len());
     for (item, class) in request.items.0.into_iter().zip(classes) {
-        let run = item_id(ids, item.run.map(|run| run.uuid()), call)?;
+        let placement = || task_run_placement(request.task.name.as_str(), item.key.as_ref());
+        let run = item_id(ids, item.run.map(|run| run.uuid()), placement, call)?;
         items.push(task_send_item(
             &request.task,
             request.trace.as_ref(),
@@ -392,7 +402,8 @@ async fn start_of(
     let ids = id_source(context, call).await?;
     let named = (&workflow, item.retention);
     let (class, origin) = class_of_start(from, context.connected, call, named).await?;
-    let run = item_id(ids, item.run.map(|run| run.uuid()), call)?;
+    let placement = || workflow_run_placement(workflow.name.as_str(), item.key.as_ref());
+    let run = item_id(ids, item.run.map(|run| run.uuid()), placement, call)?;
     let item = workflow_start_item(
         &workflow,
         trace.as_ref(),
@@ -429,7 +440,9 @@ pub(crate) async fn workflow_start_batch(
     .await?;
     let mut items = Vec::with_capacity(classes.len());
     for (item, class) in request.items.0.into_iter().zip(classes) {
-        let run = item_id(ids, item.run.map(|run| run.uuid()), call)?;
+        let placement =
+            || workflow_run_placement(request.workflow.name.as_str(), item.key.as_ref());
+        let run = item_id(ids, item.run.map(|run| run.uuid()), placement, call)?;
         let trace = request.trace.as_ref();
         items.push(workflow_start_item(
             &request.workflow,
@@ -475,7 +488,8 @@ pub(crate) async fn task_rerun(
         source.retention_class_id,
         request.reason.into_string(),
     );
-    rerun.command_id = item_id(ids, request.run.map(|run| run.uuid()), call)?;
+    let placement = || IdPlacement::of_rerun_source(request.source.uuid());
+    rerun.command_id = item_id(ids, request.run.map(|run| run.uuid()), placement, call)?;
     rerun.once = request.key.map(|key| key.0);
     rerun.trace = request.trace.as_ref().map(task_trace);
     RerunTaskRun::prepare(rerun, source.task_name).map_err(BuildFailure::Refused)
@@ -510,7 +524,10 @@ pub(crate) async fn workflow_rerun(
     check_rerun_workflow(request.workflow.as_ref(), request.form, &definition).map_err(refused)?;
     let ids = id_source(context, call).await?;
     let command_id = ids
-        .required_id(request.run.map(|run| run.uuid()))
+        .required_id(
+            request.run.map(|run| run.uuid()),
+            IdPlacement::of_rerun_source(request.source.uuid()),
+        )
         .map_err(|error| mint_failure(error, call))?;
     let key = match request.key {
         Some(key) => RerunKey::Keyed(key.0),
@@ -572,7 +589,7 @@ pub(crate) async fn signal(
         .map_err(|failure| contract.refused(target, failure))?;
     let ids = id_source(context, call).await?;
     let request_id = ids
-        .required_id(request.request)
+        .required_id(request.request, IdPlacement::AnyGroup)
         .map_err(|error| mint_failure(error, call))?;
     let (match_key, dedup) = signal_keys(&request.signal);
     Ok(SignalSendRequest {
@@ -630,7 +647,7 @@ pub(crate) async fn signal_in_caller(
     };
     let ids = id_source(context, call).await?;
     let request_id = ids
-        .required_id(request.request)
+        .required_id(request.request, IdPlacement::AnyGroup)
         .map_err(|error| mint_failure(error, call))?;
     let (match_key, dedup) = signal_keys(&request.signal);
     let signal = SignalSendRequest {

@@ -1,5 +1,10 @@
 //! Process-monotonic UUIDv7 client identities and deterministic engine UUIDv8
 //! identities sharing a 48-bit big-endian UTC millisecond timestamp prefix.
+//!
+//! A client id is 48 bits of time, the version 7, a 12-bit counter, the variant,
+//! the 12 bits of its placement group ([`super::placement_group`]) and 50 random
+//! bits. An id in any group draws those 12 bits at random with the 50 behind
+//! them. Engine ids and schedule fire ids keep 74 hash bits behind the time.
 
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,9 +16,16 @@ use uuid::{Uuid, Variant, Version};
 
 use perennial_core_model::core::defaults::MAX_CLIENT_CLOCK_SKEW_SECS;
 
+use super::placement_group::{IdPlacement, BELOW_GROUP_MASK};
+
 /// The last time that the 48 bits of an id can hold.
 pub(crate) const MAX_UNIX_MILLISECONDS: i64 = (1_i64 << 48) - 1;
 const MAX_COUNTER: u16 = (1_u16 << 12) - 1;
+/// The bits of the first counter of a millisecond: half of the 12-bit counter.
+/// A random start spreads the ids that two processes make in one millisecond and
+/// one group over 2,048 counter values, and at least 2,048 ids of one process
+/// still fit into one millisecond before its time goes on by one.
+const COUNTER_START_MASK: u16 = (1_u16 << 11) - 1;
 const RAND_B_MASK: u64 = (1_u64 << 62) - 1;
 /// The most milliseconds that the last id may be ahead of the clock for the
 /// next id to go on from it: the clock skew that a send accepts. A send
@@ -31,39 +43,70 @@ pub enum Uuid7Error {
 pub struct MonotonicUuid7Generator {
     clock_ms: Box<dyn FnMut() -> i64 + Send>,
     entropy_62_bits: Box<dyn FnMut() -> u64 + Send>,
+    counter_start_bits: Box<dyn FnMut() -> u16 + Send>,
     last_ms: i64,
     counter: u16,
 }
 
 impl MonotonicUuid7Generator {
+    /// A generator that reads `clock_ms` once for each id and takes the random
+    /// bits of each id from `entropy_62_bits`. The counter of each new
+    /// millisecond starts at 0.
     pub fn new(
         clock_ms: impl FnMut() -> i64 + Send + 'static,
         entropy_62_bits: impl FnMut() -> u64 + Send + 'static,
     ) -> Self {
+        Self::with_counter_start(clock_ms, entropy_62_bits, || 0)
+    }
+
+    /// As [`Self::new`], and the first counter of each new millisecond comes
+    /// from the low 11 bits of one draw of `counter_start_bits`.
+    pub fn with_counter_start(
+        clock_ms: impl FnMut() -> i64 + Send + 'static,
+        entropy_62_bits: impl FnMut() -> u64 + Send + 'static,
+        counter_start_bits: impl FnMut() -> u16 + Send + 'static,
+    ) -> Self {
         Self {
             clock_ms: Box::new(clock_ms),
             entropy_62_bits: Box::new(entropy_62_bits),
+            counter_start_bits: Box::new(counter_start_bits),
             last_ms: -1,
             counter: 0,
         }
     }
 
     pub fn system() -> Self {
-        Self::new(system_clock_ms, system_entropy_62_bits)
+        Self::with_counter_start(
+            system_clock_ms,
+            system_entropy_62_bits,
+            system_counter_start_bits,
+        )
     }
 
+    /// The next id, in any group.
+    ///
+    /// Errors: [`Uuid7Error::ClockOutOfRange`] for a clock outside the 48-bit
+    /// range; [`Uuid7Error::EntropyOutOfRange`] for an entropy source that gave
+    /// more than 62 bits.
     pub fn mint(&mut self) -> Result<Uuid, Uuid7Error> {
+        self.mint_placed(IdPlacement::AnyGroup)
+    }
+
+    /// The next id, placed by `placement`. The group does not take part in the
+    /// order: the counter stands in front of it.
+    ///
+    /// Errors: as [`Self::mint`].
+    pub fn mint_placed(&mut self, placement: IdPlacement) -> Result<Uuid, Uuid7Error> {
         let (milliseconds, counter) = self.advance()?;
         let entropy = (self.entropy_62_bits)();
         if entropy > RAND_B_MASK {
             return Err(Uuid7Error::EntropyOutOfRange);
         }
-        let value = ((milliseconds as u128) << 80)
-            | (0x7_u128 << 76)
-            | ((counter as u128) << 64)
-            | (0b10_u128 << 62)
-            | entropy as u128;
-        Ok(Uuid::from_u128(value))
+        Ok(client_id(
+            milliseconds,
+            counter,
+            placed_random_bits(entropy, placement),
+        ))
     }
 
     /// The millisecond and the counter of the next id, from one reading of the
@@ -73,21 +116,49 @@ impl MonotonicUuid7Generator {
     /// keeps the last millisecond, and a used-up counter takes the millisecond
     /// after it. One case ends the order: when the last millisecond is more
     /// than [`MAX_AHEAD_MS`] ahead of the clock, the clock was set back that
-    /// far, and the next id takes the time of the clock.
+    /// far, and the next id takes the time of the clock. Each new millisecond
+    /// starts its counter at a random value of 11 bits.
     fn advance(&mut self) -> Result<(i64, u16), Uuid7Error> {
         let now = (self.clock_ms)();
         validate_milliseconds(now)?;
         let goes_on = (0..=MAX_AHEAD_MS).contains(&(self.last_ms - now));
         let (milliseconds, counter) = match (goes_on, self.counter < MAX_COUNTER) {
-            (false, _) => (now, 0),
+            (false, _) => (now, self.counter_start()),
             (true, true) => (self.last_ms, self.counter + 1),
-            (true, false) => (self.last_ms + 1, 0),
+            (true, false) => (self.last_ms + 1, self.counter_start()),
         };
         validate_milliseconds(milliseconds)?;
         self.last_ms = milliseconds;
         self.counter = counter;
         Ok((milliseconds, counter))
     }
+
+    /// The first counter of a new millisecond: the low 11 bits of one draw.
+    fn counter_start(&mut self) -> u16 {
+        (self.counter_start_bits)() & COUNTER_START_MASK
+    }
+}
+
+/// The 62 bits behind the variant of a client id: all random for an id in any
+/// group, or the group and 50 random bits. Pure.
+fn placed_random_bits(entropy_62_bits: u64, placement: IdPlacement) -> u128 {
+    match placement {
+        IdPlacement::AnyGroup => u128::from(entropy_62_bits),
+        IdPlacement::InGroup(group) => {
+            group.id_bits() | (u128::from(entropy_62_bits) & BELOW_GROUP_MASK)
+        }
+    }
+}
+
+/// A client id (version 7) of `milliseconds`, `counter` and the 62 bits
+/// `behind_variant`. The caller checked the range of each. Pure.
+fn client_id(milliseconds: i64, counter: u16, behind_variant: u128) -> Uuid {
+    let value = ((milliseconds as u128) << 80)
+        | (0x7_u128 << 76)
+        | (u128::from(counter) << 64)
+        | (0b10_u128 << 62)
+        | behind_variant;
+    Uuid::from_u128(value)
 }
 
 fn validate_milliseconds(milliseconds: i64) -> Result<(), Uuid7Error> {
@@ -108,18 +179,39 @@ fn system_entropy_62_bits() -> u64 {
     rand::rng().next_u64() >> 2
 }
 
+fn system_counter_start_bits() -> u16 {
+    (rand::rng().next_u32() >> 16) as u16
+}
+
 static PROCESS_GENERATOR: OnceLock<Mutex<MonotonicUuid7Generator>> = OnceLock::new();
 
+/// A client id in any group, from the generator of the process.
+///
+/// Errors: as [`MonotonicUuid7Generator::mint`].
 pub fn mint_task_id() -> Result<Uuid, Uuid7Error> {
+    mint_task_id_placed(IdPlacement::AnyGroup)
+}
+
+/// A client id placed by `placement`, from the generator of the process.
+///
+/// Errors: as [`MonotonicUuid7Generator::mint`].
+pub fn mint_task_id_placed(placement: IdPlacement) -> Result<Uuid, Uuid7Error> {
     PROCESS_GENERATOR
         .get_or_init(|| Mutex::new(MonotonicUuid7Generator::system()))
         .lock()
         .expect("UUIDv7 generator mutex poisoned")
-        .mint()
+        .mint_placed(placement)
 }
 
 pub fn mint_workflow_id() -> Result<Uuid, Uuid7Error> {
     mint_task_id()
+}
+
+/// A workflow run id placed by `placement`: the same form as a task run id.
+///
+/// Errors: as [`MonotonicUuid7Generator::mint`].
+pub fn mint_workflow_id_placed(placement: IdPlacement) -> Result<Uuid, Uuid7Error> {
+    mint_task_id_placed(placement)
 }
 
 pub fn uuid7_birth_at(value: Uuid) -> Option<DateTime<Utc>> {
@@ -130,18 +222,28 @@ pub fn uuid7_birth_at(value: Uuid) -> Option<DateTime<Utc>> {
 }
 
 /// Mint a UUIDv7 carrying an explicit 48-bit Unix millisecond timestamp with
-/// random counter and entropy bits.
+/// random counter and entropy bits, in any group.
 pub fn mint_task_id_at(timestamp_ms: i64) -> Result<Uuid, Uuid7Error> {
+    mint_task_id_at_placed(timestamp_ms, IdPlacement::AnyGroup)
+}
+
+/// Mint a UUIDv7 carrying an explicit 48-bit Unix millisecond timestamp with a
+/// random counter, placed by `placement`.
+///
+/// Errors: [`Uuid7Error::ClockOutOfRange`] for a time outside the 48-bit range.
+pub fn mint_task_id_at_placed(
+    timestamp_ms: i64,
+    placement: IdPlacement,
+) -> Result<Uuid, Uuid7Error> {
     validate_milliseconds(timestamp_ms)?;
     let mut rng = rand::rng();
     let counter = (rng.next_u32() as u16) & MAX_COUNTER;
     let entropy = rng.next_u64() >> 2;
-    let value = ((timestamp_ms as u128) << 80)
-        | (0x7_u128 << 76)
-        | ((counter as u128) << 64)
-        | (0b10_u128 << 62)
-        | entropy as u128;
-    Ok(Uuid::from_u128(value))
+    Ok(client_id(
+        timestamp_ms,
+        counter,
+        placed_random_bits(entropy, placement),
+    ))
 }
 
 /// Domain tag for deterministic schedule fire UUIDv7 identifiers.
@@ -499,5 +601,171 @@ mod tests {
             generator.mint().unwrap();
         }
         assert_eq!(generator.mint(), Err(Uuid7Error::ClockOutOfRange));
+    }
+
+    // ---- The placement group in a client id ----
+
+    use super::super::placement_group::{PlacementGroup, PLACEMENT_GROUP_COUNT};
+    use rand::rngs::StdRng;
+    use rand::SeedableRng;
+
+    fn group_of_number(number: u16) -> PlacementGroup {
+        PlacementGroup::of_id(Uuid::from_u128(u128::from(number) << 50))
+    }
+
+    fn counter_of(id: Uuid) -> u16 {
+        u16::try_from((id.as_u128() >> 64) & u128::from(MAX_COUNTER)).expect("12 bits")
+    }
+
+    #[test]
+    fn an_id_minted_in_each_group_reads_back_its_group_version_time_and_counter() {
+        let first_ms = 1_796_688_123_456_i64;
+        let mut tick = first_ms;
+        let mut generator = MonotonicUuid7Generator::with_counter_start(
+            move || {
+                tick += 1;
+                tick
+            },
+            || RAND_B_MASK,
+            || 5,
+        );
+        for number in 0..PLACEMENT_GROUP_COUNT {
+            let group = group_of_number(number);
+            let id = generator.mint_placed(IdPlacement::InGroup(group)).unwrap();
+            let at = mint_task_id_at_placed(first_ms, IdPlacement::InGroup(group)).unwrap();
+            for id in [id, at] {
+                assert_eq!(PlacementGroup::of_id(id), group);
+                assert!(is_client_uuid7(id));
+            }
+            assert_eq!(birth_ms(id), first_ms + 1 + i64::from(number));
+            assert_eq!(birth_ms(at), first_ms);
+            assert_eq!(counter_of(id), 5);
+            // The 50 random bits behind the group stay: all ones from this source.
+            assert_eq!(id.as_u128() & ((1 << 50) - 1), (1 << 50) - 1);
+            // Control: a reader one bit lower reads (2n + 1) mod 4,096, which is n only for 4,095.
+            let shifted = u16::try_from((id.as_u128() >> 49) & 0xFFF).expect("12 bits");
+            assert_eq!(shifted == number, number == 0xFFF);
+        }
+    }
+
+    #[test]
+    fn ids_of_one_millisecond_sort_by_counter_and_not_by_group() {
+        let mut generator = MonotonicUuid7Generator::new(|| 1_000, || 0);
+        let high = generator
+            .mint_placed(IdPlacement::InGroup(group_of_number(4_095)))
+            .unwrap();
+        let low = generator
+            .mint_placed(IdPlacement::InGroup(group_of_number(0)))
+            .unwrap();
+        let any = generator.mint().unwrap();
+        assert!(high < low && low < any, "{high} {low} {any}");
+        assert_eq!(
+            [counter_of(high), counter_of(low), counter_of(any)],
+            [0, 1, 2]
+        );
+    }
+
+    #[test]
+    fn a_new_millisecond_and_a_used_up_counter_start_the_counter_at_the_drawn_value() {
+        let draws = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from([
+            0xFFFF_u16, 0x0123, 0x07FF,
+        ])));
+        let source = std::sync::Arc::clone(&draws);
+        let ids_in_the_first = usize::from(MAX_COUNTER - COUNTER_START_MASK) + 1;
+        let (clock, _readings) = clock_that_moves_after(1_000, ids_in_the_first + 1, 2_000);
+        let mut generator = MonotonicUuid7Generator::with_counter_start(
+            clock,
+            || 0,
+            move || source.lock().unwrap().pop_front().expect("a draw"),
+        );
+        let ids: Vec<Uuid> = (0..ids_in_the_first + 2)
+            .map(|_| generator.mint().unwrap())
+            .collect();
+
+        // 0xFFFF keeps its low 11 bits: 2,047, and the millisecond holds 2,049 ids up to 4,095.
+        assert_eq!(counter_of(ids[0]), COUNTER_START_MASK);
+        assert_eq!(counter_of(ids[ids_in_the_first - 1]), MAX_COUNTER);
+        assert!(ids_in_the_first >= 2_048);
+        assert_eq!(birth_ms(ids[ids_in_the_first - 1]), 1_000);
+        // The used-up counter takes the next millisecond and the second draw.
+        assert_eq!(birth_ms(ids[ids_in_the_first]), 1_001);
+        assert_eq!(counter_of(ids[ids_in_the_first]), 0x0123);
+        // A new reading of the clock starts at the third draw.
+        assert_eq!(birth_ms(ids[ids_in_the_first + 1]), 2_000);
+        assert_eq!(counter_of(ids[ids_in_the_first + 1]), 0x07FF);
+        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(
+            draws.lock().unwrap().is_empty(),
+            "one draw for each new millisecond"
+        );
+    }
+
+    /// Equal ids of `processes` generators that each mint one id in each of
+    /// `milliseconds` milliseconds, all in one group, with `random_bits` of
+    /// entropy behind the group and a seeded source for each generator.
+    fn equal_ids_in_one_group(processes: u64, milliseconds: i64, random_bits: u32) -> usize {
+        let group = IdPlacement::InGroup(group_of_number(1_234));
+        let mut ids = Vec::new();
+        for process in 0..processes {
+            let mut tick = 1_796_688_000_000_i64;
+            let mut entropy = StdRng::seed_from_u64(process);
+            let mut starts = StdRng::seed_from_u64(1_000_000 + process);
+            let mut generator = MonotonicUuid7Generator::with_counter_start(
+                move || {
+                    tick += 1;
+                    tick
+                },
+                move || entropy.next_u64() >> (64 - random_bits),
+                move || (starts.next_u32() >> 16) as u16,
+            );
+            for _ in 0..milliseconds {
+                ids.push(generator.mint_placed(group).unwrap());
+            }
+        }
+        let all = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        all - ids.len()
+    }
+
+    /// 1,000 processes, one id each in each of 1,000 milliseconds, all in one
+    /// group: the worst case of a keyed load. Two ids meet only with the same
+    /// millisecond, counter start (1 in 2,048) and random bits.
+    #[test]
+    fn equal_ids_in_one_group_are_as_many_as_the_calculation_says() {
+        assert_eq!(equal_ids_in_one_group(1_000, 1_000, 50), 0);
+        // Control: with 8 random bits the calculation gives
+        // 1,000 * (1,000 * 999 / 2) / 2,048 / 256 = 952.7 equal ids.
+        let found = equal_ids_in_one_group(1_000, 1_000, 8);
+        let expected = 952.7_f64;
+        let spread = 5.0 * expected.sqrt();
+        assert!(
+            (f64::from(u32::try_from(found).expect("a count")) - expected).abs() <= spread,
+            "{found} equal ids, {expected} calculated"
+        );
+    }
+
+    #[test]
+    fn ids_in_any_group_spread_over_the_4096_groups() {
+        let mut entropy = StdRng::seed_from_u64(42);
+        let mut generator =
+            MonotonicUuid7Generator::new(|| 1_796_688_000_000, move || entropy.next_u64() >> 2);
+        let ids = 1_000_000_u32;
+        let mut counts = vec![0_u32; usize::from(PLACEMENT_GROUP_COUNT)];
+        for _ in 0..ids {
+            let id = generator.mint().unwrap();
+            counts[usize::from(PlacementGroup::of_id(id).number())] += 1;
+        }
+        let mean = f64::from(ids) / f64::from(PLACEMENT_GROUP_COUNT);
+        let chi_square: f64 = counts
+            .iter()
+            .map(|count| (f64::from(*count) - mean).powi(2) / mean)
+            .sum();
+        let freedom = f64::from(PLACEMENT_GROUP_COUNT - 1);
+        let spread = 6.0 * (2.0 * freedom).sqrt();
+        assert!(
+            (chi_square - freedom).abs() <= spread,
+            "chi-square {chi_square} against {freedom} degrees of freedom"
+        );
     }
 }

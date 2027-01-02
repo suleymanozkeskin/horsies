@@ -19,9 +19,9 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::client::operation_tests::wire_sends_test_support::{
-    assert_batch_item_refused, call, class_code_field, client_on, client_with, failed_task_run,
-    key, refused_item_members, run_of, slot, task, task_item, task_runs_of, whole, with_members,
-    DUE_MICROS,
+    assert_batch_item_refused, call, class_code_field, client_on, client_on_the_database_clock,
+    client_with, failed_task_run, key, refused_item_members, run_of, slot, task, task_item,
+    task_runs_of, whole, with_members, DUE_MICROS,
 };
 use crate::client::operation_tests::wire_support::{answered, refused, slot_bytes};
 use perennial_core_db::db::{CorePool, IsolationLevel};
@@ -41,6 +41,8 @@ use perennial_core_store::broker::outbox::{
 };
 use perennial_core_store::broker::pools::session_core_pool_for_test_url;
 use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::history::identity::keys::task_key_digest;
+use perennial_core_store::history::identity::placement_group::PlacementGroup;
 use perennial_core_store::test_support::registry_reads::end_the_deploy;
 use perennial_core_store::test_support::sql;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
@@ -345,6 +347,37 @@ fn rerun_args(source: Uuid) -> Value {
         "source": source.to_string(),
         "reason": "the fix is deployed",
     })
+}
+
+/// Enters at the wire call, above the id source: a keyed send takes the group
+/// of its key and a rerun the group of its source, on the wall clock (the
+/// prepare step mints the id) and on the database clock (the build step mints
+/// it).
+#[tokio::test]
+async fn a_keyed_wire_send_and_a_wire_rerun_take_their_groups_on_both_clocks() {
+    let fixture = TaskSendFixture::new().await;
+    let input = b"{\"k\":1}";
+    let clients = [
+        ("inv-42", client_on(fixture.pool.url())),
+        ("inv-43", client_on_the_database_clock(fixture.pool.url())),
+    ];
+    for (text, client) in clients {
+        let mut item = task_item(whole(input));
+        item["key"] = key(text);
+        let (sent, _) = answered(call(&client, "send_task", send_args(item), input).await);
+        assert_eq!(
+            PlacementGroup::of_id(run_of(&sent["item"])),
+            PlacementGroup::of_key_digest(task_key_digest("plain_task", text)),
+            "the run of key {text}"
+        );
+        let source = failed_task_run(&fixture).await;
+        let (rerun, _) = answered(call(&client, "rerun_task_run", rerun_args(source), &[]).await);
+        assert_eq!(
+            PlacementGroup::of_id(run_of(&rerun)),
+            PlacementGroup::of_id(source),
+            "the rerun of {source}"
+        );
+    }
 }
 
 #[tokio::test]

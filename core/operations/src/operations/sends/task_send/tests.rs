@@ -1105,3 +1105,21 @@ fn each_boundary_cause_of_a_refused_send_answers_its_own_code() {
         }
     );
 }
+
+/// Enters at the prepare of the rerun operation, the caller of `assigned_ids`:
+/// with no ids in the request, the command id is the new run id, and it takes
+/// the group of the source.
+#[test]
+fn a_rerun_prepares_its_new_run_in_the_group_of_its_source() {
+    use perennial_core_store::history::identity::placement_group::PlacementGroup;
+    use perennial_core_store::history::identity::uuid7::mint_task_id;
+    for _ in 0..8 {
+        let source = mint_task_id().expect("an id");
+        let request = TaskRerunRequest::new(source, 1, "retry");
+        let op = RerunTaskRun::prepare(request, "billing_task".to_owned()).expect("prepares");
+        assert_eq!(
+            PlacementGroup::of_id(op.new_run().uuid()),
+            PlacementGroup::of_id(source)
+        );
+    }
+}

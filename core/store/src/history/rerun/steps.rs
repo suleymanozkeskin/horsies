@@ -13,7 +13,8 @@ use crate::history::enqueue::{
 };
 use crate::history::identity::fingerprint::task_rerun_request_digest;
 use crate::history::identity::keys::task_key_digest;
-use crate::history::identity::uuid7::{is_client_uuid7, mint_task_id, uuid7_birth_at};
+use crate::history::identity::placement_group::IdPlacement;
+use crate::history::identity::uuid7::{is_client_uuid7, mint_task_id_placed, uuid7_birth_at};
 use crate::history::reads::{
     DecodedValue, TaskAbsenceReason, TaskRunEndRecord, TaskRunLifecycleState, TaskRunRecord,
 };
@@ -303,7 +304,10 @@ pub fn prepare_task_rerun_from_source(
             }
             id
         }
-        None => mint_task_id().map_err(SendValidationError::from)?,
+        // A rerun stays in the group of its source; the command id is its run id
+        // when the request names no run id.
+        None => mint_task_id_placed(IdPlacement::of_rerun_source(request.source_task_run_id))
+            .map_err(SendValidationError::from)?,
     };
 
     let new_task_run_id = match request.new_task_run_id {

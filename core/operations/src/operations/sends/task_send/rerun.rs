@@ -32,7 +32,8 @@ use perennial_core_model::refusal::{
 };
 use perennial_core_store::broker::connected::Connected;
 use perennial_core_store::broker::enqueue_task::{SendMode, SendTaskError};
-use perennial_core_store::history::identity::uuid7::{is_client_uuid7, mint_task_id};
+use perennial_core_store::history::identity::placement_group::IdPlacement;
+use perennial_core_store::history::identity::uuid7::{is_client_uuid7, mint_task_id_placed};
 use perennial_core_store::history::rerun::{
     rerun_send_config, rerun_task, validate_operator_reason, TaskRerunAnswer, TaskRerunError,
     TaskRerunRequest,
@@ -137,7 +138,10 @@ pub(crate) fn assigned_ids(
     let command_id = match request.command_id {
         Some(id) if is_client_uuid7(id) => id,
         Some(id) => return Err(TaskRerunError::InvalidCommandId { command_id: id }),
-        None => mint_task_id().map_err(SendValidationError::from)?,
+        // A rerun stays in the group of its source; the command id is its run id
+        // when the request names no run id.
+        None => mint_task_id_placed(IdPlacement::of_rerun_source(request.source_task_run_id))
+            .map_err(SendValidationError::from)?,
     };
     let new_run_id = match request.new_task_run_id {
         Some(id) if is_client_uuid7(id) => id,

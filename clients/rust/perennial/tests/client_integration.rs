@@ -36,6 +36,7 @@ mod nested_values_e2e;
 mod new_segment_e2e;
 mod not_known_retention_e2e;
 mod pause_new_work_e2e;
+mod placement_group_e2e;
 mod reads_of_signal_wait_nodes_e2e;
 mod recorded_calls_e2e;
 mod refs_of_another_retention_e2e;

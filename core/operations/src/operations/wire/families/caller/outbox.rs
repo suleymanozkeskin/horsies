@@ -67,7 +67,10 @@ use perennial_core_store::history::enqueue::{
     DeclaredRunLimitBinding, OptionSource, PreparedTaskSend, RunLimitKeying, SendValidationError,
     TaskSendBatch, TaskSendItem, TaskSendTrace,
 };
-use perennial_core_store::history::identity::uuid7::{is_client_uuid7, mint_workflow_id};
+use perennial_core_store::history::identity::placement_group::IdPlacement;
+use perennial_core_store::history::identity::uuid7::{
+    is_client_uuid7, mint_workflow_id, mint_workflow_id_placed,
+};
 use perennial_core_store::history::rerun::steps::TaskRerunRequest;
 use perennial_core_store::history::rerun::{TaskRerunError, WorkflowRerunError};
 use perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun;
@@ -800,12 +803,13 @@ pub(crate) fn workflow_rerun(
                     .failure(&build_site(CallName::Rerun)),
             ))
         }
-        None => mint_workflow_id().map_err(|error| {
-            BuildFailure::Failed(
-                SendValidationError::IdGenerationFailed(error)
-                    .failure(&build_site(CallName::Rerun)),
-            )
-        })?,
+        None => mint_workflow_id_placed(IdPlacement::of_rerun_source(request.source.uuid()))
+            .map_err(|error| {
+                BuildFailure::Failed(
+                    SendValidationError::IdGenerationFailed(error)
+                        .failure(&build_site(CallName::Rerun)),
+                )
+            })?,
     };
     let once = request
         .key

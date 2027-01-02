@@ -4728,3 +4728,137 @@ fn the_stop_pending_suspend_reason_has_its_own_wire_text() {
     );
     assert!(SuspendReasonWire::TEXTS.contains(&"STOP_PENDING"));
 }
+
+/// A root id of the form that 0.10.0 minted at `at_ms`: 48 bits of time, the
+/// version 7, the counter 0, the variant and 62 random bits, with no placement
+/// group.
+fn root_id_of_the_0_10_0_form(at_ms: i64) -> Uuid {
+    let time = u128::try_from(at_ms).expect("a time after 1970");
+    Uuid::from_u128((time << 80) | (0x7 << 76) | (0b10 << 62) | 0x33c1_9e2d_47a5_f0c8)
+}
+
+/// The id of step `step_seq` of the root `root` as 0.10.0 derived it, written
+/// out here from the framing of its builder: SHA-256 over the length-prefixed
+/// domain and parts, behind the 48-bit time of the root, with the version 8.
+fn step_id_of_the_0_10_0_form(root: Uuid, step_seq: i32) -> Uuid {
+    use sha2::{Digest, Sha256};
+    let domain: &[u8] = b"perennial:0.9:step_task";
+    let mut hasher = Sha256::new();
+    hasher.update((domain.len() as u64).to_be_bytes());
+    hasher.update(domain);
+    hasher.update(2_u64.to_be_bytes());
+    hasher.update(16_u64.to_be_bytes());
+    hasher.update(root.as_bytes());
+    hasher.update(4_u64.to_be_bytes());
+    hasher.update(step_seq.to_be_bytes());
+    let hash = hasher.finalize();
+    let mut bytes = [0_u8; 16];
+    bytes[..6].copy_from_slice(&root.as_bytes()[..6]);
+    bytes[6] = 0x80 | (hash[0] & 0x0f);
+    bytes[7] = hash[1];
+    bytes[8] = 0x80 | (hash[2] & 0x3f);
+    bytes[9..].copy_from_slice(&hash[3..10]);
+    Uuid::from_bytes(bytes)
+}
+
+/// A run that began under 0.10.0 continues under this release: its root id has
+/// the old form, the engine computes the ids of its steps again at each
+/// execution, and finds them, so its inline step runs once over two wake-ups.
+#[tokio::test]
+async fn a_run_begun_with_a_root_id_of_the_0_10_0_form_keeps_its_step_ids_and_runs_no_step_twice() {
+    let fx = DurableFixture::new().await;
+    let root = root_id_of_the_0_10_0_form(Utc::now().timestamp_millis());
+    let mut item = WorkflowStartItem::new("dur.parent", Some(1), fx.wf_rc_id, b"{}".to_vec());
+    item.workflow_run_id = Some(root);
+    let prepared = prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).unwrap();
+    assert_eq!(
+        prepared.workflow_run_id, root,
+        "a given run id stays as it is"
+    );
+    let started = start_workflow(
+        &fx.pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        StartMode::Fresh,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        started.item,
+        StartWorkflowItemOutcome::Started { workflow_run_id, .. } if workflow_run_id == root
+    ));
+
+    let bodies = Arc::new(AtomicUsize::new(0));
+    for wake_up in 1..=2 {
+        if wake_up == 2 {
+            let _ = fx.complete_one_queued_task(b"\"done\"").await;
+        }
+        let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+        let counted = Arc::clone(&bodies);
+        let turn = run_durable_wake_up(
+            Arc::clone(&fx.pool),
+            StatementLog::Off,
+            &begun,
+            &DurableRunOptions::for_test_url(fx.db.url()),
+            move |ctx| {
+                Box::pin(async move {
+                    let out = ctx
+                        .inline_step(
+                            "work.inline",
+                            b"{\"x\":7}".to_vec(),
+                            InlineStepConfig::default(),
+                            &[],
+                            move |_| {
+                                let c = Arc::clone(&counted);
+                                async move {
+                                    c.fetch_add(1, Ordering::SeqCst);
+                                    Ok(b"{\"y\":49}".to_vec())
+                                }
+                            },
+                        )
+                        .await?;
+                    assert_eq!(out, DurableStepOutcome::Succeeded(b"{\"y\":49}".to_vec()));
+                    let _ = ctx
+                        .run_task(DurableTaskRequest::new("work.echo", b"\"after\"".to_vec()))
+                        .await?;
+                    Ok(DurableBodyResult::Completed(b"{\"y\":49}".to_vec()))
+                })
+            },
+        )
+        .await
+        .unwrap();
+        match wake_up {
+            1 => assert!(matches!(turn.outcome, DurableTurnOutcome::Suspend { .. })),
+            _ => assert!(matches!(turn.outcome, DurableTurnOutcome::Completed { .. })),
+        }
+        assert_eq!(
+            bodies.load(Ordering::SeqCst),
+            1,
+            "the inline step ran in wake-up 1 only"
+        );
+    }
+
+    let rows = fx
+        .db
+        .client()
+        .query(
+            "SELECT step_seq, id FROM perennial.perennial_task_runs \
+             WHERE workflow_run_id = $1 ORDER BY step_seq",
+            &[&root],
+        )
+        .await
+        .unwrap();
+    let steps: Vec<(i32, Uuid)> = rows
+        .iter()
+        .map(|row| (row.get("step_seq"), row.get("id")))
+        .collect();
+    assert_eq!(
+        steps,
+        vec![
+            (1, step_id_of_the_0_10_0_form(root, 1)),
+            (2, step_id_of_the_0_10_0_form(root, 2)),
+        ],
+        "one task run for each step, with the id that 0.10.0 derived"
+    );
+}
