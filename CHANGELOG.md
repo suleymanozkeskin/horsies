@@ -11,6 +11,7 @@ and there is no migration contract between pre-1.0 versions.
 ## [0.10.0] - 2027-01-02
 
 ### Upgrade
+- **A trial.** This line is never released.
 - **Breaking: 0.10.0 needs a new database.** It does not upgrade a database that
   0.9.0 installed. A 0.10.0 worker or app on such a database is refused with
   `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`, and nothing changes in the database. The
