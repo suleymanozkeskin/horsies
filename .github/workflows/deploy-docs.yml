@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'website/**'
+      - 'docs/assets/readme/**'
       - 'core/telemetry/src/telemetry/catalog_snapshot.txt'
       - '.github/workflows/deploy-docs.yml'
   # A push whose diff has more than 300 files starts no run when none of the
@@ -16,6 +17,7 @@ on:
     branches: [main]
     paths:
       - 'website/**'
+      - 'docs/assets/readme/**'
       - 'core/telemetry/src/telemetry/catalog_snapshot.txt'
       - '.github/workflows/deploy-docs.yml'
 

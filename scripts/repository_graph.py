@@ -2,6 +2,7 @@
 """The dependency graph of the repository: a change gives the test targets that it can turn red.
 
     python3 -I scripts/repository_graph.py --base <ref> [--head <ref>] [--release] [--json]
+    python3 -I scripts/repository_graph.py --base <ref> --jobs | --every-job
 
 The graph is made new for each change, from the tree of the base and the tree of the head, and no list of files is kept:
 - a package owns what is below its folder, and a part of scripts/repository_graph.toml what its patterns match;
@@ -11,6 +12,8 @@ The graph is made new for each change, from the tree of the base and the tree of
   a removed and an added one.
 A file that no rule owns starts every target, and `faults` names the rule to add. `faults` also names each rule that matches no file
 any more. .github/scripts/test_repository_graph.py is red while there is one.
+`--jobs` prints one line for $GITHUB_OUTPUT, `jobs=,<job>,<job>,`, with the jobs of .github/workflows/tests.yml that a pull request needs, and says
+why on the standard error. `--every-job` prints the line with each of them.
 Exit codes: 0 the targets are printed, 2 git finds no merge base, or the declared file is refused.
 """
 from __future__ import annotations
@@ -43,6 +46,15 @@ READ_FROM_A_TREE: Final[Mapping[str, re.Pattern[str]]] = {
     ':(glob)**/*.rs': re.compile(r'.*\.rs'), ':(glob)**/Cargo.toml': re.compile(r'(?:.*/)?Cargo\.toml'), 'Cargo.lock': re.compile(r'Cargo\.lock'),
     'rust-toolchain.toml': re.compile(r'rust-toolchain\.toml'), '.cargo': re.compile(r'\.cargo/.*'), 'scripts/repository_graph.toml': re.compile(r'scripts/repository_graph\.toml'),
 }
+# The files that decide what the evidence of a release is: the rule of .github/scripts/evidence_still_holds.py with this graph, the run
+# that makes the evidence, its servers and tools, and the program that judges it. No part with `read_by_no_proof` may own one of them.
+MAKES_THE_EVIDENCE: Final[tuple[str, ...]] = (
+    '.github/scripts/evidence_still_holds.py', 'scripts/repository_graph.py', 'scripts/repository_graph.toml', '.github/workflows/evidence.yml',
+    '.github/scripts/evidence_plan.py', '.github/workflows/group-verify.yml', '.github/scripts/prepare-test-server.sh', '.github/scripts/add-swap.sh',
+    'faults/', 'spec/model/', '.gitattributes',
+)
+WORKFLOW_OF_THE_JOBS: Final[str] = '.github/workflows/tests.yml'
+JOB: Final[re.Pattern[str]] = re.compile(r'(?ms)^  (?P<name>[a-z][a-z0-9-]*):\n(?P<text>.*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)')
 MODULE: Final[re.Pattern[str]] = re.compile(r'(?:\bpub(?:\([^)]*\))?\s+)?\bmod\s+(?P<name>\w+)\s*;')
 # The attributes that end where a module begins. The search starts at the module and goes back, so a file costs one pass.
 ATTRIBUTES_BEFORE: Final[re.Pattern[str]] = re.compile(r'(?:#\[[^\]]*\]\s*)+\Z')
@@ -148,6 +160,23 @@ class Graph:
         unexplained = [name for name, target in self.targets.items() if any(key in target for key in ('in_a_landing', 'not_in_a_landing', 'inner_changes_of')) != ('why' in target)]
         if unknown or empty or unexplained:
             raise GraphRefused(f'{DECLARED.name}: unknown names {sorted(unknown)}; targets that nothing reaches {empty}; a rule by hand without why {unexplained}')
+
+    @cached_property
+    def read_by_no_proof(self) -> Mapping[str, str]:
+        """The parts that no proof of the evidence reads, each with its reason.
+
+        Raises GraphRefused for a mark that cannot be true: the part holds a file that makes the evidence, or a package compiles it."""
+        marked = {name: part['read_by_no_proof'] for name, part in self.parts.items() if 'read_by_no_proof' in part}
+        refused = [f'{name}: it gives no reason' for name, reason in marked.items() if not isinstance(reason, str) or not reason.strip()]
+        for file in MAKES_THE_EVIDENCE:
+            inside = {name for pattern, name in self.places if name in marked and file.endswith('/') and pattern.startswith(file)}
+            refused += [f'{name}: it holds {file}, which makes the evidence' for name in sorted(inside | ({self.owner_of(file)} & marked.keys()))]
+        for package in self.packages:
+            for node in (package, f'{package}:tests'):
+                refused += [f'{name}: {node} compiles or reads it' for name in sorted(self.with_all_uses([node]) & marked.keys())]
+        if refused:
+            raise GraphRefused(f'{DECLARED.name}: read_by_no_proof is wrong for ' + '; '.join(refused))
+        return marked
 
     @cached_property
     def places(self) -> list[tuple[str, str]]:
@@ -267,6 +296,39 @@ class Graph:
         return found
 
 
+def texts_of_the_jobs(workflow: str) -> dict[str, str]:
+    """The text of each job of a workflow file, by its name."""
+    _, _, jobs = workflow.partition('\njobs:\n')
+    return {job['name']: job['text'] for job in JOB.finditer(jobs)}
+
+
+def jobs_of(graph: Graph, chosen: Iterable[str], changed: Iterable[str], workflow: str) -> dict[str, str]:
+    """The jobs that a pull request starts, each with the reason: a chosen target, a changed file that its text names, or a part that
+    starts every job. `chosen` are the targets of the release run for the changed files."""
+    declared: Mapping[str, Mapping[str, list[str]]] = graph.declared['jobs']
+    targets, paths, texts = frozenset(chosen), list(changed), texts_of_the_jobs(workflow)
+    core = frozenset(f'{package.name}: unit tests' for package in graph.packages.values() if package.folder.split('/')[0] == 'core')
+    because: dict[str, str] = {}
+    for path in paths:
+        if 'starts_every_job' in graph.parts.get(graph.owner_of(path) or '', {}):
+            because.update(dict.fromkeys(declared.keys() - because.keys(), path))
+    for job, facts in declared.items():
+        own = frozenset().union(*(core if name == CORE else {name} for name in facts.get('targets', [])))
+        if found := sorted(own & targets):
+            because.setdefault(job, found[0])
+        elif named := next((path for path in paths if re.search(rf'(?<![\w./-])(?:\./)?{re.escape(path)}(?![\w/-])', texts.get(job, ''))), None):
+            because.setdefault(job, named)
+    for job, facts in declared.items():
+        if user := next((one for one in facts.get('builds_for', []) if one in because), None):
+            because.setdefault(job, user)
+    return {job: because[job] for job in declared if job in because}
+
+
+def line_of_the_jobs(jobs: Iterable[str]) -> str:
+    """The output for a condition such as `contains(needs.scope.outputs.jobs, ',rust,')`: a comma stands on both sides of each name."""
+    return f'jobs=,{",".join(jobs)},'
+
+
 def read_graph(root: Path) -> Graph:
     """The graph of the tree in the folder `root`.
 
@@ -324,22 +386,36 @@ def select_change(repository: Path, base: str, head: str = 'HEAD', run: Run = Ru
 
 def main() -> int:
     parser = argparse.ArgumentParser(description='The test targets that a change can turn red.')
-    parser.add_argument('--base', required=True)
+    parser.add_argument('--base')
     parser.add_argument('--head', default='HEAD')
     parser.add_argument('--release', action='store_true', help='without the rules by hand of a landing')
     parser.add_argument('--json', action='store_true', help='print one JSON object for landing-turn: the chosen targets, and the facts of every target')
+    parser.add_argument('--jobs', action='store_true', help='print the jobs that a pull request starts')
+    parser.add_argument('--every-job', action='store_true', help='print each job that a pull request can start')
     given = parser.parse_args()
+    if given.every_job:
+        print(line_of_the_jobs(tomllib.loads(DECLARED.read_text(encoding='utf-8'))['jobs']))
+        return 0
+    if given.base is None:
+        parser.error('--base is needed')
     found = subprocess.run(['git', 'merge-base', given.base, given.head], cwd=REPOSITORY, capture_output=True, text=True, check=False)
     if found.returncode != 0:
         print(f'git finds no merge base of {given.base} and {given.head}', file=sys.stderr)
         return 2
     try:
-        chosen = select_change(REPOSITORY, found.stdout.strip(), given.head, Run.RELEASE if given.release else Run.LANDING)
+        chosen = select_change(REPOSITORY, found.stdout.strip(), given.head, Run.RELEASE if given.release or given.jobs else Run.LANDING)
     except GraphRefused as refused:
         print(refused, file=sys.stderr)
         return 2
     for path in chosen.start_everything:
         print(f'no rule owns it, so every target: {path}', file=sys.stderr)
+    if given.jobs:
+        changed = git(REPOSITORY, 'diff', '--name-only', '--no-renames', '-z', found.stdout.strip(), given.head).split('\0')[:-1]
+        jobs = jobs_of(read_graph(REPOSITORY), chosen.targets, changed, (REPOSITORY / WORKFLOW_OF_THE_JOBS).read_text(encoding='utf-8'))
+        for job, reason in jobs.items():
+            print(f'- {job}: {reason}', file=sys.stderr)
+        print(line_of_the_jobs(jobs))
+        return 0
     if given.json:
         # The facts of the declared file here, which is the one of the head: landing-turn runs on a clean head.
         declared = tomllib.loads(DECLARED.read_text(encoding='utf-8'))
