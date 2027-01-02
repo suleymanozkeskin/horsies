@@ -36,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [{name: now, ref: 0faa8a1b111a524abf35456874c62efd5846f16e}]
+        side: [{name: now, ref: aa9f806e74f90150300d55fcc00e66ec2c3e25b7}]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -64,7 +64,7 @@ jobs:
       fail-fast: false
       max-parallel: 8
       matrix:
-        side: [{name: now, ref: 0faa8a1b111a524abf35456874c62efd5846f16e}]
+        side: [{name: now, ref: aa9f806e74f90150300d55fcc00e66ec2c3e25b7}]
         number: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
